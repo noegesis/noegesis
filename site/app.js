@@ -274,7 +274,7 @@
       nav_state: "State Machine",
       nav_econ: "Monetary Lab",
       nav_sec: "Game Theory",
-      nav_frontier: "Open Problems",
+      nav_frontier: "Frontier",
       nav_faq: "FAQ",
       nav_proto: "Prototype",
       hero_meta: "NOEGESIS.COM · WHITEPAPER v0.1 DRAFT · PROOF OF INTELLIGENCE (PoI)",
