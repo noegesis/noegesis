@@ -12,11 +12,28 @@ import (
 func main() {
 	brainPath := flag.String("brain", "", "Path to compiled .noe brain binary (SPEC-001 / SPEC-002)")
 	text := flag.String("text", "Noegesis: Proof of Intelligence deterministic evaluation.", "Evaluation UTF-8 byte sequence")
+	tierFlag := flag.String("tier", "desktop", "Resource tier: edge | desktop | flagship | spec002")
 	flag.Parse()
 
 	if *brainPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: noegesis-eval -brain <model.noe> [-text \"...\"]")
+		fmt.Fprintln(os.Stderr, "usage: noegesis-eval -brain <model.noe> [-text \"...\"] [-tier desktop|flagship|spec002]")
 		os.Exit(1)
+	}
+
+	limits := evalvm.TierDesktop
+	switch *tierFlag {
+	case "edge":
+		limits = evalvm.TierEdge
+	case "flagship":
+		limits = evalvm.TierFlagship
+	case "spec002":
+		limits = evalvm.TierLimits{
+			TierID:         10,
+			Name:           "SPEC002-Edge",
+			MaxMemoryBytes: 64 * 1024 * 1024, // 64 MiB for imported HF checkpoints
+			MaxGasPerToken: 16 * 1024 * 1024,
+			MaxProgramOps:  4096,
+		}
 	}
 
 	brain, err := miner.LoadBrain(*brainPath)
@@ -30,7 +47,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	res, err := evalvm.Evaluate(brain, exam, evalvm.TierDesktop)
+	res, err := evalvm.Evaluate(brain, exam, limits)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "SPEC-001/002 eval error: %v\n", err)
 		os.Exit(1)

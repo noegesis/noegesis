@@ -225,79 +225,174 @@ def build_rope_table_q16(max_seq: int, dim: int, theta: float = 10000.0) -> Tupl
     return max_seq, dim, vals
 
 
+def pad32(n: int) -> int:
+    return ((n + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
+
+
+def pad_matrix_rows_cols(vals: List[float], rows: int, cols: int, target_rows: int, target_cols: int) -> List[float]:
+    if rows == target_rows and cols == target_cols:
+        return vals
+    out = [0.0] * (target_rows * target_cols)
+    copy_r = min(rows, target_rows)
+    copy_c = min(cols, target_cols)
+    for r in range(copy_r):
+        src_off = r * cols
+        dst_off = r * target_cols
+        out[dst_off : dst_off + copy_c] = vals[src_off : src_off + copy_c]
+    return out
+
+
+def pad_vec(vals: List[float], target_dim: int, fill: float = 0.0) -> List[float]:
+    if len(vals) >= target_dim:
+        return vals[:target_dim]
+    return vals + [fill] * (target_dim - len(vals))
+
+
+def expand_gqa_rows(vals: List[float], kv_rows: int, cols: int, q_rows: int) -> List[float]:
+    """Expands Grouped-Query Attention (GQA) K/V projection rows from kv_rows to q_rows."""
+    if kv_rows == q_rows:
+        return vals
+    if q_rows % kv_rows != 0:
+        raise ValueError(f"GQA q_rows {q_rows} not divisible by kv_rows {kv_rows}")
+    rep = q_rows // kv_rows
+    out: List[float] = []
+    for r in range(kv_rows):
+        row = vals[r * cols : (r + 1) * cols]
+        for _ in range(rep):
+            out.extend(row)
+    return out
+
+
 def compile_hf_llama_safetensors_to_noe(
-    sf_path: str, name: str, kv_cap: int = 32, max_seq: int = 64
+    sf_path: str, name: str, kv_cap: int = 32, max_seq: int = 64, vocab_limit: int = 0
 ) -> Tuple[bytes, str, str]:
     """
-    Compiles standard HuggingFace LlamaForCausalLM / Qwen2ForCausalLM tensor keys:
-      - model.embed_tokens.weight                   : [V, D]
-      - model.layers.0.input_layernorm.weight       : [D]
-      - model.layers.0.self_attn.{q,k,v,o}_proj.weight : [D, D] -> Q8_B32
-      - model.layers.0.post_attention_layernorm.weight : [D]
-      - model.layers.0.mlp.{gate,up,down}_proj.weight  : [I, D] / [D, I] -> Q8_B32
-      - model.norm.weight                           : [D]
-      - lm_head.weight                              : [V, D] -> Q4_B32
-    into a pure-integer SPEC-002 Causal Transformer (RoPE + KV Ring + SwiGLU) .noe binary!
+    Compiles multi-layer HuggingFace LlamaForCausalLM / Qwen2ForCausalLM Safetensors
+    checkpoints (supporting arbitrary layer counts model.layers.0..L-1, GQA head
+    expansion, and automatic 32-lane block padding) into a pure-integer SPEC-002
+    Causal Transformer (RoPE + per-layer KV Ring + SwiGLU + Q8/Q4) .noe binary!
     """
     st = read_safetensors(sf_path)
     emb_shape, emb_vals = st["model.embed_tokens.weight"]
-    V, D = emb_shape[0], emb_shape[1]
-    gate_shape, gate_vals = st["model.layers.0.mlp.gate_proj.weight"]
-    I_dim = gate_shape[0]
+    raw_V, raw_D = emb_shape[0], emb_shape[1]
+    V = raw_V if (vocab_limit <= 0 or vocab_limit >= raw_V) else vocab_limit
+    D = pad32(raw_D)
 
-    t_embed = (V, D, [sdk.quantize_q16(v) for v in emb_vals])
-    t_in_norm = (1, D, [sdk.quantize_q16(v) for v in st["model.layers.0.input_layernorm.weight"][1]])
-    t_wq = quantize_matrix_q8_b32(D, D, st["model.layers.0.self_attn.q_proj.weight"][1])
-    t_wk = quantize_matrix_q8_b32(D, D, st["model.layers.0.self_attn.k_proj.weight"][1])
-    t_wv = quantize_matrix_q8_b32(D, D, st["model.layers.0.self_attn.v_proj.weight"][1])
-    t_wo = quantize_matrix_q8_b32(D, D, st["model.layers.0.self_attn.o_proj.weight"][1])
-    t_rope = build_rope_table_q16(max_seq, D)
-    t_post_norm = (1, D, [sdk.quantize_q16(v) for v in st["model.layers.0.post_attention_layernorm.weight"][1]])
-    t_wgate = quantize_matrix_q8_b32(I_dim, D, gate_vals)
-    t_wup = quantize_matrix_q8_b32(I_dim, D, st["model.layers.0.mlp.up_proj.weight"][1])
-    t_wdown = quantize_matrix_q8_b32(D, I_dim, st["model.layers.0.mlp.down_proj.weight"][1])
-    t_final_norm = (1, D, [sdk.quantize_q16(v) for v in st["model.norm.weight"][1]])
-    t_head_q4 = quantize_matrix_q4_b32(V, D, st["lm_head.weight"][1])
+    # Auto-detect number of Transformer layers (model.layers.0 .. L-1)
+    num_layers = 0
+    while f"model.layers.{num_layers}.input_layernorm.weight" in st:
+        num_layers += 1
+    if num_layers == 0:
+        raise ValueError("no model.layers.0 found in safetensors checkpoint")
 
-    inv_sqrt_d = sdk.quantize_q16(1.0 / math.sqrt(float(D)))
+    gate0_shape, _ = st["model.layers.0.mlp.gate_proj.weight"]
+    raw_I = gate0_shape[0]
+    I_dim = pad32(raw_I)
 
-    # Registers:
+    tensors: List[Tuple[int, int, List[int]]] = []
+    def add_tensor(t: Tuple[int, int, List[int]]) -> int:
+        idx = len(tensors)
+        tensors.append(t)
+        return idx
+
+    emb_padded = pad_matrix_rows_cols(emb_vals[: V * raw_D], V, raw_D, V, D)
+    w_embed = add_tensor((V, D, [sdk.quantize_q16(v) for v in emb_padded]))
+    w_rope = add_tensor(build_rope_table_q16(max_seq, D))
+
+    # Fixed working registers:
     #  r0: x (D), r1: norm (D), r2: Q (D), r3: K (D), r4: V (D),
-    #  r5: K_ring (kv_cap*D), r6: V_ring (kv_cap*D),
-    #  r7: attn/o scratch (D), r8: mlp_gate (I_dim), r9: mlp_up (I_dim), r10: logits (V)
+    #  r5: attn/o scratch (D), r6: mlp_gate (I_dim), r7: mlp_up (I_dim), r8: logits (V)
+    # Per-layer persistent KV rings start at r9:
+    #  layer l -> k_ring = 9 + 2*l, v_ring = 10 + 2*l
+    reg_dims = [D, D, D, D, D, D, I_dim, I_dim, V]
+    state_regs: List[int] = []
+    for l in range(num_layers):
+        k_reg = len(reg_dims)
+        reg_dims.append(kv_cap * D)
+        v_reg = len(reg_dims)
+        reg_dims.append(kv_cap * D)
+        state_regs.extend([k_reg, v_reg])
+
+    inv_sqrt_d = sdk.quantize_q16(1.0 / math.sqrt(float(raw_D)))
+    insts: List[Tuple[int, int, int, int, int, int, int, int]] = [
+        (sdk.OP_EMBED_LOOKUP, 0, 0, 0, w_embed, 0, 0, 0),
+    ]
+
+    for l in range(num_layers):
+        pfx = f"model.layers.{l}"
+        k_ring_reg = 9 + 2 * l
+        v_ring_reg = 10 + 2 * l
+
+        in_norm = pad_vec(st[f"{pfx}.input_layernorm.weight"][1], D, fill=1.0)
+        w_in_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in in_norm]))
+
+        q_sh, q_v = st[f"{pfx}.self_attn.q_proj.weight"]
+        k_sh, k_v = st[f"{pfx}.self_attn.k_proj.weight"]
+        v_sh, v_v = st[f"{pfx}.self_attn.v_proj.weight"]
+        o_sh, o_v = st[f"{pfx}.self_attn.o_proj.weight"]
+
+        k_exp = expand_gqa_rows(k_v, k_sh[0], k_sh[1], q_sh[0])
+        v_exp = expand_gqa_rows(v_v, v_sh[0], v_sh[1], q_sh[0])
+
+        w_q = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(q_v, q_sh[0], q_sh[1], D, D)))
+        w_k = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(k_exp, q_sh[0], k_sh[1], D, D)))
+        w_v = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(v_exp, q_sh[0], v_sh[1], D, D)))
+        w_o = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(o_v, o_sh[0], o_sh[1], D, D)))
+
+        post_norm = pad_vec(st[f"{pfx}.post_attention_layernorm.weight"][1], D, fill=1.0)
+        w_post_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in post_norm]))
+
+        g_sh, g_v = st[f"{pfx}.mlp.gate_proj.weight"]
+        u_sh, u_v = st[f"{pfx}.mlp.up_proj.weight"]
+        d_sh, d_v = st[f"{pfx}.mlp.down_proj.weight"]
+        w_gate = add_tensor(quantize_matrix_q8_b32(I_dim, D, pad_matrix_rows_cols(g_v, g_sh[0], g_sh[1], I_dim, D)))
+        w_up = add_tensor(quantize_matrix_q8_b32(I_dim, D, pad_matrix_rows_cols(u_v, u_sh[0], u_sh[1], I_dim, D)))
+        w_down = add_tensor(quantize_matrix_q8_b32(D, I_dim, pad_matrix_rows_cols(d_v, d_sh[0], d_sh[1], D, I_dim)))
+
+        insts.extend([
+            (OP_RMS_NORM_Q16,    1, 0, 0, w_in_norm, 1, 0, 0),
+            (OP_QMATVEC_Q8,      2, 1, 0, w_q, 0, 0, 0),
+            (OP_ROPE_Q16,        2, 2, 0, w_rope, 0, 0, 0),
+            (OP_QMATVEC_Q8,      3, 1, 0, w_k, 0, 0, 0),
+            (OP_ROPE_Q16,        3, 3, 0, w_rope, 0, 0, 0),
+            (OP_RING_WRITE,      k_ring_reg, 3, 0, 0, 0, 0, 0),
+            (OP_QMATVEC_Q8,      4, 1, 0, w_v, 0, 0, 0),
+            (OP_RING_WRITE,      v_ring_reg, 4, 0, 0, 0, 0, 0),
+            (OP_CAUSAL_ATTN_Q16, 5, 2, k_ring_reg, 0, v_ring_reg, inv_sqrt_d, 0),
+            (OP_QMATVEC_Q8,      5, 5, 0, w_o, 0, 0, 0),
+            (sdk.OP_VEC_ADD,     0, 0, 5, 0, 0, 0, 0),
+            (OP_RMS_NORM_Q16,    1, 0, 0, w_post_norm, 1, 0, 0),
+            (OP_QMATVEC_Q8,      6, 1, 0, w_gate, 0, 0, 0),
+            (OP_SILU_LUT,        6, 0, 0, 0, 0, 0, 0),
+            (OP_QMATVEC_Q8,      7, 1, 0, w_up, 0, 0, 0),
+            (sdk.OP_VEC_MUL,     6, 6, 7, 0, 0, 0, 0),
+            (OP_QMATVEC_Q8,      5, 6, 0, w_down, 0, 0, 0),
+            (sdk.OP_VEC_ADD,     0, 0, 5, 0, 0, 0, 0),
+        ])
+
+    final_norm = pad_vec(st["model.norm.weight"][1], D, fill=1.0)
+    w_final_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in final_norm]))
+
+    if "lm_head.weight" in st:
+        h_sh, h_v = st["lm_head.weight"]
+        head_padded = pad_matrix_rows_cols(h_v[: V * h_sh[1]], V, h_sh[1], V, D)
+    else:
+        # Tied embeddings (e.g. SmolLM / Qwen tied lm_head)
+        head_padded = emb_padded
+    w_head_q4 = add_tensor(quantize_matrix_q4_b32(V, D, head_padded))
+
+    insts.extend([
+        (OP_RMS_NORM_Q16, 1, 0, 0, w_final_norm, 1, 0, 0),
+        (OP_QMATVEC_Q4,   8, 1, 0, w_head_q4, 0, 0, 0),
+    ])
+
     prog = sdk.encode_program(
         vocab_size=V,
-        reg_dims=[D, D, D, D, D, kv_cap * D, kv_cap * D, D, I_dim, I_dim, V],
-        state_regs=[5, 6],
-        output_reg=10,
-        instructions=[
-            (sdk.OP_EMBED_LOOKUP, 0, 0, 0, 0, 0, 0, 0),
-            (OP_RMS_NORM_Q16,     1, 0, 0, 1, 1, 0, 0),
-            (OP_QMATVEC_Q8,       2, 1, 0, 2, 0, 0, 0),           # Q
-            (OP_ROPE_Q16,         2, 2, 0, 6, 0, 0, 0),           # RoPE(Q)
-            (OP_QMATVEC_Q8,       3, 1, 0, 3, 0, 0, 0),           # K
-            (OP_ROPE_Q16,         3, 3, 0, 6, 0, 0, 0),           # RoPE(K)
-            (OP_RING_WRITE,       5, 3, 0, 0, 0, 0, 0),           # K ring write
-            (OP_QMATVEC_Q8,       4, 1, 0, 4, 0, 0, 0),           # V
-            (OP_RING_WRITE,       6, 4, 0, 0, 0, 0, 0),           # V ring write
-            (OP_CAUSAL_ATTN_Q16,  7, 2, 5, 0, 6, inv_sqrt_d, 0),  # Causal Attention
-            (OP_QMATVEC_Q8,       7, 7, 0, 5, 0, 0, 0),           # o_proj
-            (sdk.OP_VEC_ADD,      0, 0, 7, 0, 0, 0, 0),           # Attention residual
-            (OP_RMS_NORM_Q16,     1, 0, 0, 7, 1, 0, 0),           # post_attn_norm
-            (OP_QMATVEC_Q8,       8, 1, 0, 8, 0, 0, 0),           # gate_proj
-            (OP_SILU_LUT,         8, 0, 0, 0, 0, 0, 0),           # SiLU(gate)
-            (OP_QMATVEC_Q8,       9, 1, 0, 9, 0, 0, 0),           # up_proj
-            (sdk.OP_VEC_MUL,      8, 8, 9, 0, 0, 0, 0),           # SwiGLU
-            (OP_QMATVEC_Q8,       7, 8, 0, 10, 0, 0, 0),          # down_proj
-            (sdk.OP_VEC_ADD,      0, 0, 7, 0, 0, 0, 0),           # MLP residual
-            (OP_RMS_NORM_Q16,     1, 0, 0, 11, 1, 0, 0),          # final_norm
-            (OP_QMATVEC_Q4,      10, 1, 0, 12, 0, 0, 0),          # Q4 lm_head
-        ],
+        reg_dims=reg_dims,
+        state_regs=state_regs,
+        output_reg=8,
+        instructions=insts,
     )
-    tensors = [
-        t_embed, t_in_norm, t_wq, t_wk, t_wv, t_wo, t_rope,
-        t_post_norm, t_wgate, t_wup, t_wdown, t_final_norm, t_head_q4,
-    ]
     return sdk.encode_brain_noe(name, prog, tensors)
 
 
@@ -326,6 +421,7 @@ def main():
     ap.add_argument("--out", help="Output .noe brain file")
     ap.add_argument("--arch", choices=["ssm", "llama"], default="llama", help="Target SPEC-002 graph lowering (llama or ssm)")
     ap.add_argument("--name", default="HF-Llama-SPEC002-Q8Q4", help="Brain name inside .noe")
+    ap.add_argument("--vocab-limit", type=int, default=0, help="Optional vocab truncation (e.g. 256 for byte-level TierDesktop)")
     ap.add_argument("--demo-export", help="Synthesize a valid .safetensors, compile to SPEC-002 .noe, and write to path")
     args = ap.parse_args()
 
@@ -333,7 +429,7 @@ def main():
         tmp_sf = args.demo_export + ".safetensors"
         if args.arch == "llama":
             build_demo_llama_safetensors(tmp_sf, vocab=256, dim=32, inter=64)
-            noe, arch_h, w_root = compile_hf_llama_safetensors_to_noe(tmp_sf, args.name)
+            noe, arch_h, w_root = compile_hf_llama_safetensors_to_noe(tmp_sf, args.name, vocab_limit=args.vocab_limit)
         else:
             build_demo_safetensors(tmp_sf, vocab=256, dim=32)
             noe, arch_h, w_root = compile_hf_safetensors_to_noe(tmp_sf, args.name)
@@ -352,7 +448,7 @@ def main():
         ap.error("Provide either --demo-export <out.noe> or both --safetensors and --out")
 
     if args.arch == "llama":
-        noe, arch_h, w_root = compile_hf_llama_safetensors_to_noe(args.safetensors, args.name)
+        noe, arch_h, w_root = compile_hf_llama_safetensors_to_noe(args.safetensors, args.name, vocab_limit=args.vocab_limit)
     else:
         noe, arch_h, w_root = compile_hf_safetensors_to_noe(args.safetensors, args.name)
     with open(args.out, "wb") as f:
