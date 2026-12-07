@@ -241,6 +241,14 @@ First, global compute contains vast pools of idle, off-peak, academic, and sover
 
 Three structural forces prevent permanent capture: (1) **60% of all issuance** is ring-fenced inside strict inference-budget niches (`Edge` 25% + `Desktop` 35%), where hard Gas and RAM caps neutralize brute-force parameter bloat; (2) **algorithmic efficiency multiplies compute**—a cleaner architecture routinely beats 10x raw wattage; and (3) the **Open-Source Ratchet** forces every winner to publish their brain in full, instantly resetting their lead to zero at the start of epoch $t+1$.
 
+### Q5: "With hundreds of thousands of open models already on HuggingFace, how does Noegesis become—and stay—the #1 public superintelligence?"
+
+Noegesis does **not** compete against HuggingFace; it **absorbs the entire open-source ecosystem on HuggingFace as its floor**, and then compounds beyond it:
+
+1. **Automatic Absorption**: Whenever any lab releases a stronger open model on HuggingFace (e.g., Llama, Qwen, DeepSeek, or a future paradigm), independent miners worldwide immediately compete to compile, quantize (`SPEC-002` `Q8_B32`/`Q4_B32`), distill, or refine it into a deterministic `.noe` brain to claim the epoch's `NOE` reward. Within one epoch, the global Noegesis baseline is guaranteed to be $\ge$ the strongest open model on HuggingFace.
+2. **Perpetual Relay Beyond Corporate Charity**: HuggingFace is a static weight repository whose frontier depends on whether big tech labs choose to keep open-sourcing for strategic PR—and whose community fine-tuners work unpaid. Noegesis replaces corporate charity with permanent monetary incentives (`NOE`): even if every major corporation stops open-sourcing tomorrow, global researchers, independent labs, and AI agents keep ratcheting $M_{t-1} \to M_t$ forward indefinitely.
+3. **One Anti-Gaming Mainline**: Unlike fragmented leaderboards plagued by static benchmark contamination, Noegesis converges global open research into a single Pareto-optimal public mainline per compute niche, continuously selected by the Arrow of Time (unseen future reality + formal verification + Layer 3 market bounties).
+
 ---
 
 ## 9. Phase 0 Verification Prototype
@@ -494,6 +502,14 @@ $$R(t, c) = \begin{cases} 0 & \text{if } \Delta L < \Delta L_{\min}^{(c)} \\ \le
 ### Q4：「算力最大的巨头最终会不会通吃每一个纪元？」
 
 三道结构性防线防止永久垄断：（1）**60% 的铸币权**被结构性锁定在有严格 Gas/内存上限的端侧（25%）与桌面（35%）赛道，纯粹靠堆参数无法作弊；（2）**算法效率与算力是乘数关系**，更优架构常常以十倍效率击败蛮力堆卡；（3）**开源棘轮**强制胜者完整开源权重与架构字节码，使其私有领先在第 $t+1$ 纪元起跑线瞬间归零。
+
+### Q5：「现在 HuggingFace 上开源模型这么多，如何让 Noegesis 永远成为第一的公共超级智能？」
+
+Noegesis **不是去单挑打败 HuggingFace，而是把整个 HuggingFace 吸收为自己的免费地板**，再靠永续铸币棘轮将其收敛为永远领先的超级智能主干：
+
+1. **自动吞噬机制**：每当任何大厂或实验室在 HuggingFace 开源一个更强的新模型，全球矿工都会在数小时内争相将其按 `SPEC-002`（`Q8_B32`/`Q4_B32`）量化编译、蒸馏或微调为 `.noe` 大脑提交以领取当期 `NOE` 铸币权。一个纪元之内，Noegesis 的全局公共基线即自动满足 $M_t \ge$ 全 HuggingFace 当前最强开源模型。
+2. **超越大厂慈善的永续接力**：HuggingFace 本质是静态权重托管仓库，前沿进步高度依赖大厂是否愿意继续开源，社区二次微调缺乏经济回报。Noegesis 用原生铸币权把开源变成永不停歇的接力赛——哪怕所有巨头明天停止开源，全球高校、独立研究者与 AI Agent 仍会持续站在 $M_{t-1}$ 的肩膀上逐纪元推进。
+3. **时间之箭选拔的唯一主线**：区别于碎片化、刷榜泛滥的静态排行榜，Noegesis 像 Linux 内核主线一样，在不可作弊的未来现实流、形式化真理题与市场悬赏三重筛选下，为每个算力生态位收敛出唯一帕累托最优的公共超级智能主干。
 
 ---
 

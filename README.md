@@ -33,7 +33,8 @@ noegesis/
 ├── WHITEPAPER.md                       # Bilingual whitepaper draft (v0.1, English + 中文)
 ├── site/                               # Zero-dependency interactive bilingual web whitepaper (noegesis.com)
 ├── spec/
-│   └── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec
+│   ├── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec (Phase 0)
+│   └── SPEC-002-TENSOR-ISA.md          # Block-quantized INT8/INT4 ISA & HuggingFace -> .noe bridge (Phase 1)
 ├── crypto/                             # [Phase 0] Zero-dep FIPS 204 ML-DSA-65 & Commit-Reveal
 ├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
@@ -51,7 +52,8 @@ noegesis/
 ## Documents
 
 - **Whitepaper (v0.1, Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
-- **Deterministic VM Specification**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
+- **Deterministic VM Specification (Phase 0)**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
+- **Block-Quantized Tensor ISA & HF Bridge (Phase 1)**: [spec/SPEC-002-TENSOR-ISA.md](spec/SPEC-002-TENSOR-ISA.md)
 
 ## Quick Start (Phase 0 Prototype)
 
