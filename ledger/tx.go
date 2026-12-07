@@ -55,6 +55,7 @@ var (
 	ErrTxWindowClosed       = errors.New("ledger: transaction outside valid epoch height window")
 	ErrInvalidBlock         = errors.New("ledger: invalid block header or signature")
 	ErrChainLinkBroken      = errors.New("ledger: block prev hash or height mismatch")
+	ErrStateRootMismatch    = errors.New("ledger: independently replayed state/baseline root disagrees with block header")
 	ErrMissingExamProvider  = errors.New("ledger: chain requires ExamProvider for H_exam")
 	ErrInvalidEpochSchedule = errors.New("ledger: epoch schedule windows must be > 0")
 )

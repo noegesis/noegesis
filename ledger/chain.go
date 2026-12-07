@@ -250,6 +250,96 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 	return blk, nil
 }
 
+// ApplyBlock independently verifies and replays a block received from a remote
+// peer. It checks height/PrevHash linkage, ML-DSA-65 proposer signature, TxRoot,
+// replays every transaction and slow-layer epoch transition locally, and asserts
+// bit-exact equality of StateRoot, BaselineArchHash, and BaselineWeightRoot.
+func (c *Chain) ApplyBlock(blk *Block) error {
+	if blk == nil {
+		return ErrInvalidBlock
+	}
+	expectedHeight := c.Height() + 1
+	if blk.Header.Height != expectedHeight {
+		return fmt.Errorf("%w: got height %d, want %d", ErrChainLinkBroken, blk.Header.Height, expectedHeight)
+	}
+	if blk.Header.PrevHash != c.Tip().Hash() {
+		return fmt.Errorf("%w: prev hash mismatch at height %d", ErrChainLinkBroken, expectedHeight)
+	}
+	if ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
+		return fmt.Errorf("%w: proposer address mismatch", ErrInvalidBlock)
+	}
+	if err := ncrypto.Verify(blk.ProposerPubKey, ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
+		return fmt.Errorf("%w: proposer signature: %v", ErrInvalidBlock, err)
+	}
+	if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
+		return fmt.Errorf("%w: tx root mismatch", ErrInvalidBlock)
+	}
+
+	epoch := c.ActiveEpoch.Epoch
+	if blk.Header.Epoch != epoch {
+		return fmt.Errorf("%w: header epoch %d != active epoch %d", ErrInvalidBlock, blk.Header.Epoch, epoch)
+	}
+	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
+
+	for i, tx := range blk.Txs {
+		if err := c.applyTx(tx, expectedHeight, hCommit, hExam, hReveal, hFinal); err != nil {
+			return fmt.Errorf("apply block %d tx %d: %w", expectedHeight, i, err)
+		}
+	}
+
+	if expectedHeight == hReveal {
+		if err := c.ActiveEpoch.RunCanaryScreening(); err != nil {
+			return fmt.Errorf("apply height %d canary screening: %w", expectedHeight, err)
+		}
+		if err := c.ActiveEpoch.RunDeterministicRanking(); err != nil {
+			return fmt.Errorf("apply height %d deterministic ranking: %w", expectedHeight, err)
+		}
+	}
+
+	if expectedHeight == hFinal {
+		summary, err := c.ActiveEpoch.FinalizeRatchetAndMint()
+		if err != nil {
+			return fmt.Errorf("apply height %d finalize ratchet: %w", expectedHeight, err)
+		}
+		c.EpochHistory = append(c.EpochHistory, summary)
+
+		nextEp, err := protocol.NewEpochEngine(epoch+1, c.Policy, c.Ledger, c.ActiveEpoch.Baseline)
+		if err != nil {
+			return fmt.Errorf("apply height %d init epoch %d: %w", expectedHeight, epoch+1, err)
+		}
+		c.ActiveEpoch = nextEp
+	}
+
+	if err := c.Ledger.CheckConservation(); err != nil {
+		return err
+	}
+
+	localStateRoot := c.ComputeStateRoot()
+	if localStateRoot != blk.Header.StateRoot {
+		return fmt.Errorf("%w: local state root %s != header %s", ErrStateRootMismatch, localStateRoot.Short(), blk.Header.StateRoot.Short())
+	}
+	if c.ActiveEpoch.Baseline.ArchHash() != blk.Header.BaselineArchHash {
+		return fmt.Errorf("%w: local baseline arch %s != header %s", ErrStateRootMismatch, c.ActiveEpoch.Baseline.ArchHash().Short(), blk.Header.BaselineArchHash.Short())
+	}
+	if c.ActiveEpoch.Baseline.WeightRoot() != blk.Header.BaselineWeightRoot {
+		return fmt.Errorf("%w: local baseline weight root %s != header %s", ErrStateRootMismatch, c.ActiveEpoch.Baseline.WeightRoot().Short(), blk.Header.BaselineWeightRoot.Short())
+	}
+
+	c.Blocks = append(c.Blocks, blk)
+
+	if expectedHeight == hExam {
+		canary, full, err := c.ExamProvider(epoch, blk.Hash())
+		if err != nil {
+			return fmt.Errorf("apply height %d exam provider: %w", expectedHeight, err)
+		}
+		if err := c.ActiveEpoch.FinalizeFutureReality(blk.Hash(), canary, full); err != nil {
+			return fmt.Errorf("apply height %d finalize future reality: %w", expectedHeight, err)
+		}
+	}
+
+	return nil
+}
+
 func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) error {
 	if err := VerifyTx(tx); err != nil {
 		return err

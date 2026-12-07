@@ -38,6 +38,7 @@ noegesis/
 ├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
 ├── ledger/                             # [Phase 0] Fast-layer post-quantum chain, tx mempool & epoch height clock
+├── p2p/                                # [Phase 0] Zero-dep TCP gossip, .noe brain sync & independent block replay
 ├── node/                               # [Phase 0] Local interactive devnet node, HTTP JSON API & live dashboard
 ├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
 ├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
