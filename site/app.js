@@ -11,6 +11,7 @@
       nav_sec: "反作弊博弈",
       nav_frontier: "未解前沿",
       nav_faq: "核心问答",
+      nav_proto: "实证代码",
       hero_meta: "NOEGESIS.COM · 白皮书 v0.1 草案 · 智能证明 (PoI)",
       hero_title: "Noegesis（智生）：点对点永续进化的超级智能",
       hero_subtitle: "不靠热力学增熵铸币，而靠可验证的信息熵减，把全球算力竞争转化为永不闭源、永远进化的公共超级智能。",
@@ -240,6 +241,29 @@
             "第三，唯一防刷榜主线：区别于刷榜泛滥的静态榜单，Noegesis 像 Linux 内核主线一样，在未来现实流 + 形式化真理 + 市场悬赏的筛选下，为每个算力生态位收敛出唯一帕累托最优的公共超级智能。"
           ]
         }
+      ],
+
+      s9_num: "SECTION 09 · 可运行代码与跨平台实证",
+      s9_title: "零外部依赖 Go 1.27 原型与外部矿工接入",
+      s9_lead: "不空谈愿景——核心密码学、纯整数张量虚拟机、抗量子 BFT、TCP 多节点同步与 HuggingFace/Python 矿工桥接均已在 GitHub 开源并通过 linux/amd64、linux/arm64、darwin/arm64 三平台实跑验证。",
+      proto_curve_cap: "实测开源棘轮曲线（未见后置考卷）：创世均匀分布 8.000 bpb → 外部 Python Kneser-Ney Bigram 5.022 bpb → 站在 M1.noe 肩膀上训练的循环状态空间残差模型 4.433 bpb（1.80x 无损压缩，324 KiB，全纯整数逐 bit 验收）。",
+      proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令",
+      protos: [
+        {
+          tag: "SPEC-001 & 002",
+          title: "纯整数张量 VM 与 Q8/Q4 分块加速",
+          body: "AST 静态门禁强制零浮点；支持 Q16.16、Q8_B32/Q4_B32 分块点积 BDOT32、精确整数 RMSNorm 与 SSM 扫描，以及无预言机 Layer 2 形式化考卷生成器，三平台 CI 黄金向量逐 bit 一致。"
+        },
+        {
+          tag: "BFT & P2P",
+          title: "抗量子 2/3+ BFT 与三节点 TCP 同步",
+          body: "原生 FIPS 204 ML-DSA-65 轮换出块者与 2/3+ 法定多签最终性；零依赖 TCP 分帧同步区块与 .noe 权重，独立节点重放核验 StateRoot 并实时拒绝拜占庭伪造区块。"
+        },
+        {
+          tag: "PYTHON & HF SDK",
+          title: "活体 Studio 与 HuggingFace 编译器",
+          body: "noegesis-node 提供纯整数实时推理与 .noe 权重下载；零依赖 Python SDK 支持 PyTorch/纯 Python 接力训练并可将标准 F32/F16/BF16 .safetensors 直接量化编译为 SPEC-002 .noe。"
+        }
       ]
     },
 
@@ -252,6 +276,7 @@
       nav_sec: "Game Theory",
       nav_frontier: "Open Problems",
       nav_faq: "FAQ",
+      nav_proto: "Prototype",
       hero_meta: "NOEGESIS.COM · WHITEPAPER v0.1 DRAFT · PROOF OF INTELLIGENCE (PoI)",
       hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence",
       hero_subtitle: "Issuing currency not through thermodynamic entropy generation, but through verifiable information-entropy reduction—turning global compute competition into an immortal, open public superintelligence.",
@@ -481,6 +506,29 @@
             "Third, one anti-gaming mainline: rather than fragmented, contaminated static leaderboards, Noegesis converges global research into one Pareto-optimal public mainline per compute niche selected strictly by future reality, formal verification, and market bounties."
           ]
         }
+      ],
+
+      s9_num: "SECTION 09 · Running Code & Empirical Verification",
+      s9_title: "Zero-Dependency Go 1.27 Prototype & External Miner SDK",
+      s9_lead: "Grounded in running code—not vaporware. Eight zero-dependency Go 1.27 packages plus Python/HuggingFace tooling pass continuous bit-exact verification across linux/amd64, linux/arm64, and darwin/arm64.",
+      proto_curve_cap: "Empirical Open-Source Ratchet curve on unseen post-cutoff bytes: Genesis Uniform 8.000 bpb -> External Python Kneser-Ney Bigram 5.022 bpb -> Recurrent State-Space Residual trained on top of M1.noe at 4.433 bpb (1.80x lossless compression, 324 KiB, zero floating-point).",
+      proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start",
+      protos: [
+        {
+          tag: "SPEC-001 & 002",
+          title: "Pure-Integer Tensor VM & Q8/Q4 BDOT32",
+          body: "AST-enforced zero floating-point consensus path supporting Q16.16, block-quantized Q8_B32/Q4_B32 matvec, exact integer RMSNorm, SSM scan, and oracle-free Layer 2 formal exams with locked golden vectors."
+        },
+        {
+          tag: "BFT & P2P",
+          title: "Post-Quantum 2/3+ BFT & 3-Node TCP Sync",
+          body: "Native FIPS 204 ML-DSA-65 rotating proposer and 2/3+ quorum certificates; zero-dep TCP block & .noe weight gossip with independent StateRoot replay and Byzantine forged-block rejection."
+        },
+        {
+          tag: "PYTHON & HF SDK",
+          title: "Superintelligence Studio & Safetensors Bridge",
+          body: "Interactive Studio for live pure-int inference and open .noe downloads; zero-dep Python SDK supports PyTorch/pure-Python ratchet training and compiles F32/F16/BF16 .safetensors directly to SPEC-002 .noe."
+        }
       ]
     }
   };
@@ -593,6 +641,18 @@
         </summary>
         <div class="faq-answer">${item.a.map((p) => `<p>${p}</p>`).join("")}</div>
       </details>`
+      )
+      .join("");
+
+    // Prototype Milestones
+    $("proto-grid").innerHTML = c.protos
+      .map(
+        (p) => `
+      <div class="card">
+        <span class="pill" style="background:var(--accent-soft);color:var(--accent);">${p.tag}</span>
+        <h3>${p.title}</h3>
+        <p>${p.body}</p>
+      </div>`
       )
       .join("");
 

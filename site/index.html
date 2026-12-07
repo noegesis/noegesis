@@ -23,6 +23,7 @@
         <a href="#security" data-i18n="nav_sec">反作弊博弈</a>
         <a href="#frontier" data-i18n="nav_frontier">未解前沿</a>
         <a href="#faq" data-i18n="nav_faq">核心问答</a>
+        <a href="#prototype" data-i18n="nav_proto">实证代码</a>
       </nav>
       <div class="controls">
         <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
@@ -274,6 +275,47 @@
       <h2 data-i18n="s8_title">尖锐质疑与第一性原理问答</h2>
       <p class="lead" data-i18n="s8_lead"></p>
       <div class="faq-list" id="faq-list"></div>
+    </section>
+
+    <!-- 9. VERIFIED ENGINEERING PROTOTYPE & QUICKSTART -->
+    <section id="prototype">
+      <div class="sec-num" data-i18n="s9_num">Section 09 · Running Code &amp; Empirical Verification</div>
+      <h2 data-i18n="s9_title">可运行零依赖原型与外部矿工接入</h2>
+      <p class="lead" data-i18n="s9_lead"></p>
+      <div class="proto-grid" id="proto-grid"></div>
+
+      <div class="diagram-box" style="margin-top:1.25rem;">
+        <svg viewBox="0 0 880 185" width="100%" role="img" aria-label="Verified Real-Corpus Open-Source Ratchet Curve">
+          <line x1="78" y1="30" x2="810" y2="30" stroke="var(--border)" stroke-dasharray="3 3" />
+          <line x1="78" y1="68" x2="810" y2="68" stroke="var(--border)" stroke-dasharray="3 3" />
+          <line x1="78" y1="106" x2="810" y2="106" stroke="var(--border)" stroke-dasharray="3 3" />
+          <line x1="78" y1="144" x2="810" y2="144" stroke="var(--border)" stroke-dasharray="3 3" />
+          <text x="68" y="34" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">8.0 bpb</text>
+          <text x="68" y="72" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">6.5 bpb</text>
+          <text x="68" y="110" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">5.0 bpb</text>
+          <text x="68" y="148" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">3.5 bpb</text>
+          <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="120,30 445,105 770,120" />
+          <circle cx="120" cy="30" r="5" fill="var(--accent)" />
+          <circle cx="445" cy="105" r="5" fill="var(--accent)" />
+          <circle cx="770" cy="120" r="6" fill="var(--ok)" />
+          <text x="120" y="18" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--ink)">Gen 0: 8.000 bpb</text>
+          <text x="120" y="168" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">ByteM0-Uniform (2 KiB)</text>
+          <text x="445" y="92" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--ink)">Gen 1: 5.022 bpb (+2.06M μnat)</text>
+          <text x="445" y="168" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">PythonSDK-KneserNey (258 KiB)</text>
+          <text x="770" y="106" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--ok)">Gen 2: 4.433 bpb (1.80x)</text>
+          <text x="770" y="168" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">PythonSSM-Residual (324 KiB)</text>
+        </svg>
+        <div class="diagram-caption" data-i18n="proto_curve_cap"></div>
+      </div>
+
+      <div class="cli-box">
+        <div class="cli-head" data-i18n="proto_cli_head">Zero-Dependency Go 1.27 + Python 3 Quick Start</div>
+        <pre><code>git clone https://github.com/noegesis/noegesis.git &amp;&amp; cd noegesis
+go test -v -race ./...                                  # 8 Go packages + SPEC-001/002 golden vectors + 3-node TCP &amp; BFT
+go run ./cmd/noegesis-node -addr 127.0.0.1:8090         # Launch Living Open Superintelligence Studio
+python3 sdk/python/train_ssm_miner.py --auto-advance    # Download M_{t-1}.noe -&gt; train SSM -&gt; beat baseline &amp; mint NOE
+python3 sdk/python/hf_to_noe.py --demo-export demo.noe  # Compile HuggingFace Safetensors -&gt; SPEC-002 Q8/Q4 .noe</code></pre>
+      </div>
     </section>
   </main>
 

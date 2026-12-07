@@ -795,6 +795,41 @@ select.lab-select {
   margin-bottom: 0;
 }
 
+/* Prototype Milestones & CLI Box */
+.proto-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+}
+
+.cli-box {
+  margin-top: 1.25rem;
+  background: #14171f;
+  color: #e2e8f0;
+  border-radius: var(--radius);
+  border: 1px solid #262b36;
+  overflow: hidden;
+}
+
+.cli-head {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid #262b36;
+}
+
+.cli-box pre {
+  margin: 0;
+  padding: 0.95rem 1.1rem;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.65;
+}
+
 /* Footer */
 footer {
   border-top: 1px solid var(--border);
@@ -816,7 +851,7 @@ footer a:hover {
 
 /* Responsive */
 @media (max-width: 860px) {
-  .hero-facts, .era-grid, .genes-grid, .stage-grid, .lab-panel, .two-col {
+  .hero-facts, .era-grid, .genes-grid, .stage-grid, .lab-panel, .two-col, .proto-grid {
     grid-template-columns: 1fr;
   }
   .stage-tabs {
