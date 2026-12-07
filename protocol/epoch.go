@@ -9,6 +9,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/storage"
 )
 
 // Stage enumerates the seven sequential stages of a Noegesis evolutionary epoch.
@@ -251,20 +252,23 @@ func VerifyRevealSignature(r *RevealSubmission) error {
 type CandidateStatus string
 
 const (
-	StatusCommitted       CandidateStatus = "COMMITTED"
-	StatusRevealed        CandidateStatus = "REVEALED"
-	StatusNonRevealSlash  CandidateStatus = "SLASHED_NON_REVEAL"
-	StatusCanarySlash     CandidateStatus = "SLASHED_CANARY"
-	StatusFraudSlash      CandidateStatus = "SLASHED_FRAUD"
-	StatusPassedCanary    CandidateStatus = "PASSED_CANARY"
-	StatusWinner          CandidateStatus = "WINNER"
-	StatusHonestRunnerUp  CandidateStatus = "HONEST_NO_WIN"
+	StatusCommitted            CandidateStatus = "COMMITTED"
+	StatusRevealed             CandidateStatus = "REVEALED"
+	StatusNonRevealSlash       CandidateStatus = "SLASHED_NON_REVEAL"
+	StatusDataWithholdingSlash CandidateStatus = "SLASHED_DATA_WITHHOLDING"
+	StatusCanarySlash          CandidateStatus = "SLASHED_CANARY"
+	StatusFraudSlash           CandidateStatus = "SLASHED_FRAUD"
+	StatusPassedCanary         CandidateStatus = "PASSED_CANARY"
+	StatusWinner               CandidateStatus = "WINNER"
+	StatusHonestRunnerUp       CandidateStatus = "HONEST_NO_WIN"
 )
 
 // CandidateRecord tracks a single miner's state through the seven stages.
 type CandidateRecord struct {
 	Commitment       *ncrypto.SignedCommitment
 	Reveal           *RevealSubmission
+	Manifest         *storage.BrainManifest
+	DedupSavedBytes  uint64
 	Status           CandidateStatus
 	Reason           string
 	ActualCanaryLoss int64
@@ -304,6 +308,9 @@ type EpochSummary struct {
 	TotalBurnedInEpoch uint64
 	Challenges         []BisectionResult
 	Ratcheted          bool
+	DedupSavedBytes    uint64
+	GCReclaimedChunks  int
+	GCReclaimedBytes   uint64
 }
 
 // EpochEngine executes the seven-stage deterministic state machine for one epoch.
@@ -314,6 +321,9 @@ type EpochEngine struct {
 	Stage  Stage
 
 	Baseline           *evalvm.Brain
+	BaselineManifest   *storage.BrainManifest
+	DAStore            *storage.CASStore
+	DASSamples         int
 	FutureBlockHash    ncrypto.Hash
 	CanaryExam         *evalvm.Exam
 	FullExam           *evalvm.Exam
@@ -343,6 +353,26 @@ func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *
 		Candidates:       make(map[ncrypto.Address]*CandidateRecord),
 		ProvisionalIndex: -1,
 	}, nil
+}
+
+// EnableDAS attaches a content-addressed tensor store for cross-generation
+// deduplication, Stage 4 Merkle Data Availability Sampling audits, and
+// immediate epoch-end garbage collection of losing/spam candidates.
+func (e *EpochEngine) EnableDAS(store *storage.CASStore, samples int) error {
+	if store == nil {
+		return nil
+	}
+	if samples <= 0 {
+		samples = 4
+	}
+	manifest, _, err := store.PutBrain(e.Baseline)
+	if err != nil {
+		return err
+	}
+	e.DAStore = store
+	e.DASSamples = samples
+	e.BaselineManifest = manifest
+	return nil
 }
 
 // Stage 1: SubmitCommitment anchors a post-quantum signed blind commitment and locks bond B_i.
@@ -430,6 +460,15 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 		return ErrPlagiarismDetected
 	}
 
+	if e.DAStore != nil {
+		manifest, stats, err := e.DAStore.PutBrain(sub.Brain)
+		if err != nil {
+			return err
+		}
+		rec.Manifest = manifest
+		rec.DedupSavedBytes = stats.DedupSavedBytes
+	}
+
 	rec.Reveal = sub
 	rec.Status = StatusRevealed
 	return nil
@@ -467,6 +506,21 @@ func (e *EpochEngine) RunCanaryScreening() error {
 			rec.BondReturned = remainder
 			e.TotalBurnedEpoch += burned
 			continue
+		}
+
+		// Anti-withholding gate: verify randomized Merkle DAS proofs against DAStore
+		// seeded by the unpredictable post-cutoff FutureBlockHash.
+		if e.DAStore != nil && rec.Manifest != nil {
+			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.FutureBlockHash[:], addr[:])
+			if err := storage.RunDASAudit(e.DAStore, rec.Manifest, dasSeed, e.DASSamples); err != nil {
+				burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+				rec.Status = StatusDataWithholdingSlash
+				rec.Reason = fmt.Sprintf("Merkle DAS audit failed: %v", err)
+				rec.BondSlashed = rec.Commitment.Bond
+				rec.BondBurned = burned
+				e.TotalBurnedEpoch += burned
+				continue
+			}
 		}
 
 		res, evalErr := evalvm.Evaluate(rec.Reveal.Brain, e.CanaryExam, e.Policy.Tier)
@@ -731,6 +785,9 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 
 		// Irreversible Open-Source Ratchet: M_t <- M*
 		e.Baseline = winner.Reveal.Brain
+		if winner.Manifest != nil {
+			e.BaselineManifest = winner.Manifest
+		}
 
 		summary.Breakthrough = true
 		summary.WinnerAddr = &addr
@@ -742,14 +799,23 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		summary.Ratcheted = true
 	}
 
-	// Return bonds to all other honest canary-passing miners
+	// Return bonds to all other honest canary-passing miners & tally dedup savings
 	for _, addr := range e.CandidateOrder {
 		rec := e.Candidates[addr]
+		summary.DedupSavedBytes += rec.DedupSavedBytes
 		if rec.Status == StatusPassedCanary {
 			e.Ledger.UnlockBond(addr, rec.Commitment.Bond)
 			rec.Status = StatusHonestRunnerUp
 			rec.BondReturned = rec.Commitment.Bond
 		}
+	}
+
+	// Reclaim all losing/spam tensor chunks immediately at epoch end, keeping ONLY
+	// chunks pinned by the active winning baseline manifest.
+	if e.DAStore != nil && e.BaselineManifest != nil {
+		reclaimedChunks, reclaimedBytes := e.DAStore.GarbageCollect([]*storage.BrainManifest{e.BaselineManifest})
+		summary.GCReclaimedChunks = reclaimedChunks
+		summary.GCReclaimedBytes = reclaimedBytes
 	}
 
 	summary.TotalBurnedInEpoch = e.TotalBurnedEpoch

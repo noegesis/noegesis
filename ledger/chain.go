@@ -9,6 +9,7 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/protocol"
+	"github.com/noegesis/noegesis/storage"
 )
 
 // ExamProvider is invoked strictly when the chain seals height H_exam = H_commit + k,
@@ -29,6 +30,8 @@ type Chain struct {
 	ActiveEpoch  *protocol.EpochEngine
 	EpochHistory []*protocol.EpochSummary
 	ExamProvider ExamProvider
+	DAStore      *storage.CASStore
+	DASSamples   int
 }
 
 // NewChain initializes a Genesis chain at height 0 with the initial open-source
@@ -206,6 +209,11 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 		if err != nil {
 			return nil, fmt.Errorf("height %d init epoch %d: %w", nextHeight, epoch+1, err)
 		}
+		if c.DAStore != nil {
+			if err := nextEp.EnableDAS(c.DAStore, c.DASSamples); err != nil {
+				return nil, fmt.Errorf("height %d enable DAS epoch %d: %w", nextHeight, epoch+1, err)
+			}
+		}
 		c.ActiveEpoch = nextEp
 	}
 
@@ -254,6 +262,14 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 // EnableBFT activates multi-validator rotating-proposer & 2/3+ ML-DSA-65 BFT finality.
 func (c *Chain) EnableBFT(vs *ValidatorSet) {
 	c.Validators = vs
+}
+
+// EnableDAS attaches a persistent content-addressed store to the chain for
+// cross-generation dedup, Merkle DAS anti-withholding audits, and epoch-end GC.
+func (c *Chain) EnableDAS(store *storage.CASStore, samples int) error {
+	c.DAStore = store
+	c.DASSamples = samples
+	return c.ActiveEpoch.EnableDAS(store, samples)
 }
 
 // ProduceBFTBlock seals a block by the scheduled rotating proposer and collects
@@ -374,6 +390,11 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 		nextEp, err := protocol.NewEpochEngine(epoch+1, c.Policy, c.Ledger, c.ActiveEpoch.Baseline)
 		if err != nil {
 			return fmt.Errorf("apply height %d init epoch %d: %w", expectedHeight, epoch+1, err)
+		}
+		if c.DAStore != nil {
+			if err := nextEp.EnableDAS(c.DAStore, c.DASSamples); err != nil {
+				return fmt.Errorf("apply height %d enable DAS epoch %d: %w", expectedHeight, epoch+1, err)
+			}
 		}
 		c.ActiveEpoch = nextEp
 	}

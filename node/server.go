@@ -13,6 +13,7 @@ import (
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
+	"github.com/noegesis/noegesis/storage"
 )
 
 // StatusResponse is returned by GET /api/status.
@@ -39,6 +40,8 @@ type StatusResponse struct {
 	TotalMintedNOE      float64 `json:"total_minted_noe"`
 	TotalBurnedNOE      float64 `json:"total_burned_noe"`
 	RemainingReserveNOE float64 `json:"remaining_reserve_noe"`
+	StorageChunks       int     `json:"storage_chunks"`
+	StorageBytes        uint64  `json:"storage_bytes"`
 	ChainVerified       bool    `json:"chain_verified"`
 }
 
@@ -79,6 +82,10 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /api/brain/download", n.handleBrainDownload)
 	mux.HandleFunc("POST /api/brain/infer", n.handleBrainInfer)
 	mux.HandleFunc("GET /api/exam/current", n.handleExamCurrent)
+
+	// Content-addressed Storage & Merkle DAS Audit APIs
+	mux.HandleFunc("GET /api/storage/stats", n.handleStorageStats)
+	mux.HandleFunc("GET /api/storage/proof", n.handleStorageProof)
 
 	// Open External Miner & Training APIs
 	mux.HandleFunc("POST /api/miner/commit", n.handleMinerCommit)
@@ -146,7 +153,88 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		TotalMintedNOE:      noetsToNOE(n.Chain.Ledger.TotalMinted),
 		TotalBurnedNOE:      noetsToNOE(n.Chain.Ledger.TotalBurned),
 		RemainingReserveNOE: noetsToNOE(n.Chain.Ledger.RemainingReserve()),
+		StorageChunks:       n.Store.ChunkCount(),
+		StorageBytes:        n.Store.TotalBytes(),
 		ChainVerified:       verified,
+	})
+}
+
+func (n *DevnetNode) handleStorageStats(w http.ResponseWriter, _ *http.Request) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	var totalDedupSaved, totalGCBytes uint64
+	var totalGCChunks int
+	for _, s := range n.Chain.EpochHistory {
+		totalDedupSaved += s.DedupSavedBytes
+		totalGCBytes += s.GCReclaimedBytes
+		totalGCChunks += s.GCReclaimedChunks
+	}
+
+	m := n.Chain.ActiveEpoch.BaselineManifest
+	var chunkRoot string
+	var chunkHashes []string
+	if m != nil {
+		chunkRoot = m.ChunkMerkleRoot.Hex()
+		chunkHashes = make([]string, len(m.ChunkHashes))
+		for i, h := range m.ChunkHashes {
+			chunkHashes[i] = h.Hex()
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"live_chunks":             n.Store.ChunkCount(),
+		"live_bytes":              n.Store.TotalBytes(),
+		"baseline_chunk_root":     chunkRoot,
+		"baseline_chunk_hashes":   chunkHashes,
+		"cumulative_dedup_bytes":  totalDedupSaved,
+		"cumulative_gc_chunks":    totalGCChunks,
+		"cumulative_gc_bytes":     totalGCBytes,
+		"das_samples_per_epoch":   n.Chain.DASSamples,
+	})
+}
+
+func (n *DevnetNode) handleStorageProof(w http.ResponseWriter, r *http.Request) {
+	idx := 0
+	if q := r.URL.Query().Get("index"); q != "" {
+		parsed, err := strconv.Atoi(q)
+		if err != nil || parsed < 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid chunk index"))
+			return
+		}
+		idx = parsed
+	}
+
+	n.mu.RLock()
+	m := n.Chain.ActiveEpoch.BaselineManifest
+	if m == nil {
+		n.mu.RUnlock()
+		writeErr(w, http.StatusNotFound, errors.New("baseline manifest unavailable"))
+		return
+	}
+	cp, err := n.Store.ProveChunk(m, idx)
+	chunkRoot := m.ChunkMerkleRoot
+	n.mu.RUnlock()
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+
+	verified := storage.VerifyChunkProof(chunkRoot, cp)
+	siblings := make([]string, len(cp.Proof.Siblings))
+	for i, s := range cp.Proof.Siblings {
+		siblings[i] = s.Hex()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"chunk_index":       cp.Index,
+		"chunk_merkle_root": chunkRoot.Hex(),
+		"chunk_hash":        storage.HashTensorContent(cp.Tensor).Hex(),
+		"rows":              cp.Tensor.Rows,
+		"cols":              cp.Tensor.Cols,
+		"values_count":      len(cp.Tensor.Values),
+		"merkle_siblings":   siblings,
+		"verified":          verified,
 	})
 }
 

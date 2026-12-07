@@ -168,6 +168,19 @@ func (s *CASStore) GetBrain(m *BrainManifest) (*evalvm.Brain, error) {
 	return brain, nil
 }
 
+// GetChunk fetches a single immutable content-addressed WeightTensor copy by hash.
+func (s *CASStore) GetChunk(h ncrypto.Hash) (evalvm.WeightTensor, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, ok := s.chunks[h]
+	if !ok {
+		return evalvm.WeightTensor{}, false
+	}
+	cpVals := make([]int32, len(t.Values))
+	copy(cpVals, t.Values)
+	return evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Values: cpVals}, true
+}
+
 // DeleteChunk removes a single chunk (used in tests to simulate a Data Withholding attack).
 func (s *CASStore) DeleteChunk(h ncrypto.Hash) {
 	s.mu.Lock()

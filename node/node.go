@@ -16,6 +16,7 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
+	"github.com/noegesis/noegesis/storage"
 )
 
 const DefaultBaseFee uint64 = 1_000 // 1,000 noets burned per fast-layer tx
@@ -66,6 +67,9 @@ type DevnetNode struct {
 	// Latest post-cutoff exams keyed by epoch (populated strictly at H_exam)
 	CanaryExams map[uint64]*evalvm.Exam
 	FullExams   map[uint64]*evalvm.Exam
+
+	// Content-addressed tensor store with cross-gen dedup, Merkle DAS & epoch GC
+	Store *storage.CASStore
 
 	// Evolutionary lineage of permanently open-sourced brains
 	Lineage []BrainGeneration
@@ -213,7 +217,12 @@ func NewDevnetNode() (*DevnetNode, error) {
 	if err != nil {
 		return nil, err
 	}
+	cas := storage.NewCASStore()
+	if err := chain.EnableDAS(cas, 4); err != nil {
+		return nil, err
+	}
 	node.Chain = chain
+	node.Store = cas
 	return node, nil
 }
 

@@ -153,6 +153,17 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	if len(lineage) != 3 {
 		t.Fatalf("expected 3 generations in lineage (Gen0, Gen1, Gen2), got %d", len(lineage))
 	}
-	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f",
-		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2)
+
+	// 6. Verify content-addressed storage stats, epoch GC, and live Merkle DAS proof API
+	stStats := getJSON[map[string]any](t, srv.URL+"/api/storage/stats")
+	if stStats["live_chunks"].(float64) < 1 || stStats["cumulative_gc_chunks"].(float64) < 1 {
+		t.Fatalf("expected active CAS chunks and reclaimed GC chunks across epochs, got %+v", stStats)
+	}
+	proof := getJSON[map[string]any](t, srv.URL+"/api/storage/proof?index=0")
+	if !proof["verified"].(bool) {
+		t.Fatalf("expected live Merkle DAS chunk proof verified=true, got %+v", proof)
+	}
+
+	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f | CAS live=%v chunks, GC reclaimed=%v chunks",
+		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2, stStats["live_chunks"], stStats["cumulative_gc_chunks"])
 }
