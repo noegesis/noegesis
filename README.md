@@ -39,10 +39,10 @@ noegesis/
 ├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
 ├── ledger/                             # [Phase 0] Fast-layer post-quantum chain, tx mempool & epoch height clock
-├── p2p/                                # [Phase 0] Zero-dep TCP gossip, .noe brain sync & independent block replay
+├── p2p/                                # [Phase 0] Zero-dep TCP gossip, delta tensor chunk sync & independent block replay
 ├── storage/                            # [Phase 1] Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & Merkle DAS audit
 ├── node/                               # [Phase 0] Living Superintelligence Studio, live inference & open miner HTTP APIs
-├── sdk/python/                         # [Phase 0] Zero-dep Python external miner SDK (.noe exporter, SSM ratchet & HF .safetensors compiler)
+├── sdk/python/                         # [Phase 0] Zero-dep Python external miner SDK (autonomous RSI agent, SSM ratchet & HF .safetensors compiler)
 ├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
 ├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
 ├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
@@ -67,6 +67,7 @@ go run ./cmd/noegesis-sim
 go run ./cmd/noegesis-miner -train WHITEPAPER.md -eval spec/SPEC-001-DETERMINISTIC-VM.md
 go run ./cmd/noegesis-node -addr 127.0.0.1:8090
 python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --auto-advance
+python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
 ```
 
 ## License
