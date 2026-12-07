@@ -24,7 +24,7 @@ const dashboardHTML = `<!DOCTYPE html>
   .card { background: var(--elev); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.2rem; }
   .k { font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase; color: var(--muted); }
   .v { font-family: var(--mono); font-size: 1.2rem; font-weight: 700; margin-top: 0.25rem; }
-  .sub { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem; word-break: break-all; }
+  .sub { font-family: var(--mono); font-size: 0.74rem; color: var(--muted); margin-top: 0.2rem; overflow-wrap: break-word; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 0.65rem; }
   button { font-family: var(--mono); font-size: 0.78rem; padding: 0.45rem 0.8rem; border-radius: 5px; border: 1px solid var(--border); background: var(--elev); color: var(--ink); cursor: pointer; }
   button:hover { border-color: var(--accent); color: var(--accent); }
@@ -32,7 +32,7 @@ const dashboardHTML = `<!DOCTYPE html>
   button.primary:hover { opacity: 0.92; color: #fff; }
   table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 0.78rem; }
   th, td { text-align: left; padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-size: 0.7rem; text-transform: uppercase; }
+  th { color: var(--muted); font-size: 0.72rem; letter-spacing: 0.03em; }
   #log { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); margin-top: 0.6rem; min-height: 1.2rem; }
   @media (max-width: 820px) { .grid-4, .grid-2 { grid-template-columns: 1fr; } }
 </style>
