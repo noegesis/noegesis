@@ -334,3 +334,129 @@ func SSMScanStep(hPrev, decay, inGate, x []int32) ([]int32, error) {
 	}
 	return out, nil
 }
+
+// SiLUQ16 computes exact pure-integer SiLU(x) = x / (1 + exp(-x)) using SPEC-001
+// ExpQ16 across the full int32 domain (zero floats, zero lookup table bloat).
+func SiLUQ16(x int32) int32 {
+	if x >= 0 {
+		eNeg := int64(ExpQ16(-int64(x)))
+		sigQ16 := (Scale64 << FracBits) / (Scale64 + eNeg)
+		return QMul(x, Sat32(sigQ16))
+	}
+	ePos := int64(ExpQ16(int64(x)))
+	sigQ16 := (ePos << FracBits) / (Scale64 + ePos)
+	return QMul(x, Sat32(sigQ16))
+}
+
+// ApplyRoPEQ16 applies rotary position phase pairs (x[2k], x[2k+1]) using a
+// canonical interleaved Q16.16 [cos_0, sin_0, cos_1, sin_1, ...] row at pos.
+func ApplyRoPEQ16(dst, src, cosSinRow []int32) {
+	for i := 0; i+1 < len(src); i += 2 {
+		c := cosSinRow[i]
+		s := cosSinRow[i+1]
+		x0 := src[i]
+		x1 := src[i+1]
+		dst[i] = QSub(QMul(x0, c), QMul(x1, s))
+		dst[i+1] = QAdd(QMul(x0, s), QMul(x1, c))
+	}
+}
+
+// CausalAttnQ16 computes deterministic pure-integer scaled dot-product causal
+// attention over persistent KV ring buffers (kRing, vRing) at chronological stepPos.
+func CausalAttnQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqrtDQ16 int32) {
+	d := len(q)
+	capSlots := uint64(len(kRing) / d)
+	active := stepPos + 1
+	if active > capSlots {
+		active = capSlots
+	}
+
+	// Chronological start slot inside the ring buffer
+	startSlot := uint64(0)
+	if stepPos >= capSlots {
+		startSlot = (stepPos + 1) % capSlots
+	}
+
+	scores := make([]int32, active)
+	var maxScore int32
+	for p := uint64(0); p < active; p++ {
+		slot := (startSlot + p) % capSlots
+		kOff := int(slot) * d
+		var dotAcc int64
+		for j := 0; j < d; j++ {
+			dotAcc += int64(q[j]) * int64(kRing[kOff+j])
+		}
+		dotQ16 := Sat32(dotAcc >> FracBits)
+		sc := QMul(dotQ16, invSqrtDQ16)
+		scores[p] = sc
+		if p == 0 || sc > maxScore {
+			maxScore = sc
+		}
+	}
+
+	weights := make([]int64, active)
+	var sumW int64
+	for p := uint64(0); p < active; p++ {
+		w := int64(ExpQ16(int64(scores[p]) - int64(maxScore)))
+		weights[p] = w
+		sumW += w
+	}
+	if sumW == 0 {
+		sumW = 1
+	}
+
+	for j := 0; j < d; j++ {
+		var acc int64
+		for p := uint64(0); p < active; p++ {
+			slot := (startSlot + p) % capSlots
+			acc += weights[p] * int64(vRing[int(slot)*d+j])
+		}
+		out[j] = Sat32(acc / sumW)
+	}
+}
+
+// TopKRouteQ16 implements deterministic sparse MoE routing (SPEC-002 Op 0x19):
+// selects the top-K experts (ties broken strictly by lowest index), applies
+// pure-integer ExpQ16 softmax over ONLY the top-K logits, and zeroes all others.
+func TopKRouteQ16(dst, logits []int32, k int) {
+	e := len(logits)
+	clear(dst)
+	if k <= 0 || e == 0 {
+		return
+	}
+	if k > e {
+		k = e
+	}
+
+	selected := make([]int, 0, k)
+	used := make([]bool, e)
+	for n := 0; n < k; n++ {
+		best := -1
+		for i := 0; i < e; i++ {
+			if used[i] {
+				continue
+			}
+			// Strict > preserves lowest index on ties
+			if best == -1 || logits[i] > logits[best] {
+				best = i
+			}
+		}
+		used[best] = true
+		selected = append(selected, best)
+	}
+
+	maxL := logits[selected[0]]
+	exps := make([]int64, k)
+	var sumE int64
+	for i, idx := range selected {
+		ev := int64(ExpQ16(int64(logits[idx]) - int64(maxL)))
+		exps[i] = ev
+		sumE += ev
+	}
+	if sumE == 0 {
+		sumE = 1
+	}
+	for i, idx := range selected {
+		dst[idx] = Sat32((exps[i] << FracBits) / sumE)
+	}
+}

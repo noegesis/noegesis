@@ -30,11 +30,16 @@ const (
 	OpScaleShift  Opcode = 0x08
 	OpCopy        Opcode = 0x09
 
-	// SPEC-002 Block-Quantized Tensor & State-Space Opcodes
-	OpQMatVecQ8   Opcode = 0x10
-	OpQMatVecQ4   Opcode = 0x11
-	OpRMSNormQ16  Opcode = 0x12
-	OpSSMScanStep Opcode = 0x18
+	// SPEC-002 Block-Quantized Tensor, Attention, RoPE, SSM & MoE Opcodes
+	OpQMatVecQ8     Opcode = 0x10
+	OpQMatVecQ4     Opcode = 0x11
+	OpRMSNormQ16    Opcode = 0x12
+	OpSiLULUT       Opcode = 0x13
+	OpRoPEQ16       Opcode = 0x15
+	OpRingWrite     Opcode = 0x16
+	OpCausalAttnQ16 Opcode = 0x17
+	OpSSMScanStep   Opcode = 0x18
+	OpTopKRoute     Opcode = 0x19
 )
 
 var (
@@ -392,6 +397,57 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d SSM_SCAN_STEP dim mismatch", ErrInvalidProgram, idx)
 			}
 			gasPerToken += 4 * uint64(dstDim)
+
+		case OpSiLULUT:
+			gasPerToken += 2 * uint64(dstDim)
+
+		case OpRoPEQ16:
+			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d ROPE_Q16 reg/weight out of range", ErrInvalidProgram, idx)
+			}
+			if dstDim%2 != 0 || p.RegisterDims[inst.SrcA] != dstDim {
+				return 0, fmt.Errorf("%w: op %d ROPE_Q16 requires even matching dim", ErrInvalidProgram, idx)
+			}
+			w := ws.Tensors[inst.WeightID]
+			if w.Rows == 0 || w.Cols != dstDim {
+				return 0, fmt.Errorf("%w: op %d ROPE_Q16 table cols %d != %d", ErrInvalidProgram, idx, w.Cols, dstDim)
+			}
+			gasPerToken += 4 * uint64(dstDim)
+
+		case OpRingWrite:
+			if int(inst.SrcA) >= numRegs {
+				return 0, fmt.Errorf("%w: op %d RING_WRITE src reg out of range", ErrInvalidProgram, idx)
+			}
+			srcDim := p.RegisterDims[inst.SrcA]
+			if srcDim == 0 || dstDim%srcDim != 0 {
+				return 0, fmt.Errorf("%w: op %d RING_WRITE ring dim %d not multiple of %d", ErrInvalidProgram, idx, dstDim, srcDim)
+			}
+			gasPerToken += uint64(srcDim)
+
+		case OpCausalAttnQ16:
+			vRingReg := int(inst.MinQ16)
+			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs || vRingReg < 0 || vRingReg >= numRegs {
+				return 0, fmt.Errorf("%w: op %d CAUSAL_ATTN_Q16 reg out of range", ErrInvalidProgram, idx)
+			}
+			if p.RegisterDims[inst.SrcA] != dstDim {
+				return 0, fmt.Errorf("%w: op %d CAUSAL_ATTN_Q16 Q dim mismatch", ErrInvalidProgram, idx)
+			}
+			kRingDim := p.RegisterDims[inst.SrcB]
+			vRingDim := p.RegisterDims[vRingReg]
+			if kRingDim == 0 || kRingDim != vRingDim || kRingDim%dstDim != 0 {
+				return 0, fmt.Errorf("%w: op %d CAUSAL_ATTN_Q16 KV ring shape mismatch", ErrInvalidProgram, idx)
+			}
+			capSlots := uint64(kRingDim / dstDim)
+			gasPerToken += capSlots * uint64(dstDim) * 2
+
+		case OpTopKRoute:
+			if int(inst.SrcA) >= numRegs || p.RegisterDims[inst.SrcA] != dstDim {
+				return 0, fmt.Errorf("%w: op %d TOPK_ROUTE reg mismatch", ErrInvalidProgram, idx)
+			}
+			if inst.Shift == 0 || uint32(inst.Shift) > dstDim {
+				return 0, fmt.Errorf("%w: op %d TOPK_ROUTE invalid K=%d for E=%d", ErrInvalidProgram, idx, inst.Shift, dstDim)
+			}
+			gasPerToken += uint64(dstDim)*uint64(inst.Shift) + 16
 
 		default:
 			return 0, fmt.Errorf("%w: op %d unknown opcode 0x%02x", ErrInvalidProgram, idx, uint8(inst.Op))

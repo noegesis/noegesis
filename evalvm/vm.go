@@ -109,7 +109,7 @@ func zeroTransientRegisters(regs [][]int32, isState []bool) {
 	}
 }
 
-func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uint32) {
+func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uint32, stepPos uint64) {
 	p := brain.Program
 	ws := brain.Weights
 
@@ -221,6 +221,43 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uin
 			for i := range dst {
 				dst[i] = QAdd(QMul(decay[i], dst[i]), QMul(inGate[i], x[i]))
 			}
+
+		case OpSiLULUT:
+			for i := range dst {
+				dst[i] = SiLUQ16(dst[i])
+			}
+
+		case OpRoPEQ16:
+			w := ws.Tensors[inst.WeightID]
+			posRow := stepPos % uint64(w.Rows)
+			d := int(w.Cols)
+			out := scratch[:d]
+			ApplyRoPEQ16(out, regs[inst.SrcA], w.Values[int(posRow)*d:(int(posRow)+1)*d])
+			copy(dst, out)
+
+		case OpRingWrite:
+			src := regs[inst.SrcA]
+			d := len(src)
+			capSlots := uint64(len(dst) / d)
+			slot := stepPos % capSlots
+			copy(dst[int(slot)*d:(int(slot)+1)*d], src)
+
+		case OpCausalAttnQ16:
+			q := regs[inst.SrcA]
+			kRing := regs[inst.SrcB]
+			vRing := regs[int(inst.MinQ16)]
+			invSqrtD := inst.MaxQ16
+			if invSqrtD <= 0 {
+				invSqrtD = Scale
+			}
+			out := scratch[:len(q)]
+			CausalAttnQ16(out, q, kRing, vRing, stepPos, invSqrtD)
+			copy(dst, out)
+
+		case OpTopKRoute:
+			out := scratch[:len(dst)]
+			TopKRouteQ16(out, regs[inst.SrcA], int(inst.Shift))
+			copy(dst, out)
 		}
 	}
 }
@@ -267,7 +304,7 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 
 	for t := uint64(0); t < steps; t++ {
 		zeroTransientRegisters(regs, isState)
-		executeTokenStep(brain, regs, scratch, exam.Tokens[t])
+		executeTokenStep(brain, regs, scratch, exam.Tokens[t], t)
 
 		logits := regs[p.OutputReg]
 		loss, err := CrossEntropyMicroNats(logits, exam.Tokens[t+1])
@@ -328,7 +365,7 @@ func CaptureStepSnapshot(brain *Brain, exam *Exam, limits TierLimits, stepIndex 
 
 	for t := uint64(0); t < stepIndex; t++ {
 		zeroTransientRegisters(regs, isState)
-		executeTokenStep(brain, regs, scratch, exam.Tokens[t])
+		executeTokenStep(brain, regs, scratch, exam.Tokens[t], t)
 
 		loss, err := CrossEntropyMicroNats(regs[p.OutputReg], exam.Tokens[t+1])
 		if err != nil {
@@ -386,7 +423,7 @@ func VerifySingleStep(brain *Brain, limits TierLimits, snap *StepSnapshot) (step
 	}
 	scratch := make([]int32, maxDim)
 
-	executeTokenStep(brain, regs, scratch, snap.InputToken)
+	executeTokenStep(brain, regs, scratch, snap.InputToken, snap.StepIndex)
 	stepLoss, err = CrossEntropyMicroNats(regs[p.OutputReg], snap.TargetToken)
 	if err != nil {
 		return 0, ncrypto.Hash{}, 0, err

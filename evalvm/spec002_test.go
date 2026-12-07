@@ -223,3 +223,169 @@ func TestSPEC002BytecodeBrainExecutionAndBisection(t *testing.T) {
 	t.Logf("SPEC-002 FULL BRAIN GOLDEN: Loss_int64=%d Gas/tok=%d ArchHash=%s TraceRoot=%s",
 		res.LossInt64, res.GasPerToken, brain.ArchHash().Hex(), res.TraceRoot.Hex())
 }
+
+func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
+	// 1. SiLUQ16 sanity: SiLU(0)=0, SiLU(2.0) ~= 1.7616, SiLU(-2.0) ~= -0.2384
+	if got := SiLUQ16(0); got != 0 {
+		t.Fatalf("SiLUQ16(0) = %d, want 0", got)
+	}
+	sPos := SiLUQ16(2 * Scale)
+	if sPos < 114000 || sPos > 116500 { // 1.7616 * 65536 ~= 115447
+		t.Fatalf("SiLUQ16(+2.0) = %d, expected ~115447", sPos)
+	}
+	sNeg := SiLUQ16(-2 * Scale)
+	if sNeg < -16500 || sNeg > -14800 { // -0.2384 * 65536 ~= -15624
+		t.Fatalf("SiLUQ16(-2.0) = %d, expected ~-15624", sNeg)
+	}
+
+	// 2. TopKRouteQ16 deterministic tie-breaking & sparsity
+	// Ties at index 1 and 3 (both = Scale); K=2 must pick indices 1 and 3 (lowest indices), zeroing 0 & 2!
+	routeOut := make([]int32, 4)
+	TopKRouteQ16(routeOut, []int32{0, Scale, -Scale, Scale}, 2)
+	if routeOut[0] != 0 || routeOut[2] != 0 {
+		t.Fatalf("TopKRouteQ16 did not zero unselected experts: %v", routeOut)
+	}
+	if routeOut[1] != Scale/2 || routeOut[3] != Scale/2 {
+		t.Fatalf("TopKRouteQ16 equal top-2 should split 50/50 (32768 each), got %v", routeOut)
+	}
+
+	// 3. Full pure-integer Causal Transformer + KV Ring + RoPE + SiLU + MoE TopKRoute Brain
+	const V = 4
+	const D = 32
+	const Cap = 8 // 8-token KV cache ring
+
+	embedVals := make([]int32, V*D)
+	for tok := 0; tok < V; tok++ {
+		for j := 0; j < D; j++ {
+			embedVals[tok*D+j] = int32(((tok+2)*(j+5))%19-9) * (Scale / 4)
+		}
+	}
+	rmsGain := make([]int32, D)
+	for j := range rmsGain {
+		rmsGain[j] = Scale
+	}
+	// RoPE table (16 positions x D): identity/90-deg deterministic integer rotation pairs
+	ropeTable := make([]int32, 16*D)
+	for pos := 0; pos < 16; pos++ {
+		for k := 0; k < D; k += 2 {
+			if (pos+k/2)%2 == 0 {
+				ropeTable[pos*D+k] = Scale   // cos = 1
+				ropeTable[pos*D+k+1] = 0     // sin = 0
+			} else {
+				ropeTable[pos*D+k] = 46341   // cos(45 deg) ~= 0.7071
+				ropeTable[pos*D+k+1] = 46341 // sin(45 deg) ~= 0.7071
+			}
+		}
+	}
+
+	makeQ8 := func(rows, cols int, salt int) WeightTensor {
+		blocks := make([]Q8Block32, rows*(cols/BlockSize32))
+		for i := range blocks {
+			blocks[i].ScaleQ16 = Scale / 2
+			for j := 0; j < BlockSize32; j++ {
+				blocks[i].Weights[j] = int8(((i+salt)*(j+3))%61 - 30)
+			}
+		}
+		wt, err := PackQ8Matrix(rows, cols, blocks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wt
+	}
+	q4Blocks := make([]Q4Block32, V)
+	for i := 0; i < V; i++ {
+		var vals [BlockSize32]int8
+		for j := 0; j < D; j++ {
+			vals[j] = int8(((i+1)*(j+2))%15 - 7)
+		}
+		q4Blocks[i] = PackQ4Block32(Scale, vals)
+	}
+	wHeadQ4, err := PackQ4Matrix(V, D, q4Blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Registers:
+	//  r0: x (32)
+	//  r1: norm (32)
+	//  r2: Q (32)
+	//  r3: K (32)
+	//  r4: V (32)
+	//  r5: persistent K ring (Cap*D = 256)
+	//  r6: persistent V ring (Cap*D = 256)
+	//  r7: attn out (32)
+	//  r8: router logits / weights (4)
+	//  r9: output logits (4)
+	invSqrt32 := int32(11585) // floor(65536 / sqrt(32))
+	brain := &Brain{
+		Name: "SPEC002-LlamaCausalAttn-MoE-Golden",
+		Program: &Program{
+			VocabSize:    V,
+			RegisterDims: []uint32{D, D, D, D, D, Cap * D, Cap * D, D, 4, V},
+			StateRegs:    []uint16{5, 6}, // Persistent KV cache rings!
+			OutputReg:    9,
+			Instructions: []Instruction{
+				{Op: OpEmbedLookup, Dst: 0, WeightID: 0},
+				{Op: OpRMSNormQ16, Dst: 1, SrcA: 0, WeightID: 1, MinQ16: 1},
+				{Op: OpQMatVecQ8, Dst: 2, SrcA: 1, WeightID: 2},          // Q
+				{Op: OpRoPEQ16, Dst: 2, SrcA: 2, WeightID: 3},            // RoPE(Q)
+				{Op: OpQMatVecQ8, Dst: 3, SrcA: 1, WeightID: 4},          // K
+				{Op: OpRoPEQ16, Dst: 3, SrcA: 3, WeightID: 3},            // RoPE(K)
+				{Op: OpRingWrite, Dst: 5, SrcA: 3},                       // KV cache write K
+				{Op: OpQMatVecQ8, Dst: 4, SrcA: 1, WeightID: 5},          // V
+				{Op: OpRingWrite, Dst: 6, SrcA: 4},                       // KV cache write V
+				{Op: OpCausalAttnQ16, Dst: 7, SrcA: 2, SrcB: 5, MinQ16: 6, MaxQ16: invSqrt32},
+				{Op: OpSiLULUT, Dst: 7},
+				{Op: OpVecAdd, Dst: 0, SrcA: 0, SrcB: 7},                 // Residual
+				{Op: OpQMatVecQ8, Dst: 8, SrcA: 0, WeightID: 6},          // MoE router logits (4)
+				{Op: OpTopKRoute, Dst: 8, SrcA: 8, Shift: 2},             // Top-2 sparse MoE weights
+				{Op: OpQMatVecQ4, Dst: 9, SrcA: 0, WeightID: 7},          // Q4 LM Head
+				{Op: OpVecAdd, Dst: 9, SrcA: 9, SrcB: 8},                 // Combine router bias
+			},
+		},
+		Weights: &Weights{
+			Tensors: []WeightTensor{
+				{Rows: V, Cols: D, Values: embedVals}, // W0
+				{Rows: 1, Cols: D, Values: rmsGain},   // W1
+				makeQ8(D, D, 1),                       // W2: Wq
+				{Rows: 16, Cols: D, Values: ropeTable}, // W3: RoPE
+				makeQ8(D, D, 2),                       // W4: Wk
+				makeQ8(D, D, 3),                       // W5: Wv
+				makeQ8(4, D, 4),                       // W6: MoE router
+				wHeadQ4,                               // W7: Q4 lm_head
+			},
+		},
+	}
+
+	// Run 12 steps (> Cap=8 so KV ring wrap-around is also exercised!)
+	exam := &Exam{Name: "llama-kv-ring-exam", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
+	res, err := Evaluate(brain, exam, TierEdge)
+	if err != nil {
+		t.Fatalf("SPEC-002 Transformer Evaluate failed: %v", err)
+	}
+
+	// Single-step bisection verification at step 10 (after KV ring wrap-around!)
+	snap, err := CaptureStepSnapshot(brain, exam, TierEdge, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sLoss, nextH, _, err := VerifySingleStep(brain, TierEdge, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sLoss != res.StepLosses[10] || nextH != res.StepCheckpoints[10] {
+		t.Fatalf("KV-ring Transformer single-step bisection mismatch at step 10")
+	}
+
+	const (
+		wantLoss      int64  = 1288196
+		wantGas       uint64 = 1937
+		wantTraceRoot        = "f99b0111e5ea988fe44401b5d3fc495d2ffe2494706bc901489a517172a8f9e3"
+	)
+	if res.LossInt64 != wantLoss || res.GasPerToken != wantGas || res.TraceRoot.Hex() != wantTraceRoot {
+		t.Fatalf("SPEC-002 Llama+KV+RoPE+MoE golden mismatch: got (loss=%d gas=%d trace=%s)",
+			res.LossInt64, res.GasPerToken, res.TraceRoot.Hex())
+	}
+	t.Logf("SPEC-002 LLAMA+KV+ROPE+MOE GOLDEN: Loss_int64=%d Gas/tok=%d TraceRoot=%s",
+		res.LossInt64, res.GasPerToken, res.TraceRoot.Hex())
+}
