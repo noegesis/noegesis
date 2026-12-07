@@ -10,6 +10,7 @@
       nav_econ: "弹性铸币",
       nav_sec: "反作弊博弈",
       nav_frontier: "未解前沿",
+      nav_faq: "核心问答",
       hero_meta: "NOEGESIS.COM · 白皮书 v0.1 草案 · 智能证明 (PoI)",
       hero_title: "Noegesis（智生）：点对点永续进化的超级智能",
       hero_subtitle: "不靠热力学增熵铸币，而靠可验证的信息熵减，把全球算力竞争转化为永不闭源、永远进化的公共超级智能。",
@@ -190,6 +191,45 @@
         { tag: "Open 04", title: "大体积开源大脑的去中心化数据可用性", body: "揭示阶段分发数十 GB 级权重需要可验证纠删码存储与带宽激励，避免重新依赖中心化云盘或 CDN。" },
         { tag: "Open 05", title: "跨架构公平的确定性 Gas 定价", body: "在稠密矩阵乘、稀疏 MoE、循环状态与随机访存之间建立忠实反映物理能耗的 Gas 价目表，避免暗中偏袒某一种神经网络范式。" },
         { tag: "Open 06", title: "不可阻挡开源超级智能的双用途安全边界", body: "永久开源消除了巨头垄断，却带来高危双用途能力扩散难题；如何在不重设中心化审查开关的前提下设计考卷过滤与安全悬赏仍是文明级课题。" }
+      ],
+
+      s8_num: "SECTION 08 · 尖锐质疑与第一性原理问答",
+      s8_title: "关于「唯卡论」、验证尺度与冷启动",
+      s8_lead: "直面 AI 行业最常见、也最具迷惑性的工程与经济质疑，用第一性原理逐条拆解。",
+      faq: [
+        {
+          qTag: "Q1",
+          q: "「没有万卡集群，这些思考都无法验证、只是空想？AI 第一要素难道不是你有多少卡？」",
+          a: [
+            "在「单一公司闭源从零硬卷旗舰模型」的旧范式里，这句判断是对的；但拿它来否定 Noegesis，犯了两个根本性的范畴错误。",
+            "第一，混淆了「协议设计者」与「矿工」：中本聪发比特币白皮书、跑创世节点时只有一台普通电脑 CPU，既没有水电站也没有矿机厂。协议的本质不是自己囤卡，而是发明一套客观验收与开源铸币规则，让全球闲置算力、实验室与 Agent 为了自身利益接入进来。",
+            "第二，混淆了「训出绝对巨兽」与「验证协议及架构优劣」：Chinchilla、MoE、Mamba、FlashAttention 几乎所有行业突破，都是在小预算上先证明同等算力下 Loss 更低，再交由大集群放大。Noegesis 原生划分 Edge（端侧）/ Desktop（桌面）/ Flagship（旗舰）赛道，消费级硬件从第一天就能逐 bit 验证算法突破与博弈闭环。",
+            "恰恰因为卡太贵、越来越集中于少数闭源巨头，才更需要开源棘轮把「全球最聪明的脑子」与「全球分散算力」解耦再接通：小算力先在端侧/桌面档跑出更优架构并开源，大算力集群直接拿走开源架构放大冲刺旗舰档。"
+          ]
+        },
+        {
+          qTag: "Q2",
+          q: "「第一天 NOE 还没有市场价格，怎么解决冷启动？」",
+          a: [
+            "与比特币 2009 年 CPU 创世同构：早期纪元从轻量级的 Edge 与 Desktop 预算起步，普通笔记本、单卡工作站与开源开发者几乎以极低电费成本即可在初期拿下巨大的信息熵减（ΔL ≫ ΔL_min）。",
+            "随着开源基线具备真实实用价值，叠加第三层市场悬赏引入真实科研与工程需求，大算力集群自然会涌入 Flagship 赛道，无需中心化机构提前砸钱补贴买卡。"
+          ]
+        },
+        {
+          qTag: "Q3",
+          q: "「有卡的人为什么要来挖 NOE，而不是直接出租算力或做闭源 API？」",
+          a: [
+            "全球存在海量闲置、谷电、高校与主权算力，相较于价格战见底的算力租赁，协议铸币权提供非对称上行激励。",
+            "更重要的是，闭源创业必须先烧数亿美元从零追赶前沿；而在 Noegesis 上，任何矿工都可以免费站在开源全局基线 M_{t-1} 的肩膀上，只需为边际突破 ΔL 支付算力成本。"
+          ]
+        },
+        {
+          qTag: "Q4",
+          q: "「算力最大的巨头最终会不会通吃所有纪元？」",
+          a: [
+            "三道结构性防线防止永久垄断：（1）60% 的铸币权被锁定在严格受 Gas 与内存限制的 Edge（25%）与 Desktop（35%）档位，蛮力堆参数无法作弊；（2）架构效率是算力的乘数，更优范式常以十倍效率击败纯堆卡；（3）开源棘轮强制胜者完整公开模型与代码，使其私有领先在下一纪元起跑线瞬间归零。"
+          ]
+        }
       ]
     },
 
@@ -201,6 +241,7 @@
       nav_econ: "Monetary Lab",
       nav_sec: "Game Theory",
       nav_frontier: "Open Problems",
+      nav_faq: "FAQ",
       hero_meta: "NOEGESIS.COM · WHITEPAPER v0.1 DRAFT · PROOF OF INTELLIGENCE (PoI)",
       hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence",
       hero_subtitle: "Issuing currency not through thermodynamic entropy generation, but through verifiable information-entropy reduction—turning global compute competition into an immortal, open public superintelligence.",
@@ -381,6 +422,45 @@
         { tag: "Open 04", title: "Decentralized Data Availability for Large Brains", body: "Reliably distributing multi-gigabyte open models during Reveal without central cloud hosts requires verifiable erasure-coded storage and bandwidth incentives." },
         { tag: "Open 05", title: "Architecture-Neutral Deterministic Gas Pricing", body: "Pricing dense matmul, sparse MoE routing, recurrence, and memory access so gas faithfully reflects physical cost without subtly favoring one neural paradigm." },
         { tag: "Open 06", title: "Dual-Use Safety of Unstoppable Open Intelligence", body: "Eliminating corporate monopoly introduces irreversible proliferation risks in bio/cyber dual-use domains; designing safety filters without recreating a centralized kill-switch remains open." }
+      ],
+
+      s8_num: "SECTION 08 · Critical Objections & FAQ",
+      s8_title: "Compute Skepticism, Scale & Cold Start",
+      s8_lead: "Addressing the sharpest engineering and economic objections directly from first principles.",
+      faq: [
+        {
+          qTag: "Q1",
+          q: "\"Without a 10,000-GPU cluster, isn't this unverified speculation? Isn't raw GPU count the #1 law of AI?\"",
+          a: [
+            "Inside the single-company closed-source paradigm—trying to pretrain a monolithic frontier model alone—yes, raw cluster size dominates. Applying that objection to Noegesis commits two category errors.",
+            "First, it confuses a protocol designer with a miner: Satoshi Nakamoto launched Bitcoin on one personal CPU with zero hydro dams and zero ASIC foundries. A protocol does not hoard hardware; it defines deterministic verification (SPEC-001) and open-source incentives so rational compute holders worldwide plug in.",
+            "Second, it confuses training a flagship giant with verifying mechanisms and architectural efficiency: Chinchilla, MoE, Mamba, and FlashAttention all proved strictly lower fixed-budget loss at small scale first. With native Edge, Desktop, and Flagship niches, small-budget architectural wins and protocol invariants are bit-exact verifiable on consumer hardware from Day 1.",
+            "Extreme GPU concentration is precisely why Noegesis must exist: small-compute innovators prove better architectures in Edge/Desktop and open-source them to mint NOE; large clusters immediately scale those open architectures into Flagship."
+          ]
+        },
+        {
+          qTag: "Q2",
+          q: "\"How does Noegesis cold-start when NOE has no market price on Day 1?\"",
+          a: [
+            "Just as Bitcoin bootstrapped on CPUs in 2009: early epochs start with lightweight Edge and Desktop inference budgets where laptops, consumer GPUs, and independent researchers achieve massive early entropy drops (ΔL ≫ ΔL_min) at negligible power cost.",
+            "As the open baseline gains real utility and Layer 3 market bounties bring real engineering and scientific funding, large clusters organically enter Flagship without any centralized foundation subsidizing GPUs."
+          ]
+        },
+        {
+          qTag: "Q3",
+          q: "\"Why would GPU owners mine NOE instead of renting compute or selling closed APIs?\"",
+          a: [
+            "Global compute includes vast idle, off-peak, academic, and sovereign fleets whose owners prefer asymmetric protocol seigniorage over commoditized cloud margins.",
+            "Crucially, unlike closed labs that must burn hundreds of millions just to match today's frontier, every Noegesis miner starts for free on top of the open baseline M_{t-1} and spends compute only on the marginal leap ΔL."
+          ]
+        },
+        {
+          qTag: "Q4",
+          q: "\"Won't the single largest GPU cluster monopolize every epoch?\"",
+          a: [
+            "Three structural barriers prevent permanent capture: (1) 60% of issuance is ring-fenced in strict Gas/RAM-bounded Edge (25%) and Desktop (35%) niches where brute-force parameter bloat is impossible; (2) algorithmic breakthroughs multiply effective compute by orders of magnitude; and (3) the Open-Source Ratchet forces every winner to publish in full, resetting their lead to zero at the start of epoch t+1."
+          ]
+        }
       ]
     }
   };
@@ -479,6 +559,20 @@
         <h3>${f.title}</h3>
         <p>${f.body}</p>
       </div>`
+      )
+      .join("");
+
+    // FAQ
+    $("faq-list").innerHTML = c.faq
+      .map(
+        (item, idx) => `
+      <details class="faq-item"${idx === 0 ? " open" : ""}>
+        <summary>
+          <span><span class="faq-q-tag">${item.qTag}</span>${item.q}</span>
+          <span class="faq-toggle">±</span>
+        </summary>
+        <div class="faq-answer">${item.a.map((p) => `<p>${p}</p>`).join("")}</div>
+      </details>`
       )
       .join("");
 

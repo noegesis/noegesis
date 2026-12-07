@@ -219,14 +219,39 @@ In the spirit of scientific honesty, Noegesis v0.1 does **not** claim that every
 
 ---
 
-## 8. Phase 0 Verification Prototype
+## 8. Critical Objections & First-Principles FAQ
+
+### Q1: "Without a 10,000-GPU cluster, isn't everything just unverified speculation? Isn't raw GPU count the #1 law of AI?"
+
+Within the **single-company closed-source paradigm**—trying to pretrain a monolithic frontier model from scratch alone—yes, raw cluster scale dominates. The objection, however, commits two fundamental category errors when applied to Noegesis:
+
+1. **Confusing a protocol designer with a miner**: Satoshi Nakamoto published the Bitcoin whitepaper and ran the genesis node on a single personal CPU, owning zero hydroelectric dams and zero ASIC foundries. A protocol author does not need to own planetary compute; the protocol's job is to define an objective verification standard (`SPEC-001`) and an incentive-compatible ratchet so that independent compute holders worldwide join out of rational self-interest.
+2. **Confusing "training a flagship giant" with "verifying mechanisms and architectural efficiency"**: Almost every paradigm-shifting advance in modern AI—Chinchilla scaling laws, MoE routing, Mamba/state-space models, FlashAttention, low-bit quantization—first proved a strictly lower loss curve *under fixed small-scale compute budgets* before being scaled up. Because Noegesis partitions competition into **Edge (`Tier 0`)**, **Desktop (`Tier 1`)**, and **Flagship (`Tier 2`)** inference budgets, algorithmic breakthroughs and protocol security are rigorously verifiable down to the last bit on consumer hardware from Day 1.
+3. **Inverting cause and effect**: The extreme concentration of GPU capital is *precisely why* Noegesis must exist. Without an open-source ratchet separating architectural discovery from hyperscale capital, human intelligence permanently locks inside 3–5 corporate vaults. Noegesis reconnects both halves: small-compute innovators prove superior architectures in `Tier 0/1`, mint `NOE`, and open-source them; large clusters immediately scale those open architectures into `Tier 2`.
+
+### Q2: "How does Noegesis cold-start when `NOE` has no market price on Day 1?"
+
+Exactly as Bitcoin bootstrapped in 2009. Early epochs begin with lightweight `Tier 0 Edge` and `Tier 1 Desktop` budgets where laptops, single consumer GPUs, open-source labs, and autonomous AI agents can achieve huge initial information-entropy reductions ($\Delta L \gg \Delta L_{\min}$) at negligible electricity cost. As the open baseline becomes genuinely useful and Layer 3 market bounties attract real-world engineering and scientific demand, capital-intensive clusters enter `Tier 2 Flagship` organically—never requiring a centralized foundation to subsidize GPUs up front.
+
+### Q3: "Why would GPU owners mine `NOE` instead of renting compute for fiat or selling closed APIs?"
+
+First, global compute contains vast pools of idle, off-peak, academic, and sovereign hardware whose owners prefer asymmetric protocol upside over commodity cloud margins. Second, unlike starting a closed-source AI company—which requires burning hundreds of millions of dollars just to catch up to today's frontier—every Noegesis miner starts **for free on top of the open global baseline $M_{t-1}$**, paying compute only for the *marginal breakthrough* $\Delta L$.
+
+### Q4: "Won't the single largest GPU cluster monopolize every epoch?"
+
+Three structural forces prevent permanent capture: (1) **60% of all issuance** is ring-fenced inside strict inference-budget niches (`Edge` 25% + `Desktop` 35%), where hard Gas and RAM caps neutralize brute-force parameter bloat; (2) **algorithmic efficiency multiplies compute**—a cleaner architecture routinely beats 10x raw wattage; and (3) the **Open-Source Ratchet** forces every winner to publish their brain in full, instantly resetting their lead to zero at the start of epoch $t+1$.
+
+---
+
+## 9. Phase 0 Verification Prototype
 
 To ground these axioms in verifiable code rather than prose, this repository ships a zero-dependency Go 1.27+ Phase 0 prototype comprising:
 
 - `spec/SPEC-001-DETERMINISTIC-VM.md`: Formal specification of the pure-integer deterministic tensor VM, fixed-point `log-sum-exp`, and bisection checkpoints.
 - `crypto/`: Post-quantum FIPS 204 ML-DSA-65 signatures (`crypto/mldsa`) and SHA-256 domain-separated Commit-Reveal / Merkle trees.
-- `evalvm/`: Executable pure-integer deterministic inference & `Loss_int64` engine with cross-platform golden vectors verifying bit-exact determinism.
-- `protocol/` & `sim/`: Full seven-stage epoch state machine and multi-miner game-theoretic simulator proving the complete loop: *breakthrough & mint → baseline ratchet → plagiarism zero reward → garbage bond slashing → stagnation zero issuance*.
+- `evalvm/`: Executable pure-integer deterministic inference & `Loss_int64` engine with locked cross-platform golden vectors (`evalvm/testdata/golden_vectors.json`) and static AST zero-float enforcement.
+- `protocol/` & `ledger/`: Full seven-stage epoch state machine, non-concave elastic issuance math, and a fast-layer post-quantum blockchain driving epoch transitions by block height and `blockhash(H_commit + k)`.
+- `miner/` & `sim/`: Real byte-level post-cutoff exam assembler, `.noe` binary brain codec, off-chain `Q16.16` trainers (`cmd/noegesis-miner`), and multi-miner adversarial game-theoretic simulator (`cmd/noegesis-sim`).
 
 ---
 ---
@@ -448,11 +473,36 @@ $$R(t, c) = \begin{cases} 0 & \text{if } \Delta L < \Delta L_{\min}^{(c)} \\ \le
 
 ---
 
-## 8. Phase 0 最小可验证原型
+## 8. 尖锐质疑与第一性原理问答（FAQ）
+
+### Q1：「没有万卡集群，一切思考都无法验证、只是瞎想？AI 行业第一要素难道不是你有多少卡？」
+
+在**「单一公司闭源从零硬卷下一个旗舰模型」**的旧范式里，这句话是对的——单打独斗没几万张卡确实训不出万亿参数巨兽。但如果用它来否定 Noegesis，则犯了两个根本性的范畴错误：
+
+1. **混淆了「协议设计者」与「矿工」**：中本聪发布比特币白皮书并运行创世节点时，手里只有一台普通个人电脑的 CPU，既没有水电站，也没有 ASIC 矿机厂。协议作者不需要自己拥有全球算力；协议的使命是定义客观可验证的标准（`SPEC-001`）与激励相容的开源棘轮，让全球拥有算力的矿工、实验室与 Agent 为了自身利益主动接入。
+2. **混淆了「训出绝对旗舰巨兽」与「验证机制及架构效率」**：现代 AI 几乎所有范式跃迁（Chinchilla 缩放律、MoE、Mamba/状态空间模型、FlashAttention、低比特量化），都是在**小规模固定算力预算下**先严格证明更低的 Loss 曲线，再交由大集群放大。Noegesis 天然设立了 **Edge（端侧）**、**Desktop（桌面）** 与 **Flagship（旗舰）** 三档推理预算赛道——在端侧与桌面档，消费级硬件从第一天就能真刀真枪地逐 bit 验证架构优劣与博弈闭环，绝非空想。
+3. **颠倒了因果**：恰恰因为 GPU 资本壁垒越来越高、算力越来越向 3–5 家闭源巨头集中，人类才更需要 Noegesis。开源棘轮首次把「全球最聪明的架构大脑」与「全球分散算力」解耦再接通：小算力研究者在端侧/桌面档跑出更优架构 → 领奖并开源 → 大算力集群直接拿走开源架构放大冲刺旗舰档，无需挤进同一家大厂。
+
+### Q2：「第一天 `NOE` 还没有市场价格时，如何解决冷启动？」
+
+与比特币 2009 年 CPU 创世完全同构。早期纪元从轻量级的 `Tier 0 Edge` 与 `Tier 1 Desktop` 预算起步，普通笔记本、单张消费级显卡、高校实验室与独立开源开发者几乎以极低电费成本即可在初期实现巨大的信息熵减（$\Delta L \gg \Delta L_{\min}$）。随着开源基线具备真实可用价值，以及第三层市场悬赏引入真实科研与工程付费需求，大算力集群会自然涌入 `Tier 2 Flagship`——全程无需中心化基金会提前砸钱买卡补贴。
+
+### Q3：「有卡的算力方为什么要来挖 `NOE`，而不是直接卖云算力或做闭源 API？」
+
+其一，全球存在大量闲置、谷电、高校与主权算力，相较于内卷见底的云算力租借，协议铸币权提供非对称上行回报；其二，不同于闭源创业必须先烧数亿美元从零追赶前沿，Noegesis 上任何矿工都可以**零成本站在公开全局基线 $M_{t-1}$ 的肩膀上**，只需为*边际突破* $\Delta L$ 付出算力。
+
+### Q4：「算力最大的巨头最终会不会通吃每一个纪元？」
+
+三道结构性防线防止永久垄断：（1）**60% 的铸币权**被结构性锁定在有严格 Gas/内存上限的端侧（25%）与桌面（35%）赛道，纯粹靠堆参数无法作弊；（2）**算法效率与算力是乘数关系**，更优架构常常以十倍效率击败蛮力堆卡；（3）**开源棘轮**强制胜者完整开源权重与架构字节码，使其私有领先在第 $t+1$ 纪元起跑线瞬间归零。
+
+---
+
+## 9. Phase 0 最小可验证原型
 
 为避免停留在空谈，本仓库在 Phase 0 同步交付零第三方依赖的 Go 1.27+ 可执行验证原型：
 
 - `spec/SPEC-001-DETERMINISTIC-VM.md`：纯整数确定性张量虚拟机、定点 `log-sum-exp` 交叉熵与二分检查点规范；
 - `crypto/`：基于标准库 `crypto/mldsa` 的 FIPS 204 ML-DSA-65 抗量子签名与 SHA-256 域分离盲承诺 / Merkle 树；
-- `evalvm/`：最小可运行纯整数确定性推理与 `Loss_int64` 引擎，附跨平台黄金测试向量实证逐 bit 一致性；
-- `protocol/` 与 `sim/`：完整七阶段纪元状态机与多矿工演化模拟器，端到端跑通「突破领奖 → 基线棘轮 → 抄作业零收益 → 垃圾提交罚没押金 → 无突破零增发」全闭环验证。
+- `evalvm/`：最小可运行纯整数确定性推理与 `Loss_int64` 引擎，锁定跨平台黄金测试向量（`evalvm/testdata/golden_vectors.json`）与 AST 零浮点门禁；
+- `protocol/` 与 `ledger/`：完整七阶段纪元状态机、非凹弹性铸币公式，以及按区块高度与 `blockhash(H_commit + k)` 自动驱动慢层进化的快层抗量子极简链；
+- `miner/` 与 `sim/`：真实字节级后置考卷组装器、`.noe` 大脑二进制编解码、离链 `Q16.16` 量化训练器（`cmd/noegesis-miner`）与多矿工博弈模拟器（`cmd/noegesis-sim`）。
