@@ -21,6 +21,7 @@ type ExamProvider func(epoch uint64, futureBlockHash ncrypto.Hash) (canary *eval
 type Chain struct {
 	Schedule     EpochSchedule
 	Policy       protocol.NichePolicy
+	Validators   *ValidatorSet // Optional multi-validator BFT committee (nil = single-proposer devnet mode)
 	Ledger       *protocol.Ledger
 	Nonces       map[ncrypto.Address]uint64
 	Blocks       []*Block
@@ -250,6 +251,64 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 	return blk, nil
 }
 
+// EnableBFT activates multi-validator rotating-proposer & 2/3+ ML-DSA-65 BFT finality.
+func (c *Chain) EnableBFT(vs *ValidatorSet) {
+	c.Validators = vs
+}
+
+// ProduceBFTBlock seals a block by the scheduled rotating proposer and collects
+// ML-DSA-65 BFT finality votes from signers to form a verified 2/3+ QuorumCertificate.
+func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.KeyPair, timestampUnix int64) (*Block, error) {
+	if c.Validators == nil {
+		return nil, ErrEmptyValidatorSet
+	}
+	nextHeight := c.Height() + 1
+	expected := c.Validators.ProposerForHeight(nextHeight, c.Tip().Hash())
+	if proposer.Address != expected.Address {
+		return nil, fmt.Errorf("%w: got %s, scheduled %s", ErrUnexpectedProposer, proposer.Address.Short(), expected.Address.Short())
+	}
+
+	// Verify quorum BEFORE mutating chain state by pre-checking signer power
+	var potentialPower uint64
+	seen := make(map[ncrypto.Address]bool, len(signers))
+	for _, s := range signers {
+		if seen[s.Address] {
+			return nil, ErrDuplicateVote
+		}
+		if v, ok := c.Validators.byAddr[s.Address]; ok {
+			seen[s.Address] = true
+			potentialPower += v.VotingPower
+		}
+	}
+	if potentialPower < c.Validators.QuorumPower() {
+		return nil, fmt.Errorf("%w: signers have %d < quorum %d", ErrInsufficientQuorum, potentialPower, c.Validators.QuorumPower())
+	}
+
+	blk, err := c.ProduceBlock(proposer, timestampUnix)
+	if err != nil {
+		return nil, err
+	}
+
+	votes := make([]CommitVote, 0, len(signers))
+	for _, s := range signers {
+		vote, err := SignCommitVote(s, blk.Header)
+		if err != nil {
+			return nil, err
+		}
+		votes = append(votes, vote)
+	}
+	qc := &QuorumCertificate{
+		Height:    blk.Header.Height,
+		BlockHash: blk.Hash(),
+		Votes:     votes,
+	}
+	if err := VerifyQuorumCertificate(c.Validators, blk.Header, qc); err != nil {
+		return nil, err
+	}
+	blk.QC = qc
+	return blk, nil
+}
+
 // ApplyBlock independently verifies and replays a block received from a remote
 // peer. It checks height/PrevHash linkage, ML-DSA-65 proposer signature, TxRoot,
 // replays every transaction and slow-layer epoch transition locally, and asserts
@@ -273,6 +332,15 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 	}
 	if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
 		return fmt.Errorf("%w: tx root mismatch", ErrInvalidBlock)
+	}
+	if c.Validators != nil {
+		expectedProp := c.Validators.ProposerForHeight(expectedHeight, c.Tip().Hash())
+		if blk.Header.Proposer != expectedProp.Address {
+			return fmt.Errorf("%w: height %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+		}
+		if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
+			return err
+		}
 	}
 
 	epoch := c.ActiveEpoch.Epoch
@@ -429,6 +497,15 @@ func (c *Chain) VerifyChain() error {
 		}
 		if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
 			return fmt.Errorf("%w: height %d tx root mismatch", ErrInvalidBlock, i)
+		}
+		if i > 0 && c.Validators != nil {
+			expectedProp := c.Validators.ProposerForHeight(blk.Header.Height, c.Blocks[i-1].Hash())
+			if blk.Header.Proposer != expectedProp.Address {
+				return fmt.Errorf("%w: height %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+			}
+			if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
+				return fmt.Errorf("height %d QC: %w", i, err)
+			}
 		}
 		for _, tx := range blk.Txs {
 			if err := VerifyTx(tx); err != nil {

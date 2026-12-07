@@ -89,12 +89,14 @@ func (h BlockHeader) Hash() ncrypto.Hash {
 	return ncrypto.DomainHash(DomainBlockHeader, h.Encode())
 }
 
-// Block is a signed Fast Layer block anchoring transactions and state transitions.
+// Block is a signed Fast Layer block anchoring transactions, state transitions,
+// and an optional 2/3+ post-quantum BFT QuorumCertificate for committee finality.
 type Block struct {
 	Header         BlockHeader
 	Txs            []*Tx
 	ProposerPubKey []byte
 	ProposerSig    []byte
+	QC             *QuorumCertificate
 }
 
 // Hash returns the canonical block hash (the header digest).

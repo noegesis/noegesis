@@ -79,6 +79,7 @@ type WireBlock struct {
 	Txs            []WireTx
 	ProposerPubKey []byte
 	ProposerSig    []byte
+	QC             *ledger.QuorumCertificate
 }
 
 func toWireBlock(b *ledger.Block) (*WireBlock, error) {
@@ -87,6 +88,7 @@ func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 		Txs:            make([]WireTx, len(b.Txs)),
 		ProposerPubKey: b.ProposerPubKey,
 		ProposerSig:    b.ProposerSig,
+		QC:             b.QC,
 	}
 	for i, tx := range b.Txs {
 		wtx := WireTx{
@@ -168,6 +170,7 @@ func fromWireBlock(wb *WireBlock) (*ledger.Block, error) {
 		Txs:            txs,
 		ProposerPubKey: wb.ProposerPubKey,
 		ProposerSig:    wb.ProposerSig,
+		QC:             wb.QC,
 	}, nil
 }
 
