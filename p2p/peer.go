@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/storage"
 )
 
 type peerConn struct {
@@ -282,8 +285,151 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.markSeen(bHash)
 			// Gossip valid block onward to other peers
 			p.BroadcastBlock(blk, pc)
+
+		case MsgGetManifest:
+			p.chainMu.RLock()
+			manifest := p.Chain.ActiveEpoch.BaselineManifest
+			p.chainMu.RUnlock()
+			_ = pc.send(MsgManifest, ManifestMsg{Manifest: manifest})
+
+		case MsgGetChunks:
+			var req GetChunksMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&req); err != nil {
+				continue
+			}
+			p.chainMu.RLock()
+			store := p.Chain.DAStore
+			p.chainMu.RUnlock()
+			var chunks []storage.StoredChunk
+			if store != nil {
+				for _, h := range req.Hashes {
+					if t, ok := store.GetChunk(h); ok {
+						chunks = append(chunks, storage.StoredChunk{Hash: h, Tensor: t})
+					}
+				}
+			}
+			_ = pc.send(MsgChunks, ChunksMsg{Chunks: chunks})
 		}
 	}
+}
+
+// DeltaSyncStats reports exact bandwidth savings from cross-generation delta
+// chunk synchronization over TCP.
+type DeltaSyncStats struct {
+	TotalChunks            int
+	ReusedLocalChunks      int
+	FetchedChunks          int
+	TotalWeightBytes       uint64
+	TransferredWeightBytes uint64
+	SavedBytes             uint64
+}
+
+// SyncBaselineDelta performs a zero-trust, content-addressed delta sync of the
+// remote peer's active winning brain into localStore:
+//  1. Fetches the compact BrainManifest and verifies ArchHash + WeightRoot against
+//     the trusted 32-byte on-chain roots.
+//  2. Diffs ChunkHashes against localStore, requesting ONLY missing delta chunks
+//     over TCP (skipping unchanged weight layers from prior generations).
+//  3. Verifies every downloaded chunk's SHA-256 hash bit-for-bit before storing,
+//     then reconstructs and verifies the full executable evalvm.Brain.
+func SyncBaselineDelta(
+	remoteAddr string,
+	localStore *storage.CASStore,
+	expectedArchHash ncrypto.Hash,
+	expectedWeightRoot ncrypto.Hash,
+) (*evalvm.Brain, DeltaSyncStats, error) {
+	if localStore == nil {
+		return nil, DeltaSyncStats{}, errors.New("p2p: nil local CASStore")
+	}
+	conn, err := net.DialTimeout("tcp", remoteAddr, 5*time.Second)
+	if err != nil {
+		return nil, DeltaSyncStats{}, fmt.Errorf("p2p: delta sync dial %s: %w", remoteAddr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	if err := writeFrame(conn, MsgGetManifest, GetManifestMsg{}); err != nil {
+		return nil, DeltaSyncStats{}, err
+	}
+
+	var manifest *storage.BrainManifest
+	for {
+		msgType, payload, err := readFrame(conn)
+		if err != nil {
+			return nil, DeltaSyncStats{}, err
+		}
+		if msgType == MsgHello {
+			continue
+		}
+		if msgType != MsgManifest {
+			return nil, DeltaSyncStats{}, fmt.Errorf("%w: expected MsgManifest, got 0x%02x", ErrUnknownMsg, msgType)
+		}
+		var mm ManifestMsg
+		if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&mm); err != nil {
+			return nil, DeltaSyncStats{}, err
+		}
+		manifest = mm.Manifest
+		break
+	}
+
+	if manifest == nil {
+		return nil, DeltaSyncStats{}, errors.New("p2p: peer has no active BrainManifest (DAS not enabled)")
+	}
+	if manifest.ArchHash != expectedArchHash || manifest.WeightRoot != expectedWeightRoot {
+		return nil, DeltaSyncStats{}, storage.ErrManifestMismatch
+	}
+
+	stats := DeltaSyncStats{TotalChunks: len(manifest.ChunkHashes)}
+	var missing []ncrypto.Hash
+	seenMissing := make(map[ncrypto.Hash]bool)
+	for _, h := range manifest.ChunkHashes {
+		if localStore.HasChunk(h) {
+			stats.ReusedLocalChunks++
+		} else if !seenMissing[h] {
+			seenMissing[h] = true
+			missing = append(missing, h)
+		}
+	}
+
+	if len(missing) > 0 {
+		if err := writeFrame(conn, MsgGetChunks, GetChunksMsg{Hashes: missing}); err != nil {
+			return nil, DeltaSyncStats{}, err
+		}
+		for {
+			msgType, payload, err := readFrame(conn)
+			if err != nil {
+				return nil, DeltaSyncStats{}, err
+			}
+			if msgType == MsgHello {
+				continue
+			}
+			if msgType != MsgChunks {
+				return nil, DeltaSyncStats{}, fmt.Errorf("%w: expected MsgChunks, got 0x%02x", ErrUnknownMsg, msgType)
+			}
+			var cm ChunksMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&cm); err != nil {
+				return nil, DeltaSyncStats{}, err
+			}
+			for _, ch := range cm.Chunks {
+				if err := localStore.PutChunk(ch.Hash, ch.Tensor); err != nil {
+					return nil, DeltaSyncStats{}, err
+				}
+				stats.FetchedChunks++
+				stats.TransferredWeightBytes += ch.Tensor.ByteSize()
+			}
+			break
+		}
+	}
+
+	brain, err := localStore.GetBrain(manifest)
+	if err != nil {
+		return nil, DeltaSyncStats{}, err
+	}
+	stats.TotalWeightBytes = brain.Weights.TotalBytes()
+	if stats.TotalWeightBytes > stats.TransferredWeightBytes {
+		stats.SavedBytes = stats.TotalWeightBytes - stats.TransferredWeightBytes
+	}
+	return brain, stats, nil
 }
 
 func (p *PeerNode) hasSeen(h ncrypto.Hash) bool {

@@ -168,6 +168,28 @@ func (s *CASStore) GetBrain(m *BrainManifest) (*evalvm.Brain, error) {
 	return brain, nil
 }
 
+// HasChunk reports whether content-addressed chunk h is already stored locally.
+func (s *CASStore) HasChunk(h ncrypto.Hash) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.chunks[h]
+	return ok
+}
+
+// PutChunk verifies that t hashes exactly to h (rejecting any 1-bit tamper)
+// and stores an immutable copy in the local CASStore.
+func (s *CASStore) PutChunk(h ncrypto.Hash, t evalvm.WeightTensor) error {
+	if HashTensorContent(t) != h {
+		return fmt.Errorf("%w: got %s, want %s", ErrCorruptedChunk, HashTensorContent(t).Short(), h.Short())
+	}
+	cpVals := make([]int32, len(t.Values))
+	copy(cpVals, t.Values)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chunks[h] = evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Values: cpVals}
+	return nil
+}
+
 // GetChunk fetches a single immutable content-addressed WeightTensor copy by hash.
 func (s *CASStore) GetChunk(h ncrypto.Hash) (evalvm.WeightTensor, bool) {
 	s.mu.RLock()

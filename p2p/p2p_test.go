@@ -1,14 +1,17 @@
 package p2p
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/sim"
+	"github.com/noegesis/noegesis/storage"
 )
 
 func p2pKey(t *testing.T, label string) *ncrypto.KeyPair {
@@ -300,4 +303,80 @@ func TestByzantineForgedStateRootRejectedOverTCP(t *testing.T) {
 	if nodeB.Height() != 0 {
 		t.Fatalf("honest Node B must remain at height 0 after rejecting Byzantine block, got %d", nodeB.Height())
 	}
+}
+
+// TestCrossGenerationDeltaChunkSyncOverTCP proves that a peer already holding
+// Gen 1 downloads ONLY the newly modified/added delta tensor chunks of Gen 2
+// over real TCP, verifying every chunk against the 32-byte on-chain roots.
+func TestCrossGenerationDeltaChunkSyncOverTCP(t *testing.T) {
+	corpus := []byte("Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence. Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.\n")
+	for len(corpus) < 2048 {
+		corpus = append(corpus, corpus...)
+	}
+
+	gen1 := miner.TrainByteBigram("DeltaGen1-Bigram", corpus, 1.5)
+	cfg := miner.DefaultRecurrentConfig()
+	cfg.StateDim = 16
+	cfg.Epochs = 1
+	cfg.MaxTrainPos = 1024
+	gen2 := miner.TrainByteRecurrentResidual("DeltaGen2-Recurrent", corpus, cfg)
+
+	schedule := ledger.DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy()
+	policy.Tier = evalvm.TierDesktop
+	proposer := p2pKey(t, "delta-proposer")
+	alice := p2pKey(t, "delta-alice")
+
+	// Seed Node A with Gen 2 active inside its CASStore
+	chainA, err := ledger.NewChain(
+		schedule, policy, proposer,
+		map[ncrypto.Address]uint64{alice.Address: 1_000 * protocol.NoetsPerNOE},
+		gen2, makeDeterministicExamProvider(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeA := storage.NewCASStore()
+	if err := chainA.EnableDAS(storeA, 4); err != nil {
+		t.Fatal(err)
+	}
+
+	nodeA := NewPeerNode("seeder-A", chainA)
+	if err := nodeA.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer nodeA.Close()
+
+	// Peer B already has Gen 1 cached in its local CASStore (256 KiB shared bigram layer)
+	storeB := storage.NewCASStore()
+	if _, _, err := storeB.PutBrain(gen1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Zero-trust protection: mismatched on-chain root must be rejected immediately!
+	fakeRoot := ncrypto.DomainHash("wrong-root", []byte("evil"))
+	if _, _, err := SyncBaselineDelta(nodeA.Addr(), storeB, gen2.ArchHash(), fakeRoot); !errors.Is(err, storage.ErrManifestMismatch) {
+		t.Fatalf("expected ErrManifestMismatch for wrong WeightRoot, got %v", err)
+	}
+
+	// Honest delta sync against the trusted 32-byte on-chain roots
+	synced, stats, err := SyncBaselineDelta(nodeA.Addr(), storeB, gen2.ArchHash(), gen2.WeightRoot())
+	if err != nil {
+		t.Fatalf("SyncBaselineDelta failed: %v", err)
+	}
+	if synced.ArchHash() != gen2.ArchHash() || synced.WeightRoot() != gen2.WeightRoot() {
+		t.Fatalf("synced brain hashes mismatch expected Gen 2 roots")
+	}
+	if stats.ReusedLocalChunks < 1 || stats.SavedBytes < 256*1024 {
+		t.Fatalf("expected >= 256 KiB saved by reusing Gen 1 base tensor, got %+v", stats)
+	}
+	if stats.TransferredWeightBytes >= stats.TotalWeightBytes/2 {
+		t.Fatalf("expected delta transfer < 50%% of full brain size, got transferred=%d total=%d",
+			stats.TransferredWeightBytes, stats.TotalWeightBytes)
+	}
+
+	t.Logf("P2P DELTA SYNC VERIFIED: Reused=%d/%d chunks | Transferred=%d KiB vs Full=%d KiB | Bandwidth Saved=%d KiB (%.1f%%)",
+		stats.ReusedLocalChunks, stats.TotalChunks,
+		stats.TransferredWeightBytes/1024, stats.TotalWeightBytes/1024,
+		stats.SavedBytes/1024, 100.0*float64(stats.SavedBytes)/float64(stats.TotalWeightBytes))
 }

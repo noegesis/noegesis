@@ -14,14 +14,19 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
+	"github.com/noegesis/noegesis/storage"
 )
 
 const (
 	MaxFrameBytes = 16 * 1024 * 1024 // 16 MiB max wire message frame
 
-	MsgHello     byte = 0x01
-	MsgGetBlocks byte = 0x02
-	MsgBlock     byte = 0x03
+	MsgHello       byte = 0x01
+	MsgGetBlocks   byte = 0x02
+	MsgBlock       byte = 0x03
+	MsgGetManifest byte = 0x04
+	MsgManifest    byte = 0x05
+	MsgGetChunks   byte = 0x06
+	MsgChunks      byte = 0x07
 )
 
 var (
@@ -39,6 +44,24 @@ type HelloMsg struct {
 // GetBlocksMsg requests consecutive blocks starting at FromHeight.
 type GetBlocksMsg struct {
 	FromHeight uint64
+}
+
+// GetManifestMsg asks a peer for the compact BrainManifest of its active baseline.
+type GetManifestMsg struct{}
+
+// ManifestMsg carries a compact BrainManifest (architecture + chunk hashes, no weights).
+type ManifestMsg struct {
+	Manifest *storage.BrainManifest
+}
+
+// GetChunksMsg requests only the missing content-addressed tensor chunk hashes.
+type GetChunksMsg struct {
+	Hashes []ncrypto.Hash
+}
+
+// ChunksMsg carries the requested content-addressed tensor chunks.
+type ChunksMsg struct {
+	Chunks []storage.StoredChunk
 }
 
 // WireTx carries a ledger.Tx on the wire, serializing any revealed SPEC-001
