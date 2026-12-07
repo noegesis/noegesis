@@ -38,10 +38,12 @@ noegesis/
 ├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
 ├── ledger/                             # [Phase 0] Fast-layer post-quantum chain, tx mempool & epoch height clock
+├── node/                               # [Phase 0] Local interactive devnet node, HTTP JSON API & live dashboard
 ├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
 ├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
 ├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
-└── cmd/noegesis-miner/                 # [Phase 0] Real-corpus byte-level PoI trainer & evolution CLI
+├── cmd/noegesis-miner/                 # [Phase 0] Real-corpus byte-level PoI trainer & evolution CLI
+└── cmd/noegesis-node/                  # [Phase 0] Interactive local devnet server & dashboard (http://127.0.0.1:8090)
 ```
 
 ## Documents
@@ -57,6 +59,7 @@ noegesis/
 go test -v -race ./...
 go run ./cmd/noegesis-sim
 go run ./cmd/noegesis-miner -train WHITEPAPER.md -eval spec/SPEC-001-DETERMINISTIC-VM.md
+go run ./cmd/noegesis-node -addr 127.0.0.1:8090
 ```
 
 ## License
