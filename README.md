@@ -37,6 +37,7 @@ noegesis/
 ├── crypto/                             # [Phase 0] Zero-dep FIPS 204 ML-DSA-65 & Commit-Reveal
 ├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
+├── ledger/                             # [Phase 0] Fast-layer post-quantum chain, tx mempool & epoch height clock
 ├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
 ├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
 ├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
