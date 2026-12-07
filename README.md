@@ -38,7 +38,9 @@ noegesis/
 ├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
 ├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
-└── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
+├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
+├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
+└── cmd/noegesis-miner/                 # [Phase 0] Real-corpus byte-level PoI trainer & evolution CLI
 ```
 
 ## Documents
@@ -53,6 +55,7 @@ noegesis/
 ```bash
 go test -v -race ./...
 go run ./cmd/noegesis-sim
+go run ./cmd/noegesis-miner -train WHITEPAPER.md -eval spec/SPEC-001-DETERMINISTIC-VM.md
 ```
 
 ## License
