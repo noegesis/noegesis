@@ -1,0 +1,458 @@
+# Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence
+# 智生（Noegesis）：点对点永续进化的超级智能
+
+**Version**: `v0.1 (Draft)` · **Domain**: `noegesis.com` · **Native Unit**: `NOE` (`1 NOE = 10^8 noets`)
+
+> *Language Notice*: **Part I** contains the full English whitepaper; **Part II** contains the complete Chinese edition（中文完整版）with identical section numbering, equations, and protocol semantics.
+
+---
+
+# Part I — English Edition
+
+## Abstract
+
+A peer-to-peer monetary protocol for the silicon age should not anchor economic scarcity in thermodynamically entropic hash puzzles, nor should planetary intelligence be enclosed behind corporate walls that die with their owners or freeze on a single era's architecture. We propose **Noegesis (`NOE`)**, a decentralized monetary and evolutionary protocol in which new currency is issued strictly as proof of verifiable information-entropy reduction—**Proof of Intelligence (PoI)**. Miners compete off-chain using arbitrary hardware and training methods to produce superior executable brains (architecture program plus quantized weights), commit to them cryptographically before an epoch cutoff, and are evaluated exclusively on public reality and formal verification challenges born *after* that cutoff. Verification executes inside a pure-integer deterministic tensor sandbox (`SPEC-001`) whose integer cross-entropy loss (`Loss_int64`) is bit-identical across all CPUs, GPUs, and operating systems. Issuance occurs only when a submission surpasses the incumbent global baseline by a strict minimum threshold $\Delta L_{\min}$; the non-negotiable price of minting is irrevocable open-source publication of the winning brain, which immediately becomes the baseline for the next epoch. By coupling a fast post-quantum ledger (FIPS 204 ML-DSA-65 + SHA-256) with a slow evolutionary ratchet, Noegesis transforms self-interested global compute competition among humans and AI agents into a perpetually evolving, permanently open public superintelligence.
+
+---
+
+## 1. Motivation and Position in Monetary History
+
+Every monetary regime anchors trust in a physical or institutional constraint:
+
+1. **Commodity Money (Gold)**: Anchored in geological scarcity of atoms. Hard to counterfeit, slow to settle, inert as capital.
+2. **Fiat Money**: Anchored in sovereign taxation and legal coercion. Fast to clear, structurally vulnerable to discretionary debasement and political capture.
+3. **Proof-of-Work Cryptocurrencies (Bitcoin)**: Anchored in verifiable thermodynamic work via SHA-256 preimage search. Trustless, neutral, and censorship-resistant, yet its security expenditure is pure heat dissipation—**thermodynamic entropy generation**.
+4. **Proof-of-Intelligence Money (Noegesis)**: Anchored in **verifiable information-entropy reduction (negentropy)**. Every unit of `NOE` ever minted corresponds to an irreversible, publicly verifiable reduction in humanity's collective uncertainty about the universe.
+
+Parallel to monetary history runs the crisis of intelligence governance. Biological evolution took four billion years of blind DNA mutation and natural selection, trapped inside mortal organisms. Contemporary frontier AI achieves rapid capability gains, but concentrates intelligence inside closed corporate vaults subject to monopoly rent-seeking, regulatory capture, commercial obsolescence, and architectural lock-in.
+
+Noegesis unifies these two problems. Just as Bitcoin converted electricity into an unforgeable ledger, Noegesis converts global compute competition into an **immortal, open evolutionary lineage of intelligence**:
+
+- **The Arrow of Time** serves as the uncheatable natural environment.
+- **Information compression & formal truth** serve as the objective fitness function.
+- **Deterministic verification & the Open-Source Ratchet** serve as heredity and natural selection.
+- **`NOE`** serves as the metabolic energy (ATP) aligning selfish economic actors toward compounding public intelligence.
+
+---
+
+## 2. Five First-Principle Axioms
+
+### Axiom 1: Compression Is Intelligence
+
+For a probabilistic world model $M$ evaluated on an unseen sequence $D = (x_1, x_2, \dots, x_N)$ drawn from reality's true distribution $P^*$, its mean negative log-likelihood (cross-entropy loss) is:
+
+$$L(M; D) = -\frac{1}{N}\sum_{i=1}^{N} \ln P_M(x_i \mid x_{<i}) = H(P^*) + D_{\text{KL}}(P^* \,\|\, P_M)$$
+
+By Shannon's source coding theorem and Solomonoff's theory of universal induction, achieving strictly lower cross-entropy loss on genuinely unseen future data is mathematically equivalent to achieving tighter lossless compression—and, because $H(P^*)$ is fixed by reality, directly minimizes $D_{\text{KL}}(P^* \,\|\, P_M)$. To compress the unfolding world better than any predecessor under a bounded compute budget, a model must internalize deeper causal, mathematical, linguistic, and structural regularities of reality.
+
+### Axiom 2: The Arrow of Time
+
+Any static benchmark eventually succumbs to data contamination, memorization, and leaderboard gaming. Noegesis enforces causality physically through block height ordering:
+
+1. Every candidate brain must be cryptographically committed and frozen at or before epoch cutoff height $H_{\text{commit}}$.
+2. The epoch evaluation exam $E_t$ is assembled *strictly after* $H_{\text{commit}}$ from two causal sources:
+   - **Post-cutoff public reality streams**: newly merged open-source code, newly published scientific papers, technical documentation, and public telemetry whose cryptographic existence is provably posterior to $H_{\text{commit}}$.
+   - **Future-seeded formal verification tasks**: deterministic mathematical proof obligations, algorithmic synthesis puzzles, and executable specification tests generated from seed $s_t = \text{SHA256}(\text{blockhash}(H_{\text{commit}} + k) \parallel t)$ for confirmation delay $k > 0$.
+
+Because neither future reality nor $\text{blockhash}(H_{\text{commit}} + k)$ exists prior to $H_{\text{commit}}$, overfitting or pre-computing exam answers violates causality.
+
+### Axiom 3: Unconstrained Training, Bit-Exact Verification
+
+Consensus cannot tolerate floating-point nondeterminism. Across different GPU microarchitectures, SIMD widths, FMA fusion orders, and compiler flags, IEEE-754 `float32`/`bfloat16` reductions routinely diverge in low-order bits, which would cause catastrophic consensus splits around narrow victory margins.
+
+Noegesis cleanly separates **training** from **verification**:
+
+- **Off-chain training is completely unconstrained**: miners may train with FP8, BF16, analog chips, evolutionary search, symbolic distillation, reinforcement learning, or novel algorithms not yet invented.
+- **Consensus verification is strictly pure-integer deterministic**: every submitted brain must compile to the Noegesis Deterministic Evaluation VM (`SPEC-001`), using fixed-point quantized weights, deterministic serial/tree reduction order integer matrix arithmetic, and fixed-point piecewise/table `log-sum-exp` cross-entropy. Any compliant node on `arm64`, `amd64`, `riscv64`, Linux, macOS, or Windows computes the exact same 64-bit signed integer `Loss_int64` down to the last bit.
+
+### Axiom 4: The Open-Source Ratchet
+
+Without cryptographic commitment, a miner publishing a breakthrough brain would immediately have its weights copied and front-run. Without open publication, society pays minting seigniorage for a private black box.
+
+Noegesis enforces a one-way **Open-Source Ratchet**:
+
+1. **Blind Commitment**: Before $H_{\text{commit}}$, miner $i$ publishes:
+   $$C_i = \text{SHA256}(\text{"noegesis/v0/commit"} \parallel \text{addr}_i \parallel \text{tier} \parallel \text{epoch} \parallel \text{arch\_hash}_i \parallel \text{weight\_root}_i \parallel \text{nonce}_i)$$
+   signed with miner $i$'s post-quantum key, locking an anti-spam bond $B_{\text{min}}$.
+2. **Strict Breakthrough Gate**: After reveal and deterministic evaluation, minting occurs *only if* the winning brain $M^*$ beats the incumbent global baseline $M_{t-1}$ on exam $E_t$ by at least $\Delta L_{\min}$:
+   $$\Delta L_t = L_{\text{int64}}(M_{t-1}; E_t) - L_{\text{int64}}(M^*; E_t) \ge \Delta L_{\min}$$
+3. **Public Publication as Minting Consideration**: To claim minted `NOE`, the full executable architecture bytecode and quantized weights matching $(\text{arch\_hash}, \text{weight\_root})$ must be permanently publicly revealed and verified.
+4. **Irreversible Ratchet**: Upon finalization, $M_t \leftarrow M^*$ immediately becomes the new global starting line for epoch $t+1$. Every future miner may inspect, distill, fine-tune, or architecturally surpass $M_t$. Intelligence can only ratchet upward and can never be re-enclosed.
+
+### Axiom 5: Decoupled Ledger and Evolution
+
+Intelligence breakthroughs happen on timescales of days to weeks; economic coordination and agent micropayments require seconds. Coupling them into a single synchronous block loop makes both layers fail.
+
+Noegesis separates consensus into two cleanly interfaced layers:
+
+- **Fast Layer (Post-Quantum Minimalist Ledger)**: Handles transaction ordering, epoch height clocks, bond escrow, commitment anchoring, and low-latency micropayments for humans and AI agents. Cryptographic primitives are post-quantum native from genesis: **FIPS 204 ML-DSA-65** signatures (NIST security level 3) and **SHA-256** hashing.
+- **Slow Layer (Evolutionary Epoch Engine)**: Operates on 7–14 day epochs. Performs low-cost bond-backed **Canary Screening** to reject low-quality submissions early, deterministic full evaluation, **Optimistic Bisection Fraud Challenges** (interactive $O(\log T)$ step-checkpoint verification), baseline ratcheting, and elastic issuance.
+
+---
+
+## 3. Three Genes of Perpetual Evolution
+
+Most protocols encode assumptions of the year they were written and fossilize within a decade. Noegesis embeds three architectural genes so the public superintelligence can evolve indefinitely across centuries:
+
+### 3.1 Architecture-Agnostic Evolvable Sandbox
+
+The verification specification **never hard-codes Transformers**, attention heads, LayerNorm, or any specific 2026 neural architecture. Instead, `SPEC-001` defines a minimal, deterministic, pure-integer tensor virtual machine (extensible toward deterministic integer WASM) bounded strictly by:
+
+- Maximum **Compute Gas** per token ($G_{\max}(c)$),
+- Maximum **Working Memory / State RAM** ($W_{\max}(c)$),
+- Maximum **Program + Weight Footprint** ($S_{\max}(c)$).
+
+A miner submits a complete executable brain: `(Architecture Program, Quantized Weights)`. If a future researcher or AI agent discovers a state-space model, sparse routing graph, neuro-symbolic reasoner, or recurrent dynamics that achieves lower loss within the same $(G_{\max}, W_{\max}, S_{\max})$ budget, it wins the epoch and naturally supersedes prior architectures without requiring a governance hard fork.
+
+### 3.2 Multi-Scale Compute Niches (Pareto Frontier Tracks)
+
+If a protocol rewarded only the single lowest-loss model regardless of size, hyperscalers with megawatt clusters would monopolize minting and produce models no individual could run. Noegesis maintains parallel evolutionary niches partitioned by strict inference budgets:
+
+| Niche Tier | Target Hardware | Role in the Ecosystem | Reward Share $w_c$ (Illustrative) |
+| :--- | :--- | :--- | :---: |
+| **Tier 0 — Edge** | Phones, laptops, local agents | Ultra-fast sovereign personal intelligence & algorithmic efficiency breakthroughs | 25% |
+| **Tier 1 — Desktop** | Consumer workstations / single accelerators | Broadly accessible developer & autonomous agent backbone | 35% |
+| **Tier 2 — Flagship** | Multi-node open research clusters | Pushing the absolute frontier of world modeling & scientific discovery | 40% |
+
+Each tier maintains its own baseline $M_{t-1}^{(c)}$, independent breakthrough gate $\Delta L_{\min}^{(c)}$, and Pareto frontier. Breakthroughs in architectural efficiency naturally cross-pollinate upward and downward between tiers.
+
+### 3.3 Three-Layer Evolving Evaluation Exam
+
+To prevent intelligence from optimizing narrowly for passive text statistics, each epoch exam $E_t$ combines three weighted components (all causally post-$H_{\text{commit}}$):
+
+1. **Layer 1 — World Compression Stream**: Deterministic cross-entropy over newly emerged public code, scientific preprints, technical artifacts, and structured multimodal byte streams.
+2. **Layer 2 — Future-Seeded Objective Truth**: Procedurally generated formal math proof checks, program synthesis against hidden post-seed unit tests, and deterministic reasoning verifiers seeded by $\text{blockhash}(H_{\text{commit}} + k)$, mapped into verifiable integer score/loss penalties.
+3. **Layer 3 — Market Bounty Stream**: Humans, laboratories, and AI agents fund `NOE` bounties attached to open verifiable problem suites (e.g., compiler optimization kernels, theorem-proving lemmas, protein/material simulation surrogates with deterministic ground-truth evaluators), economically steering public superintelligence toward high-value reality without centralized committees.
+
+---
+
+## 4. The Seven-Stage Epoch State Machine
+
+Each compute niche executes an identical seven-stage deterministic state machine per epoch $t$:
+
+```text
+[1. COMMIT] ──(H_commit)──► [2. FUTURE REALITY] ──(H_exam)──► [3. REVEAL]
+                                                                   │
+                                                               (H_reveal)
+                                                                   ▼
+[7. RATCHET & MINT] ◄──(H_final)── [6. BISECTION CHALLENGE] ◄── [5. DETERMINISTIC EVAL] ◄── [4. CANARY]
+```
+
+| Stage | Height Window | Protocol Action & Consensus Invariant |
+| :--- | :--- | :--- |
+| **1. Commit** | $[H_{\text{start}}, H_{\text{commit}}]$ | Miners post ML-DSA-65 signed commitments $C_i$ with locked bond $B_i \ge B_{\min}$. No weights or architectures are revealed. |
+| **2. Future Reality** | $(H_{\text{commit}}, H_{\text{exam}}]$ | Real-world public streams accrue after $H_{\text{commit}}$; at $H_{\text{commit}} + k$, $\text{blockhash}$ seeds formal truth tasks. Canonical exam root $\text{ExamRoot}_t$ and canary slice $\text{CanaryRoot}_t$ are finalized at $H_{\text{exam}}$. |
+| **3. Reveal** | $(H_{\text{exam}}, H_{\text{reveal}}]$ | Committed miners reveal $(\text{arch\_program}, \text{weights}, \text{nonce})$ and claim self-computed $(\text{CanaryLoss}, \text{FullLoss}, \text{TraceRoot})$. Commitment hash must match $C_i$ exactly; failure to reveal forfeits a griefing penalty from $B_i$. |
+| **4. Canary Screening** | $(H_{\text{reveal}}, H_{\text{canary}}]$ | Fast lightweight evaluation on a small deterministic canary slice ($\sim 1\%$ of $E_t$). Any submission failing VM validity/gas/memory rules, exceeding baseline canary loss by a spam margin, or falsifying its claimed canary loss is **immediately rejected and its bond $B_i$ is slashed**. |
+| **5. Deterministic Eval** | $(H_{\text{canary}}, H_{\text{eval}}]$ | Surviving candidates are ranked by claimed `Loss_int64` on full $E_t$. The best candidate $M^*$ satisfying $\Delta L_t \ge \Delta L_{\min}$ posts its step-checkpoint `TraceRoot` as the provisional winner; if none meets $\Delta L_{\min}$, epoch transitions to zero-mint stagnation. |
+| **6. Bisection Challenge** | $(H_{\text{eval}}, H_{\text{final}}]$ | Any bonded verifier may challenge a provisional winner's `Loss_int64` or `TraceRoot`. An interactive binary search over execution steps $1 \dots T$ isolates the single disputed VM step in $\lceil \log_2 T \rceil$ rounds; the ledger executes that single step deterministically. Dishonest claimant is slashed (50% burned, 50% to challenger) and next-best valid candidate promotes; false challenger loses challenge bond. |
+| **7. Ratchet & Mint** | $H_{\text{final}}$ | If a valid winner $M^*$ stands unrefuted with $\Delta L_t \ge \Delta L_{\min}$: (a) $M_t \leftarrow M^*$ becomes the new permanent open baseline; (b) `NOE` reward $R_t$ is minted to winner's address and bond $B_i$ is returned. If no breakthrough occurred: **zero `NOE` is minted**, baseline remains $M_{t-1}$, and all honest non-spam bonds return. |
+
+---
+
+## 5. Monetary Policy: Elastic Issuance and Natural Deflation
+
+Noegesis rejects arbitrary time-only inflation schedules that mint coins even when no useful work advances civilization. Issuance is strictly **progress-gated** and **asymptotically capped**.
+
+### 5.1 Supply Constants
+
+- **Hard Asymptotic Supply Cap**: $S_{\max} = 21{,}000{,}000\text{ NOE} = 2.1 \times 10^{15}\text{ noets}$.
+- **Current Circulating Supply at Start of Epoch $t$**: $S_t < S_{\max}$, with remaining unminted reserve $U_t = S_{\max} - S_t$.
+- **Maximum Epoch Issuance Envelope**:
+  $$R_{\max}(t) = \left\lfloor \alpha \cdot U_t \right\rfloor$$
+  where $\alpha \in (0, 1)$ is the fixed reserve release rate per epoch (e.g., $\alpha = 1/256 \approx 0.39\%$ per epoch, yielding a smooth exponential decay with no sudden cliff shocks and guaranteeing $\sum R_t < S_{\max}$ forever).
+
+### 5.2 Breakthrough-Proportional Non-Concave Issuance
+
+For compute niche $c$ with allocation weight $w_c$ ($\sum_c w_c = 1$), let $\Delta L = L_{\text{int64}}(M_{t-1}^{(c)}; E_t) - L_{\text{int64}}(M^{*(c)}; E_t)$ measured in micro-nats ($1\text{ nat} = 10^6\text{ units}$). Let $\Delta L_{\min}^{(c)} > 0$ be the noise-floor breakthrough threshold and $\Delta L_{\text{ref}}^{(c)} > \Delta L_{\min}^{(c)}$ be the full-envelope reference leap.
+
+The integer minted reward $R(t, c)$ is:
+
+$$R(t, c) = \begin{cases} 0 & \text{if } \Delta L < \Delta L_{\min}^{(c)} \\ \left\lfloor w_c \cdot R_{\max}(t) \cdot \min\!\left(1,\; \dfrac{\Delta L}{\Delta L_{\text{ref}}^{(c)}}\right) \right\rfloor & \text{if } \Delta L \ge \Delta L_{\min}^{(c)} \end{cases}$$
+
+**Key Economic Properties**:
+
+1. **Zero Breakthrough, Zero Issuance**: During stagnant epochs where no model beats $M_{t-1}$ by $\Delta L_{\min}$, issuance is strictly $0$. `NOE` cannot inflate without measurable intelligence growth.
+2. **Anti-Sandbagging (Non-Concavity)**: Because $R$ scales linearly (not concavely) with $\Delta L$ up to $\Delta L_{\text{ref}}$, splitting a single improvement $\Delta L = \delta_1 + \delta_2 \le \Delta L_{\text{ref}}$ across two epochs yields *at most* the same share of a strictly smaller remaining reserve $U_{t+1} \le U_t$, while exposing the withholding miner to total loss if any rival leapfrogs them in epoch $t$.
+3. **Hard Anti-Hyperinflation Bound**: Even an extraordinary algorithmic breakthrough cannot mint more than $w_c \cdot \alpha \cdot U_t$ in a single epoch.
+4. **Structural Deflation Sinks**: Slashed bonds from spam, canary failure, non-reveal griefing, and fraud challenges burn **50%** permanently (and award 50% to honest challengers/verifiers). Combined with optional fast-layer base-fee burns, net supply naturally turns **deflationary** during mature epochs as marginal entropy reductions approach physical limits.
+
+---
+
+## 6. Four Primary Attack Surfaces and Game-Theoretic Analysis
+
+### 6.1 Attack 1: Memorization, Data Poisoning & Exam Collusion
+
+- *Threat*: Miners train directly on exam answers, or collude with a benchmark curator to leak $E_t$ before $H_{\text{commit}}$.
+- *Defense*: Axiom 2 binds $E_t$ causally to events and block hashes strictly posterior to $H_{\text{commit}}$. Multi-source public streams plus $\text{blockhash}(H_{\text{commit}} + k)$-seeded formal verification tasks eliminate any single human exam author. Even if an attacker tries to inject spam into public repositories after $H_{\text{commit}}$ to make the stream predictable for their pre-committed model, they would have to dominate the canonical stream weighting across independent ecosystems while still paying real-world posting/review costs—a defense examined further in Section 7.1.
+
+### 6.2 Attack 2: Front-Running, Plagiarism & Trivial Fine-Tuning
+
+- *Threat*: An adversary watches revealed weights in the mempool, copies them, and submits them under their own address; or applies trivial post-epoch tweaks to claim reward.
+- *Defense*: Commitments must be anchored **before** $H_{\text{commit}}$, while reveals occur **after** $H_{\text{exam}}$. Because $C_i$ binds `addr_i || arch_hash || weight_root || nonce`, copying another miner's revealed weights cannot match any pre-$H_{\text{commit}}$ commitment—the plagiarist's submission is cryptographically invalid and earns **zero**. Copying $M_{t-1}$ (or adding meaningless noise) yields $\Delta L \le 0 < \Delta L_{\min}$ and either earns zero or gets slashed at Canary Screening.
+
+### 6.3 Attack 3: Spam / Sybil Evaluation DoS & Dishonest Loss Claims
+
+- *Threat*: An attacker floods the network with thousands of garbage models to exhaust verifier compute, or falsely claims an ultra-low `Loss_int64` hoping no one checks.
+- *Defense*: Every submission requires a locked `NOE` bond $B_i \ge B_{\min}$. Stage 4 (**Canary Screening**) runs a $\sim 1\%$ deterministic subset first: garbage models fail immediately and forfeit their bond (making Sybil spam strictly negative-EV and funding deflation/verifiers). For full evaluation, **Optimistic Bisection Fraud Proofs** mean verifiers do not need to re-execute every losing candidate on-chain: only the provisional winner must survive challenge, and a single honest verifier anywhere in the world can prove fraud in $\lceil \log_2 T \rceil$ rounds and claim 50% of the cheater's slashed bond.
+
+### 6.4 Attack 4: Strategic Sandbagging, Hardware Monopoly & Closed-Source Cartels
+
+- *Threat*: A dominant lab with massive GPUs forms a closed cartel, or intentionally holds back a 10x improvement to drip-feed it over 10 epochs.
+- *Defense*:
+  1. **Against Sandbagging**: Non-concave linear-to-cap issuance plus shrinking reserve $U_t$ gives zero mathematical bonus for splitting below $\Delta L_{\text{ref}}$, while winner-take-epoch competition turns withholding into a Prisoner's Dilemma—any single competing lab or open-source coalition that ships first captures the epoch reward and permanently obsoletes the hoarder's margin.
+  2. **Against Hardware Monopoly**: Multi-scale Pareto niches (Edge / Desktop / Flagship) reserve 60% of issuance for compute-bounded regimes where algorithmic/architectural ingenuity beats raw cluster wattage.
+  3. **Against Closed Cartels**: The Open-Source Ratchet creates an asymmetric weapon against closed monopolies: any defector or independent researcher who beats the baseline resets *every* closed competitor's private lead by raising the free public floor $M_t$ for the entire planet.
+
+---
+
+## 7. Honest Assessment of Open Frontier Problems
+
+In the spirit of scientific honesty, Noegesis v0.1 does **not** claim that every foundational challenge is solved. The following six open problems define the core research agenda from Phase 0 to mainnet:
+
+1. **Canonical World-Stream Assembly Without a Trusted Oracle**: Selecting, deduplicating, and weighting post-$H_{\text{commit}}$ public reality streams (code commits, papers, open data) in a censorship-resistant, Sybil-resistant, and deterministically reproducible manner across nodes remains the hardest decentralized-oracle problem in the protocol. Layer 2 (future-blockhash-seeded formal verification) is completely oracle-free, whereas Layer 1 (real-world compression) requires rigorous decentralized curation and anti-poisoning proofs.
+2. **Goodhart's Law Between Cross-Entropy and Agentic Intelligence**: Lower token-level cross-entropy strongly correlates with world understanding, yet long-horizon planning, tool execution, and physical reasoning may not be fully captured by next-token compression alone. Balancing Layer 1 compression with Layer 2 formal truth and Layer 3 market bounties without creating gameable proxy metrics requires empirical iteration.
+3. **Integer-VM Efficiency vs. Frontier Accelerator Utilization**: Enforcing strict bit-identical pure-integer verification (`SPEC-001`) eliminates consensus forks, but currently incurs a performance gap relative to native FP8/BF16 Tensor Cores. Co-designing deterministic integer matrix primitives (e.g., deterministic INT8/INT16 dot-product accumulation with fixed tile reduction trees) that execute natively on modern accelerators at near-hardware speed is a primary engineering milestone.
+4. **Decentralized Data Availability for Large Open Brains**: Permanently publishing multi-gigabyte models during Reveal requires verifiable erasure-coded storage and bandwidth incentives so verifiers can fetch any winning brain without relying on centralized cloud hosts.
+5. **Architecture-Neutral Gas Metering**: Assigning fair deterministic gas costs across dense matrix multiplications, sparse attention/MoE routing, recurrent state updates, and random memory lookups so `SPEC-001` accurately reflects physical energy/time cost—without subtly favoring one neural paradigm—requires careful hardware benchmarking.
+6. **Dual-Use Safety of an Unstoppable Open Superintelligence**: Permanently open-sourcing an ever-improving superintelligence removes corporate monopoly risk, but introduces irreversible proliferation risk in high-consequence dual-use domains (e.g., autonomous cyber offense or biological synthesis). Designing protocol-level exam exclusion filters and safety-verifiable bounty tracks without recreating a centralized censorship kill-switch is an unresolved civilizational challenge.
+
+---
+
+## 8. Phase 0 Verification Prototype
+
+To ground these axioms in verifiable code rather than prose, this repository ships a zero-dependency Go 1.27+ Phase 0 prototype comprising:
+
+- `spec/SPEC-001-DETERMINISTIC-VM.md`: Formal specification of the pure-integer deterministic tensor VM, fixed-point `log-sum-exp`, and bisection checkpoints.
+- `crypto/`: Post-quantum FIPS 204 ML-DSA-65 signatures (`crypto/mldsa`) and SHA-256 domain-separated Commit-Reveal / Merkle trees.
+- `evalvm/`: Executable pure-integer deterministic inference & `Loss_int64` engine with cross-platform golden vectors verifying bit-exact determinism.
+- `protocol/` & `sim/`: Full seven-stage epoch state machine and multi-miner game-theoretic simulator proving the complete loop: *breakthrough & mint → baseline ratchet → plagiarism zero reward → garbage bond slashing → stagnation zero issuance*.
+
+---
+---
+
+# Part II — 中文完整版
+
+# 智生（Noegesis）：点对点永续进化的超级智能
+
+**版本**：`v0.1（草案）` · **域名**：`noegesis.com` · **原生货币单位**：`NOE`（`1 NOE = 10^8 noets`）
+
+---
+
+## 摘要
+
+面向硅基时代的点对点货币协议，不应把经济稀缺性锚定在消耗电力、制造热力学增熵的无意义哈希碰撞上；人类文明的行星级智能，也不应被永远囚禁在会随公司兴衰、受垄断寻租与单一时代架构锁死的闭源围墙之内。本文提出 **Noegesis（中文名「智生」，原生货币 `NOE`）**——一种将货币发行与智能进化合二为一的去中心化协议。协议不再通过工作量证明（PoW）增发货币，而是严格依据**可验证的信息熵减——智能证明（Proof of Intelligence, PoI）**释放铸币权。矿工可在链下自由使用任意硬件与训练范式构建可执行大脑（架构程序 + 定点量化权重），于纪元截止高度前加密锁定承诺，并仅在截止高度*之后*才诞生的现实公开信息流与未来区块哈希现场生成的形式化验证题上接受考核。全网验收运行在纯整数确定性张量虚拟机规范（`SPEC-001`）之下，确保任何 CPU、GPU 与操作系统算出的整数交叉熵损失 `Loss_int64` 逐 bit 100% 一致。仅当候选大脑超越当前全局基线达到严格门槛 $\Delta L_{\min}$ 时才触发铸币，而领取铸币权的唯一对价是胜出大脑永久开源并立即成为下一纪元的新起跑线。通过将抗量子极简快账本（FIPS 204 ML-DSA-65 + SHA-256）与慢层进化棘轮解耦，Noegesis 将全人类与 AI Agent 之间的自利算力竞争，不可逆地转化为一个永不闭源、永不垄断、永远可进化的公共超级智能。
+
+---
+
+## 1. 动机与货币史定位
+
+人类历史上每一次货币范式跃迁，本质上都是价值锚定物的物理升级：
+
+1. **商品货币（黄金）**：锚定原子的地质稀缺性。抗伪造，但清算迟缓、本身是静止资本。
+2. **主权法币**：锚定国家税收与强制信用。清算高效，但结构性面临超发稀释与政治捕获。
+3. **工作量证明加密币（比特币）**：锚定可验证的热力学做功（SHA-256 原像搜索）。实现了去信任与抗审查，但其庞大的电力消耗在物理学上仍是纯粹的废热耗散——**热力学增熵**。
+4. **智能证明货币（Noegesis）**：锚定**可验证的信息熵减（负熵）**。每一枚被铸造的 `NOE`，都严格对应人类对宇宙认知不确定性的一次可公开验证、不可逆的压缩与降低。
+
+与货币史并行的是当代智能治理的深层危机。碳基生物演化耗费 40 亿年，靠盲目的 DNA 突变与自然选择推进，演化成果封闭在物种体内且随个体死亡归零；当代前沿 AI 虽突飞猛进，却高度集中于少数闭源巨头之手，受限于商业寿命、垄断壁垒、审查风险与当前时代的模型架构锁死。
+
+Noegesis 用同一套第一性原理同时破解这两个问题：正如比特币把电力竞争转化为不可篡改的账本，Noegesis 把全球算力博弈转化为一个**永生、开放、自我进化的智能物种**：
+
+- **时间之箭**构成永远无法作弊的自然环境；
+- **信息压缩与形式化真理**构成客观的适应度函数；
+- **确定性验收与开源棘轮**构成遗传与自然选择；
+- **`NOE`** 则是驱动这一行星级智能生命持续新陈代谢的能量通货（ATP）。
+
+---
+
+## 2. 五大第一性原理公理
+
+### 公理一：压缩即智能（Compression Is Intelligence）
+
+对于在真实世界分布 $P^*$ 产生的未知序列 $D = (x_1, x_2, \dots, x_N)$ 上评估的概率世界模型 $M$，其平均负对数似然（交叉熵损失）为：
+
+$$L(M; D) = -\frac{1}{N}\sum_{i=1}^{N} \ln P_M(x_i \mid x_{<i}) = H(P^*) + D_{\text{KL}}(P^* \,\|\, P_M)$$
+
+根据香农信源编码定理与所罗门诺夫通用归纳理论（Solomonoff Induction），在真正未知的未来数据上获得更低的交叉熵 Loss，在信息论上严格等价于更高的无损压缩率；由于真实世界的固有熵 $H(P^*)$ 不可改变，降低 Loss 即直接最小化模型分布与真实世界之间的 KL 散度 $D_{\text{KL}}(P^* \,\|\, P_M)$。在受限算力预算内把不断展开的现实压缩得比前代更紧，模型别无他法，只能内化更深层的因果律、数学结构、程序逻辑与世界模型。
+
+### 公理二：时间之箭防背题（The Arrow of Time）
+
+任何静态基准测试终将被数据污染、过拟合与刷榜攻破。Noegesis 借助区块高度的因果顺序，从物理学层面杜绝背题：
+
+1. 所有候选大脑必须在纪元截止高度 $H_{\text{commit}}$ 之前提交加密承诺并彻底锁死；
+2. 纪元考卷 $E_t$ 严格由 $H_{\text{commit}}$ *之后*才诞生的两类因果数据构成：
+   - **截止后现实公开信息流**：在 $H_{\text{commit}}$ 之后才新合并的开源代码 PR、新发表的科学论文、技术文档与公共结构化语料（其密码学存在时间可证晚于 $H_{\text{commit}}$）；
+   - **未来区块哈希现场生成的形式化真理题**：在等待安全确认延迟 $k > 0$ 后，以 $s_t = \text{SHA256}(\text{blockhash}(H_{\text{commit}} + k) \parallel t)$ 为随机种子，确定性生成形式化数学证明、算法综合与可执行代码验证题。
+
+在 $H_{\text{commit}}$ 时刻，未来的现实与 $\text{blockhash}(H_{\text{commit}} + k)$ 尚未存在于宇宙之中，背题与预计算答案在物理上不可能成立。
+
+### 公理三：训练自由、验收逐 bit 确定（Deterministic Truth）
+
+分布式共识绝不能容忍浮点漂移。在不同 GPU 微架构、SIMD 宽度、FMA 融合指令与编译器优化下，IEEE-754 `float32`/`bfloat16` 的累加顺序差异必然导致低位误差，在微小胜负差处引发灾难性分叉。
+
+Noegesis 将**训练**与**验收**彻底分离：
+
+- **链下训练完全自由**：矿工可使用 FP8、BF16、模拟芯片、进化搜索、符号蒸馏、强化学习或未来尚未发明的任何算法与硬件进行训练。
+- **全网共识验收严格纯整数确定性**：提交的大脑必须运行在 Noegesis 纯整数确定性评估虚拟机（`SPEC-001`）下——采用定点量化权重、固定规约顺序的整数矩阵乘以及定点分段/查表 `log-sum-exp` 交叉熵。任何遵循规范的节点，无论在 `arm64`、`amd64`、`riscv64` 还是 Linux、macOS、Windows 上，算出的 64 位有符号整数 `Loss_int64` 必须逐 bit 100% 相同。
+
+### 公理四：开源棘轮（The Open-Source Ratchet）
+
+没有盲承诺，率先突破的矿工会被抢跑抄作业；没有强制开源，社会就会为私有黑箱支付铸币税。Noegesis 建立单向不可逆的**开源棘轮**：
+
+1. **盲承诺（Commit）**：在 $H_{\text{commit}}$ 前，矿工 $i$ 提交抗量子签名的盲承诺并锁定防垃圾押金 $B_{\min}$：
+   $$C_i = \text{SHA256}(\text{"noegesis/v0/commit"} \parallel \text{addr}_i \parallel \text{tier} \parallel \text{epoch} \parallel \text{arch\_hash}_i \parallel \text{weight\_root}_i \parallel \text{nonce}_i)$$
+2. **严格突破门槛**：揭示并确定性评估后，仅当胜出大脑 $M^*$ 在考卷 $E_t$ 上超越当前全局基线 $M_{t-1}$ 达到显著门槛 $\Delta L_{\min}$ 时才释放铸币权：
+   $$\Delta L_t = L_{\text{int64}}(M_{t-1}; E_t) - L_{\text{int64}}(M^*; E_t) \ge \Delta L_{\min}$$
+3. **开源即领奖对价**：领取 `NOE` 的硬性前提是永久公开发布与 $(\text{arch\_hash}, \text{weight\_root})$ 严格匹配的完整可执行架构程序与定点权重。
+4. **棘轮锁死新基线**：纪元终结后，$M_t \leftarrow M^*$ 立即成为第 $t+1$ 纪元全人类与所有 Agent 共同的起跑线。智能只能向上棘轮推进，永不倒退，也永不可能被重新闭源。
+
+### 公理五：快慢解耦（Decoupled Ledger & Evolution）
+
+真正的智能跃迁以周为尺度，而日常清算与 AI Agent 之间的微支付要求秒级确认。把两者硬绑在同一个同步出块循环中必然两败俱伤。
+
+Noegesis 将协议解耦为两层：
+
+- **快层（抗量子极简账本）**：负责交易排序、纪元高度时钟、押金托管、承诺锚定与高频微支付。从创世起原生采用抗量子密码学：**FIPS 204 ML-DSA-65** 签名（NIST 安全级别 3）+ **SHA-256** 哈希。
+- **慢层（智能进化纪元引擎）**：以 7–14 天为一个纪元，负责押金驱动的**金丝雀小考卷快筛**、全量确定性评估、**乐观二分欺诈挑战**（$O(\log T)$ 步交互式检查点裁决）、基线棘轮更新与弹性铸币发行。
+
+---
+
+## 3. 确保「永远可以进化」的三项关键基因
+
+绝大多数协议会把诞生年份的技术假设写死在共识里，十年内便彻底化石化。Noegesis 从基因层植入三项机制，使这套公共超级智能能够跨越数十年乃至数百年持续自我改写：
+
+### 3.1 架构本身也可进化的确定性沙箱
+
+评估规范**绝不写死为 2026 年的 Transformer**、注意力头数或 LayerNorm。`SPEC-001` 定义的是一个极简的纯整数确定性张量计算虚拟机（未来可平滑演进至确定性纯整数 WASM），仅对以下三项硬预算设限：
+
+- 单 token 最大**算力 Gas 上限**（$G_{\max}(c)$）；
+- 最大**工作内存 / 状态 RAM 上限**（$W_{\max}(c)$）；
+- 最大**架构程序 + 权重体积上限**（$S_{\max}(c)$）。
+
+矿工提交的不是死板参数，而是完整的「**架构程序 + 定点权重**」可执行大脑。无论未来诞生状态空间模型、稀疏路由图、神经符号推理器还是人类今日尚未构想的新范式，只要它在同等 $(G_{\max}, W_{\max}, S_{\max})$ 预算下实现更低 Loss，就会在无须硬分叉的情况下自然淘汰旧架构。
+
+### 3.2 多尺度算力生态位（帕累托前沿并行赛道）
+
+如果全网只奖励绝对 Loss 最低的单一巨无霸模型，兆瓦级算力巨头就会通吃铸币权，且产出无人能在本地运行的巨兽。Noegesis 按推理预算并行设立三个帕累托前沿档位：
+
+| 生态位档位 | 目标硬件环境 | 生态使命 | 奖励权重 $w_c$（示意） |
+| :--- | :--- | :--- | :---: |
+| **Tier 0 — 端侧极速档（Edge）** | 手机、笔记本、本地 Agent | 孵化人人本地可跑的主权智能，激励极致架构与压缩算法创新 | 25% |
+| **Tier 1 — 桌面级档（Desktop）** | 消费级工作站 / 单卡节点 | 打造普惠开发者与自主 Agent 的主力开源基座 | 35% |
+| **Tier 2 — 旗舰档（Flagship）** | 开放科研集群 | 持续冲击世界建模与科学发现的绝对能力前沿 | 40% |
+
+每个档位独立维护基线 $M_{t-1}^{(c)}$ 与突破门槛 $\Delta L_{\min}^{(c)}$；端侧催生的架构突破可放大至旗舰档，旗舰档的知识也可蒸馏反哺端侧。
+
+### 3.3 三层可演化考卷
+
+为避免模型沦为被动的文本统计机器，每期考卷 $E_t$ 由三层因果后置测试加权构成：
+
+1. **第一层：世界压缩流**：在 $H_{\text{commit}}$ 之后涌现的真实开源代码、新论文、技术文档与多模态字节流上的确定性交叉熵；
+2. **第二层：未来随机种子的客观真理题**：由 $\text{blockhash}(H_{\text{commit}} + k)$ 现场程序化生成的形式化数学证明检查、隐藏测试集代码综合与确定性逻辑验证，映射为精确整数罚分/损失；
+3. **第三层：市场悬赏流**：人类、实验室与 AI Agent 用 `NOE` 发布带确定性验收器的公开悬赏题库（如编译器优化内核、数学定理引理、可验证科学仿真代理模型），用真实市场需求引导公共超级智能持续向科学、工程与现实难题进化，而无需中心化委员会指手画脚。
+
+---
+
+## 4. 七阶段纪元状态机
+
+每个算力生态位在纪元 $t$ 内严格运行同一套七阶段状态机：
+
+```text
+[1. 盲承诺 Commit] ──(H_commit)──► [2. 未来现实 Future Reality] ──(H_exam)──► [3. 揭示 Reveal]
+                                                                                     │
+                                                                                (H_reveal)
+                                                                                     ▼
+[7. 棘轮与铸币 Ratchet & Mint] ◄──(H_final)── [6. 二分挑战 Challenge] ◄── [5. 确定性评估 Eval] ◄── [4. 金丝雀快筛 Canary]
+```
+
+| 阶段 | 区块高度窗口 | 协议动作与共识不变量 |
+| :--- | :--- | :--- |
+| **1. 盲承诺（Commit）** | $[H_{\text{start}}, H_{\text{commit}}]$ | 矿工提交 ML-DSA-65 签名的盲承诺 $C_i$ 并锁仓押金 $B_i \ge B_{\min}$。此阶段不公开任何权重与架构。 |
+| **2. 未来现实（Future Reality）** | $(H_{\text{commit}}, H_{\text{exam}}]$ | 现实公开信息流在截止高度后自然涌现；在 $H_{\text{commit}} + k$ 由区块哈希播种形式化真理题。在 $H_{\text{exam}}$ 锁定规范考卷根 $\text{ExamRoot}_t$ 与金丝雀子卷根 $\text{CanaryRoot}_t$。 |
+| **3. 揭示（Reveal）** | $(H_{\text{exam}}, H_{\text{reveal}}]$ | 已承诺矿工公开 $(\text{arch\_program}, \text{weights}, \text{nonce})$ 并声明自算的 $(\text{CanaryLoss}, \text{FullLoss}, \text{TraceRoot})$。必须与 $C_i$ 逐字节吻合；弃权不揭示者扣除部分押金防占坑攻击。 |
+| **4. 金丝雀快筛（Canary）** | $(H_{\text{reveal}}, H_{\text{canary}}]$ | 在极小确定性金丝雀子卷（约占 $E_t$ 的 $1\%$）上快速初筛。凡违反 VM 字节码/Gas/内存规范、Loss 劣于基线超过垃圾容忍阈值、或伪造金丝雀成绩者，**立即淘汰并罚没押金 $B_i$**。 |
+| **5. 确定性评估（Deterministic Eval）** | $(H_{\text{canary}}, H_{\text{eval}}]$ | 通过快筛的候选者按全量考卷 `Loss_int64` 排序。满足 $\Delta L_t \ge \Delta L_{\min}$ 的最优者提交推理步检查点根 `TraceRoot` 成为暂定胜者；若无人达标，则进入无突破零增发路径。 |
+| **6. 乐观二分欺诈挑战（Bisection Challenge）** | $(H_{\text{eval}}, H_{\text{final}}]$ | 任何质押挑战押金的验证者均可质疑暂定胜者的 `Loss_int64` 或 `TraceRoot`。双方在执行步 $1 \dots T$ 上进行交互式二分定位，仅需 $\lceil \log_2 T \rceil$ 轮即可锁定唯一分歧单步，由账本确定性重放裁决。作假者罚没全部押金（50% 销毁，50% 奖励挑战者）并由次优者递补；恶意诬告者罚没挑战押金。 |
+| **7. 棘轮与铸币（Ratchet & Mint）** | $H_{\text{final}}$ | 若有效胜者 $M^*$ 通过挑战且 $\Delta L_t \ge \Delta L_{\min}$：（a）$M_t \leftarrow M^*$ 永久更新为新基线；（b）向胜者铸造奖励 $R_t$ 并退还押金。若本期无实质突破：**严格零增发**，基线保持 $M_{t-1}$，诚实未违规矿工押金原路退还。 |
+
+---
+
+## 5. 铸币发行与弹性通缩公式
+
+Noegesis 拒绝「只要时间流逝就无条件印钞」的通胀模型。货币发行严格受**有效智能增量**门控，并具备**渐近硬顶与内生通缩机制**。
+
+### 5.1 总量与纪元上限
+
+- **渐近总量硬顶**：$S_{\max} = 21{,}000{,}000\text{ NOE} = 2.1 \times 10^{15}\text{ noets}$。
+- **纪元 $t$ 初始流通量与剩余储备**：当前供应 $S_t < S_{\max}$，未铸造储备 $U_t = S_{\max} - S_t$。
+- **单纪元最大铸币信封**：
+  $$R_{\max}(t) = \left\lfloor \alpha \cdot U_t \right\rfloor$$
+  其中 $\alpha \in (0, 1)$ 为固定储备释放率（如 $\alpha = 1/256 \approx 0.39\%$），无需阶跃式减半冲击，且数学上永久保证累计发行 $\sum R_t < S_{\max}$。
+
+### 5.2 按突破幅度计量的非凹铸币公式
+
+对权重为 $w_c$（$\sum_c w_c = 1$）的算力生态位 $c$，定义整数信息熵减量（单位：微奈特 micro-nat，$1\text{ nat} = 10^6$）：
+
+$$\Delta L = L_{\text{int64}}(M_{t-1}^{(c)}; E_t) - L_{\text{int64}}(M^{*(c)}; E_t)$$
+
+设 $\Delta L_{\min}^{(c)} > 0$ 为显著突破门槛，$\Delta L_{\text{ref}}^{(c)} > \Delta L_{\min}^{(c)}$ 为满额参考跃迁幅度，则铸币奖励 $R(t, c)$ 为：
+
+$$R(t, c) = \begin{cases} 0 & \text{if } \Delta L < \Delta L_{\min}^{(c)} \\ \left\lfloor w_c \cdot R_{\max}(t) \cdot \min\!\left(1,\; \dfrac{\Delta L}{\Delta L_{\text{ref}}^{(c)}}\right) \right\rfloor & \text{if } \Delta L \ge \Delta L_{\min}^{(c)} \end{cases}$$
+
+**核心经济学性质**：
+
+1. **无突破即零增发**：若某纪元全网未能超越 $M_{t-1}$ 达到 $\Delta L_{\min}$，铸币严格为 $0$，杜绝无效通胀。
+2. **反藏私拆分（非凹性设计）**：在达到 $\Delta L_{\text{ref}}$ 之前，奖励随 $\Delta L$ 线性增长（而非严格凹函数）。将一次突破 $\Delta L = \delta_1 + \delta_2 \le \Delta L_{\text{ref}}$ 刻意拆成两期提交，不仅无法获得超额收益（且下期储备 $U_{t+1} \le U_t$ 只会更小），还面临被竞争对手当期抢先超越、导致藏私成果瞬间归零的致命风险。
+3. **防单期超发封顶**：即使出现跨时代算法跃迁，单期释放也严格受 $w_c \cdot \alpha \cdot U_t$ 封顶保护。
+4. **内生通缩黑洞**：金丝雀淘汰、垃圾提交、弃权不揭示与欺诈挑战中被罚没的押金 **50% 永久销毁**（50% 奖励诚实挑战者/验证者）。叠加可选的快层基础手续费销毁，当系统进入成熟期、边际突破放缓时，`NOE` 自然进入结构性通缩。
+
+---
+
+## 6. 四大攻击面与博弈分析
+
+### 6.1 攻击面一：背题、数据污染与考官合谋
+
+- **威胁**：矿工提前拿到考卷背题，或与出题人合谋泄露 $E_t$。
+- **防御**：公理二通过时间之箭将考卷严格绑定在 $H_{\text{commit}}$ 之后才诞生的客观现实与未来区块哈希 $\text{blockhash}(H_{\text{commit}} + k)$ 上，消除任何单一中心化出题人。即便攻击者试图在 $H_{\text{commit}}$ 后往公开网络灌水投毒以迎合自己已锁死的模型，也需同时攻陷多源独立生态的规范流加权并承受真实外部成本（详述于第 7.1 节）。
+
+### 6.2 攻击面二：抢跑抄作业与微调搭便车
+
+- **威胁**：攻击者监听内存池截获他人公开权重并冒领奖励，或直接抄袭上期基线做毫无意义的噪声微调碰运气。
+- **防御**：盲承诺必须在 $H_{\text{commit}}$ 前上链锁定，而揭示发生在 $H_{\text{exam}}$ 之后。由于 $C_i$ 密码学绑定 `addr_i || arch_hash || weight_root || nonce`，抄袭当期他人的揭示权重根本无法匹配自己早已锁死的承诺，收益严格为 **0**；抄袭 $M_{t-1}$ 或注入无效扰动则 $\Delta L \le 0 < \Delta L_{\min}$，零收益甚至在金丝雀快筛阶段直接罚没押金。
+
+### 6.3 攻击面三：垃圾提交女巫 DoS 与虚假 Loss 声明
+
+- **威胁**：攻击者批量发送成千上万个垃圾模型耗尽全网验证算力，或虚报极低 `Loss_int64` 蒙混过关。
+- **防御**：每笔提交强制质押 `NOE` 押金 $B_i \ge B_{\min}$。阶段 4（金丝雀快筛）用约 $1\%$ 算力先淘汰并罚没劣质/垃圾提交，使垃圾洪泛攻击在期望收益上严格为负且直接喂养通缩销毁池。全量评估采用**乐观二分欺诈证明**：账本无需重跑所有候选模型，只要全球存在哪怕 1 个理性验证者，就能在 $\lceil \log_2 T \rceil$ 轮交互内锁定作假单步，没收骗子全额押金并拿走 50% 赏金。
+
+### 6.4 攻击面四：藏私挤牙膏、算力巨头垄断与闭源卡特尔
+
+- **威胁**：超级算力巨头垄断铸币，或手握重大突破却故意分段慢放；或几家闭源巨头合谋永不开源。
+- **防御**：
+  1. **破解藏私**：非凹线性封顶奖励 + 储备递减使拆分无利可图，同时「赢家通吃当期并抬高全网基线」制造了剧烈的囚徒困境——只要有一方率先提交，藏私者的私有领先瞬间贬值为零。
+  2. **破解算力垄断**：多尺度生态位（端侧/桌面/旗舰）将 60% 铸币权保留给受算力预算严格限制的赛道，架构与算法效率创新可直接击败蛮力堆卡。
+  3. **瓦解闭源卡特尔**：开源棘轮对闭源联盟具有天然不对称杀伤力——任何一名叛逃者或独立研究者只要提交突破拿到铸币权，便瞬间把全世界的免费公共基线 $M_t$ 抬高一截，直接清零所有闭源竞争者的护城河。
+
+---
+
+## 7. 当前未解前沿问题（诚实边界）
+
+秉承比特币白皮书式的学术诚实，Noegesis v0.1 **绝不宣称以下难题已彻底解决**。以下六项前沿问题构成从 Phase 0 迈向主网的核心研究议程：
+
+1. **无信任预言机下的现实信息流规范化组装**：第二层（未来区块哈希生成的形式化数学/代码验证题）已完全无需预言机；但第一层（$H_{\text{commit}}$ 之后真实世界的公开语料流）如何在去中心化、抗女巫投毒、抗审查的前提下，让全球节点确定性地拼出逐字节一致的 `ExamRoot`，仍是协议最难的去中心化预言机问题。
+2. **交叉熵指标与具身/长程智能之间的古德哈特定律（Goodhart's Law）**：更低的词元级交叉熵虽与世界模型强相关，但长程规划、工具调用与物理交互能力未必被纯序列压缩完全涵盖。如何平衡三层考卷权重、防止模型向可钻空子的代理指标过拟合，需要长期实证迭代。
+3. **纯整数确定性虚拟机与前沿加速卡的效率鸿沟**：`SPEC-001` 的纯整数确定性彻底消除了浮点分叉，但相比原生 FP8/BF16 Tensor Core 存在显著算力折损。设计既满足跨硬件逐 bit 一致、又能在现代 GPU/NPU 上以接近原生速度运行的定点矩阵规约原语（如固定分块规约树的 INT8/INT16 乘加）是关键工程里程碑。
+4. **超大开源大脑的去中心化数据可用性（DA）**：在揭示阶段永久、高可用地分发数十 GB 级胜出权重，需要可验证纠删码存储与带宽激励层，避免重新退化为依赖中心化云存储。
+5. **跨架构公平 Gas 定价**：如何为稠密矩阵乘、稀疏 MoE 路由、循环状态更新与随机访存设定忠实反映真实物理能耗与时间的确定性 Gas 价格，避免虚拟机定价隐性偏袒某一种神经网络结构，需持续的跨硬件基准校准。
+6. **不可阻挡的开放超级智能之双刃剑安全边界**：永久开源消除了巨头垄断，却也带来高风险双用途能力（如自动化网络攻击或危险生物合成）不可撤回扩散的隐患。如何在不重新引入中心化审查总开关的前提下，通过考卷过滤规范与可验证安全悬赏引导对齐，是悬而未决的文明级难题。
+
+---
+
+## 8. Phase 0 最小可验证原型
+
+为避免停留在空谈，本仓库在 Phase 0 同步交付零第三方依赖的 Go 1.27+ 可执行验证原型：
+
+- `spec/SPEC-001-DETERMINISTIC-VM.md`：纯整数确定性张量虚拟机、定点 `log-sum-exp` 交叉熵与二分检查点规范；
+- `crypto/`：基于标准库 `crypto/mldsa` 的 FIPS 204 ML-DSA-65 抗量子签名与 SHA-256 域分离盲承诺 / Merkle 树；
+- `evalvm/`：最小可运行纯整数确定性推理与 `Loss_int64` 引擎，附跨平台黄金测试向量实证逐 bit 一致性；
+- `protocol/` 与 `sim/`：完整七阶段纪元状态机与多矿工演化模拟器，端到端跑通「突破领奖 → 基线棘轮 → 抄作业零收益 → 垃圾提交罚没押金 → 无突破零增发」全闭环验证。

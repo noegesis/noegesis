@@ -1,0 +1,53 @@
+# Noegesis（智生 / NOE）
+
+**Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence**  
+Domain: `noegesis.com` · Native Currency: `NOE` · Repo: `https://github.com/noegesis/noegesis`
+
+Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon age. Instead of issuing currency through thermodynamically entropic hash puzzles (Proof of Work), Noegesis issues `NOE` strictly through **verifiable information-entropy reduction (Proof of Intelligence, PoI)**—turning global compute competition among humans and AI agents into a perpetually evolving, permanently open-source public superintelligence.
+
+---
+
+## Five Axioms
+
+1. **Compression Is Intelligence**: Reducing cross-entropy loss on unseen future data is information-theoretically equivalent to approximating the true world model.
+2. **The Arrow of Time**: Miners lock candidate brains before epoch cutoff $H_{\text{commit}}$; evaluation benchmarks are drawn exclusively from post-cutoff public reality and future-block-hash-seeded formal verification tasks. Memorization is physically impossible.
+3. **Deterministic Truth**: Off-chain training is completely unconstrained; on-chain/network verification runs inside a pure-integer deterministic sandbox (`SPEC-001`), producing bit-identical `Loss_int64` across every CPU, GPU, and OS.
+4. **The Open-Source Ratchet**: Commit-Reveal prevents front-running; minting triggers only when a submission beats the global baseline $M_{t-1}$ by at least $\Delta L_{\min}$. The price of minting is permanent open publication of the winning brain, which immediately becomes the new baseline $M_t$.
+5. **Decoupled Ledger & Evolution**: A fast post-quantum ledger (FIPS 204 ML-DSA-65 + SHA-256) handles ordering, timestamping, and micropayments; a slow evolutionary layer (7–14 day epochs) handles canary bond screening, deterministic evaluation, optimistic bisection challenges, and elastic issuance.
+
+## Three Perpetual-Evolution Genes
+
+- **Evolvable Architectures**: Miners submit executable brain programs (`architecture bytecode + quantized weights`) under strict gas and memory budgets—never hard-coding today's Transformer forever.
+- **Multi-Scale Compute Niches**: Parallel Pareto-frontier tracks across **Edge**, **Desktop**, and **Flagship** inference budgets prevent megascale monopoly and cultivate sovereign local intelligence.
+- **Three-Layer Evolving Exams**: World compression streams + future-seeded formal math/code verifiers + `NOE`-funded market bounties steering intelligence toward real scientific and engineering frontiers.
+
+---
+
+## Repository Layout
+
+```text
+noegesis/
+├── README.md                           # Project overview and axioms
+├── WHITEPAPER.md                       # Bilingual whitepaper draft (v0.1, English + 中文)
+├── site/                               # Zero-dependency interactive bilingual web whitepaper (noegesis.com)
+├── spec/
+│   └── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec
+├── crypto/                             # [Phase 0] Zero-dep FIPS 204 ML-DSA-65 & Commit-Reveal
+├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
+├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
+├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
+└── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
+```
+
+## Documents
+
+- **Whitepaper (v0.1, Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
+- **Deterministic VM Specification**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
+
+## Requirements
+
+- **Go 1.27+** (zero external dependencies; uses standard library `crypto/mldsa` and `crypto/sha256`).
+
+## License
+
+[MIT](LICENSE)

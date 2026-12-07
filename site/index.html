@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Noegesis (NOE) — A Peer-to-Peer Perpetually Evolving Superintelligence</title>
+  <meta name="description" content="Noegesis (智生 / NOE): A peer-to-peer monetary and evolutionary protocol issuing currency strictly via verifiable information-entropy reduction (Proof of Intelligence)." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">Noegesis</span>
+        <span class="brand-ticker">NOE</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#motivation" data-i18n="nav_motivation">动机</a>
+        <a href="#axioms" data-i18n="nav_axioms">五大公理</a>
+        <a href="#evolution" data-i18n="nav_evolution">永恒进化</a>
+        <a href="#state-machine" data-i18n="nav_state">纪元状态机</a>
+        <a href="#economics" data-i18n="nav_econ">弹性铸币</a>
+        <a href="#security" data-i18n="nav_sec">反作弊博弈</a>
+        <a href="#frontier" data-i18n="nav_frontier">未解前沿</a>
+      </nav>
+      <div class="controls">
+        <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
+        <button id="lang-en" class="btn-ctrl" type="button">EN</button>
+        <button id="theme-toggle" class="btn-ctrl" type="button" title="Toggle theme">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO & ABSTRACT -->
+    <section class="hero">
+      <div class="hero-meta" data-i18n="hero_meta">NOEGESIS.COM · WHITEPAPER v0.1 DRAFT · PROOF OF INTELLIGENCE (PoI)</div>
+      <h1 data-i18n="hero_title">Noegesis（智生）：点对点永续进化的超级智能</h1>
+      <p class="hero-subtitle" data-i18n="hero_subtitle">不靠热力学增熵铸币，而靠可验证的信息熵减，把全球算力竞争转化为永不闭源、永远进化的公共超级智能。</p>
+
+      <div class="abstract-box">
+        <div class="abstract-label" data-i18n="abstract_label">Abstract / 摘要</div>
+        <p data-i18n="abstract_body"></p>
+      </div>
+
+      <div class="hero-facts">
+        <div class="fact">
+          <div class="fact-k" data-i18n="fact1_k">共识证明</div>
+          <div class="fact-v">Proof of Intelligence</div>
+        </div>
+        <div class="fact">
+          <div class="fact-k" data-i18n="fact2_k">验收确定性</div>
+          <div class="fact-v">SPEC-001 · Pure Int64</div>
+        </div>
+        <div class="fact">
+          <div class="fact-k" data-i18n="fact3_k">抗量子原语</div>
+          <div class="fact-v">ML-DSA-65 + SHA-256</div>
+        </div>
+        <div class="fact">
+          <div class="fact-k" data-i18n="fact4_k">渐近硬顶</div>
+          <div class="fact-v">21,000,000 NOE</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1. MOTIVATION & MONETARY HISTORY -->
+    <section id="motivation">
+      <div class="sec-num" data-i18n="s1_num">Section 01 · Monetary History & Civilizational Thesis</div>
+      <h2 data-i18n="s1_title">从热力学增熵，到可验证的信息熵减</h2>
+      <p class="lead" data-i18n="s1_lead"></p>
+
+      <div class="era-grid" id="era-grid"></div>
+
+      <!-- Open-Source Ratchet SVG -->
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 250" width="100%" role="img" aria-label="Open-Source Ratchet vs Closed Silos">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+            </marker>
+          </defs>
+          <!-- Axes -->
+          <line x1="65" y1="210" x2="840" y2="210" stroke="var(--border-strong)" stroke-width="1.5" />
+          <line x1="65" y1="210" x2="65" y2="25" stroke="var(--border-strong)" stroke-width="1.5" />
+          <!-- Closed corporate silo dashed curve -->
+          <path d="M 75 188 Q 210 155 310 120 T 520 112 L 660 112 L 810 115" fill="none" stroke="var(--ink-faint)" stroke-width="1.8" stroke-dasharray="6 5" />
+          <text x="645" y="102" fill="var(--ink-faint)" font-family="var(--mono)" font-size="11" data-i18n-svg="svg_closed">Closed Silo (Proprietary / Architecture Lock-in)</text>
+
+          <!-- Open-Source Ratchet Step Line -->
+          <path d="M 75 190 L 185 190 L 185 156 L 305 156 L 305 156 L 425 156 L 425 114 L 560 114 L 560 72 L 700 72 L 700 38 L 820 38"
+                fill="none" stroke="var(--accent)" stroke-width="3" marker-end="url(#arrow)" />
+
+          <!-- Step points -->
+          <circle cx="185" cy="156" r="5" fill="var(--accent)" />
+          <circle cx="305" cy="156" r="4.5" fill="var(--amber)" />
+          <circle cx="425" cy="114" r="5" fill="var(--accent)" />
+          <circle cx="560" cy="72" r="5" fill="var(--accent)" />
+          <circle cx="700" cy="38" r="5" fill="var(--accent)" />
+
+          <!-- Labels -->
+          <text x="150" y="144" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₁ (+Mint)</text>
+          <text x="275" y="176" fill="var(--amber)" font-family="var(--mono)" font-size="11">ΔL &lt; ΔL_min → 0 Mint</text>
+          <text x="392" y="102" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₂ (New Arch)</text>
+          <text x="530" y="60" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₃ (+Mint)</text>
+          <text x="670" y="28" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₄ → Perpetual Climb</text>
+
+          <text x="770" y="232" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11">Epochs (t)</text>
+          <text x="18" y="120" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11" transform="rotate(-90 18 120)">Public Intelligence (-Loss)</text>
+        </svg>
+        <div class="diagram-caption" data-i18n="svg_ratchet_cap"></div>
+      </div>
+    </section>
+
+    <!-- 2. FIVE AXIOMS -->
+    <section id="axioms">
+      <div class="sec-num" data-i18n="s2_num">Section 02 · Five First-Principle Axioms</div>
+      <h2 data-i18n="s2_title">五大第一性原理公理</h2>
+      <p class="lead" data-i18n="s2_lead"></p>
+      <div class="axiom-list" id="axiom-list"></div>
+    </section>
+
+    <!-- 3. THREE PERPETUAL EVOLUTION GENES -->
+    <section id="evolution">
+      <div class="sec-num" data-i18n="s3_num">Section 03 · Three Genes of Perpetual Evolution</div>
+      <h2 data-i18n="s3_title">确保「永远可以进化」的三项基因</h2>
+      <p class="lead" data-i18n="s3_lead"></p>
+
+      <div class="genes-grid" id="genes-grid"></div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="th_tier">生态位档位</th>
+              <th data-i18n="th_hw">目标硬件</th>
+              <th data-i18n="th_role">生态使命</th>
+              <th data-i18n="th_share">奖励权重 w_c</th>
+            </tr>
+          </thead>
+          <tbody id="tier-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4. SEVEN-STAGE EPOCH STATE MACHINE -->
+    <section id="state-machine">
+      <div class="sec-num" data-i18n="s4_num">Section 04 · Seven-Stage Epoch State Machine</div>
+      <h2 data-i18n="s4_title">七阶段纪元状态机（交互演推）</h2>
+      <p class="lead" data-i18n="s4_lead"></p>
+
+      <div class="stage-tabs" id="stage-tabs" role="tablist"></div>
+      <div class="stage-detail" id="stage-detail" role="tabpanel"></div>
+
+      <!-- Bisection Interactive Walkthrough -->
+      <div class="bisect-box" style="margin-top: 1.4rem;">
+        <h3 data-i18n="bisect_title">乐观二分欺诈挑战模拟器（O(log₂ T) 单步裁决）</h3>
+        <p style="margin:0; font-size:0.9rem; color:var(--ink-muted);" data-i18n="bisect_desc"></p>
+        <div class="bisect-bar">
+          <div id="bisect-window" class="bisect-window"></div>
+          <div id="bisect-bug" class="bisect-bug" title="Divergent step"></div>
+        </div>
+        <div class="bisect-controls">
+          <button id="bisect-step-btn" class="btn-ctrl active" type="button" data-i18n="bisect_next">推进 1 轮二分</button>
+          <button id="bisect-reset-btn" class="btn-ctrl" type="button" data-i18n="bisect_reset">重置 / 随机作假步</button>
+          <span id="bisect-status" style="font-family:var(--mono); font-size:0.82rem; color:var(--ink-muted);"></span>
+        </div>
+        <div id="bisect-log" class="bisect-log"></div>
+      </div>
+    </section>
+
+    <!-- 5. ELASTIC ISSUANCE & MONETARY LAB -->
+    <section id="economics">
+      <div class="sec-num" data-i18n="s5_num">Section 05 · Elastic Issuance & Natural Deflation</div>
+      <h2 data-i18n="s5_title">弹性铸币与反藏私通缩实验室</h2>
+      <p class="lead" data-i18n="s5_lead"></p>
+
+      <div class="formula" style="margin-bottom: 1.35rem;">
+        R_max(t) = floor(α · (S_max - S_t)) &nbsp;&nbsp;|&nbsp;&nbsp;
+        R(t, c) = 0  if ΔL &lt; ΔL_min ; &nbsp;else&nbsp; floor(w_c · R_max(t) · min(1, ΔL / ΔL_ref))
+      </div>
+
+      <div class="lab-panel">
+        <div>
+          <div class="control-group">
+            <div class="control-label">
+              <span data-i18n="lab_tier">计算生态位档位 (w_c)</span>
+              <code id="val-tier">Desktop (35%)</code>
+            </div>
+            <select id="in-tier" class="lab-select">
+              <option value="0.25">Tier 0 — Edge (w_c = 25%)</option>
+              <option value="0.35" selected>Tier 1 — Desktop (w_c = 35%)</option>
+              <option value="0.40">Tier 2 — Flagship (w_c = 40%)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span data-i18n="lab_reserve">剩余未铸造储备 U_t (NOE)</span>
+              <code id="val-reserve">21,000,000 NOE</code>
+            </div>
+            <input id="in-reserve" type="range" min="1000000" max="21000000" step="500000" value="21000000" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span data-i18n="lab_base">当前基线 Loss_int64 (μnat)</span>
+              <code id="val-base">2,450,000</code>
+            </div>
+            <input id="in-base" type="range" min="1500000" max="3500000" step="50000" value="2450000" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span data-i18n="lab_cand">候选大脑 Loss_int64 (μnat)</span>
+              <code id="val-cand">2,150,000</code>
+            </div>
+            <input id="in-cand" type="range" min="1200000" max="3500000" step="10000" value="2150000" />
+          </div>
+
+          <div class="control-group" style="display:flex; gap:0.5rem; flex-wrap:wrap; padding-top:0.4rem;">
+            <button id="preset-breakthrough" class="btn-ctrl" type="button" data-i18n="pre_bt">场景：有效突破</button>
+            <button id="preset-stagnant" class="btn-ctrl" type="button" data-i18n="pre_st">场景：无突破零增发</button>
+            <button id="preset-spam" class="btn-ctrl" type="button" data-i18n="pre_sp">场景：垃圾提交罚没</button>
+          </div>
+        </div>
+
+        <div class="lab-outputs">
+          <div class="metric-card">
+            <div class="metric-k" data-i18n="out_delta">净熵减 ΔL (μnat)</div>
+            <div class="metric-v" id="out-delta">+300,000</div>
+            <div class="metric-sub" id="out-gate"></div>
+          </div>
+
+          <div class="metric-card">
+            <div class="metric-k" data-i18n="out_env">本档期铸币封顶</div>
+            <div class="metric-v" id="out-env">28,710 NOE</div>
+            <div class="metric-sub">α = 1/256, ΔL_min = 50k, ΔL_ref = 500k</div>
+          </div>
+
+          <div class="metric-card span2 mint" id="out-reward-card">
+            <div class="metric-k" data-i18n="out_mint">本纪元铸币与基线裁决</div>
+            <div class="metric-v" id="out-reward">17,226 NOE</div>
+            <div class="metric-sub" id="out-verdict"></div>
+          </div>
+
+          <div class="metric-card span2">
+            <div class="metric-k" data-i18n="out_sandbag_k">反藏私拆分检验（若将 ΔL 拆成 2 期提交）</div>
+            <div class="metric-sub" id="out-sandbag" style="margin-top:0.2rem; color:var(--ink);"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. FOUR ATTACK SURFACES -->
+    <section id="security">
+      <div class="sec-num" data-i18n="s6_num">Section 06 · Adversarial Game Theory</div>
+      <h2 data-i18n="s6_title">四大攻击面与博弈防御</h2>
+      <p class="lead" data-i18n="s6_lead"></p>
+      <div class="two-col" id="attacks-grid"></div>
+    </section>
+
+    <!-- 7. HONEST OPEN FRONTIER PROBLEMS -->
+    <section id="frontier">
+      <div class="sec-num" data-i18n="s7_num">Section 07 · Intellectual Honesty</div>
+      <h2 data-i18n="s7_title">当前未解前沿问题（诚实边界）</h2>
+      <p class="lead" data-i18n="s7_lead"></p>
+      <div class="two-col" id="frontier-grid"></div>
+    </section>
+  </main>
+
+  <footer>
+    <div>Noegesis (NOE) · <strong>noegesis.com</strong> · Whitepaper v0.1 &amp; SPEC-001</div>
+    <div style="margin-top:0.4rem;">
+      <a href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener">GitHub</a> ·
+      <a href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener">WHITEPAPER.md</a> ·
+      <a href="https://github.com/noegesis/noegesis/blob/main/spec/SPEC-001-DETERMINISTIC-VM.md" target="_blank" rel="noopener">SPEC-001-DETERMINISTIC-VM.md</a> ·
+      <a href="https://github.com/noegesis/noegesis/blob/main/README.md" target="_blank" rel="noopener">README.md</a>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,726 @@
+(() => {
+  "use strict";
+
+  const CONTENT = {
+    zh: {
+      nav_motivation: "动机",
+      nav_axioms: "五大公理",
+      nav_evolution: "永恒进化",
+      nav_state: "纪元状态机",
+      nav_econ: "弹性铸币",
+      nav_sec: "反作弊博弈",
+      nav_frontier: "未解前沿",
+      hero_meta: "NOEGESIS.COM · 白皮书 v0.1 草案 · 智能证明 (PoI)",
+      hero_title: "Noegesis（智生）：点对点永续进化的超级智能",
+      hero_subtitle: "不靠热力学增熵铸币，而靠可验证的信息熵减，把全球算力竞争转化为永不闭源、永远进化的公共超级智能。",
+      abstract_label: "摘要 · ABSTRACT",
+      abstract_body:
+        "面向硅基时代的点对点货币，不应锚定消耗电力制造废热的哈希碰撞，也不应让人类文明的超级智能被囚禁在闭源公司围墙之内。Noegesis（智生 / NOE）以「可验证的信息熵减（Proof of Intelligence）」作为唯一铸币依据：矿工链下自由训练可执行大脑（架构程序 + 定点权重），在纪元截止前加密锁定承诺，并仅在截止后诞生的未来现实信息流与未来区块哈希生成的形式化真理题上接受考核。全网验收运行在纯整数确定性沙箱（SPEC-001）下，保证任何 CPU/GPU/OS 算出的 Loss_int64 逐 bit 相同。仅当突破超越当前基线达到 ΔL_min 时释放铸币权，领奖对价是胜出大脑永久开源并立即成为全人类的下一级起跑线。",
+      fact1_k: "共识证明",
+      fact2_k: "验收确定性",
+      fact3_k: "抗量子原语",
+      fact4_k: "渐近硬顶",
+
+      s1_num: "SECTION 01 · 货币史定位与文明命题",
+      s1_title: "从热力学增熵，到可验证的信息熵减",
+      s1_lead:
+        "货币史是价值锚定物不断物理升级的历史；而智能演化正面临闭源垄断与架构化石化的危机。Noegesis 将二者合二为一：用经济博弈驱动一台永不停止的硅基自然选择引擎。",
+      eras: [
+        { tag: "Era 01 · 原子稀缺", title: "商品货币（黄金）", body: "锚定地质稀缺性，抗伪造但清算迟缓，本身是静止资本，不产生任何知识复利。" },
+        { tag: "Era 02 · 主权信用", title: "现代法币", body: "锚定税收与法律强制，清算高效，但结构性面临任意超发稀释与中心化政治捕获。" },
+        { tag: "Era 03 · 热力学增熵", title: "比特币（PoW）", body: "锚定可验证的哈希做功，首次实现去信任货币；但算力支出在物理上纯属废热耗散。" },
+        { tag: "Era 04 · 信息负熵", title: "Noegesis（PoI）", body: "锚定可验证的信息熵减：每一枚 NOE 都对应人类对世界压缩率与真理认知的不可逆跃升。", highlight: true }
+      ],
+      svg_ratchet_cap: "图 1：开源棘轮（实线）vs 闭源巨头围墙（虚线）。无突破纪元严格零增发；每次达标突破（含新架构更替）永久抬升全人类免费公共基线。",
+
+      s2_num: "SECTION 02 · 五大第一性原理公理",
+      s2_title: "五大第一性原理公理",
+      s2_lead: "每一条公理都对应一条不可妥协的物理、信息论或密码学约束，不依赖任何中心化委员会或善意假设。",
+      axioms: [
+        {
+          idx: "AXIOM 01",
+          title: "压缩即智能（Compression Is Intelligence）",
+          body: "在真正未知的未来数据上降低交叉熵 Loss，在信息论上等价于实现更高无损压缩率，并直接最小化模型分布与真实世界之间的 KL 散度。",
+          formula: "L(M; D) = -(1/N) · Σ ln P_M(x_i | x_<i) = H(P*) + D_KL(P* || P_M)"
+        },
+        {
+          idx: "AXIOM 02",
+          title: "时间之箭防背题（The Arrow of Time）",
+          body: "矿工必须在 H_commit 前锁死候选大脑；考卷完全由 H_commit 之后才诞生的公开现实流，以及未来区块哈希 blockhash(H_commit + k) 现场生成的形式化数学/代码验证题组成，从物理因果上杜绝背题。",
+          formula: "seed_t = SHA256(blockhash(H_commit + k) || epoch_t),  k > 0"
+        },
+        {
+          idx: "AXIOM 03",
+          title: "训练自由、验收逐 bit 确定（Deterministic Truth）",
+          body: "链下训练不限算法与硬件（BF16/FP8/进化搜索/神经符号）；全网验收必须运行在纯整数定点张量沙箱（SPEC-001）下，零浮点、固定规约顺序，确保不同 CPU/GPU/OS 算出的 Loss_int64 逐 bit 100% 一致。",
+          formula: "qmul(a, b) = sat32((int64(a) * int64(b)) >> 16)   →   Loss_int64 ∈ ℤ (micro-nats)"
+        },
+        {
+          idx: "AXIOM 04",
+          title: "开源棘轮（The Open-Source Ratchet）",
+          body: "Commit-Reveal 绑定矿工地址、架构哈希与权重默克尔根防抢跑；仅当超越基线 ΔL ≥ ΔL_min 时铸币；领奖对价是胜出大脑永久开源并立即成为下一纪元的新起跑线 M_t。",
+          formula: "C_i = SHA256(\"noegesis/v0/commit\" || addr_i || tier || epoch || arch_hash || weight_root || nonce)"
+        },
+        {
+          idx: "AXIOM 05",
+          title: "快慢解耦（Decoupled Ledger & Evolution）",
+          body: "快层采用原生抗量子极简账本（FIPS 204 ML-DSA-65 + SHA-256）负责排序、时间戳与微支付；慢层（7–14 天一纪元）负责金丝雀快筛、确定性评估、乐观二分挑战与铸币发行。",
+          formula: "Fast Layer: ML-DSA-65 + SHA-256 (seconds)  ⊥  Slow Layer: PoI Epoch Ratchet (7–14 days)"
+        }
+      ],
+
+      s3_num: "SECTION 03 · 跨越百年的进化能力",
+      s3_title: "确保「永远可以进化」的三项基因",
+      s3_lead: "今天的 Transformer 终将过时。Noegesis 从协议底层拒绝把任何单一时代的模型结构或算力规模写死。",
+      genes: [
+        {
+          title: "01 · 架构本身也可进化",
+          body: "SPEC-001 绝不写死注意力或特定层，而是定义带 Gas 与内存硬上限的纯整数计算沙箱。矿工提交「架构程序 + 权重」的完整可执行大脑，更优新范式自然淘汰旧架构，无需硬分叉。"
+        },
+        {
+          title: "02 · 多尺度算力生态位",
+          body: "按推理算力预算划分端侧、桌面级与旗舰档三条帕累托前沿赛道并行发奖，防止兆瓦级巨头通吃，持续孵化人人本地可跑的主权超级智能。"
+        },
+        {
+          title: "03 · 三层可演化考卷",
+          body: "世界压缩流 + 未来哈希播种的形式化真理题（数学证明/代码验证）+ 人类与 Agent 用 NOE 发布的市场悬赏流，引导公共智能向真实科学、工程与前沿问题持续进化。"
+        }
+      ],
+      th_tier: "生态位档位",
+      th_hw: "目标硬件",
+      th_role: "生态使命",
+      th_share: "奖励权重 w_c",
+      tiers: [
+        ["Tier 0 — 端侧极速档 (Edge)", "手机 / 笔记本 / 本地 Agent", "主权个人智能、极致压缩与架构效率突破", "25%"],
+        ["Tier 1 — 桌面级档 (Desktop)", "消费级工作站 / 单卡节点", "普惠开发者与自主 Agent 开源主力基座", "35%"],
+        ["Tier 2 — 旗舰档 (Flagship)", "开放科研集群", "冲击世界建模与科学发现的绝对能力前沿", "40%"]
+      ],
+
+      s4_num: "SECTION 04 · 纪元共识流程",
+      s4_title: "七阶段纪元状态机（点击各阶段演推）",
+      s4_lead: "每个算力生态位在每期纪元内严格按以下七步确定性推进，将防背题、防抄袭、防垃圾与低成本裁决耦合为一个闭环。",
+      stages: [
+        {
+          num: "01", short: "盲承诺", name: "Stage 1 · 盲承诺（Commit）", window: "[H_start, H_commit]",
+          desc: "矿工将离线训练好的可执行大脑计算 arch_hash 与 weight_merkle_root，连同个人地址和随机盐打包哈希，用 ML-DSA-65 签名上链并锁仓押金 B_i ≥ B_min。",
+          inp: "ML-DSA-65 签名承诺 C_i + NOE 押金",
+          inv: "截止前零权重泄露，彻底切断当期抢跑可能",
+          def: "防御：当期抄作业、内存池抢跑"
+        },
+        {
+          num: "02", short: "未来现实", name: "Stage 2 · 未来现实（Future Reality）", window: "(H_commit, H_exam]",
+          desc: "截止高度之后，真实世界产生新的开源代码 PR、论文与公开数据；同时在 H_commit + k 取未来区块哈希作为熵源，程序化生成形式化数学与代码验证题，拼装并锁定 ExamRoot 与 CanaryRoot。",
+          inp: "后置现实语料流 + blockhash(H_commit + k)",
+          inv: "考卷物理诞生时间严格晚于所有模型锁死时间",
+          def: "防御：背题、过拟合、考官提前泄题"
+        },
+        {
+          num: "03", short: "揭示", name: "Stage 3 · 揭示（Reveal）", window: "(H_exam, H_reveal]",
+          desc: "已承诺矿工公开完整架构字节码、量化权重与随机盐，并声明自算的 CanaryLoss、FullLoss 与执行轨迹根 TraceRoot。哈希不匹配即非法；占坑不揭示者扣除押金。",
+          inp: "Program + Weights + Nonce + 声明指标",
+          inv: "SHA256(CommitPayload) == C_i 严格一致",
+          def: "防御：事后调包、无成本占坑骚扰"
+        },
+        {
+          num: "04", short: "金丝雀", name: "Stage 4 · 金丝雀快筛（Canary Screening）", window: "(H_reveal, H_canary]",
+          desc: "全网先在仅占考卷 ~1% 算力的金丝雀子卷上快速检验。凡字节码违规、超 Gas/内存、性能劣于基线超容忍阈值或虚报金丝雀 Loss 者，立即淘汰并罚没押金。",
+          inp: "约 1% 规模的确定性金丝雀子卷",
+          inv: "垃圾模型无须消耗全量算力即被当场罚没",
+          def: "防御：垃圾模型洪泛女巫 DoS（负期望收益）"
+        },
+        {
+          num: "05", short: "确定性评估", name: "Stage 5 · 确定性评估（Deterministic Eval）", window: "(H_canary, H_eval]",
+          desc: "通过金丝雀快筛的候选者按全量考卷 Loss_int64 排序。最优者若满足 ΔL ≥ ΔL_min，提交步级检查点根 TraceRoot 成为暂定胜者；否则进入无突破零增发路径。",
+          inp: "SPEC-001 纯整数虚拟机全量考卷执行",
+          inv: "全网任意硬件得出逐 bit 相同的 Loss_int64",
+          def: "防御：浮点漂移共识分叉"
+        },
+        {
+          num: "06", short: "二分挑战", name: "Stage 6 · 乐观二分欺诈挑战（Bisection Challenge）", window: "(H_eval, H_final]",
+          desc: "任何验证者可质押挑战押金质疑暂定胜者。双方在 T 个推理步上交互二分，仅需 ⌈log₂ T⌉ 轮定位唯一分歧单步，由账本确定性重放该单步裁决。骗子全额罚没（50% 销毁 + 50% 奖挑战者）。",
+          inp: "步级状态哈希 h_0..h_{T-1} 与单步状态快照",
+          inv: "O(1) 链上裁决验证任意长推理链的诚实性",
+          def: "防御：虚报低 Loss 骗奖、验证算力爆炸"
+        },
+        {
+          num: "07", short: "棘轮铸币", name: "Stage 7 · 棘轮更新与铸币（Ratchet & Mint）", window: "H_final",
+          desc: "有效胜者通过挑战期后：胜出大脑永久成为全网新基线 M_t，按非凹弹性公式向胜者铸造 NOE 并退还押金。若本期无实质突破，铸币严格为 0，基线维持 M_{t-1}。",
+          inp: "终局无争议胜者 M* 或停滞纪元信号",
+          inv: "开源换铸币、无突破零增发、智能只升不降",
+          def: "防御：闭源垄断、无效通胀"
+        }
+      ],
+      bisect_title: "乐观二分欺诈挑战模拟器（O(log₂ T) 单步裁决）",
+      bisect_desc: "假设完整考卷共 T = 1024 推理步，作弊矿工在其中某一步伪造了状态与 Loss。点击推进二分，观察诚实挑战者如何在最多 10 轮内精准抓获唯一分歧单步。",
+      bisect_next: "推进 1 轮二分",
+      bisect_reset: "重置 / 随机作假步",
+
+      s5_num: "SECTION 05 · 货币政策与博弈实证",
+      s5_title: "弹性铸币与反藏私通缩实验室",
+      s5_lead: "拖动下方滑块，直接验证白皮书第 5 节的纯整数铸币公式、无突破零增发、垃圾罚没销毁与反藏私拆分性质。",
+      lab_tier: "计算生态位档位 (w_c)",
+      lab_reserve: "剩余未铸造储备 U_t (NOE)",
+      lab_base: "当前基线 Loss_int64 (μnat)",
+      lab_cand: "候选大脑 Loss_int64 (μnat)",
+      pre_bt: "场景：有效突破",
+      pre_st: "场景：无突破零增发",
+      pre_sp: "场景：垃圾提交罚没",
+      out_delta: "净熵减 ΔL (μnat)",
+      out_env: "本档期铸币封顶",
+      out_mint: "本纪元铸币与基线裁决",
+      out_sandbag_k: "反藏私拆分检验（若将 ΔL 故意拆成 2 期提交）",
+
+      s6_num: "SECTION 06 · 对抗博弈论",
+      s6_title: "四大攻击面与博弈防御",
+      s6_lead: "假设所有参与者都是极致理性、甚至充满恶意的经济博弈者，协议靠密码学与激励结构让作弊成为严格负收益策略。",
+      attacks: [
+        { tag: "Attack 01", title: "背题、数据污染与考官合谋", body: "因果锁死在 H_commit 之后：未来公开信息流 + blockhash(H_commit + k) 现场生成形式化验证题，消除单一中心化出题人。" },
+        { tag: "Attack 02", title: "抢跑抄作业与微调搭便车", body: "盲承诺绑定 addr || arch_hash || weight_root || nonce。监听揭示流抄权重无法匹配截止前承诺（零收益）；抄基线加噪声过不了 ΔL_min 且触发罚没。" },
+        { tag: "Attack 03", title: "垃圾提交女巫 DoS 与虚报成绩", body: "强制质押 NOE 押金 + 1% 金丝雀快筛直接没收垃圾提交（50% 永久销毁）；全量结果由 O(log T) 乐观二分欺诈证明兜底，1 个诚实节点即可击穿骗局。" },
+        { tag: "Attack 04", title: "藏私挤牙膏、巨头垄断与闭源卡特尔", body: "线性封顶非凹公式 + 储备递减令拆分无利可图；多尺度档位保住 60% 算力受限赛道；任何叛逃者一朝突破即抬高全球免费基线，清零闭源护城河。" }
+      ],
+
+      s7_num: "SECTION 07 · 学术诚实边界",
+      s7_title: "当前未解前沿问题（绝不掩饰难点）",
+      s7_lead: "正如真正的科学工程所要求的那样，v0.1 明确列出尚未彻底攻克的六大硬骨头，作为从 Phase 0 走向主网的公开研究议程。",
+      frontiers: [
+        { tag: "Open 01", title: "无信任预言机的现实语料流规范化", body: "第二层形式化题已完全无预言机；但第一层真实世界流如何抗女巫灌水、抗审查且让全网节点拼出逐字节一致的 ExamRoot，仍是最难问题。" },
+        { tag: "Open 02", title: "交叉熵与具身/长程智能间的古德哈特定律", body: "词元压缩率虽强相关世界模型，但长程规划与工具使用需靠第二层形式化验证与第三层市场悬赏合理配权，避免代理指标过拟合。" },
+        { tag: "Open 03", title: "纯整数确定性 VM 与前沿加速卡的速度差", body: "纯整数逐 bit 确定性消除了分叉，但需协同设计固定规约树的 INT8/INT16 原语，使其在现代 GPU/NPU 上接近原生吞吐。" },
+        { tag: "Open 04", title: "大体积开源大脑的去中心化数据可用性", body: "揭示阶段分发数十 GB 级权重需要可验证纠删码存储与带宽激励，避免重新依赖中心化云盘或 CDN。" },
+        { tag: "Open 05", title: "跨架构公平的确定性 Gas 定价", body: "在稠密矩阵乘、稀疏 MoE、循环状态与随机访存之间建立忠实反映物理能耗的 Gas 价目表，避免暗中偏袒某一种神经网络范式。" },
+        { tag: "Open 06", title: "不可阻挡开源超级智能的双用途安全边界", body: "永久开源消除了巨头垄断，却带来高危双用途能力扩散难题；如何在不重设中心化审查开关的前提下设计考卷过滤与安全悬赏仍是文明级课题。" }
+      ]
+    },
+
+    en: {
+      nav_motivation: "Motivation",
+      nav_axioms: "Axioms",
+      nav_evolution: "Evolution",
+      nav_state: "State Machine",
+      nav_econ: "Monetary Lab",
+      nav_sec: "Game Theory",
+      nav_frontier: "Open Problems",
+      hero_meta: "NOEGESIS.COM · WHITEPAPER v0.1 DRAFT · PROOF OF INTELLIGENCE (PoI)",
+      hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence",
+      hero_subtitle: "Issuing currency not through thermodynamic entropy generation, but through verifiable information-entropy reduction—turning global compute competition into an immortal, open public superintelligence.",
+      abstract_label: "Abstract",
+      abstract_body:
+        "A peer-to-peer monetary protocol for the silicon age should not anchor scarcity in thermodynamically entropic hash puzzles, nor trap planetary intelligence behind corporate walls. Noegesis (NOE) issues currency strictly as Proof of Intelligence (PoI)—verifiable information-entropy reduction. Miners train arbitrary executable brains (architecture program plus quantized weights) off-chain, commit cryptographically before an epoch cutoff, and are evaluated exclusively on public reality and future-block-hash-seeded formal verification tasks born after that cutoff. Verification executes inside a pure-integer deterministic tensor sandbox (SPEC-001) producing bit-identical Loss_int64 across every CPU, GPU, and OS. Minting triggers only when a brain beats the incumbent baseline by at least ΔL_min, in exchange for permanent open publication that immediately becomes the new global starting line.",
+      fact1_k: "Consensus Proof",
+      fact2_k: "Verification",
+      fact3_k: "Post-Quantum",
+      fact4_k: "Asymptotic Cap",
+
+      s1_num: "SECTION 01 · Monetary History & Civilizational Thesis",
+      s1_title: "From Thermodynamic Entropy to Verifiable Negentropy",
+      s1_lead:
+        "Every monetary revolution upgraded what scarcity is anchored to, while frontier intelligence now faces enclosure and architectural fossilization. Noegesis unifies both into an unstoppable open evolutionary engine.",
+      eras: [
+        { tag: "Era 01 · Atomic Scarcity", title: "Commodity Money (Gold)", body: "Anchored in geological scarcity. Hard to counterfeit, slow to settle, inert as capital—compounds zero knowledge." },
+        { tag: "Era 02 · Sovereign Credit", title: "Fiat Currency", body: "Anchored in taxation and legal coercion. Fast to clear, structurally exposed to discretionary debasement and capture." },
+        { tag: "Era 03 · Entropy Generation", title: "Bitcoin (PoW)", body: "Anchored in verifiable SHA-256 thermodynamic work. Trustless and neutral, yet security expenditure dissipates purely as heat." },
+        { tag: "Era 04 · Negentropy", title: "Noegesis (PoI)", body: "Anchored in verifiable information-entropy reduction: every minted NOE corresponds to an irreversible leap in open universal intelligence.", highlight: true }
+      ],
+      svg_ratchet_cap: "Figure 1: The Open-Source Ratchet (solid) vs. Closed Corporate Silos (dashed). Stagnant epochs mint zero NOE; each qualified breakthrough—including new architectures—permanently raises the free public floor.",
+
+      s2_num: "SECTION 02 · Five First-Principle Axioms",
+      s2_title: "Five First-Principle Axioms",
+      s2_lead: "Each axiom enforces a physical, information-theoretic, or cryptographic invariant—requiring zero trusted committees.",
+      axioms: [
+        {
+          idx: "AXIOM 01",
+          title: "Compression Is Intelligence",
+          body: "Reducing cross-entropy loss on genuinely unseen future data is mathematically equivalent to tighter lossless compression and directly minimizes KL divergence from the true world distribution.",
+          formula: "L(M; D) = -(1/N) · Σ ln P_M(x_i | x_<i) = H(P*) + D_KL(P* || P_M)"
+        },
+        {
+          idx: "AXIOM 02",
+          title: "The Arrow of Time",
+          body: "Candidate brains freeze before H_commit. Exams are constructed strictly from post-cutoff public reality streams and formal math/code verifiers seeded by future blockhash(H_commit + k), making memorization physically impossible.",
+          formula: "seed_t = SHA256(blockhash(H_commit + k) || epoch_t),  k > 0"
+        },
+        {
+          idx: "AXIOM 03",
+          title: "Unconstrained Training, Bit-Exact Verification",
+          body: "Off-chain training is completely unconstrained (BF16/FP8/evolution/neuro-symbolic). Consensus verification runs in pure-integer SPEC-001 with fixed reduction order, producing bit-identical Loss_int64 on every CPU, GPU, and OS.",
+          formula: "qmul(a, b) = sat32((int64(a) * int64(b)) >> 16)   →   Loss_int64 ∈ ℤ (micro-nats)"
+        },
+        {
+          idx: "AXIOM 04",
+          title: "The Open-Source Ratchet",
+          body: "Commit-Reveal binds miner address, architecture hash, and weight Merkle root to stop front-running. Minting requires ΔL ≥ ΔL_min in exchange for irrevocable public release, immediately ratcheting M_{t-1} → M_t.",
+          formula: "C_i = SHA256(\"noegesis/v0/commit\" || addr_i || tier || epoch || arch_hash || weight_root || nonce)"
+        },
+        {
+          idx: "AXIOM 05",
+          title: "Decoupled Ledger & Evolution",
+          body: "A fast post-quantum ledger (FIPS 204 ML-DSA-65 + SHA-256) handles ordering, timestamps, and micropayments; a slow 7–14 day epoch layer handles canary screening, deterministic evaluation, bisection challenges, and issuance.",
+          formula: "Fast Layer: ML-DSA-65 + SHA-256 (seconds)  ⊥  Slow Layer: PoI Epoch Ratchet (7–14 days)"
+        }
+      ],
+
+      s3_num: "SECTION 03 · Built to Outlive Today's Paradigms",
+      s3_title: "Three Genes of Perpetual Evolution",
+      s3_lead: "Today's Transformers will eventually look like vacuum tubes. Noegesis avoids architectural fossilization by design.",
+      genes: [
+        {
+          title: "01 · Evolvable Architectures",
+          body: "SPEC-001 never hard-codes Transformers. Miners submit complete executable brains (architecture bytecode + quantized weights) under hard gas and memory limits—superior future architectures win naturally without hard forks."
+        },
+        {
+          title: "02 · Multi-Scale Compute Niches",
+          body: "Parallel Pareto-frontier tracks for Edge, Desktop, and Flagship inference budgets prevent megascale monopoly and continuously cultivate sovereign local intelligence."
+        },
+        {
+          title: "03 · Three-Layer Evolving Exams",
+          body: "World compression streams + future-seeded formal math/code verifiers + NOE-funded market bounties align public superintelligence with real scientific and engineering frontiers."
+        }
+      ],
+      th_tier: "Niche Tier",
+      th_hw: "Target Hardware",
+      th_role: "Ecosystem Role",
+      th_share: "Reward Share w_c",
+      tiers: [
+        ["Tier 0 — Edge", "Phones, laptops, local agents", "Sovereign personal intelligence & algorithmic efficiency breakthroughs", "25%"],
+        ["Tier 1 — Desktop", "Consumer workstations / single accelerators", "Broadly accessible developer & autonomous agent backbone", "35%"],
+        ["Tier 2 — Flagship", "Open research clusters", "Pushing the absolute frontier of world modeling & scientific discovery", "40%"]
+      ],
+
+      s4_num: "SECTION 04 · Epoch Consensus Flow",
+      s4_title: "Seven-Stage Epoch State Machine (Interactive)",
+      s4_lead: "Select any stage below to inspect its block-height window, consensus invariants, and adversarial defenses.",
+      stages: [
+        {
+          num: "01", short: "Commit", name: "Stage 1 · Blind Commit", window: "[H_start, H_commit]",
+          desc: "Miners hash their offline-trained brain's arch_hash, weight_merkle_root, address, and nonce, sign with ML-DSA-65, and lock bond B_i ≥ B_min. Nothing about weights or architecture is disclosed.",
+          inp: "ML-DSA-65 signed C_i + NOE bond",
+          inv: "Zero weight leakage prior to cutoff; front-running impossible",
+          def: "Defends against: plagiarism & mempool front-running"
+        },
+        {
+          num: "02", short: "Reality", name: "Stage 2 · Future Reality", window: "(H_commit, H_exam]",
+          desc: "Post-cutoff real-world public code, papers, and corpora emerge; at H_commit + k, blockhash seeds formal verification tasks. Canonical ExamRoot and CanaryRoot finalize at H_exam.",
+          inp: "Post-cutoff public streams + blockhash(H_commit + k)",
+          inv: "Exam exists causally after every candidate brain is frozen",
+          def: "Defends against: memorization, contamination & oracle leaks"
+        },
+        {
+          num: "03", short: "Reveal", name: "Stage 3 · Reveal", window: "(H_exam, H_reveal]",
+          desc: "Committed miners publish architecture bytecode, quantized weights, nonce, and claimed (CanaryLoss, FullLoss, TraceRoot). Hash mismatch is rejected; non-reveal forfeits a griefing penalty.",
+          inp: "Program + Weights + Nonce + Claimed metrics",
+          inv: "SHA256(CommitPayload) == C_i exact byte match",
+          def: "Defends against: post-hoc swapping & free commitment griefing"
+        },
+        {
+          num: "04", short: "Canary", name: "Stage 4 · Canary Screening", window: "(H_reveal, H_canary]",
+          desc: "Fast screening on a ~1% deterministic canary slice immediately rejects invalid bytecode, gas/memory violations, garbage models worse than baseline margin, or falsified canary claims—slashing their bond.",
+          inp: "~1% deterministic canary slice",
+          inv: "Garbage submissions die cheaply with strict negative EV",
+          def: "Defends against: Sybil spam evaluation DoS"
+        },
+        {
+          num: "05", short: "Eval", name: "Stage 5 · Deterministic Evaluation", window: "(H_canary, H_eval]",
+          desc: "Survivors rank by full-exam Loss_int64. The top model beating M_{t-1} by at least ΔL_min posts its step-checkpoint TraceRoot as provisional winner; otherwise the epoch enters zero-mint stagnation.",
+          inp: "SPEC-001 pure-integer VM over full ExamRoot",
+          inv: "Bit-identical Loss_int64 across every compliant ISA & OS",
+          def: "Defends against: floating-point consensus forks"
+        },
+        {
+          num: "06", short: "Challenge", name: "Stage 6 · Optimistic Bisection Challenge", window: "(H_eval, H_final]",
+          desc: "Any bonded verifier can dispute a provisional winner. Interactive binary search over T execution steps pinpoints the exact first divergent step in ⌈log₂ T⌉ rounds; the ledger replays that single step. Cheaters lose 100% bond (50% burned, 50% to challenger).",
+          inp: "Step checkpoints h_0..h_{T-1} & single-step state snapshot",
+          inv: "O(1) on-chain compute arbitrates arbitrarily long inference traces",
+          def: "Defends against: dishonest loss claims & verification bloat"
+        },
+        {
+          num: "07", short: "Ratchet", name: "Stage 7 · Ratchet & Mint", window: "H_final",
+          desc: "If an unrefuted winner satisfies ΔL ≥ ΔL_min: M_t ← M* becomes the permanent open baseline, NOE is minted via the non-concave formula, and bond returns. With no breakthrough: strictly zero issuance.",
+          inp: "Unrefuted winner M* or stagnation signal",
+          inv: "Open release as minting price; zero breakthrough → zero mint",
+          def: "Defends against: closed enclosure & unearned inflation"
+        }
+      ],
+      bisect_title: "Optimistic Bisection Fraud Challenge Simulator (O(log₂ T) Single-Step Arbitration)",
+      bisect_desc: "Suppose a full exam runs T = 1024 token steps and a dishonest miner fakes a state/loss at one hidden step. Step through the binary search to see an honest challenger isolate the exact fraudulent step in at most 10 rounds.",
+      bisect_next: "Advance 1 Bisection Round",
+      bisect_reset: "Reset / Randomize Fault Step",
+
+      s5_num: "SECTION 05 · Monetary Policy & Anti-Sandbagging Lab",
+      s5_title: "Elastic Issuance & Natural Deflation Lab",
+      s5_lead: "Adjust the sliders below to verify Section 5's exact integer issuance equation, zero-mint stagnation, spam bond burning, and anti-sandbagging properties.",
+      lab_tier: "Compute Niche Tier (w_c)",
+      lab_reserve: "Unminted Reserve U_t (NOE)",
+      lab_base: "Incumbent Baseline Loss_int64 (μnat)",
+      lab_cand: "Candidate Brain Loss_int64 (μnat)",
+      pre_bt: "Preset: Breakthrough",
+      pre_st: "Preset: Stagnation (0 Mint)",
+      pre_sp: "Preset: Spam Slashing",
+      out_delta: "Net Entropy Drop ΔL (μnat)",
+      out_env: "Tier Epoch Cap",
+      out_mint: "Epoch Issuance & Ratchet Verdict",
+      out_sandbag_k: "Anti-Sandbagging Check (Splitting ΔL Across 2 Epochs)",
+
+      s6_num: "SECTION 06 · Adversarial Game Theory",
+      s6_title: "Four Attack Surfaces & Defenses",
+      s6_lead: "Assuming every actor is ruthlessly rational or adversarial, cryptographic commitments and economic incentives render cheating strictly negative-EV.",
+      attacks: [
+        { tag: "Attack 01", title: "Memorization, Poisoning & Exam Collusion", body: "Causally locked after H_commit: post-cutoff public reality streams + blockhash(H_commit + k)-seeded formal verifiers eliminate any single trusted exam author." },
+        { tag: "Attack 02", title: "Front-Running, Plagiarism & Trivial Tweaks", body: "Blind commits bind addr || arch_hash || weight_root || nonce. Copying revealed weights fails pre-cutoff commit verification (0 reward); copying M_{t-1} fails ΔL_min." },
+        { tag: "Attack 03", title: "Sybil Spam DoS & Dishonest Loss Claims", body: "Mandatory NOE bonds + 1% Canary pre-screening slash garbage early (50% burned); O(log T) bisection challenges allow any single honest verifier to prove fraud and claim 50% bounty." },
+        { tag: "Attack 04", title: "Sandbagging, Hardware Monopoly & Closed Cartels", body: "Linear-to-cap non-concave issuance plus shrinking U_t removes splitting bonuses; 60% of rewards go to compute-bounded niches; one open defector resets every closed rival's moat." }
+      ],
+
+      s7_num: "SECTION 07 · Intellectual Honesty",
+      s7_title: "Six Unsolved Frontier Problems",
+      s7_lead: "Noegesis v0.1 does not pretend every foundational challenge is solved. These six open problems define the engineering and research agenda from Phase 0 to mainnet.",
+      frontiers: [
+        { tag: "Open 01", title: "Oracle-Free Canonical World-Stream Assembly", body: "Layer 2 formal verifiers are completely oracle-free, but assembling post-cutoff public reality streams in a Sybil-resistant, censorship-resistant, byte-reproducible way remains the hardest oracle problem." },
+        { tag: "Open 02", title: "Goodhart's Law Between Loss and Agentic Capability", body: "Next-token compression correlates deeply with world models, yet long-horizon planning and tool use require carefully calibrated Layer 2 formal truth and Layer 3 market bounties." },
+        { tag: "Open 03", title: "Integer-VM Throughput vs. Native Accelerators", body: "Pure-integer SPEC-001 guarantees zero consensus forks; co-designing deterministic fixed-tree INT8/INT16 kernels that run at near-native GPU/NPU speed is a primary engineering milestone." },
+        { tag: "Open 04", title: "Decentralized Data Availability for Large Brains", body: "Reliably distributing multi-gigabyte open models during Reveal without central cloud hosts requires verifiable erasure-coded storage and bandwidth incentives." },
+        { tag: "Open 05", title: "Architecture-Neutral Deterministic Gas Pricing", body: "Pricing dense matmul, sparse MoE routing, recurrence, and memory access so gas faithfully reflects physical cost without subtly favoring one neural paradigm." },
+        { tag: "Open 06", title: "Dual-Use Safety of Unstoppable Open Intelligence", body: "Eliminating corporate monopoly introduces irreversible proliferation risks in bio/cyber dual-use domains; designing safety filters without recreating a centralized kill-switch remains open." }
+      ]
+    }
+  };
+
+  let lang = "zh";
+  let activeStage = 0;
+
+  // Bisection simulator state (T = 1024)
+  const T_STEPS = 1024;
+  let bisectLo = 0;
+  let bisectHi = T_STEPS - 1;
+  let bisectBug = 617;
+  let bisectRound = 0;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function fmtNum(n) {
+    return Number(n).toLocaleString("en-US");
+  }
+
+  function renderStatic() {
+    const c = CONTENT[lang];
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      if (c[key] !== undefined) el.textContent = c[key];
+    });
+
+    // Eras
+    $("era-grid").innerHTML = c.eras
+      .map(
+        (e) => `
+      <div class="era-card ${e.highlight ? "highlight" : ""}">
+        <div class="era-tag">${e.tag}</div>
+        <h3>${e.title}</h3>
+        <p>${e.body}</p>
+      </div>`
+      )
+      .join("");
+
+    // Axioms
+    $("axiom-list").innerHTML = c.axioms
+      .map(
+        (a) => `
+      <div class="axiom-item">
+        <div class="axiom-idx">${a.idx}</div>
+        <div class="axiom-body">
+          <h3>${a.title}</h3>
+          <p>${a.body}</p>
+          <div class="formula">${a.formula}</div>
+        </div>
+      </div>`
+      )
+      .join("");
+
+    // Genes
+    $("genes-grid").innerHTML = c.genes
+      .map(
+        (g) => `
+      <div class="gene-card">
+        <h3>${g.title}</h3>
+        <p>${g.body}</p>
+      </div>`
+      )
+      .join("");
+
+    // Tier table
+    $("tier-table-body").innerHTML = c.tiers
+      .map(
+        (row) =>
+          `<tr><td><strong>${row[0]}</strong></td><td>${row[1]}</td><td>${row[2]}</td><td><code>${row[3]}</code></td></tr>`
+      )
+      .join("");
+
+    // Attacks
+    $("attacks-grid").innerHTML = c.attacks
+      .map(
+        (a) => `
+      <div class="card">
+        <span class="pill threat">${a.tag}</span>
+        <h3>${a.title}</h3>
+        <p>${a.body}</p>
+      </div>`
+      )
+      .join("");
+
+    // Frontiers
+    $("frontier-grid").innerHTML = c.frontiers
+      .map(
+        (f) => `
+      <div class="card">
+        <span class="pill open">${f.tag}</span>
+        <h3>${f.title}</h3>
+        <p>${f.body}</p>
+      </div>`
+      )
+      .join("");
+
+    renderStages();
+    renderBisect();
+    renderLab();
+  }
+
+  function renderStages() {
+    const stages = CONTENT[lang].stages;
+    $("stage-tabs").innerHTML = stages
+      .map(
+        (s, idx) => `
+      <button type="button" class="stage-tab ${idx === activeStage ? "active" : ""}" data-stage="${idx}" role="tab" aria-selected="${idx === activeStage}">
+        <span class="stage-tab-num">${s.num}</span>
+        <span class="stage-tab-name">${s.short}</span>
+      </button>`
+      )
+      .join("");
+
+    $("stage-tabs").querySelectorAll(".stage-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeStage = Number(btn.getAttribute("data-stage"));
+        renderStages();
+      });
+    });
+
+    const cur = stages[activeStage];
+    const lblIn = lang === "zh" ? "阶段输入" : "Stage Input";
+    const lblInv = lang === "zh" ? "共识不变量" : "Consensus Invariant";
+    const lblDef = lang === "zh" ? "安全防御目标" : "Adversarial Defense";
+
+    $("stage-detail").innerHTML = `
+      <div class="stage-detail-top">
+        <h3 style="margin:0;">${cur.name}</h3>
+        <span class="stage-window">${cur.window}</span>
+      </div>
+      <p style="margin:0; font-size:0.95rem; color:var(--ink);">${cur.desc}</p>
+      <div class="stage-grid">
+        <div>
+          <div class="stage-meta-label">${lblIn}</div>
+          <div class="stage-meta-val">${cur.inp}</div>
+        </div>
+        <div>
+          <div class="stage-meta-label">${lblInv}</div>
+          <div class="stage-meta-val">${cur.inv}</div>
+        </div>
+        <div>
+          <div class="stage-meta-label">${lblDef}</div>
+          <div class="stage-meta-val">${cur.def}</div>
+        </div>
+      </div>`;
+  }
+
+  function renderBisect() {
+    const leftPct = (bisectLo / T_STEPS) * 100;
+    const widthPct = Math.max(0.6, ((bisectHi - bisectLo + 1) / T_STEPS) * 100);
+    const bugPct = (bisectBug / T_STEPS) * 100;
+
+    $("bisect-window").style.left = `${leftPct}%`;
+    $("bisect-window").style.width = `${widthPct}%`;
+    $("bisect-bug").style.left = `${bugPct}%`;
+
+    const resolved = bisectLo === bisectHi;
+    if (lang === "zh") {
+      $("bisect-status").textContent = `轮次: ${bisectRound} / 10  |  当前争议区间: [${bisectLo}, ${bisectHi}]  |  真实作假步: #${bisectBug}`;
+      $("bisect-log").textContent = resolved
+        ? `裁决完成！仅用 ${bisectRound} 轮二分即锁定唯一分歧单步 t* = #${bisectLo}。账本仅需 O(1) 重放该单步，确认作弊并罚没押金（50% 永久销毁，50% 奖给挑战者）。`
+        : `待裁决：区间宽度 ${bisectHi - bisectLo + 1} 步。下一轮将比对中点 m = ${Math.floor((bisectLo + bisectHi) / 2)} 的步级检查点哈希 h_m。`;
+    } else {
+      $("bisect-status").textContent = `Round: ${bisectRound} / 10  |  Disputed Range: [${bisectLo}, ${bisectHi}]  |  Hidden Fault Step: #${bisectBug}`;
+      $("bisect-log").textContent = resolved
+        ? `Arbitration complete! Isolated exact divergent step t* = #${bisectLo} in ${bisectRound} rounds. Ledger replays that single step in O(1), proves fraud, burns 50% of cheater's bond, and awards 50% to challenger.`
+        : `Disputed width: ${bisectHi - bisectLo + 1} steps. Next round compares midpoint checkpoint hash h_m at m = ${Math.floor((bisectLo + bisectHi) / 2)}.`;
+    }
+    $("bisect-step-btn").disabled = resolved;
+  }
+
+  function stepBisect() {
+    if (bisectLo >= bisectHi) return;
+    const mid = Math.floor((bisectLo + bisectHi) / 2);
+    bisectRound += 1;
+    // Honest challenger agrees with claimant on all steps < bisectBug, disagrees on steps >= bisectBug
+    if (mid < bisectBug) {
+      bisectLo = mid + 1;
+    } else {
+      bisectHi = mid;
+    }
+    renderBisect();
+  }
+
+  function resetBisect() {
+    bisectLo = 0;
+    bisectHi = T_STEPS - 1;
+    bisectRound = 0;
+    bisectBug = 1 + Math.floor(Math.random() * (T_STEPS - 1));
+    renderBisect();
+  }
+
+  // Exact integer PoI monetary calculation (Section 5)
+  const ALPHA_DEN = 256n;
+  const DL_MIN = 50_000n;
+  const DL_REF = 500_000n;
+  const CANARY_SPAM_MARGIN = -100_000n; // worse than baseline by >100k micro-nats triggers canary slash
+  const BOND_NOE = 100n;
+
+  function calcReward(reserveNOE, tierBps, deltaL) {
+    const rMax = reserveNOE / ALPHA_DEN; // floor(U_t / 256)
+    const tierCap = (rMax * tierBps) / 100n;
+    if (deltaL < DL_MIN) {
+      return { rMax, tierCap, reward: 0n };
+    }
+    const clamped = deltaL > DL_REF ? DL_REF : deltaL;
+    const reward = (tierCap * clamped) / DL_REF;
+    return { rMax, tierCap, reward };
+  }
+
+  function renderLab() {
+    const tierVal = $("in-tier").value;
+    const tierBps = BigInt(Math.round(Number(tierVal) * 100));
+    const reserve = BigInt($("in-reserve").value);
+    const baseLoss = BigInt($("in-base").value);
+    const candLoss = BigInt($("in-cand").value);
+    const deltaL = baseLoss - candLoss;
+
+    const tierNameMap = {
+      "0.25": lang === "zh" ? "Edge 端侧 (25%)" : "Edge (25%)",
+      "0.35": lang === "zh" ? "Desktop 桌面 (35%)" : "Desktop (35%)",
+      "0.40": lang === "zh" ? "Flagship 旗舰 (40%)" : "Flagship (40%)"
+    };
+    $("val-tier").textContent = tierNameMap[tierVal];
+    $("val-reserve").textContent = `${fmtNum(reserve)} NOE`;
+    $("val-base").textContent = fmtNum(baseLoss);
+    $("val-cand").textContent = fmtNum(candLoss);
+
+    const { tierCap, reward } = calcReward(reserve, tierBps, deltaL);
+    const sign = deltaL > 0n ? "+" : "";
+    $("out-delta").textContent = `${sign}${fmtNum(deltaL)}`;
+    $("out-env").textContent = `${fmtNum(tierCap)} NOE`;
+
+    const card = $("out-reward-card");
+    card.classList.remove("mint", "zero", "slash");
+
+    if (deltaL <= CANARY_SPAM_MARGIN) {
+      card.classList.add("slash");
+      $("out-reward").textContent = `0 NOE  (-${BOND_NOE} NOE Bond Slashed)`;
+      $("out-gate").textContent = lang === "zh" ? "金丝雀快筛淘汰（严重劣于基线）" : "Rejected at Canary Screening";
+      $("out-verdict").textContent =
+        lang === "zh"
+          ? `垃圾提交触发押金罚没：${BOND_NOE / 2n} NOE 永久销毁（通缩黑洞），${BOND_NOE / 2n} NOE 奖励验证者；基线保持不变。`
+          : `Spam bond slashed: ${BOND_NOE / 2n} NOE permanently burned (deflationary sink), ${BOND_NOE / 2n} NOE to verifiers; baseline unchanged.`;
+    } else if (deltaL < DL_MIN) {
+      card.classList.add("zero");
+      $("out-reward").textContent = "0 NOE";
+      $("out-gate").textContent =
+        lang === "zh" ? `未达门槛 ΔL_min (${fmtNum(DL_MIN)})` : `Below threshold ΔL_min (${fmtNum(DL_MIN)})`;
+      $("out-verdict").textContent =
+        lang === "zh"
+          ? "无实质突破 → 严格零增发！全局基线保持 M_{t-1}，诚实押金原路退还。"
+          : "No material breakthrough → strictly 0 issuance. Baseline stays M_{t-1}; honest bond returned.";
+    } else {
+      card.classList.add("mint");
+      $("out-reward").textContent = `+${fmtNum(reward)} NOE`;
+      $("out-gate").textContent =
+        lang === "zh" ? `突破达标 (≥ ${fmtNum(DL_MIN)})` : `Breakthrough qualified (≥ ${fmtNum(DL_MIN)})`;
+      $("out-verdict").textContent =
+        lang === "zh"
+          ? `胜出大脑永久开源并棘轮更新为新基线 M_t = ${fmtNum(candLoss)} μnat；铸造 ${fmtNum(reward)} NOE。`
+          : `Winning brain permanently open-sourced; baseline ratchets to M_t = ${fmtNum(candLoss)} μnat; ${fmtNum(reward)} NOE minted.`;
+    }
+
+    // Anti-sandbagging check: compare single release of ΔL vs splitting into two halves across t and t+1
+    if (deltaL >= DL_MIN * 2n) {
+      const half1 = deltaL / 2n;
+      const half2 = deltaL - half1;
+      const r1 = calcReward(reserve, tierBps, half1).reward;
+      const r2 = calcReward(reserve - r1, tierBps, half2).reward;
+      const splitTotal = r1 + r2;
+      const diff = splitTotal - reward;
+      if (lang === "zh") {
+        $("out-sandbag").textContent =
+          deltaL <= DL_REF
+            ? `一次性提交得 ${fmtNum(reward)} NOE；拆成两期 (${fmtNum(half1)} + ${fmtNum(half2)}) 共得 ${fmtNum(splitTotal)} NOE（差额 ${diff <= 0n ? fmtNum(diff) : "+" + fmtNum(diff)} NOE），且第 2 期面临被对手抢先超越导致藏私归零的囚徒困境风险。`
+            : `当前 ΔL 已超过单期满额封顶 ΔL_ref (${fmtNum(DL_REF)})，一次提交已拿满封顶 ${fmtNum(reward)} NOE；但若故意隐藏余量至下期，任何对手在当期先发突破都会瞬间抬高基线并清零藏私优势。`;
+      } else {
+        $("out-sandbag").textContent =
+          deltaL <= DL_REF
+            ? `Single submission yields ${fmtNum(reward)} NOE; splitting into 2 epochs (${fmtNum(half1)} + ${fmtNum(half2)}) yields ${fmtNum(splitTotal)} NOE (${diff} NOE), while exposing the hoarder to total obsolescence if any rival leaps ahead in epoch t.`
+            : `ΔL exceeds the single-epoch reference cap ΔL_ref (${fmtNum(DL_REF)}), paying full tier cap ${fmtNum(reward)} NOE; withholding surplus still faces winner-take-epoch obsolescence risk from competing miners.`;
+      }
+    } else {
+      $("out-sandbag").textContent =
+        lang === "zh"
+          ? "当 ΔL ≥ 2·ΔL_min（100,000 μnat）时，此处将自动对比一次性发布与拆期藏私的精确铸币收益。"
+          : "Increase ΔL to at least 2·ΔL_min (100,000 μnat) to compare honest release vs. 2-epoch sandbagging payouts.";
+    }
+  }
+
+  // Event bindings
+  $("lang-zh").addEventListener("click", () => {
+    lang = "zh";
+    $("lang-zh").classList.add("active");
+    $("lang-en").classList.remove("active");
+    renderStatic();
+  });
+
+  $("lang-en").addEventListener("click", () => {
+    lang = "en";
+    $("lang-en").classList.add("active");
+    $("lang-zh").classList.remove("active");
+    renderStatic();
+  });
+
+  $("theme-toggle").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+  });
+
+  $("bisect-step-btn").addEventListener("click", stepBisect);
+  $("bisect-reset-btn").addEventListener("click", resetBisect);
+
+  ["in-tier", "in-reserve", "in-base", "in-cand"].forEach((id) => {
+    $(id).addEventListener("input", renderLab);
+    $(id).addEventListener("change", renderLab);
+  });
+
+  $("preset-breakthrough").addEventListener("click", () => {
+    $("in-base").value = "2450000";
+    $("in-cand").value = "2150000";
+    renderLab();
+  });
+  $("preset-stagnant").addEventListener("click", () => {
+    $("in-base").value = "2450000";
+    $("in-cand").value = "2420000";
+    renderLab();
+  });
+  $("preset-spam").addEventListener("click", () => {
+    $("in-base").value = "2450000";
+    $("in-cand").value = "2850000";
+    renderLab();
+  });
+
+  // Initial render
+  renderStatic();
+})();
