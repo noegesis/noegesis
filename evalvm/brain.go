@@ -1,0 +1,352 @@
+package evalvm
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+)
+
+const (
+	DomainArch   = "noegesis/v0/arch"
+	DomainWeight = "noegesis/v0/weight"
+	DomainExam   = "noegesis/v0/exam"
+	DomainInit   = "noegesis/v0/init"
+	DomainStep   = "noegesis/v0/step"
+)
+
+// Opcode identifies a deterministic pure-integer tensor instruction per SPEC-001 section 4.
+type Opcode uint8
+
+const (
+	OpEmbedLookup Opcode = 0x01
+	OpMatVec      Opcode = 0x02
+	OpAddBias     Opcode = 0x03
+	OpVecAdd      Opcode = 0x04
+	OpVecMul      Opcode = 0x05
+	OpReLU        Opcode = 0x06
+	OpClamp       Opcode = 0x07
+	OpScaleShift  Opcode = 0x08
+	OpCopy        Opcode = 0x09
+)
+
+var (
+	ErrNilBrain           = errors.New("evalvm: nil brain, program, or weights")
+	ErrInvalidProgram     = errors.New("evalvm: invalid program definition")
+	ErrInvalidWeights     = errors.New("evalvm: invalid weight tensor definition")
+	ErrMemoryLimitExceed  = errors.New("evalvm: memory limit exceeded")
+	ErrGasLimitExceed     = errors.New("evalvm: gas per token limit exceeded")
+	ErrProgramOpsExceed   = errors.New("evalvm: program instruction count limit exceeded")
+	ErrInvalidExam        = errors.New("evalvm: exam must contain at least 2 tokens within vocab")
+	ErrInvalidStepIndex   = errors.New("evalvm: step index out of range")
+)
+
+// TierLimits specifies the hard consensus resource envelope for a compute niche.
+type TierLimits struct {
+	TierID         uint32
+	Name           string
+	MaxMemoryBytes uint64
+	MaxGasPerToken uint64
+	MaxProgramOps  uint32
+}
+
+// Predefined Phase 0 compute niches (Pareto frontier tracks).
+var (
+	TierEdge = TierLimits{
+		TierID:         0,
+		Name:           "Edge",
+		MaxMemoryBytes: 64 * 1024, // 64 KiB for Phase 0 edge prototype
+		MaxGasPerToken: 16_384,
+		MaxProgramOps:  64,
+	}
+	TierDesktop = TierLimits{
+		TierID:         1,
+		Name:           "Desktop",
+		MaxMemoryBytes: 512 * 1024,
+		MaxGasPerToken: 131_072,
+		MaxProgramOps:  256,
+	}
+	TierFlagship = TierLimits{
+		TierID:         2,
+		Name:           "Flagship",
+		MaxMemoryBytes: 4 * 1024 * 1024,
+		MaxGasPerToken: 1_048_576,
+		MaxProgramOps:  1024,
+	}
+)
+
+// Instruction represents a single deterministic SPEC-001 VM tensor op.
+type Instruction struct {
+	Op       Opcode
+	Dst      uint16
+	SrcA     uint16
+	SrcB     uint16
+	WeightID uint16
+	MinQ16   int32
+	MaxQ16   int32
+	Shift    uint8
+}
+
+// Program defines the architecture-agnostic executable bytecode of a brain.
+type Program struct {
+	VocabSize    uint32
+	RegisterDims []uint32
+	StateRegs    []uint16
+	OutputReg    uint16
+	Instructions []Instruction
+}
+
+// Encode serializes the Program into its canonical consensus byte representation.
+func (p *Program) Encode() []byte {
+	size := 4 + 4 + len(p.RegisterDims)*4 + 4 + len(p.StateRegs)*2 + 2 + 4 + len(p.Instructions)*18
+	buf := make([]byte, 0, size)
+	buf = binary.BigEndian.AppendUint32(buf, p.VocabSize)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(p.RegisterDims)))
+	for _, d := range p.RegisterDims {
+		buf = binary.BigEndian.AppendUint32(buf, d)
+	}
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(p.StateRegs)))
+	for _, r := range p.StateRegs {
+		buf = binary.BigEndian.AppendUint16(buf, r)
+	}
+	buf = binary.BigEndian.AppendUint16(buf, p.OutputReg)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(p.Instructions)))
+	for _, inst := range p.Instructions {
+		buf = append(buf, byte(inst.Op))
+		buf = binary.BigEndian.AppendUint16(buf, inst.Dst)
+		buf = binary.BigEndian.AppendUint16(buf, inst.SrcA)
+		buf = binary.BigEndian.AppendUint16(buf, inst.SrcB)
+		buf = binary.BigEndian.AppendUint16(buf, inst.WeightID)
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(inst.MinQ16))
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(inst.MaxQ16))
+		buf = append(buf, inst.Shift)
+	}
+	return buf
+}
+
+// ArchHash computes SHA256("noegesis/v0/arch" || 0x00 || canonical_bytecode).
+func (p *Program) ArchHash() ncrypto.Hash {
+	return ncrypto.DomainHash(DomainArch, p.Encode())
+}
+
+// RegisterBytes returns total memory consumed by all registers (4 bytes per Q16.16 int32).
+func (p *Program) RegisterBytes() uint64 {
+	var total uint64
+	for _, d := range p.RegisterDims {
+		total += uint64(d) * 4
+	}
+	return total
+}
+
+// WeightTensor is an immutable row-major Q16.16 weight vector or matrix.
+type WeightTensor struct {
+	Rows   uint32
+	Cols   uint32
+	Values []int32
+}
+
+// ByteSize returns the byte footprint of this tensor's Q16.16 values.
+func (w WeightTensor) ByteSize() uint64 {
+	return uint64(len(w.Values)) * 4
+}
+
+// LeafHash computes SHA256("noegesis/v0/weight" || 0x00 || be32(idx) || be32(rows) || be32(cols) || le32_values...).
+func (w WeightTensor) LeafHash(idx uint32) ncrypto.Hash {
+	buf := make([]byte, 12+len(w.Values)*4)
+	binary.BigEndian.PutUint32(buf[0:4], idx)
+	binary.BigEndian.PutUint32(buf[4:8], w.Rows)
+	binary.BigEndian.PutUint32(buf[8:12], w.Cols)
+	off := 12
+	for _, v := range w.Values {
+		binary.LittleEndian.PutUint32(buf[off:off+4], uint32(v))
+		off += 4
+	}
+	return ncrypto.DomainHash(DomainWeight, buf)
+}
+
+// Weights is the ordered collection of quantized tensors belonging to a brain.
+type Weights struct {
+	Tensors []WeightTensor
+}
+
+// TotalBytes returns total weight memory footprint in bytes.
+func (ws *Weights) TotalBytes() uint64 {
+	var total uint64
+	for _, t := range ws.Tensors {
+		total += t.ByteSize()
+	}
+	return total
+}
+
+// WeightRoot computes the binary SHA-256 Merkle root over all weight tensor leaves.
+func (ws *Weights) WeightRoot() ncrypto.Hash {
+	leaves := make([]ncrypto.Hash, len(ws.Tensors))
+	for i, t := range ws.Tensors {
+		leaves[i] = t.LeafHash(uint32(i))
+	}
+	return ncrypto.ComputeMerkleRoot(leaves)
+}
+
+// Brain packages an evolvable architecture program with its quantized weights.
+type Brain struct {
+	Name    string
+	Program *Program
+	Weights *Weights
+}
+
+// ArchHash returns the canonical hash of the brain's architecture program.
+func (b *Brain) ArchHash() ncrypto.Hash {
+	return b.Program.ArchHash()
+}
+
+// WeightRoot returns the canonical Merkle root of the brain's quantized weights.
+func (b *Brain) WeightRoot() ncrypto.Hash {
+	return b.Weights.WeightRoot()
+}
+
+// Validate checks structural soundness, tensor dimension compatibility, and
+// static resource budgets against TierLimits before execution.
+func (b *Brain) Validate(limits TierLimits) (uint64, error) {
+	if b == nil || b.Program == nil || b.Weights == nil {
+		return 0, ErrNilBrain
+	}
+	p := b.Program
+	ws := b.Weights
+
+	if p.VocabSize < 2 {
+		return 0, fmt.Errorf("%w: vocab size must be >= 2", ErrInvalidProgram)
+	}
+	if len(p.RegisterDims) == 0 {
+		return 0, fmt.Errorf("%w: at least one register required", ErrInvalidProgram)
+	}
+	if uint32(len(p.Instructions)) > limits.MaxProgramOps {
+		return 0, fmt.Errorf("%w: %d > %d", ErrProgramOpsExceed, len(p.Instructions), limits.MaxProgramOps)
+	}
+	if int(p.OutputReg) >= len(p.RegisterDims) {
+		return 0, fmt.Errorf("%w: output register %d out of range", ErrInvalidProgram, p.OutputReg)
+	}
+	if p.RegisterDims[p.OutputReg] != p.VocabSize {
+		return 0, fmt.Errorf("%w: output register dim %d != vocab size %d", ErrInvalidProgram, p.RegisterDims[p.OutputReg], p.VocabSize)
+	}
+	for r, d := range p.RegisterDims {
+		if d == 0 {
+			return 0, fmt.Errorf("%w: register %d has zero dimension", ErrInvalidProgram, r)
+		}
+	}
+
+	seenState := make(map[uint16]bool, len(p.StateRegs))
+	for _, r := range p.StateRegs {
+		if int(r) >= len(p.RegisterDims) {
+			return 0, fmt.Errorf("%w: state register %d out of range", ErrInvalidProgram, r)
+		}
+		if seenState[r] {
+			return 0, fmt.Errorf("%w: duplicate state register %d", ErrInvalidProgram, r)
+		}
+		seenState[r] = true
+	}
+
+	for i, t := range ws.Tensors {
+		expected := uint64(t.Rows) * uint64(t.Cols)
+		if t.Rows == 0 || t.Cols == 0 || uint64(len(t.Values)) != expected {
+			return 0, fmt.Errorf("%w: tensor %d shape %dx%d does not match len %d", ErrInvalidWeights, i, t.Rows, t.Cols, len(t.Values))
+		}
+	}
+
+	totalMem := p.RegisterBytes() + ws.TotalBytes()
+	if totalMem > limits.MaxMemoryBytes {
+		return 0, fmt.Errorf("%w: %d > %d bytes", ErrMemoryLimitExceed, totalMem, limits.MaxMemoryBytes)
+	}
+
+	var gasPerToken uint64
+	numRegs := len(p.RegisterDims)
+	numWeights := len(ws.Tensors)
+
+	for idx, inst := range p.Instructions {
+		if int(inst.Dst) >= numRegs {
+			return 0, fmt.Errorf("%w: op %d dst reg %d out of range", ErrInvalidProgram, idx, inst.Dst)
+		}
+		dstDim := p.RegisterDims[inst.Dst]
+
+		switch inst.Op {
+		case OpEmbedLookup:
+			if int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d weight %d out of range", ErrInvalidProgram, idx, inst.WeightID)
+			}
+			w := ws.Tensors[inst.WeightID]
+			if w.Rows != p.VocabSize || w.Cols != dstDim {
+				return 0, fmt.Errorf("%w: op %d EMBED_LOOKUP weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, p.VocabSize, dstDim)
+			}
+			gasPerToken += uint64(dstDim)
+
+		case OpMatVec:
+			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d MATVEC reg/weight out of range", ErrInvalidProgram, idx)
+			}
+			srcDim := p.RegisterDims[inst.SrcA]
+			w := ws.Tensors[inst.WeightID]
+			if w.Rows != dstDim || w.Cols != srcDim {
+				return 0, fmt.Errorf("%w: op %d MATVEC weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, srcDim)
+			}
+			gasPerToken += uint64(dstDim) * uint64(srcDim)
+
+		case OpAddBias:
+			if int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d ADD_BIAS weight out of range", ErrInvalidProgram, idx)
+			}
+			w := ws.Tensors[inst.WeightID]
+			if uint64(len(w.Values)) != uint64(dstDim) {
+				return 0, fmt.Errorf("%w: op %d ADD_BIAS len %d != dst dim %d", ErrInvalidProgram, idx, len(w.Values), dstDim)
+			}
+			gasPerToken += uint64(dstDim)
+
+		case OpVecAdd:
+			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs {
+				return 0, fmt.Errorf("%w: op %d VEC_ADD reg out of range", ErrInvalidProgram, idx)
+			}
+			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim {
+				return 0, fmt.Errorf("%w: op %d VEC_ADD dim mismatch", ErrInvalidProgram, idx)
+			}
+			gasPerToken += uint64(dstDim)
+
+		case OpVecMul:
+			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs {
+				return 0, fmt.Errorf("%w: op %d VEC_MUL reg out of range", ErrInvalidProgram, idx)
+			}
+			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim {
+				return 0, fmt.Errorf("%w: op %d VEC_MUL dim mismatch", ErrInvalidProgram, idx)
+			}
+			gasPerToken += 2 * uint64(dstDim)
+
+		case OpReLU:
+			gasPerToken += uint64(dstDim)
+
+		case OpClamp:
+			if inst.MinQ16 > inst.MaxQ16 {
+				return 0, fmt.Errorf("%w: op %d CLAMP min > max", ErrInvalidProgram, idx)
+			}
+			gasPerToken += uint64(dstDim)
+
+		case OpScaleShift:
+			if inst.Shift > 15 {
+				return 0, fmt.Errorf("%w: op %d SCALE_SHIFT shift %d > 15", ErrInvalidProgram, idx, inst.Shift)
+			}
+			gasPerToken += uint64(dstDim)
+
+		case OpCopy:
+			if int(inst.SrcA) >= numRegs || p.RegisterDims[inst.SrcA] != dstDim {
+				return 0, fmt.Errorf("%w: op %d COPY reg out of range or dim mismatch", ErrInvalidProgram, idx)
+			}
+			gasPerToken += uint64(dstDim)
+
+		default:
+			return 0, fmt.Errorf("%w: op %d unknown opcode 0x%02x", ErrInvalidProgram, idx, uint8(inst.Op))
+		}
+
+		if gasPerToken > limits.MaxGasPerToken {
+			return 0, fmt.Errorf("%w: %d > %d gas/token", ErrGasLimitExceed, gasPerToken, limits.MaxGasPerToken)
+		}
+	}
+
+	return gasPerToken, nil
+}

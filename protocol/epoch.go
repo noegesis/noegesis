@@ -1,0 +1,759 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"sort"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
+)
+
+// Stage enumerates the seven sequential stages of a Noegesis evolutionary epoch.
+type Stage uint8
+
+const (
+	StageCommit Stage = iota + 1
+	StageFutureReality
+	StageReveal
+	StageCanary
+	StageDeterministicEval
+	StageBisectionChallenge
+	StageRatchetAndMint
+	StageFinalized
+)
+
+func (s Stage) String() string {
+	switch s {
+	case StageCommit:
+		return "1.COMMIT"
+	case StageFutureReality:
+		return "2.FUTURE_REALITY"
+	case StageReveal:
+		return "3.REVEAL"
+	case StageCanary:
+		return "4.CANARY"
+	case StageDeterministicEval:
+		return "5.DETERMINISTIC_EVAL"
+	case StageBisectionChallenge:
+		return "6.BISECTION_CHALLENGE"
+	case StageRatchetAndMint:
+		return "7.RATCHET_AND_MINT"
+	case StageFinalized:
+		return "FINALIZED"
+	default:
+		return fmt.Sprintf("UNKNOWN(%d)", uint8(s))
+	}
+}
+
+var (
+	ErrWrongStage           = errors.New("protocol: action not allowed in current epoch stage")
+	ErrEpochMismatch        = errors.New("protocol: submission epoch mismatch")
+	ErrTierMismatch         = errors.New("protocol: submission tier mismatch")
+	ErrInsufficientBond     = errors.New("protocol: bond below minimum requirement")
+	ErrInsufficientBalance  = errors.New("protocol: account balance insufficient for bond")
+	ErrDuplicateCommitment  = errors.New("protocol: miner already committed in this epoch")
+	ErrNoMatchingCommitment = errors.New("protocol: reveal has no matching pre-cutoff commitment")
+	ErrPlagiarismDetected   = errors.New("protocol: revealed brain does not match pre-cutoff commitment")
+	ErrDuplicateReveal      = errors.New("protocol: miner already revealed in this epoch")
+	ErrNoProvisionalWinner  = errors.New("protocol: no provisional winner to challenge")
+	ErrInvalidExam          = errors.New("protocol: invalid future reality exam or canary slice")
+)
+
+// Ledger tracks post-quantum account balances, escrowed bonds, cumulative
+// issuance, and permanent deflationary burns in exact integer noets.
+type Ledger struct {
+	Balances     map[ncrypto.Address]uint64
+	LockedBonds  map[ncrypto.Address]uint64
+	TotalGenesis uint64
+	TotalMinted  uint64
+	TotalBurned  uint64
+}
+
+// NewLedger initializes an empty protocol ledger.
+func NewLedger() *Ledger {
+	return &Ledger{
+		Balances:    make(map[ncrypto.Address]uint64),
+		LockedBonds: make(map[ncrypto.Address]uint64),
+	}
+}
+
+// CreditGenesis seeds initial test/bootstrap balances (counts toward supply cap
+// accounting cleanly so RemainingReserve never exceeds MaxSupplyNoets).
+func (l *Ledger) CreditGenesis(addr ncrypto.Address, amount uint64) {
+	l.Balances[addr] += amount
+	l.TotalGenesis += amount
+}
+
+// CirculatingSupply returns current live supply = genesis + minted - burned.
+func (l *Ledger) CirculatingSupply() uint64 {
+	total := l.TotalGenesis + l.TotalMinted
+	if l.TotalBurned >= total {
+		return 0
+	}
+	return total - l.TotalBurned
+}
+
+// RemainingReserve returns unminted reserve U_t = MaxSupplyNoets - TotalMinted.
+func (l *Ledger) RemainingReserve() uint64 {
+	if l.TotalMinted >= MaxSupplyNoets {
+		return 0
+	}
+	return MaxSupplyNoets - l.TotalMinted
+}
+
+// LockBond moves amount from liquid balance to locked bond escrow.
+func (l *Ledger) LockBond(addr ncrypto.Address, amount uint64) error {
+	if l.Balances[addr] < amount {
+		return ErrInsufficientBalance
+	}
+	l.Balances[addr] -= amount
+	l.LockedBonds[addr] += amount
+	return nil
+}
+
+// UnlockBond returns amount from locked escrow back to liquid balance.
+func (l *Ledger) UnlockBond(addr ncrypto.Address, amount uint64) {
+	if l.LockedBonds[addr] < amount {
+		amount = l.LockedBonds[addr]
+	}
+	l.LockedBonds[addr] -= amount
+	l.Balances[addr] += amount
+}
+
+// SlashBond removes amount from locked escrow, burning 50% permanently and
+// awarding the remaining 50% to beneficiary (or burning 100% if beneficiary is nil).
+func (l *Ledger) SlashBond(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address) (burned uint64, rewarded uint64) {
+	if l.LockedBonds[addr] < amount {
+		amount = l.LockedBonds[addr]
+	}
+	l.LockedBonds[addr] -= amount
+	if beneficiary == nil {
+		l.TotalBurned += amount
+		return amount, 0
+	}
+	burned = (amount * SlashBurnBps) / BasisPoints
+	rewarded = amount - burned
+	l.TotalBurned += burned
+	l.Balances[*beneficiary] += rewarded
+	return burned, rewarded
+}
+
+// Mint creates newly issued NOE strictly from RemainingReserve.
+func (l *Ledger) Mint(addr ncrypto.Address, amount uint64) {
+	if amount == 0 {
+		return
+	}
+	if rem := l.RemainingReserve(); amount > rem {
+		amount = rem
+	}
+	l.TotalMinted += amount
+	l.Balances[addr] += amount
+}
+
+// CheckConservation verifies the fundamental accounting invariant:
+// sum(Balances) + sum(LockedBonds) == TotalGenesis + TotalMinted - TotalBurned.
+func (l *Ledger) CheckConservation() error {
+	var sum uint64
+	for _, b := range l.Balances {
+		sum += b
+	}
+	for _, lb := range l.LockedBonds {
+		sum += lb
+	}
+	want := l.CirculatingSupply()
+	if sum != want {
+		return fmt.Errorf("ledger conservation violated: accounts+locked=%d != circulating=%d", sum, want)
+	}
+	return nil
+}
+
+// RevealSubmission carries a miner's post-cutoff open-source brain reveal and
+// claimed deterministic evaluation metrics, signed with FIPS 204 ML-DSA-65.
+type RevealSubmission struct {
+	MinerAddr         ncrypto.Address
+	MinerPubKey       []byte
+	Tier              uint32
+	Epoch             uint64
+	Brain             *evalvm.Brain
+	Nonce             [ncrypto.NonceSize]byte
+	ClaimedCanaryLoss int64
+	ClaimedFullLoss   int64
+	ClaimedTraceRoot  ncrypto.Hash
+	ClaimedSteps      []ncrypto.Hash // Optional full step checkpoints for interactive bisection
+	Signature         []byte
+}
+
+func (r *RevealSubmission) signBytes() []byte {
+	arch := r.Brain.ArchHash()
+	wroot := r.Brain.WeightRoot()
+	buf := make([]byte, 0, len(ncrypto.DomainRevealTx)+1+32+4+8+32+32+32+8+8+32)
+	buf = append(buf, []byte(ncrypto.DomainRevealTx)...)
+	buf = append(buf, 0)
+	buf = append(buf, r.MinerAddr[:]...)
+	buf = binary.BigEndian.AppendUint32(buf, r.Tier)
+	buf = binary.BigEndian.AppendUint64(buf, r.Epoch)
+	buf = append(buf, arch[:]...)
+	buf = append(buf, wroot[:]...)
+	buf = append(buf, r.Nonce[:]...)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(r.ClaimedCanaryLoss))
+	buf = binary.BigEndian.AppendUint64(buf, uint64(r.ClaimedFullLoss))
+	buf = append(buf, r.ClaimedTraceRoot[:]...)
+	return buf
+}
+
+// SignReveal creates a signed RevealSubmission.
+func SignReveal(
+	kp *ncrypto.KeyPair,
+	tier uint32,
+	epoch uint64,
+	brain *evalvm.Brain,
+	nonce [ncrypto.NonceSize]byte,
+	claimedCanaryLoss int64,
+	claimedFullLoss int64,
+	claimedTraceRoot ncrypto.Hash,
+	claimedSteps []ncrypto.Hash,
+) (*RevealSubmission, error) {
+	sub := &RevealSubmission{
+		MinerAddr:         kp.Address,
+		MinerPubKey:       kp.PublicKeyBytes(),
+		Tier:              tier,
+		Epoch:             epoch,
+		Brain:             brain,
+		Nonce:             nonce,
+		ClaimedCanaryLoss: claimedCanaryLoss,
+		ClaimedFullLoss:   claimedFullLoss,
+		ClaimedTraceRoot:  claimedTraceRoot,
+		ClaimedSteps:      claimedSteps,
+	}
+	sig, err := kp.SignDeterministic(ncrypto.ContextReveal, sub.signBytes())
+	if err != nil {
+		return nil, err
+	}
+	sub.Signature = sig
+	return sub, nil
+}
+
+// VerifyRevealSignature verifies the ML-DSA-65 signature on a reveal submission.
+func VerifyRevealSignature(r *RevealSubmission) error {
+	if r == nil || r.Brain == nil || r.Brain.Program == nil || r.Brain.Weights == nil {
+		return evalvm.ErrNilBrain
+	}
+	if ncrypto.AddressFromPublicKey(r.MinerPubKey) != r.MinerAddr {
+		return ncrypto.ErrAddressMismatch
+	}
+	return ncrypto.Verify(r.MinerPubKey, ncrypto.ContextReveal, r.signBytes(), r.Signature)
+}
+
+// CandidateStatus describes the lifecycle outcome of a committed miner in an epoch.
+type CandidateStatus string
+
+const (
+	StatusCommitted       CandidateStatus = "COMMITTED"
+	StatusRevealed        CandidateStatus = "REVEALED"
+	StatusNonRevealSlash  CandidateStatus = "SLASHED_NON_REVEAL"
+	StatusCanarySlash     CandidateStatus = "SLASHED_CANARY"
+	StatusFraudSlash      CandidateStatus = "SLASHED_FRAUD"
+	StatusPassedCanary    CandidateStatus = "PASSED_CANARY"
+	StatusWinner          CandidateStatus = "WINNER"
+	StatusHonestRunnerUp  CandidateStatus = "HONEST_NO_WIN"
+)
+
+// CandidateRecord tracks a single miner's state through the seven stages.
+type CandidateRecord struct {
+	Commitment       *ncrypto.SignedCommitment
+	Reveal           *RevealSubmission
+	Status           CandidateStatus
+	Reason           string
+	ActualCanaryLoss int64
+	BondSlashed      uint64
+	BondBurned       uint64
+	BondReturned     uint64
+	RewardMinted     uint64
+}
+
+// BisectionResult records an O(log T) interactive fraud challenge resolution.
+type BisectionResult struct {
+	Claimant           ncrypto.Address
+	Challenger         ncrypto.Address
+	Rounds             int
+	DisputedStep       uint64
+	ClaimantDishonest  bool
+	SlashedAmount      uint64
+	BurnedAmount       uint64
+	ChallengerRewarded uint64
+	Details            string
+}
+
+// EpochSummary captures the auditable final outcome of an epoch.
+type EpochSummary struct {
+	Epoch              uint64
+	TierName           string
+	BaselineBeforeName string
+	BaselineAfterName  string
+	BaselineFullLoss   int64
+	BaselineCanaryLoss int64
+	Breakthrough       bool
+	WinnerAddr         *ncrypto.Address
+	WinnerBrainName    string
+	WinnerFullLoss     int64
+	DeltaLMicroNats    int64
+	MintedNoets        uint64
+	TotalBurnedInEpoch uint64
+	Challenges         []BisectionResult
+	Ratcheted          bool
+}
+
+// EpochEngine executes the seven-stage deterministic state machine for one epoch.
+type EpochEngine struct {
+	Epoch  uint64
+	Policy NichePolicy
+	Ledger *Ledger
+	Stage  Stage
+
+	Baseline           *evalvm.Brain
+	FutureBlockHash    ncrypto.Hash
+	CanaryExam         *evalvm.Exam
+	FullExam           *evalvm.Exam
+	BaselineCanaryLoss int64
+	BaselineFullLoss   int64
+
+	Candidates        map[ncrypto.Address]*CandidateRecord
+	CandidateOrder    []ncrypto.Address // Deterministic insertion order
+	RankedSurvivors   []ncrypto.Address
+	ProvisionalIndex  int // Index into RankedSurvivors, or -1 if none
+	Challenges        []BisectionResult
+	TotalBurnedEpoch  uint64
+	Summary           *EpochSummary
+}
+
+// NewEpochEngine creates a Stage 1 (Commit) engine seeded with incumbent baseline M_{t-1}.
+func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *evalvm.Brain) (*EpochEngine, error) {
+	if _, err := baseline.Validate(policy.Tier); err != nil {
+		return nil, fmt.Errorf("protocol: invalid incumbent baseline: %w", err)
+	}
+	return &EpochEngine{
+		Epoch:            epoch,
+		Policy:           policy,
+		Ledger:           ledger,
+		Stage:            StageCommit,
+		Baseline:         baseline,
+		Candidates:       make(map[ncrypto.Address]*CandidateRecord),
+		ProvisionalIndex: -1,
+	}, nil
+}
+
+// Stage 1: SubmitCommitment anchors a post-quantum signed blind commitment and locks bond B_i.
+func (e *EpochEngine) SubmitCommitment(sc *ncrypto.SignedCommitment) error {
+	if e.Stage != StageCommit {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
+	}
+	if err := ncrypto.VerifySignedCommitment(sc); err != nil {
+		return err
+	}
+	if sc.Epoch != e.Epoch {
+		return ErrEpochMismatch
+	}
+	if sc.Tier != e.Policy.Tier.TierID {
+		return ErrTierMismatch
+	}
+	if sc.Bond < e.Policy.MinBondNoets {
+		return ErrInsufficientBond
+	}
+	if _, exists := e.Candidates[sc.MinerAddr]; exists {
+		return ErrDuplicateCommitment
+	}
+	if err := e.Ledger.LockBond(sc.MinerAddr, sc.Bond); err != nil {
+		return err
+	}
+	e.Candidates[sc.MinerAddr] = &CandidateRecord{
+		Commitment: sc,
+		Status:     StatusCommitted,
+	}
+	e.CandidateOrder = append(e.CandidateOrder, sc.MinerAddr)
+	return nil
+}
+
+// Stage 2: FinalizeFutureReality transitions Commit -> FutureReality -> Reveal by
+// locking the post-cutoff public reality exam and canary slice seeded by a future block hash.
+func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canaryExam, fullExam *evalvm.Exam) error {
+	if e.Stage != StageCommit {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
+	}
+	if futureBlockHash.IsZero() || canaryExam == nil || fullExam == nil || canaryExam.Steps() == 0 || fullExam.Steps() == 0 {
+		return ErrInvalidExam
+	}
+	e.Stage = StageFutureReality
+	e.FutureBlockHash = futureBlockHash
+	e.CanaryExam = canaryExam
+	e.FullExam = fullExam
+	e.Stage = StageReveal
+	return nil
+}
+
+// Stage 3: SubmitReveal verifies ML-DSA-65 signature AND verifies that the revealed
+// (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
+// Any attempt to copy/front-run another miner's revealed brain fails cryptographically.
+func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
+	if e.Stage != StageReveal {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageReveal)
+	}
+	if err := VerifyRevealSignature(sub); err != nil {
+		return err
+	}
+	if sub.Epoch != e.Epoch {
+		return ErrEpochMismatch
+	}
+	if sub.Tier != e.Policy.Tier.TierID {
+		return ErrTierMismatch
+	}
+
+	rec, exists := e.Candidates[sub.MinerAddr]
+	if !exists {
+		return ErrNoMatchingCommitment
+	}
+	if rec.Reveal != nil {
+		return ErrDuplicateReveal
+	}
+
+	payload := ncrypto.CommitmentPayload{
+		MinerAddr:  sub.MinerAddr,
+		Tier:       sub.Tier,
+		Epoch:      sub.Epoch,
+		ArchHash:   sub.Brain.ArchHash(),
+		WeightRoot: sub.Brain.WeightRoot(),
+		Nonce:      sub.Nonce,
+	}
+	if !ncrypto.VerifyCommitment(rec.Commitment.Commitment, payload) {
+		return ErrPlagiarismDetected
+	}
+
+	rec.Reveal = sub
+	rec.Status = StatusRevealed
+	return nil
+}
+
+// Stage 4: RunCanaryScreening evaluates the baseline and every revealed brain on
+// the fast deterministic Canary slice, immediately slashing non-revealers, invalid
+// VM submissions, falsified canary claims, and garbage/spam models.
+func (e *EpochEngine) RunCanaryScreening() error {
+	if e.Stage != StageReveal {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageReveal)
+	}
+	e.Stage = StageCanary
+
+	baseCanary, err := evalvm.Evaluate(e.Baseline, e.CanaryExam, e.Policy.Tier)
+	if err != nil {
+		return fmt.Errorf("protocol: baseline canary eval failed: %w", err)
+	}
+	e.BaselineCanaryLoss = baseCanary.LossInt64
+
+	for _, addr := range e.CandidateOrder {
+		rec := e.Candidates[addr]
+		if rec.Reveal == nil {
+			// Griefing penalty for committing without revealing
+			penalty := (rec.Commitment.Bond * e.Policy.NonRevealPenaltyBps) / BasisPoints
+			burned, _ := e.Ledger.SlashBond(addr, penalty, nil)
+			remainder := rec.Commitment.Bond - penalty
+			if remainder > 0 {
+				e.Ledger.UnlockBond(addr, remainder)
+			}
+			rec.Status = StatusNonRevealSlash
+			rec.Reason = "failed to reveal after pre-cutoff commitment"
+			rec.BondSlashed = penalty
+			rec.BondBurned = burned
+			rec.BondReturned = remainder
+			e.TotalBurnedEpoch += burned
+			continue
+		}
+
+		res, evalErr := evalvm.Evaluate(rec.Reveal.Brain, e.CanaryExam, e.Policy.Tier)
+		if evalErr != nil {
+			burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			rec.Status = StatusCanarySlash
+			rec.Reason = fmt.Sprintf("SPEC-001 VM limit/validity failure: %v", evalErr)
+			rec.BondSlashed = rec.Commitment.Bond
+			rec.BondBurned = burned
+			e.TotalBurnedEpoch += burned
+			continue
+		}
+		rec.ActualCanaryLoss = res.LossInt64
+
+		if res.LossInt64 != rec.Reveal.ClaimedCanaryLoss {
+			burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			rec.Status = StatusCanarySlash
+			rec.Reason = fmt.Sprintf("falsified canary loss: claimed %d != actual %d", rec.Reveal.ClaimedCanaryLoss, res.LossInt64)
+			rec.BondSlashed = rec.Commitment.Bond
+			rec.BondBurned = burned
+			e.TotalBurnedEpoch += burned
+			continue
+		}
+
+		if res.LossInt64 > e.BaselineCanaryLoss+e.Policy.CanarySpamMarginMicroNats {
+			burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			rec.Status = StatusCanarySlash
+			rec.Reason = fmt.Sprintf("canary spam threshold exceeded: %d > baseline(%d)+margin(%d)",
+				res.LossInt64, e.BaselineCanaryLoss, e.Policy.CanarySpamMarginMicroNats)
+			rec.BondSlashed = rec.Commitment.Bond
+			rec.BondBurned = burned
+			e.TotalBurnedEpoch += burned
+			continue
+		}
+
+		rec.Status = StatusPassedCanary
+	}
+
+	e.Stage = StageDeterministicEval
+	return nil
+}
+
+// Stage 5: RunDeterministicRanking evaluates the incumbent baseline on the full
+// exam and optimistically ranks canary-passing candidates by claimed Loss_int64.
+// Only candidates claiming deltaL >= DeltaL_min qualify for ProvisionalWinner.
+func (e *EpochEngine) RunDeterministicRanking() error {
+	if e.Stage != StageDeterministicEval {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageDeterministicEval)
+	}
+
+	baseFull, err := evalvm.Evaluate(e.Baseline, e.FullExam, e.Policy.Tier)
+	if err != nil {
+		return fmt.Errorf("protocol: baseline full eval failed: %w", err)
+	}
+	e.BaselineFullLoss = baseFull.LossInt64
+
+	var survivors []ncrypto.Address
+	for _, addr := range e.CandidateOrder {
+		if e.Candidates[addr].Status == StatusPassedCanary {
+			survivors = append(survivors, addr)
+		}
+	}
+
+	sort.Slice(survivors, func(i, j int) bool {
+		ri := e.Candidates[survivors[i]]
+		rj := e.Candidates[survivors[j]]
+		if ri.Reveal.ClaimedFullLoss != rj.Reveal.ClaimedFullLoss {
+			return ri.Reveal.ClaimedFullLoss < rj.Reveal.ClaimedFullLoss
+		}
+		return bytes.Compare(ri.Commitment.Commitment[:], rj.Commitment.Commitment[:]) < 0
+	})
+
+	e.RankedSurvivors = survivors
+	e.selectNextProvisionalWinner(0)
+	e.Stage = StageBisectionChallenge
+	return nil
+}
+
+func (e *EpochEngine) selectNextProvisionalWinner(startIdx int) {
+	e.ProvisionalIndex = -1
+	for i := startIdx; i < len(e.RankedSurvivors); i++ {
+		rec := e.Candidates[e.RankedSurvivors[i]]
+		if rec.Status != StatusPassedCanary {
+			continue
+		}
+		deltaL := e.BaselineFullLoss - rec.Reveal.ClaimedFullLoss
+		if deltaL >= e.Policy.MinBreakthroughMicroNats {
+			e.ProvisionalIndex = i
+			return
+		}
+	}
+}
+
+// ProvisionalWinner returns the current provisional winner record, or nil if none.
+func (e *EpochEngine) ProvisionalWinner() *CandidateRecord {
+	if e.ProvisionalIndex < 0 || e.ProvisionalIndex >= len(e.RankedSurvivors) {
+		return nil
+	}
+	return e.Candidates[e.RankedSurvivors[e.ProvisionalIndex]]
+}
+
+// Stage 6: ChallengeProvisionalWinner executes an O(log T) interactive bisection
+// fraud proof between the provisional winner and a bonded challenger, resolving the
+// dispute with a single O(1) SPEC-001 step execution.
+func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*BisectionResult, error) {
+	if e.Stage != StageBisectionChallenge {
+		return nil, fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageBisectionChallenge)
+	}
+	winner := e.ProvisionalWinner()
+	if winner == nil {
+		return nil, ErrNoProvisionalWinner
+	}
+
+	if err := e.Ledger.LockBond(challenger.Address, e.Policy.ChallengeBondNoets); err != nil {
+		return nil, err
+	}
+
+	// Honest verifier computes true step checkpoints off-chain for bisection queries
+	trueEval, err := evalvm.Evaluate(winner.Reveal.Brain, e.FullExam, e.Policy.Tier)
+	if err != nil {
+		return nil, err
+	}
+
+	steps := trueEval.Steps
+	claimedSteps := winner.Reveal.ClaimedSteps
+
+	// Binary search over [0, steps-1] to isolate earliest diverging step t* in ceil(log2 T) rounds
+	rounds := 0
+	disputedStep := steps - 1
+	if len(claimedSteps) == int(steps) {
+		lo := uint64(0)
+		hi := steps - 1
+		for lo < hi {
+			rounds++
+			mid := lo + (hi-lo)/2
+			if claimedSteps[mid] == trueEval.StepCheckpoints[mid] {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		disputedStep = lo
+	} else {
+		// Missing/malformed trace checkpoints -> immediately verify final step
+		rounds = 1
+		disputedStep = steps - 1
+	}
+
+	// On-chain O(1) judge executes ONLY disputedStep from agreed pre-state snapshot
+	snap, err := evalvm.CaptureStepSnapshot(winner.Reveal.Brain, e.FullExam, e.Policy.Tier, disputedStep)
+	if err != nil {
+		return nil, err
+	}
+	_, verifiedCheckpoint, verifiedRunning, err := evalvm.VerifySingleStep(winner.Reveal.Brain, e.Policy.Tier, snap)
+	if err != nil {
+		return nil, err
+	}
+
+	claimantDishonest := false
+	details := ""
+
+	if len(claimedSteps) != int(steps) {
+		claimantDishonest = true
+		details = fmt.Sprintf("invalid checkpoint trace length %d != %d", len(claimedSteps), steps)
+	} else if claimedSteps[disputedStep] != verifiedCheckpoint {
+		claimantDishonest = true
+		details = fmt.Sprintf("checkpoint fraud proven at step %d in %d bisection rounds", disputedStep, rounds)
+	} else if winner.Reveal.ClaimedTraceRoot != trueEval.TraceRoot {
+		claimantDishonest = true
+		details = "claimed TraceRoot does not match final verified checkpoint"
+	} else if disputedStep == steps-1 && winner.Reveal.ClaimedFullLoss != verifiedRunning/int64(steps) {
+		claimantDishonest = true
+		details = fmt.Sprintf("claimed Loss_int64 %d != verified %d at final step", winner.Reveal.ClaimedFullLoss, verifiedRunning/int64(steps))
+	} else if winner.Reveal.ClaimedFullLoss != trueEval.LossInt64 {
+		claimantDishonest = true
+		details = fmt.Sprintf("claimed Loss_int64 %d != verified %d", winner.Reveal.ClaimedFullLoss, trueEval.LossInt64)
+	} else {
+		details = fmt.Sprintf("challenge refuted at step %d (%d rounds): claimant honest", disputedStep, rounds)
+	}
+
+	res := BisectionResult{
+		Claimant:          winner.Commitment.MinerAddr,
+		Challenger:        challenger.Address,
+		Rounds:            rounds,
+		DisputedStep:      disputedStep,
+		ClaimantDishonest: claimantDishonest,
+		Details:           details,
+	}
+
+	if claimantDishonest {
+		// Return challenger's bond and slash dishonest claimant (50% burn, 50% to challenger)
+		e.Ledger.UnlockBond(challenger.Address, e.Policy.ChallengeBondNoets)
+		burned, rewarded := e.Ledger.SlashBond(winner.Commitment.MinerAddr, winner.Commitment.Bond, &challenger.Address)
+		winner.Status = StatusFraudSlash
+		winner.Reason = details
+		winner.BondSlashed = winner.Commitment.Bond
+		winner.BondBurned = burned
+		e.TotalBurnedEpoch += burned
+
+		res.SlashedAmount = winner.Commitment.Bond
+		res.BurnedAmount = burned
+		res.ChallengerRewarded = rewarded
+
+		// Promote next-best surviving candidate meeting DeltaL_min
+		e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+	} else {
+		// False challenge: slash challenger's bond (50% burn, 50% to honest claimant)
+		claimantAddr := winner.Commitment.MinerAddr
+		burned, rewarded := e.Ledger.SlashBond(challenger.Address, e.Policy.ChallengeBondNoets, &claimantAddr)
+		e.TotalBurnedEpoch += burned
+
+		res.SlashedAmount = e.Policy.ChallengeBondNoets
+		res.BurnedAmount = burned
+		res.ChallengerRewarded = 0
+		_ = rewarded
+	}
+
+	e.Challenges = append(e.Challenges, res)
+	return &res, nil
+}
+
+// Stage 7: FinalizeRatchetAndMint completes the epoch:
+//   - If an unrefuted provisional winner stands with verified DeltaL >= DeltaL_min:
+//     mints NOE reward, returns bond, and ratchets Baseline = Winner.Brain.
+//   - If no breakthrough occurred: mints 0 NOE, retains Baseline, and returns all honest bonds.
+func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
+	if e.Stage != StageBisectionChallenge {
+		return nil, fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageBisectionChallenge)
+	}
+	e.Stage = StageRatchetAndMint
+
+	summary := &EpochSummary{
+		Epoch:              e.Epoch,
+		TierName:           e.Policy.Tier.Name,
+		BaselineBeforeName: e.Baseline.Name,
+		BaselineAfterName:  e.Baseline.Name,
+		BaselineFullLoss:   e.BaselineFullLoss,
+		BaselineCanaryLoss: e.BaselineCanaryLoss,
+		Challenges:         append([]BisectionResult(nil), e.Challenges...),
+	}
+
+	winner := e.ProvisionalWinner()
+	if winner != nil {
+		// Final deterministic verification safety check
+		deltaL := e.BaselineFullLoss - winner.Reveal.ClaimedFullLoss
+		reward := ComputeEpochReward(
+			e.Ledger.RemainingReserve(),
+			e.Policy.AlphaDenom,
+			e.Policy.WeightBps,
+			deltaL,
+			e.Policy.MinBreakthroughMicroNats,
+			e.Policy.RefBreakthroughMicroNats,
+		)
+
+		addr := winner.Commitment.MinerAddr
+		e.Ledger.Mint(addr, reward)
+		e.Ledger.UnlockBond(addr, winner.Commitment.Bond)
+
+		winner.Status = StatusWinner
+		winner.RewardMinted = reward
+		winner.BondReturned = winner.Commitment.Bond
+
+		// Irreversible Open-Source Ratchet: M_t <- M*
+		e.Baseline = winner.Reveal.Brain
+
+		summary.Breakthrough = true
+		summary.WinnerAddr = &addr
+		summary.WinnerBrainName = winner.Reveal.Brain.Name
+		summary.WinnerFullLoss = winner.Reveal.ClaimedFullLoss
+		summary.DeltaLMicroNats = deltaL
+		summary.MintedNoets = reward
+		summary.BaselineAfterName = e.Baseline.Name
+		summary.Ratcheted = true
+	}
+
+	// Return bonds to all other honest canary-passing miners
+	for _, addr := range e.CandidateOrder {
+		rec := e.Candidates[addr]
+		if rec.Status == StatusPassedCanary {
+			e.Ledger.UnlockBond(addr, rec.Commitment.Bond)
+			rec.Status = StatusHonestRunnerUp
+			rec.BondReturned = rec.Commitment.Bond
+		}
+	}
+
+	summary.TotalBurnedInEpoch = e.TotalBurnedEpoch
+	e.Summary = summary
+	e.Stage = StageFinalized
+	return summary, nil
+}

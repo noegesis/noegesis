@@ -1,0 +1,17 @@
+{
+  "name": "noegesis-site",
+  "compatibility_date": "2026-12-08",
+  "assets": {
+    "directory": "./site"
+  },
+  "routes": [
+    { "pattern": "noegesis.com/*", "zone_name": "noegesis.com" },
+    { "pattern": "www.noegesis.com/*", "zone_name": "noegesis.com" }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

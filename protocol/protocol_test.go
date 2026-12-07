@@ -1,0 +1,300 @@
+package protocol
+
+import (
+	"errors"
+	"testing"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
+)
+
+func TestMonetaryPolicyProperties(t *testing.T) {
+	policy := DefaultEdgePolicy()
+
+	// 1. Zero breakthrough => strictly zero issuance
+	if r := ComputeEpochReward(MaxSupplyNoets, policy.AlphaDenom, policy.WeightBps, policy.MinBreakthroughMicroNats-1, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats); r != 0 {
+		t.Fatalf("expected 0 reward below DeltaL_min, got %d", r)
+	}
+	if r := ComputeEpochReward(MaxSupplyNoets, policy.AlphaDenom, policy.WeightBps, 0, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats); r != 0 {
+		t.Fatalf("expected 0 reward for deltaL=0, got %d", r)
+	}
+	if r := ComputeEpochReward(MaxSupplyNoets, policy.AlphaDenom, policy.WeightBps, -100_000, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats); r != 0 {
+		t.Fatalf("expected 0 reward for negative deltaL, got %d", r)
+	}
+
+	// 2. Anti-sandbagging (non-concavity): splitting delta = d1 + d2 <= deltaRef
+	// across two epochs MUST NOT yield more NOE than submitting delta at once.
+	u0 := MaxSupplyNoets
+	d1 := int64(150_000)
+	d2 := int64(250_000)
+	rOnce := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, d1+d2, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+
+	rSplit1 := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, d1, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+	rSplit2 := ComputeEpochReward(u0-rSplit1, policy.AlphaDenom, policy.WeightBps, d2, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+	if rSplit1+rSplit2 > rOnce {
+		t.Fatalf("anti-sandbagging violated: split(%d + %d = %d) > once(%d)", rSplit1, rSplit2, rSplit1+rSplit2, rOnce)
+	}
+
+	// 3. Hard anti-hyperinflation envelope cap at DeltaL_ref
+	rAtRef := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, policy.RefBreakthroughMicroNats, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+	rHuge := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, policy.RefBreakthroughMicroNats*100, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+	if rAtRef != rHuge {
+		t.Fatalf("reward above DeltaL_ref must cap cleanly: atRef=%d huge=%d", rAtRef, rHuge)
+	}
+
+	// 4. Asymptotic cap: repeated max-envelope minting can NEVER reach or exceed MaxSupplyNoets
+	rem := MaxSupplyNoets
+	var totalMinted uint64
+	for epoch := 0; epoch < 5000; epoch++ {
+		minted := ComputeEpochReward(rem, policy.AlphaDenom, BasisPoints, policy.RefBreakthroughMicroNats, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+		if minted == 0 {
+			break
+		}
+		rem -= minted
+		totalMinted += minted
+	}
+	if totalMinted >= MaxSupplyNoets {
+		t.Fatalf("asymptotic cap breached: totalMinted=%d >= MaxSupplyNoets=%d", totalMinted, MaxSupplyNoets)
+	}
+}
+
+func testKey(t *testing.T, tag byte) *ncrypto.KeyPair {
+	t.Helper()
+	var seed [ncrypto.SeedSize]byte
+	seed[0] = tag
+	seed[31] = tag ^ 0x5A
+	kp, err := ncrypto.KeyPairFromSeed(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kp
+}
+
+func makeTestBaseline(vocab uint32) *evalvm.Brain {
+	return &evalvm.Brain{
+		Name: "baseline-uniform",
+		Program: &evalvm.Program{
+			VocabSize:    vocab,
+			RegisterDims: []uint32{vocab},
+			OutputReg:    0,
+			Instructions: []evalvm.Instruction{
+				{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0},
+			},
+		},
+		Weights: &evalvm.Weights{
+			Tensors: []evalvm.WeightTensor{
+				{Rows: 1, Cols: vocab, Values: make([]int32, vocab)},
+			},
+		},
+	}
+}
+
+func makeTestGoodBrain() *evalvm.Brain {
+	// Predicts cyclic next token 0->1->2->3->0 accurately
+	return &evalvm.Brain{
+		Name: "honest-cyclic-v1",
+		Program: &evalvm.Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4},
+			OutputReg:    0,
+			Instructions: []evalvm.Instruction{
+				{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0},
+			},
+		},
+		Weights: &evalvm.Weights{
+			Tensors: []evalvm.WeightTensor{
+				{Rows: 4, Cols: 4, Values: []int32{
+					0, 196608, 0, 0,
+					0, 0, 196608, 0,
+					0, 0, 0, 196608,
+					196608, 0, 0, 0,
+				}},
+			},
+		},
+	}
+}
+
+func TestBisectionChallengeCatchesFraudAndPenalizesFalseChallenge(t *testing.T) {
+	policy := DefaultEdgePolicy()
+	ledger := NewLedger()
+	alice := testKey(t, 0x01)
+	mallory := testKey(t, 0x02)
+	bob := testKey(t, 0x03)
+	troll := testKey(t, 0x04)
+
+	ledger.CreditGenesis(alice.Address, 1000*NoetsPerNOE)
+	ledger.CreditGenesis(mallory.Address, 1000*NoetsPerNOE)
+	ledger.CreditGenesis(bob.Address, 1000*NoetsPerNOE)
+	ledger.CreditGenesis(troll.Address, 1000*NoetsPerNOE)
+
+	baseline := makeTestBaseline(4)
+	goodBrain := makeTestGoodBrain()
+	weakBrain := makeTestBaseline(4)
+	weakBrain.Name = "mallory-weak-fraud"
+
+	eng, err := NewEpochEngine(1, policy, ledger, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	aliceNonce := [ncrypto.NonceSize]byte{0x11}
+	malloryNonce := [ncrypto.NonceSize]byte{0x22}
+
+	aliceCommit := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  alice.Address,
+		Tier:       policy.Tier.TierID,
+		Epoch:      1,
+		ArchHash:   goodBrain.ArchHash(),
+		WeightRoot: goodBrain.WeightRoot(),
+		Nonce:      aliceNonce,
+	})
+	malloryCommit := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  mallory.Address,
+		Tier:       policy.Tier.TierID,
+		Epoch:      1,
+		ArchHash:   weakBrain.ArchHash(),
+		WeightRoot: weakBrain.WeightRoot(),
+		Nonce:      malloryNonce,
+	})
+
+	scAlice, _ := ncrypto.SignCommitment(alice, policy.Tier.TierID, 1, policy.MinBondNoets, aliceCommit)
+	scMallory, _ := ncrypto.SignCommitment(mallory, policy.Tier.TierID, 1, policy.MinBondNoets, malloryCommit)
+	if err := eng.SubmitCommitment(scAlice); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.SubmitCommitment(scMallory); err != nil {
+		t.Fatal(err)
+	}
+
+	canary := &evalvm.Exam{Name: "c1", Tokens: []uint32{0, 1, 2, 3, 0}}
+	full := &evalvm.Exam{Name: "f1", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
+	futureHash := ncrypto.DomainHash("blockhash", []byte("height-1010"))
+	if err := eng.FinalizeFutureReality(futureHash, canary, full); err != nil {
+		t.Fatal(err)
+	}
+
+	aliceCanary, _ := evalvm.Evaluate(goodBrain, canary, policy.Tier)
+	aliceFull, _ := evalvm.Evaluate(goodBrain, full, policy.Tier)
+	revAlice, _ := SignReveal(alice, policy.Tier.TierID, 1, goodBrain, aliceNonce, aliceCanary.LossInt64, aliceFull.LossInt64, aliceFull.TraceRoot, aliceFull.StepCheckpoints)
+	if err := eng.SubmitReveal(revAlice); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mallory passes Canary honestly, then forges FullLoss and mutates step 9 checkpoint!
+	malloryCanary, _ := evalvm.Evaluate(weakBrain, canary, policy.Tier)
+	malloryFull, _ := evalvm.Evaluate(weakBrain, full, policy.Tier)
+	forgedSteps := append([]ncrypto.Hash(nil), malloryFull.StepCheckpoints...)
+	for i := 9; i < len(forgedSteps); i++ {
+		forgedSteps[i][0] ^= 0xFF
+	}
+	revMallory, _ := SignReveal(mallory, policy.Tier.TierID, 1, weakBrain, malloryNonce, malloryCanary.LossInt64, 1_000, forgedSteps[len(forgedSteps)-1], forgedSteps)
+	if err := eng.SubmitReveal(revMallory); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := eng.RunCanaryScreening(); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunDeterministicRanking(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Optimistically, Mallory is ranked #1 due to forged low ClaimedFullLoss = 1000
+	if eng.ProvisionalWinner().Commitment.MinerAddr != mallory.Address {
+		t.Fatalf("expected Mallory as optimistic provisional winner before challenge")
+	}
+
+	// Honest verifier Bob runs O(log T) bisection challenge -> isolates exact step 9 in 4 rounds!
+	chRes, err := eng.ChallengeProvisionalWinner(bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !chRes.ClaimantDishonest || chRes.DisputedStep != 9 || chRes.Rounds != 4 {
+		t.Fatalf("unexpected bisection result: %+v", chRes)
+	}
+	if chRes.BurnedAmount != policy.MinBondNoets/2 || chRes.ChallengerRewarded != policy.MinBondNoets/2 {
+		t.Fatalf("expected 50/50 burn/reward split on fraud slash, got burned=%d rewarded=%d", chRes.BurnedAmount, chRes.ChallengerRewarded)
+	}
+
+	// Alice must now be promoted to ProvisionalWinner!
+	if eng.ProvisionalWinner() == nil || eng.ProvisionalWinner().Commitment.MinerAddr != alice.Address {
+		t.Fatalf("expected Alice to be promoted after Mallory's fraud slash")
+	}
+
+	// Now Troll submits a false challenge against honest Alice -> Troll gets slashed!
+	falseRes, err := eng.ChallengeProvisionalWinner(troll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if falseRes.ClaimantDishonest {
+		t.Fatalf("expected false challenge against honest Alice to fail")
+	}
+	if falseRes.SlashedAmount != policy.ChallengeBondNoets {
+		t.Fatalf("expected troll challenge bond slashed")
+	}
+
+	summary, err := eng.FinalizeRatchetAndMint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Breakthrough || !summary.Ratcheted || *summary.WinnerAddr != alice.Address || summary.MintedNoets == 0 {
+		t.Fatalf("unexpected final epoch summary: %+v", summary)
+	}
+	if err := ledger.CheckConservation(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStageEnforcementAndPlagiarismRejected(t *testing.T) {
+	policy := DefaultEdgePolicy()
+	ledger := NewLedger()
+	alice := testKey(t, 0x0A)
+	eve := testKey(t, 0x0E)
+	ledger.CreditGenesis(alice.Address, 500*NoetsPerNOE)
+	ledger.CreditGenesis(eve.Address, 500*NoetsPerNOE)
+
+	eng, _ := NewEpochEngine(1, policy, ledger, makeTestBaseline(4))
+	goodBrain := makeTestGoodBrain()
+	aliceNonce := [ncrypto.NonceSize]byte{0x42}
+
+	cAlice := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  alice.Address,
+		Tier:       policy.Tier.TierID,
+		Epoch:      1,
+		ArchHash:   goodBrain.ArchHash(),
+		WeightRoot: goodBrain.WeightRoot(),
+		Nonce:      aliceNonce,
+	})
+	scAlice, _ := ncrypto.SignCommitment(alice, policy.Tier.TierID, 1, policy.MinBondNoets, cAlice)
+	if err := eng.SubmitCommitment(scAlice); err != nil {
+		t.Fatal(err)
+	}
+
+	// Eve commits a dummy brain before cutoff
+	dummy := makeTestBaseline(4)
+	cEve := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  eve.Address,
+		Tier:       policy.Tier.TierID,
+		Epoch:      1,
+		ArchHash:   dummy.ArchHash(),
+		WeightRoot: dummy.WeightRoot(),
+		Nonce:      [ncrypto.NonceSize]byte{0x99},
+	})
+	scEve, _ := ncrypto.SignCommitment(eve, policy.Tier.TierID, 1, policy.MinBondNoets, cEve)
+	if err := eng.SubmitCommitment(scEve); err != nil {
+		t.Fatal(err)
+	}
+
+	canary := &evalvm.Exam{Name: "c", Tokens: []uint32{0, 1, 2, 3}}
+	full := &evalvm.Exam{Name: "f", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3}}
+	_ = eng.FinalizeFutureReality(ncrypto.DomainHash("bh", []byte("1")), canary, full)
+
+	cRes, _ := evalvm.Evaluate(goodBrain, canary, policy.Tier)
+	fRes, _ := evalvm.Evaluate(goodBrain, full, policy.Tier)
+
+	// Eve tries to copy Alice's goodBrain and Alice's nonce under Eve's key -> MUST fail with ErrPlagiarismDetected!
+	revEveCopy, _ := SignReveal(eve, policy.Tier.TierID, 1, goodBrain, aliceNonce, cRes.LossInt64, fRes.LossInt64, fRes.TraceRoot, fRes.StepCheckpoints)
+	if err := eng.SubmitReveal(revEveCopy); !errors.Is(err, ErrPlagiarismDetected) {
+		t.Fatalf("expected ErrPlagiarismDetected for Eve copying Alice's brain, got %v", err)
+	}
+}
