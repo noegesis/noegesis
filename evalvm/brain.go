@@ -29,6 +29,12 @@ const (
 	OpClamp       Opcode = 0x07
 	OpScaleShift  Opcode = 0x08
 	OpCopy        Opcode = 0x09
+
+	// SPEC-002 Block-Quantized Tensor & State-Space Opcodes
+	OpQMatVecQ8   Opcode = 0x10
+	OpQMatVecQ4   Opcode = 0x11
+	OpRMSNormQ16  Opcode = 0x12
+	OpSSMScanStep Opcode = 0x18
 )
 
 var (
@@ -338,6 +344,54 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d COPY reg out of range or dim mismatch", ErrInvalidProgram, idx)
 			}
 			gasPerToken += uint64(dstDim)
+
+		case OpQMatVecQ8:
+			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q8 reg/weight out of range", ErrInvalidProgram, idx)
+			}
+			srcDim := p.RegisterDims[inst.SrcA]
+			if srcDim%BlockSize32 != 0 {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q8 srcDim %d not multiple of 32", ErrBadBlockDim, idx, srcDim)
+			}
+			w := ws.Tensors[inst.WeightID]
+			wantCols := (srcDim / BlockSize32) * Q8BlockWords
+			if w.Rows != dstDim || w.Cols != wantCols {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q8 weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, wantCols)
+			}
+			gasPerToken += (uint64(dstDim) * uint64(srcDim)) / 4
+
+		case OpQMatVecQ4:
+			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q4 reg/weight out of range", ErrInvalidProgram, idx)
+			}
+			srcDim := p.RegisterDims[inst.SrcA]
+			if srcDim%BlockSize32 != 0 {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q4 srcDim %d not multiple of 32", ErrBadBlockDim, idx, srcDim)
+			}
+			w := ws.Tensors[inst.WeightID]
+			wantCols := (srcDim / BlockSize32) * Q4BlockWords
+			if w.Rows != dstDim || w.Cols != wantCols {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q4 weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, wantCols)
+			}
+			gasPerToken += (uint64(dstDim) * uint64(srcDim)) / 6
+
+		case OpRMSNormQ16:
+			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d RMS_NORM_Q16 reg/weight out of range", ErrInvalidProgram, idx)
+			}
+			if p.RegisterDims[inst.SrcA] != dstDim || uint64(len(ws.Tensors[inst.WeightID].Values)) != uint64(dstDim) {
+				return 0, fmt.Errorf("%w: op %d RMS_NORM_Q16 dim mismatch", ErrInvalidProgram, idx)
+			}
+			gasPerToken += 4 * uint64(dstDim)
+
+		case OpSSMScanStep:
+			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs || int(inst.WeightID) >= numWeights {
+				return 0, fmt.Errorf("%w: op %d SSM_SCAN_STEP reg/weight out of range", ErrInvalidProgram, idx)
+			}
+			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim || uint64(len(ws.Tensors[inst.WeightID].Values)) != uint64(dstDim) {
+				return 0, fmt.Errorf("%w: op %d SSM_SCAN_STEP dim mismatch", ErrInvalidProgram, idx)
+			}
+			gasPerToken += 4 * uint64(dstDim)
 
 		default:
 			return 0, fmt.Errorf("%w: op %d unknown opcode 0x%02x", ErrInvalidProgram, idx, uint8(inst.Op))

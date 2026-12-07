@@ -8,11 +8,137 @@ import (
 const (
 	// BlockSize32 is the canonical SPEC-002 block quantization width (32 lanes).
 	BlockSize32 = 32
+	// Q8BlockWords is the packed int32 word count per Q8Block32 (1 scale + 8 int32 = 36 bytes).
+	Q8BlockWords = 9
+	// Q4BlockWords is the packed int32 word count per Q4Block32 (1 scale + 4 int32 = 20 bytes).
+	Q4BlockWords = 5
 )
 
 var (
 	ErrBadBlockDim = errors.New("evalvm: SPEC-002 inner dimension must be a positive multiple of 32")
 )
+
+// PackQ8Matrix encodes an (rows x innerCols) Q8_B32 matrix into a canonical
+// WeightTensor with Rows=rows and Cols=(innerCols/32)*9 for zero-overhead .noe storage.
+func PackQ8Matrix(rows, innerCols int, blocks []Q8Block32) (WeightTensor, error) {
+	if rows <= 0 || innerCols <= 0 || innerCols%BlockSize32 != 0 {
+		return WeightTensor{}, ErrBadBlockDim
+	}
+	blocksPerRow := innerCols / BlockSize32
+	if len(blocks) != rows*blocksPerRow {
+		return WeightTensor{}, ErrInvalidWeights
+	}
+	wordsPerRow := blocksPerRow * Q8BlockWords
+	vals := make([]int32, rows*wordsPerRow)
+	off := 0
+	for _, blk := range blocks {
+		vals[off] = blk.ScaleQ16
+		off++
+		for w := 0; w < 8; w++ {
+			b0 := uint32(uint8(blk.Weights[4*w]))
+			b1 := uint32(uint8(blk.Weights[4*w+1]))
+			b2 := uint32(uint8(blk.Weights[4*w+2]))
+			b3 := uint32(uint8(blk.Weights[4*w+3]))
+			vals[off] = int32(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+			off++
+		}
+	}
+	return WeightTensor{
+		Rows:   uint32(rows),
+		Cols:   uint32(wordsPerRow),
+		Values: vals,
+	}, nil
+}
+
+// PackQ4Matrix encodes an (rows x innerCols) Q4_B32 matrix into a canonical
+// WeightTensor with Rows=rows and Cols=(innerCols/32)*5.
+func PackQ4Matrix(rows, innerCols int, blocks []Q4Block32) (WeightTensor, error) {
+	if rows <= 0 || innerCols <= 0 || innerCols%BlockSize32 != 0 {
+		return WeightTensor{}, ErrBadBlockDim
+	}
+	blocksPerRow := innerCols / BlockSize32
+	if len(blocks) != rows*blocksPerRow {
+		return WeightTensor{}, ErrInvalidWeights
+	}
+	wordsPerRow := blocksPerRow * Q4BlockWords
+	vals := make([]int32, rows*wordsPerRow)
+	off := 0
+	for _, blk := range blocks {
+		vals[off] = blk.ScaleQ16
+		off++
+		for w := 0; w < 4; w++ {
+			b0 := uint32(blk.Packed[4*w])
+			b1 := uint32(blk.Packed[4*w+1])
+			b2 := uint32(blk.Packed[4*w+2])
+			b3 := uint32(blk.Packed[4*w+3])
+			vals[off] = int32(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+			off++
+		}
+	}
+	return WeightTensor{
+		Rows:   uint32(rows),
+		Cols:   uint32(wordsPerRow),
+		Values: vals,
+	}, nil
+}
+
+func bdot32Q8PackedRow(rowWords []int32, x []int32) int32 {
+	numBlocks := len(x) / BlockSize32
+	var acc int64
+	for b := 0; b < numBlocks; b++ {
+		off := b * Q8BlockWords
+		wScale := rowWords[off]
+		if wScale == 0 {
+			continue
+		}
+		xb := QuantizeActivationBlockQ8(x[b*BlockSize32 : (b+1)*BlockSize32])
+		if xb.ScaleQ16 == 0 {
+			continue
+		}
+		var dot int32
+		for w := 0; w < 8; w++ {
+			u := uint32(rowWords[off+1+w])
+			dot += int32(int8(u&0xFF)) * int32(xb.Weights[4*w])
+			dot += int32(int8((u>>8)&0xFF)) * int32(xb.Weights[4*w+1])
+			dot += int32(int8((u>>16)&0xFF)) * int32(xb.Weights[4*w+2])
+			dot += int32(int8((u>>24)&0xFF)) * int32(xb.Weights[4*w+3])
+		}
+		combinedScale := (int64(wScale) * int64(xb.ScaleQ16)) >> FracBits
+		acc += (int64(dot) * combinedScale) >> 14
+	}
+	return Sat32(acc)
+}
+
+func bdot32Q4PackedRow(rowWords []int32, x []int32) int32 {
+	numBlocks := len(x) / BlockSize32
+	var acc int64
+	for b := 0; b < numBlocks; b++ {
+		off := b * Q4BlockWords
+		wScale := rowWords[off]
+		if wScale == 0 {
+			continue
+		}
+		xb := QuantizeActivationBlockQ8(x[b*BlockSize32 : (b+1)*BlockSize32])
+		if xb.ScaleQ16 == 0 {
+			continue
+		}
+		var dot int32
+		for w := 0; w < 4; w++ {
+			u := uint32(rowWords[off+1+w])
+			for k := 0; k < 4; k++ {
+				p := uint8((u >> (8 * uint(k))) & 0xFF)
+				lo := int8(p&0x0F) << 4 >> 4
+				hi := int8(p) >> 4
+				idx := 8*w + 2*k
+				dot += int32(lo) * int32(xb.Weights[idx])
+				dot += int32(hi) * int32(xb.Weights[idx+1])
+			}
+		}
+		combinedScale := (int64(wScale) * int64(xb.ScaleQ16)) >> FracBits
+		acc += (int64(dot) * combinedScale) >> 10
+	}
+	return Sat32(acc)
+}
 
 // Q8Block32 holds 32 symmetric int8 weights [-127, 127] sharing one Q16.16 scale.
 // Canonical footprint: 36 bytes / 32 params (1.125 bytes/param).

@@ -182,6 +182,45 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uin
 
 		case OpCopy:
 			copy(dst, regs[inst.SrcA])
+
+		case OpQMatVecQ8:
+			w := ws.Tensors[inst.WeightID]
+			src := regs[inst.SrcA]
+			m := int(w.Rows)
+			rowWords := int(w.Cols)
+			out := scratch[:m]
+			for i := 0; i < m; i++ {
+				out[i] = bdot32Q8PackedRow(w.Values[i*rowWords:(i+1)*rowWords], src)
+			}
+			copy(dst, out)
+
+		case OpQMatVecQ4:
+			w := ws.Tensors[inst.WeightID]
+			src := regs[inst.SrcA]
+			m := int(w.Rows)
+			rowWords := int(w.Cols)
+			out := scratch[:m]
+			for i := 0; i < m; i++ {
+				out[i] = bdot32Q4PackedRow(w.Values[i*rowWords:(i+1)*rowWords], src)
+			}
+			copy(dst, out)
+
+		case OpRMSNormQ16:
+			eps := inst.MinQ16
+			if eps <= 0 {
+				eps = 1
+			}
+			normed, _ := RMSNormQ16(regs[inst.SrcA], ws.Tensors[inst.WeightID].Values, eps)
+			copy(dst, normed)
+
+		case OpSSMScanStep:
+			// dst (state h) = qmul(decay, dst) + qmul(inGate, x)
+			decay := ws.Tensors[inst.WeightID].Values
+			x := regs[inst.SrcA]
+			inGate := regs[inst.SrcB]
+			for i := range dst {
+				dst[i] = QAdd(QMul(decay[i], dst[i]), QMul(inGate[i], x[i]))
+			}
 		}
 	}
 }
