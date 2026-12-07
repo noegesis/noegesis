@@ -1,0 +1,31 @@
+{
+  "spec": "SPEC-001",
+  "version": "v0.1",
+  "description": "Cross-platform bit-exact pure-integer golden test vectors for Noegesis Deterministic Evaluation VM (evalvm). Identical across arm64, amd64, riscv64, Linux, macOS, and Windows.",
+  "exam": {
+    "name": "golden-cyclic-v0",
+    "tokens": [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0]
+  },
+  "vectors": [
+    {
+      "id": "uniform-baseline-v0",
+      "tier": "Edge",
+      "steps": 12,
+      "gas_per_token": 4,
+      "loss_int64": 1386291,
+      "arch_hash": "5bedee479b88b0560548cfae630c1eb129cafa4edcf8934e8baba0255e209dc0",
+      "weight_root": "9a01dccb249704c8f6148fc6771790d1ad026a21121920877cc4387c84d836f7",
+      "trace_root": "4eab5755e8d2d81627ae2ee4786e1d85c6d0a6796abdced1841fadcc7308a883"
+    },
+    {
+      "id": "recurrent-gated-golden-v1",
+      "tier": "Edge",
+      "steps": 12,
+      "gas_per_token": 72,
+      "loss_int64": 498420,
+      "arch_hash": "1df78daab15bc19840684dd4dd9607c267afd0f43b115c7e1861735239d82b30",
+      "weight_root": "16343cb8938700eeb4f5a712198facd411fedd42f92c7f82d18a8458fb6fb1a6",
+      "trace_root": "877e7f0b525d95feceff1dbac644c809f1d22e0b4d78226e8f148a96e61982ac"
+    }
+  ]
+}

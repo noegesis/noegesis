@@ -9,6 +9,7 @@
 .idea/
 .vscode/
 
-# Local simulation scratch
+# Local simulation scratch & Cloudflare cache
 *.log
 *.prof
+.wrangler/

@@ -1,6 +1,7 @@
 package evalvm
 
 import (
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -195,87 +196,96 @@ func makeRecurrentGatedGoldenBrain() *Brain {
 	}
 }
 
-// TestCrossPlatformGoldenVectors locks exact bit-identical Loss_int64, ArchHash,
-// WeightRoot, and TraceRoot values for SPEC-001 across all ISAs and OSes.
+type goldenFile struct {
+	Spec string `json:"spec"`
+	Exam struct {
+		Name   string   `json:"name"`
+		Tokens []uint32 `json:"tokens"`
+	} `json:"exam"`
+	Vectors []struct {
+		ID          string `json:"id"`
+		Tier        string `json:"tier"`
+		Steps       uint64 `json:"steps"`
+		GasPerToken uint64 `json:"gas_per_token"`
+		LossInt64   int64  `json:"loss_int64"`
+		ArchHash    string `json:"arch_hash"`
+		WeightRoot  string `json:"weight_root"`
+		TraceRoot   string `json:"trace_root"`
+	} `json:"vectors"`
+}
+
+// TestCrossPlatformGoldenVectors loads testdata/golden_vectors.json and locks
+// exact bit-identical Loss_int64, GasPerToken, ArchHash, WeightRoot, and
+// TraceRoot values for SPEC-001 across all ISAs and OSes.
 func TestCrossPlatformGoldenVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "golden_vectors.json"))
+	if err != nil {
+		t.Fatalf("read golden_vectors.json: %v", err)
+	}
+	var gf goldenFile
+	if err := json.Unmarshal(raw, &gf); err != nil {
+		t.Fatalf("parse golden_vectors.json: %v", err)
+	}
+	if len(gf.Vectors) != 2 {
+		t.Fatalf("expected 2 golden vectors, got %d", len(gf.Vectors))
+	}
+
 	exam := &Exam{
-		Name:   "golden-cyclic-v0",
-		Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0},
+		Name:   gf.Exam.Name,
+		Tokens: gf.Exam.Tokens,
 	}
 
-	baseline := makeUniformBaselineBrain(4)
-	baseRes, err := Evaluate(baseline, exam, TierEdge)
-	if err != nil {
-		t.Fatalf("baseline evaluate failed: %v", err)
+	brains := map[string]*Brain{
+		"uniform-baseline-v0":       makeUniformBaselineBrain(4),
+		"recurrent-gated-golden-v1": makeRecurrentGatedGoldenBrain(),
 	}
 
-	recurrent := makeRecurrentGatedGoldenBrain()
-	recRes, err := Evaluate(recurrent, exam, TierEdge)
-	if err != nil {
-		t.Fatalf("recurrent evaluate failed: %v", err)
+	results := make(map[string]*EvalResult, len(gf.Vectors))
+	for _, vec := range gf.Vectors {
+		brain, ok := brains[vec.ID]
+		if !ok {
+			t.Fatalf("unknown golden vector id %q", vec.ID)
+		}
+
+		res1, err := Evaluate(brain, exam, TierEdge)
+		if err != nil {
+			t.Fatalf("%s evaluate failed: %v", vec.ID, err)
+		}
+		// Repeat execution must be bit-for-bit identical
+		res2, err := Evaluate(brain, exam, TierEdge)
+		if err != nil {
+			t.Fatalf("%s repeat evaluate failed: %v", vec.ID, err)
+		}
+		if res1.LossInt64 != res2.LossInt64 || res1.TraceRoot != res2.TraceRoot || res1.TotalGas != res2.TotalGas {
+			t.Fatalf("%s non-deterministic evaluation detected across repeat runs", vec.ID)
+		}
+
+		if res1.Steps != vec.Steps {
+			t.Fatalf("%s steps mismatch: got %d, want %d", vec.ID, res1.Steps, vec.Steps)
+		}
+		if res1.GasPerToken != vec.GasPerToken {
+			t.Fatalf("%s gas/token mismatch: got %d, want %d", vec.ID, res1.GasPerToken, vec.GasPerToken)
+		}
+		if res1.LossInt64 != vec.LossInt64 {
+			t.Fatalf("%s Loss_int64 mismatch: got %d, want %d", vec.ID, res1.LossInt64, vec.LossInt64)
+		}
+		if brain.ArchHash().Hex() != vec.ArchHash {
+			t.Fatalf("%s ArchHash mismatch: got %s, want %s", vec.ID, brain.ArchHash().Hex(), vec.ArchHash)
+		}
+		if brain.WeightRoot().Hex() != vec.WeightRoot {
+			t.Fatalf("%s WeightRoot mismatch: got %s, want %s", vec.ID, brain.WeightRoot().Hex(), vec.WeightRoot)
+		}
+		if res1.TraceRoot.Hex() != vec.TraceRoot {
+			t.Fatalf("%s TraceRoot mismatch: got %s, want %s", vec.ID, res1.TraceRoot.Hex(), vec.TraceRoot)
+		}
+
+		results[vec.ID] = res1
+		t.Logf("GOLDEN %-25s: Loss_int64=%d Gas=%d TraceRoot=%s", vec.ID, res1.LossInt64, res1.GasPerToken, res1.TraceRoot.Hex())
 	}
 
-	// Verify strict determinism across repeated runs
-	recRes2, err := Evaluate(recurrent, exam, TierEdge)
-	if err != nil {
-		t.Fatalf("second recurrent evaluate failed: %v", err)
-	}
-	if recRes.LossInt64 != recRes2.LossInt64 || recRes.TraceRoot != recRes2.TraceRoot {
-		t.Fatalf("non-deterministic evaluation detected")
-	}
-
-	// Verify recurrent brain dramatically beats uniform baseline on cyclic sequence
-	if recRes.LossInt64 >= baseRes.LossInt64 {
-		t.Fatalf("expected recurrent brain (%d) to beat uniform baseline (%d)", recRes.LossInt64, baseRes.LossInt64)
-	}
-
-	// Hard-coded cross-platform SPEC-001 v0.1 golden assertions
-	const (
-		wantBaselineLoss int64  = 1386291 // floor((2*45426 * 1_000_000) >> 16) == 1386291 micro-nats (~ln 4)
-		wantRecurrentGas uint64 = 72
-	)
-	if baseRes.LossInt64 != wantBaselineLoss {
-		t.Fatalf("baseline golden Loss_int64 mismatch: got %d, want %d", baseRes.LossInt64, wantBaselineLoss)
-	}
-	if recRes.GasPerToken != wantRecurrentGas {
-		t.Fatalf("recurrent gas/token mismatch: got %d, want %d", recRes.GasPerToken, wantRecurrentGas)
-	}
-
-	t.Logf("GOLDEN BASELINE : Loss_int64=%d ArchHash=%s WeightRoot=%s TraceRoot=%s",
-		baseRes.LossInt64, baseline.ArchHash().Hex(), baseline.WeightRoot().Hex(), baseRes.TraceRoot.Hex())
-	t.Logf("GOLDEN RECURRENT: Loss_int64=%d ArchHash=%s WeightRoot=%s TraceRoot=%s",
-		recRes.LossInt64, recurrent.ArchHash().Hex(), recurrent.WeightRoot().Hex(), recRes.TraceRoot.Hex())
-
-	// Verify golden hashes & loss match locked cross-platform SPEC-001 v0.1 constants
-	const (
-		wantBaselineArchHash    = "5bedee479b88b0560548cfae630c1eb129cafa4edcf8934e8baba0255e209dc0"
-		wantBaselineWeightRoot  = "9a01dccb249704c8f6148fc6771790d1ad026a21121920877cc4387c84d836f7"
-		wantBaselineTraceRoot   = "4eab5755e8d2d81627ae2ee4786e1d85c6d0a6796abdced1841fadcc7308a883"
-		wantRecurrentLoss int64 = 498420
-		wantRecurrentArchHash   = "1df78daab15bc19840684dd4dd9607c267afd0f43b115c7e1861735239d82b30"
-		wantRecurrentWeightRoot = "16343cb8938700eeb4f5a712198facd411fedd42f92c7f82d18a8458fb6fb1a6"
-		wantRecurrentTraceRoot  = "877e7f0b525d95feceff1dbac644c809f1d22e0b4d78226e8f148a96e61982ac"
-	)
-	if baseline.ArchHash().Hex() != wantBaselineArchHash {
-		t.Fatalf("baseline ArchHash mismatch: got %s, want %s", baseline.ArchHash().Hex(), wantBaselineArchHash)
-	}
-	if baseline.WeightRoot().Hex() != wantBaselineWeightRoot {
-		t.Fatalf("baseline WeightRoot mismatch: got %s, want %s", baseline.WeightRoot().Hex(), wantBaselineWeightRoot)
-	}
-	if baseRes.TraceRoot.Hex() != wantBaselineTraceRoot {
-		t.Fatalf("baseline TraceRoot mismatch: got %s, want %s", baseRes.TraceRoot.Hex(), wantBaselineTraceRoot)
-	}
-	if recRes.LossInt64 != wantRecurrentLoss {
-		t.Fatalf("recurrent Loss_int64 mismatch: got %d, want %d", recRes.LossInt64, wantRecurrentLoss)
-	}
-	if recurrent.ArchHash().Hex() != wantRecurrentArchHash {
-		t.Fatalf("recurrent ArchHash mismatch: got %s, want %s", recurrent.ArchHash().Hex(), wantRecurrentArchHash)
-	}
-	if recurrent.WeightRoot().Hex() != wantRecurrentWeightRoot {
-		t.Fatalf("recurrent WeightRoot mismatch: got %s, want %s", recurrent.WeightRoot().Hex(), wantRecurrentWeightRoot)
-	}
-	if recRes.TraceRoot.Hex() != wantRecurrentTraceRoot {
-		t.Fatalf("recurrent TraceRoot mismatch: got %s, want %s", recRes.TraceRoot.Hex(), wantRecurrentTraceRoot)
+	if results["recurrent-gated-golden-v1"].LossInt64 >= results["uniform-baseline-v0"].LossInt64 {
+		t.Fatalf("expected recurrent brain (%d) to beat uniform baseline (%d)",
+			results["recurrent-gated-golden-v1"].LossInt64, results["uniform-baseline-v0"].LossInt64)
 	}
 }
 
