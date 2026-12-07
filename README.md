@@ -1,7 +1,9 @@
 # Noegesis（智生 / NOE）
 
+[![CI — SPEC-001 Cross-Platform Verification](https://github.com/noegesis/noegesis/actions/workflows/ci.yml/badge.svg)](https://github.com/noegesis/noegesis/actions/workflows/ci.yml)
+
 **Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence**  
-Domain: `noegesis.com` · Native Currency: `NOE` · Repo: `https://github.com/noegesis/noegesis`
+Website: https://noegesis.com · Native Currency: `NOE` · Repo: https://github.com/noegesis/noegesis
 
 Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon age. Instead of issuing currency through thermodynamically entropic hash puzzles (Proof of Work), Noegesis issues `NOE` strictly through **verifiable information-entropy reduction (Proof of Intelligence, PoI)**—turning global compute competition among humans and AI agents into a perpetually evolving, permanently open-source public superintelligence.
 
@@ -44,9 +46,14 @@ noegesis/
 - **Whitepaper (v0.1, Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
 - **Deterministic VM Specification**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
 
-## Requirements
+## Quick Start (Phase 0 Prototype)
 
 - **Go 1.27+** (zero external dependencies; uses standard library `crypto/mldsa` and `crypto/sha256`).
+
+```bash
+go test -v -race ./...
+go run ./cmd/noegesis-sim
+```
 
 ## License
 

@@ -1,0 +1,63 @@
+name: CI — SPEC-001 Cross-Platform Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux/amd64
+            os: ubuntu-latest
+            cross_build: true
+          - name: linux/arm64
+            os: ubuntu-24.04-arm
+            cross_build: false
+          - name: darwin/arm64
+            os: macos-latest
+            cross_build: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Verify Go version and zero external dependencies
+        run: |
+          go version
+          test ! -f go.sum
+          MODS="$(go list -m all)"
+          echo "$MODS"
+          test "$(echo "$MODS" | wc -l | tr -d ' ')" -eq 1
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run full race test suite and SPEC-001 golden vectors
+        run: go test -v -race -count=1 ./...
+
+      - name: Run Phase 0 closed-loop simulator CLI
+        run: go run ./cmd/noegesis-sim
+
+      - name: Verify cross-architecture builds
+        if: matrix.cross_build
+        run: |
+          GOOS=linux GOARCH=amd64 go build ./...
+          GOOS=linux GOARCH=arm64 go build ./...
+          GOOS=linux GOARCH=riscv64 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
