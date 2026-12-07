@@ -240,12 +240,47 @@
             "第二，不断代永续接力：HF 是静态权重仓库，依赖大厂是否愿意继续开源；Noegesis 用原生 NOE 铸币权把开源变成永不停歇的悬赏接力赛，哪怕大厂明天全部转向闭源，全球研究者与 AI Agent 仍会持续向上棘轮推进。",
             "第三，唯一防刷榜主线：区别于刷榜泛滥的静态榜单，Noegesis 像 Linux 内核主线一样，在未来现实流 + 形式化真理 + 市场悬赏的筛选下，为每个算力生态位收敛出唯一帕累托最优的公共超级智能。"
           ]
+        },
+        {
+          qTag: "Q6",
+          q: "「是不是有一道墙，墙前面是题目，墙后面是 Challenge，而且两边都是形式化的？」",
+          a: [
+            "这个直觉极其精准：墙就是 H_commit（时间之箭 + 盲承诺），确保模型先锁死、考题后诞生，物理上杜绝背题。",
+            "墙前面（考题与打分）：打分尺子 100% 形式化（SPEC-001/002 纯整数 Loss_int64 逐 bit 一致）；考题本身则是「形式化 + 真实世界」互补——第二层（未来区块哈希现场生成的数学/代码验证题）和第三层（市场悬赏验收器）是 100% 形式化机器题，第一层（截止后诞生的真实论文与开源代码）提供开放世界真实熵源，防止模型退化为纯做题家。",
+            "墙后面（Challenge 裁决）：100% 纯数学形式化、零人类裁判。任何质疑都在 T 步 SHA-256 检查点上执行 O(⌈log₂ T⌉) 轮二分定位，只重放唯一分歧单步即可定案。"
+          ]
+        },
+        {
+          qTag: "Q7",
+          q: "「大模型存储怎么解决？最终模型从谁那儿下？如果 BT 无人做种怎么办？」",
+          a: [
+            "链上绝不存几十 GB 权重，只存 32 字节防伪指纹（WeightRoot / BrainHash）。节点也不归档历史垃圾模型，只保留各赛道当前最新 1 个冠军，配合跨代张量去重（CAS）与纪元末垃圾回收（Epoch GC）将实时存储压到极小。",
+            "第一跳强制公开：赢家矿工想拿 NOE，必须把权重分片公开并通过随机抽样 Merkle DAS 审计——扣留哪怕 1 个被抽中的分片，立即触发 SLASHED_DATA_WITHHOLDING 罚没保证金且零铸币。",
+            "零信任下载与防死种：古董旧模型无人做种无所谓（新节点只需同步当前冠军 M_t）；而当前冠军是所有矿工竞争下一轮铸币权的唯一免费起跑线，也是推理节点的核心生产资料。你可从 BT/IPFS、矿工节点、HuggingFace 镜像或 R2/S3 任意源下载并用链上 32 字节哈希验真，还可叠加协议级保活微赏金，绝不靠「免费 BT 用爱发电」。"
+          ]
+        },
+        {
+          qTag: "Q8",
+          q: "「肯定是存模型、算模型的人牛逼，而不是拿着哈希的人牛逼？」",
+          a: [
+            "完全正确——算力和权重才是物理引擎，32 字节哈希自己跑不了推理。但哈希握着物理硬件造不出来的两样东西：全网共识的「唯一正统命名权（谁是今天的官方 M_t）」以及原生铸币水龙头（NOE）。",
+            "哈希就像红绿灯和清算所：马力都在车手里，但所有车都在清算所结算。巨头当然可以闭源单干，但只要任意对手匹配哈希开源拿奖，所有闭源护城河就会被瞬间拉平——哈希不是算力的对手，而是把全球自利算力吸纳成开放超级智能的激励磁铁。"
+          ]
+        },
+        {
+          qTag: "Q9",
+          q: "「这套机制的核心在于不要透题——如何保证绝对不透题？」",
+          a: [
+            "Noegesis 绝不靠「考官签保密协议」来防透题，而是靠物理因果律（时间之箭）+ 密码学盲承诺：在全网矿工于 H_commit 交卷封箱的那一刻，考卷在物理宇宙中根本还不存在——连协议作者与验证者自己都不知道题目是什么。",
+            "第二层（形式化数学/逻辑/代码验收题）100% 物理级不可透题：题目由未来区块哈希 blockhash(H_commit + k) 现场程序化生成，交卷时该区块尚未诞生，无人可提前预测。",
+            "第一层（真实世界公开流）只采纳晚于 H_commit 才首次发布的新论文与开源代码提交；第三层（市场悬赏）同样在全网交卷锁死后再揭示隐藏测试集。真正需防御的是交卷后的「反向现实灌水」，由多源抗女巫流 + 免疫灌水的第二层形式化真理共同制约（详见 Section 07 Open 01）。"
+          ]
         }
       ],
 
       s9_num: "SECTION 09 · 可运行代码与跨平台实证",
       s9_title: "零外部依赖 Go 1.27 原型与外部矿工接入",
-      s9_lead: "不空谈愿景——核心密码学、纯整数张量虚拟机、抗量子 BFT、TCP 多节点同步与 HuggingFace/Python 矿工桥接均已在 GitHub 开源并通过 linux/amd64、linux/arm64、darwin/arm64 三平台实跑验证。",
+      s9_lead: "不空谈愿景——9 个零依赖 Go 1.27 核心包（密码学、纯整数 VM、抗量子 BFT、TCP 同步、去重存储与 Merkle DAS 防扣留审计）与 Python/HF 编译器均已开源并通过三平台实跑验证。",
       proto_curve_cap: "实测开源棘轮曲线（未见后置考卷）：创世均匀分布 8.000 bpb → 外部 Python Kneser-Ney Bigram 5.022 bpb → 站在 M1.noe 肩膀上训练的循环状态空间残差模型 4.433 bpb（1.80x 无损压缩，324 KiB，全纯整数逐 bit 验收）。",
       proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令",
       protos: [
@@ -255,9 +290,9 @@
           body: "AST 静态门禁强制零浮点；支持 Q16.16、Q8_B32/Q4_B32 分块点积 BDOT32、精确整数 RMSNorm 与 SSM 扫描，以及无预言机 Layer 2 形式化考卷生成器，三平台 CI 黄金向量逐 bit 一致。"
         },
         {
-          tag: "BFT & P2P",
-          title: "抗量子 2/3+ BFT 与三节点 TCP 同步",
-          body: "原生 FIPS 204 ML-DSA-65 轮换出块者与 2/3+ 法定多签最终性；零依赖 TCP 分帧同步区块与 .noe 权重，独立节点重放核验 StateRoot 并实时拒绝拜占庭伪造区块。"
+          tag: "BFT, P2P & DAS",
+          title: "抗量子 BFT、TCP 同步与 Merkle DAS 存储",
+          body: "原生 ML-DSA-65 2/3+ BFT 最终性与三节点 TCP 同步；内置内容寻址跨代张量去重、Epoch 末 GC 与随机抽样防数据扣留审计（扣留单块即刻罚没），附带实时存储证明 API。"
         },
         {
           tag: "PYTHON & HF SDK",
@@ -505,12 +540,47 @@
             "Second, perpetual relay beyond corporate charity: HuggingFace is a static weight host whose frontier depends on big-tech PR strategy; Noegesis gives independent researchers, labs, and AI agents direct monetary incentives to ratchet M_{t-1} -> M_t indefinitely even if every giant closes its weights tomorrow.",
             "Third, one anti-gaming mainline: rather than fragmented, contaminated static leaderboards, Noegesis converges global research into one Pareto-optimal public mainline per compute niche selected strictly by future reality, formal verification, and market bounties."
           ]
+        },
+        {
+          qTag: "Q6",
+          q: "\"Is there a wall where the front is the exam and the back is the challenge—and are both sides formalized?\"",
+          a: [
+            "That is a razor-sharp mental model: the Wall is H_commit (Arrow of Time + Blind Commitment), freezing candidate weights before future reality exists.",
+            "In front of the wall (Exam): scoring is 100% formal (bit-exact pure-integer Loss_int64 in SPEC-001/002), while inputs intentionally combine two worlds—Layer 2 (future-blockhash-seeded formal math/code verifiers) and Layer 3 (deterministic bounty suites) are 100% formal, whereas Layer 1 ingests raw post-cutoff public reality so models cannot overfit a closed synthetic sandbox.",
+            "Behind the wall (Challenge): 100% pure mathematical formalism with zero human judges. Any dispute runs O(⌈log₂ T⌉) interactive bisection over SHA-256 checkpoints until one disputed token step is replayed deterministically."
+          ]
+        },
+        {
+          qTag: "Q7",
+          q: "\"How is large-model storage solved? Who do you download the final model from—and what if nobody seeds BitTorrent?\"",
+          a: [
+            "Multi-gigabyte weights never touch the ledger—only the 32-byte WeightRoot / BrainHash lives on-chain. Nodes never hoard ancient losers; only the active champion per niche stays live, with cross-gen tensor delta dedup (CAS) and immediate epoch-end garbage collection.",
+            "Mandatory first hop & anti-withholding: winners must publish chunks and pass randomized FutureBlockHash-seeded Merkle DAS audits before claiming NOE. Withholding even one sampled chunk triggers SLASHED_DATA_WITHHOLDING and zero issuance.",
+            "Zero-trust downloads & no dead-torrent trap: retired antique models losing seeders doesn't matter (new nodes only need live champion M_t). Today's M_t is the mandatory free starting point for next-epoch miners and inference nodes—downloadable from BT/IPFS, miners, HuggingFace mirrors, or R2/S3, verified bit-for-bit against the 32-byte on-chain hash, and optionally backed by protocol storage micro-bounties."
+          ]
+        },
+        {
+          qTag: "Q8",
+          q: "\"Isn't whoever stores and computes the model the real power—not whoever holds the hash?\"",
+          a: [
+            "Exactly right—compute and weights are the physical engine, and a 32-byte hash cannot run inference by itself. What the hash holds is global consensus naming rights ('which model is official M_t') and the monetary minting faucet (NOE).",
+            "Like a traffic light and clearing house, the hash has zero horsepower of its own yet coordinates where value clears. Any giant can stay closed and fight alone, or publish weights matching the hash to mint NOE and reset every closed rival's moat—making the hash an economic magnet that channels global compute into an open public superintelligence."
+          ]
+        },
+        {
+          qTag: "Q9",
+          q: "\"Everything hinges on zero exam leakage—how do you actually guarantee no one leaks the test?\"",
+          a: [
+            "Noegesis never relies on trusted committees signing NDAs. It guarantees zero leakage via causal physics (the Arrow of Time) + cryptographic blind commitments: at cutoff H_commit when every miner freezes their weights, the exam does not exist in the universe yet—not even authors or validators know it.",
+            "Layer 2 (formal math/logic/code verifiers) is 100% physically unleakable: tasks are generated deterministically from future blockhash(H_commit + k), which has not been mined yet at H_commit.",
+            "Layer 1 ingests only public papers/code timestamped strictly after H_commit, and Layer 3 market bounties reveal their committed hidden test suites only after miners freeze. The real residual risk is post-cutoff reality poisoning on Layer 1—mitigated by multi-source curated feeds plus unpoisonable Layer 2 formal truth (see Section 07 Open 01)."
+          ]
         }
       ],
 
       s9_num: "SECTION 09 · Running Code & Empirical Verification",
       s9_title: "Zero-Dependency Go 1.27 Prototype & External Miner SDK",
-      s9_lead: "Grounded in running code—not vaporware. Eight zero-dependency Go 1.27 packages plus Python/HuggingFace tooling pass continuous bit-exact verification across linux/amd64, linux/arm64, and darwin/arm64.",
+      s9_lead: "Grounded in running code—not vaporware. Nine zero-dependency Go 1.27 packages (crypto, pure-int VM, BFT, TCP gossip, CAS/DAS storage) plus Python/HuggingFace tooling pass continuous bit-exact verification across linux/amd64, linux/arm64, and darwin/arm64.",
       proto_curve_cap: "Empirical Open-Source Ratchet curve on unseen post-cutoff bytes: Genesis Uniform 8.000 bpb -> External Python Kneser-Ney Bigram 5.022 bpb -> Recurrent State-Space Residual trained on top of M1.noe at 4.433 bpb (1.80x lossless compression, 324 KiB, zero floating-point).",
       proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start",
       protos: [
@@ -520,9 +590,9 @@
           body: "AST-enforced zero floating-point consensus path supporting Q16.16, block-quantized Q8_B32/Q4_B32 matvec, exact integer RMSNorm, SSM scan, and oracle-free Layer 2 formal exams with locked golden vectors."
         },
         {
-          tag: "BFT & P2P",
-          title: "Post-Quantum 2/3+ BFT & 3-Node TCP Sync",
-          body: "Native FIPS 204 ML-DSA-65 rotating proposer and 2/3+ quorum certificates; zero-dep TCP block & .noe weight gossip with independent StateRoot replay and Byzantine forged-block rejection."
+          tag: "BFT, P2P & DAS",
+          title: "Post-Quantum BFT, TCP Sync & Merkle DAS",
+          body: "Native ML-DSA-65 2/3+ BFT finality and 3-node TCP gossip; content-addressed cross-gen tensor dedup, epoch-end GC, and randomized Merkle DAS anti-withholding audits with live proof APIs."
         },
         {
           tag: "PYTHON & HF SDK",

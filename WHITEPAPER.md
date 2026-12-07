@@ -249,17 +249,52 @@ Noegesis does **not** compete against HuggingFace; it **absorbs the entire open-
 2. **Perpetual Relay Beyond Corporate Charity**: HuggingFace is a static weight repository whose frontier depends on whether big tech labs choose to keep open-sourcing for strategic PR—and whose community fine-tuners work unpaid. Noegesis replaces corporate charity with permanent monetary incentives (`NOE`): even if every major corporation stops open-sourcing tomorrow, global researchers, independent labs, and AI agents keep ratcheting $M_{t-1} \to M_t$ forward indefinitely.
 3. **One Anti-Gaming Mainline**: Unlike fragmented leaderboards plagued by static benchmark contamination, Noegesis converges global open research into a single Pareto-optimal public mainline per compute niche, continuously selected by the Arrow of Time (unseen future reality + formal verification + Layer 3 market bounties).
 
+### Q6: "Is there a 'wall' where the front is the exam and the back is the challenge—and are both sides formalized?"
+
+That is an extraordinarily accurate mental model, with one vital distinction on the exam side:
+
+1. **The Wall (`H_commit` + Blind Commitment)**: Before `H_commit`, every candidate brain is cryptographically frozen via its `SHA-256` commitment. Nothing behind the wall can peek at future reality.
+2. **In Front of the Wall (The Exam)**: The *scoring rule* is 100% formal and bit-exact (`SPEC-001/002` pure-integer `Loss_int64`), while the *inputs* deliberately combine two worlds: **Layer 2** (future-blockhash-seeded math/logic/code verifiers) and **Layer 3** (deterministic bounty suites) are 100% formal/machine-generated, whereas **Layer 1** is raw post-cutoff open-world reality (new papers, commits, data) so intelligence never overfits a closed synthetic sandbox.
+3. **Behind the Wall (The Challenge)**: **100% pure mathematical formalism with zero human judges.** Any dispute over a provisional winner's claimed loss runs an interactive $O(\lceil \log_2 T \rceil)$ binary search over `SHA-256` execution checkpoints until a single disputed token step $t^*$ is isolated and replayed deterministically by `SPEC-001`.
+
+### Q7: "How is large-model storage solved? Who do you download the final model from—and what if nobody seeds BitTorrent?"
+
+Noegesis never puts gigabytes of neural weights on-chain. Only the **32-byte `WeightRoot` / `BrainHash`** lives in ledger consensus, paired with four engineering defenses:
+
+1. **Tiny Active Frontier + Cross-Gen Delta Dedup + Epoch GC**: Nodes do **not** archive every historical or failed candidate. Only the current active champion per compute niche (`Edge` / `Desktop` / `Flagship`) needs to stay live; unchanged weight tensors deduplicate across generations via content-addressed storage (`storage/`), and losing/spam candidates are garbage-collected immediately at epoch end.
+2. **Mandatory Reveal + Merkle DAS Anti-Withholding**: To collect `NOE` issuance, the winning miner must publish all tensor chunks so validators pass randomized `FutureBlockHash`-seeded **Merkle Data Availability Sampling (DAS)** audits. Withholding even a single sampled chunk triggers immediate bond slashing (`SLASHED_DATA_WITHHOLDING`) and zero issuance.
+3. **Zero-Trust Multi-Channel Download**: You can fetch the winning `.noe` chunks from *anyone*—next-epoch miners, inference API operators, BitTorrent/IPFS peers, HuggingFace mirrors, or S3/R2 buckets—without trusting the host, because local `SHA-256` verification against the 32-byte on-chain root instantly rejects even a 1-bit tamper.
+4. **Why It Doesn't Die Like a Forgotten Torrent**: Retired antique models from years ago losing seeders is completely fine (new nodes only need today's live champion $M_t$). Meanwhile, today's live champion $M_t$ is the mandatory free starting point for every next-epoch miner and local inference provider, reinforced by reveal-window DAS audits and optional protocol-funded storage micro-bounties—never relying on unpaid charity seeding.
+
+### Q8: "Isn't whoever stores and computes the model the real power—not whoever holds a 32-byte hash?"
+
+Yes—compute and weights are the physical engine, and nobody claims a 32-byte hash can run inference on its own. What the hash holds is **global consensus naming rights ("which model is the official $M_t$") and the monetary minting faucet (`NOE`)**:
+
+- A hash is like a **traffic light and clearing house**, not a car engine: cars have the horsepower, yet they follow the light because coordination is where value clears.
+- Any GPU giant can keep its weights private and fight every other giant alone, or publish them to match the on-chain hash, claim `NOE` seigniorage, and permanently reset every closed rival's moat. The hash does not compete with compute—it acts as an **economic magnet** that turns self-interested compute and storage operators into permanent builders of an open public superintelligence.
+
+### Q9: "Everything hinges on zero exam leakage—how do you actually guarantee no one leaks the test?"
+
+Noegesis does **not** rely on trusted exam committees signing NDAs. It guarantees zero leakage through **causal physics (the Arrow of Time) + cryptographic commitments**: at the moment every miner freezes their model, **the exam does not exist in the universe yet—not even the protocol authors or validators know it**.
+
+1. **Freeze First, Birth Exam Later**: Every candidate brain must commit its `SHA-256` hash before cutoff height $H_{\text{commit}}$. Changing even a single weight afterward breaks the commitment.
+2. **Layer 2 (Formal Math/Logic/Code Verifiers) — 100% Unleakable**: Tasks are deterministically generated from a future random seed $\text{SHA256}(\text{blockhash}(H_{\text{commit}} + k) \parallel t)$ with $k > 0$. Because that future block hash does not exist at $H_{\text{commit}}$, zero humans, validators, or insiders can predict or leak a single question.
+3. **Layer 1 (Open-World Public Reality Streams)**: Draws strictly from public artifacts (new arXiv papers, newly merged open-source commits, scientific observations) cryptographically timestamped *after* $H_{\text{commit}}$—papers not yet published cannot be leaked before cutoff.
+4. **Layer 3 (Market Bounties)**: Bounty sponsors commit only the hash of their hidden test suite before $H_{\text{commit}}$ and reveal the tests strictly *after* all miners are frozen (or parameterize tests with the future block hash).
+5. **The Real Residual Risk (Honest Boundary)**: Once leakage is eliminated, the true attack shifts to *post-cutoff reality poisoning* on Layer 1 (flooding public feeds after $H_{\text{commit}}$ to match a pre-frozen brain). That is mitigated by multi-source curated feeds plus unpoisonable Layer 2 formal truth—and is explicitly listed as Open Problem #1 in Section 7.
+
 ---
 
-## 9. Phase 0 Verification Prototype
+## 9. Phase 0/1 Verification Prototype
 
-To ground these axioms in verifiable code rather than prose, this repository ships a zero-dependency Go 1.27+ Phase 0 prototype comprising:
+To ground these axioms in verifiable code rather than prose, this repository ships a zero-dependency Go 1.27+ prototype (9 packages + Python SDK) comprising:
 
-- `spec/SPEC-001-DETERMINISTIC-VM.md`: Formal specification of the pure-integer deterministic tensor VM, fixed-point `log-sum-exp`, and bisection checkpoints.
+- `spec/SPEC-001-DETERMINISTIC-VM.md` & `spec/SPEC-002-TENSOR-ISA.md`: Formal specifications of the pure-integer deterministic tensor VM, block-quantized `Q8_B32`/`Q4_B32` `BDOT32` primitives, fixed-point `log-sum-exp`, and bisection checkpoints.
 - `crypto/`: Post-quantum FIPS 204 ML-DSA-65 signatures (`crypto/mldsa`) and SHA-256 domain-separated Commit-Reveal / Merkle trees.
-- `evalvm/`: Executable pure-integer deterministic inference & `Loss_int64` engine with locked cross-platform golden vectors (`evalvm/testdata/golden_vectors.json`) and static AST zero-float enforcement.
-- `protocol/` & `ledger/`: Full seven-stage epoch state machine, non-concave elastic issuance math, and a fast-layer post-quantum blockchain driving epoch transitions by block height and `blockhash(H_commit + k)`.
-- `miner/` & `sim/`: Real byte-level post-cutoff exam assembler, `.noe` binary brain codec, off-chain `Q16.16` trainers (`cmd/noegesis-miner`), and multi-miner adversarial game-theoretic simulator (`cmd/noegesis-sim`).
+- `evalvm/`: Executable pure-integer deterministic inference & `Loss_int64` engine (SPEC-001 + SPEC-002 + Layer 2 oracle-free formal exam + zero-tokenizer-lock-in byte scoring) with locked cross-platform golden vectors (`evalvm/testdata/golden_vectors.json`) and static AST zero-float enforcement.
+- `storage/`: Content-addressed tensor chunk store (`CASStore`), cross-generation delta deduplication, epoch-end garbage collection, and `FutureBlockHash`-seeded Merkle DAS anti-withholding audits.
+- `protocol/`, `ledger/`, `p2p/`, `node/`: Full seven-stage epoch state machine with DAS enforcement, non-concave elastic issuance, fast-layer post-quantum blockchain with 2/3+ ML-DSA-65 BFT finality, zero-dep TCP block/`.noe` gossip, and the interactive Superintelligence Studio (`cmd/noegesis-node`).
+- `miner/`, `sim/`, `sdk/python/`: Real byte-level post-cutoff exam assembler, `.noe` codec, off-chain trainers, adversarial simulator, and zero-dep Python/HuggingFace `.safetensors` → `.noe` compiler.
 
 ---
 ---
@@ -511,14 +546,49 @@ Noegesis **不是去单挑打败 HuggingFace，而是把整个 HuggingFace 吸�
 2. **超越大厂慈善的永续接力**：HuggingFace 本质是静态权重托管仓库，前沿进步高度依赖大厂是否愿意继续开源，社区二次微调缺乏经济回报。Noegesis 用原生铸币权把开源变成永不停歇的接力赛——哪怕所有巨头明天停止开源，全球高校、独立研究者与 AI Agent 仍会持续站在 $M_{t-1}$ 的肩膀上逐纪元推进。
 3. **时间之箭选拔的唯一主线**：区别于碎片化、刷榜泛滥的静态排行榜，Noegesis 像 Linux 内核主线一样，在不可作弊的未来现实流、形式化真理题与市场悬赏三重筛选下，为每个算力生态位收敛出唯一帕累托最优的公共超级智能主干。
 
+### Q6：「是不是有一道墙，墙前面是题目，墙后面是 Challenge，而且两边都是形式化的？」
+
+这个直觉极其精准，唯一需要精确区分的是「墙前面（考题）」的层次结构：
+
+1. **墙本身（`H_commit` 时间之箭 + 盲承诺）**：在截止高度 $H_{\text{commit}}$ 之前，所有候选大脑通过 `SHA-256` 承诺彻底封死，墙后面的模型在物理上无法偷看未来的考题。
+2. **墙前面（考题与打分）**：**打分机制 100% 形式化**（`SPEC-001/002` 纯整数确定性 `Loss_int64`），而考题来源刻意保留两类互补结构——**第二层（未来区块哈希现场生成的数学/逻辑/代码验收题）**与**第三层（市场悬赏确定性验收器）**是 100% 形式化机器题；**第一层（截止后诞生的真实世界论文、开源代码与数据流）**则是开放世界的真实熵源，防止智能退化为只会做闭卷合成题的做题家。
+3. **墙后面（Challenge 裁决）**：**100% 纯数学形式化，零人类裁判。** 任何对暂定胜者的质疑都在 $T$ 个推理步的 `SHA-256` 检查点上做 $O(\lceil \log_2 T \rceil)$ 轮交互式二分搜索，最终只锁定唯一分歧单步 $t^*$ 并由纯整数虚拟机确定性重放裁决。
+
+### Q7：「大模型存储怎么解决？最终模型从谁那里获得？如果 BT 无人做种怎么办？」
+
+Noegesis **绝不把几十 GB 的模型权重塞进区块链**——链上账本永远只存 **32 字节防伪指纹（`WeightRoot` / `BrainHash`）**，并靠四层工程机制彻底解决存储与分发痛点：
+
+1. **极小活跃前沿 + 跨代张量去重 + Epoch 末垃圾回收（GC）**：全网节点**不需要永久保存历史几万个失败或过时模型**，只需保持当前每个生态位（Edge / Desktop / Flagship）最新的 1 个活跃冠军即可；跨代未变动的权重层通过内容寻址（`storage/`）自动去重只存一份，落选与垃圾模型在纪元结束瞬间立刻 GC 回收。
+2. **强制第一跳 + Merkle DAS 防扣留审计**：赢家矿工想领取 `NOE` 铸币奖励，必须公开发布完整张量分片并通过由 `FutureBlockHash` 随机抽样的 **Merkle 数据可用性审计（DAS）**。哪怕只扣留 1 个被抽中的分片，立即触发 `SLASHED_DATA_WITHHOLDING` 全额罚没保证金且零铸币。
+3. **零信任多源下载**：你从**任何人**那里下载都可以——下一轮矿工、推理 API 节点、BT/IPFS、HuggingFace 镜像或 S3/R2 公共桶——完全无需信任对方身份，因为本地用链上 32 字节哈希校验，哪怕改了 1 个比特都会当场拒收。
+4. **绝不靠「免费 BT 用爱发电」防死种**：两年前被淘汰的古董模型无人做种完全无所谓（新节点只需同步当前冠军 $M_t$）；而**当前冠军 $M_t$** 是全网所有矿工角逐下一轮铸币权的唯一免费起跑线，也是推理节点最值钱的开源生产资料，叠加交接期 DAS 保活抽检与可选的协议级微额存储赏金，根本不会陷入冷门 BT 死种困境。
+
+### Q8：「肯定是存模型、算模型的人牛逼，而不是拿着哈希的人牛逼？」
+
+完全正确——**算力与权重才是物理引擎，32 字节哈希本身既不能训练也不能推理。** 但哈希手里握着两样物理机器自己造不出来的东西：**全网共识的「唯一正统命名权（谁是今天的官方 $M_t$）」与协议铸币水龙头（`NOE`）**。
+
+- 就像**红绿灯和清算所**本身没有马力，马力全在跑车手里，但所有跑车都会遵守红绿灯并在清算所结算；
+- 手握万卡的巨头当然可以选择闭源单干，但只要任意竞争者开源并匹配链上哈希拿走铸币权，所有闭源对手的护城河就会被瞬间拉平。哈希不是算力的对手，而是**把全球自利算力与存储者源源不断吸纳进开放公共超级智能的激励磁铁**。
+
+### Q9：「这套机制的核心在于不要透题——如何保证绝对不透题？」
+
+Noegesis **绝不靠「找一群道德高尚的考官签保密协议」来防透题**，而是靠**物理因果律（时间之箭）+ 密码学盲承诺**：在所有矿工交卷封箱的那一刻，**考卷在物理宇宙中根本还不存在——连协议作者与验证者自己都不知道题目是什么**。
+
+1. **先封箱交卷，后诞生考卷**：所有候选大脑必须在 $H_{\text{commit}}$ 之前将 `SHA-256` 盲承诺上链锁死。事后哪怕篡改 1 个参数，都无法通过承诺校验。
+2. **第二层（形式化数学/逻辑/代码验收题）——100% 物理级不可透题**：考题以**未来**区块哈希 $\text{SHA256}(\text{blockhash}(H_{\text{commit}} + k) \parallel t)$（$k > 0$）为随机种子现场程序化生成。在 $H_{\text{commit}}$ 交卷时，这个未来的区块哈希还没出块，全宇宙没有任何内部人员或委员会能提前预测哪怕一道题。
+3. **第一层（真实世界公开信息流）**：仅收录存在时间可证晚于 $H_{\text{commit}}$ 才首次公开发布的学术论文、开源代码提交与公共科学数据——交卷时尚未发表的世界现实，天然无题可透。
+4. **第三层（市场悬赏题）**：悬赏方在 $H_{\text{commit}}$ 前只锁定赏金与私有测试集哈希承诺，待全网矿工彻底锁死交卷后再公开考题（或用未来区块哈希派生测试用例）。
+5. **诚实交代真正的残余攻击面**：彻底封死「提前透题」后，真正需要防的是针对第一层的**「交卷后反向现实灌水」**（先交一个偏科垃圾模型，再往公开网络刷垃圾文本迎合它）。协议通过多源高门槛权威公开流加权 + 完全免疫灌水的第二层形式化真理题协同防御，并已在第 7.1 节将其列为一号开放前沿难题。
+
 ---
 
-## 9. Phase 0 最小可验证原型
+## 9. Phase 0/1 最小可验证原型
 
-为避免停留在空谈，本仓库在 Phase 0 同步交付零第三方依赖的 Go 1.27+ 可执行验证原型：
+为避免停留在空谈，本仓库已交付零第三方依赖的 Go 1.27+ 可执行验证原型（9 个核心包 + Python/HuggingFace 矿工工具链）：
 
-- `spec/SPEC-001-DETERMINISTIC-VM.md`：纯整数确定性张量虚拟机、定点 `log-sum-exp` 交叉熵与二分检查点规范；
+- `spec/SPEC-001-DETERMINISTIC-VM.md` 与 `spec/SPEC-002-TENSOR-ISA.md`：纯整数确定性张量虚拟机、分块量化 `Q8_B32`/`Q4_B32` 结合律点积 `BDOT32`、定点 `log-sum-exp` 与二分检查点规范；
 - `crypto/`：基于标准库 `crypto/mldsa` 的 FIPS 204 ML-DSA-65 抗量子签名与 SHA-256 域分离盲承诺 / Merkle 树；
-- `evalvm/`：最小可运行纯整数确定性推理与 `Loss_int64` 引擎，锁定跨平台黄金测试向量（`evalvm/testdata/golden_vectors.json`）与 AST 零浮点门禁；
-- `protocol/` 与 `ledger/`：完整七阶段纪元状态机、非凹弹性铸币公式，以及按区块高度与 `blockhash(H_commit + k)` 自动驱动慢层进化的快层抗量子极简链；
-- `miner/` 与 `sim/`：真实字节级后置考卷组装器、`.noe` 大脑二进制编解码、离链 `Q16.16` 量化训练器（`cmd/noegesis-miner`）与多矿工博弈模拟器（`cmd/noegesis-sim`）。
+- `evalvm/`：可执行纯整数确定性推理与 `Loss_int64` 引擎（含 SPEC-001/002、无预言机 Layer 2 形式化考卷与零分词器锁死字节计分），锁定跨平台黄金向量（`evalvm/testdata/golden_vectors.json`）与 AST 零浮点门禁；
+- `storage/`：内容寻址张量分片存储（`CASStore`）、跨代增量去重、纪元末垃圾回收（Epoch GC）与随机抽样防扣留审计（Merkle DAS）；
+- `protocol/`、`ledger/`、`p2p/`、`node/`：内置 DAS 防扣留门禁的七阶段纪元状态机、非凹弹性铸币公式、支持 2/3+ ML-DSA-65 BFT 最终性的快层抗量子极简链、零依赖 TCP 区块与 `.noe` 同步，以及活体超级智能演进 Studio（`cmd/noegesis-node`）；
+- `miner/`、`sim/`、`sdk/python/`：真实字节级后置考卷组装器、`.noe` 编解码、离链训练器、对抗博弈模拟器与零依赖 HuggingFace `.safetensors` → `.noe` 编译器。
