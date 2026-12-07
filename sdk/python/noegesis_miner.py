@@ -132,6 +132,36 @@ def encode_brain_noe(
     return bytes(noe), arch_hash.hex(), weight_root.hex()
 
 
+def decode_brain_noe(data: bytes):
+    """Decodes a canonical .noe binary into (name, prog_bytes, tensors)."""
+    off = 0
+    if data[off:off + 8] != b"NOEBRAIN":
+        raise ValueError("invalid .noe magic header")
+    off += 8
+    ver, = struct.unpack_from(">I", data, off)
+    off += 4
+    if ver != 1:
+        raise ValueError(f"unsupported .noe version {ver}")
+    name_len, = struct.unpack_from(">I", data, off)
+    off += 4
+    name = data[off:off + name_len].decode("utf-8")
+    off += name_len
+    prog_len, = struct.unpack_from(">I", data, off)
+    off += 4
+    prog_bytes = data[off:off + prog_len]
+    off += prog_len
+    num_tensors, = struct.unpack_from(">I", data, off)
+    off += 4
+    tensors = []
+    for _ in range(num_tensors):
+        rows, cols, val_len = struct.unpack_from(">III", data, off)
+        off += 12
+        vals = list(struct.unpack_from(f"<{val_len}i", data, off))
+        off += val_len * 4
+        tensors.append((rows, cols, vals))
+    return name, prog_bytes, tensors
+
+
 def train_python_kn_bigram(train_bytes: bytes, discount: float = 0.75) -> Tuple[bytes, List[Tuple[int, int, List[int]]]]:
     """
     Trains an interpolated Kneser-Ney style byte-level bigram language model in

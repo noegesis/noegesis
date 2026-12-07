@@ -185,7 +185,7 @@ async function api(method, url, body) {
 function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
 function renderCurve(lineage) {
-  const W = 980, H = 165, padL = 52, padR = 24, padT = 18, padB = 28;
+  const W = 980, H = 165, padL = 88, padR = 96, padT = 22, padB = 28;
   const maxB = 8.2, minB = 3.5;
   const n = Math.max(lineage.length, 1);
   const xOf = (i) => n === 1 ? padL + (W - padL - padR)/2 : padL + (i/(n-1))*(W - padL - padR);
