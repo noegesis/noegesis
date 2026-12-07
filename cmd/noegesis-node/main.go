@@ -10,7 +10,7 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8090", "HTTP listen address for local Noegesis devnet node")
+	addr := flag.String("addr", "127.0.0.1:8090", "HTTP listen address for Noegesis Superintelligence Studio")
 	flag.Parse()
 
 	dn, err := node.NewDevnetNode()
@@ -19,10 +19,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Printf("Noegesis (NOE) local devnet node listening on http://%s\n", *addr)
-	fmt.Println("Dashboard : GET /")
-	fmt.Println("JSON API  : GET /api/status | /api/blocks | /api/epochs | /api/accounts")
-	fmt.Println("Controls  : POST /api/block/produce | /api/tx/transfer | /api/demo/commit | /api/demo/reveal | /api/demo/challenge")
+	fmt.Printf("Noegesis Living Open Superintelligence Studio listening on http://%s\n", *addr)
+	fmt.Println("Studio UI : GET /")
+	fmt.Println("Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
+	fmt.Println("Miner API : GET /api/exam/current  | POST /api/miner/commit  | POST /api/miner/reveal")
+	fmt.Println("Python SDK: python3 sdk/python/noegesis_miner.py --node http://" + *addr + " --auto-advance")
 
 	if err := http.ListenAndServe(*addr, dn.Handler()); err != nil {
 		fmt.Fprintf(os.Stderr, "server error: %v\n", err)

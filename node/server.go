@@ -1,32 +1,45 @@
 package node
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
 )
 
 // StatusResponse is returned by GET /api/status.
 type StatusResponse struct {
-	Height              uint64 `json:"height"`
-	TipHash             string `json:"tip_hash"`
-	Epoch               uint64 `json:"epoch"`
-	Stage               string `json:"stage"`
-	HStart              uint64 `json:"h_start"`
-	HCommit             uint64 `json:"h_commit"`
-	HExam               uint64 `json:"h_exam"`
-	HReveal             uint64 `json:"h_reveal"`
-	HFinal              uint64 `json:"h_final"`
-	MempoolCount        int    `json:"mempool_count"`
-	BaselineName        string `json:"baseline_name"`
-	BaselineArchHash    string `json:"baseline_arch_hash"`
-	BaselineWeightRoot  string `json:"baseline_weight_root"`
+	Height              uint64  `json:"height"`
+	TipHash             string  `json:"tip_hash"`
+	Epoch               uint64  `json:"epoch"`
+	Stage               string  `json:"stage"`
+	HStart              uint64  `json:"h_start"`
+	HCommit             uint64  `json:"h_commit"`
+	HExam               uint64  `json:"h_exam"`
+	HReveal             uint64  `json:"h_reveal"`
+	HFinal              uint64  `json:"h_final"`
+	MempoolCount        int     `json:"mempool_count"`
+	Generation          int     `json:"generation"`
+	BaselineName        string  `json:"baseline_name"`
+	BaselineBitsPerByte float64 `json:"baseline_bits_per_byte"`
+	BaselineLossMicro   int64   `json:"baseline_loss_micro_nats"`
+	BaselineGasPerToken uint64  `json:"baseline_gas_per_token"`
+	BaselineMemoryKiB   float64 `json:"baseline_memory_kib"`
+	BaselineArchHash    string  `json:"baseline_arch_hash"`
+	BaselineWeightRoot  string  `json:"baseline_weight_root"`
 	CirculatingNOE      float64 `json:"circulating_noe"`
 	TotalMintedNOE      float64 `json:"total_minted_noe"`
 	TotalBurnedNOE      float64 `json:"total_burned_noe"`
 	RemainingReserveNOE float64 `json:"remaining_reserve_noe"`
-	ChainVerified       bool   `json:"chain_verified"`
+	ChainVerified       bool    `json:"chain_verified"`
 }
 
 // BlockDTO is a JSON view of a sealed Fast Layer block.
@@ -44,14 +57,15 @@ type BlockDTO struct {
 
 // AccountDTO is a JSON view of a devnet account.
 type AccountDTO struct {
-	Name        string  `json:"name"`
-	Address     string  `json:"address"`
-	BalanceNOE  float64 `json:"balance_noe"`
-	LockedNOE   float64 `json:"locked_noe"`
-	Nonce       uint64  `json:"nonce"`
+	Name       string  `json:"name"`
+	Address    string  `json:"address"`
+	BalanceNOE float64 `json:"balance_noe"`
+	LockedNOE  float64 `json:"locked_noe"`
+	Nonce      uint64  `json:"nonce"`
 }
 
-// Handler returns the HTTP handler serving the dashboard and JSON API.
+// Handler returns the HTTP handler serving the Superintelligence Evolution
+// Studio dashboard and open external-miner JSON/binary APIs.
 func (n *DevnetNode) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", n.handleDashboard)
@@ -59,11 +73,21 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /api/blocks", n.handleBlocks)
 	mux.HandleFunc("GET /api/epochs", n.handleEpochs)
 	mux.HandleFunc("GET /api/accounts", n.handleAccounts)
+
+	// Living Superintelligence APIs
+	mux.HandleFunc("GET /api/brain/lineage", n.handleBrainLineage)
+	mux.HandleFunc("GET /api/brain/download", n.handleBrainDownload)
+	mux.HandleFunc("POST /api/brain/infer", n.handleBrainInfer)
+	mux.HandleFunc("GET /api/exam/current", n.handleExamCurrent)
+
+	// Open External Miner & Training APIs
+	mux.HandleFunc("POST /api/miner/commit", n.handleMinerCommit)
+	mux.HandleFunc("POST /api/miner/reveal", n.handleMinerReveal)
+	mux.HandleFunc("POST /api/miner/train_epoch", n.handleMinerTrainEpoch)
+
+	// Fast-layer controls
 	mux.HandleFunc("POST /api/block/produce", n.handleProduceBlock)
 	mux.HandleFunc("POST /api/tx/transfer", n.handleTransfer)
-	mux.HandleFunc("POST /api/demo/commit", n.handleDemoCommit)
-	mux.HandleFunc("POST /api/demo/reveal", n.handleDemoReveal)
-	mux.HandleFunc("POST /api/demo/challenge", n.handleDemoChallenge)
 	return mux
 }
 
@@ -96,7 +120,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 
 	ep := n.Chain.ActiveEpoch.Epoch
 	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule.Bounds(ep)
-	base := n.Chain.ActiveEpoch.Baseline
+	latestGen := n.Lineage[len(n.Lineage)-1]
 	verified := n.Chain.VerifyChain() == nil
 
 	writeJSON(w, http.StatusOK, StatusResponse{
@@ -110,9 +134,14 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		HReveal:             hReveal,
 		HFinal:              hFinal,
 		MempoolCount:        len(n.Chain.Mempool),
-		BaselineName:        base.Name,
-		BaselineArchHash:    base.ArchHash().Hex(),
-		BaselineWeightRoot:  base.WeightRoot().Hex(),
+		Generation:          latestGen.Generation,
+		BaselineName:        latestGen.Name,
+		BaselineBitsPerByte: latestGen.BitsPerByte,
+		BaselineLossMicro:   latestGen.LossMicroNats,
+		BaselineGasPerToken: latestGen.GasPerToken,
+		BaselineMemoryKiB:   latestGen.MemoryKiB,
+		BaselineArchHash:    latestGen.ArchHash,
+		BaselineWeightRoot:  latestGen.WeightRoot,
 		CirculatingNOE:      noetsToNOE(n.Chain.Ledger.CirculatingSupply()),
 		TotalMintedNOE:      noetsToNOE(n.Chain.Ledger.TotalMinted),
 		TotalBurnedNOE:      noetsToNOE(n.Chain.Ledger.TotalBurned),
@@ -121,14 +150,271 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (n *DevnetNode) handleBrainLineage(w http.ResponseWriter, _ *http.Request) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	writeJSON(w, http.StatusOK, n.Lineage)
+}
+
+// handleBrainDownload serves the canonical .noe binary of the active global
+// open-source brain (or a specific ?gen=N generation) for any external miner to
+// inspect, distill, or fine-tune.
+func (n *DevnetNode) handleBrainDownload(w http.ResponseWriter, r *http.Request) {
+	n.mu.RLock()
+	genIdx := len(n.Lineage) - 1
+	if q := r.URL.Query().Get("gen"); q != "" {
+		if parsed, err := strconv.Atoi(q); err == nil && parsed >= 0 && parsed < len(n.Lineage) {
+			genIdx = parsed
+		}
+	}
+	gen := n.Lineage[genIdx]
+	n.mu.RUnlock()
+
+	raw, err := miner.EncodeBrain(gen.Brain)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", gen.Name+".noe"))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+// handleBrainInfer runs live pure-integer SPEC-001 inference on the active
+// global open-source brain (or a selected ?gen=N generation) for any prompt.
+func (n *DevnetNode) handleBrainInfer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Prompt     string `json:"prompt"`
+		MaxTokens  int    `json:"max_tokens"`
+		Generation *int   `json:"generation,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(req.Prompt) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("prompt cannot be empty"))
+		return
+	}
+	if req.MaxTokens <= 0 {
+		req.MaxTokens = 48
+	}
+	if req.MaxTokens > 160 {
+		req.MaxTokens = 160
+	}
+
+	n.mu.RLock()
+	genIdx := len(n.Lineage) - 1
+	if req.Generation != nil && *req.Generation >= 0 && *req.Generation < len(n.Lineage) {
+		genIdx = *req.Generation
+	}
+	gen := n.Lineage[genIdx]
+	limits := n.Chain.Policy.Tier
+	n.mu.RUnlock()
+
+	promptBytes := []byte(req.Prompt)
+	toks := make([]uint32, len(promptBytes))
+	for i, b := range promptBytes {
+		toks[i] = uint32(b)
+	}
+
+	res, err := evalvm.InferGreedy(gen.Brain, toks, req.MaxTokens, 5, limits)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	genBytes := make([]byte, len(res.GeneratedTokens))
+	for i, t := range res.GeneratedTokens {
+		genBytes[i] = byte(t)
+	}
+	type candidateDTO struct {
+		Byte   uint32 `json:"byte"`
+		Char   string `json:"char"`
+		LogitQ int32  `json:"logit_q16"`
+	}
+	topNext := make([]candidateDTO, len(res.TopNextTokens))
+	for i, tok := range res.TopNextTokens {
+		topNext[i] = candidateDTO{
+			Byte:   tok,
+			Char:   fmt.Sprintf("%q", byte(tok)),
+			LogitQ: res.TopNextLogits[i],
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generation":             gen.Generation,
+		"brain_name":             gen.Name,
+		"prompt_loss_micro_nats": res.PromptLossMicroNats,
+		"prompt_bits_per_byte":   miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats),
+		"compression_ratio":      8.0 / maxFloat(miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats), 0.01),
+		"continuation":           string(genBytes),
+		"top_next":               topNext,
+		"gas_per_token":          res.GasPerToken,
+	})
+}
+
+func maxFloat(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// handleExamCurrent exposes the post-cutoff exam bytes once H_exam has been sealed.
+func (n *DevnetNode) handleExamCurrent(w http.ResponseWriter, _ *http.Request) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	ep := n.Chain.ActiveEpoch.Epoch
+	canary, ok1 := n.CanaryExams[ep]
+	full, ok2 := n.FullExams[ep]
+	if !ok1 || !ok2 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"epoch":     ep,
+			"available": false,
+			"message":   "Exam does not exist yet (Arrow of Time: wait until H_exam)",
+		})
+		return
+	}
+	toBytes := func(toks []uint32) []byte {
+		b := make([]byte, len(toks))
+		for i, t := range toks {
+			b[i] = byte(t)
+		}
+		return b
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"epoch":         ep,
+		"available":     true,
+		"canary_hash":   canary.Hash().Hex(),
+		"full_hash":     full.Hash().Hex(),
+		"canary_base64": base64.StdEncoding.EncodeToString(toBytes(canary.Tokens)),
+		"full_base64":   base64.StdEncoding.EncodeToString(toBytes(full.Tokens)),
+	})
+}
+
+func decodeHash32(hexStr string) (ncrypto.Hash, error) {
+	var h ncrypto.Hash
+	b, err := hex.DecodeString(hexStr)
+	if err != nil || len(b) != 32 {
+		return h, fmt.Errorf("expected 64-char hex 32-byte hash")
+	}
+	copy(h[:], b)
+	return h, nil
+}
+
+// handleMinerCommit accepts a blind commitment from any external miner (Python/PyTorch/Go/Rust).
+func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Miner      string `json:"miner"`
+		ArchHash   string `json:"arch_hash"`
+		WeightRoot string `json:"weight_root"`
+		NonceHex   string `json:"nonce_hex"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Miner == "" {
+		req.Miner = "PyTorchMiner"
+	}
+	archHash, err := decodeHash32(req.ArchHash)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("arch_hash: %w", err))
+		return
+	}
+	weightRoot, err := decodeHash32(req.WeightRoot)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("weight_root: %w", err))
+		return
+	}
+	nonceHash, err := decodeHash32(req.NonceHex)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("nonce_hex: %w", err))
+		return
+	}
+
+	txID, err := n.SubmitExternalCommit(req.Miner, archHash, weightRoot, nonceHash)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
+}
+
+// handleMinerReveal accepts an externally trained .noe brain binary (base64) + nonce.
+func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Miner       string `json:"miner"`
+		BrainBase64 string `json:"brain_base64"`
+		NonceHex    string `json:"nonce_hex"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Miner == "" {
+		req.Miner = "PyTorchMiner"
+	}
+	brainBytes, err := base64.StdEncoding.DecodeString(req.BrainBase64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("brain_base64: %w", err))
+		return
+	}
+	nonceHash, err := decodeHash32(req.NonceHex)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("nonce_hex: %w", err))
+		return
+	}
+
+	txID, cLoss, fLoss, err := n.SubmitExternalReveal(req.Miner, brainBytes, nonceHash)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tx_id":            txID.Hex(),
+		"canary_loss_int64": cLoss,
+		"full_loss_int64":   fLoss,
+		"bits_per_byte":     miner.MicroNatsToBitsPerByte(fLoss),
+	})
+}
+
+// handleMinerTrainEpoch runs a live off-chain training + full 7-stage epoch evolution.
+func (n *DevnetNode) handleMinerTrainEpoch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Miner      string `json:"miner"`
+		Arch       string `json:"arch"`
+		CustomText string `json:"custom_text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Miner == "" {
+		req.Miner = "Alice"
+	}
+	if req.Arch == "" {
+		req.Arch = "unigram"
+	}
+	sum, err := n.TrainAndRunEpoch(req.Miner, req.Arch, req.CustomText)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
 func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
 	blocks := n.Chain.Blocks
 	start := 0
-	if len(blocks) > 25 {
-		start = len(blocks) - 25
+	if len(blocks) > 15 {
+		start = len(blocks) - 15
 	}
 	out := make([]BlockDTO, 0, len(blocks)-start)
 	for i := len(blocks) - 1; i >= start; i-- {
@@ -151,7 +437,6 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 func (n *DevnetNode) handleEpochs(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-
 	writeJSON(w, http.StatusOK, n.Chain.EpochHistory)
 }
 
@@ -206,55 +491,6 @@ func (n *DevnetNode) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	noets := uint64(req.AmountNOE * float64(protocol.NoetsPerNOE))
 	txID, err := n.SubmitTransfer(req.From, req.To, noets)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
-}
-
-func (n *DevnetNode) handleDemoCommit(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Miner string `json:"miner"`
-		Brain string `json:"brain"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	txID, err := n.SubmitDemoCommit(req.Miner, req.Brain)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
-}
-
-func (n *DevnetNode) handleDemoReveal(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Miner string `json:"miner"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	txID, err := n.SubmitDemoReveal(req.Miner)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
-}
-
-func (n *DevnetNode) handleDemoChallenge(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Challenger string `json:"challenger"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	txID, err := n.SubmitDemoChallenge(req.Challenger)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

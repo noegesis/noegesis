@@ -2,12 +2,17 @@ package node
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/miner"
 )
 
 func postJSON(t *testing.T, url string, body any) map[string]any {
@@ -44,7 +49,7 @@ func getJSON[T any](t *testing.T, url string) T {
 	return out
 }
 
-func TestDevnetNodeHTTPFullEpochFlow(t *testing.T) {
+func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	dn, err := NewDevnetNode()
 	if err != nil {
 		t.Fatal(err)
@@ -52,60 +57,102 @@ func TestDevnetNodeHTTPFullEpochFlow(t *testing.T) {
 	srv := httptest.NewServer(dn.Handler())
 	defer srv.Close()
 
-	// 1. Embedded HTML dashboard renders
+	// 1. Studio HTML renders
 	resp, err := http.Get(srv.URL + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Noegesis (NOE) · Local Devnet Node") {
-		t.Fatalf("dashboard failed: status=%d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Living Open Superintelligence Studio") {
+		t.Fatalf("studio dashboard failed: status=%d", resp.StatusCode)
 	}
 
-	// 2. Initial Genesis status
-	st := getJSON[StatusResponse](t, srv.URL+"/api/status")
-	if st.Height != 0 || st.Epoch != 1 || !st.ChainVerified {
-		t.Fatalf("unexpected genesis status: %+v", st)
+	// 2. Live pure-int inference on Gen 0 (8.000 bpb uniform)
+	inf0 := postJSON(t, srv.URL+"/api/brain/infer", map[string]any{
+		"prompt":     "Noegesis: Proof of Intelligence ",
+		"max_tokens": 24,
+	})
+	bpb0 := inf0["prompt_bits_per_byte"].(float64)
+	if bpb0 < 7.9 || bpb0 > 8.1 {
+		t.Fatalf("expected ~8.000 bpb for uniform Gen 0, got %.3f", bpb0)
 	}
 
-	// 3. Stage 1 Commit window: Fast transfer + Alice (bigram), Mallory (fraud), Spammer (spam)
-	postJSON(t, srv.URL+"/api/tx/transfer", map[string]any{"from": "Alice", "to": "VerifierBob", "amount_noe": 10.0})
-	postJSON(t, srv.URL+"/api/demo/commit", map[string]any{"miner": "Alice", "brain": "bigram"})
-	postJSON(t, srv.URL+"/api/demo/commit", map[string]any{"miner": "Mallory", "brain": "fraud"})
-	postJSON(t, srv.URL+"/api/demo/commit", map[string]any{"miner": "Spammer", "brain": "spam"})
+	// 3. One-click Epoch 1: Unigram beats Gen 0 uniform
+	sum1 := postJSON(t, srv.URL+"/api/miner/train_epoch", map[string]any{
+		"miner": "Alice",
+		"arch":  "unigram",
+	})
+	if !sum1["Breakthrough"].(bool) || !sum1["Ratcheted"].(bool) {
+		t.Fatalf("expected Unigram breakthrough in Epoch 1, got %+v", sum1)
+	}
 
-	// Seal blocks 1..5 (H_exam = 5)
+	// 4. External Miner API (exact flow used by sdk/python/noegesis_miner.py):
+	// Download active .noe baseline, train an external Bigram brain, Commit -> H_exam -> Reveal .noe -> H_final!
+	dlResp, err := http.Get(srv.URL + "/api/brain/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlBytes, _ := io.ReadAll(dlResp.Body)
+	dlResp.Body.Close()
+	if _, err := miner.DecodeBrain(dlBytes); err != nil {
+		t.Fatalf("downloaded .noe failed to decode: %v", err)
+	}
+
+	extBrain := miner.TrainByteBigram("External-PyTorch-Bigram", dn.TrainCorpus, 1.5)
+	extNOE, err := miner.EncodeBrain(extBrain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := ncrypto.DomainHash("ext-nonce", []byte("pytorch-miner-ep2"))
+	nonceHex := hex.EncodeToString(nonce[:])
+
+	postJSON(t, srv.URL+"/api/miner/commit", map[string]any{
+		"miner":       "PyTorchMiner",
+		"arch_hash":   extBrain.ArchHash().Hex(),
+		"weight_root": extBrain.WeightRoot().Hex(),
+		"nonce_hex":   nonceHex,
+	})
+	// Advance to H_exam (5 blocks)
 	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 5})
 
-	// 4. Stage 3 Reveal window (6..8)
-	postJSON(t, srv.URL+"/api/demo/reveal", map[string]any{"miner": "Alice"})
-	postJSON(t, srv.URL+"/api/demo/reveal", map[string]any{"miner": "Mallory"})
-	postJSON(t, srv.URL+"/api/demo/reveal", map[string]any{"miner": "Spammer"})
-	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 3}) // Height 8 = H_reveal (Canary + Ranking run!)
-
-	// 5. Stage 6 Challenge window (9..10): VerifierBob challenges Mallory
-	postJSON(t, srv.URL+"/api/demo/challenge", map[string]any{"challenger": "VerifierBob"})
-	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 2}) // Height 10 = H_final (Ratchet + Mint!)
-
-	// 6. Verify final ratcheted state via API
-	stAfter := getJSON[StatusResponse](t, srv.URL+"/api/status")
-	if stAfter.Height != 10 || stAfter.Epoch != 2 || !stAfter.ChainVerified {
-		t.Fatalf("unexpected post-epoch-1 status: %+v", stAfter)
-	}
-	if stAfter.BaselineName != "M1-Bigram-Linear" {
-		t.Fatalf("expected ratcheted baseline M1-Bigram-Linear, got %s", stAfter.BaselineName)
-	}
-	if stAfter.TotalMintedNOE <= 0 || stAfter.TotalBurnedNOE <= 0 {
-		t.Fatalf("expected positive minted & burned NOE, got minted=%f burned=%f", stAfter.TotalMintedNOE, stAfter.TotalBurnedNOE)
+	// Confirm post-cutoff exam API is now available
+	exam := getJSON[map[string]any](t, srv.URL+"/api/exam/current")
+	if !exam["available"].(bool) {
+		t.Fatalf("expected post-cutoff exam available at H_exam")
 	}
 
-	blocks := getJSON[[]BlockDTO](t, srv.URL+"/api/blocks")
-	if len(blocks) != 11 {
-		t.Fatalf("expected 11 blocks (0..10), got %d", len(blocks))
+	// Upload .noe binary in Reveal window
+	revRes := postJSON(t, srv.URL+"/api/miner/reveal", map[string]any{
+		"miner":        "PyTorchMiner",
+		"brain_base64": base64.StdEncoding.EncodeToString(extNOE),
+		"nonce_hex":    nonceHex,
+	})
+	if revRes["bits_per_byte"].(float64) >= 6.0 {
+		t.Fatalf("expected external bigram < 6.0 bpb, got %v", revRes["bits_per_byte"])
 	}
-	accounts := getJSON[[]AccountDTO](t, srv.URL+"/api/accounts")
-	if len(accounts) != 6 {
-		t.Fatalf("expected 6 demo accounts, got %d", len(accounts))
+
+	// Advance to H_final (5 blocks)
+	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 5})
+
+	// 5. Verify Gen 2 (External-PyTorch-Bigram) took over the global superintelligence & lowered live prompt bpb!
+	st := getJSON[StatusResponse](t, srv.URL+"/api/status")
+	if st.Generation != 2 || st.BaselineName != "External-PyTorch-Bigram" || !st.ChainVerified {
+		t.Fatalf("unexpected final status: %+v", st)
 	}
+	inf2 := postJSON(t, srv.URL+"/api/brain/infer", map[string]any{
+		"prompt":     "Noegesis: Proof of Intelligence ",
+		"max_tokens": 24,
+	})
+	bpb2 := inf2["prompt_bits_per_byte"].(float64)
+	if bpb2 >= bpb0-2.0 {
+		t.Fatalf("expected live prompt bpb to drop dramatically (Gen0=%.3f -> Gen2=%.3f)", bpb0, bpb2)
+	}
+
+	lineage := getJSON[[]BrainGeneration](t, srv.URL+"/api/brain/lineage")
+	if len(lineage) != 3 {
+		t.Fatalf("expected 3 generations in lineage (Gen0, Gen1, Gen2), got %d", len(lineage))
+	}
+	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f",
+		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2)
 }

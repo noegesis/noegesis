@@ -1,39 +1,56 @@
-// Package node provides a zero-dependency local Noegesis Devnet node wrapping
-// the Fast Layer post-quantum blockchain, Slow Layer 7-stage evolutionary engine,
-// HTTP JSON API, and embedded real-time epoch dashboard.
+// Package node provides a zero-dependency local Noegesis Superintelligence Node
+// hosting the live evolving 256-byte open-source brain (SPEC-001 TierDesktop),
+// open external-miner Commit/Reveal HTTP APIs (.noe binary upload/download),
+// live pure-integer inference, and the Superintelligence Evolution Studio UI.
 package node
 
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
-	"github.com/noegesis/noegesis/sim"
 )
 
 const DefaultBaseFee uint64 = 1_000 // 1,000 noets burned per fast-layer tx
 
 var (
-	ErrUnknownAccount = errors.New("node: unknown demo account name")
-	ErrUnknownBrain   = errors.New("node: unknown brain preset")
+	ErrUnknownAccount = errors.New("node: unknown miner account")
+	ErrUnknownBrain   = errors.New("node: unknown trainer preset")
 )
 
-// PendingSubmission remembers a demo miner's pre-cutoff secret (brain + nonce)
-// so it can be revealed cleanly during Stage 3 (H_exam, H_reveal].
+// BrainGeneration records a permanently open-sourced winning brain in the lineage.
+type BrainGeneration struct {
+	Generation      int     `json:"generation"`
+	Epoch           uint64  `json:"epoch"`
+	Name            string  `json:"name"`
+	Winner          string  `json:"winner"`
+	LossMicroNats   int64   `json:"loss_micro_nats"`
+	BitsPerByte     float64 `json:"bits_per_byte"`
+	DeltaLMicroNats int64   `json:"delta_l_micro_nats"`
+	GasPerToken     uint64  `json:"gas_per_token"`
+	MemoryKiB       float64 `json:"memory_kib"`
+	ArchHash        string  `json:"arch_hash"`
+	WeightRoot      string  `json:"weight_root"`
+	MintedNOE       float64 `json:"minted_noe"`
+	Brain           *evalvm.Brain `json:"-"`
+}
+
+// PendingSubmission remembers an internal trainer's pre-cutoff secret for reveal.
 type PendingSubmission struct {
 	MinerName string
 	Epoch     uint64
 	Brain     *evalvm.Brain
 	Nonce     [ncrypto.NonceSize]byte
-	ForgeLoss bool // If true, lies about ClaimedFullLoss to demonstrate bisection challenge
 }
 
-// DevnetNode runs a single-process interactive Noegesis blockchain node.
+// DevnetNode runs a living Noegesis open-superintelligence node.
 type DevnetNode struct {
 	mu       sync.RWMutex
 	Chain    *ledger.Chain
@@ -41,12 +58,20 @@ type DevnetNode struct {
 	Accounts map[string]*ncrypto.KeyPair
 	AccOrder []string
 
+	// Real-world byte corpora: TrainCorpus for built-in miners, RealityCorpus for
+	// post-cutoff exams (strictly held-out and sliced by blockhash(H_exam)).
+	TrainCorpus   []byte
+	RealityCorpus []byte
+
 	// Latest post-cutoff exams keyed by epoch (populated strictly at H_exam)
 	CanaryExams map[uint64]*evalvm.Exam
 	FullExams   map[uint64]*evalvm.Exam
 
-	// Off-chain miner secret store for interactive demo reveals
-	Pending map[string]*PendingSubmission // key: "<epoch>:<minerName>"
+	// Evolutionary lineage of permanently open-sourced brains
+	Lineage []BrainGeneration
+
+	// Off-chain miner secret store for one-click studio trainers
+	Pending map[string]*PendingSubmission
 
 	BaseTime int64
 }
@@ -55,15 +80,44 @@ func devnetKey(label string) (*ncrypto.KeyPair, error) {
 	return ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis/v0/devnet-key", []byte(label)))
 }
 
-// NewDevnetNode initializes a fresh local devnet at Height 0 (Epoch 1) with
-// deterministic ML-DSA-65 accounts and a 10-block epoch schedule.
+func loadCorpusOrFallback(paths []string, fallback string) []byte {
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil && len(b) >= 512 {
+			return b
+		}
+	}
+	// Repeat fallback so slice lengths always satisfy exam sizes even if launched from another cwd
+	var out []byte
+	for len(out) < 4096 {
+		out = append(out, []byte(fallback)...)
+	}
+	return out
+}
+
+const fallbackTrainText = `Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence.
+Compression is intelligence: reducing cross-entropy loss on unseen future reality is equivalent to approximating the true world model.
+Miners train arbitrary architectures off-chain using GPUs, PyTorch, JAX, or symbolic search, and compile them into SPEC-001 pure-integer Q16.16 weights.
+Verification runs bit-identically across arm64, amd64, and riscv64 with zero floating-point drift.
+The Open-Source Ratchet ensures every winning brain becomes the permanent free public starting line for the next epoch.
+`
+
+const fallbackRealityText = `SPEC-001 Pure-Integer Deterministic Evaluation VM.
+All activations and weights use signed 32-bit Q16.16 fixed-point integers with exact int64 accumulation.
+Cross-entropy loss Loss_int64 is measured in integer micro-nats with zero IEEE-754 floating-point instructions.
+Interactive bisection fraud proofs isolate any disputed token step in ceil(log2 T) rounds using SHA-256 checkpoints.
+When a submission beats the global baseline by at least DeltaL_min, NOE is minted and the winning brain is permanently open-sourced.
+`
+
+// NewDevnetNode initializes a living 256-byte open-superintelligence node
+// operating under TierDesktop (512 KiB / 131k gas/token) so real text/code
+// brains trained in Go, Python, or PyTorch can compete and ratchet live.
 func NewDevnetNode() (*DevnetNode, error) {
 	proposer, err := devnetKey("proposer")
 	if err != nil {
 		return nil, err
 	}
 
-	names := []string{"Alice", "Carol", "Eve", "Spammer", "Mallory", "VerifierBob"}
+	names := []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
 	accounts := make(map[string]*ncrypto.KeyPair, len(names))
 	genesisBalances := make(map[ncrypto.Address]uint64, len(names))
 	for _, n := range names {
@@ -75,29 +129,74 @@ func NewDevnetNode() (*DevnetNode, error) {
 		genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
 	}
 
+	trainCorpus := loadCorpusOrFallback(
+		[]string{"WHITEPAPER.md", "../WHITEPAPER.md"},
+		fallbackTrainText,
+	)
+	realityCorpus := loadCorpusOrFallback(
+		[]string{"spec/SPEC-001-DETERMINISTIC-VM.md", "../spec/SPEC-001-DETERMINISTIC-VM.md"},
+		fallbackRealityText,
+	)
+
+	policy := protocol.NichePolicy{
+		Tier:                      evalvm.TierDesktop,
+		WeightBps:                 3_500, // 35% Desktop niche share
+		AlphaDenom:                protocol.DefaultAlphaDenom,
+		MinBreakthroughMicroNats:  20_000,  // 0.02 nats minimum breakthrough
+		RefBreakthroughMicroNats:  500_000, // 0.50 nats full-envelope leap
+		CanarySpamMarginMicroNats: 150_000,
+		MinBondNoets:              100 * protocol.NoetsPerNOE,
+		ChallengeBondNoets:        50 * protocol.NoetsPerNOE,
+		NonRevealPenaltyBps:       5_000,
+	}
+
+	genesisBrain := miner.NewByteUniformBrain()
 	node := &DevnetNode{
-		Proposer:    proposer,
-		Accounts:    accounts,
-		AccOrder:    names,
-		CanaryExams: make(map[uint64]*evalvm.Exam),
-		FullExams:   make(map[uint64]*evalvm.Exam),
-		Pending:     make(map[string]*PendingSubmission),
-		BaseTime:    time.Now().Unix(),
+		Proposer:      proposer,
+		Accounts:      accounts,
+		AccOrder:      names,
+		TrainCorpus:   trainCorpus,
+		RealityCorpus: realityCorpus,
+		CanaryExams:   make(map[uint64]*evalvm.Exam),
+		FullExams:     make(map[uint64]*evalvm.Exam),
+		Pending:       make(map[string]*PendingSubmission),
+		BaseTime:      time.Now().Unix(),
+		Lineage: []BrainGeneration{
+			{
+				Generation:    0,
+				Epoch:         0,
+				Name:          genesisBrain.Name,
+				Winner:        "Genesis",
+				LossMicroNats: 5_545_166, // ln(256) = 8.000 bits/byte
+				BitsPerByte:   8.0,
+				GasPerToken:   256,
+				MemoryKiB:     float64(genesisBrain.Program.RegisterBytes()+genesisBrain.Weights.TotalBytes()) / 1024.0,
+				ArchHash:      genesisBrain.ArchHash().Hex(),
+				WeightRoot:    genesisBrain.WeightRoot().Hex(),
+				Brain:         genesisBrain,
+			},
+		},
 	}
 
 	examProvider := func(epoch uint64, futureBlockHash ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		// Deterministically rotate starting token from futureBlockHash while keeping cyclic structure
-		start := uint32(futureBlockHash[0] & 3)
-		canaryToks := make([]uint32, 6)
-		for i := range canaryToks {
-			canaryToks[i] = (start + uint32(i)) & 3
+		fullLen := 1536
+		canaryLen := 192
+		if len(node.RealityCorpus) < fullLen {
+			fullLen = len(node.RealityCorpus)
 		}
-		fullToks := make([]uint32, 17)
-		for i := range fullToks {
-			fullToks[i] = (start + uint32(i)) & 3
+		if canaryLen > fullLen {
+			canaryLen = fullLen
 		}
-		canary := &evalvm.Exam{Name: fmt.Sprintf("ep%d-canary", epoch), Tokens: canaryToks}
-		full := &evalvm.Exam{Name: fmt.Sprintf("ep%d-reality", epoch), Tokens: fullToks}
+		canary, full, err := miner.BuildPostCutoffExam(
+			fmt.Sprintf("ep%d-reality", epoch),
+			futureBlockHash,
+			node.RealityCorpus,
+			canaryLen,
+			fullLen,
+		)
+		if err != nil {
+			return nil, nil, err
+		}
 		node.CanaryExams[epoch] = canary
 		node.FullExams[epoch] = full
 		return canary, full, nil
@@ -105,10 +204,10 @@ func NewDevnetNode() (*DevnetNode, error) {
 
 	chain, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		policy,
 		proposer,
 		genesisBalances,
-		sim.NewGenesisUniformBrain(),
+		genesisBrain,
 		examProvider,
 	)
 	if err != nil {
@@ -118,7 +217,8 @@ func NewDevnetNode() (*DevnetNode, error) {
 	return node, nil
 }
 
-// ProduceBlocks seals n consecutive Fast Layer blocks (1 <= n <= 50).
+// ProduceBlocks seals n consecutive Fast Layer blocks (1 <= n <= 50) and
+// records any newly ratcheted winning brain into the open Lineage registry.
 func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 	if count < 1 {
 		count = 1
@@ -131,14 +231,243 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 
 	produced := make([]*ledger.Block, 0, count)
 	for i := 0; i < count; i++ {
+		prevEpochs := len(n.Chain.EpochHistory)
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
 		blk, err := n.Chain.ProduceBlock(n.Proposer, ts)
 		if err != nil {
 			return produced, err
 		}
 		produced = append(produced, blk)
+
+		// If an epoch just finalized and ratcheted, append new brain generation to Lineage
+		if len(n.Chain.EpochHistory) > prevEpochs {
+			sum := n.Chain.EpochHistory[len(n.Chain.EpochHistory)-1]
+			if sum.Ratcheted && sum.WinnerAddr != nil {
+				newBrain := n.Chain.ActiveEpoch.Baseline
+				gas, _ := newBrain.Validate(n.Chain.Policy.Tier)
+				winnerName := sum.WinnerAddr.Short()
+				for name, kp := range n.Accounts {
+					if kp.Address == *sum.WinnerAddr {
+						winnerName = name
+						break
+					}
+				}
+				n.Lineage = append(n.Lineage, BrainGeneration{
+					Generation:      len(n.Lineage),
+					Epoch:           sum.Epoch,
+					Name:            newBrain.Name,
+					Winner:          winnerName,
+					LossMicroNats:   sum.WinnerFullLoss,
+					BitsPerByte:     miner.MicroNatsToBitsPerByte(sum.WinnerFullLoss),
+					DeltaLMicroNats: sum.DeltaLMicroNats,
+					GasPerToken:     gas,
+					MemoryKiB:       float64(newBrain.Program.RegisterBytes()+newBrain.Weights.TotalBytes()) / 1024.0,
+					ArchHash:        newBrain.ArchHash().Hex(),
+					WeightRoot:      newBrain.WeightRoot().Hex(),
+					MintedNOE:       noetsToNOE(sum.MintedNoets),
+					Brain:           newBrain,
+				})
+			}
+		}
 	}
 	return produced, nil
+}
+
+// SubmitExternalCommit allows ANY external miner (Python/PyTorch/Rust/Go/Agent)
+// to anchor a blind commitment hash before H_commit without revealing weights.
+func (n *DevnetNode) SubmitExternalCommit(minerName string, archHash, weightRoot ncrypto.Hash, nonce [ncrypto.NonceSize]byte) (ncrypto.Hash, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	kp, ok := n.Accounts[minerName]
+	if !ok {
+		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
+	}
+	ep := n.Chain.ActiveEpoch.Epoch
+	tier := n.Chain.Policy.Tier.TierID
+
+	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  kp.Address,
+		Tier:       tier,
+		Epoch:      ep,
+		ArchHash:   archHash,
+		WeightRoot: weightRoot,
+		Nonce:      nonce,
+	})
+	sc, err := ncrypto.SignCommitment(kp, tier, ep, n.Chain.Policy.MinBondNoets, commitHash)
+	if err != nil {
+		return ncrypto.Hash{}, err
+	}
+	tx, err := ledger.NewCommitTx(kp, sc, DefaultBaseFee, n.nextMempoolNonce(kp.Address))
+	if err != nil {
+		return ncrypto.Hash{}, err
+	}
+	if err := n.Chain.SubmitTx(tx); err != nil {
+		return ncrypto.Hash{}, err
+	}
+	return tx.ID(), nil
+}
+
+// SubmitExternalReveal accepts a compiled .noe brain binary trained off-chain
+// (e.g. from PyTorch/Python/CUDA), decodes it, computes its exact SPEC-001
+// Loss_int64 & TraceRoot on the current post-cutoff exam, signs the reveal, and
+// queues it into the active epoch Reveal window!
+func (n *DevnetNode) SubmitExternalReveal(minerName string, brainNOE []byte, nonce [ncrypto.NonceSize]byte) (txID ncrypto.Hash, canaryLoss, fullLoss int64, err error) {
+	brain, err := miner.DecodeBrain(brainNOE)
+	if err != nil {
+		return ncrypto.Hash{}, 0, 0, err
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	kp, ok := n.Accounts[minerName]
+	if !ok {
+		return ncrypto.Hash{}, 0, 0, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
+	}
+	ep := n.Chain.ActiveEpoch.Epoch
+	canary, ok1 := n.CanaryExams[ep]
+	full, ok2 := n.FullExams[ep]
+	if !ok1 || !ok2 {
+		return ncrypto.Hash{}, 0, 0, fmt.Errorf("node: epoch %d post-cutoff exam not finalized yet (advance to H_exam)", ep)
+	}
+
+	cRes, err := evalvm.Evaluate(brain, canary, n.Chain.Policy.Tier)
+	if err != nil {
+		return ncrypto.Hash{}, 0, 0, fmt.Errorf("node: SPEC-001 canary eval rejected brain: %w", err)
+	}
+	fRes, err := evalvm.Evaluate(brain, full, n.Chain.Policy.Tier)
+	if err != nil {
+		return ncrypto.Hash{}, 0, 0, fmt.Errorf("node: SPEC-001 full eval rejected brain: %w", err)
+	}
+
+	rev, err := protocol.SignReveal(kp, n.Chain.Policy.Tier.TierID, ep, brain, nonce, cRes.LossInt64, fRes.LossInt64, fRes.TraceRoot, fRes.StepCheckpoints)
+	if err != nil {
+		return ncrypto.Hash{}, 0, 0, err
+	}
+	tx, err := ledger.NewRevealTx(kp, rev, DefaultBaseFee, n.nextMempoolNonce(kp.Address))
+	if err != nil {
+		return ncrypto.Hash{}, 0, 0, err
+	}
+	if err := n.Chain.SubmitTx(tx); err != nil {
+		return ncrypto.Hash{}, 0, 0, err
+	}
+	return tx.ID(), cRes.LossInt64, fRes.LossInt64, nil
+}
+
+// TrainAndRunEpoch trains a real byte-level SPEC-001 brain off-chain ("unigram",
+// "bigram", "recurrent", or "spam") on TrainCorpus (optionally appended with
+// customText), then runs a COMPLETE 10-block epoch (Commit -> H_exam -> Reveal
+// -> Canary -> Deterministic Eval -> Ratchet & Mint) so users can immediately
+// watch the open superintelligence evolve live!
+func (n *DevnetNode) TrainAndRunEpoch(minerName, archPreset, customText string) (*protocol.EpochSummary, error) {
+	n.mu.RLock()
+	kp, ok := n.Accounts[minerName]
+	if !ok {
+		n.mu.RUnlock()
+		return nil, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
+	}
+	corpus := append([]byte(nil), n.TrainCorpus...)
+	if len(customText) > 0 {
+		corpus = append(corpus, '\n')
+		corpus = append(corpus, []byte(customText)...)
+	}
+	ep := n.Chain.ActiveEpoch.Epoch
+	n.mu.RUnlock()
+
+	// Off-chain unconstrained float64 training -> Q16.16 quantization (outside lock!)
+	var brain *evalvm.Brain
+	switch archPreset {
+	case "unigram":
+		brain = miner.TrainByteUnigram(fmt.Sprintf("ByteM%d-Unigram", ep), corpus, 0.5)
+	case "bigram":
+		brain = miner.TrainByteBigram(fmt.Sprintf("ByteM%d-Bigram", ep), corpus, 1.5)
+	case "recurrent":
+		cfg := miner.DefaultRecurrentConfig()
+		cfg.StateDim = 16
+		cfg.Epochs = 4
+		cfg.LearningRate = 0.4
+		cfg.MaxTrainPos = 24_000
+		brain = miner.TrainByteRecurrentResidual(fmt.Sprintf("ByteM%d-RecurrentStateSpace", ep), corpus, cfg)
+	case "spam":
+		// Anti-correlated garbage byte model (will be slashed at Canary Screening!)
+		badBias := make([]int32, miner.ByteVocabSize)
+		for i := range badBias {
+			badBias[i] = -6 * evalvm.Scale
+		}
+		badBias[255] = 8 * evalvm.Scale // predicts rare byte 0xFF with huge confidence
+		brain = &evalvm.Brain{
+			Name: fmt.Sprintf("Spam-Garbage-Ep%d", ep),
+			Program: &evalvm.Program{
+				VocabSize:    miner.ByteVocabSize,
+				RegisterDims: []uint32{miner.ByteVocabSize},
+				OutputReg:    0,
+				Instructions: []evalvm.Instruction{{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0}},
+			},
+			Weights: &evalvm.Weights{
+				Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: miner.ByteVocabSize, Values: badBias}},
+			},
+		}
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnknownBrain, archPreset)
+	}
+
+	// Ensure we are at the start of a commit window; if currently mid-epoch, finish remaining blocks first
+	n.mu.RLock()
+	curH := n.Chain.Height()
+	_, hCommit, _, _, hFinal := n.Chain.Schedule.Bounds(n.Chain.ActiveEpoch.Epoch)
+	n.mu.RUnlock()
+	if curH >= hCommit {
+		if _, err := n.ProduceBlocks(int(hFinal - curH)); err != nil {
+			return nil, err
+		}
+	}
+
+	// Stage 1: Blind commit before H_commit
+	n.mu.RLock()
+	activeEp := n.Chain.ActiveEpoch.Epoch
+	var hExam, hReveal uint64
+	_, _, hExam, hReveal, hFinal = n.Chain.Schedule.Bounds(activeEp)
+	n.mu.RUnlock()
+
+	nonce := ncrypto.DomainHash("studio-nonce", []byte(fmt.Sprintf("%d:%s:%s:%d", activeEp, minerName, archPreset, time.Now().UnixNano())))
+	if _, err := n.SubmitExternalCommit(minerName, brain.ArchHash(), brain.WeightRoot(), nonce); err != nil {
+		return nil, err
+	}
+
+	// Advance to H_exam so post-cutoff reality exam is causally seeded by blockhash(H_exam)
+	n.mu.RLock()
+	curH = n.Chain.Height()
+	n.mu.RUnlock()
+	if _, err := n.ProduceBlocks(int(hExam - curH)); err != nil {
+		return nil, err
+	}
+
+	// Stage 3: Encode as canonical .noe binary and submit reveal
+	noeBytes, err := miner.EncodeBrain(brain)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, _, err := n.SubmitExternalReveal(minerName, noeBytes, nonce); err != nil {
+		return nil, err
+	}
+
+	// Advance through H_reveal (Canary + Ranking) to H_final (Ratchet + Mint)
+	_ = hReveal
+	_ = kp
+	n.mu.RLock()
+	curH = n.Chain.Height()
+	n.mu.RUnlock()
+	if _, err := n.ProduceBlocks(int(hFinal - curH)); err != nil {
+		return nil, err
+	}
+
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if len(n.Chain.EpochHistory) == 0 {
+		return nil, errors.New("node: epoch did not finalize")
+	}
+	return n.Chain.EpochHistory[len(n.Chain.EpochHistory)-1], nil
 }
 
 // SubmitTransfer creates, signs (ML-DSA-65), and queues a fast-layer transfer.
@@ -154,148 +483,7 @@ func (n *DevnetNode) SubmitTransfer(fromName, toName string, amountNoets uint64)
 	if !ok {
 		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, toName)
 	}
-	nonce := n.nextMempoolNonce(fromKP.Address)
-	tx, err := ledger.NewTransferTx(fromKP, toKP.Address, amountNoets, DefaultBaseFee, nonce)
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		return ncrypto.Hash{}, err
-	}
-	return tx.ID(), nil
-}
-
-// SubmitDemoCommit signs and queues a Stage 1 blind commitment for a named preset brain.
-// Valid presets: "bigram", "recurrent", "spam", "fraud", "tweak".
-func (n *DevnetNode) SubmitDemoCommit(minerName, brainPreset string) (ncrypto.Hash, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	kp, ok := n.Accounts[minerName]
-	if !ok {
-		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
-	}
-	var brain *evalvm.Brain
-	var forge bool
-	switch brainPreset {
-	case "bigram":
-		brain = sim.NewBigramBrain()
-	case "recurrent":
-		brain = sim.NewRecurrentGatedBrain()
-	case "spam":
-		brain = sim.NewSpamGarbageBrain()
-	case "tweak":
-		brain = sim.NewTrivialTweakBrain()
-	case "fraud":
-		brain = sim.NewGenesisUniformBrain()
-		brain.Name = "Forged-Fraud-Claim"
-		forge = true
-	default:
-		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownBrain, brainPreset)
-	}
-
-	ep := n.Chain.ActiveEpoch.Epoch
-	tier := n.Chain.Policy.Tier.TierID
-	nonce := ncrypto.DomainHash("devnet-commit-nonce", []byte(fmt.Sprintf("%d:%s:%s", ep, minerName, brainPreset)))
-	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
-		MinerAddr:  kp.Address,
-		Tier:       tier,
-		Epoch:      ep,
-		ArchHash:   brain.ArchHash(),
-		WeightRoot: brain.WeightRoot(),
-		Nonce:      nonce,
-	})
-	sc, err := ncrypto.SignCommitment(kp, tier, ep, n.Chain.Policy.MinBondNoets, commitHash)
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	tx, err := ledger.NewCommitTx(kp, sc, DefaultBaseFee, n.nextMempoolNonce(kp.Address))
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		return ncrypto.Hash{}, err
-	}
-
-	key := fmt.Sprintf("%d:%s", ep, minerName)
-	n.Pending[key] = &PendingSubmission{
-		MinerName: minerName,
-		Epoch:     ep,
-		Brain:     brain,
-		Nonce:     nonce,
-		ForgeLoss: forge,
-	}
-	return tx.ID(), nil
-}
-
-// SubmitDemoReveal signs and queues a Stage 3 reveal for a miner who committed in this epoch.
-func (n *DevnetNode) SubmitDemoReveal(minerName string) (ncrypto.Hash, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	kp, ok := n.Accounts[minerName]
-	if !ok {
-		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
-	}
-	ep := n.Chain.ActiveEpoch.Epoch
-	key := fmt.Sprintf("%d:%s", ep, minerName)
-	pend, ok := n.Pending[key]
-	if !ok {
-		return ncrypto.Hash{}, fmt.Errorf("node: no pending pre-cutoff commitment for %s in epoch %d", minerName, ep)
-	}
-	canary, ok1 := n.CanaryExams[ep]
-	full, ok2 := n.FullExams[ep]
-	if !ok1 || !ok2 {
-		return ncrypto.Hash{}, fmt.Errorf("node: epoch %d exam not yet finalized (wait until H_exam)", ep)
-	}
-
-	cRes, err := evalvm.Evaluate(pend.Brain, canary, n.Chain.Policy.Tier)
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	fRes, err := evalvm.Evaluate(pend.Brain, full, n.Chain.Policy.Tier)
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-
-	claimedLoss := fRes.LossInt64
-	claimedRoot := fRes.TraceRoot
-	claimedSteps := fRes.StepCheckpoints
-	if pend.ForgeLoss {
-		claimedLoss = 1_500
-		forged := append([]ncrypto.Hash(nil), fRes.StepCheckpoints...)
-		for i := 5; i < len(forged); i++ {
-			forged[i][0] ^= 0xCC
-		}
-		claimedSteps = forged
-		claimedRoot = forged[len(forged)-1]
-	}
-
-	rev, err := protocol.SignReveal(kp, n.Chain.Policy.Tier.TierID, ep, pend.Brain, pend.Nonce, cRes.LossInt64, claimedLoss, claimedRoot, claimedSteps)
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	tx, err := ledger.NewRevealTx(kp, rev, DefaultBaseFee, n.nextMempoolNonce(kp.Address))
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		return ncrypto.Hash{}, err
-	}
-	return tx.ID(), nil
-}
-
-// SubmitDemoChallenge signs and queues a Stage 6 O(log T) bisection fraud challenge.
-func (n *DevnetNode) SubmitDemoChallenge(challengerName string) (ncrypto.Hash, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	kp, ok := n.Accounts[challengerName]
-	if !ok {
-		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, challengerName)
-	}
-	ep := n.Chain.ActiveEpoch.Epoch
-	tx, err := ledger.NewChallengeTx(kp, ep, n.Chain.Policy.Tier.TierID, DefaultBaseFee, n.nextMempoolNonce(kp.Address))
+	tx, err := ledger.NewTransferTx(fromKP, toKP.Address, amountNoets, DefaultBaseFee, n.nextMempoolNonce(fromKP.Address))
 	if err != nil {
 		return ncrypto.Hash{}, err
 	}
