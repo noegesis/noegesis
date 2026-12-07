@@ -40,12 +40,14 @@ noegesis/
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
 ├── ledger/                             # [Phase 0] Fast-layer post-quantum chain, tx mempool & epoch height clock
 ├── p2p/                                # [Phase 0] Zero-dep TCP gossip, .noe brain sync & independent block replay
+├── storage/                            # [Phase 1] Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & Merkle DAS audit
 ├── node/                               # [Phase 0] Living Superintelligence Studio, live inference & open miner HTTP APIs
-├── sdk/python/                         # [Phase 0] Zero-dep Python external miner SDK (.noe exporter + Commit/Reveal)
+├── sdk/python/                         # [Phase 0] Zero-dep Python external miner SDK (.noe exporter, SSM ratchet & HF .safetensors compiler)
 ├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
 ├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
 ├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
 ├── cmd/noegesis-miner/                 # [Phase 0] Real-corpus byte-level PoI trainer & evolution CLI
+├── cmd/noegesis-eval/                  # [Phase 1] Deterministic SPEC-002 .noe & HuggingFace tokenizer.json evaluator CLI
 └── cmd/noegesis-node/                  # [Phase 0] Interactive local devnet server & dashboard (http://127.0.0.1:8090)
 ```
 
