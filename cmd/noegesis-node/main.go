@@ -179,11 +179,82 @@ func runValidatorPubKey(args []string) int {
 	return 0
 }
 
+func runSignRelease(args []string) int {
+	fs := flag.NewFlagSet("sign-release", flag.ContinueOnError)
+	keyFile := fs.String("key", "", "Path to maintainer ML-DSA-65 key file (noegesis-wallet wallet.json or 64-hex seed)")
+	version := fs.String("version", "", "Release semver string without leading 'v' (e.g. 0.8.1)")
+	protoVer := fs.Uint("protocol", uint(p2p.CurrentProtocolVersion), "P2P wire protocol version")
+	minPeer := fs.Uint("min-peer", uint(p2p.DefaultMinPeerVersion), "Minimum compatible peer protocol version")
+	networkID := fs.String("network-id", "noegesis-testnet-1", "Target network ID")
+	releaseURL := fs.String("release-url", "", "Public release URL (e.g. https://github.com/noegesis/noegesis/releases/tag/v0.8.1)")
+	sumsFile := fs.String("sha256sums", "", "Path to SHA256SUMS.txt listing `<64-hex>  <filename>` entries")
+	notes := fs.String("notes", "", "Short release summary")
+	outPath := fs.String("out", "", "Output path for signed JSON manifest (defaults to stdout)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *keyFile == "" || *version == "" || *sumsFile == "" {
+		fmt.Fprintln(os.Stderr, "usage: noegesis-node sign-release -key <wallet.json> -version 0.8.1 -sha256sums SHA256SUMS.txt [-release-url <url>] [-out release-manifest.json]")
+		return 2
+	}
+	kp, err := node.ValidatorKeyFromFile(*keyFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sign-release key error: %v\n", err)
+		return 1
+	}
+	rawSums, err := os.ReadFile(*sumsFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sign-release read %s: %v\n", *sumsFile, err)
+		return 1
+	}
+	sums := make(map[string]string)
+	for _, line := range strings.Split(string(rawSums), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && len(fields[0]) == 64 {
+			sums[filepath.Base(fields[1])] = strings.ToLower(fields[0])
+		}
+	}
+	if len(sums) == 0 {
+		fmt.Fprintf(os.Stderr, "sign-release error: no valid sha256 entries found in %s\n", *sumsFile)
+		return 1
+	}
+	manifest := &node.ReleaseManifest{
+		Version:         strings.TrimPrefix(strings.TrimSpace(*version), "v"),
+		ProtocolVersion: uint32(*protoVer),
+		MinPeerVersion:  uint32(*minPeer),
+		NetworkID:       strings.TrimSpace(*networkID),
+		PublishedUnix:   time.Now().Unix(),
+		ReleaseURL:      strings.TrimSpace(*releaseURL),
+		SHA256Sums:      sums,
+		Notes:           strings.TrimSpace(*notes),
+	}
+	if err := node.SignReleaseManifest(kp, manifest); err != nil {
+		fmt.Fprintf(os.Stderr, "sign-release error: %v\n", err)
+		return 1
+	}
+	raw, _ := json.MarshalIndent(manifest, "", "  ")
+	raw = append(raw, '\n')
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, raw, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "write %s: %v\n", *outPath, err)
+			return 1
+		}
+		fmt.Printf("Signed ReleaseManifest written -> %s\n", *outPath)
+		fmt.Printf("  Version       : v%s (proto v%d, artifacts=%d)\n", manifest.Version, manifest.ProtocolVersion, len(sums))
+		fmt.Printf("  TrustedSigner : %s\n", kp.Address.Hex())
+		return 0
+	}
+	_, _ = os.Stdout.Write(raw)
+	return 0
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "check-update":
 			os.Exit(runCheckUpdate(os.Args[2:]))
+		case "sign-release":
+			os.Exit(runSignRelease(os.Args[2:]))
 		case "genesis":
 			os.Exit(runGenesisCeremony(os.Args[2:]))
 		case "verify-genesis":
