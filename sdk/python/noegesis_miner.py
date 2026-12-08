@@ -84,14 +84,15 @@ WEIGHT_CHUNK_BYTES = 4096
 
 def compute_merkle_root(leaves: List[bytes]) -> bytes:
     if not leaves:
-        return domain_hash("noegesis/v0/merkle-null")
-    level = list(leaves)
+        return domain_hash("noegesis/v0/merkle-empty")
+    level = [domain_hash("noegesis/v0/merkle-leaf", leaf) for leaf in leaves]
     while len(level) > 1:
         nxt = []
         for i in range(0, len(level), 2):
-            left = level[i]
-            right = level[i + 1] if i + 1 < len(level) else left
-            nxt.append(domain_hash("noegesis/v0/merkle-node", left, right))
+            if i + 1 < len(level):
+                nxt.append(domain_hash("noegesis/v0/merkle-node", level[i], level[i + 1]))
+            else:
+                nxt.append(level[i])
         level = nxt
     return level[0]
 

@@ -272,7 +272,7 @@ func AssembleLayer1RealityBundle(
 		seenID[keyID] = true
 		seenContent[item.cHash] = true
 
-		rk := ncrypto.DomainHash(
+		rk := ncrypto.DomainHashFields(
 			DomainLayer1Rank,
 			futureBlockHash[:],
 			[]byte(item.src),
@@ -408,7 +408,7 @@ func AssembleLayer1RealityBundle(
 		binary.BigEndian.PutUint64(sm[8:16], uint64(s.AdmittedBytes))
 		parts = append(parts, []byte(s.Source), []byte(s.ID), s.ContentHash[:], sm[:])
 	}
-	examRoot := ncrypto.DomainHash(DomainLayer1ExamRoot, parts...)
+	examRoot := ncrypto.DomainHashFields(DomainLayer1ExamRoot, parts...)
 
 	return &RealityBundle{
 		Epoch:           epoch,
@@ -499,7 +499,7 @@ func VerifyRealityBundle(b *RealityBundle, policy RealityPolicy) error {
 		binary.BigEndian.PutUint64(sm[8:16], uint64(s.AdmittedBytes))
 		parts = append(parts, []byte(s.Source), []byte(s.ID), s.ContentHash[:], sm[:])
 	}
-	if want := ncrypto.DomainHash(DomainLayer1ExamRoot, parts...); want != b.ExamRoot {
+	if want := ncrypto.DomainHashFields(DomainLayer1ExamRoot, parts...); want != b.ExamRoot {
 		return fmt.Errorf("%w: exam root mismatch", ErrRealityBundleMismatch)
 	}
 	return nil
@@ -593,7 +593,7 @@ func VerifyRealityBundleIntegrity(b *RealityBundle) error {
 		binary.BigEndian.PutUint64(sm[8:16], uint64(s.AdmittedBytes))
 		parts = append(parts, []byte(s.Source), []byte(s.ID), s.ContentHash[:], sm[:])
 	}
-	if want := ncrypto.DomainHash(DomainLayer1ExamRoot, parts...); want != b.ExamRoot {
+	if want := ncrypto.DomainHashFields(DomainLayer1ExamRoot, parts...); want != b.ExamRoot {
 		return fmt.Errorf("%w: exam root mismatch", ErrRealityBundleMismatch)
 	}
 	return nil

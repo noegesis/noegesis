@@ -3,7 +3,7 @@
   "version": "v1",
   "description": "Cross-platform & cross-language (Go/Python/JS) golden vectors for SPEC-006 §6.1 WeightRootV2 covering DENSE_Q16 (exact 4096 B), Q8_B32 (cross-boundary row + short final chunk), and Q4_B32 (cross-boundary row + short final chunk).",
   "value_rule": "val[i] = int32((uint32(seed)*2654435761 + uint32(i)*2246822519) & 0xFFFFFFFF)",
-  "weight_root_v2": "6968c48dc7ac0556fbd7ec40e772c80a24708a52740d297e278159b1a5d25e37",
+  "weight_root_v2": "dbc7dc4fa4ab1dcdf4400454caf923514c3de9605e047038dc4c2e16dc6f1af8",
   "tensors": [
     {
       "id": "dense-q16-exact-4096",
@@ -15,8 +15,8 @@
       "byte_len": 4096,
       "num_chunks": 1,
       "seed": 101,
-      "chunk_root": "329c1b7ee8adf95f524ca1d88b75fdf2ffff9a1a56f3e30cd6078990b0d9bf9a",
-      "tensor_leaf": "63ce283f23282bf679b0d81557d3ec649fedb145b38c2cd3b9df282c53aa45bd"
+      "chunk_root": "1f932e83f04e032b548aba8a078a75d4fd86b2bef756d88218849ef08e7dfe13",
+      "tensor_leaf": "72fe776392ce37a51dfdb330d7d5138d0d5de727a62f21c6cb3494c5b244cef7"
     },
     {
       "id": "q8-b32-cross-boundary-and-short-tail",
@@ -28,8 +28,8 @@
       "byte_len": 9000,
       "num_chunks": 3,
       "seed": 202,
-      "chunk_root": "cce93c19a1b1b84c4e62ef239231ccf3c45131bc9de42bfeeabdc1b014c1f582",
-      "tensor_leaf": "69ec8c5be1b0d9cca084187c5b84b619fc6a07e939cdbe451e85351848e14c27"
+      "chunk_root": "fa4890c66c1d6f1b6e69de8d707cf4b2ac9ff8c4367f4bd2bf44ed1fe11c3524",
+      "tensor_leaf": "6514b55df6d9b7976c6b0d576f93813d206254a86b6677a0e911bca31487c04c"
     },
     {
       "id": "q4-b32-cross-boundary-and-short-tail",
@@ -41,8 +41,8 @@
       "byte_len": 5400,
       "num_chunks": 2,
       "seed": 303,
-      "chunk_root": "31bf7123afa5b62fc650d86870956b68442992c0e6e5767db7720ae4e3d520c2",
-      "tensor_leaf": "f9c1bf27ba0699eba62e16f54fab075a84a3d596a982de37e87671b1fe924227"
+      "chunk_root": "0206be4da916f166ae46d9b7bce3068175ed6dee969d5a1be2fb7bf1a928d165",
+      "tensor_leaf": "2f88c595f12cf095b88e8a5c612a2b01810c97ef4448691bf20f928b22894534"
     }
   ]
 }

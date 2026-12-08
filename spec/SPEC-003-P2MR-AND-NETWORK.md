@@ -10,30 +10,32 @@
 
 ## 1. Cryptographic Conventions, Endianness & Merkle Tree Rules
 
-### 1.1 Domain Separation & Endianness
+### 1.1 Domain Separation, Length-Prefixed Fields & Endianness
 
 All hashes use standard `SHA-256` (32 bytes) with null-terminated domain separation:
 ```text
-DomainHash(domain, p_1, ..., p_k) = SHA256(UTF8(domain) || 0x00 || p_1 || ... || p_k)
+DomainHash(domain, p_1, ..., p_k)       = SHA256(UTF8(domain) || 0x00 || p_1 || ... || p_k)
+DomainHashFields(domain, f_1, ..., f_k) = SHA256(UTF8(domain) || 0x00 || be32(|f_1|) || f_1 || ... || be32(|f_k|) || f_k)
 ```
+- `DomainHash` MUST only be used when all parts have fixed byte widths (or at most the final part is variable-length).
+- `DomainHashFields` MUST be used whenever two or more hashed parts contain variable-length data (such as `DomainLayer1Rank`, `DomainLayer1ExamRoot`, `DomainFairLaunchGenesis`, `tx-equivocation-evidence`, and `Tx.ID()`), preventing field-boundary splicing collisions (`("arxiv","2612.0001") != ("arxiv2612",".0001")`).
 
 **Cross-SPEC Endianness Convention**:
 - **Big-Endian (`be16`, `be32`, `be64`)**: All `SPEC-003` hash preimages, `BlockHeader`, `Tx.signBytes()`, `ReleaseManifest`, `GenesisTicket`, P2P frame length prefixes, and `SPEC-001/002` structural metadata (`idx`, `rows`, `cols`, `step`, `runningMicroNats`, `Exam.Hash()`, `ByteTokenizer.Hash()`).
 - **Little-Endian (`le32`)**: Raw `SPEC-001/002` numeric tensor/register payloads (`WeightTensor.Values` in `LeafHash`, `StateBytes_t`, `Instruction.MinQ16/MaxQ16`, and packed `Q8_B32`/`Q4_B32` blocks).
 
-### 1.2 Binary Merkle Tree (`crypto/merkle.go`) & Odd-Leaf Duplication Analysis (`CVE-2012-2459`)
+### 1.2 Binary Merkle Tree (`crypto/merkle.go`) — RFC 6962 Domain Separation & Odd-Node Promotion
 
-`ComputeMerkleRoot(leaves)` hashes leaf digests directly without re-wrapping:
-- Empty slice (`len == 0`) → `DomainHash("noegesis/v0/merkle-null")`.
-- Non-empty slice → pair `(L, R)` as `DomainHash("noegesis/v0/merkle-node", L || R)`, duplicating the odd trailing node on uneven levels (`R = L`).
+`ComputeMerkleRoot(leaves)` enforces strict leaf/internal-node domain separation and odd-node promotion (eliminating Bitcoin `CVE-2012-2459` trailing-leaf malleability and internal-node second-preimage attacks):
+- Empty slice (`len == 0`) → `DomainHash("noegesis/v0/merkle-empty")`.
+- Leaf wrapping → every input leaf digest `x` is first wrapped via `HashMerkleLeaf(x) = DomainHash("noegesis/v0/merkle-leaf", x)`.
+- Internal pairing → each pair `(L, R)` hashes as `HashMerkleNode(L, R) = DomainHash("noegesis/v0/merkle-node", L || R)`.
+- Odd trailing node → when a level has odd length, the final node is **promoted directly** to the next level without self-duplication (`next[i/2] = level[i]`), and inclusion proofs omit any sibling at promoted levels.
 
-**Security Analysis (CVE-2012-2459-Class Trailing-Leaf Duplication)**:
-Because odd levels duplicate the trailing node, `[A, B, C]` and `[A, B, C, C]` produce the **exact same root** (demonstrated explicitly in `crypto/testdata/spec003_golden_vectors.json`):
-- **Protected callers**:
-  - `P2MR` (`crypto/p2mr.go`) always has a fixed leaf count (`3` leaves) with distinct domain-separated leaf tags (`p2mr-leaf-lattice`, `p2mr-leaf-hash`, `p2mr-leaf-hybrid`).
-  - `WeightRoot` (`evalvm/brain.go:170`) hashes the tensor index `be32(idx)` into every leaf, so appending a duplicate tensor at index `k` yields a *different* leaf hash than index `k-1`.
-  - `TxRoot` (`ledger/chain.go`) validates transaction nonces sequentially during `applyTx`, so a duplicated trailing transaction `[txA, txB, txC, txC]` fails consensus with `ErrInvalidNonce`.
-- **Residual caveat & v8 upgrade**: Generic callers that verify roots without committing leaf count or unique per-leaf indices MUST NOT assume collision resistance against trailing-leaf duplication. New v8 / `SPEC-004` Merkle commitments SHOULD bind `be64(len(leaves))` into the final root (or reject duplicate sibling pairs in inclusion proofs).
+Because leaves use `"noegesis/v0/merkle-leaf"` and internal nodes use `"noegesis/v0/merkle-node"` with odd promotion:
+1. `ComputeMerkleRoot([A, B, C]) != ComputeMerkleRoot([A, B, C, C])` (defeats `CVE-2012-2459` trailing-leaf duplication on `TxRoot`, `WeightRootV2`, `TraceRoot`, and `P2MR`).
+2. `ComputeMerkleRoot([A, B, C, D]) != ComputeMerkleRoot([N(L(A), L(B)), N(L(C), L(D))])` and `ComputeMerkleRoot([A, B, C]) != ComputeMerkleRoot([N(L(A), L(B)), C])` (defeats internal-node second-preimage forgery).
+3. `ComputeMerkleRoot([A]) = HashMerkleLeaf(A) != A`.
 
 ---
 
@@ -82,7 +84,7 @@ Notice the strict distinction between **0-based Merkle Leaf Index (`0, 1, 2`)** 
 AccountAddress = ComputeMerkleRoot([Leaf[index=0], Leaf[index=1], Leaf[index=2]])
 ```
 
-**Canonical Lossless Address Encoding (`crypto/mldsa.go`)**: All addresses serialize losslessly as `noe1_` + 64 lowercase hex chars (69 chars total), accepted by `crypto.ParseAddress` alongside raw 64-hex.
+**Canonical Checksummed Address Encoding (`crypto/bech32m.go`, `crypto/mldsa.go`)**: All 32-byte addresses serialize as **BIP-350 Bech32m** with HRP `"noe"` (`noe1<52-char-data><6-char-checksum>`, 62 chars total). `crypto.ParseAddress`, CLI wallet commands, and node HTTP endpoints strictly require valid Bech32m checksummed addresses and reject unchecksummed legacy `noe1_<64-hex>` or raw 64-char hex strings to prevent silent typo loss of funds.
 
 **Lattice Tripwire (`P2MRPolicy.LatticeTripwireTripped`, crypto-layer)**: When `true`, `P2MRLeafVersion = 1` (Index `0`) is rejected (`ErrLatticeTripwireTripped`), while `P2MRLeafVersion = 2` (Index `1`) and `3` (Index `2`) remain valid.
 
@@ -443,6 +445,6 @@ Per Consensus Invariant #8 (`AGENTS.md §2.8`), HTTP endpoints MUST NEVER sign a
 ## 6. Normative Golden Test Vectors
 
 Independent implementations MUST pass [`crypto/testdata/spec003_golden_vectors.json`](../crypto/testdata/spec003_golden_vectors.json) (locked by `TestSpec003GoldenVectors`):
-- `ComputeMerkleRoot` for empty, 2-leaf, 3-leaf odd-duplication, and 4-leaf collision-equivalence cases.
+- `ComputeMerkleRoot` for empty, 2-leaf, 3-leaf odd-promotion, and 4-leaf duplicated-tail non-collision cases (`ThreeLeafRoot != FourLeafDupRoot`).
 - `P2MR` deterministic derivation from `masterSeed = 0102..20` (`H = 4`) → exact `mldsa_address`, `hash_root`, `p2mr_address`, and `HashOnly` signature verification under `LatticeTripwireTripped = true`.
 - P2P v7 5-byte big-endian frame prefix (`0000000601`).

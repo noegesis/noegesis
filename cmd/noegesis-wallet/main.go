@@ -73,14 +73,49 @@ func loadWallet(path string) (*walletFile, *ncrypto.P2MRAccount, error) {
 }
 
 func saveWallet(path string, wf *walletFile) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(wf, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o600)
+	tmp, err := os.CreateTemp(dir, ".noegesis-wallet-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	if d, derr := os.Open(dir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 var errUsage = errors.New("usage error")
@@ -150,8 +185,8 @@ func printUsage(w io.Writer) {
 Usage:
   noegesis-wallet keygen           [-out ~/.noegesis/wallet.json] [-hash-height 4]
   noegesis-wallet address          [-wallet ~/.noegesis/wallet.json]
-  noegesis-wallet balance          [-node http://127.0.0.1:8090] (-wallet ~/.noegesis/wallet.json | -address noe1_<64-hex>)
-  noegesis-wallet send             [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -to noe1_<64-hex> -amount 10
+  noegesis-wallet balance          [-node http://127.0.0.1:8090] (-wallet ~/.noegesis/wallet.json | -address noe1...)
+  noegesis-wallet send             [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -to noe1... -amount 10
   noegesis-wallet stake            [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -amount 100
   noegesis-wallet unstake          [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -amount 100
   noegesis-wallet devnet-key       -name <label> -out <demo-wallet.json>
@@ -159,12 +194,12 @@ Usage:
   noegesis-wallet commit           [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
   noegesis-wallet reveal           [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -brain model.noe -nonce <64hex> [-json]
   noegesis-wallet sign-p2mr        [-wallet ~/.noegesis/wallet.json] [-leaf lattice|hash|hybrid] -msg "text" [-out sig.json]
-  noegesis-wallet verify-p2mr      -address noe1_<64-hex> -msg "text" -sig sig.json [-tripwire]
+  noegesis-wallet verify-p2mr      -address noe1... -msg "text" -sig sig.json [-tripwire]
   noegesis-wallet version
 
 Notes:
   - All transfers, stakes, commits, and reveals are signed locally with your ML-DSA-65 wallet and submitted to POST /api/tx/submit (zero custodial node signing on devnet, testnet, or mainnet).
-  - Testnet and mainnet use canonical noe1_<64-hex> addresses only; use 'devnet-key' to export deterministic demo wallets for local -network devnet.`)
+  - Addresses use BIP-350 Bech32m checksummed noe1... encoding (62 chars); unchecksummed hex is rejected. Use 'devnet-key' to export deterministic demo wallets for local -network devnet.`)
 }
 
 func cmdKeygen(args []string, stdout io.Writer) error {
@@ -194,6 +229,11 @@ func cmdKeygen(args []string, stdout io.Writer) error {
 		MLDSAAddress:    acc.LatticeKey.Address.String(),
 		MLDSAAddressHex: acc.LatticeKey.Address.Hex(),
 	}
+	unlock, err := lockWalletFile(*out)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := saveWallet(*out, wf); err != nil {
 		return err
 	}
@@ -234,6 +274,11 @@ func cmdDevnetKey(args []string, stdout io.Writer) error {
 		MLDSAAddress:    acc.LatticeKey.Address.String(),
 		MLDSAAddressHex: acc.LatticeKey.Address.Hex(),
 	}
+	unlock, err := lockWalletFile(*out)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := saveWallet(*out, wf); err != nil {
 		return err
 	}
@@ -269,7 +314,7 @@ func cmdBalance(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("balance", flag.ContinueOnError)
 	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
 	name := fs.String("name", "", "Devnet-only named demo account (invalid on testnet/mainnet)")
-	addr := fs.String("address", "", "Account address (noe1_... or 64-hex)")
+	addr := fs.String("address", "", "Checksummed Bech32m account address (noe1...)")
 	walletPath := fs.String("wallet", "", "Optional wallet JSON file to query its ML-DSA address")
 	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
@@ -279,13 +324,17 @@ func cmdBalance(args []string, stdout io.Writer) error {
 	if *name != "" {
 		q.Set("name", *name)
 	} else if *addr != "" {
-		q.Set("address", *addr)
+		parsed, err := ncrypto.ParseAddress(*addr)
+		if err != nil {
+			return fmt.Errorf("-address must be a valid Bech32m noe1... address: %w", err)
+		}
+		q.Set("address", parsed.String())
 	} else if *walletPath != "" {
-		wf, _, err := loadWallet(*walletPath)
+		_, acc, err := loadWallet(*walletPath)
 		if err != nil {
 			return err
 		}
-		q.Set("address", wf.MLDSAAddressHex)
+		q.Set("address", acc.LatticeKey.Address.String())
 	} else {
 		return errors.New("specify -name, -address, or -wallet")
 	}
@@ -382,14 +431,14 @@ func cmdSend(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
 	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file for client-side signing (works on devnet/testnet/mainnet)")
-	to := fs.String("to", "", "Recipient address (noe1_<64-hex> or 64-hex)")
+	to := fs.String("to", "", "Recipient Bech32m checksummed address (noe1...)")
 	amount := fs.Float64("amount", 0, "Amount in NOE")
 	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (default 1000 = 0.00001 NOE)")
 	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	if *to == "" || *amount <= 0 {
-		return errors.New("specify -wallet <wallet.json>, -to <noe1_...|64-hex>, and positive -amount")
+		return errors.New("specify -wallet <wallet.json>, -to <noe1...>, and positive -amount")
 	}
 	if *walletPath == "" {
 		return errors.New("specify -wallet <wallet.json> for client-side signing (custodial /api/tx/transfer was removed per Consensus Invariant #8; use `noegesis-wallet devnet-key -name Alice -out /tmp/alice.json` on devnet)")
@@ -400,7 +449,7 @@ func cmdSend(args []string, stdout io.Writer) error {
 	}
 	toAddr, err := ncrypto.ParseAddress(*to)
 	if err != nil {
-		return fmt.Errorf("-to must be a canonical noe1_<64-hex> or 64-hex address: %w", err)
+		return fmt.Errorf("-to must be a valid Bech32m noe1... address: %w", err)
 	}
 	_, _, nonce, err := queryAccountState(*nodeURL, acc.LatticeKey.Address.String())
 	if err != nil {
@@ -838,6 +887,12 @@ func cmdSignP2MR(args []string, stdout io.Writer) error {
 		return fmt.Errorf("invalid -leaf %q (want lattice|hash|hybrid)", *leafStr)
 	}
 
+	unlock, err := lockWalletFile(*walletPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	wf, acc, err := loadWallet(*walletPath)
 	if err != nil {
 		return err
@@ -846,7 +901,7 @@ func cmdSignP2MR(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// Persist updated stateful WOTS+ slot index if hash or hybrid leaf was used
+	// Persist updated stateful WOTS+ slot index atomically under flock BEFORE returning signature.
 	if leaf == ncrypto.P2MRLeafHashOnly || leaf == ncrypto.P2MRLeafHybrid {
 		usedIdx := wf.HashNextIndex
 		wf.HashNextIndex = acc.HashKey.NextIndex
@@ -887,7 +942,7 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 	}
 	addr, err := ncrypto.ParseAddress(*addrHex)
 	if err != nil {
-		return errors.New("specify canonical noe1_<64-hex> or 64-hex -address")
+		return fmt.Errorf("specify valid Bech32m noe1... -address: %w", err)
 	}
 
 	raw, err := os.ReadFile(*sigPath)

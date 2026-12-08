@@ -49,7 +49,7 @@ func runCheckUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check-update", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	manifestSrc := fs.String("manifest", "", "Path or https:// URL to ML-DSA-65 signed release manifest JSON")
-	trustedCSV := fs.String("trusted-signer", "", "Comma-separated canonical noe1_<64-hex> or 64-char hex trusted maintainer address(es)")
+	trustedCSV := fs.String("trusted-signer", "", "Comma-separated Bech32m checksummed noe1... trusted maintainer address(es)")
 	verifyFile := fs.String("verify-file", "", "Optional local downloaded binary path to verify against signed sha256sums")
 	artifactName := fs.String("artifact", "", "Artifact key inside sha256sums (defaults to basename of -verify-file)")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
@@ -60,7 +60,7 @@ func runCheckUpdate(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *manifestSrc == "" || *trustedCSV == "" {
-		fmt.Fprintln(stderr, "usage: noegesis-node check-update -manifest <path-or-url> -trusted-signer <noe1_64hex|64-hex> [-verify-file <binary>]")
+		fmt.Fprintln(stderr, "usage: noegesis-node check-update -manifest <path-or-url> -trusted-signer <noe1...> [-verify-file <binary>]")
 		return 2
 	}
 
@@ -72,7 +72,7 @@ func runCheckUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 		addr, err := ncrypto.ParseAddress(raw)
 		if err != nil {
-			fmt.Fprintf(stderr, "invalid trusted-signer address %q (expected noe1_<64-hex> or 64-char hex)\n", raw)
+			fmt.Fprintf(stderr, "invalid trusted-signer address %q (expected Bech32m checksummed noe1...): %v\n", raw, err)
 			return 2
 		}
 		trusted = append(trusted, addr)

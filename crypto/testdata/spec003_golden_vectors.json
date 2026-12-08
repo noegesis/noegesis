@@ -5,16 +5,16 @@
   "merkle": {
     "leaves_utf8": ["leaf-0", "leaf-1", "leaf-2"],
     "empty_root": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
-    "two_leaf_root": "f86a56e3ca40e70cdd590841068324e053daac6d6d3c39cd17e2f2d43e939870",
-    "three_leaf_root": "a75d2a75a886f18af15f28e99b81b61f11684ecfbe1cf7ffc46b97fe10da4510",
-    "four_leaf_dup_root": "a75d2a75a886f18af15f28e99b81b61f11684ecfbe1cf7ffc46b97fe10da4510"
+    "two_leaf_root": "b56924cd1a8cd64189279d90c2f3221bb5220d439b1ef2fa85ed6871407b7b66",
+    "three_leaf_root": "d3c8dc080825b2f20c71c5bf6832d62e69521102b5ce56f2f088dd9f6e4ebc58",
+    "four_leaf_dup_root": "b09be3a9d3f590fd78e15fdcc7e3ed6c35bc62cbd4d1a4d5bee56db6bd094441"
   },
   "p2mr": {
     "master_seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
     "hash_tree_height": 4,
-    "expected_mldsa_address": "noe1_e2bc50c83f713a24b06a2a0d70655a3bf03a66df8b3725ad4c09afbe83e811a6",
-    "expected_hash_root": "05101aaceaff21609f71b2f1e6fec164154930be83c295f79bbf960dbf998d7a",
-    "expected_p2mr_address": "noe1_22cbf717155dddaf80d65c03b335734172f8f14474222b310dbd59dd255fe8b7",
+    "expected_mldsa_address": "noe1u279pjplwyazfvr29gxhqe2680cr5ekl3vmjtt2vpxhmaqlgzxnqkqcvzn",
+    "expected_hash_root": "10b64c6ab955a3bbe025e389170351b1ba7e461a455cc4aed80e09aabd58d33a",
+    "expected_p2mr_address": "noe1r9s5mhhjyc2s673gk4zmflqf08x2z9n4qc70ce68fqjuccu5x2tq9cqput",
     "hash_only_sign_msg": "noegesis-spec003-vector",
     "expected_hash_sig_leaf_index": 0
   },

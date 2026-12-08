@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math/bits"
 	"runtime"
 	"sync"
 
@@ -353,26 +352,54 @@ func (b *Brain) OpenRows(tensorIdx, rowStart, rowCount uint32) (*RowOpening, err
 	return b.Weights.OpenRows(tensorIdx, rowStart, rowCount)
 }
 
-func merkleTreeDepth(numLeaves uint64) int {
-	if numLeaves <= 1 {
-		return 0
-	}
-	return bits.Len64(numLeaves - 1)
-}
-
-func reconstructMerkleRoot(leaf ncrypto.Hash, proof *ncrypto.MerkleProof, expectedIndex uint64, expectedDepth int) (ncrypto.Hash, error) {
+func reconstructMerkleRoot(leaf ncrypto.Hash, proof *ncrypto.MerkleProof, expectedIndex uint64, numLeaves uint64) (ncrypto.Hash, error) {
 	if proof == nil || len(proof.Siblings) != len(proof.IsRight) {
 		return ncrypto.Hash{}, fmt.Errorf("%w: malformed merkle proof", ErrInvalidRowOpening)
 	}
 	if proof.Index < 0 || uint64(proof.Index) != expectedIndex {
 		return ncrypto.Hash{}, fmt.Errorf("%w: proof index %d != expected %d", ErrInvalidRowOpening, proof.Index, expectedIndex)
 	}
-	if expectedDepth >= 0 && len(proof.Siblings) != expectedDepth {
-		return ncrypto.Hash{}, fmt.Errorf("%w: proof depth %d != expected %d", ErrInvalidRowOpening, len(proof.Siblings), expectedDepth)
-	}
+	cur := ncrypto.HashMerkleLeaf(leaf)
 	idx := expectedIndex
-	cur := leaf
+	if numLeaves > 0 {
+		if expectedIndex >= numLeaves {
+			return ncrypto.Hash{}, fmt.Errorf("%w: proof index %d >= numLeaves %d", ErrInvalidRowOpening, expectedIndex, numLeaves)
+		}
+		n := numLeaves
+		step := 0
+		for n > 1 {
+			if (idx&1) == 0 && idx+1 == n {
+				// Odd trailing node promoted without a sibling.
+			} else {
+				if step >= len(proof.Siblings) {
+					return ncrypto.Hash{}, fmt.Errorf("%w: proof truncated at step %d", ErrInvalidRowOpening, step)
+				}
+				wantRight := (idx & 1) == 0
+				if proof.IsRight[step] != wantRight {
+					return ncrypto.Hash{}, fmt.Errorf("%w: proof direction mismatch at step %d", ErrInvalidRowOpening, step)
+				}
+				if proof.IsRight[step] {
+					cur = ncrypto.HashMerkleNode(cur, proof.Siblings[step])
+				} else {
+					cur = ncrypto.HashMerkleNode(proof.Siblings[step], cur)
+				}
+				step++
+			}
+			n = (n + 1) / 2
+			idx >>= 1
+		}
+		if step != len(proof.Siblings) {
+			return ncrypto.Hash{}, fmt.Errorf("%w: proof length %d != expected %d", ErrInvalidRowOpening, len(proof.Siblings), step)
+		}
+		return cur, nil
+	}
+
+	// Unbounded leaf-count verification under odd-node promotion: any skipped
+	// promoted level shifts a trailing 0-bit out of idx before a left-sibling step.
 	for i := range proof.Siblings {
+		for !proof.IsRight[i] && (idx&1) == 0 && idx > 0 {
+			idx >>= 1
+		}
 		wantRight := (idx & 1) == 0
 		if proof.IsRight[i] != wantRight {
 			return ncrypto.Hash{}, fmt.Errorf("%w: proof direction mismatch at level %d", ErrInvalidRowOpening, i)
@@ -383,6 +410,9 @@ func reconstructMerkleRoot(leaf ncrypto.Hash, proof *ncrypto.MerkleProof, expect
 			cur = ncrypto.HashMerkleNode(proof.Siblings[i], cur)
 		}
 		idx >>= 1
+	}
+	if idx != 0 {
+		return ncrypto.Hash{}, fmt.Errorf("%w: proof too short for index %d", ErrInvalidRowOpening, expectedIndex)
 	}
 	return cur, nil
 }
@@ -427,12 +457,12 @@ func VerifyChunkOpening(
 		return fmt.Errorf("%w: chunk %d byte len %d != expected %d", ErrInvalidRowOpening, chunk.ChunkIndex, len(chunk.Data), wantLen)
 	}
 	chunkLeaf := HashWeightChunk(chunk.ChunkIndex, chunk.Data)
-	chunkRoot, err := reconstructMerkleRoot(chunkLeaf, chunk.Proof, chunk.ChunkIndex, merkleTreeDepth(numChunks))
+	chunkRoot, err := reconstructMerkleRoot(chunkLeaf, chunk.Proof, chunk.ChunkIndex, numChunks)
 	if err != nil {
 		return err
 	}
 	tensorLeaf := ComputeTensorLeaf(fields, chunkRoot)
-	root, err := reconstructMerkleRoot(tensorLeaf, tensorProof, uint64(fields.Index), -1)
+	root, err := reconstructMerkleRoot(tensorLeaf, tensorProof, uint64(fields.Index), 0)
 	if err != nil {
 		return err
 	}
@@ -470,7 +500,6 @@ func VerifyRowOpening(
 		return nil, fmt.Errorf("%w: got %d chunks, want %d covering [%d..%d]", ErrInvalidRowOpening, len(chunks), wantCount, firstChunk, lastChunk)
 	}
 
-	depth := merkleTreeDepth(numChunks)
 	var chunkRoot ncrypto.Hash
 	for i, ch := range chunks {
 		wantIdx := firstChunk + uint64(i)
@@ -482,7 +511,7 @@ func VerifyRowOpening(
 			return nil, fmt.Errorf("%w: chunk %d len %d != expected %d", ErrInvalidRowOpening, wantIdx, len(ch.Data), wantLen)
 		}
 		leaf := HashWeightChunk(wantIdx, ch.Data)
-		derivedRoot, err := reconstructMerkleRoot(leaf, ch.Proof, wantIdx, depth)
+		derivedRoot, err := reconstructMerkleRoot(leaf, ch.Proof, wantIdx, numChunks)
 		if err != nil {
 			return nil, err
 		}
@@ -494,7 +523,7 @@ func VerifyRowOpening(
 	}
 
 	tensorLeaf := ComputeTensorLeaf(fields, chunkRoot)
-	derivedWeightRoot, err := reconstructMerkleRoot(tensorLeaf, tensorProof, uint64(fields.Index), -1)
+	derivedWeightRoot, err := reconstructMerkleRoot(tensorLeaf, tensorProof, uint64(fields.Index), 0)
 	if err != nil {
 		return nil, err
 	}

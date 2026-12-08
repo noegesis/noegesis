@@ -209,7 +209,7 @@ func (tx *Tx) payloadHash() ncrypto.Hash {
 		var rBuf [4]byte
 		binary.BigEndian.PutUint64(hBuf[:], tx.Evidence.Height)
 		binary.BigEndian.PutUint32(rBuf[:], tx.Evidence.Round)
-		return ncrypto.DomainHash(
+		return ncrypto.DomainHashFields(
 			"noegesis/v0/tx-equivocation-evidence",
 			tx.Evidence.GenesisHash[:],
 			hBuf[:],
@@ -242,7 +242,7 @@ func (tx *Tx) signBytes() []byte {
 
 // ID returns the canonical 32-byte SHA-256 transaction hash.
 func (tx *Tx) ID() ncrypto.Hash {
-	return ncrypto.DomainHash(DomainTx, tx.signBytes(), tx.Signature)
+	return ncrypto.DomainHashFields(DomainTx, tx.signBytes(), tx.Signature)
 }
 
 func signTx(kp *ncrypto.KeyPair, tx *Tx) (*Tx, error) {

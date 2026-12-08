@@ -61,6 +61,9 @@ func TestSpec003GoldenVectors(t *testing.T) {
 	if got := ComputeMerkleRoot(dup4).Hex(); got != vf.Merkle.FourLeafDupRoot {
 		t.Fatalf("4-leaf dup merkle root = %s, want %s", got, vf.Merkle.FourLeafDupRoot)
 	}
+	if vf.Merkle.ThreeLeafRoot == vf.Merkle.FourLeafDupRoot {
+		t.Fatalf("SPEC-003 §1.2 violation: 3-leaf root must differ from 4-leaf duplicated-tail root")
+	}
 
 	seedBytes, err := hex.DecodeString(vf.P2MR.MasterSeedHex)
 	if err != nil || len(seedBytes) != 32 {

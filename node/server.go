@@ -566,29 +566,23 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 			found = true
 		}
 	} else if qAddr != "" {
-		if parsed, err := ncrypto.ParseAddress(qAddr); err == nil {
-			addr = parsed
-			label = addr.String()
-			for name, a := range n.AccountAddrs {
-				if a == parsed {
-					label = name
-					break
-				}
-			}
-			found = true
-		} else {
-			for name, a := range n.AccountAddrs {
-				if a.Short() == qAddr {
-					addr = a
-					label = name
-					found = true
-					break
-				}
+		parsed, err := ncrypto.ParseAddress(qAddr)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid checksummed address (expected Bech32m noe1...): %w", err))
+			return
+		}
+		addr = parsed
+		label = addr.String()
+		for name, a := range n.AccountAddrs {
+			if a == parsed {
+				label = name
+				break
 			}
 		}
+		found = true
 	}
 	if !found {
-		writeErr(w, http.StatusNotFound, errors.New("specify ?name=<account> or ?address=<noe1_...|64-hex>"))
+		writeErr(w, http.StatusNotFound, errors.New("specify ?name=<account> or ?address=<noe1...> (Bech32m checksummed)"))
 		return
 	}
 

@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -39,8 +41,15 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(wf.MLDSAAddress) != 69 || !strings.HasPrefix(wf.MLDSAAddress, "noe1_") {
-		t.Fatalf("expected full canonical noe1_<64-hex> MLDSAAddress, got %q", wf.MLDSAAddress)
+	if len(wf.MLDSAAddress) != 62 || !strings.HasPrefix(wf.MLDSAAddress, "noe1") {
+		t.Fatalf("expected canonical 62-char Bech32m noe1... MLDSAAddress, got %q (len=%d)", wf.MLDSAAddress, len(wf.MLDSAAddress))
+	}
+	if _, err := ncrypto.ParseAddress(wf.MLDSAAddress); err != nil {
+		t.Fatalf("MLDSAAddress failed ParseAddress: %v", err)
+	}
+	// Legacy raw hex address must be rejected by verify-p2mr and send!
+	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddressHex, "-msg", "x", "-sig", sigLat}, &out, &errBuf); err == nil {
+		t.Fatalf("expected unchecksummed hex address to be rejected by verify-p2mr")
 	}
 
 	// 2. Sign with Lattice leaf & Pure SHA-256 Hash leaf, then verify normal vs -tripwire!
@@ -54,13 +63,13 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 		t.Fatalf("sign-p2mr hash failed: %v", err)
 	}
 
-	// Normal mode: lattice verifies (accepts canonical noe1_<64-hex> address!)
+	// Normal mode: lattice verifies (accepts canonical Bech32m noe1... address!)
 	out.Reset()
 	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigLat}, &out, &errBuf); err != nil {
 		t.Fatalf("verify-p2mr lattice failed: %v", err)
 	}
 	// Tripwire mode: lattice MUST fail, pure SHA-256 hash MUST succeed!
-	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddressHex, "-msg", msg, "-sig", sigLat, "-tripwire"}, &out, &errBuf); err == nil {
+	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigLat, "-tripwire"}, &out, &errBuf); err == nil {
 		t.Fatalf("expected lattice leaf to fail under -tripwire")
 	}
 	out.Reset()
@@ -259,8 +268,8 @@ func TestWalletCLIConventionsAndUsageExamples(t *testing.T) {
 	if strings.Contains(usage, "Alice") || strings.Contains(usage, "VerifierBob") {
 		t.Fatalf("wallet usage should not use devnet named demo accounts:\n%s", usage)
 	}
-	if !strings.Contains(usage, "noe1_<64-hex>") {
-		t.Fatalf("expected canonical noe1_<64-hex> example in usage:\n%s", usage)
+	if !strings.Contains(usage, "noe1...") {
+		t.Fatalf("expected canonical Bech32m noe1... example in usage:\n%s", usage)
 	}
 
 	// Top-level -h and subcommand -h -> nil error (exit 0)
@@ -275,5 +284,65 @@ func TestWalletCLIConventionsAndUsageExamples(t *testing.T) {
 		if err := run([]string{sub, "-h"}, &out, &errBuf); err != nil {
 			t.Fatalf("%s -h returned error: %v", sub, err)
 		}
+	}
+}
+
+func TestSignP2MRConcurrentNoWOTSSlotReuse(t *testing.T) {
+	dir := t.TempDir()
+	wPath := filepath.Join(dir, "concurrent-wallet.json")
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"keygen", "-out", wPath, "-hash-height", "4"}, &out, &errBuf); err != nil {
+		t.Fatalf("keygen failed: %v", err)
+	}
+
+	const workers = 8
+	sigPaths := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		sigPaths[i] = filepath.Join(dir, fmt.Sprintf("sig-%d.json", i))
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			var lo, le bytes.Buffer
+			errs[idx] = run([]string{
+				"sign-p2mr",
+				"-wallet", wPath,
+				"-leaf", "hash",
+				"-msg", fmt.Sprintf("concurrent-msg-%d", idx),
+				"-out", sigPaths[idx],
+			}, &lo, &le)
+		}(i)
+	}
+	wg.Wait()
+
+	seenSlots := make(map[uint32]bool, workers)
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d sign-p2mr failed: %v", i, errs[i])
+		}
+		raw, err := os.ReadFile(sigPaths[i])
+		if err != nil {
+			t.Fatalf("read sig %d: %v", i, err)
+		}
+		var sig ncrypto.P2MRSignature
+		if err := json.Unmarshal(raw, &sig); err != nil {
+			t.Fatalf("unmarshal sig %d: %v", i, err)
+		}
+		if sig.HashSig == nil {
+			t.Fatalf("worker %d missing HashSig", i)
+		}
+		if seenSlots[sig.HashSig.LeafIndex] {
+			t.Fatalf("CRITICAL WOTS+ SLOT REUSE under concurrency: leaf index %d signed twice!", sig.HashSig.LeafIndex)
+		}
+		seenSlots[sig.HashSig.LeafIndex] = true
+	}
+
+	wf, _, err := loadWallet(wPath)
+	if err != nil {
+		t.Fatalf("wallet corrupted after concurrent sign-p2mr: %v", err)
+	}
+	if wf.HashNextIndex != workers {
+		t.Fatalf("HashNextIndex = %d, want %d", wf.HashNextIndex, workers)
 	}
 }

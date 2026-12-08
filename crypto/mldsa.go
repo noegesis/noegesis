@@ -6,10 +6,10 @@ package crypto
 import (
 	"crypto/mldsa"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 const (
@@ -26,6 +26,7 @@ const (
 	DomainCommitTx   = "noegesis/v0/commit-tx"
 	DomainRevealTx   = "noegesis/v0/reveal-tx"
 	DomainChallenge  = "noegesis/v0/challenge-tx"
+	DomainMerkleLeaf = "noegesis/v0/merkle-leaf"
 	DomainMerkleNode = "noegesis/v0/merkle-node"
 	DomainMerkleNull = "noegesis/v0/merkle-empty"
 
@@ -74,37 +75,70 @@ func (a Address) Hex() string {
 	return hex.EncodeToString(a[:])
 }
 
-// Short returns a compact 12-hex-char display abbreviation prefixed with "noe1_".
+// Short returns a compact human-readable abbreviation of the Bech32m address.
 // Do NOT display Short() as a canonical/copyable address; use String() instead.
 func (a Address) Short() string {
-	return "noe1_" + hex.EncodeToString(a[:6])
+	s := a.String()
+	return s[:12] + "..." + s[len(s)-6:]
 }
 
-// String returns the canonical, lossless full address ("noe1_" + 64 lowercase hex chars).
+// String returns the canonical BIP-350 Bech32m checksummed address ("noe1...", 62 chars).
 func (a Address) String() string {
-	return "noe1_" + hex.EncodeToString(a[:])
+	s, err := EncodeBech32m(AddressHRP, a[:])
+	if err != nil {
+		panic(err)
+	}
+	return s
 }
 
-// ParseAddress parses either canonical "noe1_<64-hex>" or raw 64-char hex.
+// ParseAddress strictly parses a BIP-350 Bech32m checksummed Noegesis address
+// ("noe1...", 62 chars). Legacy unchecksummed "noe1_<64-hex>" and raw 64-char
+// hex strings are rejected to prevent silent typo loss of funds.
 func ParseAddress(s string) (Address, error) {
 	var a Address
-	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "noe1_")
-	b, err := hex.DecodeString(clean)
-	if err != nil || len(b) != len(a) {
-		return a, fmt.Errorf("crypto: invalid address %q (expected noe1_<64-hex> or 64-char hex)", s)
+	hrp, raw, err := DecodeBech32m(s)
+	if err != nil {
+		return a, fmt.Errorf("crypto: invalid address %q: %w", s, err)
 	}
-	copy(a[:], b)
+	if hrp != AddressHRP || len(raw) != len(a) {
+		return a, fmt.Errorf("crypto: invalid address %q: %w (expected %s1... 32-byte Bech32m)", s, ErrInvalidAddress, AddressHRP)
+	}
+	copy(a[:], raw)
 	return a, nil
 }
 
-// DomainHash computes SHA256(domain || parts...) with length-unambiguous
-// domain separation (null-byte terminated domain label).
+// DomainHash computes SHA256(domain || 0x00 || parts...).
+// WARNING: parts are concatenated directly without per-part length prefixes.
+// Only use DomainHash when all parts have fixed length or at most the final
+// part is variable-length; use DomainHashFields whenever two or more parts
+// include variable-length data.
 func DomainHash(domain string, parts ...[]byte) Hash {
 	h := sha256.New()
 	h.Write([]byte(domain))
 	h.Write([]byte{0})
 	for _, p := range parts {
 		h.Write(p)
+	}
+	var out Hash
+	h.Sum(out[:0])
+	return out
+}
+
+// DomainHashFields computes an injection-free, length-prefixed domain-separated
+// SHA-256 hash:
+//
+//	SHA256(domain || 0x00 || be32(len(f_0)) || f_0 || ... || be32(len(f_{k-1})) || f_{k-1})
+//
+// This guarantees DomainHashFields(d, "arxiv", "2612.0001") != DomainHashFields(d, "arxiv2612", ".0001").
+func DomainHashFields(domain string, fields ...[]byte) Hash {
+	h := sha256.New()
+	h.Write([]byte(domain))
+	h.Write([]byte{0})
+	var lenBuf [4]byte
+	for _, f := range fields {
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(f)))
+		h.Write(lenBuf[:])
+		h.Write(f)
 	}
 	var out Hash
 	h.Sum(out[:0])

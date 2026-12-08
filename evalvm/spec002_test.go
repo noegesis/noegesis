@@ -210,7 +210,7 @@ func TestSPEC002BytecodeBrainExecutionAndBisection(t *testing.T) {
 		wantLoss      int64  = 1386235
 		wantGas       uint64 = 597
 		wantArchHash         = "1a3fbea7b46a3b3cb6844ebb7939dd72dd411b312fbcdead16cc7d56c6f0de4e"
-		wantTraceRoot        = "da654ebaf81953a25cd8c994869073b3f06b4943010f568ff1f22850ee92418c"
+		wantTraceRoot        = "7a4701f3b3b9efce57659c0ebaf6e5a9e5b6d2c4d2f1247d37f2f2a996790f57"
 	)
 	if res.LossInt64 != wantLoss || res.GasPerToken != wantGas {
 		t.Fatalf("SPEC-002 full brain golden mismatch: got (loss=%d, gas=%d), want (%d, %d)",
@@ -380,7 +380,7 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 	const (
 		wantLoss      int64  = 1288196
 		wantGas       uint64 = 1937
-		wantTraceRoot        = "be189d33b3fbe8b7b5add0c398676368d76cddc9ef0bb41d776dae430ac111ce"
+		wantTraceRoot        = "18eae1b75e6d4f8211100887af7abf373857350321f1c81b04b675614f2d631c"
 	)
 	if res.LossInt64 != wantLoss || res.GasPerToken != wantGas || res.TraceRoot.Hex() != wantTraceRoot {
 		t.Fatalf("SPEC-002 Llama+KV+RoPE+MoE golden mismatch: got (loss=%d gas=%d trace=%s)",

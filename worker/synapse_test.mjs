@@ -306,9 +306,9 @@ test("SPEC-006 §6.1: site/vm.js WeightRootV2 matches Go/Python golden vectors a
 
   // All 3 V2 site/brains/*.noe decode cleanly and match exact expected WeightRootV2
   const expected = {
-    "gen0.noe": "f00d96f5b51edbbcb8910860007137c2473e05ae2888cf0957348a9843db88e6",
-    "gen1.noe": "83c4a925961127ff14df86bc600db14ce630d8a9057a7be40607ad26b5ba052c",
-    "gen2.noe": "52a6f680094ec37fed454e2f5136344632ee170e6efbb2b94fb7a697f2b11e6d",
+    "gen0.noe": "fd56ec725d24483fae6af0a9db4004db6a5815ff18fb28786c9d8874dd2ac651",
+    "gen1.noe": "e2023ac5774b8f248ae2044d983277fbed402ee4baad2803a914442586ca36f8",
+    "gen2.noe": "589bd61b211025a92eb9a35060d952b817ded441331e524cfff34730d555e252",
   };
   for (const [fn, wantWRoot] of Object.entries(expected)) {
     const raw = fs.readFileSync(path.join(repoRoot, "site", "brains", fn));

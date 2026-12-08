@@ -284,7 +284,9 @@ func TestFabricatedRealityBundleRejected(t *testing.T) {
 	// Same real IDs & content, but spoofed PublishedUnix -> rejected.
 	spoofedTime := make([]RealityArtifact, len(observed))
 	copy(spoofedTime, observed)
-	spoofedTime[0].PublishedUnix += 999
+	for i := range spoofedTime {
+		spoofedTime[i].PublishedUnix += 999
+	}
 	spoofedTimeBundle, err := AssembleLayer1RealityBundle(99, futureBH, spoofedTime, policy)
 	if err != nil {
 		t.Fatalf("assemble spoofedTime bundle: %v", err)

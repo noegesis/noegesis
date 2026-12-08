@@ -148,8 +148,21 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	if subBootOut["sender"] != firstAddr {
 		t.Fatalf("expected sender %s, got %+v", firstAddr, subBootOut)
 	}
-	if len(firstAddr) != 69 || !strings.HasPrefix(firstAddr, "noe1_") {
-		t.Fatalf("expected canonical full noe1_<64-hex> address (len=69), got %q (len=%d)", firstAddr, len(firstAddr))
+	if len(firstAddr) != 62 || !strings.HasPrefix(firstAddr, "noe1") {
+		t.Fatalf("expected canonical Bech32m noe1... address (len=62), got %q (len=%d)", firstAddr, len(firstAddr))
+	}
+	// Typo in last char of Bech32m address MUST be rejected by /api/balance with HTTP 400!
+	typoAddr := firstAddr[:len(firstAddr)-1] + "q"
+	if firstAddr[len(firstAddr)-1] == 'q' {
+		typoAddr = firstAddr[:len(firstAddr)-1] + "p"
+	}
+	typoResp, err := http.Get(srv.URL + "/api/balance?address=" + typoAddr)
+	if err != nil {
+		t.Fatalf("GET /api/balance typo: %v", err)
+	}
+	typoResp.Body.Close()
+	if typoResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for checksum-typo address %q, got %d", typoAddr, typoResp.StatusCode)
 	}
 
 	// /api/accounts displays LocalNode ML-DSA-65 identity while n1.AccountAddrs remains strictly empty.

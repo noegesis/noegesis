@@ -54,15 +54,20 @@
 
   async function computeMerkleRoot(leaves) {
     if (leaves.length === 0) {
-      return domainHash("noegesis/v0/merkle-null");
+      return domainHash("noegesis/v0/merkle-empty");
     }
-    let level = leaves.slice();
+    let level = new Array(leaves.length);
+    for (let i = 0; i < leaves.length; i++) {
+      level[i] = await domainHash("noegesis/v0/merkle-leaf", leaves[i]);
+    }
     while (level.length > 1) {
       const next = [];
       for (let i = 0; i < level.length; i += 2) {
-        const left = level[i];
-        const right = (i + 1 < level.length) ? level[i + 1] : left;
-        next.push(await domainHash("noegesis/v0/merkle-node", left, right));
+        if (i + 1 < level.length) {
+          next.push(await domainHash("noegesis/v0/merkle-node", level[i], level[i + 1]));
+        } else {
+          next.push(level[i]);
+        }
       }
       level = next;
     }

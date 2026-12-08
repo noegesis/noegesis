@@ -43,7 +43,7 @@ type GenesisFileSpec struct {
 }
 
 func deriveFairLaunchProposer(networkID, externalAnchor string) (*ncrypto.KeyPair, error) {
-	seed := ncrypto.DomainHash(
+	seed := ncrypto.DomainHashFields(
 		DomainFairLaunchGenesis,
 		[]byte(networkID),
 		[]byte(externalAnchor),
