@@ -200,7 +200,7 @@ async function api(method, url, body) {
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
-function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 function renderCurve(lineage) {
   const W = 980, H = 165, padL = 88, padR = 96, padT = 22, padB = 28;

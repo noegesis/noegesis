@@ -1070,27 +1070,32 @@
     renderBisect();
   }
 
-  // Exact integer PoI monetary calculation (Section 5)
-  const ALPHA_DEN = 256n;
-  const DL_MIN = 20_000n;
-  const DL_REF = 500_000n;
+  // SPEC-005 §2.3 reserve-extraction monetary calculation (matches protocol/monetary.go)
+  const ALPHA_DEN = 256;
+  const R_MIN = 328 / 65536;    // RMinQ16 = 328 (~0.5% log-relative improvement)
+  const R_UNIT = 3361 / 65536;  // RUnitQ16 = 3361 (~5% log-relative improvement = 1 standard unit)
   const CANARY_SPAM_MARGIN = -100_000n; // worse than baseline by >100k micro-nats triggers canary slash
   const BOND_NOE = 100n;
 
-  function calcReward(reserveNOE, tierBps, deltaL) {
-    const rMax = reserveNOE / ALPHA_DEN; // floor(U_t / 256)
-    const tierCap = (rMax * tierBps) / 100n;
-    if (deltaL < DL_MIN) {
-      return { rMax, tierCap, reward: 0n };
+  function calcReward(reserveNOE, tierWeight, baseLoss, candLoss) {
+    const u = Number(reserveNOE);
+    const tierUnitCap = BigInt(Math.floor((u * tierWeight) / ALPHA_DEN));
+    if (candLoss >= baseLoss || candLoss <= 0n || baseLoss <= 0n) {
+      return { r: 0, n: 0, tierCap: tierUnitCap, reward: 0n };
     }
-    const clamped = deltaL > DL_REF ? DL_REF : deltaL;
-    const reward = (tierCap * clamped) / DL_REF;
-    return { rMax, tierCap, reward };
+    const r = Math.log(Number(baseLoss) / Number(candLoss));
+    if (r < R_MIN) {
+      return { r, n: r / R_UNIT, tierCap: tierUnitCap, reward: 0n };
+    }
+    const beta = 1 - tierWeight / ALPHA_DEN;
+    const n = r / R_UNIT;
+    const reward = BigInt(Math.floor(u * (1 - Math.pow(beta, n))));
+    return { r, n, tierCap: tierUnitCap, reward };
   }
 
   function renderLab() {
     const tierVal = $("in-tier").value;
-    const tierBps = BigInt(Math.round(Number(tierVal) * 100));
+    const tierWeight = Number(tierVal);
     const reserve = BigInt($("in-reserve").value);
     const baseLoss = BigInt($("in-base").value);
     const candLoss = BigInt($("in-cand").value);
@@ -1106,10 +1111,11 @@
     $("val-base").textContent = fmtNum(baseLoss);
     $("val-cand").textContent = fmtNum(candLoss);
 
-    const { tierCap, reward } = calcReward(reserve, tierBps, deltaL);
+    const { r, n, tierCap, reward } = calcReward(reserve, tierWeight, baseLoss, candLoss);
     const sign = deltaL > 0n ? "+" : "";
-    $("out-delta").textContent = `${sign}${fmtNum(deltaL)}`;
-    $("out-env").textContent = `${fmtNum(tierCap)} NOE`;
+    const rPct = (r * 100).toFixed(2);
+    $("out-delta").textContent = `${sign}${fmtNum(deltaL)} (r=${rPct}%)`;
+    $("out-env").textContent = `${fmtNum(tierCap)} NOE / r_unit`;
 
     const card = $("out-reward-card");
     card.classList.remove("mint", "zero", "slash");
@@ -1122,11 +1128,11 @@
         lang === "zh"
           ? `垃圾提交触发押金罚没：${BOND_NOE / 2n} NOE 永久销毁（通缩黑洞），${BOND_NOE / 2n} NOE 奖励验证者；基线保持不变。`
           : `Spam bond slashed: ${BOND_NOE / 2n} NOE permanently burned (deflationary sink), ${BOND_NOE / 2n} NOE to verifiers; baseline unchanged.`;
-    } else if (deltaL < DL_MIN) {
+    } else if (r < R_MIN) {
       card.classList.add("zero");
       $("out-reward").textContent = "0 NOE";
       $("out-gate").textContent =
-        lang === "zh" ? `未达门槛 ΔL_min (${fmtNum(DL_MIN)})` : `Below threshold ΔL_min (${fmtNum(DL_MIN)})`;
+        lang === "zh" ? `未达相对门槛 r_min (~0.50%，RMinQ16=328)` : `Below relative threshold r_min (~0.50%, RMinQ16=328)`;
       $("out-verdict").textContent =
         lang === "zh"
           ? "无实质突破 → 严格零增发！全局基线保持 M_{t-1}，诚实押金原路退还。"
@@ -1135,31 +1141,26 @@
       card.classList.add("mint");
       $("out-reward").textContent = `+${fmtNum(reward)} NOE`;
       $("out-gate").textContent =
-        lang === "zh" ? `突破达标 (≥ ${fmtNum(DL_MIN)})` : `Breakthrough qualified (≥ ${fmtNum(DL_MIN)})`;
+        lang === "zh" ? `突破达标 (r=${rPct}% ≥ 0.50%, n=${n.toFixed(2)}×r_unit)` : `Breakthrough qualified (r=${rPct}% ≥ 0.50%, n=${n.toFixed(2)}×r_unit)`;
       $("out-verdict").textContent =
         lang === "zh"
-          ? `胜出大脑永久开源并棘轮更新为新基线 M_t = ${fmtNum(candLoss)} μnat；铸造 ${fmtNum(reward)} NOE。`
-          : `Winning brain permanently open-sourced; baseline ratchets to M_t = ${fmtNum(candLoss)} μnat; ${fmtNum(reward)} NOE minted.`;
+          ? `胜出大脑永久开源并棘轮更新为新基线 M_t = ${fmtNum(candLoss)} μnat；按 SPEC-005 储备提取公式铸造 ${fmtNum(reward)} NOE。`
+          : `Winning brain permanently open-sourced; baseline ratchets to M_t = ${fmtNum(candLoss)} μnat; ${fmtNum(reward)} NOE minted under SPEC-005.`;
     }
 
-    // Anti-sandbagging check: compare single release of ΔL vs splitting into two halves across t and t+1
-    if (deltaL >= DL_MIN * 2n) {
-      const half1 = deltaL / 2n;
-      const half2 = deltaL - half1;
-      const r1 = calcReward(reserve, tierBps, half1).reward;
-      const r2 = calcReward(reserve - r1, tierBps, half2).reward;
+    // Anti-sandbagging check (SPEC-005 §2.3 split-invariance): U(1-β^x) + Uβ^x(1-β^y) = U(1-β^{x+y})
+    if (r >= R_MIN * 2) {
+      const midLoss = BigInt(Math.round(Math.sqrt(Number(baseLoss) * Number(candLoss))));
+      const r1 = calcReward(reserve, tierWeight, baseLoss, midLoss).reward;
+      const r2 = calcReward(reserve - r1, tierWeight, midLoss, candLoss).reward;
       const splitTotal = r1 + r2;
       const diff = splitTotal - reward;
       if (lang === "zh") {
         $("out-sandbag").textContent =
-          deltaL <= DL_REF
-            ? `一次性提交得 ${fmtNum(reward)} NOE；拆成两期 (${fmtNum(half1)} + ${fmtNum(half2)}) 共得 ${fmtNum(splitTotal)} NOE（差额 ${diff <= 0n ? fmtNum(diff) : "+" + fmtNum(diff)} NOE），且第 2 期面临被对手抢先超越导致藏私归零的囚徒困境风险。`
-            : `当前 ΔL 已超过单期满额封顶 ΔL_ref (${fmtNum(DL_REF)})，一次提交已拿满封顶 ${fmtNum(reward)} NOE；但若故意隐藏余量至下期，任何对手在当期先发突破都会瞬间抬高基线并清零藏私优势。`;
+          `SPEC-005 拆期无关性：一次性提交得 ${fmtNum(reward)} NOE；拆成两期共得 ${fmtNum(splitTotal)} NOE（差额 ${diff <= 0n ? fmtNum(diff) : "+" + fmtNum(diff)} NOE，仅向下取整误差）。拆期最多拿得一样多，且在对手抢先或其他档位铸币时严格更亏。`;
       } else {
         $("out-sandbag").textContent =
-          deltaL <= DL_REF
-            ? `Single submission yields ${fmtNum(reward)} NOE; splitting into 2 epochs (${fmtNum(half1)} + ${fmtNum(half2)}) yields ${fmtNum(splitTotal)} NOE (${diff} NOE), while exposing the hoarder to total obsolescence if any rival leaps ahead in epoch t.`
-            : `ΔL exceeds the single-epoch reference cap ΔL_ref (${fmtNum(DL_REF)}), paying full tier cap ${fmtNum(reward)} NOE; withholding surplus still faces winner-take-epoch obsolescence risk from competing miners.`;
+          `SPEC-005 split-invariance: single submission yields ${fmtNum(reward)} NOE vs. 2-epoch split ${fmtNum(splitTotal)} NOE (delta ${diff} NOE, floor rounding only). Splitting never earns more and strictly loses if rivals advance or other tiers mint in between.`;
       }
     } else {
       $("out-sandbag").textContent =

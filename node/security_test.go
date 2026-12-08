@@ -439,3 +439,54 @@ func TestBrainProvenanceEndpointAttestsCommittedFacts(t *testing.T) {
 		t.Fatalf("provenance ML-DSA-65 attestation failed verification: %v", err)
 	}
 }
+
+// TestDashboardEscapesQuotes verifies node/dashboard.go's esc() helper escapes
+// double and single quotes in addition to &, <, > so attribute contexts are safe.
+func TestDashboardEscapesQuotes(t *testing.T) {
+	if !strings.Contains(dashboardHTML, `.replace(/"/g,'&quot;').replace(/'/g,'&#39;')`) {
+		t.Fatalf("dashboard esc() must escape double and single quotes")
+	}
+}
+
+// TestInferenceEndpointsRejectCrossOriginAndBadHost verifies /v1/chat/completions
+// and /api/brain/infer are protected by the same CSRF/Origin/Host/Content-Type
+// middleware as state-changing endpoints so external sites cannot burn local CPU.
+func TestInferenceEndpointsRejectCrossOriginAndBadHost(t *testing.T) {
+	dn, err := NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+	h := dn.Handler()
+
+	for _, ep := range []string{"/v1/chat/completions", "/api/brain/infer"} {
+		// Cross-origin POST -> 403
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090"+ep, strings.NewReader(`{"prompt":"hi"}`))
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s cross-origin POST: got %d, want 403 (%s)", ep, rec.Code, rec.Body.String())
+		}
+
+		// DNS rebinding Host -> 403
+		req2 := httptest.NewRequest(http.MethodPost, "http://attacker.example:8090"+ep, strings.NewReader(`{"prompt":"hi"}`))
+		req2.Host = "attacker.example:8090"
+		req2.Header.Set("Content-Type", "application/json")
+		rec2 := httptest.NewRecorder()
+		h.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusForbidden {
+			t.Fatalf("%s DNS rebinding Host: got %d, want 403 (%s)", ep, rec2.Code, rec2.Body.String())
+		}
+
+		// text/plain simple POST -> 415
+		req3 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090"+ep, strings.NewReader(`{"prompt":"hi"}`))
+		req3.Header.Set("Content-Type", "text/plain")
+		rec3 := httptest.NewRecorder()
+		h.ServeHTTP(rec3, req3)
+		if rec3.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("%s text/plain POST: got %d, want 415 (%s)", ep, rec3.Code, rec3.Body.String())
+		}
+	}
+}

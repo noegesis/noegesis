@@ -323,6 +323,10 @@ func (n *DevnetNode) handleSynapsePulse(w http.ResponseWriter, _ *http.Request) 
 	writeJSON(w, http.StatusOK, n.BuildSynapsePulse())
 }
 
+// DefaultMaxSSEClients bounds concurrent /synapse/stream SSE connections per node
+// to prevent goroutine and ticker resource exhaustion.
+const DefaultMaxSSEClients int32 = 64
+
 // handleSynapseStream serves a live Server-Sent Events (SSE) stream of Neural
 // Pulses directly from this Neuron, replacing pull-based JSON-RPC polling.
 func (n *DevnetNode) handleSynapseStream(w http.ResponseWriter, r *http.Request) {
@@ -331,6 +335,19 @@ func (n *DevnetNode) handleSynapseStream(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
 		return
 	}
+	limit := n.maxSSEClients
+	if limit <= 0 {
+		limit = DefaultMaxSSEClients
+	}
+	cur := n.sseClients.Add(1)
+	if cur > limit {
+		n.sseClients.Add(-1)
+		w.Header().Set("Retry-After", "5")
+		writeErr(w, http.StatusTooManyRequests, fmt.Errorf("too many concurrent SSE streams (max %d)", limit))
+		return
+	}
+	defer n.sseClients.Add(-1)
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")

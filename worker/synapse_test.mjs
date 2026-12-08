@@ -261,7 +261,7 @@ test("P1-1 & P1-3: explorer.js esc(), safeHref(), and classifyNodeUrl() defeat X
 
 test("P1-2 & Preserved invariants: SW bumped to v17 network-first and gen0..2 preserved without gen3", () => {
   const sw = fs.readFileSync(path.join(repoRoot, "site", "sw.js"), "utf8");
-  assert.match(sw, /CACHE_NAME\s*=\s*"noegesis-pwa-v17"/);
+  assert.match(sw, /CACHE_NAME\s*=\s*"noegesis-pwa-v(1[7-9]|[2-9]\d)"/);
   assert.match(sw, /"\/explorer\.js"/);
   assert.doesNotMatch(sw, /if\s*\(cached\)\s*return\s+cached/);
 

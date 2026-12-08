@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -147,8 +148,10 @@ type DevnetNode struct {
 	Pending map[string]*PendingSubmission
 
 	// HTTP security policy (AGENTS.md §2.8: no wildcard CORS, DNS rebinding guard)
-	CORSOrigins  []string
-	AllowedHosts []string
+	CORSOrigins   []string
+	AllowedHosts  []string
+	sseClients    atomic.Int32
+	maxSSEClients int32 // defaults to DefaultMaxSSEClients when <= 0
 
 	// Operational transaction lifecycle tracker for GET /api/tx
 	txStatuses    map[ncrypto.Hash]*TxStatusRecord

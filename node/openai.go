@@ -171,3 +171,91 @@ func (n *DevnetNode) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.
 		},
 	})
 }
+
+// handleBrainInfer runs live pure-integer greedy inference on the active
+// global open-source brain (or a selected generation) for any prompt.
+func (n *DevnetNode) handleBrainInfer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Prompt     string `json:"prompt"`
+		MaxTokens  int    `json:"max_tokens"`
+		Generation *int   `json:"generation,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(req.Prompt) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("prompt cannot be empty"))
+		return
+	}
+	if req.MaxTokens <= 0 {
+		req.MaxTokens = 48
+	}
+	if req.MaxTokens > 160 {
+		req.MaxTokens = 160
+	}
+
+	n.mu.RLock()
+	genIdx := len(n.Lineage) - 1
+	if req.Generation != nil && *req.Generation >= 0 && *req.Generation < len(n.Lineage) {
+		genIdx = *req.Generation
+	}
+	gen := n.Lineage[genIdx]
+	limits := n.Chain.Policy.Tier
+	n.mu.RUnlock()
+
+	promptBytes := []byte(req.Prompt)
+	toks := make([]uint32, len(promptBytes))
+	for i, b := range promptBytes {
+		toks[i] = uint32(b)
+	}
+
+	res, err := evalvm.InferGreedy(gen.Brain, toks, req.MaxTokens, 5, limits)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	genBytes := make([]byte, len(res.GeneratedTokens))
+	for i, t := range res.GeneratedTokens {
+		genBytes[i] = byte(t)
+	}
+	continuation := string(genBytes)
+	notice := ""
+	if gen.Generation == 0 {
+		continuation = ""
+		notice = "Gen #0 (ByteM0-Genesis-Uniform) assigns equal logit 0 to all 256 bytes (8.000 bpb uniform floor). Sync with peers or train Gen #1+ in devnet for meaningful text generation."
+	}
+	type candidateDTO struct {
+		Byte   uint32 `json:"byte"`
+		Char   string `json:"char"`
+		LogitQ int32  `json:"logit_q16"`
+	}
+	topNext := make([]candidateDTO, len(res.TopNextTokens))
+	for i, tok := range res.TopNextTokens {
+		topNext[i] = candidateDTO{
+			Byte:   tok,
+			Char:   fmt.Sprintf("%q", byte(tok)),
+			LogitQ: res.TopNextLogits[i],
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generation":             gen.Generation,
+		"brain_name":             gen.Name,
+		"prompt_loss_micro_nats": res.PromptLossMicroNats,
+		"prompt_bits_per_byte":   miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats),
+		"compression_ratio":      8.0 / maxFloat(miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats), 0.01),
+		"continuation":           continuation,
+		"notice":                 notice,
+		"top_next":               topNext,
+		"gas_per_token":          res.GasPerToken,
+	})
+}
+
+func maxFloat(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
+}

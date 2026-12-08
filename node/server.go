@@ -1,8 +1,56 @@
+// HTTP API Endpoint & Side-Effect Matrix (split across node/server.go,
+// node/server_miner.go, node/server_devnet.go, node/openai.go, node/synapse.go):
+//
+// Security middleware (enforced uniformly on ALL routes in Handler()):
+//   - Host header allowlist (loopback localhost/127.0.0.1/::1 + explicit -addr/-allowed-hosts)
+//   - No wildcard CORS; cross-origin OPTIONS/POST rejected (403) unless in -cors-origin
+//   - Content-Type: application/json required on all POST/PUT/PATCH/DELETE (415)
+//   - Request body capped at 8 MiB (http.MaxBytesReader)
+//
+// Read-Only Endpoints (node/server.go, node/openai.go, node/synapse.go — zero ledger/state side effects):
+//   GET  /                      Embedded Studio dashboard HTML
+//   GET  /api/status            Node sync, network, epoch, genesis, mempool, and upgrade status
+//   GET  /api/blocks            Recent finalized blocks (up to 15)
+//   GET  /api/epochs            Historical epoch summaries
+//   GET  /api/accounts          Tracked accounts & balances
+//   GET  /api/balance           Single account liquid/locked balance & nonce
+//   GET  /api/brain/lineage     Evolutionary lineage of open-sourced champion brains
+//   GET  /api/brain/download    Download compiled .noe brain binary
+//   GET  /api/brain/provenance  Signed ML-DSA-65 provenance attestation for a brain generation
+//   GET  /api/exam/current      Post-cutoff exam bytes (available only after H_exam)
+//   GET  /api/exam/bundle       Layer 1 RealityBundle provenance metadata
+//   GET  /api/exam/formal       Layer 2 formal math/logic exam tasks (after H_exam)
+//   GET  /api/storage/stats     CAS chunk deduplication & GC statistics
+//   GET  /api/storage/proof     On-demand 4 KiB WeightRootV2 chunk opening proof
+//   GET  /api/bounties          Read-only placeholder list (off-consensus mutations removed in Phase A1)
+//   GET  /api/tx                Transaction lifecycle status (?id=<64-hex>) or mempool summary
+//   GET  /api/validators        Active/staked BFT validator committee & voting power
+//   GET  /v1/models             OpenAI-compatible model catalog (node/openai.go)
+//   GET  /synapse/pulse         Sanitized JSON Synapse Pulse snapshot (node/synapse.go)
+//   GET  /synapse/stream        Bounded SSE stream (max DefaultMaxSSEClients concurrent; node/synapse.go)
+//
+// Compute-Only Inference Endpoints (node/openai.go — CPU work, zero ledger mutation; Host+Origin+JSON guarded):
+//   POST /api/brain/infer       Pure-integer greedy inference (max_tokens capped at 160)
+//   POST /v1/chat/completions   OpenAI-compatible chat inference (max_tokens capped at 256)
+//
+// Client-Signed State-Changing Endpoint (node/server_miner.go — works on devnet/testnet/mainnet):
+//   POST /api/tx/submit         Admits client-signed ML-DSA-65 tx (p2p.EncodeTx) to mempool & gossips via P2P
+//
+// Disabled Custodial Endpoint (node/server_miner.go — always returns 403):
+//   POST /api/miner/bootstrap_commit  Removed per AGENTS.md §2.8; use noegesis-wallet + POST /api/tx/submit
+//
+// Devnet-Only Convenience Endpoints (node/server_miner.go, node/server_devnet.go — 403 on testnet/mainnet):
+//   POST /api/miner/commit      Named-account devnet blind commit (rejects miner_seed_hex / use_node_identity)
+//   POST /api/miner/reveal      Named-account devnet .noe reveal (rejects miner_seed_hex / use_node_identity)
+//   POST /api/miner/train_epoch One-click devnet studio training epoch
+//   POST /api/block/produce     Advance devnet blocks manually
+//   POST /api/tx/transfer       Named-account devnet transfer shortcut
+//   POST /api/validator/stake   Named-account devnet validator stake shortcut
+//   POST /api/validator/unstake Named-account devnet validator unstake shortcut
 package node
 
 import (
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -273,14 +321,6 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]string{"error": err.Error()})
-}
-
-func (n *DevnetNode) requireDevnetOnly(w http.ResponseWriter, endpoint string) bool {
-	if n.Network.Mode != NetworkDevnet {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("%s is restricted to -network devnet (current network: %s); sign transactions locally with noegesis-wallet and broadcast via POST /api/tx/submit", endpoint, n.Network.Mode))
-		return false
-	}
-	return true
 }
 
 func noetsToNOE(noets uint64) float64 {
@@ -726,87 +766,6 @@ func (n *DevnetNode) handleBrainDownload(w http.ResponseWriter, r *http.Request)
 	_, _ = w.Write(raw)
 }
 
-// handleBrainInfer runs live pure-integer SPEC-001 inference on the active
-// global open-source brain (or a selected ?gen=N generation) for any prompt.
-func (n *DevnetNode) handleBrainInfer(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Prompt     string `json:"prompt"`
-		MaxTokens  int    `json:"max_tokens"`
-		Generation *int   `json:"generation,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if len(req.Prompt) == 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("prompt cannot be empty"))
-		return
-	}
-	if req.MaxTokens <= 0 {
-		req.MaxTokens = 48
-	}
-	if req.MaxTokens > 160 {
-		req.MaxTokens = 160
-	}
-
-	n.mu.RLock()
-	genIdx := len(n.Lineage) - 1
-	if req.Generation != nil && *req.Generation >= 0 && *req.Generation < len(n.Lineage) {
-		genIdx = *req.Generation
-	}
-	gen := n.Lineage[genIdx]
-	limits := n.Chain.Policy.Tier
-	n.mu.RUnlock()
-
-	promptBytes := []byte(req.Prompt)
-	toks := make([]uint32, len(promptBytes))
-	for i, b := range promptBytes {
-		toks[i] = uint32(b)
-	}
-
-	res, err := evalvm.InferGreedy(gen.Brain, toks, req.MaxTokens, 5, limits)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-
-	genBytes := make([]byte, len(res.GeneratedTokens))
-	for i, t := range res.GeneratedTokens {
-		genBytes[i] = byte(t)
-	}
-	continuation := string(genBytes)
-	notice := ""
-	if gen.Generation == 0 {
-		continuation = ""
-		notice = "Gen #0 (ByteM0-Genesis-Uniform) assigns equal logit 0 to all 256 bytes (8.000 bpb uniform floor). Sync with peers or train Gen #1+ in devnet for meaningful text generation."
-	}
-	type candidateDTO struct {
-		Byte   uint32 `json:"byte"`
-		Char   string `json:"char"`
-		LogitQ int32  `json:"logit_q16"`
-	}
-	topNext := make([]candidateDTO, len(res.TopNextTokens))
-	for i, tok := range res.TopNextTokens {
-		topNext[i] = candidateDTO{
-			Byte:   tok,
-			Char:   fmt.Sprintf("%q", byte(tok)),
-			LogitQ: res.TopNextLogits[i],
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"generation":             gen.Generation,
-		"brain_name":             gen.Name,
-		"prompt_loss_micro_nats": res.PromptLossMicroNats,
-		"prompt_bits_per_byte":   miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats),
-		"compression_ratio":      8.0 / maxFloat(miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats), 0.01),
-		"continuation":           continuation,
-		"notice":                 notice,
-		"top_next":               topNext,
-		"gas_per_token":          res.GasPerToken,
-	})
-}
-
 // ChainHeight returns the current finalized block height safely under read lock.
 func (n *DevnetNode) ChainHeight() uint64 {
 	n.mu.RLock()
@@ -815,13 +774,6 @@ func (n *DevnetNode) ChainHeight() uint64 {
 		return 0
 	}
 	return n.Chain.Height()
-}
-
-func maxFloat(a, b float64) float64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // handleExamCurrent exposes the post-cutoff exam bytes once H_exam has been sealed.
@@ -938,162 +890,6 @@ func (n *DevnetNode) handleExamBundle(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func decodeHash32(hexStr string) (ncrypto.Hash, error) {
-	var h ncrypto.Hash
-	b, err := hex.DecodeString(hexStr)
-	if err != nil || len(b) != 32 {
-		return h, fmt.Errorf("expected 64-char hex 32-byte hash")
-	}
-	copy(h[:], b)
-	return h, nil
-}
-
-// handleMinerCommit accepts a devnet-only named-account blind commitment.
-// Per AGENTS.md §2.8, private keys (miner_seed_hex) and custodial node-identity
-// signing (use_node_identity) are strictly rejected over HTTP; on testnet/mainnet
-// miners sign locally with `noegesis-wallet commit` and broadcast via POST /api/tx/submit.
-func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
-	if !n.requireDevnetOnly(w, "POST /api/miner/commit") {
-		return
-	}
-	var req struct {
-		Miner      string `json:"miner"`
-		ArchHash   string `json:"arch_hash"`
-		WeightRoot string `json:"weight_root"`
-		NonceHex   string `json:"nonce_hex"`
-	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid commit payload (note: miner_seed_hex and use_node_identity are forbidden over HTTP; use noegesis-wallet + POST /api/tx/submit): %w", err))
-		return
-	}
-	archHash, err := decodeHash32(req.ArchHash)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("arch_hash: %w", err))
-		return
-	}
-	weightRoot, err := decodeHash32(req.WeightRoot)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("weight_root: %w", err))
-		return
-	}
-	nonceHash, err := decodeHash32(req.NonceHex)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("nonce_hex: %w", err))
-		return
-	}
-
-	if req.Miner == "" {
-		req.Miner = "PyTorchMiner"
-	}
-	txID, err := n.SubmitExternalCommit(req.Miner, archHash, weightRoot, nonceHash)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	var minerAddr, minerShort string
-	if kp, ok := n.Accounts[req.Miner]; ok {
-		minerAddr = kp.Address.Hex()
-		minerShort = kp.Address.Short()
-	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"tx_id":         txID.Hex(),
-		"miner_address": minerAddr,
-		"miner_short":   minerShort,
-	})
-}
-
-// handleMinerBootstrapCommit rejects all custodial HTTP bootstrap signing requests.
-// Per AGENTS.md §2.8, the node never signs user transactions with its own key
-// or accepts private keys over HTTP. Clients mine the micro-PoW ticket and sign
-// TxBootstrapCommit locally via `noegesis-wallet bootstrap-commit` and submit
-// via POST /api/tx/submit.
-func (n *DevnetNode) handleMinerBootstrapCommit(w http.ResponseWriter, _ *http.Request) {
-	writeErr(w, http.StatusForbidden, errors.New("POST /api/miner/bootstrap_commit custodial HTTP signing has been removed (no private keys or node-identity signing over HTTP); sign TxBootstrapCommit locally with `noegesis-wallet bootstrap-commit` and broadcast via POST /api/tx/submit"))
-}
-
-// handleMinerReveal accepts a devnet-only named-account .noe reveal.
-// Per AGENTS.md §2.8, private keys (miner_seed_hex) and custodial node-identity
-// signing (use_node_identity) are strictly rejected over HTTP; on testnet/mainnet
-// miners sign locally with `noegesis-wallet reveal` and broadcast via POST /api/tx/submit.
-func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
-	if !n.requireDevnetOnly(w, "POST /api/miner/reveal") {
-		return
-	}
-	var req struct {
-		Miner       string `json:"miner"`
-		BrainBase64 string `json:"brain_base64"`
-		NonceHex    string `json:"nonce_hex"`
-	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid reveal payload (note: miner_seed_hex and use_node_identity are forbidden over HTTP; use noegesis-wallet + POST /api/tx/submit): %w", err))
-		return
-	}
-	brainBytes, err := base64.StdEncoding.DecodeString(req.BrainBase64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("brain_base64: %w", err))
-		return
-	}
-	nonceHash, err := decodeHash32(req.NonceHex)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("nonce_hex: %w", err))
-		return
-	}
-
-	if req.Miner == "" {
-		req.Miner = "PyTorchMiner"
-	}
-	txID, cLoss, fLoss, err := n.SubmitExternalReveal(req.Miner, brainBytes, nonceHash)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	var minerAddr, minerShort string
-	if kp, ok := n.Accounts[req.Miner]; ok {
-		minerAddr = kp.Address.Hex()
-		minerShort = kp.Address.Short()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tx_id":             txID.Hex(),
-		"miner_address":     minerAddr,
-		"miner_short":       minerShort,
-		"canary_loss_int64": cLoss,
-		"full_loss_int64":   fLoss,
-		"bits_per_byte":     miner.MicroNatsToBitsPerByte(fLoss),
-	})
-}
-
-// handleMinerTrainEpoch runs a live off-chain training + full 7-stage epoch evolution.
-func (n *DevnetNode) handleMinerTrainEpoch(w http.ResponseWriter, r *http.Request) {
-	if !n.requireDevnetOnly(w, "POST /api/miner/train_epoch") {
-		return
-	}
-	var req struct {
-		Miner      string `json:"miner"`
-		Arch       string `json:"arch"`
-		CustomText string `json:"custom_text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.Miner == "" {
-		req.Miner = "Alice"
-	}
-	if req.Arch == "" {
-		req.Arch = "unigram"
-	}
-	sum, err := n.TrainAndRunEpoch(req.Miner, req.Arch, req.CustomText)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, sum)
-}
-
 func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -1158,41 +954,6 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// handleSubmitSignedTx accepts any client-signed ML-DSA-65 ledger transaction
-// encoded with p2p.EncodeTx (base64). Works on devnet, testnet, and mainnet
-// with zero node-hosted user accounts and zero private keys sent over HTTP.
-func (n *DevnetNode) handleSubmitSignedTx(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TxBase64 string `json:"tx_base64"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	raw, err := base64.StdEncoding.DecodeString(req.TxBase64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("tx_base64: %w", err))
-		return
-	}
-	tx, err := p2p.DecodeTx(raw)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("decode signed tx: %w", err))
-		return
-	}
-	memCount, err := n.SubmitSignedTx(tx)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tx_id":         tx.ID().Hex(),
-		"type":          tx.Type.String(),
-		"sender":        tx.Sender.String(),
-		"nonce":         tx.Nonce,
-		"mempool_count": memCount,
-	})
 }
 
 // handleTxStatus reports the operational lifecycle of a transaction (?id=<64-hex>)
@@ -1273,52 +1034,6 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (n *DevnetNode) handleProduceBlock(w http.ResponseWriter, r *http.Request) {
-	if !n.requireDevnetOnly(w, "POST /api/block/produce") {
-		return
-	}
-	var req struct {
-		Count int `json:"count"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	if req.Count <= 0 {
-		req.Count = 1
-	}
-	blks, err := n.ProduceBlocks(req.Count)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	last := blks[len(blks)-1]
-	writeJSON(w, http.StatusOK, map[string]any{
-		"produced": len(blks),
-		"height":   last.Header.Height,
-		"tip_hash": last.Hash().Hex(),
-	})
-}
-
-func (n *DevnetNode) handleTransfer(w http.ResponseWriter, r *http.Request) {
-	if !n.requireDevnetOnly(w, "POST /api/tx/transfer") {
-		return
-	}
-	var req struct {
-		From      string  `json:"from"`
-		To        string  `json:"to"`
-		AmountNOE float64 `json:"amount_noe"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	noets := uint64(req.AmountNOE * float64(protocol.NoetsPerNOE))
-	txID, err := n.SubmitTransfer(req.From, req.To, noets)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
-}
-
 func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -1392,71 +1107,5 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 		"fee_burn_bps":           ledger.FeeBurnBps,
 		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees),
 		"zero_premine_note":      "Genesis bootstrap voting_power is non-spendable, non-minted consensus weight (0 liquid NOE, TotalMinted=0). Real on-chain stakes come strictly from TxValidatorStake after minting NOE.",
-	})
-}
-
-func (n *DevnetNode) handleValidatorStake(w http.ResponseWriter, r *http.Request) {
-	if !n.requireDevnetOnly(w, "POST /api/validator/stake") {
-		return
-	}
-	var req struct {
-		Account   string  `json:"account"`
-		AmountNOE float64 `json:"amount_noe"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.AmountNOE <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("amount_noe must be > 0"))
-		return
-	}
-	amt := uint64(req.AmountNOE * float64(protocol.NoetsPerNOE))
-	tx, err := n.StakeValidator(req.Account, amt)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	n.mu.RLock()
-	h := n.Chain.Height()
-	n.mu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tx_id":      tx.ID().Hex(),
-		"account":    req.Account,
-		"stake_noe":  req.AmountNOE,
-		"new_height": h,
-	})
-}
-
-func (n *DevnetNode) handleValidatorUnstake(w http.ResponseWriter, r *http.Request) {
-	if !n.requireDevnetOnly(w, "POST /api/validator/unstake") {
-		return
-	}
-	var req struct {
-		Account   string  `json:"account"`
-		AmountNOE float64 `json:"amount_noe"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.AmountNOE <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("amount_noe must be > 0"))
-		return
-	}
-	amt := uint64(req.AmountNOE * float64(protocol.NoetsPerNOE))
-	tx, err := n.UnstakeValidator(req.Account, amt)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	n.mu.RLock()
-	h := n.Chain.Height()
-	n.mu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tx_id":        tx.ID().Hex(),
-		"account":      req.Account,
-		"unstaked_noe": req.AmountNOE,
-		"new_height":   h,
 	})
 }

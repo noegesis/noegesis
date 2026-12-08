@@ -1,9 +1,13 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noegesis/noegesis/miner"
 )
@@ -75,4 +79,67 @@ func TestSynapsePulseLayer2FormalExamAndAxiom2Lock(t *testing.T) {
 	if sealedEp, _ := p2.FormalExam["epoch"].(uint64); sealedEp != 1 {
 		t.Fatalf("expected sealed epoch=1 fallback, got %v", p2.FormalExam["epoch"])
 	}
+}
+
+// TestSynapseStreamEnforcesConcurrentCap verifies that /synapse/stream bounds
+// active SSE connections and returns 429 Too Many Requests when saturated,
+// then releases slots cleanly upon client disconnect.
+func TestSynapseStreamEnforcesConcurrentCap(t *testing.T) {
+	n, err := NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	n.maxSSEClients = 2
+
+	srv := httptest.NewServer(n.Handler())
+	defer srv.Close()
+
+	// Open 2 concurrent SSE streams (reaching the cap of 2).
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	req1, _ := http.NewRequestWithContext(ctx1, http.MethodGet, srv.URL+"/synapse/stream", nil)
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil || resp1.StatusCode != http.StatusOK {
+		t.Fatalf("stream 1 failed: err=%v status=%v", err, resp1)
+	}
+	defer resp1.Body.Close()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, srv.URL+"/synapse/stream", nil)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("stream 2 failed: err=%v status=%v", err, resp2)
+	}
+	defer resp2.Body.Close()
+
+	// 3rd concurrent stream MUST be rejected with 429 Too Many Requests.
+	resp3, err := http.Get(srv.URL + "/synapse/stream")
+	if err != nil {
+		t.Fatalf("stream 3 request failed: %v", err)
+	}
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when SSE cap exceeded, got %d", resp3.StatusCode)
+	}
+
+	// Disconnect stream 1 and verify a new stream is admitted once the slot frees.
+	cancel1()
+	resp1.Body.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if n.sseClients.Load() < 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	ctx4, cancel4 := context.WithCancel(context.Background())
+	defer cancel4()
+	req4, _ := http.NewRequestWithContext(ctx4, http.MethodGet, srv.URL+"/synapse/stream", nil)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil || resp4.StatusCode != http.StatusOK {
+		t.Fatalf("stream 4 after disconnect failed: err=%v status=%v", err, resp4)
+	}
+	resp4.Body.Close()
 }
