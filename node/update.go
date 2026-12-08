@@ -137,7 +137,7 @@ func VerifyReleaseManifest(m *ReleaseManifest, trustedSigners []ncrypto.Address)
 			return signerAddr, nil
 		}
 	}
-	return signerAddr, fmt.Errorf("%w: got %s (%s)", ErrUntrustedReleaseSigner, signerAddr.Short(), signerAddr.Hex())
+	return signerAddr, fmt.Errorf("%w: got %s", ErrUntrustedReleaseSigner, signerAddr.String())
 }
 
 // VerifyBinarySHA256 hashes a local downloaded release binary and compares it
@@ -173,8 +173,8 @@ func CheckUpdate(localProto uint32, localClient string, m *ReleaseManifest, trus
 	}
 	rep := &UpdateCheckReport{
 		Verified:         true,
-		SignerShort:      signerAddr.Short(),
-		SignerAddress:    signerAddr.Hex(),
+		SignerShort:      signerAddr.String(),
+		SignerAddress:    signerAddr.String(),
 		LocalClient:      localClient,
 		LocalProtocol:    localProto,
 		LatestVersion:    m.Version,

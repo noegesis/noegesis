@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,8 +18,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 type walletFile struct {
@@ -89,6 +94,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdBalance(args[1:], stdout)
 	case "send":
 		return cmdSend(args[1:], stdout)
+	case "stake":
+		return cmdStake(args[1:], stdout, false)
+	case "unstake":
+		return cmdStake(args[1:], stdout, true)
 	case "sign-p2mr":
 		return cmdSignP2MR(args[1:], stdout)
 	case "verify-p2mr":
@@ -108,10 +117,13 @@ func printUsage(w io.Writer) {
 Usage:
   noegesis-wallet keygen      [-out wallet.json] [-hash-height 4]
   noegesis-wallet address     [-wallet wallet.json]
-  noegesis-wallet balance     [-node http://127.0.0.1:8090] [-name Alice | -address noe1_... | -wallet wallet.json]
-  noegesis-wallet send        [-node http://127.0.0.1:8090] -from Alice -to VerifierBob -amount 10
+  noegesis-wallet balance     [-node http://127.0.0.1:8090] [-wallet wallet.json | -address noe1_<64-hex> | -name Alice]
+  noegesis-wallet send        [-node http://127.0.0.1:8090] -wallet wallet.json -to noe1_<64-hex> -amount 10
+                              (devnet shortcut: -from Alice -to VerifierBob -amount 10)
+  noegesis-wallet stake       [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
+  noegesis-wallet unstake     [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
   noegesis-wallet sign-p2mr   [-wallet wallet.json] [-leaf lattice|hash|hybrid] -msg "text" [-out sig.json]
-  noegesis-wallet verify-p2mr -address <64-hex> -msg "text" -sig sig.json [-tripwire]`)
+  noegesis-wallet verify-p2mr -address <noe1_64hex|64-hex> -msg "text" -sig sig.json [-tripwire]`)
 }
 
 func cmdKeygen(args []string, stdout io.Writer) error {
@@ -145,11 +157,12 @@ func cmdKeygen(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "Generated Post-Quantum P2MR Wallet -> %s (0600)\n", *out)
-	fmt.Fprintf(stdout, "  P2MR Address (Merkle Root) : %s\n", wf.P2MRAddress)
-	fmt.Fprintf(stdout, "  P2MR Hex                   : %s\n", wf.P2MRAddressHex)
-	fmt.Fprintf(stdout, "  ML-DSA-65 Fast Address     : %s\n", wf.MLDSAAddress)
-	fmt.Fprintf(stdout, "  SHA-256 WOTS+ Backup Slots : %d (height=%d)\n", 1<<wf.HashTreeHeight, wf.HashTreeHeight)
+	fmt.Fprintf(stdout, "Generated Post-Quantum Wallet -> %s (mode 0600)\n", *out)
+	fmt.Fprintf(stdout, "  ML-DSA-65 Fast Address (DEFAULT) : %s\n", wf.MLDSAAddress)
+	fmt.Fprintf(stdout, "    -> Use this address by default for balances, receiving NOE, transfers (`send`), mining, and staking (`stake`).\n")
+	fmt.Fprintf(stdout, "  P2MR Address (Dual-Leaf Merkle)  : %s\n", wf.P2MRAddress)
+	fmt.Fprintf(stdout, "    -> Post-quantum Merkle root binding ML-DSA-65 + %d SHA-256 WOTS+ emergency fallback slots (`sign-p2mr` / `verify-p2mr`).\n", 1<<wf.HashTreeHeight)
+	fmt.Fprintf(stdout, "  BACKUP WARNING: Back up %s offline securely. Losing this file permanently loses access to your NOE; NEVER share master_seed_hex.\n", *out)
 	return nil
 }
 
@@ -168,10 +181,10 @@ func cmdAddress(args []string, stdout io.Writer) error {
 	if wf.HashNextIndex < totalSlots {
 		remSlots = totalSlots - wf.HashNextIndex
 	}
-	fmt.Fprintf(stdout, "P2MR Address       : %s (%s)\n", acc.Address.String(), acc.Address.Hex())
-	fmt.Fprintf(stdout, "ML-DSA-65 Address  : %s (%s)\n", acc.LatticeKey.Address.String(), acc.LatticeKey.Address.Hex())
-	fmt.Fprintf(stdout, "SHA-256 Hash Root  : %s\n", acc.HashKey.Root.Hex())
-	fmt.Fprintf(stdout, "WOTS+ Backup Slots : %d / %d remaining\n", remSlots, totalSlots)
+	fmt.Fprintf(stdout, "ML-DSA-65 Address (DEFAULT): %s\n", acc.LatticeKey.Address.String())
+	fmt.Fprintf(stdout, "P2MR Address (Dual-Leaf)   : %s\n", acc.Address.String())
+	fmt.Fprintf(stdout, "SHA-256 Hash Root          : %s\n", acc.HashKey.Root.Hex())
+	fmt.Fprintf(stdout, "WOTS+ Backup Slots         : %d / %d remaining\n", remSlots, totalSlots)
 	return nil
 }
 
@@ -235,32 +248,115 @@ func cmdBalance(args []string, stdout io.Writer) error {
 	return nil
 }
 
+func queryAccountState(nodeURL, address string) (liquidNoets, lockedNoets, nonce uint64, err error) {
+	q := url.Values{}
+	q.Set("address", address)
+	endpoint := fmt.Sprintf("%s/api/balance?%s", strings.TrimRight(nodeURL, "/"), q.Encode())
+	resp, err := http.Get(endpoint)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, 0, fmt.Errorf("balance query failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var res struct {
+		LiquidNoets uint64 `json:"liquid_noets"`
+		LockedNoets uint64 `json:"locked_noets"`
+		Nonce       uint64 `json:"nonce"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return 0, 0, 0, err
+	}
+	return res.LiquidNoets, res.LockedNoets, res.Nonce, nil
+}
+
+func submitSignedTx(nodeURL string, tx *ledger.Tx) (string, error) {
+	raw, err := p2p.EncodeTx(tx)
+	if err != nil {
+		return "", fmt.Errorf("encode signed tx: %w", err)
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"tx_base64": base64.StdEncoding.EncodeToString(raw),
+	})
+	resp, err := http.Post(strings.TrimRight(nodeURL, "/")+"/api/tx/submit", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("submit tx failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		TxID string `json:"tx_id"`
+	}
+	_ = json.Unmarshal(body, &out)
+	return out.TxID, nil
+}
+
 func cmdSend(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
-	from := fs.String("from", "", "Sender account name")
-	to := fs.String("to", "", "Recipient account name")
+	walletPath := fs.String("wallet", "", "Local ML-DSA-65 wallet JSON file for client-side signing (works on devnet/testnet/mainnet)")
+	from := fs.String("from", "", "Devnet-only named sender account (e.g. Alice)")
+	to := fs.String("to", "", "Recipient address (noe1_<64-hex> or 64-hex; or devnet account name when using -from)")
 	amount := fs.Float64("amount", 0, "Amount in NOE")
+	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (default 1000 = 0.00001 NOE)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *from == "" || *to == "" || *amount <= 0 {
-		return errors.New("specify -from, -to, and positive -amount")
+	if *to == "" || *amount <= 0 {
+		return errors.New("specify -wallet <wallet.json> (or devnet -from <name>), -to <address>, and positive -amount")
 	}
 
+	if *walletPath != "" {
+		_, acc, err := loadWallet(*walletPath)
+		if err != nil {
+			return err
+		}
+		toAddr, err := ncrypto.ParseAddress(*to)
+		if err != nil {
+			return fmt.Errorf("-to must be a canonical noe1_<64-hex> or 64-hex address when signing with -wallet: %w", err)
+		}
+		_, _, nonce, err := queryAccountState(*nodeURL, acc.LatticeKey.Address.String())
+		if err != nil {
+			return err
+		}
+		amtNoets := uint64(*amount * float64(protocol.NoetsPerNOE))
+		tx, err := ledger.NewTransferTx(acc.LatticeKey, toAddr, amtNoets, *fee, nonce)
+		if err != nil {
+			return err
+		}
+		txID, err := submitSignedTx(*nodeURL, tx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 Transfer: %.4f NOE\n", *amount)
+		fmt.Fprintf(stdout, "  From : %s\n", acc.LatticeKey.Address.String())
+		fmt.Fprintf(stdout, "  To   : %s\n", toAddr.String())
+		fmt.Fprintf(stdout, "  Nonce: %d | Fee: %d noets\n", nonce, *fee)
+		fmt.Fprintf(stdout, "  TxID : %s\n", txID)
+		return nil
+	}
+
+	if *from == "" {
+		return errors.New("specify -wallet <wallet.json> for client-side signing (or -from <name> on local devnet)")
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"from":       *from,
 		"to":         *to,
 		"amount_noe": *amount,
 	})
-	resp, err := http.Post(*nodeURL+"/api/tx/transfer", "application/json", bytes.NewReader(payload))
+	resp, err := http.Post(strings.TrimRight(*nodeURL, "/")+"/api/tx/transfer", "application/json", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("transfer failed (%d): %s", resp.StatusCode, string(body))
+		return fmt.Errorf("transfer failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var out struct {
 		TxID string `json:"tx_id"`
@@ -268,6 +364,69 @@ func cmdSend(args []string, stdout io.Writer) error {
 	_ = json.Unmarshal(body, &out)
 	fmt.Fprintf(stdout, "Broadcast ML-DSA-65 Transfer: %.4f NOE (%s -> %s)\n", *amount, *from, *to)
 	fmt.Fprintf(stdout, "TxID: %s\n", out.TxID)
+	return nil
+}
+
+func cmdStake(args []string, stdout io.Writer, isUnstake bool) error {
+	name := "stake"
+	if isUnstake {
+		name = "unstake"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
+	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file (mode 0600)")
+	amount := fs.Float64("amount", 100, "Amount in NOE (minimum 100 NOE to join BFT validator committee)")
+	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (default 1000 = 0.00001 NOE)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *amount <= 0 {
+		return errors.New("specify positive -amount")
+	}
+	_, acc, err := loadWallet(*walletPath)
+	if err != nil {
+		return err
+	}
+	addrStr := acc.LatticeKey.Address.String()
+	liquidNoets, _, nonce, err := queryAccountState(*nodeURL, addrStr)
+	if err != nil {
+		return err
+	}
+	amtNoets := uint64(*amount * float64(protocol.NoetsPerNOE))
+	if !isUnstake {
+		if amtNoets < ledger.MinValidatorStakeNoets {
+			return fmt.Errorf("minimum validator stake is %.0f NOE (got %.4f NOE)", float64(ledger.MinValidatorStakeNoets)/float64(protocol.NoetsPerNOE), *amount)
+		}
+		if liquidNoets < amtNoets+*fee {
+			return fmt.Errorf("insufficient liquid NOE (have %.4f NOE, need %.4f NOE + fee); on zero-premine networks acquire >=100 NOE via SPEC-003 0-NOE micro-PoW mining first",
+				float64(liquidNoets)/float64(protocol.NoetsPerNOE), *amount)
+		}
+	}
+
+	var tx *ledger.Tx
+	if isUnstake {
+		tx, err = ledger.NewValidatorUnstakeTx(acc.LatticeKey, amtNoets, *fee, nonce)
+	} else {
+		tx, err = ledger.NewValidatorStakeTx(acc.LatticeKey, amtNoets, *fee, nonce)
+	}
+	if err != nil {
+		return err
+	}
+	txID, err := submitSignedTx(*nodeURL, tx)
+	if err != nil {
+		return err
+	}
+	if isUnstake {
+		fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 TxValidatorUnstake: %.4f NOE\n", *amount)
+	} else {
+		fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 TxValidatorStake: %.4f NOE\n", *amount)
+	}
+	fmt.Fprintf(stdout, "  Validator : %s\n", addrStr)
+	fmt.Fprintf(stdout, "  Nonce     : %d | Fee: %d noets\n", nonce, *fee)
+	fmt.Fprintf(stdout, "  TxID      : %s\n", txID)
+	if !isUnstake {
+		fmt.Fprintf(stdout, "  Next Step : Once included in a finalized block on a -dynamic-bft network, run `noegesis-node -validator-key %s -dynamic-bft ...` to participate in 2/3+ BFT consensus.\n", *walletPath)
+	}
 	return nil
 }
 
@@ -336,12 +495,10 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	addrBytes, err := hex.DecodeString(*addrHex)
-	if err != nil || len(addrBytes) != 32 {
-		return errors.New("specify 64-hex -address")
+	addr, err := ncrypto.ParseAddress(*addrHex)
+	if err != nil {
+		return errors.New("specify canonical noe1_<64-hex> or 64-hex -address")
 	}
-	var addr ncrypto.Address
-	copy(addr[:], addrBytes)
 
 	raw, err := os.ReadFile(*sigPath)
 	if err != nil {

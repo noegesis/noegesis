@@ -1,8 +1,13 @@
-# One-command 3-node Autonomous Post-Quantum BFT Validator Cluster (Zero-Premine Testnet)
-# Each container holds ONLY its own ML-DSA-65 private key (NOEGESIS_VALIDATOR_SEED) and
-# rotates block proposals automatically over TCP MsgProposal/MsgVote (2/3+ ML-DSA-65 QCs).
+# LOCAL SINGLE-MACHINE DEMO ONLY — 3-Validator Autonomous Post-Quantum BFT Cluster
 #
-# Usage:
+# SECURITY WARNING:
+#   This Compose file uses deterministic public seed labels (-allow-insecure-demo-seeds)
+#   strictly for zero-setup local testing and CI verification. Anyone can derive the
+#   private keys from these public labels. NEVER use this file or -validator-seed on a
+#   public testnet or mainnet! For real deployments, generate 0600 wallets via
+#   `noegesis-wallet keygen` and mount `-validator-key` + `-bft-committee`.
+#
+# Usage (requires Docker):
 #   docker compose -f docker-compose.bft.yml up --build -d
 #   curl -s http://127.0.0.1:8090/api/validators | python3 -m json.tool
 #   curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
@@ -12,12 +17,14 @@ services:
     build: .
     container_name: noegesis-bft-val-1
     environment:
-      - NOEGESIS_VALIDATOR_SEED=noegesis-bft-val-1
+      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-val-1
     command:
       - "-network"
       - "testnet"
       - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-bft-testnet-v0.8}"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-bft}"
+      - "-allow-insecure-demo-seeds"
+      - "-dynamic-bft"
       - "-node-id"
       - "val-1"
       - "-addr"
@@ -27,7 +34,7 @@ services:
       - "-p2p-advertise"
       - "val-1:9090"
       - "-bft-committee-seeds"
-      - "noegesis-bft-val-1,noegesis-bft-val-2,noegesis-bft-val-3"
+      - "noegesis-local-demo-val-1,noegesis-local-demo-val-2,noegesis-local-demo-val-3"
       - "-bft-interval"
       - "2s"
       - "-data-dir"
@@ -44,12 +51,14 @@ services:
     depends_on:
       - val-1
     environment:
-      - NOEGESIS_VALIDATOR_SEED=noegesis-bft-val-2
+      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-val-2
     command:
       - "-network"
       - "testnet"
       - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-bft-testnet-v0.8}"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-bft}"
+      - "-allow-insecure-demo-seeds"
+      - "-dynamic-bft"
       - "-node-id"
       - "val-2"
       - "-addr"
@@ -61,7 +70,7 @@ services:
       - "-peers"
       - "val-1:9090"
       - "-bft-committee-seeds"
-      - "noegesis-bft-val-1,noegesis-bft-val-2,noegesis-bft-val-3"
+      - "noegesis-local-demo-val-1,noegesis-local-demo-val-2,noegesis-local-demo-val-3"
       - "-bft-interval"
       - "2s"
       - "-data-dir"
@@ -79,12 +88,14 @@ services:
       - val-1
       - val-2
     environment:
-      - NOEGESIS_VALIDATOR_SEED=noegesis-bft-val-3
+      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-val-3
     command:
       - "-network"
       - "testnet"
       - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-bft-testnet-v0.8}"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-bft}"
+      - "-allow-insecure-demo-seeds"
+      - "-dynamic-bft"
       - "-node-id"
       - "val-3"
       - "-addr"
@@ -96,7 +107,7 @@ services:
       - "-peers"
       - "val-1:9090,val-2:9090"
       - "-bft-committee-seeds"
-      - "noegesis-bft-val-1,noegesis-bft-val-2,noegesis-bft-val-3"
+      - "noegesis-local-demo-val-1,noegesis-local-demo-val-2,noegesis-local-demo-val-3"
       - "-bft-interval"
       - "2s"
       - "-data-dir"

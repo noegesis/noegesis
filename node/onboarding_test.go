@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,9 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
@@ -117,8 +121,11 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	if bcResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on node-identity bootstrap_commit, got %d (%+v)", bcResp.StatusCode, bcOut)
 	}
-	if bcOut["miner_address"] != firstHex || bcOut["miner_short"] != firstAddr {
+	if bcOut["miner_address"] != firstHex || bcOut["miner_short"] != n1.Identity.LatticeKey.Address.Short() {
 		t.Fatalf("expected bootstrap_commit to sign with node identity %s (%s), got %+v", firstAddr, firstHex, bcOut)
+	}
+	if len(firstAddr) != 69 || !strings.HasPrefix(firstAddr, "noe1_") {
+		t.Fatalf("expected canonical full noe1_<64-hex> address (len=69), got %q (len=%d)", firstAddr, len(firstAddr))
 	}
 
 	// /api/accounts displays LocalNode ML-DSA-65 identity while n1.Accounts remains strictly empty.
@@ -188,7 +195,7 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		t.Fatalf("identity drifted across restart: got %s want %s", got, firstHex)
 	}
 
-	// 6. P1-1 unified address format in VerifyReleaseManifest / CheckUpdate.
+	// 6. P1-4 unified canonical full noe1_<64-hex> address format in VerifyReleaseManifest / CheckUpdate.
 	kpGood, _ := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("test/good", []byte("1")))
 	kpRogue, _ := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("test/rogue", []byte("2")))
 	m := &ReleaseManifest{
@@ -205,11 +212,91 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckUpdate good: %v", err)
 	}
-	if rep.SignerShort != kpGood.Address.Short() || rep.SignerAddress != kpGood.Address.Hex() {
-		t.Fatalf("unexpected report signer fields: %+v", rep)
+	if rep.SignerAddress != kpGood.Address.String() {
+		t.Fatalf("expected canonical full signer address %s, got %+v", kpGood.Address.String(), rep)
 	}
 	_, err = VerifyReleaseManifest(m, []ncrypto.Address{kpRogue.Address})
-	if err == nil || !strings.Contains(err.Error(), kpGood.Address.Short()) || !strings.Contains(err.Error(), kpGood.Address.Hex()) {
-		t.Fatalf("expected unified short+hex signer format on error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), kpGood.Address.String()) {
+		t.Fatalf("expected canonical full signer address %s on error, got %v", kpGood.Address.String(), err)
+	}
+
+	// 7. P0-1: Testnet MUST reject label-derived validator seeds by default.
+	if _, err := NewDevnetNodeWithConfig(Config{
+		Network:           NetworkTestnet,
+		ValidatorSeed:     "noegesis-bft-val-1",
+		BFTCommitteeSeeds: []string{"noegesis-bft-val-1", "noegesis-bft-val-2", "noegesis-bft-val-3"},
+	}); err == nil || !strings.Contains(err.Error(), "forbidden on testnet") {
+		t.Fatalf("expected testnet to reject label validator seeds by default, got err=%v", err)
+	}
+
+	// 8. P0-2: Client-signed TxValidatorStake via POST /api/tx/submit joins a -dynamic-bft genesis committee (3 -> 4)!
+	bootVS, err := BuildBFTCommitteeFromSeeds([]string{"boot-1", "boot-2", "boot-3"}, 100*protocol.NoetsPerNOE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dynNode, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		DynamicStakedBFT: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dynNode.Close()
+	dynNode.Chain.EnableBFT(bootVS)
+	dynSrv := httptest.NewServer(dynNode.Handler())
+	defer dynSrv.Close()
+
+	// Verify /api/validators distinguishes genesis_bootstrap_weight from onchain_stake with full noe1_<64-hex> addresses.
+	vResp0, err := http.Get(dynSrv.URL + "/api/validators")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vData0 map[string]any
+	_ = json.NewDecoder(vResp0.Body).Decode(&vData0)
+	vResp0.Body.Close()
+	if vData0["dynamic_bft_enabled"] != true || int(vData0["validator_count"].(float64)) != 3 {
+		t.Fatalf("expected 3 genesis bootstrap validators with dynamic_bft_enabled=true, got %+v", vData0)
+	}
+
+	// Alice signs TxValidatorStake locally and broadcasts via POST /api/tx/submit (zero node-hosted account shortcut).
+	aliceKP := dynNode.Accounts["Alice"]
+	stakeTx, err := ledger.NewValidatorStakeTx(aliceKP, 100*protocol.NoetsPerNOE, DefaultBaseFee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTx, err := p2p.EncodeTx(stakeTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subBody, _ := json.Marshal(map[string]string{"tx_base64": base64.StdEncoding.EncodeToString(rawTx)})
+	subResp, err := http.Post(dynSrv.URL+"/api/tx/submit", "application/json", bytes.NewReader(subBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subOut map[string]any
+	_ = json.NewDecoder(subResp.Body).Decode(&subOut)
+	subResp.Body.Close()
+	if subResp.StatusCode != http.StatusOK || subOut["sender"] != aliceKP.Address.String() {
+		t.Fatalf("expected 200 on POST /api/tx/submit, got %d (%+v)", subResp.StatusCode, subOut)
+	}
+
+	// Produce a block signed by the 3 genesis validators -> Alice dynamically joins as validator #4 (3 -> 4)!
+	b1, _ := ValidatorKeyFromSeed("boot-1")
+	b2, _ := ValidatorKeyFromSeed("boot-2")
+	b3, _ := ValidatorKeyFromSeed("boot-3")
+	signers := []*ncrypto.KeyPair{b1, b2, b3}
+	sched := dynNode.Chain.Validators.ProposerForHeight(1, dynNode.Chain.Tip().Hash())
+	var propKP *ncrypto.KeyPair
+	for _, s := range signers {
+		if s.Address == sched.Address {
+			propKP = s
+			break
+		}
+	}
+	if _, err := dynNode.Chain.ProduceBFTBlock(propKP, signers, 1770000100); err != nil {
+		t.Fatalf("ProduceBFTBlock with Alice stake tx: %v", err)
+	}
+	if got := len(dynNode.Chain.Validators.Validators); got != 4 {
+		t.Fatalf("expected dynamic BFT committee to grow 3 -> 4 after Alice TxValidatorStake, got %d", got)
 	}
 }

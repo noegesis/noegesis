@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 const (
@@ -73,14 +74,27 @@ func (a Address) Hex() string {
 	return hex.EncodeToString(a[:])
 }
 
-// Short returns a compact 12-hex-char prefix prefixed with "noe1_".
+// Short returns a compact 12-hex-char display abbreviation prefixed with "noe1_".
+// Do NOT display Short() as a canonical/copyable address; use String() instead.
 func (a Address) Short() string {
 	return "noe1_" + hex.EncodeToString(a[:6])
 }
 
-// String implements fmt.Stringer.
+// String returns the canonical, lossless full address ("noe1_" + 64 lowercase hex chars).
 func (a Address) String() string {
-	return a.Short()
+	return "noe1_" + hex.EncodeToString(a[:])
+}
+
+// ParseAddress parses either canonical "noe1_<64-hex>" or raw 64-char hex.
+func ParseAddress(s string) (Address, error) {
+	var a Address
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "noe1_")
+	b, err := hex.DecodeString(clean)
+	if err != nil || len(b) != len(a) {
+		return a, fmt.Errorf("crypto: invalid address %q (expected noe1_<64-hex> or 64-char hex)", s)
+	}
+	copy(a[:], b)
+	return a, nil
 }
 
 // DomainHash computes SHA256(domain || parts...) with length-unambiguous

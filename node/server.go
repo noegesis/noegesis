@@ -129,7 +129,10 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/models", n.handleOpenAIModels)
 	mux.HandleFunc("POST /v1/chat/completions", n.handleOpenAIChatCompletions)
 
-	// Fast-layer controls & permissionless BFT validator staking
+	// Client-signed post-quantum transaction broadcast (works on ALL networks: devnet/testnet/mainnet; zero node-hosted user accounts)
+	mux.HandleFunc("POST /api/tx/submit", n.handleSubmitSignedTx)
+
+	// Fast-layer controls & devnet-only shortcut endpoints
 	mux.HandleFunc("POST /api/block/produce", n.handleProduceBlock)
 	mux.HandleFunc("POST /api/tx/transfer", n.handleTransfer)
 	mux.HandleFunc("GET /api/validators", n.handleValidators)
@@ -493,19 +496,24 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 			found = true
 		}
 	} else if qAddr != "" {
-		for name, kp := range n.Accounts {
-			if kp.Address.String() == qAddr || kp.Address.Hex() == qAddr {
-				addr = kp.Address
-				label = name
-				found = true
-				break
+		if parsed, err := ncrypto.ParseAddress(qAddr); err == nil {
+			addr = parsed
+			label = addr.String()
+			for name, kp := range n.Accounts {
+				if kp.Address == parsed {
+					label = name
+					break
+				}
 			}
-		}
-		if !found {
-			if parsed, err := decodeHash32(qAddr); err == nil {
-				addr = ncrypto.Address(parsed)
-				label = addr.String()
-				found = true
+			found = true
+		} else {
+			for name, kp := range n.Accounts {
+				if kp.Address.Short() == qAddr {
+					addr = kp.Address
+					label = name
+					found = true
+					break
+				}
 			}
 		}
 	}
@@ -1106,7 +1114,7 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 		kp := n.Accounts[name]
 		out = append(out, AccountDTO{
 			Name:       name,
-			Address:    kp.Address.Short(),
+			Address:    kp.Address.String(),
 			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[kp.Address]),
 			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[kp.Address]),
 			Nonce:      n.Chain.NextNonce(kp.Address),
@@ -1116,13 +1124,48 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 		addr := n.Identity.LatticeKey.Address
 		out = append(out, AccountDTO{
 			Name:       "LocalNode (ML-DSA-65)",
-			Address:    addr.Short(),
+			Address:    addr.String(),
 			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[addr]),
 			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[addr]),
 			Nonce:      n.Chain.NextNonce(addr),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleSubmitSignedTx accepts any client-signed ML-DSA-65 ledger transaction
+// encoded with p2p.EncodeTx (base64). Works on devnet, testnet, and mainnet
+// with zero node-hosted user accounts and zero private keys sent over HTTP.
+func (n *DevnetNode) handleSubmitSignedTx(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TxBase64 string `json:"tx_base64"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(req.TxBase64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("tx_base64: %w", err))
+		return
+	}
+	tx, err := p2p.DecodeTx(raw)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("decode signed tx: %w", err))
+		return
+	}
+	memCount, err := n.SubmitSignedTx(tx)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tx_id":         tx.ID().Hex(),
+		"type":          tx.Type.String(),
+		"sender":        tx.Sender.String(),
+		"nonce":         tx.Nonce,
+		"mempool_count": memCount,
+	})
 }
 
 func (n *DevnetNode) handleProduceBlock(w http.ResponseWriter, r *http.Request) {
@@ -1180,11 +1223,15 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 		vs = n.Chain.StakedValidators
 	}
 	type valDTO struct {
-		Name        string  `json:"name,omitempty"`
-		Address     string  `json:"address"`
-		StakeNOE    float64 `json:"stake_noe"`
-		VotingPower uint64  `json:"voting_power"`
-		SharePct    float64 `json:"share_pct"`
+		Name               string  `json:"name,omitempty"`
+		Address            string  `json:"address"`
+		AddressHex         string  `json:"address_hex"`
+		StakeNOE           float64 `json:"stake_noe"`
+		OnChainStakedNOE   float64 `json:"onchain_staked_noe"`
+		BootstrapWeightNOE float64 `json:"bootstrap_weight_noe"`
+		StakeSource        string  `json:"stake_source"`
+		VotingPower        uint64  `json:"voting_power"`
+		SharePct           float64 `json:"share_pct"`
 	}
 	nameByAddr := make(map[ncrypto.Address]string, len(n.Accounts))
 	for name, kp := range n.Accounts {
@@ -1192,39 +1239,54 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	var rows []valDTO
-	var totalPower, quorumPower uint64
+	var totalPower, quorumPower, totalOnChainStake uint64
 	var nextProposer string
 	if vs != nil {
 		totalPower = vs.TotalPower
 		quorumPower = vs.QuorumPower()
 		nextProp := vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.Tip().Hash())
-		nextProposer = nextProp.Address.Hex()
+		nextProposer = nextProp.Address.String()
 		rows = make([]valDTO, 0, len(vs.Validators))
 		for _, v := range vs.Validators {
 			pct := 0.0
 			if totalPower > 0 {
 				pct = (float64(v.VotingPower) * 100.0) / float64(totalPower)
 			}
+			onChain := n.Chain.ValidatorStakes[v.Address]
+			totalOnChainStake += onChain
+			src := "genesis_bootstrap_weight"
+			bootWeight := v.VotingPower
+			if onChain > 0 {
+				src = "onchain_stake"
+				bootWeight = 0
+			}
 			rows = append(rows, valDTO{
-				Name:        nameByAddr[v.Address],
-				Address:     v.Address.Hex(),
-				StakeNOE:    noetsToNOE(v.VotingPower),
-				VotingPower: v.VotingPower,
-				SharePct:    pct,
+				Name:               nameByAddr[v.Address],
+				Address:            v.Address.String(),
+				AddressHex:         v.Address.Hex(),
+				StakeNOE:           noetsToNOE(v.VotingPower),
+				OnChainStakedNOE:   noetsToNOE(onChain),
+				BootstrapWeightNOE: noetsToNOE(bootWeight),
+				StakeSource:        src,
+				VotingPower:        v.VotingPower,
+				SharePct:           pct,
 			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bft_active":             n.Chain.Validators != nil,
+		"dynamic_bft_enabled":    n.Chain.AutoSyncValidators,
 		"validator_count":        len(rows),
 		"validators":             rows,
 		"total_stake_noe":        noetsToNOE(totalPower),
+		"total_onchain_staked":   noetsToNOE(totalOnChainStake),
 		"quorum_power":           quorumPower,
 		"min_validator_stake":    noetsToNOE(ledger.MinValidatorStakeNoets),
 		"next_proposer":          nextProposer,
 		"fee_proposer_share_bps": protocol.BasisPoints - ledger.FeeBurnBps,
 		"fee_burn_bps":           ledger.FeeBurnBps,
 		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees),
+		"zero_premine_note":      "Genesis bootstrap voting_power is non-spendable, non-minted consensus weight (0 liquid NOE, TotalMinted=0). Real on-chain stakes come strictly from TxValidatorStake after minting NOE.",
 	})
 }
 

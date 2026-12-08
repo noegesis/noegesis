@@ -236,7 +236,7 @@ export default {
       const body = [
         "# Noegesis Official Release Signer (Independent HTTPS Channel)",
         "algorithm=FIPS-204-ML-DSA-65",
-        "signer_short=noe1_f8ee8d89bc17",
+        "signer_address=noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995",
         "signer_hex=f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995",
         "derivation=SHA256(\"noegesis/v0/addr\\0\" || ml_dsa_65_pubkey_1952B)",
         "security_page=https://noegesis.com/security.html",

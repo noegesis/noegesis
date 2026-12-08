@@ -221,9 +221,10 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 
 	// Probe GenesisHash to identify the EXACT Round-0 primary leader for Height #1
 	probe, err := NewDevnetNodeWithConfig(Config{
-		Network:           NetworkTestnet,
-		GenesisAnchor:     "vc-auto-failover-test",
-		BFTCommitteeSeeds: seeds,
+		Network:                NetworkTestnet,
+		GenesisAnchor:          "vc-auto-failover-test",
+		BFTCommitteeSeeds:      seeds,
+		AllowInsecureDemoSeeds: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -249,15 +250,16 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 			peers = append(peers, prev.P2PAddr())
 		}
 		nd, err := NewDevnetNodeWithConfig(Config{
-			Network:           NetworkTestnet,
-			GenesisAnchor:     "vc-auto-failover-test",
-			NodeID:            s,
-			DataDir:           filepath.Join(t.TempDir(), s),
-			P2PAddr:           "127.0.0.1:0",
-			Peers:             peers,
-			ValidatorSeed:     s,
-			BFTCommitteeSeeds: seeds,
-			BFTInterval:       120 * time.Millisecond,
+			Network:                NetworkTestnet,
+			GenesisAnchor:          "vc-auto-failover-test",
+			NodeID:                 s,
+			DataDir:                filepath.Join(t.TempDir(), s),
+			P2PAddr:                "127.0.0.1:0",
+			Peers:                  peers,
+			ValidatorSeed:          s,
+			BFTCommitteeSeeds:      seeds,
+			AllowInsecureDemoSeeds: true,
+			BFTInterval:            120 * time.Millisecond,
 		})
 		if err != nil {
 			t.Fatalf("boot surviving validator %d: %v", i, err)

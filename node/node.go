@@ -76,12 +76,13 @@ type Config struct {
 	ProtocolVersion    uint32            // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
 	MinPeerVersion     uint32            // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
 	ClientVersion      string            // Optional client version string ("" = p2p.CurrentClientVersion)
-	ValidatorKeyFile   string            // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
-	ValidatorSeed      string            // Optional deterministic validator seed label / 64-hex seed
-	BFTCommitteeFile   string            // Optional public-key-only BFT committee JSON path
-	BFTCommitteeSeeds  []string          // Optional deterministic dev/testnet committee seed labels (pubkeys only)
-	BFTInterval        time.Duration     // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
-	DynamicStakedBFT   bool              // Optional permissionless TxValidatorStake BFT activation
+	ValidatorKeyFile       string        // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
+	ValidatorSeed          string        // Optional deterministic validator seed label (devnet or AllowInsecureDemoSeeds ONLY)
+	BFTCommitteeFile       string        // Optional public-key-only BFT committee JSON path
+	BFTCommitteeSeeds      []string      // Optional deterministic BFT committee seed labels (devnet or AllowInsecureDemoSeeds ONLY)
+	AllowInsecureDemoSeeds bool          // Explicit opt-in for local-only demo label seeds on testnet/mainnet (NEVER use in production)
+	BFTInterval            time.Duration // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
+	DynamicStakedBFT       bool          // Optional permissionless TxValidatorStake BFT activation
 	SynapseRelayURL    string            // Optional outbound Synapse Pulse relay URL (e.g. https://noegesis.com/synapse/ingest)
 	SynapseToken       string            // Optional Bearer token for Synapse Pulse relay publishing
 }
@@ -443,6 +444,15 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	node.Bounties = protocol.NewBountyMarket(chain.Ledger)
 	node.BountySecrets = make(map[uint64]bountySecret)
 
+	// P0-1 security invariant: NEVER allow publicly derivable label-based validator
+	// seeds on testnet/mainnet unless explicitly opting into local demo mode.
+	if netSpec.Mode != NetworkDevnet && (cfg.ValidatorSeed != "" || len(cfg.BFTCommitteeSeeds) > 0) {
+		if !cfg.AllowInsecureDemoSeeds {
+			return nil, fmt.Errorf("node: deterministic label validator seeds (-validator-seed / NOEGESIS_VALIDATOR_SEED / -bft-committee-seeds) are forbidden on %s because anyone can derive the private key from public labels; generate 0600 wallets via `noegesis-wallet keygen` and use -validator-key + -bft-committee (or pass -allow-insecure-demo-seeds strictly for local single-machine demos)", netSpec.Mode)
+		}
+		fmt.Fprintf(os.Stderr, "[SECURITY WARNING] -allow-insecure-demo-seeds enabled on %s — LOCAL DEMO ONLY! Validator private keys are derivable from public labels.\n", netSpec.Mode)
+	}
+
 	// Load optional local BFT validator signing key and public BFT committee BEFORE WAL replay
 	if cfg.ValidatorKeyFile != "" {
 		vk, err := ValidatorKeyFromFile(cfg.ValidatorKeyFile)
@@ -718,6 +728,52 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		produced = append(produced, blk)
 	}
 	return produced, nil
+}
+
+// SubmitSignedTx validates a client-signed ML-DSA-65 transaction (zero private
+// keys sent over HTTP, zero node-hosted user accounts), admits it into the
+// mempool, and gossips it across all connected P2P peers via MsgTx (0x0F).
+func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
+	if tx == nil {
+		return 0, errors.New("node: nil signed transaction")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	switch tx.Type {
+	case ledger.TxTransfer:
+		total := tx.Amount + tx.Fee
+		if total < tx.Amount || n.Chain.Ledger.Balances[tx.Sender] < total {
+			return 0, fmt.Errorf("%w: balance=%.4f NOE, need=%.4f NOE (amount+fee)",
+				ledger.ErrInsufficientFunds, noetsToNOE(n.Chain.Ledger.Balances[tx.Sender]), noetsToNOE(total))
+		}
+	case ledger.TxValidatorStake:
+		total := tx.Amount + tx.Fee
+		if total < tx.Amount || n.Chain.Ledger.Balances[tx.Sender] < total {
+			return 0, fmt.Errorf("%w: balance=%.4f NOE, need=%.4f NOE (stake+fee); acquire >=100 NOE via zero-NOE micro-PoW mining first",
+				ledger.ErrInsufficientFunds, noetsToNOE(n.Chain.Ledger.Balances[tx.Sender]), noetsToNOE(total))
+		}
+		newStake := n.Chain.ValidatorStakes[tx.Sender] + tx.Amount
+		if newStake < tx.Amount || newStake < ledger.MinValidatorStakeNoets {
+			return 0, fmt.Errorf("%w: total stake %.4f NOE < min %.0f NOE",
+				ledger.ErrInsufficientStake, noetsToNOE(newStake), noetsToNOE(ledger.MinValidatorStakeNoets))
+		}
+	case ledger.TxValidatorUnstake:
+		curStake := n.Chain.ValidatorStakes[tx.Sender]
+		if curStake < tx.Amount {
+			return 0, fmt.Errorf("%w: staked=%.4f NOE, requested=%.4f NOE",
+				ledger.ErrInsufficientStakedAmount, noetsToNOE(curStake), noetsToNOE(tx.Amount))
+		}
+	}
+
+	if err := n.Chain.SubmitTx(tx); err != nil {
+		return 0, err
+	}
+	memCount := len(n.Chain.Mempool)
+	if n.Peer != nil {
+		go n.Peer.BroadcastTx(tx, nil)
+	}
+	return memCount, nil
 }
 
 func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPair {

@@ -109,22 +109,30 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	if vs != nil {
 		totalPower = vs.TotalPower
 		quorumPower = vs.QuorumPower()
-		nextProp = vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.Tip().Hash()).Address.Hex()
+		nextProp = vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.Tip().Hash()).Address.String()
 		for _, v := range vs.Validators {
 			pct := 0.0
 			if totalPower > 0 {
 				pct = 100.0 * float64(v.VotingPower) / float64(totalPower)
 			}
+			onChain := n.Chain.ValidatorStakes[v.Address]
+			src := "genesis_bootstrap_weight"
+			if onChain > 0 {
+				src = "onchain_stake"
+			}
 			vals = append(vals, map[string]any{
-				"address":      v.Address.Hex(),
-				"voting_power": v.VotingPower,
-				"stake_noe":    noetsToNOE(v.VotingPower),
-				"share_pct":    pct,
+				"address":            v.Address.String(),
+				"voting_power":       v.VotingPower,
+				"stake_noe":          noetsToNOE(v.VotingPower),
+				"onchain_staked_noe": noetsToNOE(onChain),
+				"stake_source":       src,
+				"share_pct":          pct,
 			})
 		}
 	}
 	validatorsObj := map[string]any{
 		"bft_active":             bftActive,
+		"dynamic_bft_enabled":    n.Chain.AutoSyncValidators,
 		"validator_count":        len(vals),
 		"total_stake_noe":        noetsToNOE(totalPower),
 		"quorum_power":           quorumPower,

@@ -101,11 +101,11 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 # 3. Layer-2 post-quantum ML-DSA-65 manifest check (read-only, never auto-executes remote code)
 # Independent channels: https://noegesis.com/security.html & https://noegesis.com/.well-known/noegesis-signer.txt
-# Trusted Signer: noe1_f8ee8d89bc17 (f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995)
+# Trusted Signer (canonical full address): noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995
 chmod +x "./${BIN}" "./${WALLET}"
 "./${BIN}" check-update \
   -manifest "./release-manifest-${VER}.json" \
-  -trusted-signer f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
+  -trusted-signer noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
   -verify-file "./${BIN}"
 
 # 4A. Single-node local sandbox (recommended for first-time exploration: open http://127.0.0.1:8090/)
@@ -115,15 +115,17 @@ chmod +x "./${BIN}" "./${WALLET}"
 #     only pass -p2p-addr 0.0.0.0:9090 when hosting public inbound peers)
 # "./${BIN}" -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers <seed_host:9090>
 
-# 5. Next steps: check sync status and inspect your auto-persisted 0600 ML-DSA-65 wallet
+# 5. Next steps: check sync status, inspect auto-persisted 0600 ML-DSA-65 wallet, send or stake via local client signing
 curl -s http://127.0.0.1:8090/api/status
 "./${WALLET}" address -wallet ./data-devnet/node-identity.json
 "./${WALLET}" balance -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json
+# Permissionless staking once you earn >=100 NOE via zero-NOE micro-PoW mining (signed locally, zero node-hosted accounts):
+# "./${WALLET}" stake -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json -amount 100
 ```
 
-### Build From Source, Challenge Champions & Local 3-Node BFT Cluster
+### Build From Source, Challenge Champions & Local Demo BFT Cluster
 
-- **Go 1.27+** (strictly zero external dependencies; standard library `crypto/mldsa` and `crypto/sha256`).
+- **Prerequisites**: Prebuilt binaries require zero dependencies; building from source uses **Go 1.27+** (stdlib only); running the local 3-validator demo Compose cluster requires **Docker**.
 - **Prerequisite for Python mining scripts**: start a local node listening on `http://127.0.0.1:8090` first (Quick Start Step 4A for `-network devnet`, or Step 4B for `-network testnet`).
 
 ```bash
@@ -145,7 +147,8 @@ go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2
 # Tier 2 Flagship on-chain track upcoming):
 # python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --submit-brain ./my-model.noe
 
-# Launch a local 3-Validator autonomous ML-DSA-65 BFT testnet cluster in Docker (zero external seeds needed)
+# LOCAL SINGLE-MACHINE DEMO ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public testnet/mainnet!):
+# Genesis committee bootstrap weights (100) are non-spendable, non-minted consensus weights (TotalMinted=0 strictly preserves zero premine).
 docker compose -f docker-compose.bft.yml up --build -d
 ```
 

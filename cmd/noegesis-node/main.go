@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -38,14 +37,11 @@ func runCheckUpdate(args []string) int {
 		if raw == "" {
 			continue
 		}
-		hexStr := strings.TrimPrefix(strings.ToLower(raw), "noe1_")
-		b, err := hex.DecodeString(hexStr)
-		var addr ncrypto.Address
-		if err != nil || len(b) != len(addr) {
-			fmt.Fprintf(os.Stderr, "invalid trusted-signer address %q (expected 64 hex chars or noe1_<64-hex>)\n", raw)
+		addr, err := ncrypto.ParseAddress(raw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "invalid trusted-signer address %q (expected noe1_<64-hex> or 64-char hex)\n", raw)
 			return 2
 		}
-		copy(addr[:], b)
 		trusted = append(trusted, addr)
 	}
 
@@ -83,7 +79,7 @@ func runCheckUpdate(args []string) int {
 		return 0
 	}
 
-	fmt.Printf("Signature : VERIFIED (FIPS 204 ML-DSA-65 | signer=%s (%s))\n", report.SignerShort, report.SignerAddress)
+	fmt.Printf("Signature : VERIFIED (FIPS 204 ML-DSA-65 | signer=%s)\n", report.SignerAddress)
 	fmt.Printf("Status    : %s\n", report.Status)
 	fmt.Printf("Local     : %s (protocol v%d)\n", report.LocalClient, report.LocalProtocol)
 	fmt.Printf("Latest    : v%s (protocol v%d, min_peer=v%d, network=%s)\n",
@@ -177,6 +173,9 @@ func runValidatorPubKey(args []string) int {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(entry)
+	fmt.Fprintln(os.Stderr, "# Next steps for this public-only validator descriptor:")
+	fmt.Fprintln(os.Stderr, "#   - Genesis ceremony (new cluster): share this JSON with peer operators and combine entries into a JSON array `bft-committee.json` ([entry1, entry2, ...]), then pass `-bft-committee bft-committee.json -validator-key <your-wallet.json>`.")
+	fmt.Fprintln(os.Stderr, "#   - Joining an existing network permissionlessly: you do NOT need bft-committee.json — acquire >=100 NOE and run `noegesis-wallet stake -wallet <your-wallet.json> -amount 100 -node http://127.0.0.1:8090`.")
 	return 0
 }
 
@@ -277,10 +276,11 @@ func main() {
 	noDefaultSeeds := flag.Bool("no-default-seeds", false, "Disable built-in default DNS seeds on testnet/mainnet")
 	realityFeedsCSV := flag.String("reality-feeds", "", "Optional comma-separated Layer 1 Atom feeds for H_exam assembly (source=https://...,source=https://...)")
 	realityCutoffHours := flag.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds")
-	validatorKeyFile := flag.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json or 64-hex seed)")
-	validatorSeed := flag.String("validator-seed", "", "Optional deterministic validator seed (or set NOEGESIS_VALIDATOR_SEED env var)")
+	validatorKeyFile := flag.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json; required for testnet/mainnet validators)")
+	validatorSeed := flag.String("validator-seed", "", "Optional deterministic validator seed label (devnet or -allow-insecure-demo-seeds ONLY)")
 	bftCommitteeFile := flag.String("bft-committee", "", "Optional path to public-key-only BFT committee JSON file")
-	bftCommitteeSeedsCSV := flag.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (pubkeys only, for local/Compose clusters)")
+	bftCommitteeSeedsCSV := flag.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (devnet or -allow-insecure-demo-seeds ONLY)")
+	allowInsecureDemoSeeds := flag.Bool("allow-insecure-demo-seeds", false, "Allow publicly derivable label validator seeds on testnet/mainnet strictly for local single-machine demos (NEVER use in production)")
 	bftInterval := flag.Duration("bft-interval", 0, "Optional autonomous cross-process BFT proposer interval (e.g. 2s, 10s, 60s)")
 	dynamicBFT := flag.Bool("dynamic-bft", false, "Enable permissionless TxValidatorStake dynamic BFT committee activation")
 	synapseRelay := flag.String("synapse-relay", "", "Optional outbound Synapse Pulse edge relay URL (e.g. https://noegesis.com/synapse/ingest)")
@@ -334,12 +334,13 @@ func main() {
 		DNSSeeds:           dnsSeeds,
 		RealityFeeds:       realityFeeds,
 		RealityCutoffHours: *realityCutoffHours,
-		ValidatorKeyFile:   *validatorKeyFile,
-		ValidatorSeed:      valSeed,
-		BFTCommitteeFile:   *bftCommitteeFile,
-		BFTCommitteeSeeds:  splitCSV(*bftCommitteeSeedsCSV),
-		BFTInterval:        *bftInterval,
-		DynamicStakedBFT:   *dynamicBFT,
+		ValidatorKeyFile:       *validatorKeyFile,
+		ValidatorSeed:          valSeed,
+		BFTCommitteeFile:       *bftCommitteeFile,
+		BFTCommitteeSeeds:      splitCSV(*bftCommitteeSeedsCSV),
+		AllowInsecureDemoSeeds: *allowInsecureDemoSeeds,
+		BFTInterval:            *bftInterval,
+		DynamicStakedBFT:       *dynamicBFT,
 		SynapseRelayURL:    strings.TrimSpace(*synapseRelay),
 		SynapseToken:       strings.TrimSpace(os.Getenv("NOEGESIS_SYNAPSE_TOKEN")),
 	})
@@ -355,11 +356,11 @@ func main() {
 		dn.Chain.Blocks[0].Hash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion)
 	if dn.Identity != nil && dn.Identity.LatticeKey != nil {
 		if dn.IdentityPath != "" {
-			fmt.Printf("Address   : %s (%s) | wallet=%s (0600)\n",
-				dn.Identity.LatticeKey.Address.String(), dn.Identity.LatticeKey.Address.Hex(), dn.IdentityPath)
+			fmt.Printf("Address   : %s | wallet=%s (0600)\n",
+				dn.Identity.LatticeKey.Address.String(), dn.IdentityPath)
 		} else {
-			fmt.Printf("Address   : %s (%s) | ephemeral (pass -data-dir to persist 0600 wallet)\n",
-				dn.Identity.LatticeKey.Address.String(), dn.Identity.LatticeKey.Address.Hex())
+			fmt.Printf("Address   : %s | ephemeral (pass -data-dir to persist 0600 wallet)\n",
+				dn.Identity.LatticeKey.Address.String())
 		}
 	}
 	if *dataDir != "" {
@@ -380,8 +381,8 @@ func main() {
 		if dn.Chain.Validators != nil {
 			valCount = len(dn.Chain.Validators.Validators)
 		}
-		fmt.Printf("BFT Node  : validator=%s | committee=%d | auto_interval=%s | dynamic=%v\n",
-			dn.ValidatorKey.Address.Short(), valCount, bftInterval.String(), *dynamicBFT)
+		fmt.Printf("BFT Node  : validator=%s | committee=%d | auto_interval=%s | dynamic_bft=%v\n",
+			dn.ValidatorKey.Address.String(), valCount, bftInterval.String(), *dynamicBFT)
 	}
 	fmt.Println("Studio UI : http://" + *addr + "/")
 	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")

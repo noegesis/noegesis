@@ -82,13 +82,14 @@ func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
 	return ValidatorKeyFromSeed(trimmed)
 }
 
-// FormatValidatorPubEntry constructs the public, secret-free JSON entry for kp.
+// FormatValidatorPubEntry constructs the public, secret-free JSON entry for kp
+// using canonical full noe1_<64-hex> addressing.
 func FormatValidatorPubEntry(kp *ncrypto.KeyPair, votingPower uint64) ValidatorPubEntry {
 	if votingPower == 0 {
 		votingPower = 100 * protocol.NoetsPerNOE
 	}
 	return ValidatorPubEntry{
-		Address:     kp.Address.Hex(),
+		Address:     kp.Address.String(),
 		PubKeyHex:   hex.EncodeToString(kp.PublicKeyBytes()),
 		VotingPower: votingPower,
 	}
@@ -115,8 +116,11 @@ func LoadBFTCommitteeFile(path string) (*ledger.ValidatorSet, error) {
 			return nil, fmt.Errorf("node: committee entry %d invalid pubkey_hex", i)
 		}
 		addr := ncrypto.AddressFromPublicKey(pub)
-		if e.Address != "" && !strings.EqualFold(strings.TrimSpace(e.Address), addr.Hex()) {
-			return nil, fmt.Errorf("node: committee entry %d address %s != derived %s", i, e.Address, addr.Hex())
+		if e.Address != "" {
+			parsedAddr, perr := ncrypto.ParseAddress(e.Address)
+			if perr != nil || parsedAddr != addr {
+				return nil, fmt.Errorf("node: committee entry %d address %s != derived %s", i, e.Address, addr.String())
+			}
 		}
 		power := e.VotingPower
 		if power == 0 {

@@ -893,8 +893,14 @@
         validators: []
       };
       const valList = Array.isArray(bv.validators) && bv.validators.length
-        ? `<div class="table-wrap" style="margin-top:0.55rem;"><table><thead><tr><th>Cortex Neuron</th><th>Address</th><th>Bonded Stake</th><th>Weight</th></tr></thead><tbody>` +
-          bv.validators.map((v, idx) => `<tr><td><strong>${esc(v.name || ("Cortex #" + (idx + 1)))}</strong></td><td><code>${esc(String(v.address).slice(0, 14))}…</code></td><td>${Number(v.stake_noe || 0).toFixed(0)} NOE</td><td>${Number(v.share_pct || 0).toFixed(1)}%</td></tr>`).join("") +
+        ? `<div class="table-wrap" style="margin-top:0.55rem;"><table><thead><tr><th>Validator</th><th>Address</th><th>Weight / Source</th><th>Share</th></tr></thead><tbody>` +
+          bv.validators.map((v, idx) => {
+            const isOnChain = v.stake_source === "onchain_stake" || Number(v.onchain_staked_noe || 0) > 0;
+            const wLabel = isOnChain
+              ? `${Number(v.onchain_staked_noe || v.stake_noe || 0).toFixed(0)} NOE (${lang === "zh" ? "链上质押" : "Staked"})`
+              : `${Number(v.stake_noe || 0).toFixed(0)} (${lang === "zh" ? "创世权重·0铸币" : "Genesis Wt · 0 Minted"})`;
+            return `<tr><td><strong>${esc(v.name || ("Validator #" + (idx + 1)))}</strong></td><td><code title="${esc(String(v.address))}">${esc(String(v.address).slice(0, 18))}…</code></td><td>${wLabel}</td><td>${Number(v.share_pct || 0).toFixed(1)}%</td></tr>`;
+          }).join("") +
           `</tbody></table></div>`
         : `<div style="font-family:var(--mono);font-size:0.74rem;color:var(--ink-muted);margin-top:0.45rem;">${
             lang === "zh"
@@ -1035,34 +1041,42 @@ go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2
       },
       cortex: {
         zh: {
-          title: "成为皮层神经元（Cortex）— 质押 ≥100 NOE 参与 2/3+ ML-DSA-65 BFT 共识",
+          title: "成为验证者 / 皮层节点（Validator / Cortex）— 质押 ≥100 NOE 加入 2/3+ BFT 共识",
           badge: "50% 快层手续费分润 + 50% 欺诈罚没赏金",
-          desc: "生成本地抗量子 P2MR 钱包并导出零私钥公钥条目，通过 TxValidatorStake（≥100 NOE）无许可加入快层 BFT 委员会，或在 Docker 一键拉起 3 节点自主切主 BFT 集群。",
-          cmd: `# 1. 生成抗量子 ML-DSA-65 / P2MR 钱包并导出公开皮层描述符（不含任何私钥）
-go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/cortex-wallet.json
-go run ./cmd/noegesis-node validator-pubkey -validator-key ~/.noegesis/cortex-wallet.json -power-noe 100
+          desc: "前置依赖：直接下载预编译二进制（推荐，零依赖），或使用 Go 1.27（go run）/ Docker（本地 3 节点演示集群）。注意：创世委员会的 100 权重仅为不可花费、未铸币的共识启动权重（TotalMinted=0 仍严格零预挖）；新用户需先通过 0 币微 PoW 挑擂挖矿获得 ≥100 NOE，再用 noegesis-wallet 本地签名 TxValidatorStake 质押入网。",
+          cmd: `# 1. 生成抗量子 0600 钱包（预编译二进制或 go run ./cmd/noegesis-wallet；务必离线备份钱包文件！）
+# 默认收款/转账/质押用 ML-DSA-65 Fast Address（完整 noe1_<64-hex> 格式）
+noegesis-wallet keygen -out ~/.noegesis/validator-wallet.json
 
-# 2. 一键启动 3 节点自主 ML-DSA-65 BFT 集群（含 MsgViewChange 宕机自动切主）
-docker compose -f docker-compose.bft.yml up --build -d
+# 2A. 加入已运行的 -dynamic-bft 网络（推荐：无许可、无需编辑 bft-committee.json）
+# 先通过 0-NOE 免费槽挖矿（标签 ②）获得 >=100 NOE，再由钱包本地签名广播 TxValidatorStake：
+noegesis-wallet stake -wallet ~/.noegesis/validator-wallet.json -amount 100 -node http://127.0.0.1:8090
+# 上链生效后，带 -validator-key 与 -dynamic-bft 启动你的验证者节点即可参与 2/3+ BFT 投票与出块。
 
-# 3. 或在运行中网络发起无许可质押（≥100 NOE）动态加入皮层委员会
-curl -X POST http://127.0.0.1:8090/api/validator/stake -H "Content-Type: application/json" \\
-  -d '{"account":"EvolverAccount","amount_noe":100}'`
+# 2B. 或自建新创世 BFT 委员会：导出不含私钥的公开描述符，交给其他创世成员拼成数组 bft-committee.json
+noegesis-node validator-pubkey -validator-key ~/.noegesis/validator-wallet.json -power-noe 100 > val1-pub.json
+
+# 2C. 仅限本机测试（需安装 Docker；使用公开演示种子 -allow-insecure-demo-seeds，切勿用于公网！）
+docker compose -f docker-compose.bft.yml up --build -d`
         },
         en: {
-          title: "Operate a Cortex Neuron — Bond >=100 NOE for 2/3+ ML-DSA-65 BFT Consensus",
+          title: "Operate a Validator / Cortex Node — Client-Signed >=100 NOE Stake for 2/3+ BFT",
           badge: "50% Fast-Layer Fee Share + 50% Fraud-Slash Bounty",
-          desc: "Generate a local post-quantum P2MR wallet, export your secret-free public descriptor, and join the Fast Layer BFT committee permissionlessly via TxValidatorStake (>=100 NOE) or spin up a 3-Cortex autonomous BFT cluster in Docker.",
-          cmd: `# 1. Generate a post-quantum P2MR wallet & export your public-only Cortex descriptor
-go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/cortex-wallet.json
-go run ./cmd/noegesis-node validator-pubkey -validator-key ~/.noegesis/cortex-wallet.json -power-noe 100
+          desc: "Prerequisites: prebuilt binaries (recommended, zero deps), Go 1.27 (go run), or Docker (local demo compose). Note: genesis committee bootstrap weights (100) are non-spendable, non-minted consensus weights (TotalMinted=0 strictly preserves zero premine). New users earn >=100 NOE via 0-NOE micro-PoW mining first, then sign TxValidatorStake locally with noegesis-wallet.",
+          cmd: `# 1. Generate a 0600 post-quantum wallet (prebuilt binary or go run ./cmd/noegesis-wallet; BACK UP OFFLINE!)
+# Default address for balances, transfers, mining & staking: ML-DSA-65 Fast Address (full noe1_<64-hex>)
+noegesis-wallet keygen -out ~/.noegesis/validator-wallet.json
 
-# 2. Launch a 3-Cortex autonomous ML-DSA-65 BFT cluster with View-Change failover
-docker compose -f docker-compose.bft.yml up --build -d
+# 2A. Join a live -dynamic-bft network permissionlessly (no bft-committee.json needed):
+# First mint >=100 NOE via 0-NOE micro-PoW mining (Tab ②), then sign & broadcast TxValidatorStake locally:
+noegesis-wallet stake -wallet ~/.noegesis/validator-wallet.json -amount 100 -node http://127.0.0.1:8090
+# Once included on-chain, run your node with -validator-key ~/.noegesis/validator-wallet.json -dynamic-bft.
 
-# 3. Or bond >=100 NOE on a live network to join the Cortex committee permissionlessly
-curl -X POST http://127.0.0.1:8090/api/validator/stake -H "Content-Type: application/json" \\
-  -d '{"account":"EvolverAccount","amount_noe":100}'`
+# 2B. Or bootstrap a new genesis BFT committee: share this secret-free JSON with peer operators to build bft-committee.json
+noegesis-node validator-pubkey -validator-key ~/.noegesis/validator-wallet.json -power-noe 100 > val1-pub.json
+
+# 2C. Local single-machine demo ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public networks!)
+docker compose -f docker-compose.bft.yml up --build -d`
         }
       }
     };

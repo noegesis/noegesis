@@ -273,6 +273,32 @@ type WireBlock struct {
 	QC             *ledger.QuorumCertificate
 }
 
+// EncodeTx serializes a signed ledger.Tx canonically for P2P gossip and
+// client-signed HTTP submission (POST /api/tx/submit).
+func EncodeTx(tx *ledger.Tx) ([]byte, error) {
+	wtx, err := toWireTx(tx)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(wtx); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// DecodeTx decodes a signed ledger.Tx serialized by EncodeTx.
+func DecodeTx(raw []byte) (*ledger.Tx, error) {
+	if len(raw) == 0 || len(raw) > MaxFrameBytes {
+		return nil, fmt.Errorf("p2p: invalid tx payload size %d", len(raw))
+	}
+	var wtx WireTx
+	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&wtx); err != nil {
+		return nil, err
+	}
+	return fromWireTx(&wtx)
+}
+
 func toWireTx(tx *ledger.Tx) (*WireTx, error) {
 	if tx == nil {
 		return nil, errors.New("p2p: nil tx")

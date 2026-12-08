@@ -23,6 +23,7 @@ type Chain struct {
 	Schedule                EpochSchedule
 	Policy                  protocol.NichePolicy
 	Validators              *ValidatorSet                   // Active multi-validator BFT committee (nil = single-proposer devnet mode)
+	BootstrapValidators     *ValidatorSet                   // Optional genesis bootstrap committee (non-spendable bootstrap weight)
 	StakedValidators        *ValidatorSet                   // Live committee derived from on-chain TxValidatorStake/Unstake
 	AutoSyncValidators      bool                            // When true, StakedValidators activates as Validators on the next block
 	ValidatorStakes         map[ncrypto.Address]uint64      // Active bonded stake per validator address
@@ -203,6 +204,49 @@ func (c *Chain) rebuildStakedValidators() error {
 	return nil
 }
 
+// effectiveValidators merges optional genesis BootstrapValidators with live
+// on-chain ValidatorStakes deterministically when AutoSyncValidators is enabled.
+// This ensures a permissionless staker joins a running genesis BFT committee
+// seamlessly instead of evicting the genesis committee and halting consensus.
+func (c *Chain) effectiveValidators() *ValidatorSet {
+	if !c.AutoSyncValidators {
+		return c.Validators
+	}
+	if c.BootstrapValidators == nil {
+		return c.StakedValidators
+	}
+	if len(c.ValidatorStakes) == 0 {
+		return c.BootstrapValidators
+	}
+	merged := make(map[ncrypto.Address]Validator, len(c.BootstrapValidators.Validators)+len(c.ValidatorStakes))
+	for _, bv := range c.BootstrapValidators.Validators {
+		merged[bv.Address] = Validator{
+			Address:     bv.Address,
+			PubKey:      append([]byte(nil), bv.PubKey...),
+			VotingPower: bv.VotingPower,
+		}
+	}
+	for addr, stake := range c.ValidatorStakes {
+		if stake == 0 {
+			continue
+		}
+		merged[addr] = Validator{
+			Address:     addr,
+			PubKey:      append([]byte(nil), c.ValidatorPubKeys[addr]...),
+			VotingPower: stake,
+		}
+	}
+	vals := make([]Validator, 0, len(merged))
+	for _, v := range merged {
+		vals = append(vals, v)
+	}
+	vs, err := NewValidatorSet(vals)
+	if err != nil {
+		return c.Validators
+	}
+	return vs
+}
+
 func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
 	if fee == 0 {
 		return
@@ -322,8 +366,10 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 	}
 	c.Blocks = append(c.Blocks, blk)
 	c.ValidatorSetAtHeight[nextHeight] = c.Validators
-	if c.StakedValidators != nil && (c.AutoSyncValidators || c.Validators != nil) {
-		c.Validators = c.StakedValidators
+	if c.AutoSyncValidators {
+		if eff := c.effectiveValidators(); eff != nil {
+			c.Validators = eff
+		}
 	}
 
 	// At H_exam = H_commit + k: the newly sealed block's unpredictable hash
@@ -350,16 +396,22 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 
 // EnableBFT activates multi-validator rotating-proposer & 2/3+ ML-DSA-65 BFT finality.
 func (c *Chain) EnableBFT(vs *ValidatorSet) {
+	c.BootstrapValidators = vs
 	c.Validators = vs
+	if c.AutoSyncValidators {
+		if eff := c.effectiveValidators(); eff != nil {
+			c.Validators = eff
+		}
+	}
 }
 
 // EnableDynamicStakedBFT enables permissionless on-chain TxValidatorStake/Unstake
-// committee activation: any staked validator set automatically becomes the active
+// committee activation: staked validators automatically join/update the active
 // rotating BFT committee starting on the block following the staking transaction.
 func (c *Chain) EnableDynamicStakedBFT() {
 	c.AutoSyncValidators = true
-	if c.StakedValidators != nil {
-		c.Validators = c.StakedValidators
+	if eff := c.effectiveValidators(); eff != nil {
+		c.Validators = eff
 	}
 }
 
@@ -450,6 +502,7 @@ func (c *Chain) CloneForProposal() *Chain {
 		Schedule:                c.Schedule,
 		Policy:                  c.Policy,
 		Validators:              c.Validators,
+		BootstrapValidators:     c.BootstrapValidators,
 		StakedValidators:        c.StakedValidators,
 		AutoSyncValidators:      c.AutoSyncValidators,
 		ValidatorStakes:         clonedStakes,
@@ -654,8 +707,10 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		c.Mempool = kept
 	}
 	c.ValidatorSetAtHeight[expectedHeight] = c.Validators
-	if c.StakedValidators != nil && (c.AutoSyncValidators || c.Validators != nil) {
-		c.Validators = c.StakedValidators
+	if c.AutoSyncValidators {
+		if eff := c.effectiveValidators(); eff != nil {
+			c.Validators = eff
+		}
 	}
 
 	if expectedHeight == hExam && !c.isDryRun {
