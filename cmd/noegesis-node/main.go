@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -262,9 +263,58 @@ func runSignRelease(args []string) int {
 	return 0
 }
 
+func runVersion() int {
+	fmt.Printf("client_version : %s\n", p2p.CurrentClientVersion)
+	fmt.Printf("build_version  : %s\n", p2p.BuildVersion)
+	fmt.Printf("build_commit   : %s\n", p2p.ShortCommit())
+	fmt.Printf("protocol_ver   : v%d\n", p2p.CurrentProtocolVersion)
+	return 0
+}
+
+func runHealthcheck(args []string) int {
+	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	targetURL := fs.String("url", "http://127.0.0.1:8090/api/status", "Node /api/status URL to probe")
+	timeout := fs.Duration("timeout", 3*time.Second, "HTTP probe timeout")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	client := &http.Client{Timeout: *timeout}
+	resp, err := client.Get(*targetURL)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck read failed: %v\n", err)
+		return 1
+	}
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "healthcheck unhealthy: HTTP %d (%s)\n", resp.StatusCode, strings.TrimSpace(string(body)))
+		return 1
+	}
+	var st struct {
+		GenesisHash   string `json:"genesis_hash"`
+		Network       string `json:"network"`
+		Height        uint64 `json:"height"`
+		ClientVersion string `json:"client_version"`
+	}
+	if err := json.Unmarshal(body, &st); err != nil || st.GenesisHash == "" {
+		fmt.Fprintf(os.Stderr, "healthcheck invalid /api/status payload\n")
+		return 1
+	}
+	fmt.Printf("ok network=%s height=%d genesis=%s client=%s\n", st.Network, st.Height, st.GenesisHash[:min(16, len(st.GenesisHash))], st.ClientVersion)
+	return 0
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "--version", "-version":
+			os.Exit(runVersion())
+		case "healthcheck":
+			os.Exit(runHealthcheck(os.Args[2:]))
 		case "check-update":
 			os.Exit(runCheckUpdate(os.Args[2:]))
 		case "sign-release":
@@ -374,9 +424,9 @@ func main() {
 	defer dn.Close()
 
 	fmt.Printf("Noegesis Living Open Superintelligence Studio listening on http://%s\n", *addr)
-	fmt.Printf("Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s)\n",
+	fmt.Printf("Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s, commit=%s)\n",
 		dn.Network.Mode, dn.Network.NetworkID, dn.Network.ZeroPremine,
-		dn.Chain.Blocks[0].Hash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion)
+		dn.Chain.Blocks[0].Hash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion, p2p.ShortCommit())
 	if dn.Identity != nil && dn.Identity.LatticeKey != nil {
 		if dn.IdentityPath != "" {
 			fmt.Printf("Node ID   : %s | P2P node wallet=%s (0600)\n",

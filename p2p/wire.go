@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime/debug"
+	"strings"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
@@ -26,8 +28,6 @@ const (
 	CurrentProtocolVersion uint32 = 7
 	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
 	DefaultMinPeerVersion uint32 = 1
-	// CurrentClientVersion identifies this node software release on the P2P wire.
-	CurrentClientVersion = "noegesis-node/0.9.0"
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
 	DefaultNetworkID = "noegesis-devnet-1"
 
@@ -49,9 +49,86 @@ const (
 )
 
 var (
+	// BuildVersion is injected at link time via:
+	//   -ldflags "-X github.com/noegesis/noegesis/p2p.BuildVersion=0.9.1 -X github.com/noegesis/noegesis/p2p.BuildCommit=<sha>"
+	// Unstamped source builds default to "0.9.0-dev" so main builds are never
+	// confused with the published v0.9.0 release binary.
+	BuildVersion = "0.9.0-dev"
+	// BuildCommit is the git commit SHA injected via -ldflags -X or populated
+	// automatically from Go's embedded VCS build info (debug.ReadBuildInfo).
+	BuildCommit = "unknown"
+	// CurrentClientVersion identifies this exact node build on the P2P wire
+	// (MsgHello), /api/status, and startup logs: "noegesis-node/<version>+<shortcommit>".
+	CurrentClientVersion = FormatClientVersion(BuildVersion, BuildCommit)
+
 	ErrFrameTooLarge = errors.New("p2p: frame exceeds MaxFrameBytes")
 	ErrUnknownMsg    = errors.New("p2p: unknown wire message type")
 )
+
+func init() {
+	if isUnknownCommit(BuildCommit) {
+		if info, ok := debug.ReadBuildInfo(); ok {
+			var rev string
+			var dirty bool
+			for _, s := range info.Settings {
+				switch s.Key {
+				case "vcs.revision":
+					rev = strings.TrimSpace(s.Value)
+				case "vcs.modified":
+					dirty = s.Value == "true"
+				}
+			}
+			if rev != "" {
+				if dirty {
+					rev += "-dirty"
+				}
+				BuildCommit = rev
+			}
+		}
+	}
+	CurrentClientVersion = FormatClientVersion(BuildVersion, BuildCommit)
+}
+
+func isUnknownCommit(c string) bool {
+	c = strings.TrimSpace(c)
+	return c == "" || strings.EqualFold(c, "unknown")
+}
+
+// ShortCommit returns a canonical compact commit identifier (12 hex chars plus
+// optional "-dirty" suffix, or "unknown" when VCS metadata is unavailable).
+func ShortCommit() string {
+	return shortCommitString(BuildCommit)
+}
+
+func shortCommitString(commit string) string {
+	c := strings.TrimSpace(commit)
+	if isUnknownCommit(c) {
+		return "unknown"
+	}
+	dirty := strings.HasSuffix(c, "-dirty")
+	base := strings.TrimSuffix(c, "-dirty")
+	if len(base) > 12 {
+		base = base[:12]
+	}
+	if dirty {
+		return base + "-dirty"
+	}
+	return base
+}
+
+// FormatClientVersion formats the wire/status client version string with
+// traceable commit metadata when available (e.g. "noegesis-node/0.9.0-dev+7ce0abe").
+func FormatClientVersion(version, commit string) string {
+	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if v == "" {
+		v = "0.9.0-dev"
+	}
+	sc := shortCommitString(commit)
+	if sc == "unknown" {
+		return "noegesis-node/" + v
+	}
+	return "noegesis-node/" + v + "+" + sc
+}
 
 // HelloMsg is exchanged upon TCP connection to isolate networks (NetworkID),
 // verify GenesisHash, advertise tip height, and broadcast decentralized protocol

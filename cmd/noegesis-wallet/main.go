@@ -42,6 +42,8 @@ type walletFile struct {
 func defaultWalletPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
+		// In minimal scratch containers where HOME is unset and WORKDIR is /data,
+		// relative "wallet.json" resolves directly to /data/wallet.json inside VOLUME ["/data"].
 		return "wallet.json"
 	}
 	return filepath.Join(home, ".noegesis", "wallet.json")
@@ -110,6 +112,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdSignP2MR(args[1:], stdout)
 	case "verify-p2mr":
 		return cmdVerifyP2MR(args[1:], stdout)
+	case "version", "--version", "-version":
+		fmt.Fprintf(stdout, "noegesis-wallet/%s (commit=%s, proto=v%d)\n",
+			strings.TrimPrefix(p2p.BuildVersion, "v"), p2p.ShortCommit(), p2p.CurrentProtocolVersion)
+		return nil
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return nil
@@ -134,7 +140,8 @@ Usage:
   noegesis-wallet commit           [-node http://127.0.0.1:8090] -wallet wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
   noegesis-wallet reveal           [-node http://127.0.0.1:8090] -wallet wallet.json -brain model.noe -nonce <64hex> [-json]
   noegesis-wallet sign-p2mr        [-wallet wallet.json] [-leaf lattice|hash|hybrid] -msg "text" [-out sig.json]
-  noegesis-wallet verify-p2mr      -address <noe1_64hex|64-hex> -msg "text" -sig sig.json [-tripwire]`)
+  noegesis-wallet verify-p2mr      -address <noe1_64hex|64-hex> -msg "text" -sig sig.json [-tripwire]
+  noegesis-wallet version`)
 }
 
 func cmdKeygen(args []string, stdout io.Writer) error {

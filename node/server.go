@@ -39,6 +39,7 @@ type StatusResponse struct {
 	CorpusRoot          string             `json:"corpus_root"`
 	ProtocolVersion     uint32             `json:"protocol_version"`
 	ClientVersion       string             `json:"client_version"`
+	ClientCommit        string             `json:"client_commit"`
 	Height              uint64             `json:"height"`
 	TipHash             string             `json:"tip_hash"`
 	Epoch               uint64             `json:"epoch"`
@@ -361,6 +362,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
 		ClientVersion:       clientVer,
+		ClientCommit:        p2p.ShortCommit(),
 		Height:              n.Chain.Height(),
 		TipHash:             n.Chain.Tip().Hash().Hex(),
 		Epoch:               ep,

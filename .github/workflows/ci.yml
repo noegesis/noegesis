@@ -70,6 +70,9 @@ jobs:
             sleep 0.5
           done
           curl -sf http://127.0.0.1:18090/api/status | grep -q '"network":"devnet"'
+          /tmp/noegesis-node healthcheck -url http://127.0.0.1:18090/api/status
+          /tmp/noegesis-node version
+          /tmp/noegesis-wallet version
           # Verify published Quick Start wallet path (keygen -> address -> balance)
           /tmp/noegesis-wallet keygen -out /tmp/qs-wallet.json
           /tmp/noegesis-wallet address -wallet /tmp/qs-wallet.json
@@ -101,6 +104,8 @@ jobs:
       - name: Verify Docker scratch image and 3-node zero-premine PEX Compose cluster
         if: matrix.cross_build
         run: |
+          docker build --build-arg VERSION=0.9.0-dev --build-arg COMMIT="${GITHUB_SHA}" -t noegesis:ci-check .
+          docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' noegesis:ci-check | grep -q "0.9.0-dev ${GITHUB_SHA}"
           docker compose up --build -d
           trap 'docker compose logs; docker compose down -v' EXIT
           python3 - <<'PY'

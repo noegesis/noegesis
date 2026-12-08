@@ -68,6 +68,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
 		ClientVersion:       clientVer,
+		ClientCommit:        p2p.ShortCommit(),
 		Height:              n.Chain.Height(),
 		TipHash:             n.Chain.Tip().Hash().Hex(),
 		Epoch:               ep,

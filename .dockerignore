@@ -3,8 +3,17 @@
 .wrangler/
 site/
 docs/
+sdk/
+sim/
+spec/
+*.md
 *.log
 *.prof
+*.noe
+*.safetensors
+*.gguf
+*.bin
 data*/
 dist/
 hf-*/
+qwen*/

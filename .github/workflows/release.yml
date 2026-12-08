@@ -36,14 +36,17 @@ jobs:
       - name: Build static release binaries
         env:
           TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
         run: |
           mkdir -p dist
+          VER="${TAG#v}"
+          LDFLAGS="-s -w -X github.com/noegesis/noegesis/p2p.BuildVersion=${VER} -X github.com/noegesis/noegesis/p2p.BuildCommit=${COMMIT}"
           for target in "linux amd64" "linux arm64" "darwin arm64"; do
             set -- $target
             GOOS="$1" GOARCH="$2"
             for bin in noegesis-node noegesis-wallet noegesis-import noegesis-eval; do
               CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-                go build -trimpath -ldflags="-s -w" \
+                go build -trimpath -ldflags="${LDFLAGS}" \
                 -o "dist/${bin}-${TAG}-${GOOS}-${GOARCH}" "./cmd/${bin}"
             done
           done
