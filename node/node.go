@@ -5,6 +5,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -59,14 +60,15 @@ type bountySecret struct {
 
 // Config controls network mode, persistent disk storage, and multi-node TCP P2P sync.
 type Config struct {
-	Network         string // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
+	Network         string   // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
 	NodeID          string
 	DataDir         string
 	P2PAddr         string
 	Peers           []string
-	ProtocolVersion uint32 // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
-	MinPeerVersion  uint32 // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
-	ClientVersion   string // Optional client version string ("" = p2p.CurrentClientVersion)
+	DNSSeeds        []string // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
+	ProtocolVersion uint32   // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
+	MinPeerVersion  uint32   // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
+	ClientVersion   string   // Optional client version string ("" = p2p.CurrentClientVersion)
 }
 
 // DevnetNode runs a living Noegesis open-superintelligence node.
@@ -311,8 +313,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		}
 	}
 
-	// Start optional TCP P2P networking and dial configured seed peers
-	if cfg.P2PAddr != "" || len(cfg.Peers) > 0 {
+	// Start optional TCP P2P networking and dial configured static + DNS seed peers
+	if cfg.P2PAddr != "" || len(cfg.Peers) > 0 || len(cfg.DNSSeeds) > 0 {
 		nodeID := cfg.NodeID
 		if nodeID == "" {
 			nodeID = "noegesis-node"
@@ -342,6 +344,15 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			if err := peer.Connect(remote); err != nil {
 				_ = peer.Close()
 				return nil, err
+			}
+		}
+		if len(cfg.DNSSeeds) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			resolved := p2p.ResolveDNSSeeds(ctx, nil, cfg.DNSSeeds, p2p.DefaultP2PPort)
+			cancel()
+			for _, remote := range resolved {
+				// Best-effort connect to DNS seed peers (some resolved IPs may be temporarily offline)
+				_ = peer.Connect(remote)
 			}
 		}
 	}

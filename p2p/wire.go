@@ -36,6 +36,8 @@ const (
 	MsgManifest    byte = 0x05
 	MsgGetChunks   byte = 0x06
 	MsgChunks      byte = 0x07
+	MsgGetPeers    byte = 0x08
+	MsgPeers       byte = 0x09
 )
 
 var (
@@ -52,8 +54,19 @@ type HelloMsg struct {
 	ProtocolVersion uint32
 	MinPeerVersion  uint32
 	ClientVersion   string
+	ListenAddr      string // Advertised dialable host:port for Peer Exchange (PEX)
 	GenesisHash     ncrypto.Hash
 	Height          uint64
+}
+
+// GetPeersMsg requests up to MaxCount known peer addresses from a connected peer.
+type GetPeersMsg struct {
+	MaxCount int
+}
+
+// PeersMsg carries validated peer host:port addresses for decentralized PEX discovery.
+type PeersMsg struct {
+	Addrs []string
 }
 
 // GetBlocksMsg requests consecutive blocks starting at FromHeight.

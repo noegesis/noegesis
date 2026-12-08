@@ -57,6 +57,7 @@ type StatusResponse struct {
 	DataDir             string             `json:"data_dir,omitempty"`
 	P2PAddr             string             `json:"p2p_addr,omitempty"`
 	PeerCount           int                `json:"peer_count"`
+	KnownPeers          []string           `json:"known_peers,omitempty"`
 	Upgrade             *p2p.UpgradeStatus `json:"upgrade,omitempty"`
 	ChainVerified       bool               `json:"chain_verified"`
 }
@@ -173,6 +174,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	verified := n.Chain.VerifyChain() == nil
 
 	var upgrade *p2p.UpgradeStatus
+	var knownPeers []string
 	protoVer := p2p.CurrentProtocolVersion
 	clientVer := p2p.CurrentClientVersion
 	if n.Peer != nil {
@@ -180,6 +182,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		upgrade = &st
 		protoVer = st.LocalProtocol
 		clientVer = st.LocalClient
+		knownPeers = n.Peer.KnownPeers()
 	}
 
 	reqBits, remSlots, _ := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(n.Chain.BootstrapDifficultyBits)
@@ -222,6 +225,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		DataDir:             func() string { if n.Disk != nil { return n.Disk.Dir }; return "" }(),
 		P2PAddr:             n.P2PAddr(),
 		PeerCount:           n.PeerCount(),
+		KnownPeers:          knownPeers,
 		Upgrade:             upgrade,
 		ChainVerified:       verified,
 	})

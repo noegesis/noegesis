@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"sync"
 	"time"
 
@@ -24,6 +25,7 @@ type peerConn struct {
 	remoteProto  uint32
 	remoteMin    uint32
 	remoteClient string
+	remoteListen string
 }
 
 // UpgradeStatus summarizes decentralized upgrade signals observed from connected
@@ -63,6 +65,8 @@ type PeerNode struct {
 	ln              net.Listener
 	peersMu         sync.RWMutex
 	peers           map[*peerConn]struct{}
+	knownAddrs      map[string]struct{}
+	dialingAddrs    map[string]bool
 	rejectedPeers   int
 	lastAlertProto  uint32
 	seenMu          sync.Mutex
@@ -98,8 +102,36 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		Chain:           chain,
 		chainMu:         mu,
 		peers:           make(map[*peerConn]struct{}),
+		knownAddrs:      make(map[string]struct{}),
+		dialingAddrs:    make(map[string]bool),
 		seen:            seen,
 		closed:          make(chan struct{}),
+	}
+}
+
+// KnownPeers returns a sorted snapshot of validated peer addresses learned via
+// static config, DNS seeds, or decentralized Peer Exchange (PEX).
+func (p *PeerNode) KnownPeers() []string {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	out := make([]string, 0, len(p.knownAddrs))
+	for a := range p.knownAddrs {
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RequestPeers broadcasts a MsgGetPeers PEX query to all currently connected peers.
+func (p *PeerNode) RequestPeers() {
+	p.peersMu.RLock()
+	targets := make([]*peerConn, 0, len(p.peers))
+	for pc := range p.peers {
+		targets = append(targets, pc)
+	}
+	p.peersMu.RUnlock()
+	for _, pc := range targets {
+		_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
 	}
 }
 
@@ -247,11 +279,11 @@ func (p *PeerNode) Close() error {
 
 // Connect dials a remote peer, registers the connection, and exchanges Hello.
 func (p *PeerNode) Connect(remoteAddr string) error {
-	conn, err := net.Dial("tcp", remoteAddr)
+	conn, err := net.DialTimeout("tcp", remoteAddr, 5*time.Second)
 	if err != nil {
 		return fmt.Errorf("p2p: dial %s: %w", remoteAddr, err)
 	}
-	p.attachConn(conn)
+	p.attachConn(conn, remoteAddr)
 	return nil
 }
 
@@ -304,24 +336,28 @@ func (p *PeerNode) acceptLoop() {
 				continue
 			}
 		}
-		p.attachConn(conn)
+		p.attachConn(conn, "")
 	}
 }
 
-func (p *PeerNode) attachConn(conn net.Conn) {
+func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string) {
 	pc := &peerConn{conn: conn}
+	if norm, ok := ValidatePeerAddr(dialedAddr); ok {
+		pc.remoteListen = norm
+	}
 	p.peersMu.Lock()
 	p.peers[pc] = struct{}{}
-	p.peersMu.Unlock()
-
-	// Send Hello immediately
-	p.peersMu.RLock()
+	if pc.remoteListen != "" && len(p.knownAddrs) < MaxKnownPeers {
+		p.knownAddrs[pc.remoteListen] = struct{}{}
+	}
 	netID := p.NetworkID
 	protoVer := p.ProtocolVersion
 	minVer := p.MinPeerVersion
 	clientVer := p.ClientVersion
-	p.peersMu.RUnlock()
+	selfAddr := p.Addr()
+	p.peersMu.Unlock()
 
+	// Send Hello immediately
 	p.chainMu.RLock()
 	hello := HelloMsg{
 		PeerID:          p.ID,
@@ -329,6 +365,7 @@ func (p *PeerNode) attachConn(conn net.Conn) {
 		ProtocolVersion: protoVer,
 		MinPeerVersion:  minVer,
 		ClientVersion:   clientVer,
+		ListenAddr:      selfAddr,
 		GenesisHash:     p.Chain.Blocks[0].Hash(),
 		Height:          p.Chain.Height(),
 	}
@@ -392,6 +429,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 
 			// Record peer version metadata & evaluate decentralized upgrade signaling
 			var trigger *UpgradeStatus
+			selfAddr := p.Addr()
 			p.peersMu.Lock()
 			pc.helloSeen = true
 			pc.remoteID = h.PeerID
@@ -399,6 +437,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			pc.remoteProto = h.ProtocolVersion
 			pc.remoteMin = h.MinPeerVersion
 			pc.remoteClient = h.ClientVersion
+			if norm, ok := ValidatePeerAddr(h.ListenAddr); ok && norm != selfAddr {
+				pc.remoteListen = norm
+				if len(p.knownAddrs) < MaxKnownPeers {
+					p.knownAddrs[norm] = struct{}{}
+				}
+			}
 			st := p.computeUpgradeStatusLocked()
 			if (st.UpgradeRecommended || st.UpgradeRequired) && st.HighestPeerProtocol > p.lastAlertProto {
 				p.lastAlertProto = st.HighestPeerProtocol
@@ -409,6 +453,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if trigger != nil && p.OnUpgradeSignal != nil {
 				p.OnUpgradeSignal(*trigger)
 			}
+
+			// Ask newly authenticated peer for its known peer table (PEX)
+			_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
 
 			if h.Height > myHeight {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: myHeight + 1})
@@ -500,6 +547,85 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 			}
 			_ = pc.send(MsgChunks, ChunksMsg{Chunks: chunks})
+
+		case MsgGetPeers:
+			var req GetPeersMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&req); err != nil {
+				continue
+			}
+			limit := req.MaxCount
+			if limit <= 0 || limit > MaxPEXShare {
+				limit = MaxPEXShare
+			}
+			selfAddr := p.Addr()
+			p.peersMu.RLock()
+			requesterAddr := pc.remoteListen
+			addrs := make([]string, 0, len(p.knownAddrs))
+			for a := range p.knownAddrs {
+				if a != selfAddr && a != requesterAddr {
+					addrs = append(addrs, a)
+				}
+			}
+			p.peersMu.RUnlock()
+			sort.Strings(addrs)
+			if len(addrs) > limit {
+				addrs = addrs[:limit]
+			}
+			_ = pc.send(MsgPeers, PeersMsg{Addrs: addrs})
+
+		case MsgPeers:
+			var pm PeersMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&pm); err != nil {
+				continue
+			}
+			selfAddr := p.Addr()
+			var toDial []string
+			p.peersMu.Lock()
+			// Build set of already-connected remote listen addresses
+			connected := make(map[string]bool, len(p.peers))
+			for existing := range p.peers {
+				if existing.remoteListen != "" {
+					connected[existing.remoteListen] = true
+				}
+			}
+			for i, raw := range pm.Addrs {
+				if i >= MaxPEXShare {
+					break // bound per-message processing against PEX flooding
+				}
+				norm, ok := ValidatePeerAddr(raw)
+				if !ok || norm == selfAddr {
+					continue
+				}
+				if _, known := p.knownAddrs[norm]; !known {
+					if len(p.knownAddrs) >= MaxKnownPeers {
+						continue
+					}
+					p.knownAddrs[norm] = struct{}{}
+				}
+				if !connected[norm] && !p.dialingAddrs[norm] && len(p.peers)+len(p.dialingAddrs) < MaxAutoDialPeers {
+					p.dialingAddrs[norm] = true
+					toDial = append(toDial, norm)
+				}
+			}
+			p.peersMu.Unlock()
+
+			for _, addr := range toDial {
+				p.wg.Add(1)
+				go func(target string) {
+					defer p.wg.Done()
+					defer func() {
+						p.peersMu.Lock()
+						delete(p.dialingAddrs, target)
+						p.peersMu.Unlock()
+					}()
+					select {
+					case <-p.closed:
+						return
+					default:
+					}
+					_ = p.Connect(target)
+				}(addr)
+			}
 		}
 	}
 }
