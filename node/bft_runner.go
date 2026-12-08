@@ -47,27 +47,37 @@ func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
 	if err != nil {
 		return nil, fmt.Errorf("node: read validator key %s: %w", path, err)
 	}
+	return ValidatorKeyFromBytes(raw, path)
+}
+
+// ValidatorKeyFromBytes parses a validator ML-DSA-65 KeyPair from raw bytes
+// (such as a wallet.json file or stdin stream) supporting noegesis-wallet
+// master_seed_hex JSON, {"seed_hex":"..."} JSON, or a plain-text 64-char hex seed.
+func ValidatorKeyFromBytes(raw []byte, source string) (*ncrypto.KeyPair, error) {
 	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil, fmt.Errorf("node: empty validator key input (%s)", source)
+	}
 	if strings.HasPrefix(trimmed, "{") {
 		var wf struct {
 			MasterSeedHex string `json:"master_seed_hex"`
 			SeedHex       string `json:"seed_hex"`
 		}
 		if err := json.Unmarshal(raw, &wf); err != nil {
-			return nil, fmt.Errorf("node: parse validator key json %s: %w", path, err)
+			return nil, fmt.Errorf("node: parse validator key json %s: %w", source, err)
 		}
 		seedHex := strings.TrimSpace(wf.MasterSeedHex)
 		if seedHex == "" {
 			seedHex = strings.TrimSpace(wf.SeedHex)
 		}
 		if seedHex == "" {
-			return nil, fmt.Errorf("node: validator key json %s missing master_seed_hex/seed_hex", path)
+			return nil, fmt.Errorf("node: validator key json %s missing master_seed_hex/seed_hex", source)
 		}
 		// Match noegesis-wallet P2MRAccount ML-DSA leaf derivation when master_seed_hex is used
 		if wf.MasterSeedHex != "" {
 			b, err := hex.DecodeString(seedHex)
 			if err != nil || len(b) != 32 {
-				return nil, fmt.Errorf("node: invalid 32-byte master_seed_hex in %s", path)
+				return nil, fmt.Errorf("node: invalid 32-byte master_seed_hex in %s", source)
 			}
 			var seed [32]byte
 			copy(seed[:], b)

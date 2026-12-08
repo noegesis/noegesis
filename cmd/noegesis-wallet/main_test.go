@@ -234,3 +234,33 @@ func TestWalletCLIZeroPremineMiningEndToEnd(t *testing.T) {
 		t.Fatalf("epoch 2 commit failed: %v", err)
 	}
 }
+
+func TestWalletCLIConventionsAndUsageExamples(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	// No args -> usage error (exits 2 in main)
+	if err := run(nil, &out, &errBuf); err == nil {
+		t.Fatalf("expected error when called with no args")
+	}
+	usage := errBuf.String()
+	if strings.Contains(usage, "Alice") || strings.Contains(usage, "VerifierBob") {
+		t.Fatalf("wallet usage should not use devnet named demo accounts:\n%s", usage)
+	}
+	if !strings.Contains(usage, "noe1_<64-hex>") {
+		t.Fatalf("expected canonical noe1_<64-hex> example in usage:\n%s", usage)
+	}
+
+	// Top-level -h and subcommand -h -> nil error (exit 0)
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"-h"}, &out, &errBuf); err != nil {
+		t.Fatalf("-h returned error: %v", err)
+	}
+	for _, sub := range []string{"keygen", "address", "balance", "send", "stake", "unstake", "commit", "reveal"} {
+		out.Reset()
+		errBuf.Reset()
+		if err := run([]string{sub, "-h"}, &out, &errBuf); err != nil {
+			t.Fatalf("%s -h returned error: %v", sub, err)
+		}
+	}
+}

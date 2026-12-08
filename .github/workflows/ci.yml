@@ -61,7 +61,7 @@ jobs:
           node --test worker/synapse_test.mjs
 
       - name: Run Phase 0 closed-loop simulator CLI
-        run: go run ./cmd/noegesis-sim
+        run: go run ./cmd/noegesis-sim -mode scenario
 
       - name: Verify README Quick Start end-to-end (devnet node + wallet)
         run: |

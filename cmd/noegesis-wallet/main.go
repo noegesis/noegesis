@@ -83,35 +83,48 @@ func saveWallet(path string, wf *walletFile) error {
 	return os.WriteFile(path, raw, 0o600)
 }
 
+var errUsage = errors.New("usage error")
+
+func parseSubcommandFlags(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
+		return errUsage
+	}
+	return nil
+}
+
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		printUsage(stderr)
-		return errors.New("missing subcommand")
+		return errUsage
 	}
 
+	var err error
 	switch args[0] {
 	case "keygen":
-		return cmdKeygen(args[1:], stdout)
+		err = cmdKeygen(args[1:], stdout)
 	case "address":
-		return cmdAddress(args[1:], stdout)
+		err = cmdAddress(args[1:], stdout)
 	case "balance":
-		return cmdBalance(args[1:], stdout)
+		err = cmdBalance(args[1:], stdout)
 	case "send":
-		return cmdSend(args[1:], stdout)
+		err = cmdSend(args[1:], stdout)
 	case "stake":
-		return cmdStake(args[1:], stdout, false)
+		err = cmdStake(args[1:], stdout, false)
 	case "unstake":
-		return cmdStake(args[1:], stdout, true)
+		err = cmdStake(args[1:], stdout, true)
 	case "bootstrap-commit":
-		return cmdBootstrapCommit(args[1:], stdout)
+		err = cmdBootstrapCommit(args[1:], stdout)
 	case "commit":
-		return cmdCommit(args[1:], stdout)
+		err = cmdCommit(args[1:], stdout)
 	case "reveal":
-		return cmdReveal(args[1:], stdout)
+		err = cmdReveal(args[1:], stdout)
 	case "sign-p2mr":
-		return cmdSignP2MR(args[1:], stdout)
+		err = cmdSignP2MR(args[1:], stdout)
 	case "verify-p2mr":
-		return cmdVerifyP2MR(args[1:], stdout)
+		err = cmdVerifyP2MR(args[1:], stdout)
 	case "version", "--version", "-version":
 		fmt.Fprintf(stdout, "noegesis-wallet/%s (commit=%s, proto=v%d)\n",
 			strings.TrimPrefix(p2p.BuildVersion, "v"), p2p.ShortCommit(), p2p.CurrentProtocolVersion)
@@ -121,34 +134,41 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return nil
 	default:
 		printUsage(stderr)
-		return fmt.Errorf("unknown subcommand %q", args[0])
+		return fmt.Errorf("%w: unknown subcommand %q", errUsage, args[0])
 	}
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
 }
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `Noegesis (NOE) Zero-Dependency Post-Quantum CLI Wallet
 
 Usage:
-  noegesis-wallet keygen      [-out wallet.json] [-hash-height 4]
-  noegesis-wallet address     [-wallet wallet.json]
-  noegesis-wallet balance     [-node http://127.0.0.1:8090] [-wallet wallet.json | -address noe1_<64-hex> | -name Alice]
-  noegesis-wallet send        [-node http://127.0.0.1:8090] -wallet wallet.json -to noe1_<64-hex> -amount 10
-                              (devnet shortcut: -from Alice -to VerifierBob -amount 10)
-  noegesis-wallet stake            [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
-  noegesis-wallet unstake          [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
-  noegesis-wallet bootstrap-commit [-node http://127.0.0.1:8090] -wallet wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
-  noegesis-wallet commit           [-node http://127.0.0.1:8090] -wallet wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
-  noegesis-wallet reveal           [-node http://127.0.0.1:8090] -wallet wallet.json -brain model.noe -nonce <64hex> [-json]
-  noegesis-wallet sign-p2mr        [-wallet wallet.json] [-leaf lattice|hash|hybrid] -msg "text" [-out sig.json]
-  noegesis-wallet verify-p2mr      -address <noe1_64hex|64-hex> -msg "text" -sig sig.json [-tripwire]
-  noegesis-wallet version`)
+  noegesis-wallet keygen           [-out ~/.noegesis/wallet.json] [-hash-height 4]
+  noegesis-wallet address          [-wallet ~/.noegesis/wallet.json]
+  noegesis-wallet balance          [-node http://127.0.0.1:8090] (-wallet ~/.noegesis/wallet.json | -address noe1_<64-hex>)
+  noegesis-wallet send             [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -to noe1_<64-hex> -amount 10
+  noegesis-wallet stake            [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -amount 100
+  noegesis-wallet unstake          [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -amount 100
+  noegesis-wallet bootstrap-commit [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
+  noegesis-wallet commit           [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
+  noegesis-wallet reveal           [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -brain model.noe -nonce <64hex> [-json]
+  noegesis-wallet sign-p2mr        [-wallet ~/.noegesis/wallet.json] [-leaf lattice|hash|hybrid] -msg "text" [-out sig.json]
+  noegesis-wallet verify-p2mr      -address noe1_<64-hex> -msg "text" -sig sig.json [-tripwire]
+  noegesis-wallet version
+
+Notes:
+  - All transfers, stakes, commits, and reveals are signed locally with your ML-DSA-65 wallet and submitted to POST /api/tx/submit.
+  - Testnet and mainnet use canonical noe1_<64-hex> addresses only (devnet-only named shortcuts are rejected on testnet/mainnet).`)
 }
 
 func cmdKeygen(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	out := fs.String("out", defaultWalletPath(), "Output wallet JSON file path (mode 0600)")
 	height := fs.Uint("hash-height", 4, "Pure SHA-256 WOTS+ backup Merkle tree height [1..10] (2^H slots)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -189,7 +209,7 @@ func cmdKeygen(args []string, stdout io.Writer) error {
 func cmdAddress(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("address", flag.ContinueOnError)
 	walletPath := fs.String("wallet", defaultWalletPath(), "Wallet JSON file path")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	wf, acc, err := loadWallet(*walletPath)
@@ -211,10 +231,10 @@ func cmdAddress(args []string, stdout io.Writer) error {
 func cmdBalance(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("balance", flag.ContinueOnError)
 	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
-	name := fs.String("name", "", "Account name (e.g. PyTorchMiner, Alice)")
+	name := fs.String("name", "", "Devnet-only named demo account (invalid on testnet/mainnet)")
 	addr := fs.String("address", "", "Account address (noe1_... or 64-hex)")
 	walletPath := fs.String("wallet", "", "Optional wallet JSON file to query its ML-DSA address")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -325,11 +345,11 @@ func cmdSend(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
 	walletPath := fs.String("wallet", "", "Local ML-DSA-65 wallet JSON file for client-side signing (works on devnet/testnet/mainnet)")
-	from := fs.String("from", "", "Devnet-only named sender account (e.g. Alice)")
+	from := fs.String("from", "", "Devnet-only named demo sender (invalid on testnet/mainnet; use -wallet instead)")
 	to := fs.String("to", "", "Recipient address (noe1_<64-hex> or 64-hex; or devnet account name when using -from)")
 	amount := fs.Float64("amount", 0, "Amount in NOE")
 	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (default 1000 = 0.00001 NOE)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	if *to == "" || *amount <= 0 {
@@ -402,7 +422,7 @@ func cmdStake(args []string, stdout io.Writer, isUnstake bool) error {
 	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file (mode 0600)")
 	amount := fs.Float64("amount", 100, "Amount in NOE (minimum 100 NOE to join BFT validator committee)")
 	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (default 1000 = 0.00001 NOE)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	if *amount <= 0 {
@@ -515,7 +535,7 @@ func cmdBootstrapCommit(args []string, stdout io.Writer) error {
 	weightHex := fs.String("weight-root", "", "64-hex SHA-256 weight Merkle root")
 	nonceHex := fs.String("nonce", "", "64-hex blind commitment nonce")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	archHash, err := decodeHash32Flag("-arch-hash", *archHex)
@@ -595,7 +615,7 @@ func cmdCommit(args []string, stdout io.Writer) error {
 	nonceHex := fs.String("nonce", "", "64-hex blind commitment nonce")
 	fee := fs.Uint64("fee", 1000, "Transaction fee in noets")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	archHash, err := decodeHash32Flag("-arch-hash", *archHex)
@@ -666,7 +686,7 @@ func cmdReveal(args []string, stdout io.Writer) error {
 	nonceHex := fs.String("nonce", "", "64-hex blind commitment nonce")
 	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (auto-0 for 0-NOE free-slot reveals)")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*brainPath) == "" {
@@ -788,7 +808,7 @@ func cmdSignP2MR(args []string, stdout io.Writer) error {
 	leafStr := fs.String("leaf", "lattice", "Signing leaf: lattice | hash | hybrid")
 	msg := fs.String("msg", "", "Message string to sign")
 	outPath := fs.String("out", "", "Optional output file for JSON P2MR signature")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	if *msg == "" {
@@ -851,7 +871,7 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 	msg := fs.String("msg", "", "Original message string")
 	sigPath := fs.String("sig", "", "Path to JSON P2MR signature file")
 	tripwire := fs.Bool("tripwire", false, "Simulate Lattice Tripwire active (disables ML-DSA-65 leaf)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	addr, err := ncrypto.ParseAddress(*addrHex)
@@ -878,6 +898,12 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		if errors.Is(err, errUsage) {
+			if err != errUsage {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			}
+			os.Exit(2)
+		}
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}

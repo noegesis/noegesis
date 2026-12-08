@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -12,26 +14,88 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
-func main() {
-	trainFlag := flag.String("train", "WHITEPAPER.md", "Comma-separated training corpus files")
-	evalFlag := flag.String("eval", "spec/SPEC-001-DETERMINISTIC-VM.md", "Comma-separated held-out post-cutoff exam files")
-	fullTokens := flag.Int("eval-bytes", 2048, "Number of bytes sampled into the post-cutoff exam")
-	canaryTokens := flag.Int("canary-bytes", 256, "Number of bytes sampled into the canary slice")
-	savePath := flag.String("save", "", "Optional path to export the winning compiled .noe brain binary")
-	flag.Parse()
+func printMinerUsage(w io.Writer, fs *flag.FlagSet) {
+	fmt.Fprintln(w, `Noegesis Offline Local Byte-Level Trainer & .noe Exporter (Simulation Only)
+
+This CLI trains 3 lightweight byte-level Go baselines (Unigram, Bigram, RecurrentResidual)
+against an ephemeral in-memory ledger and optionally exports the winning .noe binary.
+It does NOT connect to a node, broadcast transactions, or mint real NOE.
+
+How the 3 Noegesis training/simulation tools relate:
+  - noegesis-miner (this CLI) : Offline local Go trainer & .noe exporter; reward numbers are
+                                SIMULATED local estimates only (0 real NOE minted).
+  - sdk/python/               : Live network miners (noegesis_miner.py, train_ssm_miner.py,
+                                rsi_agent.py) that submit client-signed txs to a running node.
+  - noegesis-sim (sim/)       : 3-epoch protocol regression harness & parameterized SPEC-005
+                                Monte Carlo economic simulator.
+
+Usage:
+  noegesis-miner -train <file1[,file2]> -eval <file1[,file2]> [-save model.noe] [flags]
+
+Examples:
+  noegesis-miner -train WHITEPAPER.md -eval spec/SPEC-001-DETERMINISTIC-VM.md -save m.noe
+  noegesis-miner -train /path/to/train.txt -eval /path/to/eval.txt -save /tmp/m.noe
+
+Flags:`)
+	fs.PrintDefaults()
+}
+
+func runMinerCLI(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("noegesis-miner", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	trainFlag := fs.String("train", "WHITEPAPER.md", "Comma-separated training corpus file paths (default expects repo root; pass explicit paths outside repo root)")
+	evalFlag := fs.String("eval", "spec/SPEC-001-DETERMINISTIC-VM.md", "Comma-separated held-out post-cutoff exam file paths (default expects repo root; pass explicit paths outside repo root)")
+	fullTokens := fs.Int("eval-bytes", 2048, "Number of bytes sampled into the post-cutoff exam")
+	canaryTokens := fs.Int("canary-bytes", 256, "Number of bytes sampled into the canary slice")
+	savePath := fs.String("save", "", "Optional path to export the winning compiled .noe brain binary")
+	fs.Usage = func() {
+		printMinerUsage(stderr, fs)
+	}
+
+	if len(args) == 0 {
+		printMinerUsage(stderr, fs)
+		return 2
+	}
+	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fs.SetOutput(stdout)
+		printMinerUsage(stdout, fs)
+		return 0
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected positional arguments: %s\n\n", strings.Join(fs.Args(), " "))
+		printMinerUsage(stderr, fs)
+		return 2
+	}
 
 	trainPaths := splitTrim(*trainFlag)
 	evalPaths := splitTrim(*evalFlag)
+	if len(trainPaths) == 0 || len(evalPaths) == 0 {
+		fmt.Fprintln(stderr, "error: -train and -eval must specify at least one file path")
+		return 2
+	}
 
+	cwd, _ := os.Getwd()
 	trainData, err := miner.LoadFilesBytes(trainPaths)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error loading training files: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "error loading -train corpus (%v)\n", err)
+		fmt.Fprintf(stderr, "  cwd=%s\n", cwd)
+		fmt.Fprintln(stderr, "  hint: default paths assume the Noegesis repository root. Pass explicit files with:")
+		fmt.Fprintln(stderr, "        noegesis-miner -train /path/to/train.txt -eval /path/to/eval.txt [-save model.noe]")
+		return 1
 	}
 	evalCorpus, err := miner.LoadFilesBytes(evalPaths)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error loading eval files: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "error loading -eval corpus (%v)\n", err)
+		fmt.Fprintf(stderr, "  cwd=%s\n", cwd)
+		fmt.Fprintln(stderr, "  hint: default paths assume the Noegesis repository root. Pass explicit files with:")
+		fmt.Fprintln(stderr, "        noegesis-miner -train /path/to/train.txt -eval /path/to/eval.txt [-save model.noe]")
+		return 1
 	}
 
 	if *fullTokens > len(evalCorpus) {
@@ -41,9 +105,12 @@ func main() {
 		*canaryTokens = *fullTokens
 	}
 
-	fmt.Println("=== Noegesis Real-Corpus Byte-Level Proof-of-Intelligence Miner ===")
-	fmt.Printf("Train corpus : %s (%d bytes)\n", strings.Join(trainPaths, ", "), len(trainData))
-	fmt.Printf("Held-out exam: %s (%d bytes available; sampling %d full / %d canary)\n\n",
+	fmt.Fprintln(stdout, "=== Noegesis Offline Local Byte-Level Trainer & .noe Exporter ===")
+	fmt.Fprintln(stdout, "NOTE: OFFLINE SIMULATION ONLY — ephemeral in-memory ledger (0 real NOE minted).")
+	fmt.Fprintln(stdout, "      Live network mining : sdk/python/noegesis_miner.py or train_ssm_miner.py against noegesis-node")
+	fmt.Fprintln(stdout, "      Protocol/econ sim   : noegesis-sim -mode scenario|montecarlo")
+	fmt.Fprintf(stdout, "Train corpus : %s (%d bytes)\n", strings.Join(trainPaths, ", "), len(trainData))
+	fmt.Fprintf(stdout, "Held-out exam: %s (%d bytes available; sampling %d full / %d canary)\n\n",
 		strings.Join(evalPaths, ", "), len(evalCorpus), *fullTokens, *canaryTokens)
 
 	policy := protocol.NichePolicy{
@@ -64,8 +131,8 @@ func main() {
 	ledger := protocol.NewLedger()
 	kp, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis-miner-cli", []byte("default-miner")))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "keygen error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "keygen error: %v\n", err)
+		return 1
 	}
 	ledger.CreditGenesis(kp.Address, 1_000*protocol.NoetsPerNOE)
 
@@ -81,8 +148,8 @@ func main() {
 		epochNum := uint64(i + 1)
 		eng, err := protocol.NewEpochEngine(epochNum, policy, ledger, baseline)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "epoch %d init error: %v\n", epochNum, err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "epoch %d init error: %v\n", epochNum, err)
+			return 1
 		}
 
 		nonce := ncrypto.DomainHash("cli-nonce", []byte(cand.Name))
@@ -96,67 +163,67 @@ func main() {
 		})
 		sc, err := ncrypto.SignCommitment(kp, policy.Tier.TierID, epochNum, policy.MinBondNoets, cHash)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "sign commit error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "sign commit error: %v\n", err)
+			return 1
 		}
 		if err := eng.SubmitCommitment(sc); err != nil {
-			fmt.Fprintf(os.Stderr, "submit commit error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "submit commit error: %v\n", err)
+			return 1
 		}
 
 		futureHash := ncrypto.DomainHash("cli-future-blockhash", []byte{byte(epochNum)})
 		canary, full, err := miner.BuildPostCutoffExam("heldout", futureHash, evalCorpus, *canaryTokens, *fullTokens)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "exam error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "exam error: %v\n", err)
+			return 1
 		}
 		if err := eng.FinalizeFutureReality(futureHash, canary, full); err != nil {
-			fmt.Fprintf(os.Stderr, "future reality error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "future reality error: %v\n", err)
+			return 1
 		}
 
 		cRes, err := evalvm.Evaluate(cand, canary, policy.Tier)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "canary eval error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "canary eval error: %v\n", err)
+			return 1
 		}
 		fRes, err := evalvm.Evaluate(cand, full, policy.Tier)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "full eval error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "full eval error: %v\n", err)
+			return 1
 		}
 
 		rev, err := protocol.SignReveal(kp, policy.Tier.TierID, epochNum, cand, nonce, cRes.LossInt64, fRes.LossInt64, fRes.TraceRoot, fRes.StepCheckpoints)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "sign reveal error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "sign reveal error: %v\n", err)
+			return 1
 		}
 		if err := eng.SubmitReveal(rev); err != nil {
-			fmt.Fprintf(os.Stderr, "submit reveal error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "submit reveal error: %v\n", err)
+			return 1
 		}
 		if err := eng.RunCanaryScreening(); err != nil {
-			fmt.Fprintf(os.Stderr, "canary screening error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "canary screening error: %v\n", err)
+			return 1
 		}
 		if err := eng.RunDeterministicRanking(); err != nil {
-			fmt.Fprintf(os.Stderr, "ranking error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "ranking error: %v\n", err)
+			return 1
 		}
 		sum, err := eng.FinalizeRatchetAndMint()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "finalize error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "finalize error: %v\n", err)
+			return 1
 		}
 
 		memKiB := float64(cand.Program.RegisterBytes()+cand.Weights.TotalBytes()) / 1024.0
-		fmt.Printf("[Epoch %d] %s (Loss=%d | %.3f bpb) -> %s (Loss=%d | %.3f bpb)\n",
+		fmt.Fprintf(stdout, "[Simulated Epoch %d] %s (Loss=%d | %.3f bpb) -> %s (Loss=%d | %.3f bpb)\n",
 			epochNum,
 			sum.BaselineBeforeName, sum.BaselineFullLoss, miner.MicroNatsToBitsPerByte(sum.BaselineFullLoss),
 			cand.Name, fRes.LossInt64, miner.MicroNatsToBitsPerByte(fRes.LossInt64))
-		fmt.Printf("  DeltaL=%d micro-nats | Ratcheted=%v | Minted=%.4f NOE | Gas/tok=%d | Mem=%.1f KiB\n",
+		fmt.Fprintf(stdout, "  DeltaL=%d micro-nats | Ratcheted=%v | SimulatedReward=%.4f NOE (OFFLINE ESTIMATE — 0 real NOE minted) | Gas/tok=%d | Mem=%.1f KiB\n",
 			sum.DeltaLMicroNats, sum.Ratcheted, float64(sum.MintedNoets)/float64(protocol.NoetsPerNOE), fRes.GasPerToken, memKiB)
-		fmt.Printf("  ArchHash=%s WeightRoot=%s TraceRoot=%s\n\n",
+		fmt.Fprintf(stdout, "  ArchHash=%s WeightRoot=%s TraceRoot=%s\n\n",
 			cand.ArchHash().Short(), cand.WeightRoot().Short(), fRes.TraceRoot.Short())
 
 		baseline = eng.Baseline
@@ -164,11 +231,16 @@ func main() {
 
 	if *savePath != "" {
 		if err := miner.SaveBrain(*savePath, baseline); err != nil {
-			fmt.Fprintf(os.Stderr, "save brain error: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "save brain error: %v\n", err)
+			return 1
 		}
-		fmt.Printf("Exported winning open-source brain %q to %s\n", baseline.Name, *savePath)
+		fmt.Fprintf(stdout, "Exported winning open-source brain %q to %s\n", baseline.Name, *savePath)
 	}
+	return 0
+}
+
+func main() {
+	os.Exit(runMinerCLI(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func splitTrim(s string) []string {

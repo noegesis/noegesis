@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,18 +19,48 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
-func runCheckUpdate(args []string) int {
+func isLikelyRawHexSeed(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func loadKeyFromFlagOrStdin(keyPath string, stdin io.Reader, envVarHint string) (*ncrypto.KeyPair, error) {
+	keyPath = strings.TrimSpace(keyPath)
+	if keyPath == "-" {
+		raw, err := io.ReadAll(io.LimitReader(stdin, 64*1024))
+		if err != nil {
+			return nil, fmt.Errorf("read key from stdin: %w", err)
+		}
+		return node.ValidatorKeyFromBytes(raw, "stdin")
+	}
+	if isLikelyRawHexSeed(keyPath) {
+		if _, err := os.Stat(keyPath); os.IsNotExist(err) {
+			return nil, fmt.Errorf("refusing inline 64-hex private seed on the command line (leaks into shell history and ps); pass a 0600 wallet.json path, '-' to read from stdin, or set %s", envVarHint)
+		}
+	}
+	return node.ValidatorKeyFromFile(keyPath)
+}
+
+func runCheckUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check-update", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	manifestSrc := fs.String("manifest", "", "Path or https:// URL to ML-DSA-65 signed release manifest JSON")
-	trustedCSV := fs.String("trusted-signer", "", "Comma-separated 64-char hex trusted maintainer address(es)")
+	trustedCSV := fs.String("trusted-signer", "", "Comma-separated canonical noe1_<64-hex> or 64-char hex trusted maintainer address(es)")
 	verifyFile := fs.String("verify-file", "", "Optional local downloaded binary path to verify against signed sha256sums")
 	artifactName := fs.String("artifact", "", "Artifact key inside sha256sums (defaults to basename of -verify-file)")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *manifestSrc == "" || *trustedCSV == "" {
-		fmt.Fprintln(os.Stderr, "usage: noegesis-node check-update -manifest <path-or-url> -trusted-signer <64-hex-addr> [-verify-file <binary>]")
+		fmt.Fprintln(stderr, "usage: noegesis-node check-update -manifest <path-or-url> -trusted-signer <noe1_64hex|64-hex> [-verify-file <binary>]")
 		return 2
 	}
 
@@ -40,7 +72,7 @@ func runCheckUpdate(args []string) int {
 		}
 		addr, err := ncrypto.ParseAddress(raw)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "invalid trusted-signer address %q (expected noe1_<64-hex> or 64-char hex)\n", raw)
+			fmt.Fprintf(stderr, "invalid trusted-signer address %q (expected noe1_<64-hex> or 64-char hex)\n", raw)
 			return 2
 		}
 		trusted = append(trusted, addr)
@@ -48,12 +80,12 @@ func runCheckUpdate(args []string) int {
 
 	manifest, err := node.LoadReleaseManifest(*manifestSrc)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "check-update error: %v\n", err)
+		fmt.Fprintf(stderr, "check-update error: %v\n", err)
 		return 1
 	}
 	report, err := node.CheckUpdate(p2p.CurrentProtocolVersion, p2p.CurrentClientVersion, manifest, trusted)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "SECURITY VERIFICATION FAILED: %v\n", err)
+		fmt.Fprintf(stderr, "SECURITY VERIFICATION FAILED: %v\n", err)
 		return 1
 	}
 
@@ -64,162 +96,194 @@ func runCheckUpdate(args []string) int {
 		}
 		expected, ok := manifest.SHA256Sums[key]
 		if !ok {
-			fmt.Fprintf(os.Stderr, "SECURITY VERIFICATION FAILED: artifact %q not listed in signed sha256sums\n", key)
+			fmt.Fprintf(stderr, "SECURITY VERIFICATION FAILED: artifact %q not listed in signed sha256sums\n", key)
 			return 1
 		}
 		if err := node.VerifyBinarySHA256(*verifyFile, expected); err != nil {
-			fmt.Fprintf(os.Stderr, "SECURITY VERIFICATION FAILED: %v\n", err)
+			fmt.Fprintf(stderr, "SECURITY VERIFICATION FAILED: %v\n", err)
 			return 1
 		}
 	}
 
 	if *jsonOut {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(report)
 		return 0
 	}
 
-	fmt.Printf("Signature : VERIFIED (FIPS 204 ML-DSA-65 | signer=%s)\n", report.SignerAddress)
-	fmt.Printf("Status    : %s\n", report.Status)
-	fmt.Printf("Local     : %s (protocol v%d)\n", report.LocalClient, report.LocalProtocol)
-	fmt.Printf("Latest    : v%s (protocol v%d, min_peer=v%d, network=%s)\n",
+	fmt.Fprintf(stdout, "Signature : VERIFIED (FIPS 204 ML-DSA-65 | signer=%s)\n", report.SignerAddress)
+	fmt.Fprintf(stdout, "Status    : %s\n", report.Status)
+	fmt.Fprintf(stdout, "Local     : %s (protocol v%d)\n", report.LocalClient, report.LocalProtocol)
+	fmt.Fprintf(stdout, "Latest    : v%s (protocol v%d, min_peer=v%d, network=%s)\n",
 		report.LatestVersion, report.LatestProtocol, report.MinPeerVersion, report.NetworkID)
 	if report.ReleaseURL != "" {
-		fmt.Printf("Release   : %s\n", report.ReleaseURL)
+		fmt.Fprintf(stdout, "Release   : %s\n", report.ReleaseURL)
 	}
 	if *verifyFile != "" {
-		fmt.Printf("Binary    : SHA-256 VERIFIED (%s)\n", *verifyFile)
+		fmt.Fprintf(stdout, "Binary    : SHA-256 VERIFIED (%s)\n", *verifyFile)
 	}
-	fmt.Println("Note      : Read-only verification complete. Noegesis never auto-executes remote code.")
+	fmt.Fprintln(stdout, "Note      : Read-only verification complete. Noegesis never auto-executes remote code.")
 	return 0
 }
 
-func runGenesisCeremony(args []string) int {
+func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("genesis", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	network := fs.String("network", node.NetworkTestnet, "Zero-premine network: testnet or mainnet")
 	anchor := fs.String("anchor", "", "Public external anchor proving zero pre-mining (e.g. latest Bitcoin block hash + headline)")
 	committeeFile := fs.String("committee", "", "Optional public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
 	ts := fs.Int64("unix", time.Now().Unix(), "Agreed launch Unix timestamp")
 	outPath := fs.String("out", "", "Optional file path to write genesis.json (prints to stdout if empty)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	var committee []node.ValidatorPubEntry
 	if *committeeFile != "" {
 		entries, err := node.LoadBFTCommitteeEntries(*committeeFile)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "genesis ceremony committee error: %v\n", err)
+			fmt.Fprintf(stderr, "genesis ceremony committee error: %v\n", err)
 			return 2
 		}
 		committee = entries
 	}
 	spec, err := node.BuildFairLaunchGenesisWithCommittee(*network, *anchor, *ts, committee)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "genesis ceremony error: %v\n", err)
-		fmt.Fprintln(os.Stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-committee bft-committee.json] [-out genesis.json]")
+		fmt.Fprintf(stderr, "genesis ceremony error: %v\n", err)
+		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-committee bft-committee.json] [-out genesis.json]")
 		return 2
 	}
 	raw, _ := json.MarshalIndent(spec, "", "  ")
 	raw = append(raw, '\n')
 	if *outPath != "" {
 		if err := os.WriteFile(*outPath, raw, 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "write %s error: %v\n", *outPath, err)
+			fmt.Fprintf(stderr, "write %s error: %v\n", *outPath, err)
 			return 1
 		}
-		fmt.Printf("Fair-Launch Genesis written -> %s\n", *outPath)
-		fmt.Printf("  Network     : %s (%s) | TotalGenesis = 0 NOE\n", spec.Network, spec.NetworkID)
-		fmt.Printf("  Anchor      : %s\n", spec.ExternalAnchor)
+		fmt.Fprintf(stdout, "Fair-Launch Genesis written -> %s\n", *outPath)
+		fmt.Fprintf(stdout, "  Network     : %s (%s) | TotalGenesis = 0 NOE\n", spec.Network, spec.NetworkID)
+		fmt.Fprintf(stdout, "  Anchor      : %s\n", spec.ExternalAnchor)
 		if len(spec.GenesisCommittee) > 0 {
-			fmt.Printf("  Committee   : %d validators | hash=%s\n", len(spec.GenesisCommittee), spec.GenesisCommitteeHash)
+			fmt.Fprintf(stdout, "  Committee   : %d validators | hash=%s\n", len(spec.GenesisCommittee), spec.GenesisCommitteeHash)
 		}
-		fmt.Printf("  GenesisHash : %s\n", spec.GenesisHash)
-		fmt.Printf("  CorpusRoot  : %s\n", spec.CorpusRoot)
+		fmt.Fprintf(stdout, "  GenesisHash : %s\n", spec.GenesisHash)
+		fmt.Fprintf(stdout, "  CorpusRoot  : %s\n", spec.CorpusRoot)
 		return 0
 	}
-	_, _ = os.Stdout.Write(raw)
+	_, _ = stdout.Write(raw)
 	return 0
 }
 
-func runVerifyGenesis(args []string) int {
+func runVerifyGenesis(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify-genesis", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	filePath := fs.String("file", "", "Path to genesis.json to verify")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *filePath == "" {
-		fmt.Fprintln(os.Stderr, "usage: noegesis-node verify-genesis -file genesis.json")
+		fmt.Fprintln(stderr, "usage: noegesis-node verify-genesis -file genesis.json")
 		return 2
 	}
 	spec, err := node.LoadGenesisFile(*filePath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "GENESIS VERIFICATION FAILED: %v\n", err)
+		fmt.Fprintf(stderr, "GENESIS VERIFICATION FAILED: %v\n", err)
 		return 1
 	}
-	fmt.Printf("GENESIS VERIFIED (file integrity only): %s (%s) | zero_premine=%v | genesis=%s | anchor=%q\n",
+	fmt.Fprintf(stdout, "GENESIS VERIFIED (file integrity only): %s (%s) | zero_premine=%v | genesis=%s | anchor=%q\n",
 		spec.Network, spec.NetworkID, spec.ZeroPremine, spec.GenesisHash[:16]+"...", spec.ExternalAnchor)
-	fmt.Println("Note: verify-genesis checks internal file hash consistency ONLY (zero network I/O). Independently verify the external anchor (e.g. Bitcoin block height, hash, and timestamp > public announcement time) before trusting a fair-launch claim.")
+	fmt.Fprintln(stdout, "Note: verify-genesis checks internal file hash consistency ONLY (zero network I/O). Independently verify the external anchor (e.g. Bitcoin block height, hash, and timestamp > public announcement time) before trusting a fair-launch claim.")
 	return 0
 }
 
-func runValidatorPubKey(args []string) int {
+func runValidatorPubKey(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("validator-pubkey", flag.ContinueOnError)
-	keyFile := fs.String("validator-key", "", "Path to local validator key JSON (noegesis-wallet wallet.json or seed file)")
-	seed := fs.String("validator-seed", "", "Deterministic validator seed label or 64-char hex seed")
+	fs.SetOutput(stderr)
+	keyFile := fs.String("validator-key", "", "Path to local validator key JSON (wallet.json/seed file), or '-' to read from stdin (env: NOEGESIS_VALIDATOR_KEY_FILE)")
+	seed := fs.String("validator-seed", "", "Insecure demo seed label (avoid for real keys — leaks to shell history/ps; prefer -validator-key or NOEGESIS_VALIDATOR_SEED)")
 	powerNOE := fs.Uint64("power-noe", 100, "Validator voting power in whole NOE (default 100)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
+
+	resolvedKeyFile := strings.TrimSpace(*keyFile)
+	if resolvedKeyFile == "" && strings.TrimSpace(*seed) == "" {
+		resolvedKeyFile = strings.TrimSpace(os.Getenv("NOEGESIS_VALIDATOR_KEY_FILE"))
+	}
+	resolvedSeed := strings.TrimSpace(*seed)
+	if resolvedSeed != "" {
+		fmt.Fprintln(stderr, "[SECURITY WARNING] Passing -validator-seed on the command line exposes secrets in shell history and process lists (ps). Use -validator-key <wallet.json>, -validator-key - (stdin), or NOEGESIS_VALIDATOR_SEED instead.")
+	} else if resolvedKeyFile == "" {
+		resolvedSeed = strings.TrimSpace(os.Getenv("NOEGESIS_VALIDATOR_SEED"))
+	}
+
 	var kp *ncrypto.KeyPair
 	var err error
-	if *keyFile != "" {
-		kp, err = node.ValidatorKeyFromFile(*keyFile)
-	} else if *seed != "" {
-		kp, err = node.ValidatorKeyFromSeed(*seed)
+	if resolvedKeyFile != "" {
+		kp, err = loadKeyFromFlagOrStdin(resolvedKeyFile, stdin, "NOEGESIS_VALIDATOR_KEY_FILE")
+	} else if resolvedSeed != "" {
+		kp, err = node.ValidatorKeyFromSeed(resolvedSeed)
 	} else {
-		fmt.Fprintln(os.Stderr, "usage: noegesis-node validator-pubkey (-validator-key <wallet.json> | -validator-seed <seed>) [-power-noe 100]")
+		fmt.Fprintln(stderr, "usage: noegesis-node validator-pubkey (-validator-key <wallet.json|-> | NOEGESIS_VALIDATOR_KEY_FILE) [-power-noe 100]")
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "validator-pubkey error: %v\n", err)
+		fmt.Fprintf(stderr, "validator-pubkey error: %v\n", err)
 		return 1
 	}
 	entry := node.FormatValidatorPubEntry(kp, (*powerNOE)*protocol.NoetsPerNOE)
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(entry)
-	fmt.Fprintln(os.Stderr, "# Next steps for this public-only validator descriptor:")
-	fmt.Fprintln(os.Stderr, "#   - Genesis ceremony (new cluster): share this JSON with peer operators, combine into `bft-committee.json`, embed it via `noegesis-node genesis -network testnet|mainnet -anchor ... -committee bft-committee.json -out genesis.json`, and boot with `-genesis-file genesis.json -validator-key <your-wallet.json>`.")
-	fmt.Fprintln(os.Stderr, "#   - Joining an existing network permissionlessly: you do NOT need bft-committee.json — acquire >=100 NOE and run `noegesis-wallet stake -wallet <your-wallet.json> -amount 100 -node http://127.0.0.1:8090`.")
+	fmt.Fprintln(stderr, "# Next steps for this public-only validator descriptor:")
+	fmt.Fprintln(stderr, "#   - Genesis ceremony (new cluster): share this JSON with peer operators, combine into bft-committee.json, embed it via 'noegesis-node genesis -network testnet|mainnet -anchor ... -committee bft-committee.json -out genesis.json', and boot with '-genesis-file genesis.json -validator-key <your-wallet.json>'.")
+	fmt.Fprintln(stderr, "#   - Joining an existing network permissionlessly: you do NOT need bft-committee.json — acquire >=100 NOE and run 'noegesis-wallet stake -wallet <your-wallet.json> -amount 100 -node http://127.0.0.1:8090'.")
 	return 0
 }
 
-func runSignRelease(args []string) int {
+func runSignRelease(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("sign-release", flag.ContinueOnError)
-	keyFile := fs.String("key", "", "Path to maintainer ML-DSA-65 key file (noegesis-wallet wallet.json or 64-hex seed)")
-	version := fs.String("version", "", "Release semver string without leading 'v' (e.g. 0.8.1)")
+	fs.SetOutput(stderr)
+	keyFile := fs.String("key", "", "Path to maintainer ML-DSA-65 wallet.json/key file, or '-' to read from stdin (env: NOEGESIS_SIGNING_KEY_FILE; inline hex seeds are rejected)")
+	version := fs.String("version", "", "Release semver string without leading 'v' (e.g. 0.9.1)")
 	protoVer := fs.Uint("protocol", uint(p2p.CurrentProtocolVersion), "P2P wire protocol version")
 	minPeer := fs.Uint("min-peer", uint(p2p.DefaultMinPeerVersion), "Minimum compatible peer protocol version")
 	networkID := fs.String("network-id", "noegesis-testnet-1", "Target network ID")
-	releaseURL := fs.String("release-url", "", "Public release URL (e.g. https://github.com/noegesis/noegesis/releases/tag/v0.8.1)")
-	sumsFile := fs.String("sha256sums", "", "Path to SHA256SUMS.txt listing `<64-hex>  <filename>` entries")
+	releaseURL := fs.String("release-url", "", "Public release URL (e.g. https://github.com/noegesis/noegesis/releases/tag/v0.9.1)")
+	sumsFile := fs.String("sha256sums", "", "Path to SHA256SUMS.txt listing '<64-hex>  <filename>' entries")
 	notes := fs.String("notes", "", "Short release summary")
 	outPath := fs.String("out", "", "Output path for signed JSON manifest (defaults to stdout)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
-	if *keyFile == "" || *version == "" || *sumsFile == "" {
-		fmt.Fprintln(os.Stderr, "usage: noegesis-node sign-release -key <wallet.json> -version 0.8.1 -sha256sums SHA256SUMS.txt [-release-url <url>] [-out release-manifest.json]")
+	resolvedKey := strings.TrimSpace(*keyFile)
+	if resolvedKey == "" {
+		resolvedKey = strings.TrimSpace(os.Getenv("NOEGESIS_SIGNING_KEY_FILE"))
+	}
+	if resolvedKey == "" || *version == "" || *sumsFile == "" {
+		fmt.Fprintln(stderr, "usage: noegesis-node sign-release -key <wallet.json|-> -version 0.9.1 -sha256sums SHA256SUMS.txt [-release-url <url>] [-out release-manifest.json]")
 		return 2
 	}
-	kp, err := node.ValidatorKeyFromFile(*keyFile)
+	kp, err := loadKeyFromFlagOrStdin(resolvedKey, stdin, "NOEGESIS_SIGNING_KEY_FILE")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "sign-release key error: %v\n", err)
+		fmt.Fprintf(stderr, "sign-release key error: %v\n", err)
 		return 1
 	}
 	rawSums, err := os.ReadFile(*sumsFile)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "sign-release read %s: %v\n", *sumsFile, err)
+		fmt.Fprintf(stderr, "sign-release read %s: %v\n", *sumsFile, err)
 		return 1
 	}
 	sums := make(map[string]string)
@@ -230,7 +294,7 @@ func runSignRelease(args []string) int {
 		}
 	}
 	if len(sums) == 0 {
-		fmt.Fprintf(os.Stderr, "sign-release error: no valid sha256 entries found in %s\n", *sumsFile)
+		fmt.Fprintf(stderr, "sign-release error: no valid sha256 entries found in %s\n", *sumsFile)
 		return 1
 	}
 	manifest := &node.ReleaseManifest{
@@ -244,54 +308,58 @@ func runSignRelease(args []string) int {
 		Notes:           strings.TrimSpace(*notes),
 	}
 	if err := node.SignReleaseManifest(kp, manifest); err != nil {
-		fmt.Fprintf(os.Stderr, "sign-release error: %v\n", err)
+		fmt.Fprintf(stderr, "sign-release error: %v\n", err)
 		return 1
 	}
 	raw, _ := json.MarshalIndent(manifest, "", "  ")
 	raw = append(raw, '\n')
 	if *outPath != "" {
 		if err := os.WriteFile(*outPath, raw, 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "write %s: %v\n", *outPath, err)
+			fmt.Fprintf(stderr, "write %s: %v\n", *outPath, err)
 			return 1
 		}
-		fmt.Printf("Signed ReleaseManifest written -> %s\n", *outPath)
-		fmt.Printf("  Version       : v%s (proto v%d, artifacts=%d)\n", manifest.Version, manifest.ProtocolVersion, len(sums))
-		fmt.Printf("  TrustedSigner : %s\n", kp.Address.Hex())
+		fmt.Fprintf(stdout, "Signed ReleaseManifest written -> %s\n", *outPath)
+		fmt.Fprintf(stdout, "  Version       : v%s (proto v%d, artifacts=%d)\n", manifest.Version, manifest.ProtocolVersion, len(sums))
+		fmt.Fprintf(stdout, "  TrustedSigner : %s\n", kp.Address.String())
 		return 0
 	}
-	_, _ = os.Stdout.Write(raw)
+	_, _ = stdout.Write(raw)
 	return 0
 }
 
-func runVersion() int {
-	fmt.Printf("client_version : %s\n", p2p.CurrentClientVersion)
-	fmt.Printf("build_version  : %s\n", p2p.BuildVersion)
-	fmt.Printf("build_commit   : %s\n", p2p.ShortCommit())
-	fmt.Printf("protocol_ver   : v%d\n", p2p.CurrentProtocolVersion)
+func runVersion(stdout io.Writer) int {
+	fmt.Fprintf(stdout, "client_version : %s\n", p2p.CurrentClientVersion)
+	fmt.Fprintf(stdout, "build_version  : %s\n", p2p.BuildVersion)
+	fmt.Fprintf(stdout, "build_commit   : %s\n", p2p.ShortCommit())
+	fmt.Fprintf(stdout, "protocol_ver   : v%d\n", p2p.CurrentProtocolVersion)
 	return 0
 }
 
-func runHealthcheck(args []string) int {
+func runHealthcheck(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	targetURL := fs.String("url", "http://127.0.0.1:8090/api/status", "Node /api/status URL to probe")
 	timeout := fs.Duration("timeout", 3*time.Second, "HTTP probe timeout")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	client := &http.Client{Timeout: *timeout}
 	resp, err := client.Get(*targetURL)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
+		fmt.Fprintf(stderr, "healthcheck failed: %v\n", err)
 		return 1
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "healthcheck read failed: %v\n", err)
+		fmt.Fprintf(stderr, "healthcheck read failed: %v\n", err)
 		return 1
 	}
 	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "healthcheck unhealthy: HTTP %d (%s)\n", resp.StatusCode, strings.TrimSpace(string(body)))
+		fmt.Fprintf(stderr, "healthcheck unhealthy: HTTP %d (%s)\n", resp.StatusCode, strings.TrimSpace(string(body)))
 		return 1
 	}
 	var st struct {
@@ -301,57 +369,151 @@ func runHealthcheck(args []string) int {
 		ClientVersion string `json:"client_version"`
 	}
 	if err := json.Unmarshal(body, &st); err != nil || st.GenesisHash == "" {
-		fmt.Fprintf(os.Stderr, "healthcheck invalid /api/status payload\n")
+		fmt.Fprintf(stderr, "healthcheck invalid /api/status payload\n")
 		return 1
 	}
-	fmt.Printf("ok network=%s height=%d genesis=%s client=%s\n", st.Network, st.Height, st.GenesisHash[:min(16, len(st.GenesisHash))], st.ClientVersion)
+	fmt.Fprintf(stdout, "ok network=%s height=%d genesis=%s client=%s\n", st.Network, st.Height, st.GenesisHash[:min(16, len(st.GenesisHash))], st.ClientVersion)
 	return 0
 }
 
-func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "version", "--version", "-version":
-			os.Exit(runVersion())
-		case "healthcheck":
-			os.Exit(runHealthcheck(os.Args[2:]))
-		case "check-update":
-			os.Exit(runCheckUpdate(os.Args[2:]))
-		case "sign-release":
-			os.Exit(runSignRelease(os.Args[2:]))
-		case "genesis":
-			os.Exit(runGenesisCeremony(os.Args[2:]))
-		case "verify-genesis":
-			os.Exit(runVerifyGenesis(os.Args[2:]))
-		case "validator-pubkey":
-			os.Exit(runValidatorPubKey(os.Args[2:]))
-		}
+type nodeRuntimeFlags struct {
+	network                *string
+	genesisAnchor          *string
+	genesisFile            *string
+	addr                   *string
+	dataDir                *string
+	p2pAddr                *string
+	p2pAdvertise           *string
+	peersCSV               *string
+	dnsSeedsCSV            *string
+	noDefaultSeeds         *bool
+	realityFeedsCSV        *string
+	realityCutoffHours     *int
+	validatorKeyFile       *string
+	validatorSeed          *string
+	bftCommitteeFile       *string
+	bftCommitteeSeedsCSV   *string
+	allowInsecureDemoSeeds *bool
+	bftInterval            *time.Duration
+	dynamicBFT             *bool
+	synapseRelay           *string
+	corsOriginsCSV         *string
+	allowedHostsCSV        *string
+	nodeID                 *string
+}
+
+func newNodeFlagSet(out io.Writer) (*flag.FlagSet, *nodeRuntimeFlags) {
+	fs := flag.NewFlagSet("noegesis-node", flag.ContinueOnError)
+	fs.SetOutput(out)
+	nf := &nodeRuntimeFlags{
+		network:                fs.String("network", node.NetworkDevnet, "Network mode: devnet (local demo accounts), testnet (zero-premine, 10-block epoch), or mainnet (zero-premine, 7-day epoch)"),
+		genesisAnchor:          fs.String("genesis-anchor", "", "Optional public fair-launch anchor string (e.g. Bitcoin block hash + headline)"),
+		genesisFile:            fs.String("genesis-file", "", "Optional verified genesis.json path produced by 'noegesis-node genesis'"),
+		addr:                   fs.String("addr", "127.0.0.1:8090", "HTTP listen address for Noegesis Superintelligence Studio"),
+		dataDir:                fs.String("data-dir", "", "Optional directory for persistent blocks.log WAL, node-identity.json, and open-source brains/*.noe exports"),
+		p2pAddr:                fs.String("p2p-addr", "", "Optional TCP P2P listen address (127.0.0.1:9090 local-only, or 0.0.0.0:9090 for LAN/public inbound peers; omitting dials outbound-only)"),
+		p2pAdvertise:           fs.String("p2p-advertise", "", "Optional dialable host:port advertised to peers for PEX behind 0.0.0.0/NAT (e.g. seed1.noegesis.com:9090)"),
+		peersCSV:               fs.String("peers", "", "Optional comma-separated remote P2P peer addresses (e.g. 127.0.0.1:9090)"),
+		dnsSeedsCSV:            fs.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames (defaults to built-in network seeds on testnet/mainnet when -peers is empty)"),
+		noDefaultSeeds:         fs.Bool("no-default-seeds", false, "Disable built-in default DNS seeds on testnet/mainnet"),
+		realityFeedsCSV:        fs.String("reality-feeds", "", "Optional comma-separated Layer 1 Atom feeds for H_exam assembly (source=https://...,source=https://...)"),
+		realityCutoffHours:     fs.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds"),
+		validatorKeyFile:       fs.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json; env: NOEGESIS_VALIDATOR_KEY_FILE; required for testnet/mainnet validators)"),
+		validatorSeed:          fs.String("validator-seed", "", "Optional deterministic demo validator seed label (devnet or -allow-insecure-demo-seeds ONLY; prefer NOEGESIS_VALIDATOR_SEED env var to avoid shell history/ps exposure)"),
+		bftCommitteeFile:       fs.String("bft-committee", "", "Devnet-only path to public-key-only BFT committee JSON file (on testnet/mainnet embed in genesis.json via 'noegesis-node genesis -committee ...')"),
+		bftCommitteeSeedsCSV:   fs.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (devnet or -allow-insecure-demo-seeds ONLY)"),
+		allowInsecureDemoSeeds: fs.Bool("allow-insecure-demo-seeds", false, "Allow publicly derivable label validator seeds on testnet/mainnet strictly for local single-machine demos (NEVER use in production)"),
+		bftInterval:            fs.Duration("bft-interval", 0, "Optional autonomous cross-process BFT proposer interval (e.g. 2s, 10s, 60s)"),
+		dynamicBFT:             fs.Bool("dynamic-bft", false, "Enable permissionless TxValidatorStake dynamic BFT committee activation"),
+		synapseRelay:           fs.String("synapse-relay", "", "Optional outbound Synapse Pulse edge relay URL (e.g. https://noegesis.com/synapse/ingest)"),
+		corsOriginsCSV:         fs.String("cors-origin", "", "Optional comma-separated explicit allowed CORS origins (default disabled; wildcard '*' is rejected)"),
+		allowedHostsCSV:        fs.String("allowed-hosts", "", "Optional comma-separated extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)"),
+		nodeID:                 fs.String("node-id", "noegesis-node", "Human-readable P2P peer identifier"),
+	}
+	return fs, nf
+}
+
+func printNodeUsage(w io.Writer) {
+	fmt.Fprintln(w, `Noegesis (NOE) Full Node, BFT Validator, and Operator CLI
+
+Usage:
+  noegesis-node run [flags]              Start a node explicitly (devnet default if -network omitted)
+  noegesis-node <flags>                  Start a node with explicit runtime flags (e.g. -network devnet -data-dir ./data)
+  noegesis-node <subcommand> [flags]     Run an operator/verification subcommand
+
+Subcommands:
+  run                Start a Noegesis node (HTTP Studio API, P2P gossip, optional BFT validator)
+  check-update       Verify an ML-DSA-65 signed release manifest and optional binary SHA-256 (read-only)
+  sign-release       Sign a release manifest using a maintainer wallet.json/key file or stdin (-key -)
+  genesis            Create a zero-premine fair-launch genesis.json (optional -committee)
+  verify-genesis     Verify internal hash consistency of a genesis.json file (offline)
+  validator-pubkey   Export a public-only validator descriptor JSON from a wallet/key file
+  healthcheck        Probe a running node's /api/status endpoint
+  version            Print client version, build commit, and P2P protocol version
+  help               Show this help message
+
+Quick Examples:
+  noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
+  noegesis-node run -network devnet -data-dir ./data-devnet
+  noegesis-node check-update -manifest release-manifest.json -trusted-signer <noe1_...> -verify-file ./noegesis-node
+
+Node Runtime Flags (for 'run' or flag-first startup):`)
+	fs, _ := newNodeFlagSet(w)
+	fs.PrintDefaults()
+}
+
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printNodeUsage(stderr)
+		return 2
 	}
 
-	network := flag.String("network", node.NetworkDevnet, "Network mode: devnet (local demo accounts), testnet (zero-premine, 10-block epoch), or mainnet (zero-premine, 7-day epoch)")
-	genesisAnchor := flag.String("genesis-anchor", "", "Optional public fair-launch anchor string (e.g. Bitcoin block hash + headline)")
-	genesisFile := flag.String("genesis-file", "", "Optional verified genesis.json path produced by `noegesis-node genesis`")
-	addr := flag.String("addr", "127.0.0.1:8090", "HTTP listen address for Noegesis Superintelligence Studio")
-	dataDir := flag.String("data-dir", "", "Optional directory for persistent blocks.log WAL and open-source brains/*.noe exports")
-	p2pAddr := flag.String("p2p-addr", "", "Optional TCP P2P listen address (127.0.0.1:9090 local-only, or 0.0.0.0:9090 for LAN/public inbound peers; omitting dials outbound-only)")
-	p2pAdvertise := flag.String("p2p-advertise", "", "Optional dialable host:port advertised to peers for PEX behind 0.0.0.0/NAT (e.g. seed1.noegesis.com:9090)")
-	peersCSV := flag.String("peers", "", "Optional comma-separated remote P2P peer addresses (e.g. 127.0.0.1:9090)")
-	dnsSeedsCSV := flag.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames (defaults to built-in network seeds on testnet/mainnet when -peers is empty)")
-	noDefaultSeeds := flag.Bool("no-default-seeds", false, "Disable built-in default DNS seeds on testnet/mainnet")
-	realityFeedsCSV := flag.String("reality-feeds", "", "Optional comma-separated Layer 1 Atom feeds for H_exam assembly (source=https://...,source=https://...)")
-	realityCutoffHours := flag.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds")
-	validatorKeyFile := flag.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json; required for testnet/mainnet validators)")
-	validatorSeed := flag.String("validator-seed", "", "Optional deterministic validator seed label (devnet or -allow-insecure-demo-seeds ONLY)")
-	bftCommitteeFile := flag.String("bft-committee", "", "Devnet-only path to public-key-only BFT committee JSON file (on testnet/mainnet embed in genesis.json via `noegesis-node genesis -committee ...`)")
-	bftCommitteeSeedsCSV := flag.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (devnet or -allow-insecure-demo-seeds ONLY)")
-	allowInsecureDemoSeeds := flag.Bool("allow-insecure-demo-seeds", false, "Allow publicly derivable label validator seeds on testnet/mainnet strictly for local single-machine demos (NEVER use in production)")
-	bftInterval := flag.Duration("bft-interval", 0, "Optional autonomous cross-process BFT proposer interval (e.g. 2s, 10s, 60s)")
-	dynamicBFT := flag.Bool("dynamic-bft", false, "Enable permissionless TxValidatorStake dynamic BFT committee activation")
-	synapseRelay := flag.String("synapse-relay", "", "Optional outbound Synapse Pulse edge relay URL (e.g. https://noegesis.com/synapse/ingest)")
-	corsOriginsCSV := flag.String("cors-origin", "", "Optional comma-separated explicit allowed CORS origins (default disabled; wildcard '*' is rejected)")
-	allowedHostsCSV := flag.String("allowed-hosts", "", "Optional comma-separated extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)")
-	nodeID := flag.String("node-id", "noegesis-node", "Human-readable P2P peer identifier")
-	flag.Parse()
+	switch args[0] {
+	case "-h", "--help", "help":
+		printNodeUsage(stdout)
+		return 0
+	case "version", "--version", "-version":
+		return runVersion(stdout)
+	case "healthcheck":
+		return runHealthcheck(args[1:], stdout, stderr)
+	case "check-update":
+		return runCheckUpdate(args[1:], stdout, stderr)
+	case "sign-release":
+		return runSignRelease(args[1:], stdin, stdout, stderr)
+	case "genesis":
+		return runGenesisCeremony(args[1:], stdout, stderr)
+	case "verify-genesis":
+		return runVerifyGenesis(args[1:], stdout, stderr)
+	case "validator-pubkey":
+		return runValidatorPubKey(args[1:], stdin, stdout, stderr)
+	case "run":
+		return runNodeServer(args[1:], stdout, stderr)
+	default:
+		if !strings.HasPrefix(args[0], "-") {
+			fmt.Fprintf(stderr, "unknown subcommand %q\n\n", args[0])
+			printNodeUsage(stderr)
+			return 2
+		}
+		return runNodeServer(args, stdout, stderr)
+	}
+}
+
+func runNodeServer(args []string, stdout, stderr io.Writer) int {
+	fs, nf := newNodeFlagSet(stderr)
+	fs.Usage = func() {
+		printNodeUsage(stderr)
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected positional arguments: %s\n\n", strings.Join(fs.Args(), " "))
+		printNodeUsage(stderr)
+		return 2
+	}
 
 	splitCSV := func(csv string) []string {
 		var out []string
@@ -364,7 +526,7 @@ func main() {
 	}
 
 	var realityFeeds map[string]string
-	for _, entry := range splitCSV(*realityFeedsCSV) {
+	for _, entry := range splitCSV(*nf.realityFeedsCSV) {
 		if eq := strings.IndexByte(entry, '='); eq > 0 && eq < len(entry)-1 {
 			if realityFeeds == nil {
 				realityFeeds = make(map[string]string)
@@ -373,80 +535,94 @@ func main() {
 		}
 	}
 
-	valSeed := strings.TrimSpace(*validatorSeed)
-	if valSeed == "" && *validatorKeyFile == "" {
+	valKeyFile := strings.TrimSpace(*nf.validatorKeyFile)
+	valSeed := strings.TrimSpace(*nf.validatorSeed)
+	if valKeyFile == "" && valSeed == "" {
+		valKeyFile = strings.TrimSpace(os.Getenv("NOEGESIS_VALIDATOR_KEY_FILE"))
+	}
+	if valSeed != "" {
+		fmt.Fprintln(stderr, "[SECURITY WARNING] Passing -validator-seed on the command line exposes it in shell history and process lists (ps). Use -validator-key <wallet.json> or NOEGESIS_VALIDATOR_SEED env var instead.")
+	} else if valKeyFile == "" {
 		valSeed = strings.TrimSpace(os.Getenv("NOEGESIS_VALIDATOR_SEED"))
 	}
 
-	peers := splitCSV(*peersCSV)
-	dnsSeeds := splitCSV(*dnsSeedsCSV)
+	peers := splitCSV(*nf.peersCSV)
+	dnsSeeds := splitCSV(*nf.dnsSeedsCSV)
 	usedDefaultSeeds := false
-	if netSpec, nerr := node.ResolveNetwork(*network); nerr == nil && netSpec.Mode != node.NetworkDevnet {
-		if len(peers) == 0 && len(dnsSeeds) == 0 && !*noDefaultSeeds && *genesisAnchor == "" && *genesisFile == "" && len(netSpec.DefaultDNSSeeds) > 0 {
+	if netSpec, nerr := node.ResolveNetwork(*nf.network); nerr == nil && netSpec.Mode != node.NetworkDevnet {
+		if len(peers) == 0 && len(dnsSeeds) == 0 && !*nf.noDefaultSeeds && *nf.genesisAnchor == "" && *nf.genesisFile == "" && len(netSpec.DefaultDNSSeeds) > 0 {
 			dnsSeeds = append([]string(nil), netSpec.DefaultDNSSeeds...)
 			usedDefaultSeeds = true
 		}
 	}
 
-	allowedHosts := splitCSV(*allowedHostsCSV)
-	if *addr != "" {
-		allowedHosts = append(allowedHosts, *addr)
+	allowedHosts := splitCSV(*nf.allowedHostsCSV)
+	if *nf.addr != "" {
+		allowedHosts = append(allowedHosts, *nf.addr)
 	}
 
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
-		Network:            *network,
-		GenesisAnchor:      *genesisAnchor,
-		GenesisFile:        *genesisFile,
-		NodeID:             *nodeID,
-		DataDir:            *dataDir,
-		P2PAddr:            *p2pAddr,
-		P2PAdvertise:       *p2pAdvertise,
-		Peers:              peers,
-		DNSSeeds:           dnsSeeds,
-		RealityFeeds:       realityFeeds,
-		RealityCutoffHours: *realityCutoffHours,
-		ValidatorKeyFile:       *validatorKeyFile,
+		Network:                *nf.network,
+		GenesisAnchor:          *nf.genesisAnchor,
+		GenesisFile:            *nf.genesisFile,
+		NodeID:                 *nf.nodeID,
+		DataDir:                *nf.dataDir,
+		P2PAddr:                *nf.p2pAddr,
+		P2PAdvertise:           *nf.p2pAdvertise,
+		Peers:                  peers,
+		DNSSeeds:               dnsSeeds,
+		RealityFeeds:           realityFeeds,
+		RealityCutoffHours:     *nf.realityCutoffHours,
+		ValidatorKeyFile:       valKeyFile,
 		ValidatorSeed:          valSeed,
-		BFTCommitteeFile:       *bftCommitteeFile,
-		BFTCommitteeSeeds:      splitCSV(*bftCommitteeSeedsCSV),
-		AllowInsecureDemoSeeds: *allowInsecureDemoSeeds,
-		BFTInterval:            *bftInterval,
-		DynamicStakedBFT:       *dynamicBFT,
-		SynapseRelayURL:    strings.TrimSpace(*synapseRelay),
-		SynapseToken:       strings.TrimSpace(os.Getenv("NOEGESIS_SYNAPSE_TOKEN")),
-		CORSOrigins:        splitCSV(*corsOriginsCSV),
-		AllowedHosts:       allowedHosts,
+		BFTCommitteeFile:       *nf.bftCommitteeFile,
+		BFTCommitteeSeeds:      splitCSV(*nf.bftCommitteeSeedsCSV),
+		AllowInsecureDemoSeeds: *nf.allowInsecureDemoSeeds,
+		BFTInterval:            *nf.bftInterval,
+		DynamicStakedBFT:       *nf.dynamicBFT,
+		SynapseRelayURL:        strings.TrimSpace(*nf.synapseRelay),
+		SynapseToken:           strings.TrimSpace(os.Getenv("NOEGESIS_SYNAPSE_TOKEN")),
+		CORSOrigins:            splitCSV(*nf.corsOriginsCSV),
+		AllowedHosts:           allowedHosts,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "noegesis-node init error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "noegesis-node init error: %v\n", err)
+		return 1
 	}
 	defer dn.Close()
 
-	fmt.Printf("Noegesis Living Open Superintelligence Studio listening on http://%s\n", *addr)
-	fmt.Printf("Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s, commit=%s)\n",
+	if dn.Network.Mode == node.NetworkDevnet && dn.IdentityPath == "" {
+		fmt.Fprintln(stderr, "=========================================================================")
+		fmt.Fprintln(stderr, "[WARNING] Running local DEVNET with an EPHEMERAL in-memory wallet & chain.")
+		fmt.Fprintln(stderr, "          All keys, balances, and blocks will be LOST on exit (0 value).")
+		fmt.Fprintln(stderr, "          Pass -data-dir <dir> to persist node-identity.json and WAL.")
+		fmt.Fprintln(stderr, "=========================================================================")
+	}
+
+	fmt.Fprintf(stdout, "Noegesis Living Open Superintelligence Studio listening on http://%s\n", *nf.addr)
+	fmt.Fprintf(stdout, "Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s, commit=%s)\n",
 		dn.Network.Mode, dn.Network.NetworkID, dn.Network.ZeroPremine,
 		dn.Chain.Blocks[0].Hash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion, p2p.ShortCommit())
 	if dn.Identity != nil && dn.Identity.LatticeKey != nil {
 		if dn.IdentityPath != "" {
-			fmt.Printf("Node ID   : %s | P2P node wallet=%s (0600)\n",
+			fmt.Fprintf(stdout, "Node ID   : %s | P2P node wallet=%s (0600)\n",
 				dn.Identity.LatticeKey.Address.String(), dn.IdentityPath)
 		} else {
-			fmt.Printf("Node ID   : %s | ephemeral P2P identity (pass -data-dir to persist 0600 wallet)\n",
+			fmt.Fprintf(stdout, "Node ID   : %s | EPHEMERAL in-memory wallet (lost on exit; pass -data-dir to persist 0600 wallet)\n",
 				dn.Identity.LatticeKey.Address.String())
 		}
 	}
-	if *dataDir != "" {
-		fmt.Printf("Data Dir  : %s (replayed height #%d, Gen #%d)\n", *dataDir, dn.Chain.Height(), len(dn.Lineage)-1)
+	if *nf.dataDir != "" {
+		fmt.Fprintf(stdout, "Data Dir  : %s (replayed height #%d, Gen #%d)\n", *nf.dataDir, dn.Chain.Height(), len(dn.Lineage)-1)
 	}
 	if dn.P2PAddr() != "" {
 		seedNote := ""
 		if usedDefaultSeeds {
 			seedNote = fmt.Sprintf(", default DNS seeds=%s", strings.Join(dnsSeeds, ","))
 		}
-		fmt.Printf("P2P TCP   : %s (peers connected: %d%s)\n", dn.P2PAddr(), dn.PeerCount(), seedNote)
-		if strings.HasPrefix(*p2pAddr, "0.0.0.0:") || strings.HasPrefix(*p2pAddr, ":") {
-			fmt.Println("P2P Notice: Listening on 0.0.0.0 exposes P2P to LAN/WAN (macOS may prompt for incoming connections). Omit -p2p-addr or bind 127.0.0.1:9090 for local-only use.")
+		fmt.Fprintf(stdout, "P2P TCP   : %s (peers connected: %d%s)\n", dn.P2PAddr(), dn.PeerCount(), seedNote)
+		if strings.HasPrefix(*nf.p2pAddr, "0.0.0.0:") || strings.HasPrefix(*nf.p2pAddr, ":") {
+			fmt.Fprintln(stdout, "P2P Notice: Listening on 0.0.0.0 exposes P2P to LAN/WAN (macOS may prompt for incoming connections). Omit -p2p-addr or bind 127.0.0.1:9090 for local-only use.")
 		}
 	}
 	if dn.ValidatorKey != nil {
@@ -454,35 +630,35 @@ func main() {
 		if dn.Chain.Validators != nil {
 			valCount = len(dn.Chain.Validators.Validators)
 		}
-		fmt.Printf("Validator : %s | BFT consensus signer (committee=%d, interval=%s, dynamic_bft=%v)\n",
-			dn.ValidatorKey.Address.String(), valCount, bftInterval.String(), *dynamicBFT)
+		fmt.Fprintf(stdout, "Validator : %s | BFT consensus signer (committee=%d, interval=%s, dynamic_bft=%v)\n",
+			dn.ValidatorKey.Address.String(), valCount, nf.bftInterval.String(), *nf.dynamicBFT)
 		if dn.Identity != nil && dn.Identity.LatticeKey != nil && dn.Identity.LatticeKey.Address != dn.ValidatorKey.Address {
-			fmt.Println("Identity  : Validator key (BFT blocks/votes) is separate from Node ID / Miner wallets; mining rewards accrue to the client wallet used with noegesis-wallet.")
+			fmt.Fprintln(stdout, "Identity  : Validator key (BFT blocks/votes) is separate from Node ID / Miner wallets; mining rewards accrue to the client wallet used with noegesis-wallet.")
 		}
 	} else if dn.Network.Mode != node.NetworkDevnet {
-		fmt.Fprintf(os.Stderr, "[WARNING] No BFT committee configured on %s — plain full nodes do NOT produce blocks; height stays at #%d until syncing with active BFT validators.\n",
+		fmt.Fprintf(stderr, "[WARNING] No BFT committee configured on %s — plain full nodes do NOT produce blocks; height stays at #%d until syncing with active BFT validators.\n",
 			dn.Network.Mode, dn.ChainHeight())
 	}
-	fmt.Println("Studio UI : http://" + *addr + "/")
-	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")
-	fmt.Println("Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
-	fmt.Println("Signed TX : POST /api/tx/submit    | GET /api/tx?id=<hex> (client-signed via noegesis-wallet)")
-	fmt.Println("Exam API  : GET /api/exam/current  | GET /api/exam/bundle | GET /api/exam/formal")
-	fmt.Println("Next Steps:")
-	fmt.Println("  1. Check sync/peers : curl -s http://" + *addr + "/api/status")
+	fmt.Fprintln(stdout, "Studio UI : http://"+*nf.addr+"/")
+	fmt.Fprintln(stdout, "OpenAI API: GET /v1/models         | POST /v1/chat/completions")
+	fmt.Fprintln(stdout, "Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
+	fmt.Fprintln(stdout, "Signed TX : POST /api/tx/submit    | GET /api/tx?id=<hex> (client-signed via noegesis-wallet)")
+	fmt.Fprintln(stdout, "Exam API  : GET /api/exam/current  | GET /api/exam/bundle | GET /api/exam/formal")
+	fmt.Fprintln(stdout, "Next Steps:")
+	fmt.Fprintln(stdout, "  1. Check sync/peers : curl -s http://"+*nf.addr+"/api/status")
 	if dn.IdentityPath != "" {
-		fmt.Println("  2. Check NOE balance: noegesis-wallet balance -node http://" + *addr + " -wallet " + dn.IdentityPath)
+		fmt.Fprintln(stdout, "  2. Check NOE balance: noegesis-wallet balance -node http://"+*nf.addr+" -wallet "+dn.IdentityPath)
 	} else {
-		fmt.Println("  2. Create wallet    : noegesis-wallet keygen -out ~/.noegesis/wallet.json")
+		fmt.Fprintln(stdout, "  2. Create wallet    : noegesis-wallet keygen -out ~/.noegesis/wallet.json")
 	}
 	if dn.Network.Mode == node.NetworkDevnet {
-		fmt.Println("  3. Local sandbox    : open http://" + *addr + "/ and click Train Gen 1, or run: python3 sdk/python/rsi_agent.py --node http://" + *addr + " --rounds 3 --auto-advance")
+		fmt.Fprintln(stdout, "  3. Local sandbox    : open http://"+*nf.addr+"/ and click Train Gen 1, or run: python3 sdk/python/rsi_agent.py --node http://"+*nf.addr+" --rounds 3 --auto-advance")
 	} else {
 		walletHint := "~/.noegesis/wallet.json"
 		if dn.IdentityPath != "" {
 			walletHint = dn.IdentityPath
 		}
-		fmt.Println("  3. Challenge & mint : python3 sdk/python/train_ssm_miner.py --node http://" + *addr + " --wallet " + walletHint + " --train WHITEPAPER.md,README.md")
+		fmt.Fprintln(stdout, "  3. Challenge & mint : python3 sdk/python/train_ssm_miner.py --node http://"+*nf.addr+" --wallet "+walletHint+" --train WHITEPAPER.md,README.md")
 	}
 
 	// Startup isolated-node watchdog on testnet/mainnet: warn clearly if 0 peers connect within 10s.
@@ -490,17 +666,22 @@ func main() {
 		go func() {
 			time.Sleep(10 * time.Second)
 			if dn.PeerCount() == 0 {
-				fmt.Fprintf(os.Stderr, "\n[WARNING] 0 peers connected after 10s on %s — you are running an ISOLATED local chain.\n", dn.Network.Mode)
-				fmt.Fprintf(os.Stderr, "          Height will remain at #%d by design (a non-validator node only syncs blocks from peers and never self-produces blocks).\n", dn.ChainHeight())
-				fmt.Fprintf(os.Stderr, "          -> To join a peer        : restart with -peers <host:port>\n")
-				fmt.Fprintf(os.Stderr, "          -> For local sandbox demo: restart with -network devnet\n")
-				fmt.Fprintf(os.Stderr, "          -> For local 3-node BFT  : docker compose -f docker-compose.bft.yml up\n\n")
+				fmt.Fprintf(stderr, "\n[WARNING] 0 peers connected after 10s on %s — you are running an ISOLATED local chain.\n", dn.Network.Mode)
+				fmt.Fprintf(stderr, "          Height will remain at #%d by design (a non-validator node only syncs blocks from peers and never self-produces blocks).\n", dn.ChainHeight())
+				fmt.Fprintf(stderr, "          -> To join a peer        : restart with -peers <host:port>\n")
+				fmt.Fprintf(stderr, "          -> For local sandbox demo: restart with -network devnet\n")
+				fmt.Fprintf(stderr, "          -> For local 3-node BFT  : docker compose -f docker-compose.bft.yml up\n\n")
 			}
 		}()
 	}
 
-	if err := http.ListenAndServe(*addr, dn.Handler()); err != nil {
-		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
-		os.Exit(1)
+	if err := http.ListenAndServe(*nf.addr, dn.Handler()); err != nil {
+		fmt.Fprintf(stderr, "server error: %v\n", err)
+		return 1
 	}
+	return 0
+}
+
+func main() {
+	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }

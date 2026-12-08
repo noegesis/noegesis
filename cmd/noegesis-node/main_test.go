@@ -1,0 +1,178 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+)
+
+func TestNodeCLIConventionsAndHelp(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	// No args -> usage on stderr, exit 2 (never auto-starts devnet)
+	code := runCLI(nil, strings.NewReader(""), &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("no-args exit code = %d, want 2", code)
+	}
+	usage := errBuf.String()
+	for _, sub := range []string{"run", "check-update", "sign-release", "genesis", "verify-genesis", "validator-pubkey", "healthcheck", "version"} {
+		if !strings.Contains(usage, sub) {
+			t.Fatalf("expected subcommand %q in no-args usage:\n%s", sub, usage)
+		}
+	}
+
+	// -h -> usage on stdout, exit 0, and -genesis-file / -bft-committee must NOT have garbled backtick metavars
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{"-h"}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("-h exit code = %d, want 0 (stderr=%s)", code, errBuf.String())
+	}
+	help := out.String()
+	if strings.Contains(help, "-genesis-file noegesis-node genesis") {
+		t.Fatalf("garbled backtick metavar still present for -genesis-file:\n%s", help)
+	}
+	if strings.Contains(help, "-bft-committee noegesis-node genesis") {
+		t.Fatalf("garbled backtick metavar still present for -bft-committee:\n%s", help)
+	}
+
+	// Subcommand -h must exit 0
+	for _, sub := range []string{"run", "check-update", "sign-release", "genesis", "verify-genesis", "validator-pubkey", "healthcheck"} {
+		out.Reset()
+		errBuf.Reset()
+		code = runCLI([]string{sub, "-h"}, strings.NewReader(""), &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("%s -h exit code = %d, want 0 (stderr=%s)", sub, code, errBuf.String())
+		}
+	}
+}
+
+func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
+	dir := t.TempDir()
+
+	// Create a test wallet.json (same format as noegesis-wallet keygen)
+	seed := ncrypto.DomainHash("node-cli-test-seed", []byte("maintainer-1"))
+	acc, err := ncrypto.NewP2MRAccount(seed, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletPath := filepath.Join(dir, "maintainer.json")
+	walletJSON, _ := json.Marshal(map[string]any{
+		"version":          1,
+		"master_seed_hex":  hex.EncodeToString(seed[:]),
+		"hash_tree_height": 4,
+		"mldsa_address":    acc.LatticeKey.Address.String(),
+	})
+	if err := os.WriteFile(walletPath, walletJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. validator-pubkey with -validator-key <wallet.json>
+	var out, errBuf bytes.Buffer
+	code := runCLI([]string{"validator-pubkey", "-validator-key", walletPath}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("validator-pubkey failed (code=%d): %s", code, errBuf.String())
+	}
+	var pubEntry map[string]any
+	if err := json.Unmarshal(out.Bytes(), &pubEntry); err != nil {
+		t.Fatalf("unmarshal validator-pubkey output: %v (%s)", err, out.String())
+	}
+	if pubEntry["address"] != acc.LatticeKey.Address.String() {
+		t.Fatalf("validator-pubkey address=%v, want %s", pubEntry["address"], acc.LatticeKey.Address.String())
+	}
+
+	// 2. validator-pubkey with -validator-seed emits explicit security warning
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{"validator-pubkey", "-validator-seed", "demo-val-1"}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("validator-pubkey -validator-seed failed: %d (%s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "SECURITY WARNING") {
+		t.Fatalf("expected SECURITY WARNING when passing -validator-seed, got: %s", errBuf.String())
+	}
+
+	// 3. genesis + verify-genesis end-to-end with embedded committee
+	committeePath := filepath.Join(dir, "bft-committee.json")
+	commRaw, _ := json.Marshal([]any{pubEntry})
+	if err := os.WriteFile(committeePath, commRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	genesisPath := filepath.Join(dir, "genesis.json")
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{
+		"genesis",
+		"-network", "testnet",
+		"-anchor", "btc:0000000000000000000000000000000000000000000000000000000000000001 | test-headline",
+		"-committee", committeePath,
+		"-unix", "1770000000",
+		"-out", genesisPath,
+	}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("genesis failed (code=%d): %s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{"verify-genesis", "-file", genesisPath}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "GENESIS VERIFIED") {
+		t.Fatalf("verify-genesis failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+
+	// 4. sign-release rejects inline 64-hex seed on CLI
+	dummyBin := filepath.Join(dir, "noegesis-node-test-bin")
+	if err := os.WriteFile(dummyBin, []byte("noegesis-test-artifact"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("noegesis-test-artifact"))
+	sumsPath := filepath.Join(dir, "SHA256SUMS.txt")
+	if err := os.WriteFile(sumsPath, []byte(hex.EncodeToString(sum[:])+"  noegesis-node-test-bin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{
+		"sign-release",
+		"-key", hex.EncodeToString(seed[:]),
+		"-version", "0.9.1",
+		"-sha256sums", sumsPath,
+	}, strings.NewReader(""), &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "refusing inline 64-hex private seed") {
+		t.Fatalf("expected sign-release to reject inline 64-hex seed, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 5. sign-release succeeds via stdin (-key -) and check-update verifies manifest + binary SHA-256
+	manifestPath := filepath.Join(dir, "release-manifest.json")
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{
+		"sign-release",
+		"-key", "-",
+		"-version", "0.9.1",
+		"-sha256sums", sumsPath,
+		"-out", manifestPath,
+	}, bytes.NewReader(walletJSON), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("sign-release -key - failed (code=%d): %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{
+		"check-update",
+		"-manifest", manifestPath,
+		"-trusted-signer", acc.LatticeKey.Address.String(),
+		"-verify-file", dummyBin,
+	}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "Signature : VERIFIED") || !strings.Contains(out.String(), "SHA-256 VERIFIED") {
+		t.Fatalf("check-update failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+}

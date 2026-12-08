@@ -78,16 +78,35 @@ noegesis/
 ├── node/                               # Living Superintelligence Neuron, BFT runner, Synapse Pulse SSE & release manifest signing
 ├── miner/                              # Layer 1 Atom reality exam assembler, .noe codec & zero-dep Go HF Safetensors compiler
 ├── sdk/python/                         # Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge)
-├── cmd/noegesis-node/                  # Neuron & Cortex BFT binary (genesis, validator-pubkey, sign-release, check-update)
-├── cmd/noegesis-wallet/                # Zero-dep post-quantum P2MR CLI wallet
+├── cmd/noegesis-node/                  # Neuron & Cortex BFT binary (run, genesis, verify-genesis, validator-pubkey, sign-release, check-update)
+├── cmd/noegesis-wallet/                # Zero-dep post-quantum CLI wallet (keygen, balance, client-signed send/stake/commit/reveal, P2MR)
 ├── cmd/noegesis-import/                # Zero-dep parallel Go HuggingFace Safetensors -> SPEC-002 .noe compiler
 ├── cmd/noegesis-eval/                  # Deterministic SPEC-001/002 .noe & HuggingFace tokenizer.json evaluator CLI
-├── cmd/noegesis-sim/                   # 3-epoch regression scenario & parameterized SPEC-005 Monte Carlo economic simulator (-mode montecarlo -miners -epochs -seed -tier)
+├── cmd/noegesis-miner/                 # Offline local Go byte-level trainer & .noe exporter (simulated reward estimate only; 0 real NOE)
+├── cmd/noegesis-sim/                   # 3-epoch regression scenario & parameterized SPEC-005 Monte Carlo economic simulator (-mode scenario|montecarlo)
 ├── internal/testfixtures/              # Shared toy SPEC-001 Brain fixtures (VocabSize=4) for unit tests & sim
 ├── sim/                                # Deterministic scenario harness, attack scenario tests & SPEC-005 Monte Carlo simulator
 ├── docker-compose.yml                  # 3-neuron zero-premine PEX testnet cluster
 └── docker-compose.bft.yml              # 3-cortex autonomous ML-DSA-65 BFT consensus cluster
 ```
+
+## CLI Reference (`cmd/`) — What Each Binary Does & Who Should Use It
+
+All 6 CLIs follow uniform conventions: invoking with **no arguments** prints usage to `stderr` and exits with code `2`; passing **`-h` / `--help`** prints help and exits with code `0`.
+
+| Binary (`cmd/`) | Purpose | Who Should Use It | Connects to Live Node? |
+| :--- | :--- | :--- | :---: |
+| **`noegesis-node`** | Runs a full node / BFT validator (`run` or explicit flags) plus operator subcommands (`check-update`, `sign-release`, `genesis`, `verify-genesis`, `validator-pubkey`, `healthcheck`, `version`). | Node operators, validators, developers, anyone verifying release binaries. | Yes (IS the node) |
+| **`noegesis-wallet`** | Zero-dep post-quantum wallet (`keygen`, `address`, `balance`, client-signed `send`, `stake`, `unstake`, `bootstrap-commit`, `commit`, `reveal`, `sign-p2mr`, `verify-p2mr`). | All users holding NOE, staking, or signing transactions locally. | Yes (`POST /api/tx/submit`) |
+| **`noegesis-eval`** | Deterministic pure-integer `SPEC-001/002` evaluator for `.noe` brains (supports `-exam-file`, `-tokenizer`, `-layer2`, `-exact-match`, `-live-feeds`). | Researchers, auditors, and miners reproducing exact on-chain `Loss/Byte_int64` & `TraceRoot`. | No (offline verifier; optional Atom fetch) |
+| **`noegesis-import`** | Zero-dep parallel Go compiler turning HuggingFace Safetensors (`BF16/F16/F32`) into quantized `SPEC-002` `.noe` binaries. | ML engineers compiling open-weight Transformers (e.g. SmolLM2, Qwen2.5) to `.noe`. | No (offline compiler) |
+| **`noegesis-miner`** | **Offline** local Go trainer & `.noe` exporter running 3 tiny byte-level models (Unigram, Bigram, RecurrentResidual) against an ephemeral in-memory ledger. | Developers testing local byte-level `.noe` generation or inspecting the Go `miner/` package. **Reward numbers are simulated estimates only (`0` real NOE minted).** | **No (offline only)** |
+| **`noegesis-sim`** | Runs the 3-epoch protocol regression harness (`-mode scenario`) or parameterized `SPEC-005` Monte Carlo economic simulations (`-mode montecarlo`). | Protocol researchers and auditors testing tokenomics, slashing, and attack scenarios. | No (offline simulator) |
+
+> **Choosing Between `cmd/noegesis-miner`, `sdk/python/`, and `sim/` (`cmd/noegesis-sim`)**:
+> - **Want to mine on a running node (devnet or testnet)?** Use **`sdk/python/`** (`noegesis_miner.py`, `train_ssm_miner.py`, or `rsi_agent.py`) together with `noegesis-wallet` and a running `noegesis-node`. These submit real client-signed commit/reveal transactions.
+> - **Want to train & export a standalone Go `.noe` brain offline without starting a node?** Use **`cmd/noegesis-miner`** (`-train <files> -eval <files> -save m.noe`). It runs in-memory only and mints **0 real NOE**.
+> - **Want to stress-test protocol rules or `SPEC-005` issuance curves?** Use **`cmd/noegesis-sim`** (`sim/`).
 
 ## Documents
 
