@@ -349,10 +349,10 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 	// 3. 1-Bit Weight Poisoning Attack against CASStore.PutChunk
 	cas := storage.NewCASStore()
 	orig := NewBigramBrain().Weights.Tensors[0]
-	trueHash := storage.HashTensorContent(orig)
+	trueHash := storage.HashTensorLeaf(0, orig)
 	poisoned := evalvm.WeightTensor{Rows: orig.Rows, Cols: orig.Cols, Format: orig.Format, Values: append([]int32(nil), orig.Values...)}
 	poisoned.Values[len(poisoned.Values)/2] ^= 1 // flip 1 single bit!
-	if err := cas.PutChunk(trueHash, poisoned); !errors.Is(err, storage.ErrCorruptedChunk) {
+	if err := cas.PutChunk(0, trueHash, poisoned); !errors.Is(err, storage.ErrCorruptedChunk) {
 		t.Fatalf("1-bit poisoned tensor MUST fail with ErrCorruptedChunk, got %v", err)
 	}
 

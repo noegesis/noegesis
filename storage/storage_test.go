@@ -84,15 +84,19 @@ func TestDASAuditPassesHonestAndCatchesWithholding(t *testing.T) {
 
 	seed := ncrypto.DomainHash("das-seed", []byte("epoch-7-blockhash"))
 
-	// 1. Honest miner published all chunks -> DAS audit passes!
-	if err := RunDASAudit(store, manifest, seed, len(manifest.ChunkHashes)); err != nil {
-		t.Fatalf("honest DAS audit failed: %v", err)
+	// 1. Honest miner published all tensors -> 4 KiB chunk DAS audit passes!
+	totalChunks := manifest.TotalDataChunks()
+	if totalChunks < 64 {
+		t.Fatalf("expected >= 64 4 KiB data chunks for 256+ KiB brain, got %d", totalChunks)
+	}
+	if err := RunDASAudit(store, manifest, seed, totalChunks); err != nil {
+		t.Fatalf("honest 4 KiB chunk DAS audit failed: %v", err)
 	}
 
-	// 2. Data Withholding Attack: malicious miner drops chunk #2 after publishing manifest -> caught!
+	// 2. Data Withholding Attack: malicious miner drops tensor #2 after publishing manifest -> caught!
 	store.DeleteChunk(manifest.ChunkHashes[2])
-	if err := RunDASAudit(store, manifest, seed, len(manifest.ChunkHashes)); !errors.Is(err, ErrDataWithholding) {
-		t.Fatalf("expected ErrDataWithholding when chunk #2 is withheld, got %v", err)
+	if err := RunDASAudit(store, manifest, seed, totalChunks); !errors.Is(err, ErrDataWithholding) {
+		t.Fatalf("expected ErrDataWithholding when tensor #2 is withheld, got %v", err)
 	}
 
 	// 3. Reconstruct must also refuse incomplete brain
@@ -100,17 +104,20 @@ func TestDASAuditPassesHonestAndCatchesWithholding(t *testing.T) {
 		t.Fatalf("expected ErrChunkNotFound on withheld brain, got %v", err)
 	}
 
-	// Verify valid single chunk proof fails if tensor data is tampered by 1 bit
+	// 4. Verify single 4 KiB chunk proof passes honest and fails on 1-bit tamper
 	cp, err := store.ProveChunk(manifest, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !VerifyChunkProof(manifest.ChunkMerkleRoot, cp) {
-		t.Fatalf("valid chunk proof failed")
+	if len(cp.Chunk.Data) != evalvm.WeightChunkBytes {
+		t.Fatalf("expected 4096-byte first chunk, got %d bytes", len(cp.Chunk.Data))
 	}
-	cp.Tensor.Values[0] ^= 1
-	if VerifyChunkProof(manifest.ChunkMerkleRoot, cp) {
-		t.Fatalf("tampered chunk unexpectedly verified against ChunkMerkleRoot")
+	if !VerifyChunkProof(manifest.WeightRoot, cp) {
+		t.Fatalf("valid 4 KiB chunk proof failed against WeightRootV2")
+	}
+	cp.Chunk.Data[0] ^= 1
+	if VerifyChunkProof(manifest.WeightRoot, cp) {
+		t.Fatalf("tampered 4 KiB chunk unexpectedly verified against WeightRootV2")
 	}
 	_ = evalvm.Scale
 }

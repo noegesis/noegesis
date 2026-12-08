@@ -8,12 +8,13 @@ import (
 	"github.com/noegesis/noegesis/evalvm"
 )
 
-// ChunkAvailabilityProof proves that a specific tensor chunk exists in the
-// network and belongs to the committed ChunkMerkleRoot.
+// ChunkAvailabilityProof proves that a specific 4 KiB weight chunk (derived on
+// demand from a stored tensor) exists and opens cleanly against WeightRootV2.
 type ChunkAvailabilityProof struct {
-	Index  int
-	Tensor evalvm.WeightTensor
-	Proof  *ncrypto.MerkleProof
+	GlobalChunkIndex int
+	Tensor           evalvm.TensorLeafFields
+	Chunk            evalvm.ChunkOpening
+	TensorProof      *ncrypto.MerkleProof
 }
 
 // SampleIndices deterministically picks up to k unique chunk indices in
@@ -45,56 +46,83 @@ func SampleIndices(challengeSeed ncrypto.Hash, numChunks, k int) []int {
 	return out
 }
 
-// ProveChunk builds a verifiable Merkle availability proof for chunk index idx.
-func (s *CASStore) ProveChunk(m *BrainManifest, idx int) (*ChunkAvailabilityProof, error) {
-	if m == nil || idx < 0 || idx >= len(m.ChunkHashes) {
+// ProveChunk builds a 4 KiB chunk availability proof on demand from the stored
+// tensor covering globalChunkIdx (chunks are never stored separately).
+func (s *CASStore) ProveChunk(m *BrainManifest, globalChunkIdx int) (*ChunkAvailabilityProof, error) {
+	if m == nil {
 		return nil, ncrypto.ErrMerkleIndexOutOfRange
 	}
-	h := m.ChunkHashes[idx]
+	tensorIdx, localChunkIdx, ok := m.LocateDataChunk(globalChunkIdx)
+	if !ok || int(tensorIdx) >= len(m.ChunkHashes) {
+		return nil, ncrypto.ErrMerkleIndexOutOfRange
+	}
+	h := m.ChunkHashes[tensorIdx]
 
 	s.mu.RLock()
-	t, ok := s.chunks[h]
+	entry, exists := s.tensors[h]
 	s.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("%w: chunk %d (%s) missing from store", ErrDataWithholding, idx, h.Short())
+	if !exists {
+		return nil, fmt.Errorf("%w: tensor %d (%s) missing from store", ErrDataWithholding, tensorIdx, h.Short())
 	}
 
-	proof, err := ncrypto.BuildMerkleProof(m.ChunkHashes, idx)
+	t := entry.tensor
+	chunkLeaves := t.ChunkLeaves()
+	if localChunkIdx >= uint64(len(chunkLeaves)) {
+		return nil, ncrypto.ErrMerkleIndexOutOfRange
+	}
+	chunkData, err := t.ChunkBytes(localChunkIdx)
 	if err != nil {
 		return nil, err
 	}
-	cpVals := make([]int32, len(t.Values))
-	copy(cpVals, t.Values)
+	chunkProof, err := ncrypto.BuildMerkleProof(chunkLeaves, int(localChunkIdx))
+	if err != nil {
+		return nil, err
+	}
+	tensorProof, err := ncrypto.BuildMerkleProof(m.ChunkHashes, int(tensorIdx))
+	if err != nil {
+		return nil, err
+	}
+
 	return &ChunkAvailabilityProof{
-		Index:  idx,
-		Tensor: evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Format: t.Format, Values: cpVals},
-		Proof:  proof,
+		GlobalChunkIndex: globalChunkIdx,
+		Tensor:           t.LeafFields(tensorIdx),
+		Chunk: evalvm.ChunkOpening{
+			ChunkIndex: localChunkIdx,
+			Data:       chunkData,
+			Proof:      chunkProof,
+		},
+		TensorProof: tensorProof,
 	}, nil
 }
 
-// VerifyChunkProof independently verifies a ChunkAvailabilityProof against chunkRoot.
-func VerifyChunkProof(chunkRoot ncrypto.Hash, p *ChunkAvailabilityProof) bool {
-	if p == nil || p.Proof == nil {
+// VerifyChunkProof independently verifies a 4 KiB ChunkAvailabilityProof
+// against weightRootV2 via evalvm.VerifyChunkOpening.
+func VerifyChunkProof(weightRootV2 ncrypto.Hash, p *ChunkAvailabilityProof) bool {
+	if p == nil {
 		return false
 	}
-	leaf := HashTensorContent(p.Tensor)
-	return ncrypto.VerifyMerkleProof(chunkRoot, leaf, p.Proof)
+	return evalvm.VerifyChunkOpening(weightRootV2, p.Tensor, p.Chunk, p.TensorProof) == nil
 }
 
-// RunDASAudit executes a randomized Data Availability Sampling audit of k chunks
-// against store. Any missing or tampered chunk fails immediately with ErrDataWithholding.
+// RunDASAudit executes a randomized Data Availability Sampling audit of k
+// 4 KiB chunks against store. Any missing or tampered chunk fails immediately
+// with ErrDataWithholding.
 func RunDASAudit(store *CASStore, m *BrainManifest, challengeSeed ncrypto.Hash, samples int) error {
-	if m == nil || len(m.ChunkHashes) == 0 {
+	if m == nil {
 		return ErrDataWithholding
 	}
-	indices := SampleIndices(challengeSeed, len(m.ChunkHashes), samples)
-	for _, idx := range indices {
-		cp, err := store.ProveChunk(m, idx)
+	totalChunks := m.TotalDataChunks()
+	if totalChunks == 0 {
+		return ErrDataWithholding
+	}
+	indices := SampleIndices(challengeSeed, totalChunks, samples)
+	for _, globalIdx := range indices {
+		cp, err := store.ProveChunk(m, globalIdx)
 		if err != nil {
 			return err
 		}
-		if !VerifyChunkProof(m.ChunkMerkleRoot, cp) {
-			return fmt.Errorf("%w: invalid merkle proof for chunk %d", ErrDataWithholding, idx)
+		if !VerifyChunkProof(m.WeightRoot, cp) {
+			return fmt.Errorf("%w: invalid 4 KiB chunk merkle proof for global chunk %d", ErrDataWithholding, globalIdx)
 		}
 	}
 	return nil

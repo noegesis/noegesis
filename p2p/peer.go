@@ -921,8 +921,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			var chunks []storage.StoredChunk
 			if store != nil {
 				for _, h := range req.Hashes {
-					if t, ok := store.GetChunk(h); ok {
-						chunks = append(chunks, storage.StoredChunk{Hash: h, Tensor: t})
+					if idx, t, ok := store.GetChunkWithIndex(h); ok {
+						chunks = append(chunks, storage.StoredChunk{Hash: h, TensorIndex: idx, Tensor: t})
 					}
 				}
 			}
@@ -1203,7 +1203,7 @@ func SyncBaselineDelta(
 				return nil, DeltaSyncStats{}, err
 			}
 			for _, ch := range cm.Chunks {
-				if err := localStore.PutChunk(ch.Hash, ch.Tensor); err != nil {
+				if err := localStore.PutChunk(ch.TensorIndex, ch.Hash, ch.Tensor); err != nil {
 					return nil, DeltaSyncStats{}, err
 				}
 				stats.FetchedChunks++

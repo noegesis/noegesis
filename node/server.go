@@ -468,28 +468,36 @@ func (n *DevnetNode) handleStorageProof(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	cp, err := n.Store.ProveChunk(m, idx)
-	chunkRoot := m.ChunkMerkleRoot
+	weightRoot := m.WeightRoot
 	n.mu.RUnlock()
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
 
-	verified := storage.VerifyChunkProof(chunkRoot, cp)
-	siblings := make([]string, len(cp.Proof.Siblings))
-	for i, s := range cp.Proof.Siblings {
-		siblings[i] = s.Hex()
+	verified := storage.VerifyChunkProof(weightRoot, cp)
+	chunkSiblings := make([]string, len(cp.Chunk.Proof.Siblings))
+	for i, s := range cp.Chunk.Proof.Siblings {
+		chunkSiblings[i] = s.Hex()
+	}
+	tensorSiblings := make([]string, len(cp.TensorProof.Siblings))
+	for i, s := range cp.TensorProof.Siblings {
+		tensorSiblings[i] = s.Hex()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"chunk_index":       cp.Index,
-		"chunk_merkle_root": chunkRoot.Hex(),
-		"chunk_hash":        storage.HashTensorContent(cp.Tensor).Hex(),
-		"rows":              cp.Tensor.Rows,
-		"cols":              cp.Tensor.Cols,
-		"values_count":      len(cp.Tensor.Values),
-		"merkle_siblings":   siblings,
-		"verified":          verified,
+		"global_chunk_index":     cp.GlobalChunkIndex,
+		"tensor_index":           cp.Tensor.Index,
+		"local_chunk_index":      cp.Chunk.ChunkIndex,
+		"weight_root_v2":         weightRoot.Hex(),
+		"chunk_hash":             evalvm.HashWeightChunk(cp.Chunk.ChunkIndex, cp.Chunk.Data).Hex(),
+		"rows":                   cp.Tensor.Rows,
+		"cols":                   cp.Tensor.Cols,
+		"format":                 cp.Tensor.Format.String(),
+		"chunk_byte_len":         len(cp.Chunk.Data),
+		"chunk_merkle_siblings":  chunkSiblings,
+		"tensor_merkle_siblings": tensorSiblings,
+		"verified":               verified,
 	})
 }
 
