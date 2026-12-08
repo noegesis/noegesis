@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -389,5 +390,52 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 	}
 	if len(follower.Chain.LastDroppedTxs) != 1 || follower.Chain.LastDroppedTxs[0].TxID != lateTx.ID() {
 		t.Fatalf("expected LastDroppedTxs to record evicted lateTx, got %+v", follower.Chain.LastDroppedTxs)
+	}
+}
+
+// TestBrainProvenanceEndpointAttestsCommittedFacts verifies GET /api/brain/provenance
+// returns network_id, genesis_hash, height, and a verifiable ML-DSA-65 attestation
+// under ContextBrainProvenance (strictly separated from tx signing contexts).
+func TestBrainProvenanceEndpointAttestsCommittedFacts(t *testing.T) {
+	dn, err := NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+
+	rec := httptest.NewRecorder()
+	dn.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/brain/provenance", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/brain/provenance failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Network     string                      `json:"network"`
+		NetworkID   string                      `json:"network_id"`
+		GenesisHash string                      `json:"genesis_hash"`
+		Attestation *BrainProvenanceAttestation `json:"attestation"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Network != NetworkDevnet || out.NetworkID == "" || out.GenesisHash == "" || out.Attestation == nil {
+		t.Fatalf("missing provenance fields: %+v", out)
+	}
+	if out.Attestation.Context != ContextBrainProvenance {
+		t.Fatalf("unexpected attestation context %q", out.Attestation.Context)
+	}
+	pub, err := hex.DecodeString(out.Attestation.SignerPubKeyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dig, err := hex.DecodeString(out.Attestation.DigestSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := hex.DecodeString(out.Attestation.SignatureHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ncrypto.Verify(pub, ContextBrainProvenance, dig, sig); err != nil {
+		t.Fatalf("provenance ML-DSA-65 attestation failed verification: %v", err)
 	}
 }

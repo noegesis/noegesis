@@ -22,6 +22,7 @@ import argparse
 import base64
 import math
 import os
+import random
 import secrets
 import sys
 import time
@@ -143,15 +144,17 @@ def train_ssm_pure_python(
     epochs: int = 3,
     lr: float = 0.55,
     l2: float = 8e-4,
+    seed: int = 0,
 ) -> Tuple[List[int], List[int], List[int], List[int]]:
     """
     Zero-dependency pure-Python mini-batch cross-entropy SGD trainer.
-    Trains only over active observed target bytes for speed (~2-4 seconds total)
-    while producing genuine multi-byte recurrent compression gains on unseen text.
+    Note: Floating-point training here is strictly off-chain and does NOT affect
+    consensus determinism—weights are quantized into Q16.16 int32 before submission
+    and verified bit-identically by Go's pure-integer evalvm.
     """
     print(
         "    [Backend] PyTorch not installed — using Pure Python 3 zero-dependency mini-batch SGD (~30-50s on CPU).\n"
-        "              Tip: install PyTorch (`pip3 install torch`) for ~10-20x faster CUDA/Apple-MPS/CPU training (~2-4s)."
+        "              Tip: PyTorch (`pip3 install torch`) is optional (~10-20x faster); off-chain float training never affects integer VM consensus."
     )
     V = 256
     D = state_dim
@@ -187,10 +190,14 @@ def train_ssm_pure_python(
     batch_size = 64
     exp_fn = math.exp
 
+    rng = random.Random(seed) if seed else None
+    indices = list(range(limit))
     for ep in range(epochs):
+        if rng is not None:
+            rng.shuffle(indices)
         cur_lr = lr / (1.0 + 0.3 * ep)
         bc = 0
-        for t in range(limit):
+        for t in indices:
             cur_b = train_bytes[t]
             tgt_i = obs_idx[train_bytes[t + 1]]
             ht = H_states[t]

@@ -73,6 +73,19 @@ jobs:
           /tmp/noegesis-node healthcheck -url http://127.0.0.1:18090/api/status
           /tmp/noegesis-node version
           /tmp/noegesis-wallet version
+          # Verify Python SDK docstring examples & honest HF export end-to-end
+          for s in noegesis_miner.py train_ssm_miner.py rsi_agent.py hf_to_noe.py export_hf_card.py; do
+            python3 "sdk/python/$s" --help >/dev/null
+          done
+          python3 sdk/python/hf_to_noe.py --demo-export /tmp/qs-hf-demo.noe
+          python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:18090 --train WHITEPAPER.md --auto-advance
+          python3 sdk/python/export_hf_card.py --node http://127.0.0.1:18090 --out /tmp/qs-hf-bundle
+          test -f /tmp/qs-hf-bundle/exam.bin
+          grep -q "DEVNET DEMO" /tmp/qs-hf-bundle/README.md
+          ! grep -q "^license: mit$" /tmp/qs-hf-bundle/README.md
+          python3 -c 'import json; p=json.load(open("/tmp/qs-hf-bundle/noegesis_proof.json")); assert p["network_id"] and p["genesis_hash"] and p["attestation"]["signature_hex"] and p["license"]=="unknown"'
+          go run ./cmd/noegesis-eval -brain /tmp/qs-hf-bundle/model.noe -exam-file /tmp/qs-hf-bundle/exam.bin -tier desktop
+          rm -rf /tmp/qs-hf-demo.noe /tmp/qs-hf-demo.noe.meta.json /tmp/qs-hf-bundle
           # Verify published Quick Start wallet path (keygen -> address -> balance)
           /tmp/noegesis-wallet keygen -out /tmp/qs-wallet.json
           /tmp/noegesis-wallet address -wallet /tmp/qs-wallet.json

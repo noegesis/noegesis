@@ -406,11 +406,12 @@ def propose_and_evolve_once(
     inc_tensors: List[Tuple[int, int, List[int]]],
     train_bytes: bytes,
     val_bytes: bytes,
+    base_seed: int = 0,
 ) -> Optional[Tuple[str, bytes, str, str, float, float, str]]:
     """
-    Autonomously inspects incumbent architecture M_{t-1}, selects the next
-    structural mutation class, trains off-chain, and gates submission on local
-    held-out validation improvement.
+    Autonomously inspects incumbent architecture M_{t-1}, selects a reproducible
+    round-varied structural/hyperparameter mutation (seeded by base_seed + round_idx),
+    trains off-chain, and gates submission on local held-out validation improvement.
     Returns: (name, noe_bytes, arch_hash, weight_root, inc_val_bpb, cand_val_bpb, strategy_note)
     """
     # Case 0: Incumbent is Uniform / Unigram (no 256x256 transition tensor yet)
@@ -423,12 +424,21 @@ def propose_and_evolve_once(
         return name, noe, arch_h, w_root, inc_val, cand_val, "Mutate Uniform -> Kneser-Ney Bigram (256x256)"
 
     base_bigram = inc_tensors[0][2]
+    mut_seed = base_seed + round_idx
 
-    # Case 1: Incumbent is Markov-1 Bigram (1 or 2 tensors) -> attach Single-Scale Recurrent SSM
+    # Case 1: Incumbent is Markov-1 Bigram (1 or 2 tensors) -> search Single-Scale Recurrent SSM configs
     if len(inc_tensors) <= 2:
         inc_val = eval_bigram_val_bpb(base_bigram, val_bytes)
-        d = 16
-        w0, w1, w2, w3 = ssm.train_ssm_pure_python(base_bigram, train_bytes, state_dim=d, epochs=2, lr=0.50, l2=1e-3)
+        configs = [
+            (16, 2, 0.35, 3e-3),
+            (8, 2, 0.25, 5e-3),
+            (24, 3, 0.22, 4e-3),
+            (12, 3, 0.30, 2e-3),
+        ]
+        d, ep_cnt, lr_val, l2_val = configs[(round_idx - 1 + base_seed) % len(configs)]
+        w0, w1, w2, w3 = ssm.train_ssm_pure_python(
+            base_bigram, train_bytes, state_dim=d, epochs=ep_cnt, lr=lr_val, l2=l2_val, seed=mut_seed
+        )
         cand_val = eval_single_ssm_val_bpb(w0, w1, w2, w3, d, val_bytes)
         prog = sdk.encode_program(
             vocab_size=256,
@@ -446,9 +456,12 @@ def propose_and_evolve_once(
                 (sdk.OP_CLAMP,        1, 0, 0, 0, -2 * sdk.SCALE, 2 * sdk.SCALE, 0),
             ],
         )
-        name = f"RSI-Gen{round_idx}-SSM-d{d}"
+        name = f"RSI-R{round_idx}-SSM-d{d}-s{mut_seed}"
         noe, arch_h, w_root = sdk.encode_brain_noe(name, prog, [(256, 256, w0), (256, d, w1), (256, d, w2), (1, 256, w3)])
-        return name, noe, arch_h, w_root, inc_val, cand_val, f"Mutate Bigram -> Single-Scale SSM (d={d}, CAS-reusing 256 KiB base)"
+        return (
+            name, noe, arch_h, w_root, inc_val, cand_val,
+            f"Mutate Bigram -> Single-Scale SSM (d={d}, epochs={ep_cnt}, lr={lr_val}, l2={l2_val}, seed={mut_seed})",
+        )
 
     # Case 2: Incumbent is Single-Scale SSM (len == 4) -> mutate to Dual-Timescale Multi-Horizon SSM!
     if len(inc_tensors) == 4:
@@ -456,16 +469,21 @@ def propose_and_evolve_once(
         inc_val = eval_single_ssm_val_bpb(
             inc_tensors[0][2], inc_tensors[1][2], inc_tensors[2][2], inc_tensors[3][2], inc_d, val_bytes
         )
-        d_fast, d_slow = 20, 20
+        dual_configs = [
+            (20, 20, 3, 0.45, 1e-3),
+            (16, 16, 3, 0.35, 2e-3),
+            (24, 16, 4, 0.40, 8e-4),
+        ]
+        d_fast, d_slow, ep_cnt, lr_val, l2_val = dual_configs[(round_idx - 1 + base_seed) % len(dual_configs)]
         w0, ef, wf, es, ws, b = train_dual_timescale_ssm(
-            base_bigram, train_bytes, d_fast=d_fast, d_slow=d_slow, epochs=3, lr=0.55, l2=6e-4
+            base_bigram, train_bytes, d_fast=d_fast, d_slow=d_slow, epochs=ep_cnt, lr=lr_val, l2=l2_val
         )
         cand_val = eval_dual_ssm_val_bpb(w0, ef, wf, es, ws, b, d_fast, d_slow, val_bytes)
-        name = f"RSI-Gen{round_idx}-DualTimescaleSSM-{d_fast}x{d_slow}"
+        name = f"RSI-R{round_idx}-DualTimescaleSSM-{d_fast}x{d_slow}"
         noe, arch_h, w_root = compile_dual_timescale_noe(name, d_fast, d_slow, w0, ef, wf, es, ws, b)
         return (
             name, noe, arch_h, w_root, inc_val, cand_val,
-            f"Mutate Single-SSM(d={inc_d}) -> Dual-Timescale SSM(fast={d_fast}@0.50 + slow={d_slow}@0.75, CAS-reusing 256 KiB base)",
+            f"Mutate Single-SSM(d={inc_d}) -> Dual-Timescale SSM(fast={d_fast}@0.50 + slow={d_slow}@0.75, lr={lr_val}, l2={l2_val})",
         )
 
     # Case 3+: Already Dual-Timescale (len == 6) -> search wider capacity & lower regularization
@@ -497,6 +515,8 @@ def run_cli():
     ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
     ap.add_argument("--bootstrap", action="store_true", help="Enable 0-NOE free-entry micro-PoW commit (auto-enabled on testnet/mainnet)")
     ap.add_argument("--train", default="WHITEPAPER.md,README.md", help="Comma-separated off-chain corpora")
+    ap.add_argument("--val-file", default="", help="Optional separate held-out validation file (defaults to tail of --train)")
+    ap.add_argument("--seed", type=int, default=0, help="Base deterministic seed for round-varied mutation search (seed + round)")
     ap.add_argument("--rounds", type=int, default=3, help="Number of autonomous RSI epochs to run")
     ap.add_argument("--max-train-bytes", type=int, default=14000, help="Max off-chain bytes per SGD round for fast pure-Python runs")
     ap.add_argument("--min-val-gain", type=float, default=0.02, help="Minimum held-out bpb gain before risking NOE bond")
@@ -518,10 +538,17 @@ def run_cli():
             corpus.extend(f.read())
 
     # Strictly separate local training and local held-out validation slices
-    window = bytes(corpus[: max(2048, args.max_train_bytes + 1200)])
-    val_len = min(1000, max(256, len(window) // 10))
-    train_bytes = window[:-val_len]
-    val_bytes = window[-val_len:]
+    if args.val_file:
+        with open(args.val_file, "rb") as vf:
+            val_bytes = vf.read()[:2048]
+        train_bytes = bytes(corpus[: max(2048, args.max_train_bytes)])
+        val_source = f"explicit file {args.val_file}"
+    else:
+        window = bytes(corpus[: max(2048, args.max_train_bytes + 1200)])
+        val_len = min(1000, max(256, len(window) // 10))
+        train_bytes = window[:-val_len]
+        val_bytes = window[-val_len:]
+        val_source = "tail of --train (note: distribution may differ from unseen post-cutoff exam; pass --val-file for a custom split)"
 
     start_bal = sdk.get_balance(
         base_url,
@@ -533,7 +560,7 @@ def run_cli():
         print("    Mode: Client-Signed ML-DSA-65 Wallet (0-NOE free-entry micro-PoW -> auto-switch to NOE bond once minted; zero keys over HTTP)")
     if init_st.get("isolated"):
         print(f"[WARNING] {init_st.get('sync_warning')}", file=sys.stderr)
-    print(f"    Local split: train={len(train_bytes)} B | local-val={len(val_bytes)} B (post-cutoff exam remains unseen!)")
+    print(f"    Local split: train={len(train_bytes)} B | local-val={len(val_bytes)} B from {val_source} (post-cutoff exam remains unseen!)")
 
     if args.resume:
         pending = sdk.load_pending_reveal(args.state_file)
@@ -568,7 +595,7 @@ def run_cli():
         inc_name, _, inc_tensors = sdk.decode_brain_noe(inc_noe)
         print(f"\n[RSI Round {r}/{args.rounds}] Epoch {st['epoch']} | Inspected Incumbent Gen #{st['generation']} {inc_name} ({st['baseline_bits_per_byte']:.3f} bpb, {len(inc_tensors)} tensors)")
 
-        proposal = propose_and_evolve_once(r, inc_name, inc_tensors, train_bytes, val_bytes)
+        proposal = propose_and_evolve_once(r, inc_name, inc_tensors, train_bytes, val_bytes, base_seed=args.seed)
         if proposal is None:
             print("    [Self-Discipline] No candidate mutation proposed. Sleeping.")
             break

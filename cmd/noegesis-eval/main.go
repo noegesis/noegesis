@@ -16,7 +16,8 @@ import (
 func main() {
 	brainPath := flag.String("brain", "", "Path(s) to compiled .noe brain binary (comma-separated for multi-brain comparison)")
 	tokPath := flag.String("tokenizer", "", "Optional path to HuggingFace tokenizer.json for universal byte scoring")
-	text := flag.String("text", "Noegesis: Proof of Intelligence deterministic evaluation.", "Evaluation UTF-8 byte sequence (ignored when -live-feeds is set)")
+	text := flag.String("text", "Noegesis: Proof of Intelligence deterministic evaluation.", "Inline evaluation UTF-8 byte sequence (ignored when -exam-file, -layer2, or -live-feeds is set)")
+	examFile := flag.String("exam-file", "", "Optional path to raw exam byte file (e.g. exported exam.bin) for exact on-chain score reproduction")
 	liveFeeds := flag.String("live-feeds", "", "Optional comma-separated Layer 1 Atom feeds: source=https://...,source=https://...")
 	cutoffHours := flag.Int("cutoff-hours", 168, "Arrow-of-Time cutoff window in hours before now for -live-feeds")
 	examBytes := flag.Int("exam-bytes", 1536, "Target full Layer 1 exam size in bytes when using -live-feeds")
@@ -76,7 +77,14 @@ func main() {
 
 	var formalSuite *miner.FormalExamSuite
 	evalData := []byte(*text)
-	if *layer2Flag {
+	if *examFile != "" {
+		rawExam, err := os.ReadFile(*examFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read -exam-file error: %v\n", err)
+			os.Exit(1)
+		}
+		evalData = rawExam
+	} else if *layer2Flag {
 		futureBH := ncrypto.DomainHash("noegesis/v0/layer2-eval-seed", []byte(*seedStr))
 		suite, err := miner.GenerateLayer2FormalExam(1, futureBH, *layer2Tasks)
 		if err != nil {

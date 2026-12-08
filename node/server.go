@@ -116,6 +116,7 @@ func (n *DevnetNode) Handler() http.Handler {
 	// Living Superintelligence APIs
 	mux.HandleFunc("GET /api/brain/lineage", n.handleBrainLineage)
 	mux.HandleFunc("GET /api/brain/download", n.handleBrainDownload)
+	mux.HandleFunc("GET /api/brain/provenance", n.handleBrainProvenance)
 	mux.HandleFunc("POST /api/brain/infer", n.handleBrainInfer)
 	mux.HandleFunc("GET /api/exam/current", n.handleExamCurrent)
 	mux.HandleFunc("GET /api/exam/bundle", n.handleExamBundle)
@@ -586,6 +587,110 @@ func (n *DevnetNode) handleBrainLineage(w http.ResponseWriter, _ *http.Request) 
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	writeJSON(w, http.StatusOK, n.Lineage)
+}
+
+// handleBrainProvenance returns verifiable, node-attested on-chain provenance
+// metadata for the latest (or ?gen=N) open-sourced brain generation, including
+// network/genesis/height/reveal-tx/exam facts and a read-only ML-DSA-65 node
+// attestation over those committed facts (never signs user input or txs).
+func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Request) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	genIdx := len(n.Lineage) - 1
+	if q := r.URL.Query().Get("gen"); q != "" {
+		parsed, err := strconv.Atoi(q)
+		if err != nil || parsed < 0 || parsed >= len(n.Lineage) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid generation %q (valid: 0..%d)", q, len(n.Lineage)-1))
+			return
+		}
+		genIdx = parsed
+	}
+	gen := n.Lineage[genIdx]
+	genesisHash := n.Chain.Blocks[0].Hash().Hex()
+	curHeight := n.Chain.Height()
+	tipHash := n.Chain.Tip().Hash().Hex()
+
+	var (
+		revealTxID           string
+		finalizedBlockHeight uint64
+		finalizedBlockHash   string
+		examRoot             string
+		examHash             string
+		examBase64           string
+	)
+	if gen.Epoch > 0 {
+		_, _, _, _, hFinal := n.Chain.Schedule.Bounds(gen.Epoch)
+		if int(hFinal) < len(n.Chain.Blocks) {
+			fBlk := n.Chain.Blocks[hFinal]
+			finalizedBlockHeight = fBlk.Header.Height
+			finalizedBlockHash = fBlk.Hash().Hex()
+			if !fBlk.Header.ExamRoot.IsZero() {
+				examRoot = fBlk.Header.ExamRoot.Hex()
+			}
+		}
+		// Locate the exact winning TxReveal matching gen.ArchHash and gen.WeightRoot in gen.Epoch.
+		for _, blk := range n.Chain.Blocks {
+			if blk.Header.Epoch != gen.Epoch {
+				continue
+			}
+			for _, tx := range blk.Txs {
+				if tx.Type == ledger.TxReveal && tx.Reveal != nil && tx.Reveal.Brain != nil {
+					if tx.Reveal.Brain.ArchHash().Hex() == gen.ArchHash &&
+						tx.Reveal.Brain.WeightRoot().Hex() == gen.WeightRoot {
+						revealTxID = tx.ID().Hex()
+						break
+					}
+				}
+			}
+			if revealTxID != "" {
+				break
+			}
+		}
+		if full, ok := n.FullExams[gen.Epoch]; ok && full != nil {
+			examHash = full.Hash().Hex()
+			raw := make([]byte, len(full.Tokens))
+			for i, tok := range full.Tokens {
+				raw[i] = byte(tok)
+			}
+			examBase64 = base64.StdEncoding.EncodeToString(raw)
+		}
+	}
+
+	canonicalPayload := fmt.Sprintf(
+		"net=%s|netid=%s|genesis=%s|height=%d|tip=%s|gen=%d|ep=%d|arch=%s|weight=%s|loss=%d|tx=%s|fblk=%d:%s|exam=%s:%s",
+		n.Network.Mode, n.Network.NetworkID, genesisHash, curHeight, tipHash,
+		gen.Generation, gen.Epoch, gen.ArchHash, gen.WeightRoot, gen.LossMicroNats,
+		revealTxID, finalizedBlockHeight, finalizedBlockHash, examRoot, examHash,
+	)
+	digest := ncrypto.DomainHash("noegesis/v0/brain-provenance", []byte(canonicalPayload))
+	att := n.attestBrainProvenanceLocked(digest)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"network":                n.Network.Mode,
+		"network_id":             n.Network.NetworkID,
+		"genesis_hash":           genesisHash,
+		"genesis_anchor":         n.GenesisAnchor,
+		"height":                 curHeight,
+		"tip_hash":               tipHash,
+		"generation":             gen.Generation,
+		"epoch":                  gen.Epoch,
+		"brain_name":             gen.Name,
+		"winner":                 gen.Winner,
+		"loss_micro_nats":        gen.LossMicroNats,
+		"bits_per_byte":          gen.BitsPerByte,
+		"minted_noe":             gen.MintedNOE,
+		"arch_hash":              gen.ArchHash,
+		"weight_root":            gen.WeightRoot,
+		"reveal_tx_id":           revealTxID,
+		"finalized_block_height": finalizedBlockHeight,
+		"finalized_block_hash":   finalizedBlockHash,
+		"exam_root":              examRoot,
+		"exam_hash":              examHash,
+		"exam_base64":            examBase64,
+		"canonical_payload":      canonicalPayload,
+		"attestation":            att,
+	})
 }
 
 // handleBrainDownload serves the canonical .noe binary of the active global

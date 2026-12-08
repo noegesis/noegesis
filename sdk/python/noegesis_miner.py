@@ -7,13 +7,21 @@ Agent connects to a live Noegesis node:
   1. Downloads the current global open-source baseline brain (M_{t-1}.noe)
   2. Trains a stronger architecture off-chain (using any Python/PyTorch code)
   3. Compiles & quantizes it into a canonical SPEC-001 Q16.16 .noe binary
-  4. Anchors a blind SHA-256 commitment BEFORE H_commit (POST /api/miner/commit)
-  5. Waits for H_exam (post-cutoff unseen reality exam seeded by blockhash)
-  6. Uploads the compiled .noe binary at Reveal (POST /api/miner/reveal)
+  4. Signs a blind SHA-256 commitment locally with `noegesis-wallet` (zero keys over HTTP)
+     and submits via POST /api/tx/submit (or devnet shortcut on `-network devnet`)
+  5. Waits for H_exam+1 (post-cutoff unseen reality exam seeded by blockhash)
+  6. Reveals the compiled .noe binary and waits for H_final settlement
   7. Beats the global baseline, mints NOE, and becomes the new public brain!
 
+Note: Off-chain training may use floating-point math (PyTorch is optional); consensus
+verification runs strictly on quantized integers in the deterministic SPEC-001/002 VM.
+
 Usage:
-  python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --arch bigram
+  # Local devnet sandbox:
+  python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --auto-advance
+
+  # Testnet / Mainnet (client-signed local 0600 wallet; never sends private keys over HTTP):
+  python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet ~/.noegesis/wallet.json --train WHITEPAPER.md
 """
 
 import argparse

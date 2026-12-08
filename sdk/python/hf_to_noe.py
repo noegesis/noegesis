@@ -21,9 +21,10 @@ import argparse
 import json
 import math
 import os
+import re
 import struct
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import noegesis_miner as sdk
@@ -474,12 +475,77 @@ def build_demo_llama_safetensors(sf_path: str, vocab: int = 256, dim: int = 32, 
     })
 
 
+def detect_source_license(sf_path: str) -> str:
+    """
+    Detects upstream license from Safetensors __metadata__, sibling README.md
+    YAML frontmatter, or sibling config.json. Never defaults to MIT.
+    """
+    try:
+        with open(sf_path, "rb") as f:
+            header_len, = struct.unpack("<Q", f.read(8))
+            header = json.loads(f.read(header_len).decode("utf-8"))
+        meta = header.get("__metadata__") or {}
+        if isinstance(meta, dict):
+            lic = (meta.get("license") or "").strip()
+            if lic:
+                return lic
+    except (OSError, struct.error, json.JSONDecodeError, UnicodeDecodeError):
+        pass
+
+    src_dir = os.path.dirname(os.path.abspath(sf_path))
+    readme = os.path.join(src_dir, "README.md")
+    if os.path.isfile(readme):
+        try:
+            with open(readme, "r", encoding="utf-8", errors="ignore") as f:
+                head = f.read(4096)
+            if head.startswith("---"):
+                end = head.find("\n---", 3)
+                if end != -1:
+                    m = re.search(r"^\s*license\s*:\s*([^\s#]+)", head[3:end], flags=re.MULTILINE)
+                    if m:
+                        val = m.group(1).strip().strip("\"'")
+                        if val:
+                            return val
+        except OSError:
+            pass
+    cfg = os.path.join(src_dir, "config.json")
+    if os.path.isfile(cfg):
+        try:
+            with open(cfg, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            lic = data.get("license")
+            if isinstance(lic, str) and lic.strip():
+                return lic.strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    return "unknown"
+
+
+def write_license_sidecar(out_noe: str, brain_name: str, arch_hash: str, weight_root: str, license_id: str, source: str) -> str:
+    meta_path = out_noe + ".meta.json"
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "brain_name": brain_name,
+                "source": source,
+                "license": license_id or "unknown",
+                "arch_hash": arch_hash,
+                "weight_root": weight_root,
+            },
+            f,
+            indent=2,
+        )
+        f.write("\n")
+    return meta_path
+
+
 def main():
     ap = argparse.ArgumentParser(description="HuggingFace Safetensors -> SPEC-002 .noe Compiler")
     ap.add_argument("--safetensors", help="Input HuggingFace .safetensors file")
     ap.add_argument("--out", help="Output .noe brain file")
     ap.add_argument("--arch", choices=["ssm", "llama"], default="llama", help="Target SPEC-002 graph lowering (llama or ssm)")
     ap.add_argument("--name", default="HF-Llama-SPEC002-Q8Q4", help="Brain name inside .noe")
+    ap.add_argument("--license", default="", help="Optional SPDX license override (auto-detected from source README.md/config.json/safetensors metadata; defaults to 'unknown')")
     ap.add_argument("--vocab-limit", type=int, default=0, help="Optional vocab truncation (e.g. 256 for byte-level TierDesktop)")
     ap.add_argument("--demo-export", help="Synthesize a valid .safetensors, compile to SPEC-002 .noe, and write to path")
     args = ap.parse_args()
@@ -496,8 +562,11 @@ def main():
             f.write(noe)
         sf_size = os.path.getsize(tmp_sf)
         os.remove(tmp_sf)
+        lic = args.license.strip() or "unknown"
+        meta_path = write_license_sidecar(args.demo_export, args.name, arch_h, w_root, lic, "synthetic-demo")
         print(f"Compiled HuggingFace {args.arch.upper()} Safetensors ({sf_size/1024:.1f} KiB F32) -> SPEC-002 .noe ({len(noe)/1024:.1f} KiB Q8/Q4)")
         print(f"  Name      : {args.name}")
+        print(f"  License   : {lic} (sidecar: {meta_path})")
         print(f"  ArchHash  : {arch_h}")
         print(f"  WeightRoot: {w_root}")
         print(f"  Output    : {args.demo_export}")
@@ -506,13 +575,16 @@ def main():
     if not args.safetensors or not args.out:
         ap.error("Provide either --demo-export <out.noe> or both --safetensors and --out")
 
+    lic = args.license.strip() or detect_source_license(args.safetensors)
     if args.arch == "llama":
         noe, arch_h, w_root = compile_hf_llama_safetensors_to_noe(args.safetensors, args.name, vocab_limit=args.vocab_limit)
     else:
         noe, arch_h, w_root = compile_hf_safetensors_to_noe(args.safetensors, args.name)
     with open(args.out, "wb") as f:
         f.write(noe)
+    meta_path = write_license_sidecar(args.out, args.name, arch_h, w_root, lic, os.path.basename(args.safetensors))
     print(f"Compiled {args.safetensors} ({args.arch}) -> {args.out} ({len(noe)/1024:.1f} KiB)")
+    print(f"  License   : {lic} (sidecar: {meta_path})")
     print(f"  ArchHash  : {arch_h}")
     print(f"  WeightRoot: {w_root}")
 
