@@ -121,3 +121,184 @@ func TestDASAuditPassesHonestAndCatchesWithholding(t *testing.T) {
 	}
 	_ = evalvm.Scale
 }
+
+func TestPositionIndependentDedupAcrossShiftedTensorIndices(t *testing.T) {
+	store := NewCASStore()
+	sharedVals := make([]int32, 4*4)
+	for i := range sharedVals {
+		sharedVals[i] = int32((i + 1) * 1024)
+	}
+	extraVals := []int32{1, 2, 3, 4}
+
+	// Brain A: shared tensor at index 0
+	brainA := &evalvm.Brain{
+		Name: "Brain-A",
+		Program: &evalvm.Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4},
+			OutputReg:    0,
+			Instructions: []evalvm.Instruction{{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0}},
+		},
+		Weights: &evalvm.Weights{
+			Tensors: []evalvm.WeightTensor{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: sharedVals},
+			},
+		},
+	}
+
+	// Brain B: inserts a new tensor at index 0, shifting the IDENTICAL shared tensor to index 1!
+	brainB := &evalvm.Brain{
+		Name: "Brain-B-Shifted",
+		Program: &evalvm.Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4},
+			OutputReg:    0,
+			Instructions: []evalvm.Instruction{
+				{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 1},
+				{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0},
+			},
+		},
+		Weights: &evalvm.Weights{
+			Tensors: []evalvm.WeightTensor{
+				{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: extraVals},
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: sharedVals},
+			},
+		},
+	}
+
+	manA, statsA, err := store.PutBrain(brainA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statsA.NewChunksStored != 1 || statsA.DedupedChunks != 0 {
+		t.Fatalf("unexpected statsA: %+v", statsA)
+	}
+
+	manB, statsB, err := store.PutBrain(brainB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statsB.DedupedChunks != 1 || statsB.DedupSavedBytes != uint64(len(sharedVals)*4) {
+		t.Fatalf("expected shifted unchanged tensor to deduplicate by content hash, got %+v", statsB)
+	}
+	// Physical store holds only 2 unique blobs (extraVals + sharedVals), NOT 3!
+	if store.ChunkCount() != 2 || store.TotalBytes() != uint64((len(sharedVals)+len(extraVals))*4) {
+		t.Fatalf("unexpected physical store usage: count=%d bytes=%d", store.ChunkCount(), store.TotalBytes())
+	}
+	// Protocol TensorLeaf hashes still commit tensor index and differ between idx 0 and idx 1.
+	if manA.ChunkHashes[0] == manB.ChunkHashes[1] {
+		t.Fatalf("TensorLeaf(0) must differ from TensorLeaf(1) for WeightRootV2 index binding")
+	}
+
+	// Both brains reconstruct bit-identically.
+	gotA, err := store.GetBrain(manA)
+	if err != nil || gotA.WeightRoot() != brainA.WeightRoot() {
+		t.Fatalf("GetBrain(manA) failed: err=%v", err)
+	}
+	gotB, err := store.GetBrain(manB)
+	if err != nil || gotB.WeightRoot() != brainB.WeightRoot() {
+		t.Fatalf("GetBrain(manB) failed: err=%v", err)
+	}
+}
+
+func TestOverlayStoreIsolationAndFlush(t *testing.T) {
+	parent := NewCASStore()
+	base := miner.TrainByteBigram("Base", []byte("Noegesis parent baseline corpus"), 1.0)
+	baseMan, _, err := parent.PutBrain(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentCountBefore := parent.ChunkCount()
+	parentBytesBefore := parent.TotalBytes()
+
+	// Write a candidate brain to an overlay (simulating a rejected dry-run block).
+	overlay := parent.NewOverlay()
+	cand := miner.TrainByteBigram("Candidate", []byte("Unrelated rejected candidate corpus 987654321"), 1.0)
+	candMan, _, err := overlay.PutBrain(cand)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Parent MUST remain completely untouched!
+	if parent.ChunkCount() != parentCountBefore || parent.TotalBytes() != parentBytesBefore {
+		t.Fatalf("overlay write mutated parent CASStore: count %d->%d bytes %d->%d",
+			parentCountBefore, parent.ChunkCount(), parentBytesBefore, parent.TotalBytes())
+	}
+	if parent.HasChunk(candMan.ChunkHashes[0]) {
+		t.Fatalf("parent unexpectedly contains uncommitted overlay chunk")
+	}
+	// Overlay can read both parent's baseline and its own uncommitted candidate.
+	if _, err := overlay.GetBrain(baseMan); err != nil {
+		t.Fatalf("overlay failed to read parent baseline: %v", err)
+	}
+	if _, err := overlay.GetBrain(candMan); err != nil {
+		t.Fatalf("overlay failed to read its own candidate: %v", err)
+	}
+
+	// Flushing promotes overlay writes atomically into parent.
+	overlay.FlushIntoParent()
+	if !parent.HasChunk(candMan.ChunkHashes[0]) {
+		t.Fatalf("parent missing candidate chunk after FlushIntoParent")
+	}
+	if _, err := parent.GetBrain(candMan); err != nil {
+		t.Fatalf("parent GetBrain(candMan) failed after flush: %v", err)
+	}
+}
+
+func TestDASStubModeAndHardenedMerkleProof(t *testing.T) {
+	if CurrentDASMode != DASModeLocalSelfCheck {
+		t.Fatalf("expected CurrentDASMode=%q, got %q", DASModeLocalSelfCheck, CurrentDASMode)
+	}
+
+	// 3-tensor (odd count) brain exercises odd-node promotion in TensorProof.
+	store := NewCASStore()
+	mkVals := func(seed int32) []int32 {
+		v := make([]int32, 16)
+		for i := range v {
+			v[i] = seed + int32(i)
+		}
+		return v
+	}
+	brain := &evalvm.Brain{
+		Name: "Three-Tensor-Odd-Brain",
+		Program: &evalvm.Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4},
+			OutputReg:    0,
+			Instructions: []evalvm.Instruction{{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0}},
+		},
+		Weights: &evalvm.Weights{
+			Tensors: []evalvm.WeightTensor{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: mkVals(100)},
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: mkVals(200)},
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: mkVals(300)},
+			},
+		},
+	}
+	man, _, err := store.PutBrain(brain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Promoted tensor #2 (global chunk index 2) must verify cleanly with 1 sibling (NOT 2 duplicated siblings).
+	cp2, err := store.ProveChunk(man, 2)
+	if err != nil {
+		t.Fatalf("ProveChunk(2): %v", err)
+	}
+	if len(cp2.TensorProof.Siblings) != 1 {
+		t.Fatalf("expected odd-promoted tensor #2 proof to have 1 sibling, got %d", len(cp2.TensorProof.Siblings))
+	}
+	if !VerifyChunkProof(man.WeightRoot, cp2) {
+		t.Fatalf("valid promoted tensor #2 proof failed VerifyChunkProof")
+	}
+
+	// Forged 4-leaf duplicated-tail root must NOT verify against man.WeightRoot.
+	dup4Root := ncrypto.ComputeMerkleRoot([]ncrypto.Hash{
+		man.ChunkHashes[0], man.ChunkHashes[1], man.ChunkHashes[2], man.ChunkHashes[2],
+	})
+	if dup4Root == man.WeightRoot {
+		t.Fatalf("CVE-2012-2459 regression in storage manifest WeightRoot")
+	}
+	if VerifyChunkProof(dup4Root, cp2) {
+		t.Fatalf("promoted proof unexpectedly verified against duplicated-tail root")
+	}
+}

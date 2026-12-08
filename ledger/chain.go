@@ -865,8 +865,18 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 }
 
 // commitFromClone atomically swaps verified state produced on a dry-run clone
-// onto c, running deferred epoch-end CASStore GC only after the block is valid.
+// onto c, flushing any overlay CASStore writes and running deferred epoch-end
+// CASStore GC only after the block is valid.
 func (c *Chain) commitFromClone(dry *Chain) {
+	if c.DAStore != nil && dry.DAStore != nil && dry.DAStore != c.DAStore {
+		dry.DAStore.FlushIntoParent()
+	}
+	if dry.ActiveEpoch != nil {
+		if c.DAStore != nil {
+			dry.ActiveEpoch.DAStore = c.DAStore
+		}
+		dry.ActiveEpoch.SkipGC = false
+	}
 	if c.DAStore != nil && len(dry.EpochHistory) > len(c.EpochHistory) {
 		summary := dry.EpochHistory[len(dry.EpochHistory)-1]
 		if summary != nil && dry.ActiveEpoch != nil && dry.ActiveEpoch.BaselineManifest != nil {
@@ -874,9 +884,6 @@ func (c *Chain) commitFromClone(dry *Chain) {
 			summary.GCReclaimedChunks = reclaimedChunks
 			summary.GCReclaimedBytes = reclaimedBytes
 		}
-	}
-	if dry.ActiveEpoch != nil {
-		dry.ActiveEpoch.SkipGC = false
 	}
 	c.Validators = dry.Validators
 	c.BootstrapValidators = dry.BootstrapValidators
@@ -934,6 +941,14 @@ func (c *Chain) CloneForProposal() *Chain {
 	for _, tx := range clonedMempool {
 		clonedMemIDs[tx.ID()] = struct{}{}
 	}
+	var dryStore *storage.CASStore
+	if c.DAStore != nil {
+		dryStore = c.DAStore.NewOverlay()
+	}
+	clonedEpoch := c.ActiveEpoch.CloneForDryRun(clonedLed)
+	if clonedEpoch != nil && dryStore != nil {
+		clonedEpoch.DAStore = dryStore
+	}
 	return &Chain{
 		Schedule:                c.Schedule,
 		Policy:                  c.Policy,
@@ -955,9 +970,9 @@ func (c *Chain) CloneForProposal() *Chain {
 		mempoolIDs:              clonedMemIDs,
 		MaxMempoolSize:          c.MaxMempoolSize,
 		MaxMempoolPerSender:     c.MaxMempoolPerSender,
-		ActiveEpoch:             c.ActiveEpoch.CloneForDryRun(clonedLed),
+		ActiveEpoch:             clonedEpoch,
 		EpochHistory:            append([]*protocol.EpochSummary(nil), c.EpochHistory...),
-		DAStore:                 c.DAStore,
+		DAStore:                 dryStore,
 		DASSamples:              c.DASSamples,
 		BootstrapDifficultyBits: c.BootstrapDifficultyBits,
 		genesisBalances:         c.genesisBalances,

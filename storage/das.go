@@ -8,6 +8,22 @@ import (
 	"github.com/noegesis/noegesis/evalvm"
 )
 
+// DASMode identifies the operational verification mode of RunDASAudit.
+type DASMode string
+
+const (
+	// DASModeLocalSelfCheck is the v0.9 stub mode: TxReveal embeds the full Brain
+	// directly and populates the local in-memory CASStore before RunDASAudit samples
+	// that same local store. It verifies 4 KiB proof plumbing ONLY and cannot catch
+	// network data withholding in v0.9. Real network DAS (where TxReveal posts a
+	// manifest commitment only and peers sample chunks from miners over P2P) is
+	// gated on Phase C (SPEC-006).
+	DASModeLocalSelfCheck DASMode = "local-self-check-stub"
+)
+
+// CurrentDASMode reports the active DAS mode in v0.9 (local self-check stub).
+const CurrentDASMode = DASModeLocalSelfCheck
+
 // ChunkAvailabilityProof proves that a specific 4 KiB weight chunk (derived on
 // demand from a stored tensor) exists and opens cleanly against WeightRootV2.
 type ChunkAvailabilityProof struct {
@@ -58,14 +74,11 @@ func (s *CASStore) ProveChunk(m *BrainManifest, globalChunkIdx int) (*ChunkAvail
 	}
 	h := m.ChunkHashes[tensorIdx]
 
-	s.mu.RLock()
-	entry, exists := s.tensors[h]
-	s.mu.RUnlock()
+	_, t, exists := s.lookupLeaf(h)
 	if !exists {
 		return nil, fmt.Errorf("%w: tensor %d (%s) missing from store", ErrDataWithholding, tensorIdx, h.Short())
 	}
 
-	t := entry.tensor
 	chunkLeaves := t.ChunkLeaves()
 	if localChunkIdx >= uint64(len(chunkLeaves)) {
 		return nil, ncrypto.ErrMerkleIndexOutOfRange
@@ -107,6 +120,12 @@ func VerifyChunkProof(weightRootV2 ncrypto.Hash, p *ChunkAvailabilityProof) bool
 // RunDASAudit executes a randomized Data Availability Sampling audit of k
 // 4 KiB chunks against store. Any missing or tampered chunk fails immediately
 // with ErrDataWithholding.
+//
+// STUB NOTICE (v0.9 / DASModeLocalSelfCheck): when called on the same local
+// CASStore that TxReveal just populated from an inline Brain, this audit is a
+// local self-check tautology (unreachable slash path in live v0.9 consensus;
+// only reachable in unit tests that delete chunks directly). True network DAS
+// over P2P chunked reveal lands in Phase C (SPEC-006).
 func RunDASAudit(store *CASStore, m *BrainManifest, challengeSeed ncrypto.Hash, samples int) error {
 	if m == nil {
 		return ErrDataWithholding

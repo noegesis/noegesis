@@ -91,7 +91,7 @@ noegesis/
 ├── protocol/                           # 7-stage epoch state machine, elastic issuance math & bisection stub (SPEC-006 target)
 ├── ledger/                             # Zero-I/O PQ BFT chain, in-block ExamPayload, AST invariant gate, PoS staking & fee split
 ├── p2p/                                # Wire v7 TCP gossip (PEX, MsgProposal/Vote/ViewChange, MsgTx 0x0F)
-├── storage/                            # Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & local DAS stub
+├── storage/                            # In-memory tensor CASStore (position-independent unchanged-tensor dedup, dry-run overlay, Epoch GC & local DAS stub)
 ├── node/                               # Living Superintelligence Neuron, BFT runner, Synapse Pulse SSE & release manifest signing
 ├── miner/                              # Layer 1 Atom reality exam assembler, .noe codec & zero-dep Go HF Safetensors compiler
 ├── sdk/python/                         # Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge)

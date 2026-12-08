@@ -1,16 +1,32 @@
-// Package storage implements content-addressed, cross-generation deduplicating
-// tensor storage (keyed by SPEC-006 §6.1 TensorLeaf hashes), epoch-end garbage
-// collection, and on-demand 4 KiB chunk-level Merkle Data Availability Sampling
-// (DAS) verification against WeightRootV2.
+// Package storage implements an IN-MEMORY content-addressed, cross-generation
+// tensor store with position-independent payload deduplication, dry-run overlay
+// isolation, epoch-end garbage collection, and on-demand 4 KiB chunk-level
+// Merkle Data Availability Sampling (DAS) verification against WeightRootV2.
+//
+// Persistence boundary: CASStore lives strictly in RAM and is NOT durable across
+// restarts; on-disk persistence of .noe brains, blocks.log, and exam bundles is
+// handled separately by node/persist.go.
+//
+// DAS status (v0.9): RunDASAudit currently executes in DASModeLocalSelfCheck
+// mode (a local self-check stub against the same in-memory CASStore populated
+// during TxReveal). Network-level P2P chunked reveal and anti-withholding DAS
+// audits against remote miners are scheduled for Phase C (SPEC-006).
 package storage
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sync"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+)
+
+const (
+	// DomainTensorContent is the position-independent content deduplication hash
+	// domain (excluding tensor index) used internally by CASStore.
+	DomainTensorContent = "noegesis/v1/tensor-content"
 )
 
 var (
@@ -87,35 +103,144 @@ type StoredChunk struct {
 	Tensor      evalvm.WeightTensor
 }
 
-// HashTensorLeaf computes the SPEC-006 §6.1 TensorLeaf(idx) digest used as the
-// deduplication key in CASStore.
+// HashTensorLeaf computes the SPEC-006 §6.1 TensorLeaf(idx) protocol commitment
+// digest (which commits tensor index idx into WeightRootV2).
 func HashTensorLeaf(idx uint32, t evalvm.WeightTensor) ncrypto.Hash {
 	return t.LeafHash(idx)
 }
 
-type storedTensorEntry struct {
-	index  uint32
-	tensor evalvm.WeightTensor
+// HashTensorContent computes a position-independent content hash over a tensor's
+// shape, format, byte length, and 4 KiB ChunkRoot (excluding tensor index).
+// CASStore deduplicates physical weight payloads by HashTensorContent so
+// unchanged tensors deduplicate across generations even if inserted layers
+// shift their tensor index.
+func HashTensorContent(t evalvm.WeightTensor) ncrypto.Hash {
+	var hdr [17]byte
+	binary.BigEndian.PutUint32(hdr[0:4], t.Rows)
+	binary.BigEndian.PutUint32(hdr[4:8], t.Cols)
+	hdr[8] = byte(t.Format)
+	binary.BigEndian.PutUint64(hdr[9:17], t.ByteSize())
+	chunkRoot := t.ChunkRoot()
+	return ncrypto.DomainHash(DomainTensorContent, hdr[:], chunkRoot[:])
 }
 
-// CASStore is an in-memory content-addressed tensor store keyed by TensorLeaf
-// hashes. Deduplication operates at tensor granularity; 4 KiB data chunks and
-// Merkle proofs are derived on demand from stored tensors without duplicating
-// chunk storage.
+type leafBinding struct {
+	index       uint32
+	contentHash ncrypto.Hash
+}
+
+// CASStore is an IN-MEMORY content-addressed tensor store. Protocol lookups are
+// indexed by SPEC-006 §6.1 TensorLeaf(idx) hashes while underlying weight blobs
+// are deduplicated by position-independent HashTensorContent(t) hashes.
+// On-disk persistence is handled externally by node/persist.go.
+//
+// Dry-run clones should call NewOverlay() so rejected candidate blocks never
+// pollute the live store, and call FlushIntoParent() only upon block commit.
 type CASStore struct {
-	mu      sync.RWMutex
-	tensors map[ncrypto.Hash]storedTensorEntry
+	mu            sync.RWMutex
+	parent        *CASStore
+	leafToContent map[ncrypto.Hash]leafBinding
+	blobs         map[ncrypto.Hash]evalvm.WeightTensor
 }
 
-// NewCASStore initializes an empty content-addressed tensor store.
+// NewCASStore initializes an empty in-memory content-addressed tensor store.
 func NewCASStore() *CASStore {
 	return &CASStore{
-		tensors: make(map[ncrypto.Hash]storedTensorEntry),
+		leafToContent: make(map[ncrypto.Hash]leafBinding),
+		blobs:         make(map[ncrypto.Hash]evalvm.WeightTensor),
 	}
 }
 
-// PutBrain stores all weight tensors of brain deduplicated by SPEC-006 §6.1
-// TensorLeaf(idx) hash and returns its compact BrainManifest + byte-savings stats.
+// NewOverlay returns an isolated in-memory write overlay backed read-only by s.
+// Writes to the overlay never mutate s until FlushIntoParent is called.
+func (s *CASStore) NewOverlay() *CASStore {
+	if s == nil {
+		return nil
+	}
+	return &CASStore{
+		parent:        s,
+		leafToContent: make(map[ncrypto.Hash]leafBinding),
+		blobs:         make(map[ncrypto.Hash]evalvm.WeightTensor),
+	}
+}
+
+// FlushIntoParent atomically merges all blobs and leaf bindings written into
+// this overlay into its parent CASStore. No-op if s is nil or has no parent.
+func (s *CASStore) FlushIntoParent() {
+	if s == nil || s.parent == nil {
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	p := s.parent
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for ch, t := range s.blobs {
+		if _, exists := p.blobs[ch]; !exists {
+			p.blobs[ch] = t
+		}
+	}
+	for lh, bind := range s.leafToContent {
+		p.leafToContent[lh] = bind
+	}
+}
+
+func (s *CASStore) hasBlobLocked(contentHash ncrypto.Hash) bool {
+	if _, ok := s.blobs[contentHash]; ok {
+		return true
+	}
+	if s.parent != nil {
+		return s.parent.hasBlob(contentHash)
+	}
+	return false
+}
+
+func (s *CASStore) hasBlob(contentHash ncrypto.Hash) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.hasBlobLocked(contentHash)
+}
+
+func (s *CASStore) getBlob(contentHash ncrypto.Hash) (evalvm.WeightTensor, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if t, ok := s.blobs[contentHash]; ok {
+		return t, true
+	}
+	if s.parent != nil {
+		return s.parent.getBlob(contentHash)
+	}
+	return evalvm.WeightTensor{}, false
+}
+
+func (s *CASStore) lookupLeafLocked(h ncrypto.Hash) (leafBinding, evalvm.WeightTensor, bool) {
+	if bind, ok := s.leafToContent[h]; ok {
+		if t, ok := s.blobs[bind.contentHash]; ok {
+			return bind, t, true
+		}
+		if s.parent != nil {
+			if t, ok := s.parent.getBlob(bind.contentHash); ok {
+				return bind, t, true
+			}
+		}
+		return leafBinding{}, evalvm.WeightTensor{}, false
+	}
+	if s.parent != nil {
+		return s.parent.lookupLeaf(h)
+	}
+	return leafBinding{}, evalvm.WeightTensor{}, false
+}
+
+func (s *CASStore) lookupLeaf(h ncrypto.Hash) (leafBinding, evalvm.WeightTensor, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lookupLeafLocked(h)
+}
+
+// PutBrain stores all weight tensors of brain deduplicated by position-independent
+// HashTensorContent(t), indexed by SPEC-006 §6.1 TensorLeaf(idx), and returns
+// its compact BrainManifest + byte-savings stats.
 func (s *CASStore) PutBrain(brain *evalvm.Brain) (*BrainManifest, PutStats, error) {
 	if brain == nil || brain.Program == nil || brain.Weights == nil {
 		return nil, PutStats{}, evalvm.ErrNilBrain
@@ -137,29 +262,31 @@ func (s *CASStore) PutBrain(brain *evalvm.Brain) (*BrainManifest, PutStats, erro
 			return nil, PutStats{}, fmt.Errorf("%w: tensor %d", evalvm.ErrEmptyTensor, i)
 		}
 		idx := uint32(i)
-		h := HashTensorLeaf(idx, t)
-		tensorLeaves[i] = h
+		leafH := HashTensorLeaf(idx, t)
+		contentH := HashTensorContent(t)
+		tensorLeaves[i] = leafH
 		tensorMeta[i] = t.LeafFields(idx)
 		sz := t.ByteSize()
 		stats.TotalWeightBytes += sz
 
-		if _, exists := s.tensors[h]; exists {
+		if s.hasBlobLocked(contentH) {
 			stats.DedupedChunks++
 			stats.DedupSavedBytes += sz
 		} else {
 			cpVals := make([]int32, len(t.Values))
 			copy(cpVals, t.Values)
-			s.tensors[h] = storedTensorEntry{
-				index: idx,
-				tensor: evalvm.WeightTensor{
-					Rows:   t.Rows,
-					Cols:   t.Cols,
-					Format: t.Format,
-					Values: cpVals,
-				},
+			s.blobs[contentH] = evalvm.WeightTensor{
+				Rows:   t.Rows,
+				Cols:   t.Cols,
+				Format: t.Format,
+				Values: cpVals,
 			}
 			stats.NewChunksStored++
 			stats.NewBytesWritten += sz
+		}
+		s.leafToContent[leafH] = leafBinding{
+			index:       idx,
+			contentHash: contentH,
 		}
 	}
 
@@ -188,11 +315,10 @@ func (s *CASStore) GetBrain(m *BrainManifest) (*evalvm.Brain, error) {
 
 	tensors := make([]evalvm.WeightTensor, len(m.ChunkHashes))
 	for i, h := range m.ChunkHashes {
-		entry, ok := s.tensors[h]
+		_, t, ok := s.lookupLeafLocked(h)
 		if !ok {
 			return nil, fmt.Errorf("%w: tensor %d (%s)", ErrChunkNotFound, i, h.Short())
 		}
-		t := entry.tensor
 		if HashTensorLeaf(uint32(i), t) != h {
 			return nil, fmt.Errorf("%w: tensor %d (%s)", ErrCorruptedChunk, i, h.Short())
 		}
@@ -217,11 +343,9 @@ func (s *CASStore) GetBrain(m *BrainManifest) (*evalvm.Brain, error) {
 	return brain, nil
 }
 
-// HasChunk reports whether TensorLeaf hash h is already stored locally.
+// HasChunk reports whether TensorLeaf hash h is already stored locally (or in parent).
 func (s *CASStore) HasChunk(h ncrypto.Hash) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	_, ok := s.tensors[h]
+	_, _, ok := s.lookupLeaf(h)
 	return ok
 }
 
@@ -238,13 +362,17 @@ func (s *CASStore) PutChunk(idx uint32, h ncrypto.Hash, t evalvm.WeightTensor) e
 	if got != h {
 		return fmt.Errorf("%w: got %s, want %s", ErrCorruptedChunk, got.Short(), h.Short())
 	}
-	cpVals := make([]int32, len(t.Values))
-	copy(cpVals, t.Values)
+	contentH := HashTensorContent(t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tensors[h] = storedTensorEntry{
-		index:  idx,
-		tensor: evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Format: t.Format, Values: cpVals},
+	if !s.hasBlobLocked(contentH) {
+		cpVals := make([]int32, len(t.Values))
+		copy(cpVals, t.Values)
+		s.blobs[contentH] = evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Format: t.Format, Values: cpVals}
+	}
+	s.leafToContent[h] = leafBinding{
+		index:       idx,
+		contentHash: contentH,
 	}
 	return nil
 }
@@ -257,67 +385,112 @@ func (s *CASStore) GetChunk(h ncrypto.Hash) (evalvm.WeightTensor, bool) {
 
 // GetChunkWithIndex fetches a stored WeightTensor copy along with its committed TensorIndex.
 func (s *CASStore) GetChunkWithIndex(h ncrypto.Hash) (uint32, evalvm.WeightTensor, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	entry, ok := s.tensors[h]
+	bind, t, ok := s.lookupLeaf(h)
 	if !ok {
 		return 0, evalvm.WeightTensor{}, false
 	}
-	cpVals := make([]int32, len(entry.tensor.Values))
-	copy(cpVals, entry.tensor.Values)
-	return entry.index, evalvm.WeightTensor{
-		Rows:   entry.tensor.Rows,
-		Cols:   entry.tensor.Cols,
-		Format: entry.tensor.Format,
+	cpVals := make([]int32, len(t.Values))
+	copy(cpVals, t.Values)
+	return bind.index, evalvm.WeightTensor{
+		Rows:   t.Rows,
+		Cols:   t.Cols,
+		Format: t.Format,
 		Values: cpVals,
 	}, true
 }
 
-// DeleteChunk removes a single tensor by its TensorLeaf hash (used to simulate Data Withholding).
+// DeleteChunk removes a single tensor leaf binding (and its underlying blob if
+// no other leaf references it). Used in tests to simulate Data Withholding.
 func (s *CASStore) DeleteChunk(h ncrypto.Hash) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.tensors, h)
+	bind, ok := s.leafToContent[h]
+	if !ok {
+		return
+	}
+	delete(s.leafToContent, h)
+	for _, other := range s.leafToContent {
+		if other.contentHash == bind.contentHash {
+			return
+		}
+	}
+	delete(s.blobs, bind.contentHash)
 }
 
-// TotalBytes returns the total weight bytes currently held in the store.
-func (s *CASStore) TotalBytes() uint64 {
+func (s *CASStore) collectBlobSizes(seen map[ncrypto.Hash]uint64) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	for ch, t := range s.blobs {
+		if _, ok := seen[ch]; !ok {
+			seen[ch] = t.ByteSize()
+		}
+	}
+	p := s.parent
+	s.mu.RUnlock()
+	if p != nil {
+		p.collectBlobSizes(seen)
+	}
+}
+
+// TotalBytes returns the total unique deduplicated weight bytes currently held in the store.
+func (s *CASStore) TotalBytes() uint64 {
+	if s.parent == nil {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		var total uint64
+		for _, t := range s.blobs {
+			total += t.ByteSize()
+		}
+		return total
+	}
+	seen := make(map[ncrypto.Hash]uint64)
+	s.collectBlobSizes(seen)
 	var total uint64
-	for _, entry := range s.tensors {
-		total += entry.tensor.ByteSize()
+	for _, sz := range seen {
+		total += sz
 	}
 	return total
 }
 
-// ChunkCount returns the number of unique deduplicated tensors currently stored.
+// ChunkCount returns the number of unique deduplicated tensor blobs currently stored.
 func (s *CASStore) ChunkCount() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.tensors)
+	if s.parent == nil {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return len(s.blobs)
+	}
+	seen := make(map[ncrypto.Hash]uint64)
+	s.collectBlobSizes(seen)
+	return len(seen)
 }
 
 // GarbageCollect retains ONLY tensors referenced by pinned active winning
 // manifests, reclaiming all losing and spam candidate tensors at epoch end.
 func (s *CASStore) GarbageCollect(pinned []*BrainManifest) (reclaimedChunks int, reclaimedBytes uint64) {
-	keep := make(map[ncrypto.Hash]bool)
+	keepLeaves := make(map[ncrypto.Hash]bool)
 	for _, m := range pinned {
 		if m == nil {
 			continue
 		}
 		for _, h := range m.ChunkHashes {
-			keep[h] = true
+			keepLeaves[h] = true
 		}
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for h, entry := range s.tensors {
-		if !keep[h] {
-			reclaimedBytes += entry.tensor.ByteSize()
+	keepBlobs := make(map[ncrypto.Hash]bool)
+	for lh, bind := range s.leafToContent {
+		if keepLeaves[lh] {
+			keepBlobs[bind.contentHash] = true
+		} else {
+			delete(s.leafToContent, lh)
+		}
+	}
+	for ch, t := range s.blobs {
+		if !keepBlobs[ch] {
+			reclaimedBytes += t.ByteSize()
 			reclaimedChunks++
-			delete(s.tensors, h)
+			delete(s.blobs, ch)
 		}
 	}
 	return reclaimedChunks, reclaimedBytes

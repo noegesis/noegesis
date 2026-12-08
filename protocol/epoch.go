@@ -303,7 +303,11 @@ type CandidateStatus string
 const (
 	StatusCommitted            CandidateStatus = "COMMITTED"
 	StatusRevealed             CandidateStatus = "REVEALED"
-	StatusNonRevealSlash       CandidateStatus = "SLASHED_NON_REVEAL"
+	StatusNonRevealSlash CandidateStatus = "SLASHED_NON_REVEAL"
+	// StatusDataWithholdingSlash is wired for Phase C (SPEC-006) network P2P DAS.
+	// STUB NOTICE (v0.9 / storage.DASModeLocalSelfCheck): unreachable in live v0.9
+	// consensus because TxReveal embeds the full Brain inline before PutBrain;
+	// exercised only by simulated-withholding unit tests until Phase C ships.
 	StatusDataWithholdingSlash CandidateStatus = "SLASHED_DATA_WITHHOLDING"
 	StatusCanarySlash          CandidateStatus = "SLASHED_CANARY"
 	StatusFraudSlash           CandidateStatus = "SLASHED_FRAUD"
@@ -453,9 +457,10 @@ func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *
 	}, nil
 }
 
-// EnableDAS attaches a content-addressed tensor store for cross-generation
-// deduplication, Stage 4 Merkle Data Availability Sampling audits, and
-// immediate epoch-end garbage collection of losing/spam candidates.
+// EnableDAS attaches an in-memory content-addressed tensor store for
+// cross-generation payload deduplication, epoch-end garbage collection, and
+// the v0.9 local DAS self-check stub (storage.DASModeLocalSelfCheck; true P2P
+// network anti-withholding DAS is gated on Phase C SPEC-006).
 func (e *EpochEngine) EnableDAS(store *storage.CASStore, samples int) error {
 	if store == nil {
 		return nil
@@ -649,8 +654,11 @@ func (e *EpochEngine) RunCanaryScreening() error {
 			continue
 		}
 
-		// Anti-withholding gate: verify randomized Merkle DAS proofs against DAStore
-		// seeded by the unpredictable post-cutoff FutureBlockHash.
+		// LOCAL DAS SELF-CHECK STUB (v0.9 / storage.DASModeLocalSelfCheck):
+		// Because v0.9 TxReveal carries the full Brain inline and SubmitReveal just
+		// inserted it into e.DAStore, this local audit validates 4 KiB Merkle proof
+		// plumbing only (StatusDataWithholdingSlash is unreachable in live v0.9
+		// consensus). True network P2P anti-withholding DAS ships in Phase C (SPEC-006).
 		if e.DAStore != nil && rec.Manifest != nil {
 			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.FutureBlockHash[:], addr[:])
 			if err := storage.RunDASAudit(e.DAStore, rec.Manifest, dasSeed, e.DASSamples); err != nil {
