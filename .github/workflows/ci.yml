@@ -92,4 +92,38 @@ jobs:
               time.sleep(0.5)
           raise SystemExit("Timed out waiting for 3-node Docker PEX mesh")
           PY
+          docker compose down -v
           docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -n 5
+
+      - name: Verify 3-node autonomous BFT validator Compose cluster (MsgProposal/MsgVote/MsgViewChange)
+        if: matrix.cross_build
+        run: |
+          docker compose -f docker-compose.bft.yml up --build -d
+          trap 'docker compose -f docker-compose.bft.yml logs; docker compose -f docker-compose.bft.yml down -v' EXIT
+          python3 - <<'PY'
+          import json, time, urllib.request
+          ports = [8090, 8091, 8092]
+          deadline = time.time() + 35
+          while time.time() < deadline:
+              try:
+                  states = []
+                  vals = []
+                  for p in ports:
+                      with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=2) as r:
+                          states.append(json.loads(r.read()))
+                      with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/validators", timeout=2) as r:
+                          vals.append(json.loads(r.read()))
+                  if (
+                      all(s["height"] >= 3 and s["chain_verified"] and s["zero_premine"] for s in states)
+                      and all(v["bft_active"] and v["validator_count"] == 3 and v["fee_proposer_share_bps"] == 5000 for v in vals)
+                  ):
+                      assert len({s["genesis_hash"] for s in states}) == 1
+                      print("DOCKER 3-NODE AUTONOMOUS BFT CLUSTER VERIFIED:", [(s["height"], s["tip_hash"][:12], v["validator_count"]) for s, v in zip(states, vals)])
+                      raise SystemExit(0)
+              except SystemExit:
+                  raise
+              except Exception:
+                  pass
+              time.sleep(0.5)
+          raise SystemExit("Timed out waiting for 3-node Docker autonomous BFT cluster")
+          PY

@@ -296,6 +296,11 @@
           <div id="telemetry-p2p" style="margin-top:0.65rem;font-size:0.84rem;"></div>
         </div>
       </div>
+
+      <div class="card" style="margin-top:1rem;">
+        <h3 data-i18n="t_bft_title">快层抗量子 BFT 验证者委员会、50/50 手续费分成与超时 View-Change</h3>
+        <div id="telemetry-bft" style="margin-top:0.65rem;font-size:0.84rem;"></div>
+      </div>
     </section>
 
     <!-- 4. COLLAPSIBLE LEGACY LEDGER PLUMBING -->
@@ -329,11 +334,11 @@
   </main>
 
   <footer>
-    <div>Noegesis Evolution Explorer · <strong>noegesis.com/explorer</strong> · v0.7.0</div>
+    <div>Noegesis Evolution Explorer · <strong>noegesis.com/explorer</strong> · v0.8.0</div>
     <div style="margin-top:0.4rem;">
       <a href="/">Home &amp; Live Playground</a> ·
       <a href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener">GitHub</a> ·
-      <a href="https://github.com/noegesis/noegesis/releases/tag/v0.7.0" target="_blank" rel="noopener">Release v0.7.0</a>
+      <a href="https://github.com/noegesis/noegesis/releases/tag/v0.8.0" target="_blank" rel="noopener">Release v0.8.0</a>
     </div>
   </footer>
 
@@ -369,6 +374,7 @@
         a_bn_title: "Layer 3 NOE 市场悬赏进度",
         t_l1_title: "Layer 1 多源后置现实考卷溯源（防单源灌水）",
         t_p2p_title: "0-NOE 永久免费槽（SPEC-003）与 P2P 升级信号",
+        t_bft_title: "快层抗量子 BFT 验证者委员会、50/50 手续费分成与超时 View-Change",
         p_summary: "展开底层抗量子账本审计视图（区块高度、ML-DSA-65 账户余额与 StateRoot）",
         p_acc: "账户与 NOE 余额（本地亦可用 noegesis-wallet balance 查询）",
         p_blk: "最新快层区块（ML-DSA-65 + SHA-256）"
@@ -399,6 +405,7 @@
         a_bn_title: "Layer 3 NOE Market Bounties",
         t_l1_title: "Layer 1 Multi-Source Reality Exam Provenance",
         t_p2p_title: "0-NOE Free Slots (SPEC-003) & P2P Upgrade Signal",
+        t_bft_title: "Fast-Layer Post-Quantum BFT Committee, 50/50 Fee Split & View-Change",
         p_summary: "Expand Underlying Post-Quantum Ledger Plumbing (Blocks, ML-DSA-65 Accounts & StateRoots)",
         p_acc: "Accounts & NOE Balances (or run noegesis-wallet balance)",
         p_blk: "Recent Fast-Layer Blocks (ML-DSA-65 + SHA-256)"
@@ -411,8 +418,8 @@
         network: "testnet",
         network_id: "noegesis-testnet-1",
         zero_premine: true,
-        protocol_version: 5,
-        client_version: "noegesis-node/0.7.0",
+        protocol_version: 7,
+        client_version: "noegesis-node/0.8.0",
         bootstrap_open: true,
         bootstrap_difficulty_bits: 14,
         free_slots_used: 0,
@@ -420,8 +427,8 @@
         peer_count: 2,
         known_peers: ["seed-eu:9090", "seed-ap:9090"],
         upgrade: {
-          local_protocol_version: 5,
-          local_client_version: "noegesis-node/0.7.0",
+          local_protocol_version: 7,
+          local_client_version: "noegesis-node/0.8.0",
           connected_peers: 2,
           higher_version_peers: 0,
           upgrade_recommended: false,
@@ -711,13 +718,51 @@
       document.getElementById("telemetry-p2p").innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <span class="niche-badge">${esc(st.network_id || "noegesis-testnet-1")}</span>
-          <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">proto v${st.protocol_version || 5} · ${esc(st.client_version || "noegesis-node/0.7.0")}</span>
+          <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">proto v${st.protocol_version || 7} · ${esc(st.client_version || "noegesis-node/0.8.0")}</span>
         </div>
         <div style="font-family:var(--mono);font-size:0.76rem;margin-top:0.55rem;display:grid;gap:0.3rem;color:var(--ink-muted);">
           <div><strong>${lang === "zh" ? "0-NOE 免费槽" : "0-NOE Free Slots"}:</strong> ${usedSlots} / ${maxSlots} (${freeDiff}-bit ${lang === "zh" ? "递增微 PoW · Stage 7 无押金强制验真" : "adaptive micro-PoW · Stage 7 zero-trust verify"})</div>
           <div><strong>${lang === "zh" ? "P2P PEX 邻居" : "P2P PEX Peers"}:</strong> ${Number(st.peer_count || 0)} connected · <code>${esc(knownList)}</code></div>
         </div>
         ${upgBanner}
+      `;
+
+      const bv = currentData.validators || {
+        bft_active: true,
+        validator_count: 3,
+        total_stake_noe: 300,
+        min_validator_stake: 100,
+        fee_proposer_share_bps: 5000,
+        fee_burn_bps: 5000,
+        total_proposer_fees: 0.00004,
+        validators: [
+          { name: "val-1", address: "noe1_936fef37e31e", stake_noe: 100, share_pct: 33.3 },
+          { name: "val-2", address: "noe1_a024c671f64a", stake_noe: 100, share_pct: 33.3 },
+          { name: "val-3", address: "noe1_5564dcf2b808", stake_noe: 100, share_pct: 33.3 }
+        ]
+      };
+      const valList = Array.isArray(bv.validators) && bv.validators.length
+        ? `<div class="table-wrap" style="margin-top:0.55rem;"><table><thead><tr><th>Validator</th><th>Address</th><th>Bonded Stake</th><th>Weight</th></tr></thead><tbody>` +
+          bv.validators.map((v) => `<tr><td><strong>${esc(v.name || "validator")}</strong></td><td><code>${esc(String(v.address).slice(0, 20))}</code></td><td>${Number(v.stake_noe || 0).toFixed(0)} NOE</td><td>${Number(v.share_pct || 0).toFixed(1)}%</td></tr>`).join("") +
+          `</tbody></table></div>`
+        : `<div style="font-family:var(--mono);font-size:0.74rem;color:var(--ink-muted);margin-top:0.45rem;">${
+            lang === "zh"
+              ? "单提议者开发模式 · 提交 TxValidatorStake (≥100 NOE) 或启动 -bft-committee 即可激活 2/3+ ML-DSA-65 BFT 委员会"
+              : "Single-proposer dev mode · Submit TxValidatorStake (>=100 NOE) or pass -bft-committee to activate 2/3+ ML-DSA-65 BFT"
+          }</div>`;
+      document.getElementById("telemetry-bft").innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <span class="niche-badge">${bv.bft_active ? (lang === "zh" ? "BFT 2/3+ 最终性激活" : "BFT 2/3+ Finality Active") : (lang === "zh" ? "待质押激活 BFT" : "Awaiting BFT Stake")}</span>
+          <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">
+            ${lang === "zh" ? "手续费分成" : "Fee Split"}: ${(Number(bv.fee_proposer_share_bps || 5000)/100).toFixed(0)}% ${lang === "zh" ? "提议者" : "Proposer"} / ${(Number(bv.fee_burn_bps || 5000)/100).toFixed(0)}% ${lang === "zh" ? "销毁" : "Burn"} · ${lang === "zh" ? "总质押" : "Total Stake"}: ${Number(bv.total_stake_noe || 0).toFixed(0)} NOE · ${lang === "zh" ? "最低门槛" : "Min Stake"}: ${Number(bv.min_validator_stake || 100).toFixed(0)} NOE
+          </span>
+        </div>
+        <div style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-faint);margin-top:0.45rem;">
+          ${lang === "zh"
+            ? "线协议 v7 · MsgProposal (0x0C) / MsgVote (0x0D) / MsgViewChange (0x0E) · 主节点宕机自动切轮接管 · 区块头锚定 ExamRoot"
+            : "Wire v7 · MsgProposal (0x0C) / MsgVote (0x0D) / MsgViewChange (0x0E) · Automatic crashed-leader View-Change · Header ExamRoot anchoring"}
+        </div>
+        ${valList}
       `;
 
       document.getElementById("tb-exp-acc").innerHTML = currentData.accounts.map((a) => `
@@ -734,19 +779,21 @@
       const pill = document.getElementById("source-pill");
       pill.textContent = "Connecting " + rawUrl + "...";
       try {
-        const [st, lin, stor, accs, blks, bnts, bundle] = await Promise.all([
+        const [st, lin, stor, accs, blks, bnts, bundle, vals] = await Promise.all([
           fetch(rawUrl + "/api/status").then((r) => r.json()),
           fetch(rawUrl + "/api/brain/lineage").then((r) => r.json()),
           fetch(rawUrl + "/api/storage/stats").then((r) => r.json()),
           fetch(rawUrl + "/api/accounts").then((r) => r.json()),
           fetch(rawUrl + "/api/blocks").then((r) => r.json()),
           fetch(rawUrl + "/api/bounties").then((r) => r.json()),
-          fetch(rawUrl + "/api/exam/bundle").then((r) => r.ok ? r.json() : null).catch(() => null)
+          fetch(rawUrl + "/api/exam/bundle").then((r) => r.ok ? r.json() : null).catch(() => null),
+          fetch(rawUrl + "/api/validators").then((r) => r.ok ? r.json() : null).catch(() => null)
         ]);
         currentData = {
           status: st,
           storage: stor,
           examBundle: bundle || SNAPSHOT.examBundle,
+          validators: vals,
           lineage: lin,
           events: lin.slice().reverse().map((g) => ({
             tag: "GEN #" + g.generation + " · EPOCH " + g.epoch,

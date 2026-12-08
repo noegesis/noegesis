@@ -27,7 +27,7 @@ const (
 	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
 	DefaultMinPeerVersion uint32 = 1
 	// CurrentClientVersion identifies this node software release on the P2P wire.
-	CurrentClientVersion = "noegesis-node/0.7.0"
+	CurrentClientVersion = "noegesis-node/0.8.0"
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
 	DefaultNetworkID = "noegesis-devnet-1"
 
