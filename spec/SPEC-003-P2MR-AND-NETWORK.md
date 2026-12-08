@@ -143,6 +143,11 @@ Consensus MUST NOT read wall-clock `time.Now()`. Instead, `BlockHeader.Timestamp
   $$\text{parent.TimestampUnix} < \text{block.TimestampUnix} \le \text{parent.TimestampUnix} + 7{,}200\text{ s}$$
   (`MaxBlockTimestampStepSeconds = 7200`, rejecting backdated or clock-jump headers with `ErrInvalidTimestamp`).
 - **Arrow-of-Time Exam Cutoff**: For epoch $t$, Layer 1 artifact filtering MUST use `cutoffUnix = Block[H_commit].Header.TimestampUnix` directly from chain state (never `time.Now()` and never `H_exam - 168h`). Every Layer 1 artifact MUST satisfy `PublishedUnix > cutoffUnix`.
+- **Minimum Phase Durations (`Phase A9 / E6`)**: To prevent validator cartels from accelerating block timestamps to compress the post-cutoff reality window or rush reveal/challenge phases, `EpochSchedule` enforces consensus minimum elapsed seconds between boundary headers (rejecting premature boundary blocks with `ErrPhaseDurationTooShort`):
+  - At `H_commit` (when `H_commit > H_start`): `ts[H_commit] - ts[H_start] >= MinCommitDurationSec` (mainnet default: `172,800 s` = 2 days for 4-day window; testnet default: `2 s`).
+  - At `H_exam`: `ts[H_exam] - ts[H_commit] >= MinExamDurationSec` (mainnet default: `43,200 s` = 12 hours for 1-day post-cutoff window; testnet default: `2 s`).
+  - At `H_reveal`: `ts[H_reveal] - ts[H_exam] >= MinRevealDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `3 s`).
+  - At `H_final`: `ts[H_final] - ts[H_reveal] >= MinChallengeDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `2 s`).
 
 ### 3.6 Validator Unbonding & Equivocation Slashing (`ledger/tx.go`, `ledger/chain.go`, Phase A8 / E2)
 

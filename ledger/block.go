@@ -115,33 +115,52 @@ type EpochSchedule struct {
 	FutureDelayBlocks uint64 // k > 0 confirmation delay after H_commit
 	RevealBlocks      uint64
 	ChallengeBlocks   uint64
+
+	// Phase A9 (E6): Consensus-enforced minimum elapsed seconds between epoch
+	// phase boundaries (derived strictly from BlockHeader.TimestampUnix, zero wall clock).
+	MinCommitDurationSec    int64
+	MinExamDurationSec      int64
+	MinRevealDurationSec    int64
+	MinChallengeDurationSec int64
 }
 
 // DefaultTestnetSchedule returns a compact 10-block epoch clock for rapid local verification.
 func DefaultTestnetSchedule() EpochSchedule {
 	return EpochSchedule{
-		CommitBlocks:      3, // H_start..H_start+2
-		FutureDelayBlocks: 2, // H_exam = H_commit + 2
-		RevealBlocks:      3, // H_reveal = H_exam + 3
-		ChallengeBlocks:   2, // H_final = H_reveal + 2
+		CommitBlocks:            3, // H_start..H_start+2
+		FutureDelayBlocks:       2, // H_exam = H_commit + 2
+		RevealBlocks:            3, // H_reveal = H_exam + 3
+		ChallengeBlocks:         2, // H_final = H_reveal + 2
+		MinCommitDurationSec:    2, // >= 1s/block across H_start..H_commit
+		MinExamDurationSec:      2, // >= 1s/block across H_commit..H_exam
+		MinRevealDurationSec:    3, // >= 1s/block across H_exam..H_reveal
+		MinChallengeDurationSec: 2, // >= 1s/block across H_reveal..H_final
 	}
 }
 
 // DefaultMainnetSchedule returns a 7-day (10,080-block @ 60s/block) production
 // epoch clock matching WHITEPAPER.md (4d Commit, 1d Future Reality delay,
-// 1d Reveal & DAS, 1d Bisection Challenge).
+// 1d Reveal & DAS, 1d Bisection Challenge), with 50% minimum phase durations
+// enforced in consensus (Phase A9 / E6 / SPEC-003 §3.5).
 func DefaultMainnetSchedule() EpochSchedule {
 	return EpochSchedule{
-		CommitBlocks:      5_760, // 4 days
-		FutureDelayBlocks: 1_440, // 1 day post-cutoff confirmation delay
-		RevealBlocks:      1_440, // 1 day reveal & DAS audit window
-		ChallengeBlocks:   1_440, // 1 day interactive bisection challenge window
+		CommitBlocks:            5_760,   // 4 days
+		FutureDelayBlocks:       1_440,   // 1 day post-cutoff confirmation delay
+		RevealBlocks:            1_440,   // 1 day reveal & DAS audit window
+		ChallengeBlocks:         1_440,   // 1 day interactive bisection challenge window
+		MinCommitDurationSec:    172_800, // 2 days minimum Commit duration
+		MinExamDurationSec:      43_200,  // 12 hours minimum post-cutoff Future Reality window
+		MinRevealDurationSec:    43_200,  // 12 hours minimum Reveal window
+		MinChallengeDurationSec: 43_200,  // 12 hours minimum Challenge window
 	}
 }
 
-// Validate checks that every epoch phase has positive block duration.
+// Validate checks that every epoch phase has positive block duration and non-negative time minimums.
 func (s EpochSchedule) Validate() error {
 	if s.CommitBlocks == 0 || s.FutureDelayBlocks == 0 || s.RevealBlocks == 0 || s.ChallengeBlocks == 0 {
+		return ErrInvalidEpochSchedule
+	}
+	if s.MinCommitDurationSec < 0 || s.MinExamDurationSec < 0 || s.MinRevealDurationSec < 0 || s.MinChallengeDurationSec < 0 {
 		return ErrInvalidEpochSchedule
 	}
 	return nil

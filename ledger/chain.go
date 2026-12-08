@@ -334,12 +334,54 @@ func (c *Chain) ProduceBlockWithExam(proposer *ncrypto.KeyPair, timestampUnix in
 	return c.produceBlockForRound(proposer, 0, timestampUnix, examPayload)
 }
 
+func (c *Chain) validatePhaseDuration(height uint64, blockTs int64, epoch uint64) error {
+	hStart, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
+	switch height {
+	case hCommit:
+		if c.Schedule.MinCommitDurationSec > 0 && hCommit > hStart && int(hStart) < len(c.Blocks) {
+			elapsed := blockTs - c.Blocks[hStart].Header.TimestampUnix
+			if elapsed < c.Schedule.MinCommitDurationSec {
+				return fmt.Errorf("%w: commit phase elapsed %ds < min %ds (H_start=%d -> H_commit=%d)",
+					ErrPhaseDurationTooShort, elapsed, c.Schedule.MinCommitDurationSec, hStart, hCommit)
+			}
+		}
+	case hExam:
+		if c.Schedule.MinExamDurationSec > 0 && int(hCommit) < len(c.Blocks) {
+			elapsed := blockTs - c.Blocks[hCommit].Header.TimestampUnix
+			if elapsed < c.Schedule.MinExamDurationSec {
+				return fmt.Errorf("%w: future-reality phase elapsed %ds < min %ds (H_commit=%d -> H_exam=%d)",
+					ErrPhaseDurationTooShort, elapsed, c.Schedule.MinExamDurationSec, hCommit, hExam)
+			}
+		}
+	case hReveal:
+		if c.Schedule.MinRevealDurationSec > 0 && int(hExam) < len(c.Blocks) {
+			elapsed := blockTs - c.Blocks[hExam].Header.TimestampUnix
+			if elapsed < c.Schedule.MinRevealDurationSec {
+				return fmt.Errorf("%w: reveal phase elapsed %ds < min %ds (H_exam=%d -> H_reveal=%d)",
+					ErrPhaseDurationTooShort, elapsed, c.Schedule.MinRevealDurationSec, hExam, hReveal)
+			}
+		}
+	case hFinal:
+		if c.Schedule.MinChallengeDurationSec > 0 && int(hReveal) < len(c.Blocks) {
+			elapsed := blockTs - c.Blocks[hReveal].Header.TimestampUnix
+			if elapsed < c.Schedule.MinChallengeDurationSec {
+				return fmt.Errorf("%w: challenge phase elapsed %ds < min %ds (H_reveal=%d -> H_final=%d)",
+					ErrPhaseDurationTooShort, elapsed, c.Schedule.MinChallengeDurationSec, hReveal, hFinal)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
 	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, timestampUnix); err != nil {
 		return nil, fmt.Errorf("%w: parent=%d proposed=%d", err, c.Tip().Header.TimestampUnix, timestampUnix)
 	}
 	nextHeight := c.Height() + 1
 	epoch := c.ActiveEpoch.Epoch
+	if err := c.validatePhaseDuration(nextHeight, timestampUnix, epoch); err != nil {
+		return nil, err
+	}
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
 
 	// Phase A2: At height H_exam+1, the proposer MUST include the canonical
@@ -641,6 +683,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
 		return fmt.Errorf("%w: height %d parent=%d got=%d", err, expectedHeight, c.Tip().Header.TimestampUnix, blk.Header.TimestampUnix)
+	}
+	if err := c.validatePhaseDuration(expectedHeight, blk.Header.TimestampUnix, c.ActiveEpoch.Epoch); err != nil {
+		return err
 	}
 	if ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
 		return fmt.Errorf("%w: proposer address mismatch", ErrInvalidBlock)
