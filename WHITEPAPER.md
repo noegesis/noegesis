@@ -298,7 +298,7 @@ Noegesis solves the zero-premine chicken-and-egg problem cleanly at Genesis (`pr
 
 To ground these axioms in verifiable code rather than prose, this repository ships a zero-external-dependency Go `1.27+` reference implementation (10 core packages + CLI tools + Python SDK + offline browser PWA) comprising:
 
-- `spec/SPEC-001-DETERMINISTIC-VM.md` & `spec/SPEC-002-TENSOR-ISA.md`: Formal specifications of the pure-integer deterministic tensor VM, block-quantized `Q8_B32`/`Q4_B32` `BDOT32` primitives, fixed-point `log-sum-exp`, and bisection checkpoints.
+- `spec/SPEC-001-DETERMINISTIC-VM.md`, `spec/SPEC-002-TENSOR-ISA.md`, and `spec/SPEC-003-P2MR-AND-NETWORK.md`: Formal specifications of the pure-integer deterministic tensor VM, block-quantized `Q8_B32`/`Q4_B32` `BDOT32` primitives, P2MR dual-leaf `ML-DSA-65 + SHA-256 WOTS+` accounts & Lattice Tripwire, bounded free-entry slots, P2P/PEX v4 wire protocol, and PQ-signed release verification.
 - `crypto/`: Post-quantum FIPS 204 ML-DSA-65 signatures (`crypto/mldsa`), **P2MR Dual-Leaf Post-Quantum** accounts with pure `SHA-256` WOTS+ Merkle Tree fallback and Lattice Tripwire (`crypto/p2mr.go`), and SHA-256 domain-separated Commit-Reveal / Merkle trees.
 - `evalvm/`: Executable pure-integer deterministic inference (`InferGreedy`) & `Loss_int64` engine (SPEC-001 + SPEC-002 + Layer 2 oracle-free formal exam + zero-tokenizer-lock-in byte scoring) with locked cross-platform golden vectors (`evalvm/testdata/golden_vectors.json`) and static AST zero-float enforcement.
 - `storage/`: Content-addressed tensor chunk store (`CASStore`), cross-generation delta deduplication, epoch-end garbage collection, and `FutureBlockHash`-seeded Merkle DAS anti-withholding audits.
@@ -604,7 +604,7 @@ Noegesis 在创世阶段通过**零预挖创世微 PoW 窗口（`protocol/genesi
 
 为避免停留在空谈，本仓库已交付零第三方依赖的 Go `1.27+` 可执行参考实现（10 个核心包 + CLI 节点与钱包 + Python 矿工/HF 工具链 + 离线移动端 PWA）：
 
-- `spec/SPEC-001-DETERMINISTIC-VM.md` 与 `spec/SPEC-002-TENSOR-ISA.md`：纯整数确定性张量虚拟机、分块量化 `Q8_B32`/`Q4_B32` 结合律点积 `BDOT32`、定点 `log-sum-exp` 与二分检查点规范；
+- `spec/SPEC-001-DETERMINISTIC-VM.md`、`spec/SPEC-002-TENSOR-ISA.md` 与 `spec/SPEC-003-P2MR-AND-NETWORK.md`：纯整数确定性张量虚拟机、分块量化 `Q8_B32`/`Q4_B32` 结合律点积 `BDOT32`、P2MR 双叶子抗量子账户与格密码熔断绊线、永久有界免费槽、P2P/PEX v4 线协议及抗量子发布清单核验规范；
 - `crypto/`：基于标准库 `crypto/mldsa` 的 FIPS 204 ML-DSA-65 抗量子签名、**P2MR 双叶子抗量子账户**（纯 `SHA-256` WOTS+ Merkle 树逃生通道与格密码熔断绊线 `crypto/p2mr.go`）及 SHA-256 域分离盲承诺 / Merkle 树；
 - `evalvm/`：可执行纯整数确定性推理（`InferGreedy`）与 `Loss_int64` 引擎（含 SPEC-001/002、无预言机 Layer 2 形式化考卷与零分词器锁死字节计分），锁定跨平台黄金向量（`evalvm/testdata/golden_vectors.json`）与 AST 零浮点门禁；
 - `storage/`：内容寻址张量分片存储（`CASStore`）、跨代增量去重、纪元末垃圾回收（Epoch GC）与 `FutureBlockHash` 随机抽样防扣留审计（Merkle DAS）；

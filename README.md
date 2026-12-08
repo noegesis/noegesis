@@ -30,11 +30,12 @@ Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon ag
 ```text
 noegesis/
 ├── README.md                           # Project overview and axioms
-├── WHITEPAPER.md                       # Bilingual whitepaper draft (v0.1, English + 中文)
+├── WHITEPAPER.md                       # Bilingual whitepaper (v0.3/v0.4, English + 中文)
 ├── site/                               # Zero-dep offline PWA, live SPEC-001 browser VM & Evolution Explorer (noegesis.com)
 ├── spec/
 │   ├── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec (Phase 0)
-│   └── SPEC-002-TENSOR-ISA.md          # Block-quantized INT8/INT4 ISA & HuggingFace -> .noe bridge (Phase 1)
+│   ├── SPEC-002-TENSOR-ISA.md          # Block-quantized INT8/INT4 ISA & HuggingFace -> .noe bridge (Phase 1)
+│   └── SPEC-003-P2MR-AND-NETWORK.md    # P2MR dual-leaf PQ accounts, bounded 0-NOE free slots, P2P/PEX v4 & PQ check-update
 ├── crypto/                             # [Phase 0] Zero-dep FIPS 204 ML-DSA-65 & Commit-Reveal
 ├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
 ├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
@@ -54,9 +55,10 @@ noegesis/
 
 ## Documents
 
-- **Whitepaper (v0.1, Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
+- **Whitepaper (v0.3/v0.4, Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
 - **Deterministic VM Specification (Phase 0)**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
 - **Block-Quantized Tensor ISA & HF Bridge (Phase 1)**: [spec/SPEC-002-TENSOR-ISA.md](spec/SPEC-002-TENSOR-ISA.md)
+- **P2MR Post-Quantum Accounts, Free-Entry Slots & P2P/PEX v4**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
 
 ## Quick Start (Phase 0 Prototype)
 
@@ -66,8 +68,9 @@ noegesis/
 go test -v -race ./...
 go run ./cmd/noegesis-sim
 go run ./cmd/noegesis-miner -train WHITEPAPER.md -eval spec/SPEC-001-DETERMINISTIC-VM.md
-go run ./cmd/noegesis-node -addr 127.0.0.1:8090 -data-dir ./data-node1 -p2p-addr 127.0.0.1:9090
-go run ./cmd/noegesis-node -addr 127.0.0.1:8091 -data-dir ./data-node2 -p2p-addr 127.0.0.1:9091 -peers 127.0.0.1:9090
+go run ./cmd/noegesis-node -network testnet -addr 127.0.0.1:8090 -data-dir ./data-node1 -p2p-addr 127.0.0.1:9090
+go run ./cmd/noegesis-node -network testnet -addr 127.0.0.1:8091 -data-dir ./data-node2 -p2p-addr 127.0.0.1:9091 -peers 127.0.0.1:9090
+go run ./cmd/noegesis-node check-update -manifest release.json -trusted-signer <64-hex-addr>
 python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --auto-advance
 python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
 go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/wallet.json
