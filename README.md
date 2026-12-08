@@ -65,7 +65,8 @@ noegesis/
 go test -v -race ./...
 go run ./cmd/noegesis-sim
 go run ./cmd/noegesis-miner -train WHITEPAPER.md -eval spec/SPEC-001-DETERMINISTIC-VM.md
-go run ./cmd/noegesis-node -addr 127.0.0.1:8090
+go run ./cmd/noegesis-node -addr 127.0.0.1:8090 -data-dir ./data-node1 -p2p-addr 127.0.0.1:9090
+go run ./cmd/noegesis-node -addr 127.0.0.1:8091 -data-dir ./data-node2 -p2p-addr 127.0.0.1:9091 -peers 127.0.0.1:9090
 python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --auto-advance
 python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
 ```

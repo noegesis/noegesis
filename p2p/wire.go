@@ -197,6 +197,29 @@ func fromWireBlock(wb *WireBlock) (*ledger.Block, error) {
 	}, nil
 }
 
+// EncodeBlock serializes a sealed Fast Layer block (including canonical .noe
+// reveal binaries and BFT QuorumCertificates) for wire transport or disk WAL.
+func EncodeBlock(b *ledger.Block) ([]byte, error) {
+	wb, err := toWireBlock(b)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(wb); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// DecodeBlock deserializes a block encoded by EncodeBlock.
+func DecodeBlock(raw []byte) (*ledger.Block, error) {
+	var wb WireBlock
+	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&wb); err != nil {
+		return nil, err
+	}
+	return fromWireBlock(&wb)
+}
+
 func writeFrame(w io.Writer, msgType byte, payload any) error {
 	var body bytes.Buffer
 	if err := gob.NewEncoder(&body).Encode(payload); err != nil {

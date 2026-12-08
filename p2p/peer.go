@@ -29,31 +29,42 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 // PeerNode wraps a local ledger.Chain with a zero-dependency TCP gossip and
 // block/brain synchronization server.
 type PeerNode struct {
-	ID       string
-	Chain    *ledger.Chain
-	chainMu  sync.RWMutex
-	ln       net.Listener
+	ID             string
+	Chain          *ledger.Chain
+	chainMu        *sync.RWMutex
+	ln             net.Listener
 	peersMu  sync.RWMutex
 	peers    map[*peerConn]struct{}
-	seenMu   sync.Mutex
-	seen     map[ncrypto.Hash]bool
-	rejected int
-	closed   chan struct{}
-	wg       sync.WaitGroup
+	seenMu         sync.Mutex
+	seen           map[ncrypto.Hash]bool
+	rejected       int
+	OnBlockApplied func(*ledger.Block) // Optional hook invoked after a remote block is verified & applied
+	closed         chan struct{}
+	wg             sync.WaitGroup
 }
 
 // NewPeerNode initializes a P2P node around an existing ledger.Chain.
 func NewPeerNode(id string, chain *ledger.Chain) *PeerNode {
+	return NewPeerNodeWithLock(id, chain, &sync.RWMutex{})
+}
+
+// NewPeerNodeWithLock initializes a P2P node sharing an external RWMutex with
+// a host node (e.g. DevnetNode) so all concurrent Chain accesses are race-free.
+func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *PeerNode {
+	if mu == nil {
+		mu = &sync.RWMutex{}
+	}
 	seen := make(map[ncrypto.Hash]bool, len(chain.Blocks))
 	for _, b := range chain.Blocks {
 		seen[b.Hash()] = true
 	}
 	return &PeerNode{
-		ID:     id,
-		Chain:  chain,
-		peers:  make(map[*peerConn]struct{}),
-		seen:   seen,
-		closed: make(chan struct{}),
+		ID:      id,
+		Chain:   chain,
+		chainMu: mu,
+		peers:   make(map[*peerConn]struct{}),
+		seen:    seen,
+		closed:  make(chan struct{}),
 	}
 }
 
@@ -89,6 +100,18 @@ func (p *PeerNode) RejectedBlocks() int {
 	p.chainMu.RLock()
 	defer p.chainMu.RUnlock()
 	return p.rejected
+}
+
+// PeerCount returns the number of active TCP peer connections.
+func (p *PeerNode) PeerCount() int {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	return len(p.peers)
+}
+
+// MarkSeen records a locally produced block hash so gossip echoes are ignored.
+func (p *PeerNode) MarkSeen(h ncrypto.Hash) {
+	p.markSeen(h)
 }
 
 // Close shuts down the listener and all active peer connections cleanly.
@@ -283,6 +306,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.chainMu.Unlock()
 
 			p.markSeen(bHash)
+			if cb := p.OnBlockApplied; cb != nil {
+				cb(blk)
+			}
 			// Gossip valid block onward to other peers
 			p.BroadcastBlock(blk, pc)
 

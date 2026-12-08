@@ -42,6 +42,9 @@ type StatusResponse struct {
 	RemainingReserveNOE float64 `json:"remaining_reserve_noe"`
 	StorageChunks       int     `json:"storage_chunks"`
 	StorageBytes        uint64  `json:"storage_bytes"`
+	DataDir             string  `json:"data_dir,omitempty"`
+	P2PAddr             string  `json:"p2p_addr,omitempty"`
+	PeerCount           int     `json:"peer_count"`
 	ChainVerified       bool    `json:"chain_verified"`
 }
 
@@ -160,6 +163,9 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		RemainingReserveNOE: noetsToNOE(n.Chain.Ledger.RemainingReserve()),
 		StorageChunks:       n.Store.ChunkCount(),
 		StorageBytes:        n.Store.TotalBytes(),
+		DataDir:             func() string { if n.Disk != nil { return n.Disk.Dir }; return "" }(),
+		P2PAddr:             n.P2PAddr(),
+		PeerCount:           n.PeerCount(),
 		ChainVerified:       verified,
 	})
 }

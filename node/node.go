@@ -15,6 +15,7 @@ import (
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
@@ -56,6 +57,14 @@ type bountySecret struct {
 	Nonce [ncrypto.NonceSize]byte
 }
 
+// Config controls optional persistent disk storage and multi-node TCP P2P sync.
+type Config struct {
+	NodeID  string
+	DataDir string
+	P2PAddr string
+	Peers   []string
+}
+
 // DevnetNode runs a living Noegesis open-superintelligence node.
 type DevnetNode struct {
 	mu       sync.RWMutex
@@ -75,6 +84,11 @@ type DevnetNode struct {
 
 	// Content-addressed tensor store with cross-gen dedup, Merkle DAS & epoch GC
 	Store *storage.CASStore
+
+	// Optional crash-safe disk WAL (<DataDir>/blocks.log + brains/*.noe) and P2P peer
+	Disk           *DiskStore
+	Peer           *p2p.PeerNode
+	recordedEpochs int
 
 	// Layer 3 NOE-escrowed market bounties (Compression + Functional ExactMatch)
 	Bounties      *protocol.BountyMarket
@@ -123,10 +137,14 @@ Interactive bisection fraud proofs isolate any disputed token step in ceil(log2 
 When a submission beats the global baseline by at least DeltaL_min, NOE is minted and the winning brain is permanently open-sourced.
 `
 
-// NewDevnetNode initializes a living 256-byte open-superintelligence node
-// operating under TierDesktop (512 KiB / 131k gas/token) so real text/code
-// brains trained in Go, Python, or PyTorch can compete and ratchet live.
+// NewDevnetNode initializes an ephemeral in-memory 256-byte open-superintelligence node.
 func NewDevnetNode() (*DevnetNode, error) {
+	return NewDevnetNodeWithConfig(Config{})
+}
+
+// NewDevnetNodeWithConfig initializes a living 256-byte open-superintelligence node
+// with optional crash-safe disk persistence (DataDir) and multi-node TCP P2P sync (P2PAddr/Peers).
+func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	proposer, err := devnetKey("proposer")
 	if err != nil {
 		return nil, err
@@ -236,10 +254,128 @@ func NewDevnetNode() (*DevnetNode, error) {
 	node.Store = cas
 	node.Bounties = protocol.NewBountyMarket(chain.Ledger)
 	node.BountySecrets = make(map[uint64]bountySecret)
+
+	// Open persistent disk store & deterministically replay any prior blocks from Genesis
+	if cfg.DataDir != "" {
+		ds, err := OpenDiskStore(cfg.DataDir)
+		if err != nil {
+			return nil, err
+		}
+		node.Disk = ds
+		_, _ = ds.SaveBrainNOE(0, genesisBrain)
+
+		persisted, err := ds.LoadBlocks()
+		if err != nil {
+			return nil, err
+		}
+		for _, blk := range persisted {
+			if err := node.Chain.ApplyBlock(blk); err != nil {
+				return nil, fmt.Errorf("node: replay persisted block %d: %w", blk.Header.Height, err)
+			}
+			node.syncLineageLocked()
+		}
+	}
+
+	// Start optional TCP P2P networking and dial configured seed peers
+	if cfg.P2PAddr != "" || len(cfg.Peers) > 0 {
+		nodeID := cfg.NodeID
+		if nodeID == "" {
+			nodeID = "noegesis-node"
+		}
+		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		peer.OnBlockApplied = func(blk *ledger.Block) {
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			if node.Disk != nil {
+				_ = node.Disk.AppendBlock(blk)
+			}
+			node.syncLineageLocked()
+		}
+		listen := cfg.P2PAddr
+		if listen == "" {
+			listen = "127.0.0.1:0"
+		}
+		if err := peer.Start(listen); err != nil {
+			return nil, err
+		}
+		node.Peer = peer
+		for _, remote := range cfg.Peers {
+			if err := peer.Connect(remote); err != nil {
+				_ = peer.Close()
+				return nil, err
+			}
+		}
+	}
+
 	return node, nil
 }
 
-// ProduceBlocks seals n consecutive Fast Layer blocks (1 <= n <= 50) and
+// Close shuts down the optional P2P TCP listener and peer connections cleanly.
+func (n *DevnetNode) Close() error {
+	if n.Peer != nil {
+		return n.Peer.Close()
+	}
+	return nil
+}
+
+// P2PAddr returns the active TCP listen address, or "" if P2P is disabled.
+func (n *DevnetNode) P2PAddr() string {
+	if n.Peer == nil {
+		return ""
+	}
+	return n.Peer.Addr()
+}
+
+// PeerCount returns the number of currently connected P2P peers.
+func (n *DevnetNode) PeerCount() int {
+	if n.Peer == nil {
+		return 0
+	}
+	return n.Peer.PeerCount()
+}
+
+// syncLineageLocked records any newly finalized ratcheted epochs into Lineage
+// and exports their canonical .noe binaries to Disk if configured.
+func (n *DevnetNode) syncLineageLocked() {
+	for n.recordedEpochs < len(n.Chain.EpochHistory) {
+		sum := n.Chain.EpochHistory[n.recordedEpochs]
+		n.recordedEpochs++
+		if !sum.Ratcheted || sum.WinnerAddr == nil {
+			continue
+		}
+		newBrain := n.Chain.ActiveEpoch.Baseline
+		gas, _ := newBrain.Validate(n.Chain.Policy.Tier)
+		winnerName := sum.WinnerAddr.Short()
+		for name, kp := range n.Accounts {
+			if kp.Address == *sum.WinnerAddr {
+				winnerName = name
+				break
+			}
+		}
+		genIdx := len(n.Lineage)
+		n.Lineage = append(n.Lineage, BrainGeneration{
+			Generation:      genIdx,
+			Epoch:           sum.Epoch,
+			Name:            newBrain.Name,
+			Winner:          winnerName,
+			LossMicroNats:   sum.WinnerFullLoss,
+			BitsPerByte:     miner.MicroNatsToBitsPerByte(sum.WinnerFullLoss),
+			DeltaLMicroNats: sum.DeltaLMicroNats,
+			GasPerToken:     gas,
+			MemoryKiB:       float64(newBrain.Program.RegisterBytes()+newBrain.Weights.TotalBytes()) / 1024.0,
+			ArchHash:        newBrain.ArchHash().Hex(),
+			WeightRoot:      newBrain.WeightRoot().Hex(),
+			MintedNOE:       noetsToNOE(sum.MintedNoets),
+			Brain:           newBrain,
+		})
+		if n.Disk != nil {
+			_, _ = n.Disk.SaveBrainNOE(genIdx, newBrain)
+		}
+	}
+}
+
+// ProduceBlocks seals n consecutive Fast Layer blocks (1 <= n <= 50), persists
+// them to disk if DataDir is set, broadcasts them to connected P2P peers, and
 // records any newly ratcheted winning brain into the open Lineage registry.
 func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 	if count < 1 {
@@ -248,49 +384,31 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 	if count > 50 {
 		count = 50
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
 
 	produced := make([]*ledger.Block, 0, count)
 	for i := 0; i < count; i++ {
-		prevEpochs := len(n.Chain.EpochHistory)
+		n.mu.Lock()
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
 		blk, err := n.Chain.ProduceBlock(n.Proposer, ts)
 		if err != nil {
+			n.mu.Unlock()
 			return produced, err
 		}
-		produced = append(produced, blk)
-
-		// If an epoch just finalized and ratcheted, append new brain generation to Lineage
-		if len(n.Chain.EpochHistory) > prevEpochs {
-			sum := n.Chain.EpochHistory[len(n.Chain.EpochHistory)-1]
-			if sum.Ratcheted && sum.WinnerAddr != nil {
-				newBrain := n.Chain.ActiveEpoch.Baseline
-				gas, _ := newBrain.Validate(n.Chain.Policy.Tier)
-				winnerName := sum.WinnerAddr.Short()
-				for name, kp := range n.Accounts {
-					if kp.Address == *sum.WinnerAddr {
-						winnerName = name
-						break
-					}
-				}
-				n.Lineage = append(n.Lineage, BrainGeneration{
-					Generation:      len(n.Lineage),
-					Epoch:           sum.Epoch,
-					Name:            newBrain.Name,
-					Winner:          winnerName,
-					LossMicroNats:   sum.WinnerFullLoss,
-					BitsPerByte:     miner.MicroNatsToBitsPerByte(sum.WinnerFullLoss),
-					DeltaLMicroNats: sum.DeltaLMicroNats,
-					GasPerToken:     gas,
-					MemoryKiB:       float64(newBrain.Program.RegisterBytes()+newBrain.Weights.TotalBytes()) / 1024.0,
-					ArchHash:        newBrain.ArchHash().Hex(),
-					WeightRoot:      newBrain.WeightRoot().Hex(),
-					MintedNOE:       noetsToNOE(sum.MintedNoets),
-					Brain:           newBrain,
-				})
+		if n.Disk != nil {
+			if werr := n.Disk.AppendBlock(blk); werr != nil {
+				n.mu.Unlock()
+				return produced, werr
 			}
 		}
+		n.syncLineageLocked()
+		peer := n.Peer
+		n.mu.Unlock()
+
+		if peer != nil {
+			peer.MarkSeen(blk.Hash())
+			peer.BroadcastBlock(blk, nil)
+		}
+		produced = append(produced, blk)
 	}
 	return produced, nil
 }
