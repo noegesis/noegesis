@@ -717,6 +717,50 @@ func CompileHFLlamaToNOE(opts HFLlamaImportOptions) (*evalvm.Brain, error) {
 		wV := addTensor(tV)
 		wO := addTensor(tO)
 
+		// Optional Attention Q/K/V/O biases (critical for Qwen2 / Qwen2.5 accuracy!).
+		// K/V biases undergo the exact same GQA head-block expansion, and Q/K biases
+		// undergo the exact same Llama half-split RoPE permutation before OpRoPEQ16.
+		addVecBias := func(vals []float32) uint16 {
+			padded := padVecF32(vals, D, 0.0)
+			q16 := make([]int32, D)
+			for i, v := range padded {
+				q16[i] = quantizeQ16Float64(float64(v))
+			}
+			return addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Values: q16})
+		}
+		var hasQB, hasKB, hasVB, hasOB bool
+		var wQB, wKB, wVB, wOB uint16
+		if store.Has(pfx + ".self_attn.q_proj.bias") {
+			if _, qb, err := store.ReadFloat32(pfx + ".self_attn.q_proj.bias"); err == nil && len(qb) == qSh[0] {
+				qbPerm := permuteLlamaHalfSplitRoPERows(qb, qSh[0], 1, numHeads, headDim)
+				wQB = addVecBias(qbPerm)
+				hasQB = true
+			}
+		}
+		if store.Has(pfx + ".self_attn.k_proj.bias") {
+			if _, kb, err := store.ReadFloat32(pfx + ".self_attn.k_proj.bias"); err == nil && len(kb) == kSh[0] {
+				if kbExp, err := expandGQAByHeads(kb, kSh[0], 1, qSh[0], numKVHeads, headDim); err == nil {
+					kbPerm := permuteLlamaHalfSplitRoPERows(kbExp, qSh[0], 1, numHeads, headDim)
+					wKB = addVecBias(kbPerm)
+					hasKB = true
+				}
+			}
+		}
+		if store.Has(pfx + ".self_attn.v_proj.bias") {
+			if _, vb, err := store.ReadFloat32(pfx + ".self_attn.v_proj.bias"); err == nil && len(vb) == vSh[0] {
+				if vbExp, err := expandGQAByHeads(vb, vSh[0], 1, qSh[0], numKVHeads, headDim); err == nil {
+					wVB = addVecBias(vbExp)
+					hasVB = true
+				}
+			}
+		}
+		if store.Has(pfx + ".self_attn.o_proj.bias") {
+			if _, ob, err := store.ReadFloat32(pfx + ".self_attn.o_proj.bias"); err == nil && len(ob) == oSh[0] {
+				wOB = addVecBias(ob)
+				hasOB = true
+			}
+		}
+
 		_, postNormRaw, err := store.ReadFloat32(pfx + ".post_attention_layernorm.weight")
 		if err != nil {
 			return nil, err
@@ -756,14 +800,34 @@ func CompileHFLlamaToNOE(opts HFLlamaImportOptions) (*evalvm.Brain, error) {
 		insts = append(insts,
 			evalvm.Instruction{Op: evalvm.OpRMSNormQ16, Dst: 1, SrcA: 0, WeightID: wInNorm, MinQ16: epsQ16},
 			evalvm.Instruction{Op: opQ, Dst: 2, SrcA: 1, WeightID: wQ},
+		)
+		if hasQB {
+			insts = append(insts, evalvm.Instruction{Op: evalvm.OpAddBias, Dst: 2, WeightID: wQB})
+		}
+		insts = append(insts,
 			evalvm.Instruction{Op: evalvm.OpRoPEQ16, Dst: 2, SrcA: 2, WeightID: wRoPE},
 			evalvm.Instruction{Op: opK, Dst: 3, SrcA: 1, WeightID: wK},
+		)
+		if hasKB {
+			insts = append(insts, evalvm.Instruction{Op: evalvm.OpAddBias, Dst: 3, WeightID: wKB})
+		}
+		insts = append(insts,
 			evalvm.Instruction{Op: evalvm.OpRoPEQ16, Dst: 3, SrcA: 3, WeightID: wRoPE},
 			evalvm.Instruction{Op: evalvm.OpRingWrite, Dst: kRingReg, SrcA: 3},
 			evalvm.Instruction{Op: opV, Dst: 4, SrcA: 1, WeightID: wV},
+		)
+		if hasVB {
+			insts = append(insts, evalvm.Instruction{Op: evalvm.OpAddBias, Dst: 4, WeightID: wVB})
+		}
+		insts = append(insts,
 			evalvm.Instruction{Op: evalvm.OpRingWrite, Dst: vRingReg, SrcA: 4},
 			evalvm.Instruction{Op: evalvm.OpCausalAttnQ16, Dst: 5, SrcA: 2, SrcB: kRingReg, MinQ16: int32(vRingReg), MaxQ16: invSqrtHeadD, Shift: attnShift},
 			evalvm.Instruction{Op: opO, Dst: 5, SrcA: 5, WeightID: wO},
+		)
+		if hasOB {
+			insts = append(insts, evalvm.Instruction{Op: evalvm.OpAddBias, Dst: 5, WeightID: wOB})
+		}
+		insts = append(insts,
 			evalvm.Instruction{Op: evalvm.OpVecAdd, Dst: 0, SrcA: 0, SrcB: 5},
 			evalvm.Instruction{Op: evalvm.OpRMSNormQ16, Dst: 1, SrcA: 0, WeightID: wPostNorm, MinQ16: epsQ16},
 			evalvm.Instruction{Op: opGate, Dst: 6, SrcA: 1, WeightID: wGate},

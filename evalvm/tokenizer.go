@@ -353,8 +353,12 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 		}, nil
 	}
 
-	if uint32(len(tok.Vocab)) != brain.Program.VocabSize {
-		return nil, fmt.Errorf("%w: tokenizer vocab %d != brain vocab %d", ErrInvalidTokenizer, len(tok.Vocab), brain.Program.VocabSize)
+	// Allow GPU Tensor-Core padded embedding tables (e.g. Qwen2.5 151,665 tokenizer
+	// tokens inside a 151,936-row padded weight matrix): every emitted token ID is
+	// strictly < len(tok.Vocab) <= brain.Program.VocabSize, and padded rows still
+	// participate in the full softmax denominator so padding can never reduce loss.
+	if uint32(len(tok.Vocab)) > brain.Program.VocabSize {
+		return nil, fmt.Errorf("%w: tokenizer vocab %d > brain vocab %d", ErrInvalidTokenizer, len(tok.Vocab), brain.Program.VocabSize)
 	}
 
 	encoded := tok.EncodeGreedyLongest(rawExam)
