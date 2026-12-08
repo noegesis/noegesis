@@ -58,6 +58,27 @@ jobs:
       - name: Run Phase 0 closed-loop simulator CLI
         run: go run ./cmd/noegesis-sim
 
+      - name: Verify README Quick Start end-to-end (devnet node + wallet)
+        run: |
+          go build -o /tmp/noegesis-node ./cmd/noegesis-node
+          go build -o /tmp/noegesis-wallet ./cmd/noegesis-wallet
+          /tmp/noegesis-node -network devnet -addr 127.0.0.1:18090 -data-dir /tmp/qs-devnet >/tmp/qs-node.log 2>&1 &
+          NODE_PID=$!
+          trap 'kill $NODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-wallet.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/qs-node.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18090/api/status >/dev/null; then break; fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:18090/api/status | grep -q '"network":"devnet"'
+          # Verify published Quick Start wallet path (keygen -> address -> balance)
+          /tmp/noegesis-wallet keygen -out /tmp/qs-wallet.json
+          /tmp/noegesis-wallet address -wallet /tmp/qs-wallet.json
+          /tmp/noegesis-wallet balance -node http://127.0.0.1:18090 -wallet /tmp/qs-wallet.json
+          # Verify main auto-persisted node-identity.json path (target v0.9.1)
+          test -f /tmp/qs-devnet/node-identity.json
+          /tmp/noegesis-wallet address -wallet /tmp/qs-devnet/node-identity.json
+          /tmp/noegesis-wallet balance -node http://127.0.0.1:18090 -wallet /tmp/qs-devnet/node-identity.json
+
       - name: Verify cross-architecture builds
         if: matrix.cross_build
         run: |

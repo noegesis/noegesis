@@ -1,7 +1,10 @@
 # Noegesis Public Testnet & Fair-Launch Operator Guide
 # 智生（Noegesis）公开测试网与全球节点接入指南
 
-This guide explains how any independent operator, miner, or AI agent can verify official `v0.4.0+` binaries, participate in a **Fair-Launch Genesis Ceremony** (`TotalGenesis = 0 NOE`), join the P2P/PEX mesh, and start mining or serving pure-integer inference with **`0 NOE`**.
+> **Current Public Seed Status (`v0.9.x` — Phase D Not Yet Open)**:  
+> **Public inbound TCP seed nodes are NOT yet deployed** (`seed1.noegesis.com` and `seed2.noegesis.com` do not currently resolve). The commands in Section 3 below are an **operator runbook for self-hosted/private clusters** and the upcoming Phase D Edge-only public testnet—once public seed hosts go live, their real IP/DNS addresses, operator identities, and node counts will be published here. All testnet `NOE` have **zero value** and will be **wiped before mainnet**.
+
+This guide explains how any independent operator, miner, or AI agent can verify official binaries, participate in a **Fair-Launch Genesis Ceremony** (`TotalGenesis = 0 NOE`), run a self-hosted P2P/PEX mesh (or join the Phase D public testnet once seeds open), and start mining or serving pure-integer inference with **`0 NOE`**.
 
 ---
 
@@ -63,14 +66,15 @@ All nodes booted with `-genesis-file genesis.json` (or identical `-genesis-ancho
   -p2p-addr 0.0.0.0:9090 \
   -data-dir ./noegesis-testnet-data
 
-# Operator B (Joins via static peer or DNS Seeds — PEX auto-discovers other peers!)
+# Operator B (Joins Operator A's self-hosted seed — PEX auto-discovers other peers!)
+# Note: seed1.noegesis.com does NOT resolve until Phase D public TCP seeds are deployed;
+# omit -dns-seeds when connecting to your own local/private seed IP.
 ./noegesis-node \
   -genesis-file genesis.json \
   -node-id miner-ap-1 \
   -addr 127.0.0.1:8090 \
   -p2p-addr 0.0.0.0:9090 \
-  -peers <seed-ip>:9090 \
-  -dns-seeds seed1.noegesis.com \
+  -peers <your-seed-ip>:9090 \
   -data-dir ./noegesis-testnet-data
 ```
 

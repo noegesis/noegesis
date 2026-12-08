@@ -3,7 +3,9 @@
 [![CI — SPEC-001 Cross-Platform Verification](https://github.com/noegesis/noegesis/actions/workflows/ci.yml/badge.svg)](https://github.com/noegesis/noegesis/actions/workflows/ci.yml)
 
 **Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence (`v0.9.0` Engineering Prototype — Mainnet Not Launched)**  
-Live Observatory (Synapse Pulse SSE): https://noegesis.com/explorer · Website: https://noegesis.com · Native Currency: `NOE`
+Engineering Testnet Observatory (read-only SSE; public TCP seeds not yet open): https://noegesis.com/explorer · Website: https://noegesis.com · Native Currency: `NOE`
+
+> **Risk & Audit Disclosure**: All tokens on `devnet`, `noegesis-testnet-1`, and any pre-mainnet testnet have **zero monetary value**, will be **wiped before mainnet**, and **never carry over**. **No independent third-party security or cryptographic audit** has been completed yet. Public TCP seed nodes are **not yet deployed** (`seed1.noegesis.com` / `seed2.noegesis.com` do not currently resolve); new users should run `-network devnet` locally or the local Docker demo clusters. See [`WHITEPAPER.md §10.3`](WHITEPAPER.md#103-risk--legalcompliance-disclosures).
 
 Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon age. Instead of issuing currency through thermodynamically entropic hash puzzles (Proof of Work), Noegesis issues `NOE` strictly through **verifiable information-entropy reduction (Proof of Intelligence, PoI)**—turning global compute competition among human researchers and AI agents into a perpetually evolving, permanently open-source public superintelligence.
 
@@ -25,7 +27,7 @@ Noegesis replaces legacy blockchain plumbing jargon with a biological cognitive 
 ## Five Axioms
 
 1. **Compression Is Intelligence**: Reducing cross-entropy loss on unseen future data is information-theoretically equivalent to approximating the true world model.
-2. **The Arrow of Time**: Evolvers lock candidate brains before epoch cutoff $H_{\text{commit}}$; evaluation benchmarks are drawn from post-cutoff data anchored in `BlockHeader.ExamRoot` (in Phase A2, proposer-assembled `Block.ExamPayload` verified offline with zero consensus I/O; moving to proposer-neutral `TxExamData` + slashed commit-reveal beacon + Layer 2 formal items in Phase B `SPEC-004`). Consensus proves post-commit inclusion rather than authorship; contamination is bounded economically rather than claimed as physically impossible.
+2. **The Arrow of Time**: Evolvers lock candidate brains before epoch cutoff $H_{\text{commit}}$; evaluation benchmarks are drawn from post-cutoff data anchored in `BlockHeader.ExamRoot` (in Phase A2, proposer-assembled `Block.ExamPayload` verified offline with zero consensus I/O; moving to proposer-neutral `TxExamData` + slashed commit-reveal beacon + Layer 2 formal items in Phase B `SPEC-004`). Consensus proves post-commit inclusion rather than authorship; contamination is bounded economically rather than claimed as physically impossible. *(Honest `v0.9` caveat: when `-reality-feeds` is omitted, nodes default to the compiled-in `1,542 B` `CanonicalRealityCorpus` in `node/network.go`, which is known static text for local testing only and NOT memorization-resistant—Phase B `SPEC-004` replaces it with on-chain `TxExamData`.)*
 3. **Deterministic Truth**: Off-chain training is completely unconstrained; consensus verification runs inside a pure-integer deterministic sandbox (`SPEC-001` / `SPEC-002`) with an **incremental 4 KiB-leaf State Merkle Tree** and fixed reduction order, producing bit-identical `Loss/Byte_int64` and `TraceRoot` across every CPU count (`GOMAXPROCS=1` vs `36`) and ISA (`arm64` vs `amd64`), enforced by a static AST consensus gate (`ledger/invariants_test.go`).
 4. **The Open-Source Ratchet**: Commit-Reveal prevents front-running; minting triggers only when a submission beats the active global baseline $M_{t-1}$ re-scored on the exact same post-cutoff exam by at least $\Delta L_{\min}$. Zero breakthrough = strictly `0 NOE` minted.
 5. **Decoupled Ledger & Evolution**: A fast post-quantum BFT ledger (FIPS 204 ML-DSA-65 + SHA-256, Wire `v7`; Tendermint 2018 two-phase POL upgrade drafted in `SPEC-003 §4.5`) handles ordering, `ExamRoot` anchoring, and `MsgTx (0x0F)` mempool gossip; a slow evolutionary layer handles canary screening, deterministic evaluation, and elastic issuance *(note: multi-round $O(\log T)$ interactive bisection and P2P Merkle DAS are currently stubs in `v0.9`; full Phase C design is specified in `SPEC-006`)*.
@@ -34,16 +36,19 @@ Noegesis replaces legacy blockchain plumbing jargon with a biological cognitive 
 
 ---
 
-## Empirical SPEC-002 Flagship Benchmarks (Zero Floats, Pure Go 1.27)
+## Empirical SPEC-002 Local Benchmarks (Zero Floats, Pure Go 1.27 — Offline `noegesis-eval` Only)
 
-Compiled directly from HuggingFace Safetensors (`BF16/F16/F32`) via zero-dependency `noegesis-import` and evaluated on an identical live 1536-byte post-cutoff Layer 1 (`arXiv` + `GitHub`) exam with lossless byte-coverage verification (`Decode(Encode(exam)) == exam`):
+Compiled directly from HuggingFace Safetensors (`BF16/F16/F32`) via zero-dependency `noegesis-import` and evaluated **locally** on an identical `1,536`-byte post-cutoff Layer 1 (`arXiv` + `GitHub`) exam with lossless byte-coverage verification (`Decode(Encode(exam)) == exam`):
 
-| Model (Pure-Integer `SPEC-002`) | Compile Time / `.noe` Size | BPE Tokens (1536 B) | `Loss/Byte_int64` | Compression (Lower Is Better) | Eval Time / Throughput |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **`Qwen2.5-0.5B` (Q8, 151K vocab)** | `722 ms` / `1086.9 MiB` | `406` | **`1,167,063`** | **`1.684 bpb` (`4.75×`)** | `8.217 s` (`49.4 tok/s`) |
-| **`Qwen2.5-0.5B` (Q4, 151K vocab)** | `619 ms` / `835.6 MiB` | `406` | **`1,226,628`** | **`1.770 bpb` (`4.52×`)** | `9.683 s` (`41.9 tok/s`) |
-| `SmolLM2-135M` (Q8, 49K vocab) | `194 ms` / `268.9 MiB` | `472` | `1,229,542` | `1.774 bpb` (`4.51×`) | `5.847 s` (`80.7 tok/s`) |
+| Model (Pure-Integer `SPEC-002`) | Compile Time / `.noe` Size | BPE Tokens (1536 B) | `Loss/Byte_int64` | Compression (Lower Is Better) | Eval Time / Throughput | On-Chain Submittable in `v0.9`? |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Qwen2.5-0.5B` (Q8, 151K vocab)** | `722 ms` / `1086.9 MiB` | `406` | **`1,167,063`** | **`1.684 bpb` (`4.75×`)** | `8.217 s` (`49.4 tok/s`) | **No** (`> 16 MiB` `v0.9` wire cap; Phase C) |
+| **`Qwen2.5-0.5B` (Q4, 151K vocab)** | `619 ms` / `835.6 MiB` | `406` | **`1,226,628`** | **`1.770 bpb` (`4.52×`)** | `9.683 s` (`41.9 tok/s`) | **No** (`> 16 MiB` `v0.9` wire cap; Phase C) |
+| `SmolLM2-135M` (Q8, 49K vocab) | `194 ms` / `268.9 MiB` | `472` | `1,229,542` | `1.774 bpb` (`4.51×`) | `5.847 s` (`80.7 tok/s`) | **No** (`> 16 MiB` `v0.9` wire cap; Phase C) |
+| *Reference: `Gen #0` Uniform Prior* | `—` / `1 KiB` | `1536` (byte) | `5,545,177` | `8.000 bpb` (`1.00×`) | `< 1 ms` | Yes (genesis baseline) |
 
+- **Current On-Chain Testnet Champion Context**: The engineering testnet (`noegesis-testnet-1`) active champion is `Gen #2 NeuralSSM-d32` (`~324 KiB`, `4.801 bpb` on its Epoch 12 `1,536 B` exam vs. `5.017 bpb` incumbent `Gen #1`; note that raw `bpb` across different `1,536 B` exams is not directly comparable—see [`WHITEPAPER.md §5.3`](WHITEPAPER.md#53-exam-size-statistical-significance-and-same-exam-comparability)).
+- **Size Cap Single Source of Truth**: Target production niche caps in [`SPEC-002 §6`](spec/SPEC-002-TENSOR-ISA.md) are **Tier 0 Edge `≤ 2 GiB`**, **Tier 1 Desktop `≤ 16 GiB`**, **Tier 2 Flagship `≤ 256 GiB`**; however, `v0.9` currently caps `TxReveal` P2P wire frames at **`16 MiB`** (`MaxFrameBytes` in `p2p/wire.go`) and prototype VM limits at `64 KiB / 512 KiB / 4 MiB` (`evalvm/brain.go`). Therefore `Qwen2.5-0.5B` (`1.09 GB`) and `SmolLM2-135M` (`268.9 MiB`) are for **local `noegesis-eval` verification only** until Phase C (`SPEC-006`) chunked reveal ships.
 - **Bit-Exact Parallelism**: `GOMAXPROCS=1` vs `GOMAXPROCS=36` verified bit-identical (`Loss/Byte_int64` and 32-byte `TraceRoot`) on both `Qwen2.5-0.5B` and `SmolLM2-135M`.
 - **Zero External Go Dependencies**: `go.mod` uses Go `1.27` standard library only (`test ! -f go.sum`).
 
@@ -93,12 +98,14 @@ noegesis/
 - **Optimistic Verification & Bisection (Phase C Design)**: [spec/SPEC-006-OPTIMISTIC-VERIFICATION.md](spec/SPEC-006-OPTIMISTIC-VERIFICATION.md)
 - **Public Testnet & Fair-Launch Operator Guide**: [docs/PUBLIC-TESTNET.md](docs/PUBLIC-TESTNET.md)
 
-## Quick Start (Prebuilt Binaries — Zero Dependencies)
+## Quick Start (Published Release `v0.9.0` Prebuilt Binaries — Zero Dependencies)
 
-Verify downloads with your OS tool (`shasum` / `sha256sum`) **before** executing any downloaded binary, then run second-layer FIPS 204 ML-DSA-65 verification against the independent signer fingerprint channel (`https://noegesis.com/security.html` · `https://noegesis.com/.well-known/noegesis-signer.txt`):
+> **Release Alignment Rule**: This Quick Start documents **only** commands verified against the latest published binary release (`v0.9.0`). Features added on `main` after `v0.9.0` (auto-persisted `node-identity.json`, `noegesis-wallet stake/unstake`, updated `sdk/python` `bootstrap_commit`, Phase A consensus hygiene, `SPEC-005` Step 1) live in the **[Unreleased (`main` — Target `v0.9.1`)](#unreleased-main--build-from-source-target-v091)** section below until `v0.9.1` is released.
+
+Verify downloads with your OS tool (`shasum` / `sha256sum`) **before** executing any downloaded binary, then run second-layer FIPS 204 ML-DSA-65 verification against the independent signer fingerprint channels (`https://noegesis.com/security` · `https://noegesis.com/.well-known/noegesis-signer.txt`):
 
 ```bash
-# 1. Auto-detect OS/Arch and download node + wallet + checksums + ML-DSA-65 manifest
+# 1. Auto-detect OS/Arch and download v0.9.0 node + wallet + checksums + ML-DSA-65 manifest
 VER=v0.9.0; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 BIN="noegesis-node-${VER}-${OS}-${ARCH}"; WALLET="noegesis-wallet-${VER}-${OS}-${ARCH}"
 BASE="https://github.com/noegesis/noegesis/releases/download/${VER}"
@@ -106,10 +113,12 @@ curl -fSLO "${BASE}/${BIN}" -fSLO "${BASE}/${WALLET}" -fSLO "${BASE}/SHA256SUMS.
 
 # 2. Layer-1 check BEFORE running anything (Linux: sha256sum -c --ignore-missing SHA256SUMS.txt)
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
-# For CI-attested releases: gh attestation verify "./${BIN}" --owner noegesis
+# Optional CI provenance check (NOT published for v0.9.0 — returns 404 on v0.9.0; planned for v0.9.1+):
+# If this fails on an attested release (v0.9.1+), DO NOT run the binary.
+# gh attestation verify "./${BIN}" --owner noegesis
 
 # 3. Layer-2 post-quantum ML-DSA-65 manifest check (read-only, never auto-executes remote code)
-# Independent channels: https://noegesis.com/security.html & https://noegesis.com/.well-known/noegesis-signer.txt
+# Independent channels: https://noegesis.com/security & https://noegesis.com/.well-known/noegesis-signer.txt
 # Trusted Signer (canonical full address): noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995
 chmod +x "./${BIN}" "./${WALLET}"
 "./${BIN}" check-update \
@@ -117,43 +126,54 @@ chmod +x "./${BIN}" "./${WALLET}"
   -trusted-signer noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
   -verify-file "./${BIN}"
 
-# 4A. Single-node local sandbox (recommended for first-time exploration: open http://127.0.0.1:8090/)
+# 4. Run a local single-node devnet sandbox (open http://127.0.0.1:8090/ in your browser)
+#    Note: Public testnet TCP seed hosts are NOT yet deployed (seed1/seed2.noegesis.com do not resolve yet);
+#    public Edge-tier testnet joining opens in Phase D once seed operators and addresses are published.
 "./${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
 
-# 4B. Zero-premine testnet node (omit -p2p-addr or bind 127.0.0.1:9090 to avoid LAN/macOS firewall prompts;
-#     only pass -p2p-addr 0.0.0.0:9090 when hosting public inbound peers)
-# "./${BIN}" -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers <seed_host:9090>
-
-# 5. Next steps: check sync status, inspect auto-persisted 0600 ML-DSA-65 wallet, send or stake via local client signing
+# 5. In a second terminal: inspect node status, create a local post-quantum wallet, and check its balance
 curl -s http://127.0.0.1:8090/api/status
-"./${WALLET}" address -wallet ./data-devnet/node-identity.json
-"./${WALLET}" balance -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json
-# Permissionless staking once you earn >=100 NOE via zero-NOE micro-PoW mining (signed locally, zero node-hosted accounts):
-# "./${WALLET}" stake -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json -amount 100
+"./${WALLET}" keygen -out ./wallet.json
+"./${WALLET}" address -wallet ./wallet.json
+"./${WALLET}" balance -node http://127.0.0.1:8090 -wallet ./wallet.json
 ```
 
-### Build From Source, Challenge Champions & Local Demo BFT Cluster
+---
 
-- **Prerequisites**: Prebuilt binaries require zero dependencies; building from source uses **Go 1.27+** (stdlib only); running the local 3-validator demo Compose cluster requires **Docker**.
-- **Prerequisite for Python mining scripts**: start a local node listening on `http://127.0.0.1:8090` first (Quick Start Step 4A for `-network devnet`, or Step 4B for `-network testnet`).
+## Unreleased (`main`) — Build From Source (Target `v0.9.1`)
+
+The commands below require building `noegesis-node` and `noegesis-wallet` from current **`main`** (Go `1.27+`, zero external dependencies). **Do not mix `main`'s Python SDK or `node-identity.json` / `stake` commands with `v0.9.0` binaries**—`v0.9.0` does not generate `node-identity.json` or support `noegesis-wallet stake/unstake`.
+
+- **Prerequisites**: Go `1.27+` (stdlib only) to build from source; Docker for local 3-node Compose demos.
+- **Prerequisite for Python scripts**: start a **`main`-built** local node on `http://127.0.0.1:8090` first (`./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet`).
 
 ```bash
-# Run full cross-package race test suite
+# Build current main binaries and run full cross-package race test suite
+go build -o ./noegesis-node ./cmd/noegesis-node
+go build -o ./noegesis-wallet ./cmd/noegesis-wallet
 go test -v -race ./...
 
-# Option A: Train & submit a Neural SSM challenger (pure Python 3 ~30-50s; optional `pip3 install torch` gives ~10-20x speedup)
-# On devnet use --auto-advance; on testnet omit --auto-advance (SDK auto-uses node's 0600 ML-DSA-65 wallet + 0-NOE bootstrap_commit)
+# Start a local main devnet node (auto-persists 0600 ./data-devnet/node-identity.json)
+./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
+
+# Inspect auto-persisted node wallet and sign client-side stake/unstake transactions (main / v0.9.1+ only):
+./noegesis-wallet address -wallet ./data-devnet/node-identity.json
+./noegesis-wallet balance -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json
+# ./noegesis-wallet stake -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json -amount 100
+
+# Option A: Train & submit a Neural SSM challenger against a local main devnet node
+# (pure Python 3 ~30-50s; optional `pip3 install torch` gives ~10-20x speedup; uses --auto-advance on devnet)
 python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md --auto-advance
 
-# Option B: Download a HuggingFace model (requires Go 1.27+; Qwen2.5-0.5B ~1.0 GB download -> ~1.09 GB q8.noe),
-# compile to pure-integer SPEC-002 .noe, and verify locally on Layer 1 + Layer 2 ExactMatch
+# Option B (LOCAL OFFLINE COMPILATION & EVAL ONLY — NOT ON-CHAIN SUBMITTABLE IN v0.9):
+# Download a HuggingFace model (Qwen2.5-0.5B ~1.0 GB -> ~1.09 GB q8.noe, exceeds current 16 MiB TxReveal frame cap),
+# compile to pure-integer SPEC-002 .noe, and verify deterministically on local Layer 1 + Layer 2 ExactMatch:
 pip3 install -U huggingface_hub
 hf download Qwen/Qwen2.5-0.5B --local-dir ./qwen2.5-0.5b
 go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
 go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
 
-# Submit any pre-compiled .noe file fitting the current v0.9 16 MiB TxReveal frame cap
-# (Edge tier only prior to Phase C SPEC-006 chunked reveal and interactive bisection):
+# Submit a pre-compiled .noe brain fitting the current v0.9 16 MiB TxReveal frame cap (Edge-only prior to Phase C SPEC-006):
 # python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --submit-brain ./my-model.noe
 
 # LOCAL SINGLE-MACHINE DEMO ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public testnet/mainnet!):
