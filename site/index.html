@@ -33,49 +33,93 @@
         <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
         <button id="lang-en" class="btn-ctrl" type="button">EN</button>
         <button id="theme-toggle" class="btn-ctrl" type="button" title="Toggle theme">◐</button>
+        <button id="mobile-menu-btn" class="btn-ctrl mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer">☰ 导航</button>
       </div>
     </div>
+    <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
+      <a href="#start-here" data-i18n="nav_start">我是谁</a>
+      <a href="#playground" data-i18n="nav_play">现场体验</a>
+      <a href="explorer.html" data-i18n="nav_exp">进化观测台</a>
+      <a href="#mechanism" data-i18n="nav_mech">核心机制</a>
+      <a href="#genesis" data-i18n="nav_genesis">快速接入</a>
+      <a href="security.html">验签安全</a>
+      <a href="#faq" data-i18n="nav_faq">问答与边界</a>
+    </nav>
   </header>
 
   <main id="top">
     <!-- HERO -->
     <section class="hero">
-      <div class="hero-meta" data-i18n="hero_meta">NOEGESIS.COM · v0.2.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE</div>
-      <h1 data-i18n="hero_title">Noegesis（智生）：点对点永续进化的超级智能</h1>
-      <p class="hero-subtitle" data-i18n="hero_subtitle">不靠热力学增熵铸币，而靠可验证的信息熵减，把全球算力竞争转化为永不闭源、永远进化的公共超级智能。</p>
+      <div class="hero-meta" data-i18n="hero_meta">NOEGESIS.COM · v0.9.0 · 开源 AI 竞赛协议 · 零预挖</div>
+      <h1 data-i18n="hero_title">Noegesis（智生）：点对点永续进化的开源 AI 网络</h1>
+      <p class="hero-subtitle" data-i18n="hero_subtitle">一句话看懂：全球开发者与研究者比赛训练更好的开源 AI——谁在「先交卷、后出题」的未知新考卷上把模型变得更聪明，谁就拿 NOE 奖励，且胜出模型永远免费公开。</p>
 
       <div class="hero-actions">
-        <a class="btn-cta primary" href="#playground" data-i18n="cta_play">现场运行活体大脑 ↓</a>
-        <a class="btn-cta" href="explorer.html" data-i18n="cta_exp">超级智能进化观测台 →</a>
-        <a class="btn-cta" href="#genesis" data-i18n="cta_join">3 步创世接入（第一枚 NOE）</a>
+        <a class="btn-cta primary" href="#genesis" data-i18n="cta_join">3 步快速参与 / 运行节点 ↓</a>
+        <a class="btn-cta" href="explorer.html" data-i18n="cta_exp">查看实时进化观测台 →</a>
+        <a class="btn-cta" href="#playground" data-i18n="cta_play">现场试跑开源模型 ↓</a>
         <a class="btn-cta" href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener" data-i18n="cta_wp">完整中英白皮书 ↗</a>
       </div>
 
       <div class="hero-facts">
-        <div class="fact">
-          <div class="fact-k" data-i18n="fact1_k">共识证明</div>
-          <div class="fact-v">Proof of Intelligence</div>
+        <div class="fact" title="Proof of Intelligence (PoI)：以可验证的压缩率提升取代比特币式哈希耗电">
+          <div class="fact-k" data-i18n="fact1_k">怎么产生奖励</div>
+          <div class="fact-v" data-i18n="fact1_v">让开源 AI 变聪明</div>
         </div>
-        <div class="fact">
-          <div class="fact-k" data-i18n="fact2_k">验收确定性</div>
-          <div class="fact-v">SPEC-001/002 · Int64</div>
+        <div class="fact" title="SPEC-001/002 纯整数虚拟机：零浮点漂移，先锁模型后出考卷">
+          <div class="fact-k" data-i18n="fact2_k">怎么防止作弊</div>
+          <div class="fact-v" data-i18n="fact2_v">先交卷后出题 · 纯整数验收</div>
         </div>
-        <div class="fact">
-          <div class="fact-k" data-i18n="fact3_k">抗量子原语</div>
-          <div class="fact-v">ML-DSA-65 + SHA-256</div>
+        <div class="fact" title="TotalGenesis = 0 NOE，每纪元保留 8 席 0 币微 PoW 免费参赛槽">
+          <div class="fact-k" data-i18n="fact3_k">新手门槛</div>
+          <div class="fact-v" data-i18n="fact3_v">0 预挖 · 0 币可参赛</div>
         </div>
-        <div class="fact">
-          <div class="fact-k" data-i18n="fact4_k">渐近硬顶</div>
-          <div class="fact-v">21M NOE · 0 Premine</div>
+        <div class="fact" title="开源棘轮：每次领奖必须公开完整模型，成为全人类下一轮免费起跑线">
+          <div class="fact-k" data-i18n="fact4_k">模型归属</div>
+          <div class="fact-v" data-i18n="fact4_v">胜出即永久免费开源</div>
         </div>
       </div>
+
+      <!-- AUDIENCE TRIAGE: WHO AM I -> WHAT DO I DO? -->
+      <div id="start-here" class="triage-grid">
+        <div class="triage-card">
+          <strong style="font-family:var(--mono);font-size:0.74rem;color:var(--accent);" data-i18n="tri1_tag">① 只想先看看（手机 / 浏览器）</strong>
+          <h3 data-i18n="tri1_title">零安装观察 &amp; 手机一键验真</h3>
+          <p data-i18n="tri1_desc">在浏览器直接试跑线上测试网最新演进的开源模型，或点「一键验真」在手机本地校验哈希；实时观看测试网出题与进化曲线。</p>
+          <div class="triage-meta" data-i18n="tri1_meta">设备：任意手机或电脑 · 无需安装 · 注：跑完整节点/训练需电脑</div>
+          <a class="btn-cta" href="#playground" data-i18n="tri1_btn">试跑并一键验真 ↓</a>
+        </div>
+        <div class="triage-card">
+          <strong style="font-family:var(--mono);font-size:0.74rem;color:var(--accent);" data-i18n="tri2_tag">② 有电脑想跑节点（macOS / Linux）</strong>
+          <h3 data-i18n="tri2_title">1 分钟运行节点 + 本地钱包</h3>
+          <p data-i18n="tri2_desc">下载零依赖静态二进制，系统验签后启动本地节点并自动生成 0600 抗量子钱包；本地单机立即可用 Studio 界面体验完整流程。</p>
+          <div class="triage-meta" data-i18n="tri2_meta">设备：普通笔记本即可（无需显卡） · 收获：独立验真与本地推理</div>
+          <a class="btn-cta" href="#genesis" data-i18n="tri2_btn">查看 3 步运行命令 ↓</a>
+        </div>
+        <div class="triage-card highlight">
+          <strong style="font-family:var(--mono);font-size:0.74rem;color:var(--accent);" data-i18n="tri3_tag">③ 有电脑/显卡想参赛赚 NOE</strong>
+          <h3 data-i18n="tri3_title">0 持币挑战当前冠军，赢取 NOE</h3>
+          <p data-i18n="tri3_desc">免费下载当前冠军模型，用 Python/PyTorch 改进或导入开源模型提交挑战；在未知新考卷上击败旧冠军即可铸造 NOE。</p>
+          <div class="triage-meta" data-i18n="tri3_meta">设备：CPU 可起步，有 GPU 快 10–20× · 收获：突破即获 NOE 铸币</div>
+          <a class="btn-cta primary" href="explorer.html#join" data-i18n="tri3_btn">进入参赛指南 →</a>
+        </div>
+      </div>
+
+      <details class="drawer-box" style="margin-top:1.1rem;">
+        <summary data-i18n="gloss_summary">看不懂专业词？点此展开 1 分钟白话名词对照表（bpb / 开源棘轮 / 节点 / 免费槽）</summary>
+        <div class="glossary-grid" id="glossary-grid"></div>
+      </details>
     </section>
 
     <!-- LIVE IN-BROWSER SPEC-001 BRAIN PLAYGROUND -->
     <section id="playground">
-      <div class="sec-num" data-i18n="s_play_num">LIVE · In-Browser SPEC-001 Pure-Integer Playground</div>
-      <h2 data-i18n="s_play_title">零安装现场体验：直接运行开源棘轮演进出的 4 代真实 .noe 大脑</h2>
+      <div class="sec-num" data-i18n="s_play_num">LIVE · 与线上测试网同步的真实 .noe 开源基座试跑</div>
+      <h2 data-i18n="s_play_title">零安装现场体验：直接运行线上测试网演进出的 3 代真实 .noe 模型</h2>
       <p class="lead" data-i18n="s_play_lead"></p>
+
+      <div class="notice-box" id="play-honest-note" data-i18n="play_honest_note">
+        <strong>诚实说明（避免误解）：</strong>这里运行的是早期阶段 <strong>257–321 KiB 的字节级压缩基座</strong>（以英文论文/代码语料训练），<strong>不是聊天对话大模型</strong>，也不会回答你的问题。输入英文能直观看到逐字节预测从红变绿；如果输入中文，字节得分会比随机更差——这正是协议公开等你用更强模型来击败它、赢取 NOE 的机会！
+      </div>
 
       <div class="play-panel">
         <div class="play-gens" id="play-gens" role="tablist"></div>
@@ -85,13 +129,15 @@
           <button id="play-run" class="btn-ctrl active" type="button" data-i18n="play_run">纯整数推理</button>
         </div>
 
+        <div id="play-nonascii-hint" class="notice-box info" hidden></div>
+
         <div class="play-presets">
-          <span class="play-preset-lbl" data-i18n="play_presets_lbl">快捷测试句：</span>
+          <span class="play-preset-lbl" data-i18n="play_presets_lbl">推荐英文测试句：</span>
           <button class="btn-ctrl play-preset" type="button" data-prompt="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.">Whitepaper</button>
           <button class="btn-ctrl play-preset" type="button" data-prompt="Verification runs bit-identically across arm64, amd64, and riscv64 with zero floats.">SPEC-001</button>
           <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
-          <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">一键轻神经元验真 (手机可跑)</button>
-          <a id="play-download" class="btn-ctrl" href="brains/gen3.noe" download="noegesis-gen3.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
+          <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">手机/浏览器一键验真</button>
+          <a id="play-download" class="btn-ctrl" href="brains/gen2.noe" download="noegesis-gen2.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
         </div>
 
         <div id="play-audit-box" class="audit-receipt" hidden></div>
@@ -301,35 +347,16 @@ chmod +x "./${BIN}" "./${WALLET}"
       </div>
     </section>
 
-    <!-- 04. VERIFIED CODE (v0.2.0) -->
+    <!-- 04. VERIFIED CODE & LIVE SAME-EXAM EVOLUTION -->
     <section id="prototype">
-      <div class="sec-num" data-i18n="s9_num">04 · Running Code &amp; Empirical Verification (v0.2.0)</div>
-      <h2 data-i18n="s9_title">零外部依赖 Go 1.27 原型、自主 RSI 与市场悬赏</h2>
+      <div class="sec-num" data-i18n="s9_num">04 · Running Code &amp; Live Testnet Same-Exam Evolution</div>
+      <h2 data-i18n="s9_title">零外部依赖 Go 1.27 实现与线上测试网同卷进化实录</h2>
       <p class="lead" data-i18n="s9_lead"></p>
 
       <div class="proto-grid" id="proto-grid"></div>
 
       <div class="diagram-box" style="margin-top:1.15rem;">
-        <svg viewBox="0 0 880 185" width="100%" role="img" aria-label="Verified Real-Corpus Open-Source Ratchet Curve">
-          <line x1="78" y1="30" x2="810" y2="30" stroke="var(--border)" stroke-dasharray="3 3" />
-          <line x1="78" y1="68" x2="810" y2="68" stroke="var(--border)" stroke-dasharray="3 3" />
-          <line x1="78" y1="106" x2="810" y2="106" stroke="var(--border)" stroke-dasharray="3 3" />
-          <line x1="78" y1="144" x2="810" y2="144" stroke="var(--border)" stroke-dasharray="3 3" />
-          <text x="68" y="34" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">8.0 bpb</text>
-          <text x="68" y="72" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">6.5 bpb</text>
-          <text x="68" y="110" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">5.0 bpb</text>
-          <text x="68" y="148" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">3.5 bpb</text>
-          <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="120,30 445,105 770,120" />
-          <circle cx="120" cy="30" r="5" fill="var(--accent)" />
-          <circle cx="445" cy="105" r="5" fill="var(--accent)" />
-          <circle cx="770" cy="120" r="6" fill="var(--accent)" />
-          <text x="120" y="18" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--ink)">Gen 0: 8.000 bpb</text>
-          <text x="120" y="168" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">ByteM0-Uniform (2 KiB)</text>
-          <text x="445" y="128" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--ink)">Gen 1: 5.022 bpb (+2.06M μnat)</text>
-          <text x="445" y="168" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">PythonSDK-KneserNey (258 KiB)</text>
-          <text x="770" y="102" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--accent)">Gen 2: 4.433 bpb (1.80x)</text>
-          <text x="770" y="168" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">PythonSSM-Residual (324 KiB)</text>
-        </svg>
+        <div id="proto-curve-svg"></div>
         <div class="diagram-caption" data-i18n="proto_curve_cap"></div>
       </div>
     </section>

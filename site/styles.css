@@ -1069,9 +1069,124 @@ footer a:hover {
   text-decoration: underline;
 }
 
+/* Triage & Plain-Language Notices */
+.triage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+
+.triage-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.triage-card.highlight {
+  border-color: var(--accent);
+}
+
+.triage-card h3 {
+  margin: 0;
+  font-size: 1.02rem;
+}
+
+.triage-card p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--ink-muted);
+  line-height: 1.58;
+}
+
+.triage-meta {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--ink-faint);
+  margin-top: 0.2rem;
+}
+
+.triage-card .btn-cta {
+  margin-top: auto;
+  justify-content: center;
+  padding: 0.45rem 0.75rem;
+  font-size: 0.78rem;
+}
+
+.notice-box {
+  background: var(--amber-soft);
+  border: 1px solid var(--amber);
+  color: var(--ink);
+  border-radius: var(--radius);
+  padding: 0.75rem 0.95rem;
+  font-size: 0.86rem;
+  line-height: 1.6;
+  margin-bottom: 0.9rem;
+}
+
+.notice-box.info {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.glossary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.75rem;
+  margin-top: 0.8rem;
+}
+
+.glossary-item {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.7rem 0.85rem;
+  font-size: 0.85rem;
+  line-height: 1.55;
+}
+
+.glossary-item strong {
+  font-family: var(--mono);
+  color: var(--accent);
+  display: block;
+  margin-bottom: 0.18rem;
+}
+
+/* Mobile Navigation Drawer */
+.mobile-menu-btn {
+  display: none;
+}
+
+.mobile-nav-drawer {
+  display: none;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+  padding: 0.65rem 1.25rem 0.9rem;
+}
+
+.mobile-nav-drawer.open {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.85rem;
+}
+
+.mobile-nav-drawer a {
+  text-decoration: none;
+  color: var(--ink);
+  font-size: 0.86rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+}
+
 /* Responsive */
 @media (max-width: 860px) {
-  .hero-facts, .era-grid, .genes-grid, .stage-grid, .lab-panel, .two-col, .proto-grid {
+  .hero-facts, .era-grid, .genes-grid, .stage-grid, .lab-panel, .two-col, .proto-grid, .triage-grid, .glossary-grid {
     grid-template-columns: 1fr;
   }
   .stage-tabs {
@@ -1079,6 +1194,11 @@ footer a:hover {
   }
   .nav-links {
     display: none;
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .axiom-item {
     grid-template-columns: 1fr;

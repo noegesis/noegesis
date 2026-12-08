@@ -3,35 +3,67 @@
 
   const CONTENT = {
     zh: {
+      nav_start: "我是谁",
       nav_play: "现场体验",
       nav_exp: "进化观测台",
       nav_mech: "核心机制",
-      nav_genesis: "创世与接入",
+      nav_genesis: "快速接入",
       nav_econ: "纪元与铸币",
       nav_faq: "问答与边界",
-      hero_meta: "NOEGESIS.COM · v0.9.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
-      hero_title: "Noegesis（智生）：点对点永续进化的超级智能",
-      hero_subtitle: "零预挖、抗量子、纯整数逐 bit 验收——把全球算力与开源模型锻造成永不闭源的公共超级智能。",
-      cta_play: "现场运行活体大脑 ↓",
-      cta_exp: "超级智能进化观测台 →",
-      cta_join: "3 步创世接入（第一枚 NOE）",
+      hero_meta: "NOEGESIS.COM · v0.9.0 · 开源 AI 竞赛协议 · 零预挖",
+      hero_title: "Noegesis（智生）：点对点永续进化的开源 AI 网络",
+      hero_subtitle: "一句话看懂：全球开发者与研究者比赛训练更好的开源 AI——谁在「先交卷、后出题」的未知新考卷上把模型变得更聪明，谁就拿 NOE 奖励，且胜出模型永远免费公开。",
+      cta_join: "3 步快速参与 / 运行节点 ↓",
+      cta_exp: "查看实时进化观测台 →",
+      cta_play: "现场试跑开源模型 ↓",
       cta_wp: "完整中英白皮书 ↗",
-      s_play_num: "LIVE · 浏览器内纯整数 SPEC-001 实时体验",
-      s_play_title: "零安装现场体验：直接运行开源棘轮演进出的 4 代真实 .noe 大脑",
-      s_play_lead: "下面加载的是创世测试网自主演进并导出的 4 代真实 .noe 二进制权重。点击切换 Gen #0 → Gen #3，直接在你的浏览器里运行纯整数 SPEC-001 虚拟机并现场核验 SHA-256 哈希！",
+      fact1_k: "怎么产生奖励",
+      fact1_v: "让开源 AI 变聪明",
+      fact2_k: "怎么防止作弊",
+      fact2_v: "先交卷后出题 · 纯整数验收",
+      fact3_k: "新手门槛",
+      fact3_v: "0 预挖 · 0 币可参赛",
+      fact4_k: "模型归属",
+      fact4_v: "胜出即永久免费开源",
+      tri1_tag: "① 只想先看看（手机 / 浏览器）",
+      tri1_title: "零安装观察 & 手机一键验真",
+      tri1_desc: "在浏览器直接试跑线上测试网最新演进的开源模型，或点「手机/浏览器一键验真」校验哈希；实时观看测试网出题与进化曲线。",
+      tri1_meta: "设备：任意手机或电脑 · 无需安装 · 注：跑完整节点/训练需电脑",
+      tri1_btn: "试跑并一键验真 ↓",
+      tri2_tag: "② 有电脑想跑节点（macOS / Linux）",
+      tri2_title: "1 分钟运行节点 + 本地钱包",
+      tri2_desc: "下载零依赖静态二进制，先用系统工具验签再启动节点，自动生成 0600 抗量子钱包；本地单机（devnet）立即可玩完整训练与对话。",
+      tri2_meta: "设备：普通笔记本即可（无需显卡） · 收获：独立验真与本地推理",
+      tri2_btn: "查看 3 步运行命令 ↓",
+      tri3_tag: "③ 有电脑/显卡想参赛赚 NOE",
+      tri3_title: "0 持币挑战当前冠军，赢取 NOE",
+      tri3_desc: "免费下载当前冠军模型，用 Python/PyTorch 改进或导入开源模型提交挑战；在同一张未知新考卷上击败旧冠军即可铸造 NOE。",
+      tri3_meta: "设备：CPU 可起步，有 GPU 快 10–20× · 收获：突破即获 NOE 铸币",
+      tri3_btn: "进入参赛指南 →",
+      gloss_summary: "看不懂专业词？点此展开 1 分钟白话名词对照表（bpb / 开源棘轮 / 节点 / 免费槽）",
+      glossary: [
+        { k: "bpb（每字节比特数）", v: "衡量 AI 预测下一个字节有多准。随机乱猜是 8.000 bpb，越低代表越聪明。注意：每期考卷不同，只能在「同一张考卷」上比较新旧冠军！" },
+        { k: "ΔL（净熵减）与 μnat", v: "同一张考卷上「旧冠军得分 − 新冠军得分」的净进步量（1 bpb ≈ 693,147 μnat）。只有 ΔL 达标才会铸造 NOE。" },
+        { k: "开源棘轮（Open-Source Ratchet）", v: "像单向棘轮一样只进不退：谁赢了奖励，就必须把完整模型永久开源，下一轮所有人免费站在新冠军肩膀上继续改进。" },
+        { k: "节点（Node / 神经元）", v: "运行在电脑上的客户端软件（noegesis-node），负责同步账本、验证模型真伪和本地推理。" },
+        { k: "验证者（Validator / 皮层）", v: "负责出块和 2/3+ BFT 共识签名的节点。新用户需先通过挖矿获得 ≥100 NOE 后本地签名质押加入。" },
+        { k: "实时事件流（SSE / 突触脉冲）", v: "替代老式区块链轮询 RPC 的实时推送通道，让网页秒级看到测试网最新高度、考卷和进化记录。" },
+        { k: "Q16.16 纯整数 & gas/byte", v: "验收时完全禁用浮点数，用固定小数位整数运算，保证全球任何 CPU 算出的分数逐 bit 一致；gas/byte 是单字节计算成本上限。" },
+        { k: "0-NOE 免费槽（SPEC-003）", v: "每个纪元重置并永久保留 8 个免费参赛席位，零持币新手用几毫秒 CPU 微 PoW 门票即可代替 100 NOE 押金参赛。" }
+      ],
+      s_play_num: "LIVE · 与线上测试网完全同步的 3 代真实 .noe 模型",
+      s_play_title: "零安装现场体验：直接运行线上测试网演进出的 3 代真实 .noe 模型",
+      s_play_lead: "这里加载的 3 个 .noe 文件与进化观测台（noegesis-testnet-1 实时链）完全同源、哈希逐 bit 一致。切换 Gen #0 → Gen #2，直接在你的浏览器里运行纯整数虚拟机并验证 SHA-256 指纹！",
+      play_honest_note: "诚实说明（避免误解）：这里运行的是早期 257–321 KiB 字节级压缩基座（以英文论文/代码语料训练），不是聊天对话大模型，也不会回答问题。输入英文可看到明显逐字节压缩进步；中文得分偏高属正常现象——这正是等你用更好模型来击败它并铸造 NOE 的地方！",
       play_run: "纯整数推理",
-      play_presets_lbl: "快捷测试句：",
-      play_audit_btn: "一键轻神经元验真 (手机可跑)",
+      play_presets_lbl: "推荐英文测试句：",
+      play_audit_btn: "手机/浏览器一键验真",
       play_dl: "下载当前 .noe ↓",
-      pm_bpb: "当前句子压缩率",
+      pm_bpb: "当前句子压缩率（越低越准）",
       pm_ratio: "无损压缩倍数",
       pm_verify: "浏览器本地 WebCrypto SHA-256 零信任验真",
-      pm_heat_lbl: "逐字节预测惊喜度热力图（绿 = 精准猜中 <2 bpb · 黄 = 中等 · 红 = 盲猜 >5.5 bpb，切换 Gen #0 → Gen #3 肉眼可见变绿！）",
+      pm_heat_lbl: "逐字节预测惊喜度热力图（绿 = 精准猜中 <2 bpb · 黄 = 中等 · 红 = 盲猜 >5.5 bpb，切换 Gen #0 → Gen #2 肉眼可见变绿！）",
       pm_top_lbl: "Top-5 下一个字节预测分布（Q16.16 纯整数输出）",
-      fact1_k: "共识证明",
-      fact2_k: "验收确定性",
-      fact3_k: "抗量子原语",
-      fact4_k: "渐近硬顶",
 
       s1_num: "01 · CORE MECHANISM",
       s1_title: "五大公理与开源棘轮",
@@ -346,35 +378,67 @@
     },
 
     en: {
+      nav_start: "Start Here",
       nav_play: "Live Demo",
       nav_exp: "Explorer",
       nav_mech: "Mechanism",
-      nav_genesis: "Genesis & Join",
+      nav_genesis: "Quick Start",
       nav_econ: "Epochs & Mint",
       nav_faq: "FAQ & Frontier",
-      hero_meta: "NOEGESIS.COM · v0.9.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
-      hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence",
-      hero_subtitle: "Zero premine, post-quantum, pure-integer bit-exact verification—turning global compute into an unstoppable open public superintelligence.",
-      cta_play: "Run Live Brain Now ↓",
-      cta_exp: "Evolution Explorer →",
-      cta_join: "3-Step Genesis & First NOE",
+      hero_meta: "NOEGESIS.COM · v0.9.0 · OPEN AI COMPETITION · ZERO PREMINE",
+      hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Open AI Network",
+      hero_subtitle: "In plain English: people worldwide compete to train better open-source AI—whoever makes the public model measurably smarter on unseen future tests earns NOE, and every winning model stays free and open forever.",
+      cta_join: "3-Step Quick Start / Run Node ↓",
+      cta_exp: "Live Evolution Explorer →",
+      cta_play: "Try Open Model In-Browser ↓",
       cta_wp: "Full Whitepaper ↗",
-      s_play_num: "LIVE · In-Browser Pure-Integer SPEC-001 Playground",
-      s_play_title: "Zero-Install Live Experience: Run 4 Evolved Open-Source .noe Brains In-Browser",
-      s_play_lead: "Below are 4 actual .noe binaries autonomously evolved on the genesis testnet. Switch Gen #0 -> Gen #3 to execute the pure-integer SPEC-001 VM locally in your browser and verify SHA-256 roots live!",
+      fact1_k: "How Rewards Work",
+      fact1_v: "Make Open AI Smarter",
+      fact2_k: "Anti-Cheating",
+      fact2_v: "Commit First, Test on Future Data",
+      fact3_k: "Barrier to Entry",
+      fact3_v: "0 Premine · 0-NOE Free Slots",
+      fact4_k: "Model Ownership",
+      fact4_v: "Winners Open-Sourced Forever",
+      tri1_tag: "① Just Exploring (Phone / Browser)",
+      tri1_title: "Zero-Install Demo & 1-Click Mobile Verify",
+      tri1_desc: "Test the live testnet's evolved open models right in your browser, verify SHA-256 hashes on your phone, and watch real-time exams and evolution.",
+      tri1_meta: "Device: any phone or laptop · Zero install · Note: full node/training needs a computer",
+      tri1_btn: "Try & Verify Now ↓",
+      tri2_tag: "② Have a Laptop (macOS / Linux)",
+      tri2_title: "1-Minute Node + Persisted 0600 Wallet",
+      tri2_desc: "Download the zero-dependency binary, verify checksums with OS tools, and launch a node with an auto-persisted 0600 ML-DSA-65 wallet.",
+      tri2_meta: "Device: any laptop (no GPU needed) · Gain: independent verification & local inference",
+      tri2_btn: "See 3-Step Commands ↓",
+      tri3_tag: "③ Have CPU / GPU & Want to Earn NOE",
+      tri3_title: "Challenge the Champion with 0 NOE",
+      tri3_desc: "Download the current champion .noe for free, improve it with Python/PyTorch or open weights, and mint NOE when you beat it on the same unseen exam.",
+      tri3_meta: "Device: CPU starts, GPU is 10-20x faster · Gain: mint NOE on verified breakthroughs",
+      tri3_btn: "Open Miner Guide →",
+      gloss_summary: "New to these terms? Expand 1-minute plain-English glossary (bpb / Ratchet / Node / Free Slots)",
+      glossary: [
+        { k: "bpb (bits per byte)", v: "How accurately a model predicts the next byte. Uniform guessing = 8.000 bpb; lower is smarter. Because each epoch uses a brand-new exam, raw bpb is only comparable on the SAME epoch exam." },
+        { k: "ΔL (net gain) & μnat", v: "Same-exam improvement: Old Champion score minus New Champion score (1 bpb ≈ 693,147 μnat). NOE mints only when ΔL clears ΔL_min." },
+        { k: "Open-Source Ratchet", v: "A one-way ratchet: winners must publish full weights in exchange for NOE, permanently lifting the free public starting line for the next epoch." },
+        { k: "Node (Neuron)", v: "The local software (noegesis-node) that syncs blocks, verifies models bit-identically, and serves local inference." },
+        { k: "Validator (Cortex)", v: "A BFT consensus node signing 2/3+ blocks. New participants acquire >=100 NOE via mining, then sign TxValidatorStake locally via noegesis-wallet." },
+        { k: "Live Event Stream (SSE / Synapse)", v: "Server-Sent Events pushing live chain state, Layer 1 & Layer 2 exams to browsers—replacing legacy pull-only JSON-RPC polling." },
+        { k: "Q16.16 Pure-Int & gas/byte", v: "Zero floating-point math during verification so every CPU computes the exact same score bit-for-bit; gas/byte caps compute cost per byte." },
+        { k: "0-NOE Free Slots (SPEC-003)", v: "8 free slots reset every epoch so zero-balance miners can submit via tiny CPU micro-PoW tickets instead of a 100 NOE bond." }
+      ],
+      s_play_num: "LIVE · Synced With Live Testnet's 3 Real .noe Generations",
+      s_play_title: "Zero-Install Live Experience: Run the Live Testnet's 3 Evolved .noe Models",
+      s_play_lead: "These 3 .noe binaries match the live Evolution Explorer (noegesis-testnet-1) bit-for-bit. Switch Gen #0 -> Gen #2 to run the pure-integer VM locally and verify SHA-256 roots!",
+      play_honest_note: "Honest expectation: these are early 257-321 KiB byte-level compression floors trained mainly on English papers & code—NOT a chat LLM. English sentences visibly improve across generations, while non-English UTF-8 bytes remain weak—a direct open opportunity for you to beat it and mint NOE!",
       play_run: "Run Pure-Int VM",
-      play_presets_lbl: "Try prompt:",
-      play_audit_btn: "Verify as Light Neuron (Mobile)",
+      play_presets_lbl: "Sample English prompts:",
+      play_audit_btn: "1-Click Mobile/Browser Verify",
       play_dl: "Download .noe ↓",
-      pm_bpb: "Prompt Bits/Byte",
+      pm_bpb: "Prompt Bits/Byte (Lower = Smarter)",
       pm_ratio: "Lossless Compression",
       pm_verify: "In-Browser WebCrypto SHA-256 Verification",
-      pm_heat_lbl: "Per-Byte Surprise Heatmap (Green = predicted <2 bpb · Amber = medium · Red = surprised >5.5 bpb — switch Gen #0 -> Gen #3!)",
+      pm_heat_lbl: "Per-Byte Surprise Heatmap (Green = predicted <2 bpb · Amber = medium · Red = surprised >5.5 bpb — switch Gen #0 -> Gen #2!)",
       pm_top_lbl: "Top-5 Next-Byte Predictions (Q16.16 Pure-Integer Logits)",
-      fact1_k: "Consensus Proof",
-      fact2_k: "Verification",
-      fact3_k: "Post-Quantum",
-      fact4_k: "Asymptotic Cap",
 
       s1_num: "01 · CORE MECHANISM",
       s1_title: "Five Axioms & The Open-Source Ratchet",
@@ -818,6 +882,13 @@
       )
       .join("");
 
+    // Glossary
+    if ($("glossary-grid") && Array.isArray(c.glossary)) {
+      $("glossary-grid").innerHTML = c.glossary
+        .map((item) => `<div class="glossary-item"><strong>${item.k}</strong><span>${item.v}</span></div>`)
+        .join("");
+    }
+
     // Prototype Milestones
     $("proto-grid").innerHTML = c.protos
       .map(
@@ -830,10 +901,65 @@
       )
       .join("");
 
+    renderProtoCurve();
     renderStages();
     renderBisect();
     renderLab();
   }
+
+  let liveLineage = [
+    { generation: 0, epoch: 0, name: "ByteM0-Genesis-Uniform", bits_per_byte: 8.0, incumbent_bits_per_byte: 8.0, delta_l_micro_nats: 0, memory_kib: 2.0, minted_noe: 0 },
+    { generation: 1, epoch: 6, name: "GenesisChallenger-KN-Bigram", bits_per_byte: 4.607, incumbent_bits_per_byte: 8.0, delta_l_micro_nats: 2351748, memory_kib: 258.0, minted_noe: 28710.94 },
+    { generation: 2, epoch: 12, name: "NeuralSSM-RecurrentResidual-d32", bits_per_byte: 4.801, incumbent_bits_per_byte: 5.018, delta_l_micro_nats: 150326, memory_kib: 324.25, minted_noe: 8620.20 }
+  ];
+
+  function renderProtoCurve() {
+    const el = $("proto-curve-svg");
+    if (!el) return;
+    const W = 880, H = 195, padL = 78, padR = 72, padT = 28, padB = 42;
+    const maxB = 8.2, minB = 3.8;
+    const n = Math.max(liveLineage.length, 1);
+    let cumEq = 8.0;
+    const series = liveLineage.map((g, i) => {
+      const dBpb = g.delta_l_bits_per_byte || ((g.delta_l_micro_nats || 0) / 693147.18);
+      if (i > 0) cumEq = Math.max(0.5, cumEq - dBpb);
+      const incBpb = g.incumbent_bits_per_byte || ((g.loss_micro_nats ? (g.loss_micro_nats + (g.delta_l_micro_nats || 0)) / 693147.18 : g.bits_per_byte + dBpb));
+      return { g, eqBpb: i === 0 ? 8.0 : cumEq, incBpb, dBpb };
+    });
+    const xOf = (i) => n === 1 ? W / 2 : padL + (i / (n - 1)) * (W - padL - padR);
+    const yOf = (b) => padT + ((maxB - Math.max(minB, Math.min(maxB, b))) / (maxB - minB)) * (H - padT - padB);
+    let grid = "";
+    [8, 7, 6, 5, 4].forEach((v) => {
+      const y = yOf(v);
+      grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3 3" />`;
+      grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">${v}.0 eq</text>`;
+    });
+    const pts = series.map((s, i) => `${xOf(i).toFixed(1)},${yOf(s.eqBpb).toFixed(1)}`).join(" ");
+    const dots = series.map((s, i) => {
+      const x = xOf(i), y = yOf(s.eqBpb);
+      const topLbl = i === 0
+        ? "Gen #0: 8.000 bpb (Genesis)"
+        : `Gen #${s.g.generation} (Ep ${s.g.epoch}): ${s.incBpb.toFixed(3)}→${Number(s.g.bits_per_byte).toFixed(3)} (-${s.dBpb.toFixed(3)} bpb)`;
+      const yLbl = i === 1 ? y + 19 : y - 11;
+      return `<circle cx="${x}" cy="${y}" r="${i === series.length - 1 ? 6 : 5}" fill="var(--accent)" />` +
+        `<text x="${x}" y="${yLbl}" text-anchor="middle" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="var(--ink)">${topLbl}</text>` +
+        `<text x="${x}" y="${H - 12}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${s.g.name.slice(0, 26)} (${Number(s.g.memory_kib || 0).toFixed(0)} KiB)</text>`;
+    }).join("");
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Live Testnet Same-Exam Evolution Curve">${grid}` +
+      (series.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.6" points="${pts}" />` : "") +
+      `${dots}</svg>`;
+  }
+
+  // Sync homepage Section 04 curve with the exact same /synapse/pulse source of truth as Explorer
+  fetch("/synapse/pulse", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((p) => {
+      if (p && Array.isArray(p.lineage) && p.lineage.length) {
+        liveLineage = p.lineage;
+        renderProtoCurve();
+      }
+    })
+    .catch(() => {});
 
   function renderStages() {
     const stages = CONTENT[lang].stages;
@@ -1069,6 +1195,21 @@
     renderLab();
   });
 
+  const mobileBtn = $("mobile-menu-btn");
+  const mobileDrawer = $("mobile-nav-drawer");
+  if (mobileBtn && mobileDrawer) {
+    mobileBtn.addEventListener("click", () => {
+      const open = mobileDrawer.classList.toggle("open");
+      mobileBtn.setAttribute("aria-expanded", String(open));
+    });
+    mobileDrawer.querySelectorAll("a").forEach((a) => {
+      a.addEventListener("click", () => {
+        mobileDrawer.classList.remove("open");
+        mobileBtn.setAttribute("aria-expanded", "false");
+      });
+    });
+  }
+
   // Initial render
   renderStatic();
   initPlayground();
@@ -1082,6 +1223,7 @@ function initPlayground() {
     return;
   }
 
+  // Unified with live noegesis-testnet-1 lineage (/synapse/pulse) — bit-exact same .noe files & WeightRoots!
   const GENS = [
     {
       id: 0,
@@ -1095,30 +1237,22 @@ function initPlayground() {
       id: 1,
       file: "brains/gen1.noe",
       label: "Gen #1 · KN-Bigram",
-      sub: "5.266 bpb · 257K · +28.7k",
+      sub: "Ep 6: 8.000→4.607 (-3.393 bpb) · +28.7k NOE",
       expectedArch: "cc809684964dfcda",
-      expectedWRoot: "7e78346e3f88211b"
+      expectedWRoot: "7fc187f986b82c06"
     },
     {
       id: 2,
       file: "brains/gen2.noe",
-      label: "Gen #2 · SSM-d16",
-      sub: "5.196 bpb · 289K · +1.5k",
-      expectedArch: "9c981db64b40dabb",
-      expectedWRoot: "99b60bf7be6f3f04"
-    },
-    {
-      id: 3,
-      file: "brains/gen3.noe",
-      label: "Gen #3 · Dual-SSM",
-      sub: "4.497 bpb · 337K · +1.6k",
-      expectedArch: "85cf69c2d04558b1",
-      expectedWRoot: "e76d2e0bb57e9067"
+      label: "Gen #2 · NeuralSSM-d32",
+      sub: "Ep 12: 5.018→4.801 (-0.217 bpb) · +8.6k NOE",
+      expectedArch: "323ce1dc6b97c422",
+      expectedWRoot: "5509a19d7654dc5c"
     }
   ];
 
   const cache = {};
-  let activeIdx = 3;
+  let activeIdx = 2;
 
   const gensEl = document.getElementById("play-gens");
   const promptEl = document.getElementById("play-prompt");
@@ -1198,6 +1332,20 @@ function initPlayground() {
       document.getElementById("pm-verify").style.color = archOK ? "var(--accent)" : "var(--ink)";
       document.getElementById("pm-hashes").textContent =
         "Arch: " + hashes.archHashHex.slice(0, 16) + "... · WeightRoot: " + hashes.weightRootHex.slice(0, 16) + "...";
+
+      const nonAsciiEl = document.getElementById("play-nonascii-hint");
+      if (nonAsciiEl) {
+        const hasNonAscii = /[^\x00-\x7f]/.test(text);
+        if (hasNonAscii && activeIdx > 0) {
+          nonAsciiEl.hidden = false;
+          const isZh = document.documentElement.lang.startsWith("zh");
+          nonAsciiEl.innerHTML = isZh
+            ? `<strong>为什么中文得分偏高、热力图显示 0x 字节？</strong> 当前 Gen #${g.id} 仅为 321 KiB 的早期英文语料字节基座，UTF-8 中文每个字占 3 字节，尚未被充分训练——<strong>这正是开放给你用多语言模型击败它并赚取 NOE 的机会！</strong> <a href="explorer.html#join" style="color:var(--accent);font-weight:700;">去提交更强模型 →</a>`
+            : `<strong>Why is non-English text scoring high / showing 0x hex bytes?</strong> Current Gen #${g.id} is an early 321 KiB English-trained byte floor—UTF-8 multi-byte characters are under-trained. <strong>That gap is your exact open opportunity to beat it and mint NOE!</strong> <a href="explorer.html#join" style="color:var(--accent);font-weight:700;">Submit a stronger model →</a>`;
+        } else {
+          nonAsciiEl.hidden = true;
+        }
+      }
 
       // Per-byte surprise heatmap
       const hm = document.getElementById("play-heatmap");

@@ -266,23 +266,35 @@
         <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
         <button id="lang-en" class="btn-ctrl" type="button">EN</button>
         <button id="theme-toggle" class="btn-ctrl" type="button" title="Toggle theme">◐</button>
+        <button id="mobile-menu-btn" class="btn-ctrl mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer">☰ 导航</button>
       </div>
     </div>
+    <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
+      <a href="/" data-i18n="nav_home">← 返回首页</a>
+      <a href="#champions" data-i18n="nav_champ">当前冠军</a>
+      <a href="#lineage" data-i18n="nav_lin">进化谱系</a>
+      <a href="#arena" data-i18n="nav_arena">纪元战报与悬赏</a>
+      <a href="#join" data-i18n="nav_join">加入网络</a>
+      <a href="#plumbing" data-i18n="nav_plumb">底层账本</a>
+      <a href="security.html">验签安全</a>
+    </nav>
   </header>
 
   <main>
     <div class="exp-top">
       <div>
-        <div class="sec-num" data-i18n="top_kicker">SUPERINTELLIGENCE EVOLUTION OBSERVATORY · NOT A LEGACY BLOCK EXPLORER</div>
-        <h1 data-i18n="top_title">超级智能进化观测台</h1>
-        <p style="margin:0;color:var(--ink-muted);font-size:0.95rem;" data-i18n="top_sub">这里的主角不是冷冰冰的转账流水，而是全网开源超级智能每一代的架构突变、熵减爬坡与博弈淘汰史。</p>
+        <div class="sec-num" data-i18n="top_kicker">LIVE SUPERINTELLIGENCE OBSERVATORY · 实时开源 AI 进化观测台</div>
+        <h1 data-i18n="top_title">开源 AI 进化观测台</h1>
+        <p style="margin:0;color:var(--ink-muted);font-size:0.95rem;" data-i18n="top_sub">实时展示 noegesis-testnet-1 创世测试网每一代开源模型的同卷净熵减、架构演进与抗量子 BFT 共识状态。</p>
       </div>
       <div class="node-bar">
         <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-faint);" id="source-pill">Live Stream: Connecting...</span>
-        <input id="node-url" type="text" placeholder="http://127.0.0.1:8090" />
+        <input id="node-url" type="text" placeholder="http://127.0.0.1:8090" title="需先在本机运行 noegesis-node（默认 127.0.0.1:8090）" />
         <button id="btn-connect" class="btn-ctrl active" type="button" data-i18n="btn_conn">接入本地节点</button>
       </div>
     </div>
+
+    <div class="notice-box info" id="data-source-banner" style="margin-top:0.9rem;"></div>
 
     <!-- SUPERINTELLIGENCE VITALS -->
     <div class="vitals-grid" id="vitals-grid"></div>
@@ -302,15 +314,17 @@
             链上 32 字节 WeightRoot 是唯一防伪真相；每代冠军同步镜像至 HuggingFace（附 .noe + Safetensors + 链上证明），既提供全球免费 CDN 分发，又让全网开发者看到「击败它即可铸造 NOE」。
           </div>
         </div>
-        <a class="btn-cta" href="/#playground" data-i18n="hf_btn">在首页现场试跑 Gen #3 →</a>
+        <a class="btn-cta" href="/#playground" data-i18n="hf_btn">在首页现场试跑当前冠军 Gen #2 →</a>
       </div>
     </section>
 
     <!-- 2. EVOLUTIONARY LINEAGE & ARCHITECTURE MUTATIONS -->
     <section id="lineage">
       <div class="sec-num" data-i18n="l_num">02 · Irreversible Evolutionary Lineage</div>
-      <h2 data-i18n="l_title">不可逆智能进化曲线与架构突变化石层</h2>
-      <p class="lead" data-i18n="l_lead">记录每一次通过时间之箭未见考卷验收的真实跃迁——清晰展示架构从无记忆均匀分布进化至双时间尺度状态空间的全过程。</p>
+      <h2 data-i18n="l_title">不可逆智能进化曲线与同卷头对头化石层</h2>
+      <p class="lead" data-i18n="l_lead">记录每一次通过时间之箭未见考卷验收的真实跃迁。</p>
+
+      <div class="notice-box" id="same-exam-note"></div>
 
       <div class="diagram-box">
         <div id="exp-curve-svg"></div>
@@ -433,7 +447,7 @@
         c_lead: "每个生态位独立维护不可逆的开源棘轮主线；所有权重均可在浏览器纯整数验真或镜像分发至 HuggingFace。",
         hf_title: "HuggingFace 双向镜像飞轮（防死种 + 全球进化者招募入口）",
         hf_desc: "链上 32 字节 WeightRoot 是唯一防伪真相；每代冠军同步镜像至 HuggingFace（附 .noe + Safetensors + 链上证明），既提供全球免费 CDN 分发，又让全球进化者（Evolver）看到「击败它即可铸造 NOE」。",
-        hf_btn: "在首页现场试跑 Gen #3 →",
+        hf_btn: "在首页现场试跑当前冠军 Gen #2 →",
         l_num: "02 · IRREVERSIBLE EVOLUTIONARY LINEAGE",
         l_title: "不可逆智能进化曲线与架构突变化石层",
         l_lead: "记录每一次通过时间之箭未见考卷验收的真实跃迁——展示大脑从无记忆均匀分布进化至双时间尺度状态空间的全过程。",
@@ -472,7 +486,7 @@
         c_lead: "Each compute niche maintains its own open-source ratchet mainline—verifiable in-browser with zero floats and mirrorable to HuggingFace.",
         hf_title: "HuggingFace Two-Way Mirror Flywheel (Zero-Dead-Torrent + Evolver Funnel)",
         hf_desc: "The 32-byte on-chain WeightRoot stays the sole source of truth; mirroring each winning brain to HuggingFace (.noe + Safetensors + on-chain proof) gives free global CDN distribution and turns HuggingFace into a global Evolver funnel.",
-        hf_btn: "Run Gen #3 Live on Home →",
+        hf_btn: "Run Active Champion Gen #2 on Home →",
         l_num: "02 · IRREVERSIBLE EVOLUTIONARY LINEAGE",
         l_title: "Irreversible Intelligence Climb & Architecture Mutations",
         l_lead: "Every verified evolutionary fossil that cleared the Arrow-of-Time unseen exam—from uniform genesis to dual-timescale state-space brains.",
@@ -497,7 +511,7 @@
       }
     };
 
-    // Built-in verified genesis testnet snapshot (anonymous, zero private host info)
+    // Built-in fallback snapshot strictly matching the live noegesis-testnet-1 lineage (zero conflicting datasets)
     const SNAPSHOT = {
       status: {
         network: "testnet",
@@ -506,116 +520,99 @@
         protocol_version: 7,
         client_version: "noegesis-node/0.9.0",
         bootstrap_open: true,
-        bootstrap_difficulty_bits: 14,
+        bootstrap_difficulty_bits: 12,
         free_slots_used: 0,
         free_slots_max: 8,
-        peer_count: 2,
-        known_peers: ["seed-eu:9090", "seed-ap:9090"],
+        peer_count: 3,
         upgrade: {
           local_protocol_version: 7,
           local_client_version: "noegesis-node/0.9.0",
-          connected_peers: 2,
+          connected_peers: 3,
           higher_version_peers: 0,
           upgrade_recommended: false,
           upgrade_required: false
         },
-        height: 31,
-        epoch: 4,
-        stage: "1.COMMIT",
-        tip_hash: "cc034f10dddd4740fa57eee73badad45bb05a391026933357f655e16419fa333",
-        generation: 3,
-        baseline_name: "RSI-Gen3-DualTimescaleSSM-20x20",
-        baseline_bits_per_byte: 4.497,
-        baseline_gas_per_token: 11484,
-        baseline_memory_kib: 340.4,
-        baseline_arch_hash: "85cf69c2d04558b1c7aba385b66b62d849d53aed3b59c73048fca868a29a9a06",
-        baseline_weight_root: "e76d2e0bb57e906768c0402abb51bc43f40f3832a9f5a8101ffae4d6df568cfe",
-        total_minted_noe: 31848.36,
-        total_burned_noe: 0.00007,
-        remaining_reserve_noe: 20968151.64,
+        height: 255,
+        epoch: 26,
+        stage: "3.REVEAL",
+        tip_hash: "c06e88769a48662517335a0ab3085e06a1d3617db9625121200fd18eb8e9833b",
+        generation: 2,
+        baseline_name: "NeuralSSM-RecurrentResidual-d32",
+        baseline_bits_per_byte: 4.801,
+        baseline_gas_per_token: 9088,
+        baseline_memory_kib: 324.25,
+        baseline_arch_hash: "323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c",
+        baseline_weight_root: "5509a19d7654dc5ce78d937897e882a1db39e32c5a9d7f44b5140fb9b671b098",
+        total_minted_noe: 37331.14,
+        total_burned_noe: 0.0001,
+        remaining_reserve_noe: 20962668.86,
         storage_chunks: 6,
-        storage_bytes: 345088,
+        storage_bytes: 332032,
         chain_verified: true
       },
       storage: {
-        cumulative_dedup_bytes: 513 * 1024,
-        cumulative_gc_chunks: 4,
+        cumulative_dedup_bytes: 256 * 1024,
+        cumulative_gc_chunks: 2,
         das_samples_per_epoch: 4
       },
       examBundle: {
-        epoch: 3,
+        epoch: 17,
         mode: "layer1-live-feeds",
-        exam_root: "8acef24fd0bfef38c47a63434ef232974fd1e1f749ee659d89204e677fd3d329",
-        canary_root: "1acf0e49dddb0b01b67016ac8df691db9b2d0553dce6ffe1c1e7a92792066c4f",
+        exam_root: "c669efd80d4b6816",
         exam_bytes: 1536,
         source_bytes: { "arxiv": 614, "github-go": 614, "github-noegesis": 308 }
       },
       formalExam: {
         available: true,
         layer: "layer2-zero-oracle-formal",
-        epoch: 3,
-        active_epoch: 4,
-        active_epoch_locked: true,
-        next_h_exam: 35,
+        epoch: 17,
+        active_epoch: 17,
+        active_epoch_locked: false,
+        next_h_exam: 165,
         future_block_hash: "c06e88769a48662517335a0ab3085e06a1d3617db9625121200fd18eb8e9833b",
-        exam_root: "90714ae88d0d9e6c5e282cc4602828115b2ebbe4012c161f39fe6551189aad99",
+        exam_root: "162d682c693b514f",
         task_count: 28,
-        byte_len: 1281,
+        byte_len: 1283,
         category_counts: { arith: 4, modpow: 4, gcd: 4, recurrence: 4, bitwise: 4, boolean: 4, sort: 4 },
         sample_tasks: [
-          { category: "arith", prompt: "Compute: (74 * 8) + 8 = ", expected: "600" },
-          { category: "gcd", prompt: "Compute: gcd(52, 377) = ", expected: "13" },
-          { category: "sort", prompt: "Sort ascending: [40, 25, 37, 97, 92] => [", expected: "25, 37, 40, 92, 97]" }
+          { category: "arith", prompt: "Compute: (44 * 18) + 29 = ", expected: "821" },
+          { category: "gcd", prompt: "Compute: gcd(187, 51) = ", expected: "17" },
+          { category: "sort", prompt: "Sort ascending: [58, 44, 22, 13, 41] => [", expected: "13, 22, 41, 44, 58]" }
         ]
       },
       lineage: [
         {
           generation: 0, epoch: 0, name: "ByteM0-Genesis-Uniform", winner: "Genesis",
-          bits_per_byte: 8.000, delta_l_micro_nats: 0, gas_per_token: 256, memory_kib: 2.0,
-          minted_noe: 0, arch_hash: "c09861a2c22e138b", weight_root: "30b009091219b757",
-          mutation: "Genesis Floor: 256-byte uniform prior (ln 256 = 8.000 bpb)", file: "brains/gen0.noe"
+          incumbent_bits_per_byte: 8.000, loss_micro_nats: 5545166, bits_per_byte: 8.000, delta_l_micro_nats: 0,
+          gas_per_token: 256, memory_kib: 2.0, minted_noe: 0,
+          arch_hash: "c09861a2c22e138b", weight_root: "30b009091219b757",
+          file: "brains/gen0.noe"
         },
         {
-          generation: 1, epoch: 1, name: "RSI-Gen1-KNBigram", winner: "AutonomousMiner",
-          bits_per_byte: 5.266, delta_l_micro_nats: 1895064, gas_per_token: 512, memory_kib: 258.0,
-          minted_noe: 28710.94, arch_hash: "cc809684964dfcda", weight_root: "7e78346e3f88211b",
-          mutation: "+256x256 Kneser-Ney byte transition matrix (2.734 bpb entropy drop)", file: "brains/gen1.noe"
+          generation: 1, epoch: 6, name: "GenesisChallenger-KN-Bigram", winner: "noe1_4e37846a8ea9",
+          incumbent_bits_per_byte: 8.000, loss_micro_nats: 3193418, bits_per_byte: 4.607, delta_l_micro_nats: 2351748,
+          gas_per_token: 512, memory_kib: 258.0, minted_noe: 28710.94,
+          arch_hash: "cc809684964dfcda", weight_root: "7fc187f986b82c06",
+          file: "brains/gen1.noe"
         },
         {
-          generation: 2, epoch: 2, name: "RSI-Gen2-SSM-d16", winner: "AutonomousMiner",
-          bits_per_byte: 5.196, delta_l_micro_nats: 48520, gas_per_token: 4928, memory_kib: 292.1,
-          minted_noe: 1546.84, arch_hash: "9c981db64b40dabb", weight_root: "99b60bf7be6f3f04",
-          mutation: "CAS-reused 256 KiB base + Single-Scale Recurrent State-Space (d=16, decay=0.50)", file: "brains/gen2.noe"
-        },
-        {
-          generation: 3, epoch: 3, name: "RSI-Gen3-DualTimescaleSSM-20x20", winner: "AutonomousMiner",
-          bits_per_byte: 4.497, delta_l_micro_nats: 484500, gas_per_token: 11484, memory_kib: 340.4,
-          minted_noe: 1590.59, arch_hash: "85cf69c2d04558b1", weight_root: "e76d2e0bb57e9067",
-          mutation: "CAS-reused 256 KiB base + Dual-Timescale SSM (h_fast=20@0.50 + h_slow=20@0.75)", file: "brains/gen3.noe"
+          generation: 2, epoch: 12, name: "NeuralSSM-RecurrentResidual-d32", winner: "noe1_b024d850a78e",
+          incumbent_bits_per_byte: 5.018, loss_micro_nats: 3327534, bits_per_byte: 4.801, delta_l_micro_nats: 150326,
+          gas_per_token: 9088, memory_kib: 324.25, minted_noe: 8620.20,
+          arch_hash: "323ce1dc6b97c422", weight_root: "5509a19d7654dc5c",
+          file: "brains/gen2.noe"
         }
       ],
       events: [
-        { tag: "EPOCH 3 · RATCHET", text: "RSI-Gen3-DualTimescaleSSM-20x20 dropped unseen exam to 4.497 bpb -> +1,590.59 NOE · CAS DedupSaved=513 KiB · GC=4 chunks" },
-        { tag: "EPOCH 2 · RATCHET", text: "RSI-Gen2-SSM-d16 cleared ΔL_min with 256 KiB zero-copy tensor reuse -> +1,546.84 NOE · Merkle DAS 4/4 passed" },
-        { tag: "EPOCH 1 · GENESIS", text: "RSI-Gen1-KNBigram smashed 8.000 bpb uniform floor to 5.266 bpb -> +28,710.94 NOE minted" },
-        { tag: "SECURITY · VERIFIED", text: "Red-Team 12-scenario suite + P2MR dual-leaf (ML-DSA-65 + pure SHA-256 WOTS+) verified green across 3 platforms" }
+        { tag: "GEN #2 · EPOCH 12", text: "NeuralSSM-RecurrentResidual-d32 beat Gen #1 on Ep 12 live exam (5.018 -> 4.801 bpb, ΔL=-0.217 bpb) -> +8,620.20 NOE" },
+        { tag: "GEN #1 · EPOCH 6", text: "GenesisChallenger-KN-Bigram beat Gen #0 on Ep 6 live exam (8.000 -> 4.607 bpb, ΔL=-3.393 bpb) -> +28,710.94 NOE (0-NOE free slot)" }
       ],
       bounties: [
         { title: "Exact Cyclic Automaton Synthesis", mode: "exact_match", reward: "250.0 NOE", status: "PAID (Pure-Int Functional Match)" },
-        { title: "Domain Compression Threshold (≤ 4.5M μnat)", mode: "compression", reward: "75.0 NOE", status: "PAID (Gen #2 Winner)" },
         { title: "Open Frontier: Sub-4.0 bpb Edge Brain (≤ 64 KiB)", mode: "compression", reward: "OPEN", status: "Awaiting Tier 0 Edge Challenger" }
       ],
-      accounts: [
-        { name: "AutonomousMiner", address: "noe1_54496073c2c3", balance_noe: 32848.36, nonce: 6 },
-        { name: "VerifierBob", address: "noe1_8b64ebb7fa2a", balance_noe: 1042.00, nonce: 0 },
-        { name: "Alice", address: "noe1_a3d4056af885", balance_noe: 958.00, nonce: 1 }
-      ],
-      blocks: [
-        { height: 31, epoch: 4, hash: "cc034f10dddd4740", state_root: "verified" },
-        { height: 30, epoch: 3, hash: "38efba443c85bc7f", state_root: "ratchet->Gen3" },
-        { height: 20, epoch: 2, hash: "epoch-2-final...", state_root: "ratchet->Gen2" },
-        { height: 10, epoch: 1, hash: "epoch-1-final...", state_root: "ratchet->Gen1" }
-      ]
+      accounts: [],
+      blocks: []
     };
 
     let currentData = SNAPSHOT;
@@ -624,10 +621,23 @@
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
+    function sameExamStats(g) {
+      const dBpb = g.delta_l_bits_per_byte || ((g.delta_l_micro_nats || 0) / 693147.18);
+      const winBpb = Number(g.bits_per_byte || 8.0);
+      const incBpb = g.incumbent_bits_per_byte || (g.loss_micro_nats && g.delta_l_micro_nats ? (g.loss_micro_nats + g.delta_l_micro_nats) / 693147.18 : (winBpb + dBpb));
+      return { incBpb, winBpb, dBpb };
+    }
+
     function renderCurve(lineage) {
-      const W = 880, H = 195, padL = 74, padR = 64, padT = 26, padB = 38;
+      const W = 880, H = 205, padL = 78, padR = 72, padT = 28, padB = 42;
       const maxB = 8.2, minB = 3.8;
       const n = Math.max(lineage.length, 1);
+      let cumEq = 8.0;
+      const series = lineage.map((g, i) => {
+        const s = sameExamStats(g);
+        if (i > 0) cumEq = Math.max(0.5, cumEq - s.dBpb);
+        return { g, eqBpb: i === 0 ? 8.0 : cumEq, ...s };
+      });
       const xOf = (i) => n === 1 ? W / 2 : padL + (i / (n - 1)) * (W - padL - padR);
       const yOf = (b) => padT + ((maxB - Math.max(minB, Math.min(maxB, b))) / (maxB - minB)) * (H - padT - padB);
 
@@ -635,21 +645,24 @@
       [8, 7, 6, 5, 4].forEach((v) => {
         const y = yOf(v);
         grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3 3"/>`;
-        grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">${v}.0 bpb</text>`;
+        grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">${v}.0 eq</text>`;
       });
 
-      const pts = lineage.map((g, i) => `${xOf(i).toFixed(1)},${yOf(g.bits_per_byte).toFixed(1)}`).join(" ");
-      const dots = lineage.map((g, i) => {
-        const x = xOf(i), y = yOf(g.bits_per_byte);
+      const pts = series.map((s, i) => `${xOf(i).toFixed(1)},${yOf(s.eqBpb).toFixed(1)}`).join(" ");
+      const dots = series.map((s, i) => {
+        const x = xOf(i), y = yOf(s.eqBpb);
         const labelY = (i === 1) ? y + 20 : y - 12;
-        return `<circle cx="${x}" cy="${y}" r="${i === lineage.length - 1 ? 6 : 5}" fill="var(--accent)"/>` +
-               `<text x="${x}" y="${labelY}" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--ink)">Gen #${g.generation}: ${g.bits_per_byte.toFixed(3)} bpb</text>` +
-               `<text x="${x}" y="${H - 10}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${esc(g.name.slice(0, 22))}</text>`;
+        const topText = i === 0
+          ? "Gen #0: 8.000 bpb (Genesis)"
+          : `Gen #${s.g.generation} (Ep ${s.g.epoch}): ${s.incBpb.toFixed(3)}→${s.winBpb.toFixed(3)} (-${s.dBpb.toFixed(3)} bpb)`;
+        return `<circle cx="${x}" cy="${y}" r="${i === series.length - 1 ? 6 : 5}" fill="var(--accent)"/>` +
+               `<text x="${x}" y="${labelY}" text-anchor="middle" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="var(--ink)">${esc(topText)}</text>` +
+               `<text x="${x}" y="${H - 10}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${esc(s.g.name.slice(0, 26))}</text>`;
       }).join("");
 
       document.getElementById("exp-curve-svg").innerHTML =
-        `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Superintelligence Evolution Curve">${grid}` +
-        (lineage.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.8" points="${pts}"/>` : "") +
+        `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Same-Exam Cumulative Evolution Curve">${grid}` +
+        (series.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.8" points="${pts}"/>` : "") +
         `${dots}</svg>`;
     }
 
@@ -663,21 +676,35 @@
 
       const st = currentData.status;
       const stor = currentData.storage;
-      const dropBpb = Math.max(0, 8.0 - st.baseline_bits_per_byte);
-      const ratio = 8.0 / Math.max(st.baseline_bits_per_byte, 0.01);
+      const cumDeltaBpb = currentData.lineage.reduce((acc, g, idx) => acc + (idx > 0 ? sameExamStats(g).dBpb : 0), 0);
+      const eqBpb = Math.max(0.5, 8.0 - cumDeltaBpb);
+      const ratio = 8.0 / Math.max(Number(st.baseline_bits_per_byte || 8), 0.01);
+
+      const dsBanner = document.getElementById("data-source-banner");
+      if (dsBanner) {
+        dsBanner.innerHTML = lang === "zh"
+          ? `<strong>数据源与公网种子状态（透明说明）：</strong>本页实时事件流由官方创世验证测试网（<code>${esc(st.network_id || "noegesis-testnet-1")}</code>，4 个 BFT 验证节点）经 HTTPS 推送至 <code>noegesis.com/synapse/stream</code>。公网 TCP 种子（<code>seed1.noegesis.com:9090</code>）待公网主机上线后开放；在此之前，外部用户请先用 <code>-network devnet</code>（单机立即可玩）或 Docker 本地 3 节点演示集群体验完整流程。右上角「接入本地节点」需先在本机启动 <code>noegesis-node</code>（默认 <code>127.0.0.1:8090</code>）。`
+          : `<strong>Data Source &amp; Public Seed Status:</strong> Live telemetry is pushed via HTTPS from our 4-validator genesis testnet (<code>${esc(st.network_id || "noegesis-testnet-1")}</code>) to <code>noegesis.com/synapse/stream</code>. Public TCP seeds (<code>seed1.noegesis.com:9090</code>) are pending public VPS provisioning; until then, external users should run <code>-network devnet</code> (instant single-node sandbox) or the local 3-node Docker BFT demo. "Connect Local Node" requires running <code>noegesis-node</code> locally first.`;
+      }
+      const seNote = document.getElementById("same-exam-note");
+      if (seNote) {
+        seNote.innerHTML = lang === "zh"
+          ? `<strong>重要计分口径（为何 Gen #2 的 4.801 bpb 仍被判为突破？）：</strong>每纪元都使用全新抓取的后置现实考卷，不同纪元的原始 bpb <strong>不能跨期直接比较</strong>（不同考卷难易度不同）。协议严格在<strong>同一张考卷</strong>上重测旧冠军与新冠军：例如 Epoch 12 考卷上，旧冠军 Gen #1 得 <code>5.018 bpb</code>，新冠军 Gen #2 得 <code>4.801 bpb</code>（<strong>同卷净降 -0.217 bpb / +150,326 μnat</strong>），因此严格达标并铸币 <code>+8,620.20 NOE</code>。下图纵轴为「从 8.000 起算的累计同卷净熵减进度」。`
+          : `<strong>Scoring Rule (Why did Gen #2 at 4.801 bpb beat Gen #1's earlier 4.607 bpb?):</strong> Every epoch draws a brand-new post-cutoff exam with different difficulty, so raw bpb is <strong>never comparable across different epochs</strong>. Consensus re-scores both the incumbent and challenger on the <strong>exact same epoch exam</strong>: on Epoch 12, incumbent Gen #1 scored <code>5.018 bpb</code> vs Gen #2's <code>4.801 bpb</code> (<strong>same-exam ΔL = -0.217 bpb / +150,326 μnat</strong>), earning <code>+8,620.20 NOE</code>. The curve below plots cumulative same-exam progress from 8.000.`;
+      }
 
       const activeNeurons = Number(currentData.active_neurons || Math.max(1, Number(st.peer_count || 0) + 1));
       const cortexCount = Number((currentData.validators && currentData.validators.validator_count) || 0);
       document.getElementById("vitals-grid").innerHTML = `
         <div class="vital-card accent">
-          <div class="metric-k">${lang === "zh" ? "当前最强公共大脑" : "Active Frontier Brain"}</div>
+          <div class="metric-k">${lang === "zh" ? "当前最强公共模型" : "Active Frontier Model"}</div>
           <div class="metric-v" style="font-size:1.1rem;">Gen #${st.generation} · ${Number(st.baseline_bits_per_byte).toFixed(3)} bpb</div>
-          <div class="metric-sub">${esc(st.baseline_name)}</div>
+          <div class="metric-sub">${esc(st.baseline_name)} (${lang === "zh" ? "当期考卷得分" : "winning exam score"})</div>
         </div>
         <div class="vital-card">
-          <div class="metric-k">${lang === "zh" ? "累计信息熵减（相对创世）" : "Cumulative Negentropy"}</div>
-          <div class="metric-v">-${dropBpb.toFixed(3)} bpb</div>
-          <div class="metric-sub">${ratio.toFixed(2)}x lossless compression · ${st.baseline_gas_per_token} gas/B</div>
+          <div class="metric-k">${lang === "zh" ? "累计同卷净熵减（Σ ΔL）" : "Cumulative Same-Exam ΔL"}</div>
+          <div class="metric-v">-${cumDeltaBpb.toFixed(3)} bpb</div>
+          <div class="metric-sub">${lang === "zh" ? "等效进度" : "Eq. progress"} ${eqBpb.toFixed(3)} bpb · ${st.baseline_gas_per_token} gas/B</div>
         </div>
         <div class="vital-card">
           <div class="metric-k">${lang === "zh" ? "活跃节点 · 实时事件流 (SSE)" : "Active Nodes · Live Event Stream"}</div>
@@ -707,7 +734,7 @@
           </div>
           <div class="niche-actions">
             <a class="btn-ctrl active" style="text-decoration:none;" href="/#playground">${lang === "zh" ? "浏览器试跑" : "Run Live"}</a>
-            <a class="btn-ctrl" style="text-decoration:none;" href="brains/gen3.noe" download="noegesis-gen3.noe">.noe ↓</a>
+            <a class="btn-ctrl" style="text-decoration:none;" href="brains/gen${st.generation}.noe" download="noegesis-gen${st.generation}.noe">.noe ↓</a>
           </div>
         </div>
         <div class="niche-card">
@@ -743,7 +770,15 @@
 
       renderCurve(currentData.lineage);
 
-      document.getElementById("lineage-list").innerHTML = currentData.lineage.slice().reverse().map((g) => `
+      document.getElementById("lineage-list").innerHTML = currentData.lineage.slice().reverse().map((g) => {
+        const s = sameExamStats(g);
+        const duelText = g.generation === 0
+          ? (lang === "zh" ? "创世起点：256 字节均匀分布（8.000 bpb，零预挖）" : "Genesis floor: 256-byte uniform prior (8.000 bpb, zero premine)")
+          : (lang === "zh"
+              ? `同卷对比（Ep ${g.epoch} 考卷）：旧冠军 ${s.incBpb.toFixed(3)} bpb → 新冠军 ${s.winBpb.toFixed(3)} bpb（净降 -${s.dBpb.toFixed(3)} bpb / +${Number(g.delta_l_micro_nats || 0).toLocaleString("en-US")} μnat） · 胜者: ${g.winner}`
+              : `Same-Exam Duel (Ep ${g.epoch} exam): Old ${s.incBpb.toFixed(3)} bpb → New ${s.winBpb.toFixed(3)} bpb (ΔL = -${s.dBpb.toFixed(3)} bpb / +${Number(g.delta_l_micro_nats || 0).toLocaleString("en-US")} μnat) · Winner: ${g.winner}`);
+        const fileLink = g.file || (g.generation <= 2 ? `brains/gen${g.generation}.noe` : "");
+        return `
         <div class="fossil-card">
           <div class="fossil-gen">
             <div class="g-num">Gen #${g.generation}</div>
@@ -751,16 +786,17 @@
           </div>
           <div class="fossil-body">
             <h3>${esc(g.name)}</h3>
-            <div class="fossil-diff">${esc(g.mutation || (g.memory_kib.toFixed(1) + " KiB · " + g.gas_per_token + " gas/byte" + (g.delta_l_micro_nats > 0 ? (" · ΔL=-" + (g.delta_l_micro_nats / 693147.18).toFixed(3) + " bpb on Ep " + g.epoch + " exam") : "") + " · Evolver: " + g.winner))}</div>
-            <div class="fossil-hashes">Arch: ${esc(String(g.arch_hash).slice(0, 16))}... · WeightRoot: ${esc(String(g.weight_root).slice(0, 16))}... · ${g.memory_kib.toFixed(1)} KiB</div>
+            <div class="fossil-diff">${esc(duelText)}</div>
+            <div class="fossil-hashes">Arch: ${esc(String(g.arch_hash).slice(0, 16))}... · WeightRoot: ${esc(String(g.weight_root).slice(0, 16))}... · ${Number(g.memory_kib || 0).toFixed(1)} KiB · ${g.gas_per_token} gas/B</div>
           </div>
           <div class="fossil-right">
-            <div class="fossil-bpb">${g.bits_per_byte.toFixed(3)} bpb</div>
-            <div class="fossil-mint">${g.minted_noe > 0 ? "+" + Number(g.minted_noe).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " NOE" : "Genesis Floor"}</div>
-            ${g.file ? `<a class="btn-ctrl" style="display:inline-block;margin-top:0.35rem;text-decoration:none;font-size:0.7rem;" href="${g.file}" download="noegesis-gen${g.generation}.noe">.noe ↓</a>` : ""}
+            <div class="fossil-bpb">${g.generation === 0 ? "8.000 bpb" : ("-" + s.dBpb.toFixed(3) + " bpb")}</div>
+            <div style="font-size:0.72rem;color:var(--ink-muted);">${g.generation === 0 ? "Genesis Floor" : ("Ep " + g.epoch + " score: " + s.winBpb.toFixed(3) + " bpb")}</div>
+            <div class="fossil-mint">${g.minted_noe > 0 ? "+" + Number(g.minted_noe).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " NOE" : "0 NOE"}</div>
+            ${fileLink ? `<a class="btn-ctrl" style="display:inline-block;margin-top:0.35rem;text-decoration:none;font-size:0.7rem;" href="${fileLink}" download="noegesis-gen${g.generation}.noe">.noe ↓</a>` : ""}
           </div>
-        </div>
-      `).join("");
+        </div>`;
+      }).join("");
 
       document.getElementById("arena-events").innerHTML = currentData.events.map((e) => `
         <div style="border-left:2px solid var(--accent);padding-left:0.65rem;">
@@ -876,8 +912,8 @@
           <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">proto v${st.protocol_version || 7} · ${esc(st.client_version || "noegesis-node/0.9.0")}</span>
         </div>
         <div style="font-family:var(--mono);font-size:0.76rem;margin-top:0.55rem;display:grid;gap:0.3rem;color:var(--ink-muted);">
-          <div><strong>${lang === "zh" ? "0-NOE 免费槽" : "0-NOE Free Slots"}:</strong> ${usedSlots} / ${maxSlots} (${freeDiff}-bit ${lang === "zh" ? "递增微 PoW · Stage 7 无押金强制验真" : "adaptive micro-PoW · Stage 7 zero-trust verify"})</div>
-          <div><strong>${lang === "zh" ? "突触拓扑" : "Synapse Mesh"}:</strong> ${esc(synapseDesc)}</div>
+          <div><strong>${lang === "zh" ? `当前纪元（Ep #${st.epoch || 1}）0-NOE 免费槽` : `Current Epoch (Ep #${st.epoch || 1}) 0-NOE Free Slots`}:</strong> ${usedSlots} / ${maxSlots} (${lang === "zh" ? `每纪元重置 8 席 · ${freeDiff}-bit 微 PoW；历史 Gen #1 & Gen #2 均经免费槽入场铸币` : `resets to 8/epoch · ${freeDiff}-bit micro-PoW; Gen #1 & Gen #2 minted via free slots`})</div>
+          <div><strong>${lang === "zh" ? "实时推送与网络拓扑" : "Live Stream & Mesh"}:</strong> ${esc(synapseDesc)}</div>
         </div>
         ${upgBanner}
       `;
@@ -916,8 +952,8 @@
         </div>
         <div style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-faint);margin-top:0.45rem;">
           ${lang === "zh"
-            ? "线协议 v7 · MsgProposal / MsgVote / MsgViewChange / MsgTx · 皮层宕机自动切轮接管 · 区块头锚定 ExamRoot"
-            : "Wire v7 · MsgProposal / MsgVote / MsgViewChange / MsgTx · Automatic crashed-Cortex View-Change · Header ExamRoot anchoring"}
+            ? "零预挖说明：创世委员会权重（4 × 100）仅为不可花费、未铸币的共识启动权重（链上余额 = 0 NOE）；总铸币 100% 源自 AI 突破。新验证者需先挖矿获 ≥100 NOE，再由 noegesis-wallet stake 本地签名入组。"
+            : "Zero-Premine Note: Genesis committee weights (4 × 100) are non-spendable, non-minted bootstrap consensus weights (0 liquid NOE). 100% of minted NOE comes from verified AI breakthroughs; new validators join via noegesis-wallet stake (>=100 NOE)."}
         </div>
         ${valList}
       `;
@@ -1274,9 +1310,26 @@ docker compose -f docker-compose.bft.yml up --build -d`
         pill.style.color = "var(--accent)";
         render();
       } catch (err) {
-        pill.textContent = "Snapshot (Synapse unreachable)";
+        pill.textContent = lang === "zh"
+          ? "未检测到本地节点（请先运行 noegesis-node）"
+          : "Local node unreachable (start noegesis-node first)";
         pill.style.color = "var(--amber)";
       }
+    }
+
+    const mobileBtn = document.getElementById("mobile-menu-btn");
+    const mobileDrawer = document.getElementById("mobile-nav-drawer");
+    if (mobileBtn && mobileDrawer) {
+      mobileBtn.addEventListener("click", () => {
+        const open = mobileDrawer.classList.toggle("open");
+        mobileBtn.setAttribute("aria-expanded", String(open));
+      });
+      mobileDrawer.querySelectorAll("a").forEach((a) => {
+        a.addEventListener("click", () => {
+          mobileDrawer.classList.remove("open");
+          mobileBtn.setAttribute("aria-expanded", "false");
+        });
+      });
     }
 
     document.getElementById("btn-connect").addEventListener("click", connectLocalSynapse);

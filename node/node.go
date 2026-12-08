@@ -32,19 +32,22 @@ var (
 
 // BrainGeneration records a permanently open-sourced winning brain in the lineage.
 type BrainGeneration struct {
-	Generation      int     `json:"generation"`
-	Epoch           uint64  `json:"epoch"`
-	Name            string  `json:"name"`
-	Winner          string  `json:"winner"`
-	LossMicroNats   int64   `json:"loss_micro_nats"`
-	BitsPerByte     float64 `json:"bits_per_byte"`
-	DeltaLMicroNats int64   `json:"delta_l_micro_nats"`
-	GasPerToken     uint64  `json:"gas_per_token"`
-	MemoryKiB       float64 `json:"memory_kib"`
-	ArchHash        string  `json:"arch_hash"`
-	WeightRoot      string  `json:"weight_root"`
-	MintedNOE       float64 `json:"minted_noe"`
-	Brain           *evalvm.Brain `json:"-"`
+	Generation             int           `json:"generation"`
+	Epoch                  uint64        `json:"epoch"`
+	Name                   string        `json:"name"`
+	Winner                 string        `json:"winner"`
+	IncumbentLossMicroNats int64         `json:"incumbent_loss_micro_nats"`
+	IncumbentBitsPerByte   float64       `json:"incumbent_bits_per_byte"`
+	LossMicroNats          int64         `json:"loss_micro_nats"`
+	BitsPerByte            float64       `json:"bits_per_byte"`
+	DeltaLMicroNats        int64         `json:"delta_l_micro_nats"`
+	DeltaLBitsPerByte      float64       `json:"delta_l_bits_per_byte"`
+	GasPerToken            uint64        `json:"gas_per_token"`
+	MemoryKiB              float64       `json:"memory_kib"`
+	ArchHash               string        `json:"arch_hash"`
+	WeightRoot             string        `json:"weight_root"`
+	MintedNOE              float64       `json:"minted_noe"`
+	Brain                  *evalvm.Brain `json:"-"`
 }
 
 // PendingSubmission remembers an internal trainer's pre-cutoff secret for reveal.
@@ -650,20 +653,26 @@ func (n *DevnetNode) syncLineageLocked() {
 			}
 		}
 		genIdx := len(n.Lineage)
+		incLoss := sum.WinnerFullLoss + sum.DeltaLMicroNats
+		incBpb := miner.MicroNatsToBitsPerByte(incLoss)
+		winBpb := miner.MicroNatsToBitsPerByte(sum.WinnerFullLoss)
 		n.Lineage = append(n.Lineage, BrainGeneration{
-			Generation:      genIdx,
-			Epoch:           sum.Epoch,
-			Name:            newBrain.Name,
-			Winner:          winnerName,
-			LossMicroNats:   sum.WinnerFullLoss,
-			BitsPerByte:     miner.MicroNatsToBitsPerByte(sum.WinnerFullLoss),
-			DeltaLMicroNats: sum.DeltaLMicroNats,
-			GasPerToken:     gas,
-			MemoryKiB:       float64(newBrain.Program.RegisterBytes()+newBrain.Weights.TotalBytes()) / 1024.0,
-			ArchHash:        newBrain.ArchHash().Hex(),
-			WeightRoot:      newBrain.WeightRoot().Hex(),
-			MintedNOE:       noetsToNOE(sum.MintedNoets),
-			Brain:           newBrain,
+			Generation:             genIdx,
+			Epoch:                  sum.Epoch,
+			Name:                   newBrain.Name,
+			Winner:                 winnerName,
+			IncumbentLossMicroNats: incLoss,
+			IncumbentBitsPerByte:   incBpb,
+			LossMicroNats:          sum.WinnerFullLoss,
+			BitsPerByte:            winBpb,
+			DeltaLMicroNats:        sum.DeltaLMicroNats,
+			DeltaLBitsPerByte:      incBpb - winBpb,
+			GasPerToken:            gas,
+			MemoryKiB:              float64(newBrain.Program.RegisterBytes()+newBrain.Weights.TotalBytes()) / 1024.0,
+			ArchHash:               newBrain.ArchHash().Hex(),
+			WeightRoot:             newBrain.WeightRoot().Hex(),
+			MintedNOE:              noetsToNOE(sum.MintedNoets),
+			Brain:                  newBrain,
 		})
 		if n.Disk != nil {
 			_, _ = n.Disk.SaveBrainNOE(genIdx, newBrain)
