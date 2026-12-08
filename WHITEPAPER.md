@@ -294,7 +294,7 @@ Noegesis solves the zero-premine chicken-and-egg problem cleanly at Genesis (`pr
 
 ---
 
-## 9. Verification Prototype (`v0.5.0`)
+## 9. Verification Prototype (`v0.6.0`)
 
 To ground these axioms in verifiable code rather than prose, this repository ships a zero-external-dependency Go `1.27+` reference implementation (10 core packages + CLI tools + Python SDK + offline browser PWA) comprising:
 
@@ -303,7 +303,7 @@ To ground these axioms in verifiable code rather than prose, this repository shi
 - `evalvm/`: Executable pure-integer deterministic inference (`InferGreedy`) & `Loss_int64` engine (SPEC-001 + SPEC-002 + Layer 2 oracle-free formal exam + zero-tokenizer-lock-in byte scoring) with locked cross-platform golden vectors (`evalvm/testdata/golden_vectors.json`) and static AST zero-float enforcement.
 - `storage/`: Content-addressed tensor chunk store (`CASStore`), cross-generation delta deduplication, epoch-end garbage collection, and `FutureBlockHash`-seeded Merkle DAS anti-withholding audits.
 - `protocol/`, `ledger/`, `p2p/`, `node/`: Full seven-stage epoch state machine with DAS enforcement, permanent bounded adaptive free-entry `GenesisTicket` slots (`protocol/genesis.go`) + unconditional Stage 7 verification for unbonded winners, Layer 3 `NOE`-escrowed bounties (`protocol/bounty.go`), non-concave elastic issuance, BFT post-quantum ledger, `--network devnet|testnet|mainnet` modes, zero-dep TCP delta chunk sync + PEX auto-mesh + DNS Seeds + `NetworkID`/`ProtocolVersion` upgrade signaling (`p2p/`), `fsync` disk WAL persistence (`node/persist.go`), OpenAI-compatible `/v1/chat/completions` inference API (`node/openai.go`), read-only ML-DSA-65 signed `check-update` (`node/update.go`), and binaries (`cmd/noegesis-node`, `cmd/noegesis-wallet`).
-- `miner/`, `sim/`, `sdk/python/`, `site/`: Byte-level post-cutoff exam assembler, bounds-checked `.noe` codec, 12-scenario Red-Team adversarial security suite (`sim/adversarial_test.go`), autonomous multi-generation RSI agent (`sdk/python/rsi_agent.py`), bidirectional HuggingFace `.safetensors ↔ .noe` converter & Model Card exporter (`sdk/python/export_hf_card.py`), and the offline mobile PWA (`noegesis.com`) + Superintelligence Evolution Explorer (`noegesis.com/explorer.html`) running pure-integer `SPEC-001` directly in the browser.
+- `miner/`, `sim/`, `sdk/python/`, `site/`: Multi-source Layer 1 post-cutoff reality exam assembler with `<=40%` single-source anti-poisoning caps & Atom/GitHub parsers (`miner/reality_feed.go`), live `-reality-feeds` / `/api/exam/bundle` offline WAL exam cache, bounds-checked `.noe` codec, 12-scenario Red-Team + 7-actor free-slot adversarial suites, autonomous zero-NOE RSI agent (`sdk/python/rsi_agent.py --bootstrap`), HuggingFace `LlamaForCausalLM` `.safetensors ↔ .noe` SPEC-002 compiler & Model Card exporter (`hf_to_noe.py`, `export_hf_card.py`), and the offline mobile PWA (`noegesis.com`) + Superintelligence Evolution Explorer (`noegesis.com/explorer`).
 
 ---
 ---
@@ -600,7 +600,7 @@ Noegesis 在创世阶段通过**零预挖创世微 PoW 窗口（`protocol/genesi
 
 ---
 
-## 9. 可验证参考实现（`v0.5.0`）
+## 9. 可验证参考实现（`v0.6.0`）
 
 为避免停留在空谈，本仓库已交付零第三方依赖的 Go `1.27+` 可执行参考实现（10 个核心包 + CLI 节点与钱包 + Python 矿工/HF 工具链 + 离线移动端 PWA）：
 
@@ -609,4 +609,4 @@ Noegesis 在创世阶段通过**零预挖创世微 PoW 窗口（`protocol/genesi
 - `evalvm/`：可执行纯整数确定性推理（`InferGreedy`）与 `Loss_int64` 引擎（含 SPEC-001/002、无预言机 Layer 2 形式化考卷与零分词器锁死字节计分），锁定跨平台黄金向量（`evalvm/testdata/golden_vectors.json`）与 AST 零浮点门禁；
 - `storage/`：内容寻址张量分片存储（`CASStore`）、跨代增量去重、纪元末垃圾回收（Epoch GC）与 `FutureBlockHash` 随机抽样防扣留审计（Merkle DAS）；
 - `protocol/`、`ledger/`、`p2p/`、`node/`：内置 DAS 防扣留门禁的七阶段纪元状态机、永久有界递增难度 `GenesisTicket` 免费槽（`protocol/genesis.go`）与无押金胜出者 Stage 7 强制全量验真、Layer 3 `NOE` 托管市场悬赏（`protocol/bounty.go`）、非凹弹性铸币公式、2/3+ BFT 最终性抗量子极简链、`--network devnet|testnet|mainnet` 网络模式、零依赖 TCP 跨代增量分片同步 + PEX 自动组网 + DNS Seeds + `NetworkID`/`ProtocolVersion` 升级提醒握手（`p2p/`）、`fsync` 磁盘 WAL 持久化（`node/persist.go`）、OpenAI 兼容 `/v1/chat/completions` 推理端点（`node/openai.go`）、只读 ML-DSA-65 签名 `check-update` 核验（`node/update.go`）以及全节点与钱包二进制（`cmd/noegesis-node`、`cmd/noegesis-wallet`）；
-- `miner/`、`sim/`、`sdk/python/`、`site/`：真实字节级后置考卷组装器、边界防 OOM `.noe` 编解码器、12 场景红队对抗加固测试集（`sim/adversarial_test.go`）、自主多代自我进化 RSI Agent（`sdk/python/rsi_agent.py`）、HuggingFace `.safetensors ↔ .noe` 双向转换与模型卡打包器（`sdk/python/export_hf_card.py`），以及可在手机与桌面浏览器零安装运行纯整数 `SPEC-001` 的离线 PWA 官网（`noegesis.com`）与超级智能进化浏览器（`noegesis.com/explorer.html`）。
+- `miner/`、`sim/`、`sdk/python/`、`site/`：多源 Layer 1 后置现实考卷组装器（`≤40%` 防单源灌水上限与 arXiv/GitHub Atom 解析器 `miner/reality_feed.go`）、节点实时 `-reality-feeds` / `/api/exam/bundle` 离线考卷缓存、边界防 OOM `.noe` 编解码器、12 场景红队 + 7 类免费槽作恶者测试集、零币自主进化 RSI Agent（`sdk/python/rsi_agent.py --bootstrap`）、HuggingFace `LlamaForCausalLM` `.safetensors ↔ .noe` `SPEC-002` 编译器与模型卡打包器（`hf_to_noe.py`、`export_hf_card.py`），以及离线 PWA 官网（`noegesis.com`）与超级智能进化观测台（`noegesis.com/explorer`）。
