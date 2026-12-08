@@ -148,7 +148,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |
 | 交互式二分挑战 | 桩（规范已出：SPEC-006） | 链上 O(T) 重跑 |
-| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；仍由 proposer 决定（Phase B `SPEC-004` 根治）。**素材时间戳不入块，验证者无法核对「截止后」**；实时素材全被拒时 `node/node.go:639` 静默回退内置固定语料（违反 Axiom 2，待删） |
+| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；P0 #3 已删除 `node/node.go` 实时素材不足时向内置固定语料的静默回退（改为停滞纪元：零考卷、零铸币、退还诚实押金）。仍由 proposer 决定、素材时间戳不入块（Phase B `SPEC-004` 根治） |
 | Layer 2 形式化题 | 部分 | 未接共识、难度过低 |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
 | DAS 防扣留 | 桩 | 本地自证（84b5d95 改为按需 4 KiB 块证明，仍只对本地 store 抽样）；`storage/das.go:100 VerifyChunkProof` 不绑定被请求的块号，拿块 0 可应答块 5 |

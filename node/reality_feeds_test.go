@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/miner"
 )
 
 func TestNodeLiveRealityFeedsExamAndOfflineColdWALReplay(t *testing.T) {
@@ -498,7 +501,8 @@ func TestA2OfflineReplayFromBlocksLogOnly(t *testing.T) {
   <entry><id>%s:1</id><published>%s</published><title>%s Consensus Hygiene</title><summary>Zero I/O consensus replay requires embedding exam bytes inside block H_exam+1 so offline validators verify CanonicalExamRoot against Header.ExamRoot without touching any network or external cache directory.</summary></entry>
   <entry><id>%s:2</id><published>%s</published><title>%s Pure Integer VM</title><summary>Deterministic Q16.16 fixed-point arithmetic and block-quantized INT8 inner products guarantee bit-identical cross-entropy loss across arm64, amd64, and riscv64 CPUs with zero floating-point divergence.</summary></entry>
   <entry><id>%s:3</id><published>%s</published><title>%s Open Source Ratchet</title><summary>Every winning brain publishes its verified architecture bytecode and quantized weight Merkle tree to claim breakthrough-gated NOE issuance and establish the next epoch global public baseline.</summary></entry>
-</feed>`, tag, freshTS, tag, tag, freshTS, tag, tag, freshTS, tag)
+  <entry><id>%s:4</id><published>%s</published><title>%s Post-Cutoff Multi-Source Reality Stream</title><summary>Providing enough strictly post-cutoff UTF-8 payload across independent sources ensures Layer 1 reality bundle assembly exceeds the 1536-byte full exam threshold without ever falling back to any built-in static corpus.</summary></entry>
+</feed>`, tag, freshTS, tag, tag, freshTS, tag, tag, freshTS, tag, tag, freshTS, tag)
 		}))
 	}
 	srv1 := makeSrv("arxiv")
@@ -556,5 +560,73 @@ func TestA2OfflineReplayFromBlocksLogOnly(t *testing.T) {
 	if n2.Chain.Blocks[6].Header.ExamRoot != wantExamRoot {
 		t.Fatalf("offline replay ExamRoot mismatch: got %s, want %s",
 			n2.Chain.Blocks[6].Header.ExamRoot.Short(), wantExamRoot.Short())
+	}
+}
+
+// TestP0_3InsufficientRealityFeedsStagnatesZeroMintAndRefundsBonds verifies P0 #3
+// (Axiom 2): when configured RealityFeeds fail or yield insufficient post-cutoff
+// articles, assembleExamPayloadOffConsensus MUST NOT silently fall back to the
+// static built-in corpus. Instead, H_exam+1 carries nil ExamPayload + zero ExamRoot,
+// the epoch stagnates cleanly with 0 NOE minted, all committed bonds are refunded
+// in full, and Epoch 2 starts normally.
+func TestP0_3InsufficientRealityFeedsStagnatesZeroMintAndRefundsBonds(t *testing.T) {
+	emptySrv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/atom+xml")
+		_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>`)
+	}))
+	defer emptySrv1.Close()
+	emptySrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/atom+xml")
+		_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>`)
+	}))
+	defer emptySrv2.Close()
+
+	dn, err := NewDevnetNodeWithConfig(Config{
+		Network:      NetworkDevnet,
+		NodeID:       "p0-3-stagnant-node",
+		DataDir:      t.TempDir(),
+		RealityFeeds: map[string]string{"arxiv": emptySrv1.URL, "github": emptySrv2.URL},
+	})
+	if err != nil {
+		t.Fatalf("init node: %v", err)
+	}
+	defer dn.Close()
+
+	aliceAddr := dn.Accounts["Alice"].Address
+	aliceBefore := dn.Chain.Ledger.Balances[aliceAddr]
+	brain := miner.TrainByteUnigram("StagnantCand", dn.TrainCorpus, 1.0)
+	nonce := ncrypto.DomainHash("p0-3-nonce", []byte("ep1"))
+	if _, err := dn.SubmitExternalCommit("Alice", brain.ArchHash(), brain.WeightRoot(), nonce); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	// Advance through entire Epoch 1 (heights 1..10): H_exam+1 = 6 has insufficient feeds.
+	if _, err := dn.ProduceBlocks(10); err != nil {
+		t.Fatalf("ProduceBlocks(10): %v", err)
+	}
+	blk6 := dn.Chain.Blocks[6]
+	if blk6.ExamPayload != nil {
+		t.Fatalf("P0 #3 violated: fell back to static corpus ExamPayload at H_exam+1 when live feeds were empty!")
+	}
+	if !blk6.Header.ExamRoot.IsZero() {
+		t.Fatalf("expected zero ExamRoot on stagnant no-exam epoch, got %s", blk6.Header.ExamRoot.Short())
+	}
+	if dn.Chain.Ledger.TotalMinted != 0 {
+		t.Fatalf("expected 0 NOE minted on stagnant epoch, got %d", dn.Chain.Ledger.TotalMinted)
+	}
+	if dn.Chain.Ledger.LockedBonds[aliceAddr] != 0 {
+		t.Fatalf("expected Alice's committed bond to be refunded in full, still locked=%d", dn.Chain.Ledger.LockedBonds[aliceAddr])
+	}
+	if dn.Chain.Ledger.Balances[aliceAddr] != aliceBefore-DefaultBaseFee {
+		t.Fatalf("expected Alice balance=%d (only tx fee deducted), got %d", aliceBefore-DefaultBaseFee, dn.Chain.Ledger.Balances[aliceAddr])
+	}
+	if dn.Chain.ActiveEpoch.Epoch != 2 {
+		t.Fatalf("expected clean rotation to Epoch 2 after stagnant Epoch 1, got Epoch %d", dn.Chain.ActiveEpoch.Epoch)
+	}
+	if len(dn.Chain.EpochHistory) != 1 || dn.Chain.EpochHistory[0].Ratcheted || dn.Chain.EpochHistory[0].MintedNoets != 0 {
+		t.Fatalf("unexpected stagnant Epoch 1 summary: %+v", dn.Chain.EpochHistory)
+	}
+	if err := dn.Chain.VerifyChain(); err != nil {
+		t.Fatalf("VerifyChain after stagnant epoch failed: %v", err)
 	}
 }

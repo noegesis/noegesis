@@ -61,6 +61,7 @@ var (
 	ErrDuplicateReveal      = errors.New("protocol: miner already revealed in this epoch")
 	ErrNoProvisionalWinner  = errors.New("protocol: no provisional winner to challenge")
 	ErrInvalidExam          = errors.New("protocol: invalid future reality exam or canary slice")
+	ErrNoExamInEpoch        = errors.New("protocol: epoch has no exam (stagnant; 0 NOE minted)")
 )
 
 // Ledger tracks post-quantum account balances, escrowed bonds, cumulative
@@ -345,6 +346,7 @@ type EpochEngine struct {
 	BaselineFullLoss        int64
 	BaselineFullStepLosses  []int64
 	BaselineFullBatchTotals []int64
+	NoExamStagnant          bool // True when H_exam+1 carried nil ExamPayload (insufficient post-cutoff material -> 0 NOE minted, bonds refunded)
 
 	Candidates        map[ncrypto.Address]*CandidateRecord
 	CandidateOrder    []ncrypto.Address // Deterministic insertion order
@@ -491,10 +493,34 @@ func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canary
 	return nil
 }
 
+// MarkStagnantNoExam transitions StageCommit -> StageReveal in fail-safe
+// no-exam stagnation mode when post-cutoff Layer 1 material is insufficient.
+// No reveals are accepted, 0 NOE is minted, and all committed bonds are
+// refunded in full at Stage 7 (Axiom 2: never fall back to static memorizable text).
+func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
+	if e.Stage != StageCommit {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
+	}
+	if futureBlockHash.IsZero() {
+		return ErrInvalidExam
+	}
+	e.Stage = StageFutureReality
+	e.FutureBlockHash = futureBlockHash
+	e.CanaryExam = nil
+	e.FullExam = nil
+	e.ExamRoot = ncrypto.Hash{}
+	e.NoExamStagnant = true
+	e.Stage = StageReveal
+	return nil
+}
+
 // Stage 3: SubmitReveal verifies ML-DSA-65 signature AND verifies that the revealed
 // (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
 // Any attempt to copy/front-run another miner's revealed brain fails cryptographically.
 func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
+	if e.NoExamStagnant {
+		return ErrNoExamInEpoch
+	}
 	if e.Stage != StageReveal {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageReveal)
 	}
@@ -550,6 +576,10 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageReveal)
 	}
 	e.Stage = StageCanary
+	if e.NoExamStagnant {
+		e.Stage = StageDeterministicEval
+		return nil
+	}
 
 	baseCanary, err := evalvm.Evaluate(e.Baseline, e.CanaryExam, e.Policy.Tier)
 	if err != nil {
@@ -638,6 +668,12 @@ func (e *EpochEngine) RunDeterministicRanking() error {
 	if e.Stage != StageDeterministicEval {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageDeterministicEval)
 	}
+	if e.NoExamStagnant {
+		e.RankedSurvivors = nil
+		e.ProvisionalIndex = -1
+		e.Stage = StageBisectionChallenge
+		return nil
+	}
 
 	baseFull, err := evalvm.Evaluate(e.Baseline, e.FullExam, e.Policy.Tier)
 	if err != nil {
@@ -699,6 +735,7 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 	if e.Stage != StageBisectionChallenge {
 		return nil, fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageBisectionChallenge)
 	}
+
 	winner := e.ProvisionalWinner()
 	if winner == nil {
 		return nil, ErrNoProvisionalWinner
@@ -830,6 +867,22 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		BaselineFullLoss:   e.BaselineFullLoss,
 		BaselineCanaryLoss: e.BaselineCanaryLoss,
 		Challenges:         append([]BisectionResult(nil), e.Challenges...),
+	}
+
+	if e.NoExamStagnant {
+		for _, addr := range e.CandidateOrder {
+			rec := e.Candidates[addr]
+			if rec.Commitment.Bond > 0 {
+				e.Ledger.UnlockBond(addr, rec.Commitment.Bond)
+				rec.BondReturned = rec.Commitment.Bond
+			}
+			rec.Status = StatusHonestRunnerUp
+			rec.Reason = "stagnant epoch (no exam issued; bond refunded in full)"
+		}
+		summary.TotalBurnedInEpoch = e.TotalBurnedEpoch
+		e.Summary = summary
+		e.Stage = StageFinalized
+		return summary, nil
 	}
 
 	winner := e.ProvisionalWinner()

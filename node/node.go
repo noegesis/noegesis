@@ -692,8 +692,17 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 				return payload, bundle, nil
 			}
 		}
+		// P0 #3 (Axiom 2): NEVER silently fall back to the static built-in corpus
+		// when live RealityFeeds fail or yield insufficient post-cutoff material.
+		// Returning nil signals a fail-safe stagnant epoch (0 NOE minted, bonds refunded).
+		return nil, nil, nil
 	}
 
+	// Only offline local devnet/test fixtures without RealityFeeds use RealityCorpus;
+	// if RealityCorpus is empty, likewise stagnate with 0 NOE minted.
+	if len(corpus) == 0 {
+		return nil, nil, nil
+	}
 	fullLen := fullLenDefault
 	canaryLen := canaryLenDefault
 	if len(corpus) < fullLen {

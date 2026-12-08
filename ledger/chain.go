@@ -582,14 +582,21 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	}
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
 
-	// Phase A2: At height H_exam+1, the proposer MUST include the canonical
-	// exam payload in the block body; at all other heights it MUST be nil.
+	// Phase A2 + P0 #3: At height H_exam+1, the proposer includes a valid exam
+	// payload in the block body OR nil when live post-cutoff material is
+	// insufficient (fail-safe stagnant epoch: zero ExamRoot, 0 NOE minted, bonds refunded).
 	if nextHeight == hExam+1 {
-		if err := examPayload.Validate(); err != nil {
-			return nil, fmt.Errorf("%w: height %d (H_exam+1) requires valid exam payload", err, nextHeight)
-		}
-		if err := c.ActiveEpoch.FinalizeFutureReality(c.Tip().Hash(), examPayload.CanaryExam(), examPayload.FullExam()); err != nil {
-			return nil, fmt.Errorf("height %d finalize future reality: %w", nextHeight, err)
+		if examPayload == nil {
+			if err := c.ActiveEpoch.MarkStagnantNoExam(c.Tip().Hash()); err != nil {
+				return nil, fmt.Errorf("height %d mark stagnant no-exam: %w", nextHeight, err)
+			}
+		} else {
+			if err := examPayload.Validate(); err != nil {
+				return nil, fmt.Errorf("%w: height %d (H_exam+1) requires valid exam payload", err, nextHeight)
+			}
+			if err := c.ActiveEpoch.FinalizeFutureReality(c.Tip().Hash(), examPayload.CanaryExam(), examPayload.FullExam()); err != nil {
+				return nil, fmt.Errorf("height %d finalize future reality: %w", nextHeight, err)
+			}
 		}
 	} else if examPayload != nil {
 		return nil, fmt.Errorf("%w: unexpected exam payload at height %d (only allowed at H_exam+1=%d)", ErrExamPayloadInvalid, nextHeight, hExam+1)
@@ -1055,22 +1062,37 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 				ErrExamRootMismatch, blk.Header.ExamRoot.Short(), expectedHeight, hExam)
 		}
 	} else if expectedHeight == hExam+1 {
-		if err := blk.ExamPayload.Validate(); err != nil {
-			return fmt.Errorf("%w: height %d (H_exam+1) missing or invalid exam payload", err, expectedHeight)
-		}
-		expectedRoot := blk.ExamPayload.CanonicalExamRoot(epoch, c.Tip().Hash())
-		if blk.Header.ExamRoot != expectedRoot {
-			return fmt.Errorf("%w: height %d payload ExamRoot %s != header %s",
-				ErrExamRootMismatch, expectedHeight, expectedRoot.Short(), blk.Header.ExamRoot.Short())
-		}
-		if err := c.ActiveEpoch.FinalizeFutureReality(c.Tip().Hash(), blk.ExamPayload.CanaryExam(), blk.ExamPayload.FullExam()); err != nil {
-			return fmt.Errorf("apply height %d finalize future reality: %w", expectedHeight, err)
+		if blk.ExamPayload == nil {
+			if !blk.Header.ExamRoot.IsZero() {
+				return fmt.Errorf("%w: height %d (H_exam+1) nil exam payload with non-zero ExamRoot %s",
+					ErrExamPayloadInvalid, expectedHeight, blk.Header.ExamRoot.Short())
+			}
+			if err := c.ActiveEpoch.MarkStagnantNoExam(c.Tip().Hash()); err != nil {
+				return fmt.Errorf("apply height %d mark stagnant no-exam: %w", expectedHeight, err)
+			}
+		} else {
+			if err := blk.ExamPayload.Validate(); err != nil {
+				return fmt.Errorf("%w: height %d (H_exam+1) missing or invalid exam payload", err, expectedHeight)
+			}
+			expectedRoot := blk.ExamPayload.CanonicalExamRoot(epoch, c.Tip().Hash())
+			if blk.Header.ExamRoot != expectedRoot {
+				return fmt.Errorf("%w: height %d payload ExamRoot %s != header %s",
+					ErrExamRootMismatch, expectedHeight, expectedRoot.Short(), blk.Header.ExamRoot.Short())
+			}
+			if err := c.ActiveEpoch.FinalizeFutureReality(c.Tip().Hash(), blk.ExamPayload.CanaryExam(), blk.ExamPayload.FullExam()); err != nil {
+				return fmt.Errorf("apply height %d finalize future reality: %w", expectedHeight, err)
+			}
 		}
 	} else if expectedHeight <= hFinal {
 		if blk.ExamPayload != nil {
 			return fmt.Errorf("%w: unexpected exam payload at height %d (only allowed at H_exam+1=%d)", ErrExamPayloadInvalid, expectedHeight, hExam+1)
 		}
-		if c.ActiveEpoch.ExamRoot.IsZero() || blk.Header.ExamRoot != c.ActiveEpoch.ExamRoot {
+		if c.ActiveEpoch.NoExamStagnant {
+			if !blk.Header.ExamRoot.IsZero() {
+				return fmt.Errorf("%w: height %d stagnant no-exam epoch requires zero ExamRoot, got %s",
+					ErrExamRootMismatch, expectedHeight, blk.Header.ExamRoot.Short())
+			}
+		} else if c.ActiveEpoch.ExamRoot.IsZero() || blk.Header.ExamRoot != c.ActiveEpoch.ExamRoot {
 			return fmt.Errorf("%w: height %d local ExamRoot %s != header %s",
 				ErrExamRootMismatch, expectedHeight, c.ActiveEpoch.ExamRoot.Short(), blk.Header.ExamRoot.Short())
 		}
