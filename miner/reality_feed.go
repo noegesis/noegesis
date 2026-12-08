@@ -22,6 +22,17 @@ const (
 	DomainLayer1Rank     = "noegesis/v0/layer1-rank"
 	DomainLayer1ExamRoot = "noegesis/v0/layer1-exam-root"
 	MaxFeedFetchBytes    = 2 << 20 // 2 MiB strict bound on public feed HTTP fetch
+
+	// Exam-size scaling milestones coupled with protocol/monetary.go significance gates:
+	//  - v0.9 interim (devnet/testnet): 1,536 B full / 192 B canary (matches InterimDevnetDesktopPolicy 64 B × 16).
+	//  - Mainnet minimum (SPEC-005 §3 DefaultEdgePolicy): 128 KiB full (4,096 B × 32 batches) / 16 KiB canary.
+	//  - Phase B target (SPEC-004 §6): 512 KiB Layer 1 + 32 KiB Layer 2 = 544 KiB total.
+	InterimExamFullBytes       = 1_536
+	InterimExamCanaryBytes     = 192
+	MainnetMinExamFullBytes    = 128 * 1024
+	MainnetTargetExamFullBytes = 512 * 1024
+	MainnetTargetCanaryBytes   = 16 * 1024
+	MainnetMaxBytesPerArtifact = 4 * 1024
 )
 
 var (
@@ -29,6 +40,8 @@ var (
 	ErrInsufficientReality   = errors.New("miner: insufficient post-cutoff reality bytes after filtering and source caps")
 	ErrInvalidRealityPolicy  = errors.New("miner: invalid layer 1 reality assembly policy")
 	ErrRealityBundleMismatch = errors.New("miner: layer 1 reality bundle failed canonical verification")
+	ErrUnrecognizedSource    = errors.New("miner: layer 1 reality source is not in the policy allowlist")
+	ErrOriginMismatch        = errors.New("miner: layer 1 reality artifact failed independent origin verification")
 )
 
 // RealityArtifact represents a single public post-cutoff world artifact
@@ -40,21 +53,60 @@ type RealityArtifact struct {
 	Content       []byte
 }
 
-// RealityPolicy defines deterministic consensus rules preventing single-source
-// post-cutoff reality poisoning (WHITEPAPER.md Section 7.1 Open Problem #1).
+// RealityPolicy defines deterministic assembly and validation parameters for
+// v0.9 Phase A2 Layer 1 reality bundles.
+//
+// Honest v0.9 trust boundary: in Phase A2, consensus cannot perform live HTTP
+// origin fetches without breaking deterministic replay (AGENTS §2.1). Therefore
+// VerifyRealityBundle / VerifyRealityBundleIntegrity enforce structural
+// self-consistency, allowlisted sources, and cutoff timestamps ONLY—they assume
+// a trusted H_exam proposer unless validators run off-consensus pre-vote cross-
+// checks via VerifyRealityBundleAgainstObserved. Phase B (SPEC-004) replaces
+// this entire path with proposer-neutral on-chain TxExamData + burned DataFee +
+// commit-reveal beacon + 10% trimmed paired scoring.
 type RealityPolicy struct {
-	CutoffUnix          int64 // H_commit timestamp: artifacts with PublishedUnix <= CutoffUnix are strictly rejected
-	WindowEndUnix       int64 // Optional H_exam upper bound (0 = unbounded)
-	MinDistinctSources  int   // Minimum independent sources required (default 2)
-	MaxSourceShareBps   int   // Max share any single source may contribute in bps (default 4000 = 40%)
-	MaxBytesPerArtifact int   // Max bytes admitted from any single artifact (default 1024)
-	MinArtifactBytes    int   // Minimum bytes for non-trivial content (default 32)
-	TargetFullBytes     int   // Target full exam length in bytes
-	TargetCanaryBytes   int   // Target canary exam length in bytes
+	CutoffUnix          int64    // H_commit timestamp: artifacts with PublishedUnix <= CutoffUnix are strictly rejected
+	WindowEndUnix       int64    // Optional H_exam upper bound (0 = unbounded)
+	MinDistinctSources  int      // Minimum independent allowlisted sources required (default 2)
+	MaxSourceShareBps   int      // Max share any single source may contribute in bps (default 4000 = 40%)
+	MaxBytesPerArtifact int      // Max bytes admitted from any single artifact (default 1024; 4096 on mainnet)
+	MinArtifactBytes    int      // Minimum bytes for non-trivial content (default 32)
+	TargetFullBytes     int      // Target full exam length in bytes
+	TargetCanaryBytes   int      // Target canary exam length in bytes
+	AllowedSources      []string // Canonical lowercase source allowlist (empty disables allowlist check)
 }
 
-// DefaultRealityPolicy returns hardened anti-poisoning defaults requiring at
-// least 2 independent sources and capping any single source at 40% of the exam.
+// DefaultAllowedSources returns the canonical public Layer 1 source allowlist
+// used to reject arbitrary self-invented source tags during v0.9 assembly and
+// verification.
+func DefaultAllowedSources() []string {
+	return []string{
+		"arxiv",
+		"github",
+		"github-commits",
+		"hackernews",
+		"ietf-rfc",
+		"rfc",
+		"wikipedia",
+	}
+}
+
+func buildAllowedSourceSet(list []string) map[string]bool {
+	if len(list) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(list))
+	for _, s := range list {
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if norm != "" {
+			allowed[norm] = true
+		}
+	}
+	return allowed
+}
+
+// DefaultRealityPolicy returns hardened v0.9 defaults requiring at least 2
+// distinct allowlisted sources and capping any single source at 40% of the exam.
 func DefaultRealityPolicy(cutoffUnix, windowEndUnix int64, canaryBytes, fullBytes int) RealityPolicy {
 	return RealityPolicy{
 		CutoffUnix:          cutoffUnix,
@@ -65,6 +117,24 @@ func DefaultRealityPolicy(cutoffUnix, windowEndUnix int64, canaryBytes, fullByte
 		MinArtifactBytes:    32,
 		TargetFullBytes:     fullBytes,
 		TargetCanaryBytes:   canaryBytes,
+		AllowedSources:      DefaultAllowedSources(),
+	}
+}
+
+// MainnetRealityPolicy returns the target Layer 1 sizing profile coupled with
+// protocol.DefaultEdgePolicy (4,096 B × 32 = 128 KiB statistical significance
+// minimum; SPEC-004 §6 scales further to 512 KiB L1 + 32 KiB L2).
+func MainnetRealityPolicy(cutoffUnix, windowEndUnix int64) RealityPolicy {
+	return RealityPolicy{
+		CutoffUnix:          cutoffUnix,
+		WindowEndUnix:       windowEndUnix,
+		MinDistinctSources:  3,
+		MaxSourceShareBps:   4_000,
+		MaxBytesPerArtifact: MainnetMaxBytesPerArtifact,
+		MinArtifactBytes:    64,
+		TargetFullBytes:     MainnetMinExamFullBytes,
+		TargetCanaryBytes:   MainnetTargetCanaryBytes,
+		AllowedSources:      DefaultAllowedSources(),
 	}
 }
 
@@ -146,11 +216,15 @@ func AssembleLayer1RealityBundle(
 		content []byte
 		cHash   ncrypto.Hash
 	}
+	allowedSources := buildAllowedSourceSet(policy.AllowedSources)
 	pre := make([]preItem, 0, len(artifacts))
 	for _, a := range artifacts {
 		src := strings.ToLower(strings.TrimSpace(a.Source))
 		id := strings.TrimSpace(a.ID)
 		if src == "" || id == "" {
+			continue
+		}
+		if allowedSources != nil && !allowedSources[src] {
 			continue
 		}
 		// Axiom 2 (Arrow of Time): strictly posterior to H_commit cutoff!
@@ -351,18 +425,50 @@ func AssembleLayer1RealityBundle(
 }
 
 // VerifyRealityBundle independently checks a RealityBundle's Arrow-of-Time
-// timestamps, per-source anti-poisoning share limits, and canonical ExamRoot.
+// timestamps, allowlisted sources, per-source share limits, duplicate IDs/hashes,
+// and canonical ExamRoot.
+//
+// NOTE: This checks structural and policy self-consistency ONLY. It does NOT
+// verify that the reported (Source, ID, PublishedUnix, Content) actually came
+// from external origin feeds; call VerifyRealityBundleAgainstObserved off-consensus
+// before voting to cross-check against independently fetched feeds.
 func VerifyRealityBundle(b *RealityBundle, policy RealityPolicy) error {
 	if b == nil || b.FullExam == nil || b.CanaryExam == nil {
 		return ErrRealityBundleMismatch
 	}
+	if policy.MaxSourceShareBps <= 0 || policy.MaxSourceShareBps > 10_000 {
+		return fmt.Errorf("%w: MaxSourceShareBps=%d out of (0, 10000]", ErrInvalidRealityPolicy, policy.MaxSourceShareBps)
+	}
+	allowedSources := buildAllowedSourceSet(policy.AllowedSources)
 	maxPerSource := (policy.TargetFullBytes * policy.MaxSourceShareBps) / 10_000
 	counts := make(map[string]int)
+	seenID := make(map[string]bool, len(b.Selected))
+	seenContent := make(map[ncrypto.Hash]bool, len(b.Selected))
 	total := 0
 	for _, s := range b.Selected {
+		normSrc := strings.ToLower(strings.TrimSpace(s.Source))
+		normID := strings.TrimSpace(s.ID)
+		if normSrc == "" || normSrc != s.Source || normID == "" || normID != s.ID {
+			return fmt.Errorf("%w: non-canonical artifact metadata (%q/%q)", ErrRealityBundleMismatch, s.Source, s.ID)
+		}
+		if allowedSources != nil && !allowedSources[s.Source] {
+			return fmt.Errorf("%w: %q", ErrUnrecognizedSource, s.Source)
+		}
+		if s.AdmittedBytes <= 0 || (policy.MaxBytesPerArtifact > 0 && s.AdmittedBytes > policy.MaxBytesPerArtifact) {
+			return fmt.Errorf("%w: artifact %s/%s admitted bytes %d out of bounds", ErrRealityBundleMismatch, s.Source, s.ID, s.AdmittedBytes)
+		}
 		if s.PublishedUnix <= b.CutoffUnix {
 			return fmt.Errorf("%w: artifact %s/%s predates cutoff %d", ErrRealityBundleMismatch, s.Source, s.ID, b.CutoffUnix)
 		}
+		if policy.WindowEndUnix > 0 && s.PublishedUnix > policy.WindowEndUnix {
+			return fmt.Errorf("%w: artifact %s/%s postdates window %d", ErrRealityBundleMismatch, s.Source, s.ID, policy.WindowEndUnix)
+		}
+		keyID := s.Source + "\x00" + s.ID
+		if seenID[keyID] || seenContent[s.ContentHash] {
+			return fmt.Errorf("%w: duplicate artifact %s/%s", ErrRealityBundleMismatch, s.Source, s.ID)
+		}
+		seenID[keyID] = true
+		seenContent[s.ContentHash] = true
 		counts[s.Source] += s.AdmittedBytes
 		total += s.AdmittedBytes
 	}
@@ -399,13 +505,19 @@ func VerifyRealityBundle(b *RealityBundle, policy RealityPolicy) error {
 	return nil
 }
 
-// VerifyRealityBundleIntegrity performs zero-trust self-consistency verification
-// on a RealityBundle received over P2P or loaded from disk:
-//  1. Enforces Arrow-of-Time (PublishedUnix > CutoffUnix) on every selected artifact.
+// VerifyRealityBundleIntegrity performs structural self-consistency verification
+// ONLY on a RealityBundle received over P2P or loaded from disk:
+//  1. Enforces Arrow-of-Time (PublishedUnix > CutoffUnix) and uniqueness on every selected artifact.
 //  2. Verifies admitted byte totals and SourceBytes map match Selected provenance.
 //  3. Re-derives CanaryExam and FullExam from RawBytes + FutureBlockHash via
 //     BuildPostCutoffExam to guarantee tokens cannot be decoupled from RawBytes.
 //  4. Verifies CanaryRoot and canonical ExamRoot bit-for-bit.
+//
+// Security boundary: this function performs NO network origin lookup and cannot
+// detect a malicious proposer fabricating plausible entries under allowlisted
+// source names. In v0.9, Layer 1 assumes either a trusted proposer or off-consensus
+// validator pre-vote checks via VerifyRealityBundleAgainstObserved; Phase B
+// (SPEC-004) removes proposer discretion via on-chain TxExamData.
 func VerifyRealityBundleIntegrity(b *RealityBundle) error {
 	if b == nil || b.FullExam == nil || b.CanaryExam == nil {
 		return ErrRealityBundleMismatch
@@ -419,14 +531,24 @@ func VerifyRealityBundleIntegrity(b *RealityBundle) error {
 	}
 
 	counts := make(map[string]int)
+	seenID := make(map[string]bool, len(b.Selected))
+	seenContent := make(map[ncrypto.Hash]bool, len(b.Selected))
 	total := 0
 	for _, s := range b.Selected {
-		if strings.TrimSpace(s.Source) == "" || strings.TrimSpace(s.ID) == "" || s.AdmittedBytes <= 0 {
+		normSrc := strings.ToLower(strings.TrimSpace(s.Source))
+		normID := strings.TrimSpace(s.ID)
+		if normSrc == "" || normSrc != s.Source || normID == "" || normID != s.ID || s.AdmittedBytes <= 0 {
 			return fmt.Errorf("%w: invalid selected artifact metadata", ErrRealityBundleMismatch)
 		}
 		if s.PublishedUnix <= b.CutoffUnix {
 			return fmt.Errorf("%w: artifact %s/%s predates cutoff %d", ErrRealityBundleMismatch, s.Source, s.ID, b.CutoffUnix)
 		}
+		keyID := s.Source + "\x00" + s.ID
+		if seenID[keyID] || seenContent[s.ContentHash] {
+			return fmt.Errorf("%w: duplicate artifact %s/%s", ErrRealityBundleMismatch, s.Source, s.ID)
+		}
+		seenID[keyID] = true
+		seenContent[s.ContentHash] = true
 		counts[s.Source] += s.AdmittedBytes
 		total += s.AdmittedBytes
 	}
@@ -473,6 +595,78 @@ func VerifyRealityBundleIntegrity(b *RealityBundle) error {
 	}
 	if want := ncrypto.DomainHash(DomainLayer1ExamRoot, parts...); want != b.ExamRoot {
 		return fmt.Errorf("%w: exam root mismatch", ErrRealityBundleMismatch)
+	}
+	return nil
+}
+
+// VerifyRealityBundleAgainstObserved cross-checks a proposed RealityBundle
+// against artifacts independently fetched off-consensus by a validator before
+// signing a BFT prevote. It is intentionally I/O-free (taking an already-fetched
+// snapshot) so it never couples HTTP into consensus replay.
+//
+// For every Selected entry, it verifies:
+//  1. Structural integrity and policy compliance (allowlist, caps, ExamRoot).
+//  2. (Source, ID) exists in the validator's independently observed snapshot.
+//  3. PublishedUnix and normalized ContentHash match the observed origin artifact.
+//  4. The admitted byte slice in RawBytes matches the normalized origin bytes.
+func VerifyRealityBundleAgainstObserved(b *RealityBundle, observed []RealityArtifact, policy RealityPolicy) error {
+	if err := VerifyRealityBundleIntegrity(b); err != nil {
+		return err
+	}
+	if err := VerifyRealityBundle(b, policy); err != nil {
+		return err
+	}
+
+	type obsEntry struct {
+		pubUnix int64
+		content []byte
+		cHash   ncrypto.Hash
+	}
+	index := make(map[string]obsEntry, len(observed))
+	for _, a := range observed {
+		src := strings.ToLower(strings.TrimSpace(a.Source))
+		id := strings.TrimSpace(a.ID)
+		if src == "" || id == "" {
+			continue
+		}
+		norm := normalizeArtifactBytes(a.Content, policy.MaxBytesPerArtifact)
+		if len(norm) < policy.MinArtifactBytes {
+			continue
+		}
+		cHash := ncrypto.DomainHash("noegesis/v0/layer1-content", norm)
+		key := src + "\x00" + id
+		if _, exists := index[key]; !exists {
+			index[key] = obsEntry{
+				pubUnix: a.PublishedUnix,
+				content: norm,
+				cHash:   cHash,
+			}
+		}
+	}
+
+	off := 0
+	for _, s := range b.Selected {
+		key := s.Source + "\x00" + s.ID
+		obs, ok := index[key]
+		if !ok {
+			return fmt.Errorf("%w: artifact %s/%s absent from independently observed feeds", ErrOriginMismatch, s.Source, s.ID)
+		}
+		if obs.pubUnix != s.PublishedUnix {
+			return fmt.Errorf("%w: artifact %s/%s timestamp %d != observed %d", ErrOriginMismatch, s.Source, s.ID, s.PublishedUnix, obs.pubUnix)
+		}
+		if obs.cHash != s.ContentHash {
+			return fmt.Errorf("%w: artifact %s/%s content hash mismatch against observed origin", ErrOriginMismatch, s.Source, s.ID)
+		}
+		if s.AdmittedBytes > len(obs.content) || off+s.AdmittedBytes > len(b.RawBytes) {
+			return fmt.Errorf("%w: artifact %s/%s admitted bytes %d exceed observed content %d", ErrOriginMismatch, s.Source, s.ID, s.AdmittedBytes, len(obs.content))
+		}
+		if !bytes.Equal(b.RawBytes[off:off+s.AdmittedBytes], obs.content[:s.AdmittedBytes]) {
+			return fmt.Errorf("%w: artifact %s/%s raw exam slice diverges from observed origin bytes", ErrOriginMismatch, s.Source, s.ID)
+		}
+		off += s.AdmittedBytes
+	}
+	if off != len(b.RawBytes) {
+		return fmt.Errorf("%w: verified bytes %d != raw bytes %d", ErrOriginMismatch, off, len(b.RawBytes))
 	}
 	return nil
 }

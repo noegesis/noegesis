@@ -1,7 +1,9 @@
 package miner
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"testing"
 
 	"github.com/noegesis/noegesis/evalvm"
@@ -101,10 +103,13 @@ func FuzzDecodeBrain(f *testing.F) {
 			t.Fatalf("DecodeBrainWithLimit returned nil component without error")
 		}
 
-		// Round-trip stability: valid decoded brains must re-encode and hash identically.
+		// Strict canonical encoding: every accepted byte stream must round-trip bit-for-bit.
 		reEncoded, err := EncodeBrain(b)
 		if err != nil {
 			t.Fatalf("EncodeBrain failed on decoded brain: %v", err)
+		}
+		if !bytes.Equal(reEncoded, data) {
+			t.Fatalf("non-canonical .noe accepted: input len=%d re-encoded len=%d", len(data), len(reEncoded))
 		}
 		b2, err := DecodeBrainWithLimit(reEncoded, 1<<20)
 		if err != nil {
@@ -120,4 +125,26 @@ func FuzzDecodeBrain(f *testing.F) {
 		// Validation on untrusted decoded brains must never panic.
 		_, _ = b.Validate(evalvm.TierFlagship)
 	})
+}
+
+func TestDecodeBrainRejectsTrailingBytes(t *testing.T) {
+	valid := seedValidBrainBytes(t)
+	b, err := DecodeBrain(valid)
+	if err != nil {
+		t.Fatalf("valid brain decode failed: %v", err)
+	}
+	reEnc, err := EncodeBrain(b)
+	if err != nil {
+		t.Fatalf("valid brain re-encode failed: %v", err)
+	}
+	if !bytes.Equal(reEnc, valid) {
+		t.Fatalf("canonical round-trip mismatch: got %d B want %d B", len(reEnc), len(valid))
+	}
+
+	for _, extra := range [][]byte{{0x00}, {0xDE, 0xAD, 0xBE, 0xEF}, bytes.Repeat([]byte{0x42}, 15)} {
+		mut := append(append([]byte(nil), valid...), extra...)
+		if _, err := DecodeBrain(mut); !errors.Is(err, ErrBadBrainBin) {
+			t.Fatalf("expected ErrBadBrainBin for +%d trailing bytes, got %v", len(extra), err)
+		}
+	}
 }

@@ -414,17 +414,27 @@ func TestAttackLayer1PostSubmissionReverseFlooding(t *testing.T) {
 			Content:       []byte(fmt.Sprintf("FLOOD_A_%03d_%s", i, string(padA))),
 		})
 		twoSourceFlood = append(twoSourceFlood, miner.RealityArtifact{
-			Source:        "attacker-blog-feed",
+			Source:        "hackernews",
 			ID:            fmt.Sprintf("evil-big-b-%03d", i),
 			PublishedUnix: cutoff + 200 + int64(i),
 			Content:       []byte(fmt.Sprintf("FLOOD_B_%03d_%s", i, string(padB))),
+		})
+		// Unlisted arbitrary source labels must be dropped by DefaultAllowedSources().
+		twoSourceFlood = append(twoSourceFlood, miner.RealityArtifact{
+			Source:        "attacker-blog-feed",
+			ID:            fmt.Sprintf("evil-unlisted-%03d", i),
+			PublishedUnix: cutoff + 250 + int64(i),
+			Content:       []byte(fmt.Sprintf("FLOOD_UNLISTED_%03d_%s", i, string(padB))),
 		})
 	}
 	bTwo, err := miner.AssembleLayer1RealityBundle(7, futureBH, twoSourceFlood, policy)
 	if err != nil {
 		t.Fatalf("AssembleLayer1RealityBundle (2-source flood): %v", err)
 	}
-	attackerTotal := bTwo.SourceBytes["github-commits"] + bTwo.SourceBytes["attacker-blog-feed"]
+	if bTwo.SourceBytes["attacker-blog-feed"] != 0 {
+		t.Fatalf("unlisted source attacker-blog-feed was admitted: %d bytes", bTwo.SourceBytes["attacker-blog-feed"])
+	}
+	attackerTotal := bTwo.SourceBytes["github-commits"] + bTwo.SourceBytes["hackernews"]
 	if attackerTotal > 2*maxCap {
 		t.Fatalf("2-source flood exceeded 2*40%% cap: got %d > %d", attackerTotal, 2*maxCap)
 	}

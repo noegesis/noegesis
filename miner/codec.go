@@ -241,6 +241,9 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 			Values: vals,
 		}
 	}
+	if rem != 0 {
+		return nil, fmt.Errorf("%w: trailing bytes (%d)", ErrBadBrainBin, rem)
+	}
 
 	return &evalvm.Brain{
 		Name:    string(nameBytes),

@@ -186,3 +186,110 @@ func TestParseRealAtomAndGitHubFeedsAndEvaluateSPEC001(t *testing.T) {
 	t.Logf("PARSED REAL ATOM+JSON -> SPEC-001 VERIFIED: Gen0=%.3f bpb -> Unigram=%.3f bpb | Sources=%v | ExamRoot=%s",
 		MicroNatsToBitsPerByte(r0.LossInt64), MicroNatsToBitsPerByte(r1.LossInt64), bundle.SourceBytes, bundle.ExamRoot.Short())
 }
+
+// TestFabricatedRealityBundleRejected reproduces the proposer-fabrication PoC
+// (16 attacker-authored entries under allowlisted source labels) and verifies:
+//  1. Arbitrary non-allowlisted source labels are rejected by AssembleLayer1RealityBundle
+//     and VerifyRealityBundle with ErrUnrecognizedSource.
+//  2. Fabricated content, spoofed timestamps, and tampered RawBytes under allowlisted
+//     source labels are rejected by VerifyRealityBundleAgainstObserved with ErrOriginMismatch.
+//  3. Honest bundles matching independently observed origin feeds pass verification.
+func TestFabricatedRealityBundleRejected(t *testing.T) {
+	const cutoff int64 = 1796700000
+	futureBH := ncrypto.DomainHash("test-fabricated-bh", []byte("ep-99"))
+	policy := DefaultRealityPolicy(cutoff, 0, InterimExamCanaryBytes, InterimExamFullBytes)
+	policy.MinDistinctSources = 3
+	policy.MaxSourceShareBps = 4_000
+
+	// 1. Fake arbitrary source tags must NOT satisfy MinDistinctSources.
+	fakeTagArts := make([]RealityArtifact, 0, 24)
+	for i := 0; i < 8; i++ {
+		for _, tag := range []string{"fake-source-alpha", "fake-source-beta", "fake-source-gamma"} {
+			fakeTagArts = append(fakeTagArts, RealityArtifact{
+				Source:        tag,
+				ID:            fmt.Sprintf("%s-%02d", tag, i),
+				PublishedUnix: cutoff + 60 + int64(i*10),
+				Content:       []byte(fmt.Sprintf("SECRET_ATTACKER_MEMORIZED_CORPUS_%s_%02d_PADDING_TEXT_TO_EXCEED_MINIMUM_LENGTH_1234567890", tag, i)),
+			})
+		}
+	}
+	if _, err := AssembleLayer1RealityBundle(99, futureBH, fakeTagArts, policy); !errors.Is(err, ErrInsufficientSources) {
+		t.Fatalf("expected ErrInsufficientSources for non-allowlisted tags, got %v", err)
+	}
+	// Even if someone bypasses Assemble with an empty allowlist, VerifyRealityBundle
+	// under DefaultRealityPolicy must reject unrecognized source labels.
+	openPolicy := policy
+	openPolicy.AllowedSources = nil
+	fakeTagBundle, err := AssembleLayer1RealityBundle(99, futureBH, fakeTagArts, openPolicy)
+	if err != nil {
+		t.Fatalf("openPolicy assemble: %v", err)
+	}
+	if err := VerifyRealityBundle(fakeTagBundle, policy); !errors.Is(err, ErrUnrecognizedSource) {
+		t.Fatalf("expected ErrUnrecognizedSource for fake source tags, got %v", err)
+	}
+
+	// 2. Honest validator independently observes real post-cutoff entries from 4 allowlisted feeds.
+	allowSources := []string{"arxiv", "github", "ietf-rfc", "hackernews"}
+	observed := make([]RealityArtifact, 0, 16)
+	fabricated := make([]RealityArtifact, 0, 16)
+	for i := 0; i < 16; i++ {
+		src := allowSources[i%len(allowSources)]
+		id := fmt.Sprintf("real-id-%02d", i)
+		observed = append(observed, RealityArtifact{
+			Source:        src,
+			ID:            id,
+			PublishedUnix: cutoff + 120 + int64(i*30),
+			Content:       []byte(fmt.Sprintf("Honest independently observed public article #%02d from %s discussing deterministic integer verification, post-quantum cryptography, and open baselines.", i, src)),
+		})
+		// Malicious proposer fabricates attacker-memorized secret text under the same allowlisted source names!
+		fabricated = append(fabricated, RealityArtifact{
+			Source:        src,
+			ID:            fmt.Sprintf("forged-id-%02d", i),
+			PublishedUnix: cutoff + 120 + int64(i*30),
+			Content:       []byte(fmt.Sprintf("ATTACKER_PRETRAINED_SECRET_TEXT_%02d_ZERO_LOSS_EXPLOIT_PAYLOAD_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJK", i)),
+		})
+	}
+
+	honestBundle, err := AssembleLayer1RealityBundle(99, futureBH, observed, policy)
+	if err != nil {
+		t.Fatalf("assemble honest bundle: %v", err)
+	}
+	if err := VerifyRealityBundleAgainstObserved(honestBundle, observed, policy); err != nil {
+		t.Fatalf("honest bundle rejected by VerifyRealityBundleAgainstObserved: %v", err)
+	}
+
+	// Fabricated bundle is rejected against independently observed origin feeds.
+	forgedBundle, err := AssembleLayer1RealityBundle(99, futureBH, fabricated, policy)
+	if err != nil {
+		t.Fatalf("assemble forged bundle: %v", err)
+	}
+	if err := VerifyRealityBundleAgainstObserved(forgedBundle, observed, policy); !errors.Is(err, ErrOriginMismatch) {
+		t.Fatalf("expected ErrOriginMismatch for fabricated bundle with unknown IDs, got %v", err)
+	}
+
+	// Same real IDs, but content tampered to attacker's secret text -> rejected.
+	tamperedContent := make([]RealityArtifact, len(observed))
+	copy(tamperedContent, observed)
+	for i := range tamperedContent {
+		tamperedContent[i].Content = []byte(fmt.Sprintf("TAMPERED_SECRET_CONTENT_FOR_REAL_ID_%02d_ZERO_LOSS_EXPLOIT_PAYLOAD_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", i))
+	}
+	tamperedContentBundle, err := AssembleLayer1RealityBundle(99, futureBH, tamperedContent, policy)
+	if err != nil {
+		t.Fatalf("assemble tamperedContent bundle: %v", err)
+	}
+	if err := VerifyRealityBundleAgainstObserved(tamperedContentBundle, observed, policy); !errors.Is(err, ErrOriginMismatch) {
+		t.Fatalf("expected ErrOriginMismatch for tampered content under real IDs, got %v", err)
+	}
+
+	// Same real IDs & content, but spoofed PublishedUnix -> rejected.
+	spoofedTime := make([]RealityArtifact, len(observed))
+	copy(spoofedTime, observed)
+	spoofedTime[0].PublishedUnix += 999
+	spoofedTimeBundle, err := AssembleLayer1RealityBundle(99, futureBH, spoofedTime, policy)
+	if err != nil {
+		t.Fatalf("assemble spoofedTime bundle: %v", err)
+	}
+	if err := VerifyRealityBundleAgainstObserved(spoofedTimeBundle, observed, policy); !errors.Is(err, ErrOriginMismatch) {
+		t.Fatalf("expected ErrOriginMismatch for spoofed timestamp, got %v", err)
+	}
+}
