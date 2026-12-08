@@ -22,6 +22,8 @@ type StatusResponse struct {
 	Network             string             `json:"network"`
 	NetworkID           string             `json:"network_id"`
 	ZeroPremine         bool               `json:"zero_premine"`
+	BootstrapOpen       bool               `json:"bootstrap_open"`
+	BootstrapDifficulty uint8              `json:"bootstrap_difficulty_bits"`
 	GenesisHash         string             `json:"genesis_hash"`
 	CorpusRoot          string             `json:"corpus_root"`
 	ProtocolVersion     uint32             `json:"protocol_version"`
@@ -107,6 +109,7 @@ func (n *DevnetNode) Handler() http.Handler {
 
 	// Open External Miner & Training APIs
 	mux.HandleFunc("POST /api/miner/commit", n.handleMinerCommit)
+	mux.HandleFunc("POST /api/miner/bootstrap_commit", n.handleMinerBootstrapCommit)
 	mux.HandleFunc("POST /api/miner/reveal", n.handleMinerReveal)
 	mux.HandleFunc("POST /api/miner/train_epoch", n.handleMinerTrainEpoch)
 
@@ -181,6 +184,8 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Network:             n.Network.Mode,
 		NetworkID:           n.Network.NetworkID,
 		ZeroPremine:         n.Network.ZeroPremine,
+		BootstrapOpen:       n.Chain.Ledger.CirculatingSupply() < protocol.GenesisBootstrapThresholdNoets,
+		BootstrapDifficulty: n.Chain.BootstrapDifficultyBits,
 		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
@@ -624,17 +629,15 @@ func decodeHash32(hexStr string) (ncrypto.Hash, error) {
 // handleMinerCommit accepts a blind commitment from any external miner (Python/PyTorch/Go/Rust).
 func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Miner      string `json:"miner"`
-		ArchHash   string `json:"arch_hash"`
-		WeightRoot string `json:"weight_root"`
-		NonceHex   string `json:"nonce_hex"`
+		Miner        string `json:"miner"`
+		MinerSeedHex string `json:"miner_seed_hex"`
+		ArchHash     string `json:"arch_hash"`
+		WeightRoot   string `json:"weight_root"`
+		NonceHex     string `json:"nonce_hex"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
-	}
-	if req.Miner == "" {
-		req.Miner = "PyTorchMiner"
 	}
 	archHash, err := decodeHash32(req.ArchHash)
 	if err != nil {
@@ -652,27 +655,103 @@ func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	txID, err := n.SubmitExternalCommit(req.Miner, archHash, weightRoot, nonceHash)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+	var txID ncrypto.Hash
+	if req.MinerSeedHex != "" {
+		seed, err := decodeHash32(req.MinerSeedHex)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
+			return
+		}
+		kp, err := ncrypto.KeyPairFromSeed(seed)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		txID, err = n.SubmitExternalCommitWithKey(kp, archHash, weightRoot, nonceHash)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	} else {
+		if req.Miner == "" {
+			req.Miner = "PyTorchMiner"
+		}
+		txID, err = n.SubmitExternalCommit(req.Miner, archHash, weightRoot, nonceHash)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
 }
 
-// handleMinerReveal accepts an externally trained .noe brain binary (base64) + nonce.
-func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
+// handleMinerBootstrapCommit admits a zero-NOE-bond CPU micro-PoW commitment
+// during the zero-premine Genesis bootstrap window (CirculatingSupply < 1,000 NOE).
+func (n *DevnetNode) handleMinerBootstrapCommit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Miner       string `json:"miner"`
-		BrainBase64 string `json:"brain_base64"`
-		NonceHex    string `json:"nonce_hex"`
+		MinerSeedHex string  `json:"miner_seed_hex"`
+		ArchHash     string  `json:"arch_hash"`
+		WeightRoot   string  `json:"weight_root"`
+		NonceHex     string  `json:"nonce_hex"`
+		PowNonce     *uint64 `json:"pow_nonce"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.Miner == "" {
-		req.Miner = "PyTorchMiner"
+	seed, err := decodeHash32(req.MinerSeedHex)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
+		return
+	}
+	kp, err := ncrypto.KeyPairFromSeed(seed)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	archHash, err := decodeHash32(req.ArchHash)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("arch_hash: %w", err))
+		return
+	}
+	weightRoot, err := decodeHash32(req.WeightRoot)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("weight_root: %w", err))
+		return
+	}
+	nonceHash, err := decodeHash32(req.NonceHex)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("nonce_hex: %w", err))
+		return
+	}
+
+	txID, ticket, diffBits, err := n.SubmitBootstrapCommitWithKey(kp, archHash, weightRoot, nonceHash, req.PowNonce)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tx_id":           txID.Hex(),
+		"miner_address":   kp.Address.Hex(),
+		"miner_short":     kp.Address.Short(),
+		"commit_hash":     ticket.CommitHash.Hex(),
+		"ticket_hash":     ticket.Hash().Hex(),
+		"pow_nonce":       ticket.PowNonce,
+		"difficulty_bits": diffBits,
+	})
+}
+
+// handleMinerReveal accepts an externally trained .noe brain binary (base64) + nonce.
+func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Miner        string `json:"miner"`
+		MinerSeedHex string `json:"miner_seed_hex"`
+		BrainBase64  string `json:"brain_base64"`
+		NonceHex     string `json:"nonce_hex"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	brainBytes, err := base64.StdEncoding.DecodeString(req.BrainBase64)
 	if err != nil {
@@ -685,13 +764,38 @@ func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	txID, cLoss, fLoss, err := n.SubmitExternalReveal(req.Miner, brainBytes, nonceHash)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+	var (
+		txID         ncrypto.Hash
+		cLoss, fLoss int64
+	)
+	if req.MinerSeedHex != "" {
+		seed, err := decodeHash32(req.MinerSeedHex)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
+			return
+		}
+		kp, err := ncrypto.KeyPairFromSeed(seed)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		txID, cLoss, fLoss, err = n.SubmitExternalRevealWithKey(kp, brainBytes, nonceHash)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	} else {
+		if req.Miner == "" {
+			req.Miner = "PyTorchMiner"
+		}
+		txID, cLoss, fLoss, err = n.SubmitExternalReveal(req.Miner, brainBytes, nonceHash)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tx_id":            txID.Hex(),
+		"tx_id":             txID.Hex(),
 		"canary_loss_int64": cLoss,
 		"full_loss_int64":   fLoss,
 		"bits_per_byte":     miner.MicroNatsToBitsPerByte(fLoss),

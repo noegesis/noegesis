@@ -26,11 +26,16 @@ const (
 type TxType uint8
 
 const (
-	TxTransfer  TxType = 0x01 // Fast-layer NOE micropayment (burns Fee)
-	TxCommit    TxType = 0x02 // Stage 1 blind commitment anchor (H <= H_commit)
-	TxReveal    TxType = 0x03 // Stage 3 open-source brain reveal (H_exam < H <= H_reveal)
-	TxChallenge TxType = 0x04 // Stage 6 O(log T) bisection fraud challenge (H_reveal < H <= H_final)
+	TxTransfer        TxType = 0x01 // Fast-layer NOE micropayment (burns Fee)
+	TxCommit          TxType = 0x02 // Stage 1 blind commitment anchor (H <= H_commit)
+	TxReveal          TxType = 0x03 // Stage 3 open-source brain reveal (H_exam < H <= H_reveal)
+	TxChallenge       TxType = 0x04 // Stage 6 O(log T) bisection fraud challenge (H_reveal < H <= H_final)
+	TxBootstrapCommit TxType = 0x05 // Zero-premine Genesis micro-PoW blind commitment (CirculatingSupply < 1,000 NOE)
 )
+
+// DefaultBootstrapDifficultyBits is the default leading-zero SHA-256 bit target
+// for anti-Sybil GenesisTicket micro-PoW during zero-premine chain launch.
+const DefaultBootstrapDifficultyBits uint8 = 12
 
 func (t TxType) String() string {
 	switch t {
@@ -42,6 +47,8 @@ func (t TxType) String() string {
 		return "REVEAL"
 	case TxChallenge:
 		return "CHALLENGE"
+	case TxBootstrapCommit:
+		return "BOOTSTRAP_COMMIT"
 	default:
 		return fmt.Sprintf("UNKNOWN(%d)", uint8(t))
 	}
@@ -72,8 +79,9 @@ type Tx struct {
 	To     ncrypto.Address
 	Amount uint64
 
-	// Payload for TxCommit
-	Commitment *ncrypto.SignedCommitment
+	// Payload for TxCommit / TxBootstrapCommit
+	Commitment    *ncrypto.SignedCommitment
+	GenesisTicket *protocol.GenesisTicket
 
 	// Payload for TxReveal
 	Reveal *protocol.RevealSubmission
@@ -101,6 +109,17 @@ func (tx *Tx) payloadHash() ncrypto.Hash {
 		binary.BigEndian.PutUint64(meta[4:12], tx.Commitment.Epoch)
 		binary.BigEndian.PutUint64(meta[12:20], tx.Commitment.Bond)
 		return ncrypto.DomainHash("noegesis/v0/tx-commit", tx.Commitment.Commitment[:], meta[:])
+
+	case TxBootstrapCommit:
+		if tx.Commitment == nil || tx.GenesisTicket == nil {
+			return ncrypto.Hash{}
+		}
+		th := tx.GenesisTicket.Hash()
+		var meta [20]byte
+		binary.BigEndian.PutUint32(meta[0:4], tx.Commitment.Tier)
+		binary.BigEndian.PutUint64(meta[4:12], tx.Commitment.Epoch)
+		binary.BigEndian.PutUint64(meta[12:20], tx.Commitment.Bond)
+		return ncrypto.DomainHash("noegesis/v0/tx-bootstrap-commit", tx.Commitment.Commitment[:], th[:], meta[:])
 
 	case TxReveal:
 		if tx.Reveal == nil || tx.Reveal.Brain == nil {
@@ -176,6 +195,18 @@ func NewCommitTx(kp *ncrypto.KeyPair, sc *ncrypto.SignedCommitment, fee, nonce u
 	})
 }
 
+// NewBootstrapCommitTx wraps a zero-premine Stage 1 SignedCommitment + CPU micro-PoW
+// GenesisTicket into an authenticated ledger tx (fee may be 0 during bootstrap).
+func NewBootstrapCommitTx(kp *ncrypto.KeyPair, sc *ncrypto.SignedCommitment, ticket *protocol.GenesisTicket, fee, nonce uint64) (*Tx, error) {
+	return signTx(kp, &Tx{
+		Type:          TxBootstrapCommit,
+		Commitment:    sc,
+		GenesisTicket: ticket,
+		Fee:           fee,
+		Nonce:         nonce,
+	})
+}
+
 // NewRevealTx wraps a Stage 3 RevealSubmission into an authenticated ledger tx.
 func NewRevealTx(kp *ncrypto.KeyPair, rev *protocol.RevealSubmission, fee, nonce uint64) (*Tx, error) {
 	return signTx(kp, &Tx{
@@ -217,6 +248,13 @@ func VerifyTx(tx *Tx) error {
 	case TxCommit:
 		if tx.Commitment == nil || tx.Commitment.MinerAddr != tx.Sender {
 			return fmt.Errorf("%w: commit sender mismatch or nil", ErrInvalidTxPayload)
+		}
+		if err := ncrypto.VerifySignedCommitment(tx.Commitment); err != nil {
+			return err
+		}
+	case TxBootstrapCommit:
+		if tx.Commitment == nil || tx.GenesisTicket == nil || tx.Commitment.MinerAddr != tx.Sender || tx.GenesisTicket.MinerAddr != tx.Sender {
+			return fmt.Errorf("%w: bootstrap commit sender/ticket mismatch or nil", ErrInvalidTxPayload)
 		}
 		if err := ncrypto.VerifySignedCommitment(tx.Commitment); err != nil {
 			return err

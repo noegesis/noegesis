@@ -90,6 +90,7 @@ type WireTx struct {
 	To             ncrypto.Address
 	Amount         uint64
 	Commitment     *ncrypto.SignedCommitment
+	GenesisTicket  *protocol.GenesisTicket
 	RevealMeta     *WireReveal
 	ChallengeEpoch uint64
 	ChallengeTier  uint32
@@ -138,6 +139,7 @@ func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 			To:             tx.To,
 			Amount:         tx.Amount,
 			Commitment:     tx.Commitment,
+			GenesisTicket:  tx.GenesisTicket,
 			ChallengeEpoch: tx.ChallengeEpoch,
 			ChallengeTier:  tx.ChallengeTier,
 			Signature:      tx.Signature,
@@ -178,6 +180,7 @@ func fromWireBlock(wb *WireBlock) (*ledger.Block, error) {
 			To:             wtx.To,
 			Amount:         wtx.Amount,
 			Commitment:     wtx.Commitment,
+			GenesisTicket:  wtx.GenesisTicket,
 			ChallengeEpoch: wtx.ChallengeEpoch,
 			ChallengeTier:  wtx.ChallengeTier,
 			Signature:      wtx.Signature,

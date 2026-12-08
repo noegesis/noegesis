@@ -462,6 +462,18 @@ func (n *DevnetNode) SubmitExternalCommit(minerName string, archHash, weightRoot
 	if !ok {
 		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
 	}
+	return n.submitCommitLocked(kp, archHash, weightRoot, nonce)
+}
+
+// SubmitExternalCommitWithKey anchors a standard NOE-bonded blind commitment
+// using an arbitrary external ML-DSA-65 miner keypair (e.g. after minting NOE on testnet/mainnet).
+func (n *DevnetNode) SubmitExternalCommitWithKey(kp *ncrypto.KeyPair, archHash, weightRoot ncrypto.Hash, nonce [ncrypto.NonceSize]byte) (ncrypto.Hash, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.submitCommitLocked(kp, archHash, weightRoot, nonce)
+}
+
+func (n *DevnetNode) submitCommitLocked(kp *ncrypto.KeyPair, archHash, weightRoot ncrypto.Hash, nonce [ncrypto.NonceSize]byte) (ncrypto.Hash, error) {
 	ep := n.Chain.ActiveEpoch.Epoch
 	tier := n.Chain.Policy.Tier.TierID
 
@@ -487,6 +499,68 @@ func (n *DevnetNode) SubmitExternalCommit(minerName string, archHash, weightRoot
 	return tx.ID(), nil
 }
 
+// SubmitBootstrapCommitWithKey admits a zero-NOE-bond, zero-fee Genesis micro-PoW
+// commitment for an arbitrary miner during the zero-premine bootstrap window
+// (CirculatingSupply < 1,000 NOE). If powNonce is nil, a valid anti-Sybil ticket
+// is mined automatically; otherwise powNonce is verified strictly.
+func (n *DevnetNode) SubmitBootstrapCommitWithKey(
+	kp *ncrypto.KeyPair,
+	archHash, weightRoot ncrypto.Hash,
+	nonce [ncrypto.NonceSize]byte,
+	powNonce *uint64,
+) (txID ncrypto.Hash, ticket protocol.GenesisTicket, diffBits uint8, err error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.Chain.Ledger.CirculatingSupply() >= protocol.GenesisBootstrapThresholdNoets {
+		return ncrypto.Hash{}, protocol.GenesisTicket{}, 0, protocol.ErrBootstrapClosed
+	}
+
+	ep := n.Chain.ActiveEpoch.Epoch
+	tier := n.Chain.Policy.Tier.TierID
+	diffBits = n.Chain.BootstrapDifficultyBits
+	if diffBits == 0 {
+		diffBits = ledger.DefaultBootstrapDifficultyBits
+	}
+
+	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  kp.Address,
+		Tier:       tier,
+		Epoch:      ep,
+		ArchHash:   archHash,
+		WeightRoot: weightRoot,
+		Nonce:      nonce,
+	})
+
+	if powNonce != nil {
+		ticket = protocol.GenesisTicket{
+			MinerAddr:  kp.Address,
+			Epoch:      ep,
+			Tier:       tier,
+			CommitHash: commitHash,
+			PowNonce:   *powNonce,
+		}
+		if !protocol.VerifyGenesisTicket(ticket, diffBits) {
+			return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, protocol.ErrInvalidGenesisTicket
+		}
+	} else {
+		ticket = protocol.MineGenesisTicket(kp.Address, ep, tier, commitHash, diffBits)
+	}
+
+	sc, err := ncrypto.SignCommitment(kp, tier, ep, 0, commitHash)
+	if err != nil {
+		return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, err
+	}
+	tx, err := ledger.NewBootstrapCommitTx(kp, sc, &ticket, 0, n.nextMempoolNonce(kp.Address))
+	if err != nil {
+		return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, err
+	}
+	if err := n.Chain.SubmitTx(tx); err != nil {
+		return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, err
+	}
+	return tx.ID(), ticket, diffBits, nil
+}
+
 // SubmitExternalReveal accepts a compiled .noe brain binary trained off-chain
 // (e.g. from PyTorch/Python/CUDA), decodes it, computes its exact SPEC-001
 // Loss_int64 & TraceRoot on the current post-cutoff exam, signs the reveal, and
@@ -504,6 +578,24 @@ func (n *DevnetNode) SubmitExternalReveal(minerName string, brainNOE []byte, non
 	if !ok {
 		return ncrypto.Hash{}, 0, 0, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
 	}
+	return n.submitExternalRevealLocked(kp, brain, nonce)
+}
+
+// SubmitExternalRevealWithKey reveals a compiled .noe brain using an arbitrary
+// external ML-DSA-65 miner keypair (works with 0 NOE during the zero-premine
+// Genesis bootstrap window).
+func (n *DevnetNode) SubmitExternalRevealWithKey(kp *ncrypto.KeyPair, brainNOE []byte, nonce [ncrypto.NonceSize]byte) (txID ncrypto.Hash, canaryLoss, fullLoss int64, err error) {
+	brain, err := miner.DecodeBrain(brainNOE)
+	if err != nil {
+		return ncrypto.Hash{}, 0, 0, err
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.submitExternalRevealLocked(kp, brain, nonce)
+}
+
+func (n *DevnetNode) submitExternalRevealLocked(kp *ncrypto.KeyPair, brain *evalvm.Brain, nonce [ncrypto.NonceSize]byte) (txID ncrypto.Hash, canaryLoss, fullLoss int64, err error) {
 	ep := n.Chain.ActiveEpoch.Epoch
 	canary, ok1 := n.CanaryExams[ep]
 	full, ok2 := n.FullExams[ep]
@@ -524,7 +616,11 @@ func (n *DevnetNode) SubmitExternalReveal(minerName string, brainNOE []byte, non
 	if err != nil {
 		return ncrypto.Hash{}, 0, 0, err
 	}
-	tx, err := ledger.NewRevealTx(kp, rev, DefaultBaseFee, n.nextMempoolNonce(kp.Address))
+	fee := DefaultBaseFee
+	if n.Chain.Ledger.CirculatingSupply() < protocol.GenesisBootstrapThresholdNoets && n.Chain.Ledger.Balances[kp.Address] < fee {
+		fee = 0 // Zero-premine Genesis bootstrap allows User #1 to reveal before first NOE is minted
+	}
+	tx, err := ledger.NewRevealTx(kp, rev, fee, n.nextMempoolNonce(kp.Address))
 	if err != nil {
 		return ncrypto.Hash{}, 0, 0, err
 	}

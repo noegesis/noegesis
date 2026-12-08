@@ -30,8 +30,9 @@ type Chain struct {
 	ActiveEpoch  *protocol.EpochEngine
 	EpochHistory []*protocol.EpochSummary
 	ExamProvider ExamProvider
-	DAStore      *storage.CASStore
-	DASSamples   int
+	DAStore                 *storage.CASStore
+	DASSamples              int
+	BootstrapDifficultyBits uint8
 }
 
 // NewChain initializes a Genesis chain at height 0 with the initial open-source
@@ -70,12 +71,13 @@ func NewChain(
 	}
 
 	c := &Chain{
-		Schedule:     schedule,
-		Policy:       policy,
-		Ledger:       led,
-		Nonces:       make(map[ncrypto.Address]uint64),
-		ActiveEpoch:  ep1,
-		ExamProvider: examProvider,
+		Schedule:                schedule,
+		Policy:                  policy,
+		Ledger:                  led,
+		Nonces:                  make(map[ncrypto.Address]uint64),
+		ActiveEpoch:             ep1,
+		ExamProvider:            examProvider,
+		BootstrapDifficultyBits: DefaultBootstrapDifficultyBits,
 	}
 
 	// Seal Genesis block at Height 0
@@ -462,6 +464,27 @@ func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) 
 		}
 		c.Ledger.Balances[tx.Sender] -= tx.Fee
 		c.Ledger.TotalBurned += tx.Fee
+
+	case TxBootstrapCommit:
+		if height > hCommit {
+			return fmt.Errorf("%w: bootstrap commit at height %d > H_commit %d", ErrTxWindowClosed, height, hCommit)
+		}
+		if tx.Fee > 0 || tx.Commitment.Bond > 0 {
+			if c.Ledger.Balances[tx.Sender] < tx.Fee+tx.Commitment.Bond {
+				return ErrInsufficientFunds
+			}
+		}
+		diff := c.BootstrapDifficultyBits
+		if diff == 0 {
+			diff = DefaultBootstrapDifficultyBits
+		}
+		if err := c.ActiveEpoch.SubmitBootstrapCommitment(tx.Commitment, *tx.GenesisTicket, diff); err != nil {
+			return err
+		}
+		if tx.Fee > 0 {
+			c.Ledger.Balances[tx.Sender] -= tx.Fee
+			c.Ledger.TotalBurned += tx.Fee
+		}
 
 	case TxReveal:
 		if height <= hExam || height > hReveal {

@@ -1,12 +1,18 @@
 package node
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/miner"
 )
 
 func TestZeroPremineTestnetAndMainnet(t *testing.T) {
@@ -150,4 +156,183 @@ func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for GET /api/status upgrade advisory")
+}
+
+func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
+	dataDir := t.TempDir()
+
+	// 1. Launch two zero-premine testnet nodes connected over real TCP P2P
+	nodeA, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkTestnet,
+		NodeID:  "testnet-genesis-a",
+		DataDir: dataDir,
+		P2PAddr: "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("init nodeA: %v", err)
+	}
+	defer nodeA.Close()
+
+	nodeB, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkTestnet,
+		NodeID:  "testnet-peer-b",
+		P2PAddr: "127.0.0.1:0",
+		Peers:   []string{nodeA.P2PAddr()},
+	})
+	if err != nil {
+		t.Fatalf("init nodeB: %v", err)
+	}
+	defer nodeB.Close()
+
+	// Confirm 0 NOE genesis supply and open bootstrap window via GET /api/status
+	postJSON := func(n *DevnetNode, path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		n.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	getStatus := func(n *DevnetNode) StatusResponse {
+		rec := httptest.NewRecorder()
+		n.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/status failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var st StatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		return st
+	}
+
+	st0 := getStatus(nodeA)
+	if !st0.ZeroPremine || !st0.BootstrapOpen || st0.CirculatingNOE != 0 {
+		t.Fatalf("unexpected initial zero-premine status: %+v", st0)
+	}
+
+	// 2. External User #1 with 0 NOE trains a real SPEC-001 brain off-chain
+	user1Seed := ncrypto.DomainHash("test-zero-premine-user1", []byte("genesis-miner-1"))
+	user1KP, err := ncrypto.KeyPairFromSeed(user1Seed)
+	if err != nil {
+		t.Fatalf("keygen user1: %v", err)
+	}
+	brain := miner.TrainByteUnigram("ZeroPremine-Gen1-Unigram", nodeA.TrainCorpus, 1.0)
+	brainNOE, err := miner.EncodeBrain(brain)
+	if err != nil {
+		t.Fatalf("encode brain: %v", err)
+	}
+	nonce := ncrypto.DomainHash("test-nonce", []byte("epoch1-user1"))
+
+	// 3. Submit blind commit with 0 NOE via POST /api/miner/bootstrap_commit
+	recCommit := postJSON(nodeA, "/api/miner/bootstrap_commit", map[string]any{
+		"miner_seed_hex": user1Seed.Hex(),
+		"arch_hash":      brain.ArchHash().Hex(),
+		"weight_root":    brain.WeightRoot().Hex(),
+		"nonce_hex":      nonce.Hex(),
+	})
+	if recCommit.Code != http.StatusOK {
+		t.Fatalf("bootstrap_commit failed: %d %s", recCommit.Code, recCommit.Body.String())
+	}
+
+	// 4. Advance through H_commit (3) and H_exam (5)
+	if _, err := nodeA.ProduceBlocks(5); err != nil {
+		t.Fatalf("produce blocks 1..5: %v", err)
+	}
+
+	// 5. Reveal with 0 NOE via POST /api/miner/reveal
+	recReveal := postJSON(nodeA, "/api/miner/reveal", map[string]any{
+		"miner_seed_hex": user1Seed.Hex(),
+		"brain_base64":   base64.StdEncoding.EncodeToString(brainNOE),
+		"nonce_hex":      nonce.Hex(),
+	})
+	if recReveal.Code != http.StatusOK {
+		t.Fatalf("reveal failed: %d %s", recReveal.Code, recReveal.Body.String())
+	}
+
+	// 6. Finalize Epoch 1 through H_final (10) -> Ratchet & Mint first NOE!
+	if _, err := nodeA.ProduceBlocks(5); err != nil {
+		t.Fatalf("produce blocks 6..10: %v", err)
+	}
+
+	st1 := getStatus(nodeA)
+	if st1.Generation != 1 || st1.CirculatingNOE < 1000 {
+		t.Fatalf("expected Gen #1 & >=1000 NOE minted, got gen=%d supply=%.4f", st1.Generation, st1.CirculatingNOE)
+	}
+	if st1.BootstrapOpen {
+		t.Fatalf("expected bootstrap window to permanently auto-retire once supply >= 1000 NOE")
+	}
+	user1Bal := nodeA.Chain.Ledger.Balances[user1KP.Address]
+	if user1Bal == 0 {
+		t.Fatalf("expected User #1 to receive minted NOE, got 0")
+	}
+
+	// 7. Verify bootstrap_commit is now permanently rejected in Epoch 2 (ErrBootstrapClosed)
+	nonce2 := ncrypto.DomainHash("test-nonce", []byte("epoch2-user1"))
+	recClosed := postJSON(nodeA, "/api/miner/bootstrap_commit", map[string]any{
+		"miner_seed_hex": user1Seed.Hex(),
+		"arch_hash":      brain.ArchHash().Hex(),
+		"weight_root":    brain.WeightRoot().Hex(),
+		"nonce_hex":      nonce2.Hex(),
+	})
+	if recClosed.Code != http.StatusBadRequest || !strings.Contains(recClosed.Body.String(), "bootstrap window closed") {
+		t.Fatalf("expected ErrBootstrapClosed in Epoch 2, got %d %s", recClosed.Code, recClosed.Body.String())
+	}
+
+	// 8. Verify User #1 can now commit in Epoch 2 using standard NOE bond!
+	recStdCommit := postJSON(nodeA, "/api/miner/commit", map[string]any{
+		"miner_seed_hex": user1Seed.Hex(),
+		"arch_hash":      brain.ArchHash().Hex(),
+		"weight_root":    brain.WeightRoot().Hex(),
+		"nonce_hex":      nonce2.Hex(),
+	})
+	if recStdCommit.Code != http.StatusOK {
+		t.Fatalf("standard NOE-bonded commit in Epoch 2 failed: %d %s", recStdCommit.Code, recStdCommit.Body.String())
+	}
+
+	// 9. Verify nodeB synced all 10 blocks (incl. TxBootstrapCommit) over real TCP P2P!
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if getStatus(nodeB).Height >= 10 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	nodeB.mu.RLock()
+	bHeight := nodeB.Chain.Height()
+	bTip := nodeB.Chain.Tip().Hash()
+	bBal := nodeB.Chain.Ledger.Balances[user1KP.Address]
+	nodeB.mu.RUnlock()
+	nodeA.mu.RLock()
+	aHeight := nodeA.Chain.Height()
+	aTip := nodeA.Chain.Tip().Hash()
+	nodeA.mu.RUnlock()
+	if bHeight != 10 || bTip != aTip {
+		t.Fatalf("nodeB P2P sync mismatch: h=%d tip=%s vs nodeA h=%d tip=%s",
+			bHeight, bTip.Hex()[:16], aHeight, aTip.Hex()[:16])
+	}
+	if bBal != user1Bal {
+		t.Fatalf("nodeB User #1 balance mismatch: %d != %d", bBal, user1Bal)
+	}
+
+	// 10. Verify cold WAL restart of nodeA replays TxBootstrapCommit & Gen #1 bit-identically!
+	wantTip := aTip
+	nodeA.Close()
+	nodeAReplay, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkTestnet,
+		DataDir: dataDir,
+	})
+	if err != nil {
+		t.Fatalf("cold WAL replay failed: %v", err)
+	}
+	defer nodeAReplay.Close()
+	if nodeAReplay.Chain.Height() != 10 || nodeAReplay.Chain.Tip().Hash() != wantTip {
+		t.Fatalf("cold replay mismatch: h=%d tip=%s != want tip=%s",
+			nodeAReplay.Chain.Height(), nodeAReplay.Chain.Tip().Hash().Hex()[:16], wantTip.Hex()[:16])
+	}
+	if nodeAReplay.Chain.Ledger.Balances[user1KP.Address] != user1Bal {
+		t.Fatalf("cold replay User #1 balance mismatch")
+	}
+	t.Logf("ZERO-PREMINE TESTNET E2E VERIFIED: User #1 (%s) minted %.4f NOE from 0.0000 NOE; bootstrap auto-retired; P2P + WAL bit-exact!",
+		user1KP.Address.Short(), noetsToNOE(user1Bal))
 }

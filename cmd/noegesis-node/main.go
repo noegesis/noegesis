@@ -53,7 +53,7 @@ func main() {
 	fmt.Println("Studio UI : GET /")
 	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")
 	fmt.Println("Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
-	fmt.Println("Miner API : GET /api/exam/current  | POST /api/miner/commit  | POST /api/miner/reveal")
+	fmt.Println("Miner API : GET /api/exam/current  | POST /api/miner/commit  | POST /api/miner/bootstrap_commit | POST /api/miner/reveal")
 	fmt.Println("Bounty API: GET /api/bounties      | POST /api/bounties/create | POST /api/bounties/settle")
 	fmt.Println("RSI Agent : python3 sdk/python/rsi_agent.py --node http://" + *addr + " --rounds 3 --auto-advance")
 
