@@ -349,7 +349,9 @@ func (m *BountyMarket) RefundExpiredBounty(bountyID uint64, currentEpoch uint64)
 	if currentEpoch < b.ExpiryEpoch {
 		return ErrBountyNotExpired
 	}
-	m.Ledger.UnlockBond(b.Sponsor, b.RewardNoets)
+	if err := m.Ledger.UnlockBond(b.Sponsor, b.RewardNoets); err != nil {
+		return err
+	}
 	b.Status = BountyRefunded
 	return nil
 }

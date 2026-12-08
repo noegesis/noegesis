@@ -93,6 +93,7 @@ var (
 	ErrStaleEvidence            = errors.New("ledger: equivocation evidence outside slashing window")
 	ErrNothingToSlash           = errors.New("ledger: offending validator has zero active or unbonding stake")
 	ErrSelfReportForbidden      = errors.New("ledger: offending validator cannot self-report equivocation")
+	ErrFreeSlotBanned           = errors.New("ledger: address is in free-slot fraud cooldown")
 	ErrMempoolFull              = errors.New("ledger: mempool capacity exceeded")
 	ErrSenderMempoolFull        = errors.New("ledger: per-sender mempool limit exceeded")
 )

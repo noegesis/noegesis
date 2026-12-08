@@ -62,6 +62,7 @@ type Chain struct {
 	ValidatorSetAtHeight    map[uint64]*ValidatorSet        // Historical committee snapshot governing each block height
 	UnbondingQueue          []UnbondingEntry                // Validator unstake entries locked for 1 full epoch (slashable)
 	SlashedEquivocations    map[EquivocationKey]bool        // Deduplicates processed TxEquivocationEvidence per (offender, height)
+	FreeSlotBanUntilEpoch   map[ncrypto.Address]uint64      // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
 	TotalProposerFees       uint64                          // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	Ledger                  *protocol.Ledger
 	Nonces                  map[ncrypto.Address]uint64
@@ -143,6 +144,7 @@ func NewChainWithCommittee(
 		ValidatorPubKeys:        make(map[ncrypto.Address][]byte),
 		ValidatorSetAtHeight:    make(map[uint64]*ValidatorSet),
 		SlashedEquivocations:    make(map[EquivocationKey]bool),
+		FreeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
 		mempoolIDs:              make(map[ncrypto.Hash]struct{}),
@@ -269,22 +271,40 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 			buf = binary.BigEndian.AppendUint64(buf, k.Height)
 		}
 	}
+	if len(c.FreeSlotBanUntilEpoch) > 0 {
+		banAddrs := make([]ncrypto.Address, 0, len(c.FreeSlotBanUntilEpoch))
+		for a := range c.FreeSlotBanUntilEpoch {
+			banAddrs = append(banAddrs, a)
+		}
+		sort.Slice(banAddrs, func(i, j int) bool {
+			return bytes.Compare(banAddrs[i][:], banAddrs[j][:]) < 0
+		})
+		buf = append(buf, 0x02)
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(banAddrs)))
+		for _, a := range banAddrs {
+			buf = append(buf, a[:]...)
+			buf = binary.BigEndian.AppendUint64(buf, c.FreeSlotBanUntilEpoch[a])
+		}
+	}
 	return ncrypto.DomainHash(DomainStateRoot, buf)
 }
 
-func (c *Chain) releaseMaturedUnbondings(height uint64) {
+func (c *Chain) releaseMaturedUnbondings(height uint64) error {
 	if len(c.UnbondingQueue) == 0 {
-		return
+		return nil
 	}
 	remaining := make([]UnbondingEntry, 0, len(c.UnbondingQueue))
 	for _, u := range c.UnbondingQueue {
 		if u.UnlockHeight <= height {
-			c.Ledger.UnlockBond(u.Validator, u.Amount)
+			if err := c.Ledger.UnlockBond(u.Validator, u.Amount); err != nil {
+				return err
+			}
 		} else {
 			remaining = append(remaining, u)
 		}
 	}
 	c.UnbondingQueue = remaining
+	return nil
 }
 
 func (c *Chain) rebuildStakedValidators() error {
@@ -660,7 +680,9 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 
 	// Release matured validator unbonding entries AFTER block transactions so
 	// equivocation evidence arriving on the unlock block still slashes the offender.
-	c.releaseMaturedUnbondings(nextHeight)
+	if err := c.releaseMaturedUnbondings(nextHeight); err != nil {
+		return nil, fmt.Errorf("height %d release unbondings: %w", nextHeight, err)
+	}
 
 	// At H_reveal: run Stage 4 Canary Screening + Stage 5 Deterministic Ranking
 	if nextHeight == hReveal {
@@ -685,6 +707,12 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		summary, err := c.ActiveEpoch.FinalizeRatchetAndMint()
 		if err != nil {
 			return nil, fmt.Errorf("height %d finalize ratchet: %w", nextHeight, err)
+		}
+		for _, bannedAddr := range summary.SlashedFreeSlotMiners {
+			until := epoch + protocol.FreeSlotFraudCooldownEpochs
+			if until > c.FreeSlotBanUntilEpoch[bannedAddr] {
+				c.FreeSlotBanUntilEpoch[bannedAddr] = until
+			}
 		}
 		c.EpochHistory = append(c.EpochHistory, summary)
 
@@ -859,6 +887,7 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.ValidatorSetAtHeight = dry.ValidatorSetAtHeight
 	c.UnbondingQueue = dry.UnbondingQueue
 	c.SlashedEquivocations = dry.SlashedEquivocations
+	c.FreeSlotBanUntilEpoch = dry.FreeSlotBanUntilEpoch
 	c.TotalProposerFees = dry.TotalProposerFees
 	c.Ledger = dry.Ledger
 	c.Nonces = dry.Nonces
@@ -895,6 +924,10 @@ func (c *Chain) CloneForProposal() *Chain {
 	for k, v := range c.SlashedEquivocations {
 		clonedSlashed[k] = v
 	}
+	clonedFreeSlotBans := make(map[ncrypto.Address]uint64, len(c.FreeSlotBanUntilEpoch))
+	for k, v := range c.FreeSlotBanUntilEpoch {
+		clonedFreeSlotBans[k] = v
+	}
 	clonedUnbonding := append([]UnbondingEntry(nil), c.UnbondingQueue...)
 	clonedMempool := append([]*Tx(nil), c.Mempool...)
 	clonedMemIDs := make(map[ncrypto.Hash]struct{}, len(clonedMempool))
@@ -913,6 +946,7 @@ func (c *Chain) CloneForProposal() *Chain {
 		ValidatorSetAtHeight:    clonedHistVS,
 		UnbondingQueue:          clonedUnbonding,
 		SlashedEquivocations:    clonedSlashed,
+		FreeSlotBanUntilEpoch:   clonedFreeSlotBans,
 		TotalProposerFees:       c.TotalProposerFees,
 		Ledger:                  clonedLed,
 		Nonces:                  clonedNonces,
@@ -1108,7 +1142,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			return fmt.Errorf("apply block %d tx %d: %w", expectedHeight, i, err)
 		}
 	}
-	c.releaseMaturedUnbondings(expectedHeight)
+	if err := c.releaseMaturedUnbondings(expectedHeight); err != nil {
+		return fmt.Errorf("apply height %d release unbondings: %w", expectedHeight, err)
+	}
 
 	if expectedHeight == hReveal {
 		if err := c.ActiveEpoch.RunCanaryScreening(); err != nil {
@@ -1123,6 +1159,12 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		summary, err := c.ActiveEpoch.FinalizeRatchetAndMint()
 		if err != nil {
 			return fmt.Errorf("apply height %d finalize ratchet: %w", expectedHeight, err)
+		}
+		for _, bannedAddr := range summary.SlashedFreeSlotMiners {
+			until := epoch + protocol.FreeSlotFraudCooldownEpochs
+			if until > c.FreeSlotBanUntilEpoch[bannedAddr] {
+				c.FreeSlotBanUntilEpoch[bannedAddr] = until
+			}
 		}
 		c.EpochHistory = append(c.EpochHistory, summary)
 
@@ -1292,6 +1334,9 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		if height > hCommit {
 			return fmt.Errorf("%w: bootstrap commit at height %d > H_commit %d", ErrTxWindowClosed, height, hCommit)
 		}
+		if until, banned := c.FreeSlotBanUntilEpoch[tx.Sender]; banned && c.ActiveEpoch.Epoch <= until {
+			return fmt.Errorf("%w: %s banned through epoch %d (current %d)", ErrFreeSlotBanned, tx.Sender.Short(), until, c.ActiveEpoch.Epoch)
+		}
 		if tx.Fee > 0 || tx.Commitment.Bond > 0 {
 			if c.Ledger.Balances[tx.Sender] < tx.Fee+tx.Commitment.Bond {
 				return ErrInsufficientFunds
@@ -1421,7 +1466,9 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
 		reporter := tx.Sender
 		// SPEC-003 §3.6 (P0 #4): 90% permanently burned, 10% bounty to non-offender reporter.
-		c.Ledger.SlashBondWithBountyBps(offender, totalSlashable, &reporter, EquivocationReporterBps)
+		if _, _, err := c.Ledger.SlashBondWithBountyBps(offender, totalSlashable, &reporter, EquivocationReporterBps); err != nil {
+			return err
+		}
 		delete(c.ValidatorStakes, offender)
 		delete(c.ValidatorPubKeys, offender)
 		remainingQueue := c.UnbondingQueue[:0]
@@ -1541,6 +1588,7 @@ func (c *Chain) VerifyChain() error {
 		ValidatorPubKeys:        make(map[ncrypto.Address][]byte),
 		ValidatorSetAtHeight:    make(map[uint64]*ValidatorSet),
 		SlashedEquivocations:    make(map[EquivocationKey]bool),
+		FreeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
 		Blocks:                  []*Block{c.Blocks[0]},

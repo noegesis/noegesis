@@ -215,7 +215,19 @@ Mainnet (`noegesis-mainnet-1`) addresses this at the protocol level via three ha
 
 1. **Zero Carry-Over from Testnet**: All testnet balances (`noegesis-testnet-1` and any subsequent public testnets) have **zero monetary value** and are **completely discarded** at mainnet genesis (`Height 0`, `TotalGenesis = 0 NOE`).
 2. **Epoch 0 Baseline Tournament (`SPEC-005 §1`, Zero Issuance)**: Before mainnet genesis, an open public nomination window accepts any publicly downloadable, redistributable open-weights Edge model compiled bit-reproducibly via `noegesis-import`. All valid nominations are scored deterministically on a post-anchor exam; the strongest model becomes mainnet's genesis baseline `M_0` (committed in `genesis.json`), earning **0 NOE**. Porting models that already existed before launch therefore earns **zero** windfall; minting rewards *only* intelligence progress created after mainnet launch.
-3. **Simultaneous Open Genesis Ceremony (`SPEC-003 §3`)**: Mainnet parameters, `M_0` roots, public TCP seed nodes, and reproducible build checksums will be published weeks in advance, with the genesis block hash bound to a pre-announced future external entropy anchor (e.g., a future Bitcoin block hash and UTC cutoff). This guarantees that the initial zero-supply bootstrap window ($S_t < 1{,}000\text{ NOE}$) and `SPEC-005 §4.4` best-work free slots open simultaneously to every participant worldwide—not privately to any operator.
+3. **Simultaneous Open Genesis Ceremony (`SPEC-003 §3`)**: Mainnet parameters (`PolicyHash`), `M_0` roots, public TCP seed nodes, and reproducible build checksums will be published weeks in advance, with the genesis block hash bound to a pre-announced future external entropy anchor (e.g., a future Bitcoin block hash and UTC cutoff). This guarantees that the initial zero-supply bootstrap window ($S_t < 1{,}000\text{ NOE}$) and `SPEC-005 §4.4` best-work free slots open simultaneously to every participant worldwide—not privately to any operator.
+
+**Quantitative Fair-Launch Proof (Why Epoch 0 `M_0` Replaces Early Caps & Preserves Free-Slot Minting)**:
+Under the path-independent Edge-tier formula (`U = 21,000,000 NOE`, $w_c = 25\%$, `r_unit = 3361`), launching from an `8.000 bpb` uniform prior (`5.545 nat/B`) would let a single ordinary pre-existing `~1.01 nat/B` model (`5.5×` loss drop) mint **`671,046.99 NOE` (`3.20%` of max supply)** on Epoch 1. Mainnet rejects two naive workarounds—*early-epoch reward caps* would re-introduce `E9` split-arbitrage hoarding, and *forbidding free-slot minting* would permanently deadlock a zero-premine chain at $S_0 = 0\text{ NOE}$ where nobody holds NOE to post a bond. Instead, starting mainnet at a strong public Epoch 0 baseline `M_0` (e.g. `1.150 nat/B ≈ 1.66 bpb` compiled at 0 issuance) brings every post-launch improvement directly into a bounded, proportional curve (exact integer Q48 `ComputeEpochReward` output):
+
+| Scenario (Edge Tier, $U = 21\text{M NOE}$) | $L_{\text{base}} \to L_{\text{new}}$ (nat/B) | $r_{\text{Q16}}$ | Exact Minted Reward | Share of 21M Cap |
+| :--- | :---: | :---: | :---: | :---: |
+| *Rejected: Uniform `8.0 bpb` start (`5.5×` jump)* | `5.545 → 1.008` | `111,718` | `671,046.99 NOE` | **`3.20%`** *(windfall eliminated by `M_0`)* |
+| **Mainnet `M_0` +1% relative gain** | `1.150 → 1.139` | `650` | **`3,967.56 NOE`** | `0.019%` |
+| **Mainnet `M_0` +5% relative gain** | `1.150 → 1.095` | `3,196` | **`19,501.28 NOE`** | `0.093%` |
+| **Mainnet `M_0` +10% relative gain** | `1.150 → 1.045` | `6,244` | **`38,082.89 NOE`** | `0.181%` |
+| **Mainnet `M_0` +25% rare breakthrough** | `1.150 → 0.920` | `14,620` | **`89,060.80 NOE`** | `0.424%` |
+| **Mainnet `M_0` `2.0×` generational leap** | `1.150 → 0.575` | `45,426` | **`275,488.06 NOE`** | `1.312%` |
 
 ---
 
@@ -611,7 +623,19 @@ $$R(t, c) = \begin{cases} 0 & \text{若 } r < r_{\min} \text{ 或未通过批均
 
 1. **测试网币绝不延续到主网**：`noegesis-testnet-1` 及后续所有公开测试网的 `NOE` **价值归零、彻底清零**；主网从全新创世块（`Height 0`、`TotalGenesis = 0 NOE`）启动。
 2. **纪元 0 基线锦标赛（`SPEC-005 §1`，零奖励）**：主网创世前开设公开提名窗口，任何人均可提名上线前公开可下载、许可证允许再分发且可用 `noegesis-import` 逐 bit 复现编译的 Edge 开源权重模型。所有有效提名在同一份锚定后考卷上确定性评测，最优者写入 `genesis.json` 成为主网创世基线 `M_0`，**提名者获得 0 NOE**。由此彻底堵死「搬运上线前存量开源模型领暴利」的漏洞——主网铸币只奖励主网上线*之后*产生的新增进步。
-3. **全球同步公开创世仪式（`SPEC-003 §3`）**：主网参数、`M_0` 根哈希、公网 TCP 种子节点与可复现构建校验和将提前数周公开；创世块哈希绑定到一个提前公告的未来外部熵源（如未来某一比特币区块哈希与 UTC 截止时间），确保零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）与 `SPEC-005 §4.4` 最佳工作量免费槽竞争对全球所有人**同一时刻开放**。
+3. **全球同步公开创世仪式（`SPEC-003 §3`）**：主网参数（`PolicyHash`）、`M_0` 根哈希、公网 TCP 种子节点与可复现构建校验和将提前数周公开；创世块哈希绑定到一个提前公告的未来外部熵源（如未来某一比特币区块哈希与 UTC 截止时间），确保零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）与 `SPEC-005 §4.4` 最佳工作量免费槽竞争对全球所有人**同一时刻开放**。
+
+**公平启动量化论证（为何用纪元 0 强基线 `M_0`，而非前 N 期封顶或禁止免费槽铸币）**：
+在路径无关的 Edge 档指数提取公式下（$U = 21{,}000{,}000\text{ NOE}$、$w_c = 25\%$、`r_unit = 3361`），若直接从 `8.000 bpb` 均匀分布（`5.545 nat/B`）启动，搬运一个普通存量 `~1.01 nat/B` 模型（`5.5×` 降幅）即可在第 1 纪元一次铸出 **`671,046.99 NOE`（总上限的 `3.20%`）**。主网不采用两类表面补丁——**前 N 期加奖励封顶**会重新引入 `E9` 藏私拆期套利，而**禁止免费槽位铸币**会让零预挖冷启动（$S_0 = 0\text{ NOE}$，无人持币交押金）永久死锁。采用 `SPEC-005 §1` 纪元 0 零奖励锦标赛把起点直接锚定在上线时最强公开 Edge 模型 `M_0`（例如 `1.150 nat/B ≈ 1.66 bpb`）后，上线后的真实增量进步全部落在温和且与贡献成正比的区间（纯整数 Q48 `ComputeEpochReward` 实算）：
+
+| 场景（Edge 档，$U = 2100\text{ 万 NOE}$） | $L_{\text{base}} \to L_{\text{new}}$ (nat/B) | $r_{\text{Q16}}$ | 精确铸币奖励 | 占 2100 万上限比例 |
+| :--- | :---: | :---: | :---: | :---: |
+| *已否决：均匀分布 `8.0 bpb` 起步（`5.5×` 跳变）* | `5.545 → 1.008` | `111,718` | `671,046.99 NOE` | **`3.20%`** *（已被 `M_0` 消除）* |
+| **主网强基线 `M_0` 相对进步 +1%** | `1.150 → 1.139` | `650` | **`3,967.56 NOE`** | `0.019%` |
+| **主网强基线 `M_0` 相对进步 +5%** | `1.150 → 1.095` | `3,196` | **`19,501.28 NOE`** | `0.093%` |
+| **主网强基线 `M_0` 相对进步 +10%** | `1.150 → 1.045` | `6,244` | **`38,082.89 NOE`** | `0.181%` |
+| **主网强基线 `M_0` 罕见大突破 +25%** | `1.150 → 0.920` | `14,620` | **`89,060.80 NOE`** | `0.424%` |
+| **主网强基线 `M_0` 跨代级腰斩 `2.0×`** | `1.150 → 0.575` | `45,426` | **`275,488.06 NOE`** | `1.312%` |
 
 ---
 

@@ -53,9 +53,11 @@ var (
 	ErrWrongStage           = errors.New("protocol: action not allowed in current epoch stage")
 	ErrEpochMismatch        = errors.New("protocol: submission epoch mismatch")
 	ErrTierMismatch         = errors.New("protocol: submission tier mismatch")
-	ErrInsufficientBond     = errors.New("protocol: bond below minimum requirement")
-	ErrInsufficientBalance  = errors.New("protocol: account balance insufficient for bond")
-	ErrDuplicateCommitment  = errors.New("protocol: miner already committed in this epoch")
+	ErrInsufficientBond       = errors.New("protocol: bond below minimum requirement")
+	ErrInsufficientBalance    = errors.New("protocol: account balance insufficient for bond")
+	ErrInsufficientLockedBond = errors.New("protocol: locked bond balance insufficient (ledger invariant violation)")
+	ErrSupplyUnderflow        = errors.New("protocol: total burned exceeds total genesis + minted (ledger invariant violation)")
+	ErrDuplicateCommitment    = errors.New("protocol: miner already committed in this epoch")
 	ErrNoMatchingCommitment = errors.New("protocol: reveal has no matching pre-cutoff commitment")
 	ErrPlagiarismDetected   = errors.New("protocol: revealed brain does not match pre-cutoff commitment")
 	ErrDuplicateReveal      = errors.New("protocol: miner already revealed in this epoch")
@@ -89,13 +91,29 @@ func (l *Ledger) CreditGenesis(addr ncrypto.Address, amount uint64) {
 	l.TotalGenesis += amount
 }
 
-// CirculatingSupply returns current live supply = genesis + minted - burned.
-func (l *Ledger) CirculatingSupply() uint64 {
+// CheckedCirculatingSupply returns genesis + minted - burned, failing with
+// ErrSupplyUnderflow if TotalBurned exceeds TotalGenesis + TotalMinted instead
+// of silently masking corruption as 0.
+func (l *Ledger) CheckedCirculatingSupply() (uint64, error) {
 	total := l.TotalGenesis + l.TotalMinted
-	if l.TotalBurned >= total {
-		return 0
+	if total < l.TotalGenesis {
+		return 0, fmt.Errorf("%w: total supply overflow", ErrSupplyUnderflow)
 	}
-	return total - l.TotalBurned
+	if l.TotalBurned > total {
+		return 0, fmt.Errorf("%w: burned=%d > genesis(%d)+minted(%d)", ErrSupplyUnderflow, l.TotalBurned, l.TotalGenesis, l.TotalMinted)
+	}
+	return total - l.TotalBurned, nil
+}
+
+// CirculatingSupply returns current live supply = genesis + minted - burned.
+// Panics if the accounting invariant TotalBurned <= TotalGenesis + TotalMinted
+// has been violated (never silently clamps underflow to 0).
+func (l *Ledger) CirculatingSupply() uint64 {
+	s, err := l.CheckedCirculatingSupply()
+	if err != nil {
+		panic(err.Error())
+	}
+	return s
 }
 
 // RemainingReserve returns unminted reserve U_t = MaxSupplyNoets - TotalMinted.
@@ -117,19 +135,22 @@ func (l *Ledger) LockBond(addr ncrypto.Address, amount uint64) error {
 }
 
 // UnlockBond returns amount from locked escrow back to liquid balance.
-func (l *Ledger) UnlockBond(addr ncrypto.Address, amount uint64) {
+// Fails with ErrInsufficientLockedBond if locked escrow is smaller than amount
+// (never silently clamps).
+func (l *Ledger) UnlockBond(addr ncrypto.Address, amount uint64) error {
 	if l.LockedBonds[addr] < amount {
-		amount = l.LockedBonds[addr]
+		return fmt.Errorf("%w: unlock %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.LockedBonds[addr])
 	}
 	l.LockedBonds[addr] -= amount
 	l.Balances[addr] += amount
+	return nil
 }
 
 // PayEscrow transfers locked escrow funds atomically from sponsor to beneficiary
 // (used by Layer 3 Market Bounties while preserving strict ledger conservation).
 func (l *Ledger) PayEscrow(from, to ncrypto.Address, amount uint64) error {
 	if l.LockedBonds[from] < amount {
-		return ErrInsufficientBalance
+		return ErrInsufficientLockedBond
 	}
 	l.LockedBonds[from] -= amount
 	l.Balances[to] += amount
@@ -138,21 +159,24 @@ func (l *Ledger) PayEscrow(from, to ncrypto.Address, amount uint64) error {
 
 // SlashBond removes amount from locked escrow, burning 50% permanently and
 // awarding the remaining 50% to beneficiary (or burning 100% if beneficiary is nil).
-func (l *Ledger) SlashBond(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address) (burned uint64, rewarded uint64) {
+// Fails with ErrInsufficientLockedBond if locked escrow is smaller than amount.
+func (l *Ledger) SlashBond(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address) (burned uint64, rewarded uint64, err error) {
 	return l.SlashBondWithBountyBps(addr, amount, beneficiary, BasisPoints-SlashBurnBps)
 }
 
 // SlashBondWithBountyBps removes amount from locked escrow, awarding at most
 // bountyBps/10000 to beneficiary and permanently burning the remainder (or
 // burning 100% if beneficiary is nil or bountyBps == 0).
-func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address, bountyBps uint64) (burned uint64, rewarded uint64) {
+// Fails with ErrInsufficientLockedBond if locked escrow is smaller than amount
+// (never silently clamps).
+func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address, bountyBps uint64) (burned uint64, rewarded uint64, err error) {
 	if l.LockedBonds[addr] < amount {
-		amount = l.LockedBonds[addr]
+		return 0, 0, fmt.Errorf("%w: slash %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.LockedBonds[addr])
 	}
 	l.LockedBonds[addr] -= amount
 	if beneficiary == nil || bountyBps == 0 {
 		l.TotalBurned += amount
-		return amount, 0
+		return amount, 0, nil
 	}
 	if bountyBps > BasisPoints {
 		bountyBps = BasisPoints
@@ -161,7 +185,7 @@ func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, ben
 	burned = amount - rewarded
 	l.TotalBurned += burned
 	l.Balances[*beneficiary] += rewarded
-	return burned, rewarded
+	return burned, rewarded, nil
 }
 
 // Mint creates newly issued NOE strictly from RemainingReserve.
@@ -179,6 +203,10 @@ func (l *Ledger) Mint(addr ncrypto.Address, amount uint64) {
 // CheckConservation verifies the fundamental accounting invariant:
 // sum(Balances) + sum(LockedBonds) == TotalGenesis + TotalMinted - TotalBurned.
 func (l *Ledger) CheckConservation() error {
+	want, err := l.CheckedCirculatingSupply()
+	if err != nil {
+		return err
+	}
 	var sum uint64
 	for _, b := range l.Balances {
 		sum += b
@@ -186,7 +214,6 @@ func (l *Ledger) CheckConservation() error {
 	for _, lb := range l.LockedBonds {
 		sum += lb
 	}
-	want := l.CirculatingSupply()
 	if sum != want {
 		return fmt.Errorf("ledger conservation violated: accounts+locked=%d != circulating=%d", sum, want)
 	}
@@ -332,9 +359,10 @@ type EpochSummary struct {
 	TotalBurnedInEpoch uint64
 	Challenges         []BisectionResult
 	Ratcheted          bool
-	DedupSavedBytes    uint64
-	GCReclaimedChunks  int
-	GCReclaimedBytes   uint64
+	DedupSavedBytes       uint64
+	GCReclaimedChunks     int
+	GCReclaimedBytes      uint64
+	SlashedFreeSlotMiners []ncrypto.Address // Sorted zero-bond addresses caught falsifying canary/Stage 7 loss
 }
 
 // EpochEngine executes the seven-stage deterministic state machine for one epoch.
@@ -602,10 +630,15 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		if rec.Reveal == nil {
 			// Griefing penalty for committing without revealing
 			penalty := (rec.Commitment.Bond * e.Policy.NonRevealPenaltyBps) / BasisPoints
-			burned, _ := e.Ledger.SlashBond(addr, penalty, nil)
+			burned, _, err := e.Ledger.SlashBond(addr, penalty, nil)
+			if err != nil {
+				return err
+			}
 			remainder := rec.Commitment.Bond - penalty
 			if remainder > 0 {
-				e.Ledger.UnlockBond(addr, remainder)
+				if err := e.Ledger.UnlockBond(addr, remainder); err != nil {
+					return err
+				}
 			}
 			rec.Status = StatusNonRevealSlash
 			rec.Reason = "failed to reveal after pre-cutoff commitment"
@@ -621,7 +654,10 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		if e.DAStore != nil && rec.Manifest != nil {
 			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.FutureBlockHash[:], addr[:])
 			if err := storage.RunDASAudit(e.DAStore, rec.Manifest, dasSeed, e.DASSamples); err != nil {
-				burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+				burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+				if serr != nil {
+					return serr
+				}
 				rec.Status = StatusDataWithholdingSlash
 				rec.Reason = fmt.Sprintf("Merkle DAS audit failed: %v", err)
 				rec.BondSlashed = rec.Commitment.Bond
@@ -633,7 +669,10 @@ func (e *EpochEngine) RunCanaryScreening() error {
 
 		res, evalErr := evalvm.Evaluate(rec.Reveal.Brain, e.CanaryExam, e.Policy.Tier)
 		if evalErr != nil {
-			burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			if serr != nil {
+				return serr
+			}
 			rec.Status = StatusCanarySlash
 			rec.Reason = fmt.Sprintf("SPEC-001 VM limit/validity failure: %v", evalErr)
 			rec.BondSlashed = rec.Commitment.Bond
@@ -644,7 +683,10 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		rec.ActualCanaryLoss = res.LossInt64
 
 		if res.LossInt64 != rec.Reveal.ClaimedCanaryLoss {
-			burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			if serr != nil {
+				return serr
+			}
 			rec.Status = StatusCanarySlash
 			rec.Reason = fmt.Sprintf("falsified canary loss: claimed %d != actual %d", rec.Reveal.ClaimedCanaryLoss, res.LossInt64)
 			rec.BondSlashed = rec.Commitment.Bond
@@ -654,7 +696,10 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		}
 
 		if res.LossInt64 > e.BaselineCanaryLoss+e.Policy.CanarySpamMarginMicroNats {
-			burned, _ := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			if serr != nil {
+				return serr
+			}
 			rec.Status = StatusCanarySlash
 			rec.Reason = fmt.Sprintf("canary spam threshold exceeded: %d > baseline(%d)+margin(%d)",
 				res.LossInt64, e.BaselineCanaryLoss, e.Policy.CanarySpamMarginMicroNats)
@@ -829,8 +874,13 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 
 	if claimantDishonest {
 		// Return challenger's bond and slash dishonest claimant (50% burn, 50% to challenger)
-		e.Ledger.UnlockBond(challenger.Address, e.Policy.ChallengeBondNoets)
-		burned, rewarded := e.Ledger.SlashBond(winner.Commitment.MinerAddr, winner.Commitment.Bond, &challenger.Address)
+		if err := e.Ledger.UnlockBond(challenger.Address, e.Policy.ChallengeBondNoets); err != nil {
+			return nil, err
+		}
+		burned, rewarded, err := e.Ledger.SlashBond(winner.Commitment.MinerAddr, winner.Commitment.Bond, &challenger.Address)
+		if err != nil {
+			return nil, err
+		}
 		winner.Status = StatusFraudSlash
 		winner.Reason = details
 		winner.BondSlashed = winner.Commitment.Bond
@@ -846,7 +896,10 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 	} else {
 		// False challenge: slash challenger's bond (50% burn, 50% to honest claimant)
 		claimantAddr := winner.Commitment.MinerAddr
-		burned, rewarded := e.Ledger.SlashBond(challenger.Address, e.Policy.ChallengeBondNoets, &claimantAddr)
+		burned, rewarded, err := e.Ledger.SlashBond(challenger.Address, e.Policy.ChallengeBondNoets, &claimantAddr)
+		if err != nil {
+			return nil, err
+		}
 		e.TotalBurnedEpoch += burned
 
 		res.SlashedAmount = e.Policy.ChallengeBondNoets
@@ -883,7 +936,9 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		for _, addr := range e.CandidateOrder {
 			rec := e.Candidates[addr]
 			if rec.Commitment.Bond > 0 {
-				e.Ledger.UnlockBond(addr, rec.Commitment.Bond)
+				if err := e.Ledger.UnlockBond(addr, rec.Commitment.Bond); err != nil {
+					return nil, err
+				}
 				rec.BondReturned = rec.Commitment.Bond
 			}
 			rec.Status = StatusHonestRunnerUp
@@ -910,7 +965,10 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 			trueEval.TraceRoot != winner.Reveal.ClaimedTraceRoot {
 			addr := winner.Commitment.MinerAddr
 			if winner.Commitment.Bond > 0 {
-				burned, _ := e.Ledger.SlashBond(addr, winner.Commitment.Bond, nil)
+				burned, _, serr := e.Ledger.SlashBond(addr, winner.Commitment.Bond, nil)
+				if serr != nil {
+					return nil, serr
+				}
 				winner.BondSlashed = winner.Commitment.Bond
 				winner.BondBurned = burned
 				e.TotalBurnedEpoch += burned
@@ -976,7 +1034,9 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 
 		addr := winner.Commitment.MinerAddr
 		e.Ledger.Mint(addr, reward)
-		e.Ledger.UnlockBond(addr, winner.Commitment.Bond)
+		if err := e.Ledger.UnlockBond(addr, winner.Commitment.Bond); err != nil {
+			return nil, err
+		}
 
 		winner.Status = StatusWinner
 		winner.RewardMinted = reward
@@ -1000,15 +1060,25 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		summary.Ratcheted = true
 	}
 
-	// Return bonds to all other honest canary-passing miners & tally dedup savings
+	// Return bonds to all other honest canary-passing miners, tally dedup savings,
+	// and collect fraudulent free-slot (bond == 0) addresses for cooldown enforcement.
 	for _, addr := range e.CandidateOrder {
 		rec := e.Candidates[addr]
 		summary.DedupSavedBytes += rec.DedupSavedBytes
 		if rec.Status == StatusPassedCanary {
-			e.Ledger.UnlockBond(addr, rec.Commitment.Bond)
+			if err := e.Ledger.UnlockBond(addr, rec.Commitment.Bond); err != nil {
+				return nil, err
+			}
 			rec.Status = StatusHonestRunnerUp
 			rec.BondReturned = rec.Commitment.Bond
+		} else if rec.Commitment.Bond == 0 && (rec.Status == StatusFraudSlash || rec.Status == StatusCanarySlash) {
+			summary.SlashedFreeSlotMiners = append(summary.SlashedFreeSlotMiners, addr)
 		}
+	}
+	if len(summary.SlashedFreeSlotMiners) > 1 {
+		sort.Slice(summary.SlashedFreeSlotMiners, func(i, j int) bool {
+			return bytes.Compare(summary.SlashedFreeSlotMiners[i][:], summary.SlashedFreeSlotMiners[j][:]) < 0
+		})
 	}
 
 	// Reclaim all losing/spam tensor chunks immediately at epoch end, keeping ONLY

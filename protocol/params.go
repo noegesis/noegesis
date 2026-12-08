@@ -53,6 +53,11 @@ const (
 	// SPEC-005 §4.4 (*calibrate* 待测试网校准).
 	FreeSlotKWork uint64 = 1
 
+	// FreeSlotFraudCooldownEpochs is the number of epochs an address is banned
+	// from zero-bond free-entry slots after submitting a fraudulent canary or
+	// Stage 7 claim on a free slot (*calibrate* 待测试网校准).
+	FreeSlotFraudCooldownEpochs uint64 = 8
+
 	// BootstrapSunsetEpoch is K_sunset: the epoch at which genesis bootstrap
 	// validator voting power is automatically removed (~6 months at 7d/epoch).
 	// SPEC-005 §5.2 (*calibrate* 待测试网校准).

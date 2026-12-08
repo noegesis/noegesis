@@ -278,6 +278,13 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
   the network spends verifying them.
 - Free-slot miners pay no `EvalFee`. A free-slot winner's `FullVerifyCost` is deducted
   from their mint, the same as for bonded winners.
+- **Fraud cooldown (`FreeSlotFraudCooldownEpochs = 8`, *calibrate*)**: Any zero-bond
+  free-slot address caught falsifying its canary or Stage 7 full-exam claim is banned
+  from zero-bond `TxBootstrapCommit` slots for `8` epochs (`FreeSlotBanUntilEpoch`
+  committed into `StateRoot`). Because an attacker can rotate addresses, this cooldown
+  is strictly an auxiliary friction layer; the primary Sybil/DoS bound against up to 8
+  extra full re-verifications per epoch is the best-work selection and verification-cost
+  difficulty floor above.
 
 ---
 
