@@ -92,6 +92,8 @@ var (
 	ErrDuplicateEvidence        = errors.New("ledger: equivocation evidence already slashed for validator and height")
 	ErrStaleEvidence            = errors.New("ledger: equivocation evidence outside slashing window")
 	ErrNothingToSlash           = errors.New("ledger: offending validator has zero active or unbonding stake")
+	ErrMempoolFull              = errors.New("ledger: mempool capacity exceeded")
+	ErrSenderMempoolFull        = errors.New("ledger: per-sender mempool limit exceeded")
 )
 
 // EquivocationEvidence proves that a validator signed two conflicting BFT commit

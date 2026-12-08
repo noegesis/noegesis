@@ -343,7 +343,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	ep := n.Chain.ActiveEpoch.Epoch
 	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule.Bounds(ep)
 	latestGen := n.Lineage[len(n.Lineage)-1]
-	verified := n.Chain.VerifyChain() == nil
+	verified := n.Chain.VerifyHeaders() == nil
 
 	var upgrade *p2p.UpgradeStatus
 	var knownPeers []string
@@ -627,7 +627,7 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 		"pending_nonce":  n.nextMempoolNonce(addr),
 		"height":         n.Chain.Height(),
 		"tip_hash":       n.Chain.Tip().Hash().Hex(),
-		"chain_verified": n.Chain.VerifyChain() == nil,
+		"chain_verified": n.Chain.VerifyHeaders() == nil,
 	})
 }
 

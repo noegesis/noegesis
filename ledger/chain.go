@@ -39,6 +39,14 @@ type TxRejection struct {
 	Reason string
 }
 
+// Mempool DoS-protection bounds (default values used when Chain.MaxMempoolSize
+// or Chain.MaxMempoolPerSender are zero).
+const (
+	DefaultMaxMempoolSize      = 4096
+	DefaultMaxMempoolPerSender = 64
+	DefaultMaxNonceGap         = 64
+)
+
 // Chain couples Noegesis's Fast Layer post-quantum blockchain with the Slow Layer
 // seven-stage evolutionary EpochEngine. All state transitions are pure functions
 // of block data (zero I/O, zero callbacks, zero wall clock).
@@ -59,12 +67,20 @@ type Chain struct {
 	Nonces                  map[ncrypto.Address]uint64
 	Blocks                  []*Block
 	Mempool                 []*Tx
-	LastDroppedTxs          []TxRejection // Non-consensus operational log of txs dropped/evicted on the last block
+	mempoolIDs              map[ncrypto.Hash]struct{} // O(1) mempool dedup index
+	MaxMempoolSize          int                       // Global mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxMempoolPerSender     int                       // Per-sender mempool tx cap (0 = DefaultMaxMempoolPerSender)
+	LastDroppedTxs          []TxRejection             // Non-consensus operational log of txs dropped/evicted on the last block
 	ActiveEpoch             *protocol.EpochEngine
 	EpochHistory            []*protocol.EpochSummary
 	DAStore                 *storage.CASStore
 	DASSamples              int
 	BootstrapDifficultyBits uint8
+
+	// Immutable genesis inputs retained so VerifyChain() can deterministically
+	// replay the entire chain from height 0 -> Tip.
+	genesisBalances map[ncrypto.Address]uint64
+	genesisBaseline *evalvm.Brain
 }
 
 // NewChain initializes a Genesis chain at height 0 with the initial open-source
@@ -113,6 +129,11 @@ func NewChainWithCommittee(
 		return nil, err
 	}
 
+	genBalancesCopy := make(map[ncrypto.Address]uint64, len(genesisBalances))
+	for a, bal := range genesisBalances {
+		genBalancesCopy[a] = bal
+	}
+
 	c := &Chain{
 		Schedule:                schedule,
 		Policy:                  policy,
@@ -124,8 +145,11 @@ func NewChainWithCommittee(
 		SlashedEquivocations:    make(map[EquivocationKey]bool),
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
+		mempoolIDs:              make(map[ncrypto.Hash]struct{}),
 		ActiveEpoch:             ep1,
 		BootstrapDifficultyBits: DefaultBootstrapDifficultyBits,
+		genesisBalances:         genBalancesCopy,
+		genesisBaseline:         genesisBaseline,
 	}
 
 	// Seal Genesis block at Height 0
@@ -344,23 +368,40 @@ func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
 	c.TotalProposerFees += tip
 }
 
-// CheckTxMempoolEligibility verifies ML-DSA-65 authentication plus current
-// nonce and active epoch window eligibility so expired or out-of-window
-// commitments/reveals/challenges are rejected immediately instead of lingering
-// in the mempool.
+// CheckTxMempoolEligibility verifies ML-DSA-65 authentication, nonce bounds,
+// basic liquid balance sufficiency, and active epoch window eligibility so
+// spam, unfunded, or out-of-window transactions are rejected before entering
+// the mempool.
 func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	if err := VerifyTx(tx); err != nil {
 		return err
 	}
-	if tx.Nonce < c.Nonces[tx.Sender] {
-		return fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, c.Nonces[tx.Sender])
+	expectedNonce := c.Nonces[tx.Sender]
+	if tx.Nonce < expectedNonce {
+		return fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, expectedNonce)
+	}
+	if tx.Nonce > expectedNonce+DefaultMaxNonceGap {
+		return fmt.Errorf("%w: tx nonce %d exceeds max future gap (%d + %d)", ErrInvalidNonce, tx.Nonce, expectedNonce, DefaultMaxNonceGap)
+	}
+	bal := c.Ledger.Balances[tx.Sender]
+	if bal < tx.Fee {
+		return ErrInsufficientFunds
 	}
 	nextHeight := c.Height() + 1
 	epoch := c.ActiveEpoch.Epoch
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
 
 	switch tx.Type {
-	case TxCommit, TxBootstrapCommit:
+	case TxTransfer, TxValidatorStake:
+		totalCost := tx.Amount + tx.Fee
+		if totalCost < tx.Amount || bal < totalCost {
+			return ErrInsufficientFunds
+		}
+	case TxCommit:
+		totalCost := tx.Fee + tx.Commitment.Bond
+		if totalCost < tx.Fee || bal < totalCost {
+			return ErrInsufficientFunds
+		}
 		if tx.Commitment.Epoch != epoch {
 			return fmt.Errorf("%w: commitment epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Commitment.Epoch, epoch)
 		}
@@ -371,7 +412,24 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 		if _, dup := c.ActiveEpoch.Candidates[tx.Sender]; dup {
 			return protocol.ErrDuplicateCommitment
 		}
-		if tx.Type == TxBootstrapCommit && c.ActiveEpoch.FreeSlotsUsed >= protocol.MaxFreeEntrySlotsPerEpoch {
+	case TxBootstrapCommit:
+		if tx.Fee > 0 || tx.Commitment.Bond > 0 {
+			totalCost := tx.Fee + tx.Commitment.Bond
+			if totalCost < tx.Fee || bal < totalCost {
+				return ErrInsufficientFunds
+			}
+		}
+		if tx.Commitment.Epoch != epoch {
+			return fmt.Errorf("%w: commitment epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Commitment.Epoch, epoch)
+		}
+		if nextHeight > hCommit {
+			return fmt.Errorf("%w: commit window for epoch %d closed at H_commit=%d (next block #%d); wait for epoch %d (height #%d)",
+				ErrTxWindowClosed, epoch, hCommit, nextHeight, epoch+1, hFinal)
+		}
+		if _, dup := c.ActiveEpoch.Candidates[tx.Sender]; dup {
+			return protocol.ErrDuplicateCommitment
+		}
+		if c.ActiveEpoch.FreeSlotsUsed >= protocol.MaxFreeEntrySlotsPerEpoch {
 			return protocol.ErrFreeSlotsExhausted
 		}
 	case TxReveal:
@@ -383,6 +441,10 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 				ErrTxWindowClosed, epoch, nextHeight, hExam, hReveal)
 		}
 	case TxChallenge:
+		totalCost := tx.Fee + c.Policy.ChallengeBondNoets
+		if totalCost < tx.Fee || bal < totalCost {
+			return ErrInsufficientFunds
+		}
 		if tx.ChallengeEpoch != epoch {
 			return fmt.Errorf("%w: challenge epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.ChallengeEpoch, epoch)
 		}
@@ -394,20 +456,49 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	return nil
 }
 
-// SubmitTx verifies ML-DSA-65 authentication and current epoch/window eligibility
-// before admitting a transaction to the mempool, deduplicating identical
-// transaction IDs across multi-peer P2P gossip.
+func (c *Chain) rebuildMempoolIndex() {
+	c.mempoolIDs = make(map[ncrypto.Hash]struct{}, len(c.Mempool))
+	for _, tx := range c.Mempool {
+		c.mempoolIDs[tx.ID()] = struct{}{}
+	}
+}
+
+// SubmitTx verifies ML-DSA-65 authentication, nonce/balance/window eligibility,
+// and global/per-sender mempool caps before admitting a transaction with O(1)
+// transaction-ID deduplication.
 func (c *Chain) SubmitTx(tx *Tx) error {
 	if err := c.CheckTxMempoolEligibility(tx); err != nil {
 		return err
 	}
+	if c.mempoolIDs == nil {
+		c.rebuildMempoolIndex()
+	}
 	id := tx.ID()
+	if _, exists := c.mempoolIDs[id]; exists {
+		return nil
+	}
+	maxTotal := c.MaxMempoolSize
+	if maxTotal <= 0 {
+		maxTotal = DefaultMaxMempoolSize
+	}
+	if len(c.Mempool) >= maxTotal {
+		return fmt.Errorf("%w: %d/%d", ErrMempoolFull, len(c.Mempool), maxTotal)
+	}
+	maxPerSender := c.MaxMempoolPerSender
+	if maxPerSender <= 0 {
+		maxPerSender = DefaultMaxMempoolPerSender
+	}
+	senderCount := 0
 	for _, existing := range c.Mempool {
-		if existing.ID() == id {
-			return nil
+		if existing.Sender == tx.Sender {
+			senderCount++
+			if senderCount >= maxPerSender {
+				return fmt.Errorf("%w: sender %s has %d/%d pending txs", ErrSenderMempoolFull, tx.Sender.Short(), senderCount, maxPerSender)
+			}
 		}
 	}
 	c.Mempool = append(c.Mempool, tx)
+	c.mempoolIDs[id] = struct{}{}
 	return nil
 }
 
@@ -464,6 +555,23 @@ func (c *Chain) validatePhaseDuration(height uint64, blockTs int64, epoch uint64
 }
 
 func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
+	dry := c.CloneForProposal()
+	blk, err := dry.produceBlockForRoundInPlace(proposer, round, timestampUnix, examPayload)
+	if err != nil {
+		return nil, err
+	}
+	c.commitFromClone(dry)
+	return blk, nil
+}
+
+func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
+	if proposer == nil {
+		return nil, ErrInvalidBlock
+	}
+	if c.Validators == nil && len(c.Blocks) > 0 && proposer.Address != c.Blocks[0].Header.Proposer {
+		return nil, fmt.Errorf("%w: non-BFT block proposer %s != authorized genesis proposer %s",
+			ErrUnexpectedProposer, proposer.Address.Short(), c.Blocks[0].Header.Proposer.Short())
+	}
 	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, timestampUnix); err != nil {
 		return nil, fmt.Errorf("%w: parent=%d proposed=%d", err, c.Tip().Header.TimestampUnix, timestampUnix)
 	}
@@ -487,15 +595,42 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 		return nil, fmt.Errorf("%w: unexpected exam payload at height %d (only allowed at H_exam+1=%d)", ErrExamPayloadInvalid, nextHeight, hExam+1)
 	}
 
-	pending := c.Mempool
-	c.Mempool = nil
+	pending := append([]*Tx(nil), c.Mempool...)
+	// Deterministically sort pending transactions by (Sender, Nonce) while preserving
+	// FIFO arrival order for conflicting same-(Sender, Nonce) transactions so
+	// out-of-order nonce arrivals execute in order and first-seen wins conflicts.
+	sort.SliceStable(pending, func(i, j int) bool {
+		if cmp := bytes.Compare(pending[i].Sender[:], pending[j].Sender[:]); cmp != 0 {
+			return cmp < 0
+		}
+		return pending[i].Nonce < pending[j].Nonce
+	})
 	c.LastDroppedTxs = nil
 
 	var included []*Tx
+	var kept []*Tx
 	for _, tx := range pending {
+		expectedNonce := c.Nonces[tx.Sender]
+		if tx.Nonce > expectedNonce {
+			// Retain future-nonce transactions in the mempool unless expired by epoch/window.
+			if reason := c.mempoolEvictionReason(tx, nextHeight+1, epoch, hCommit, hReveal, hFinal); reason != "" {
+				c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
+					TxID:   tx.ID(),
+					Type:   tx.Type,
+					Sender: tx.Sender,
+					Nonce:  tx.Nonce,
+					Height: nextHeight,
+					Epoch:  epoch,
+					Reason: reason,
+				})
+				continue
+			}
+			kept = append(kept, tx)
+			continue
+		}
 		if err := c.applyTx(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
-			// Invalid/out-of-window transactions are deterministically dropped without halting the chain;
-			// record the exact reason in LastDroppedTxs for operational logging & /api/tx visibility.
+			// Invalid/out-of-window transactions at or below head nonce are deterministically
+			// dropped without halting the chain; record exact reason in LastDroppedTxs.
 			c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
 				TxID:   tx.ID(),
 				Type:   tx.Type,
@@ -509,6 +644,8 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 		}
 		included = append(included, tx)
 	}
+	c.Mempool = kept
+	c.rebuildMempoolIndex()
 
 	// Release matured validator unbonding entries AFTER block transactions so
 	// equivocation evidence arriving on the unlock block still slashes the offender.
@@ -660,7 +797,8 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		return nil, fmt.Errorf("%w: signers have %d < quorum %d", ErrInsufficientQuorum, potentialPower, blockVS.QuorumPower())
 	}
 
-	blk, err := c.ProduceBlockWithExam(proposer, timestampUnix, examPayload)
+	dry := c.CloneForProposal()
+	blk, err := dry.produceBlockForRoundInPlace(proposer, 0, timestampUnix, examPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -682,7 +820,42 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		return nil, err
 	}
 	blk.QC = qc
+	c.commitFromClone(dry)
 	return blk, nil
+}
+
+// commitFromClone atomically swaps verified state produced on a dry-run clone
+// onto c, running deferred epoch-end CASStore GC only after the block is valid.
+func (c *Chain) commitFromClone(dry *Chain) {
+	if c.DAStore != nil && len(dry.EpochHistory) > len(c.EpochHistory) {
+		summary := dry.EpochHistory[len(dry.EpochHistory)-1]
+		if summary != nil && dry.ActiveEpoch != nil && dry.ActiveEpoch.BaselineManifest != nil {
+			reclaimedChunks, reclaimedBytes := c.DAStore.GarbageCollect([]*storage.BrainManifest{dry.ActiveEpoch.BaselineManifest})
+			summary.GCReclaimedChunks = reclaimedChunks
+			summary.GCReclaimedBytes = reclaimedBytes
+		}
+	}
+	if dry.ActiveEpoch != nil {
+		dry.ActiveEpoch.SkipGC = false
+	}
+	c.Validators = dry.Validators
+	c.BootstrapValidators = dry.BootstrapValidators
+	c.StakedValidators = dry.StakedValidators
+	c.AutoSyncValidators = dry.AutoSyncValidators
+	c.ValidatorStakes = dry.ValidatorStakes
+	c.ValidatorPubKeys = dry.ValidatorPubKeys
+	c.ValidatorSetAtHeight = dry.ValidatorSetAtHeight
+	c.UnbondingQueue = dry.UnbondingQueue
+	c.SlashedEquivocations = dry.SlashedEquivocations
+	c.TotalProposerFees = dry.TotalProposerFees
+	c.Ledger = dry.Ledger
+	c.Nonces = dry.Nonces
+	c.Blocks = dry.Blocks
+	c.Mempool = dry.Mempool
+	c.mempoolIDs = dry.mempoolIDs
+	c.LastDroppedTxs = dry.LastDroppedTxs
+	c.ActiveEpoch = dry.ActiveEpoch
+	c.EpochHistory = dry.EpochHistory
 }
 
 // CloneForProposal creates an isolated in-memory dry-run copy of the chain so
@@ -711,6 +884,11 @@ func (c *Chain) CloneForProposal() *Chain {
 		clonedSlashed[k] = v
 	}
 	clonedUnbonding := append([]UnbondingEntry(nil), c.UnbondingQueue...)
+	clonedMempool := append([]*Tx(nil), c.Mempool...)
+	clonedMemIDs := make(map[ncrypto.Hash]struct{}, len(clonedMempool))
+	for _, tx := range clonedMempool {
+		clonedMemIDs[tx.ID()] = struct{}{}
+	}
 	return &Chain{
 		Schedule:                c.Schedule,
 		Policy:                  c.Policy,
@@ -727,12 +905,17 @@ func (c *Chain) CloneForProposal() *Chain {
 		Ledger:                  clonedLed,
 		Nonces:                  clonedNonces,
 		Blocks:                  append([]*Block(nil), c.Blocks...),
-		Mempool:                 append([]*Tx(nil), c.Mempool...),
+		Mempool:                 clonedMempool,
+		mempoolIDs:              clonedMemIDs,
+		MaxMempoolSize:          c.MaxMempoolSize,
+		MaxMempoolPerSender:     c.MaxMempoolPerSender,
 		ActiveEpoch:             c.ActiveEpoch.CloneForDryRun(clonedLed),
 		EpochHistory:            append([]*protocol.EpochSummary(nil), c.EpochHistory...),
 		DAStore:                 c.DAStore,
 		DASSamples:              c.DASSamples,
 		BootstrapDifficultyBits: c.BootstrapDifficultyBits,
+		genesisBalances:         c.genesisBalances,
+		genesisBaseline:         c.genesisBaseline,
 	}
 }
 
@@ -768,7 +951,7 @@ func (c *Chain) BuildCandidateBlockForRoundWithExamReport(proposer *ncrypto.KeyP
 		}
 	}
 	dry := c.CloneForProposal()
-	blk, err := dry.produceBlockForRound(proposer, round, timestampUnix, examPayload)
+	blk, err := dry.produceBlockForRoundInPlace(proposer, round, timestampUnix, examPayload)
 	return blk, dry.LastDroppedTxs, err
 }
 
@@ -778,6 +961,9 @@ func (c *Chain) EvictMempoolTx(txID ncrypto.Hash) bool {
 	for i, tx := range c.Mempool {
 		if tx.ID() == txID {
 			c.Mempool = append(c.Mempool[:i], c.Mempool[i+1:]...)
+			if c.mempoolIDs != nil {
+				delete(c.mempoolIDs, txID)
+			}
 			return true
 		}
 	}
@@ -791,12 +977,17 @@ func (c *Chain) VerifyCandidateBlock(blk *Block) error {
 	return dry.applyBlock(blk, false)
 }
 
-// ApplyBlock independently verifies and replays a block received from a remote
-// peer. It checks height/PrevHash linkage, ML-DSA-65 proposer signature, TxRoot,
-// replays every transaction and slow-layer epoch transition locally, and asserts
-// bit-exact equality of StateRoot, BaselineArchHash, BaselineWeightRoot, and ExamRoot.
+// ApplyBlock atomically verifies and replays a block received from a remote peer
+// on an isolated dry-run clone, committing state back to c ONLY if every header,
+// signature, proposer/QC, ExamPayload/ExamRoot, transaction, conservation, and
+// StateRoot check passes. Any rejected block leaves c completely unchanged.
 func (c *Chain) ApplyBlock(blk *Block) error {
-	return c.applyBlock(blk, true)
+	dry := c.CloneForProposal()
+	if err := dry.applyBlock(blk, true); err != nil {
+		return err
+	}
+	c.commitFromClone(dry)
+	return nil
 }
 
 func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
@@ -834,6 +1025,13 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
 				return err
 			}
+		}
+	} else {
+		// Non-BFT single-proposer mode (devnet / pre-stake bootstrap): ONLY the
+		// authorized genesis proposer may sign blocks. Reject arbitrary keys.
+		if len(c.Blocks) == 0 || blk.Header.Proposer != c.Blocks[0].Header.Proposer {
+			return fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
+				ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), c.Blocks[0].Header.Proposer.Short())
 		}
 	}
 
@@ -969,6 +1167,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			kept = append(kept, tx)
 		}
 		c.Mempool = kept
+		c.rebuildMempoolIndex()
 	}
 	c.ValidatorSetAtHeight[expectedHeight] = c.Validators
 	if c.AutoSyncValidators && nextValidators != nil {
@@ -1203,16 +1402,26 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 	return nil
 }
 
-// VerifyChain validates the entire block chain from Genesis to Tip:
-// height sequence, PrevHash linkage, TxRoot Merkle roots, ML-DSA-65 block
-// signatures, all embedded transaction ML-DSA-65 signatures, and conservation.
-func (c *Chain) VerifyChain() error {
+// VerifyHeaders validates block headers, linkage, timestamps, proposer/QC
+// authorization, ML-DSA-65 block & transaction signatures, TxRoot, and ledger
+// conservation without re-executing VM state transitions. Suitable for fast
+// status polling; use VerifyChain for full Genesis-to-Tip state replay.
+func (c *Chain) VerifyHeaders() error {
+	if len(c.Blocks) == 0 {
+		return ErrChainLinkBroken
+	}
+	genesisProposer := c.Blocks[0].Header.Proposer
 	for i, blk := range c.Blocks {
 		if blk.Header.Height != uint64(i) {
 			return fmt.Errorf("%w: index %d has height %d", ErrChainLinkBroken, i, blk.Header.Height)
 		}
-		if i > 0 && blk.Header.PrevHash != c.Blocks[i-1].Hash() {
-			return fmt.Errorf("%w: height %d prev hash mismatch", ErrChainLinkBroken, i)
+		if i > 0 {
+			if blk.Header.PrevHash != c.Blocks[i-1].Hash() {
+				return fmt.Errorf("%w: height %d prev hash mismatch", ErrChainLinkBroken, i)
+			}
+			if err := ValidateBlockTimestamp(c.Blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
+				return fmt.Errorf("%w: height %d parent=%d got=%d", err, i, c.Blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix)
+			}
 		}
 		if ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
 			return fmt.Errorf("%w: height %d proposer address mismatch", ErrInvalidBlock, i)
@@ -1236,6 +1445,9 @@ func (c *Chain) VerifyChain() error {
 				if err := VerifyQuorumCertificate(vs, blk.Header, blk.QC); err != nil {
 					return fmt.Errorf("height %d QC: %w", i, err)
 				}
+			} else if blk.Header.Proposer != genesisProposer {
+				return fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
+					ErrUnexpectedProposer, i, blk.Header.Proposer.Short(), genesisProposer.Short())
 			}
 		}
 		for _, tx := range blk.Txs {
@@ -1245,4 +1457,65 @@ func (c *Chain) VerifyChain() error {
 		}
 	}
 	return c.Ledger.CheckConservation()
+}
+
+// VerifyChain performs full Genesis-to-Tip verification: first runs
+// VerifyHeaders, then deterministically replays every block from Genesis #0 to
+// Tip on a fresh Chain instance via ApplyBlock, asserting bit-exact agreement
+// of every intermediate StateRoot, ExamRoot, baseline hash, and final state.
+func (c *Chain) VerifyChain() error {
+	if err := c.VerifyHeaders(); err != nil {
+		return err
+	}
+	if len(c.Blocks) <= 1 {
+		return nil
+	}
+	if c.genesisBaseline == nil {
+		return fmt.Errorf("%w: missing genesis baseline for full state replay", ErrInvalidBlock)
+	}
+
+	led := protocol.NewLedger()
+	addrs := make([]ncrypto.Address, 0, len(c.genesisBalances))
+	for a := range c.genesisBalances {
+		addrs = append(addrs, a)
+	}
+	sort.Slice(addrs, func(i, j int) bool {
+		return bytes.Compare(addrs[i][:], addrs[j][:]) < 0
+	})
+	for _, a := range addrs {
+		led.CreditGenesis(a, c.genesisBalances[a])
+	}
+	ep1, err := protocol.NewEpochEngine(1, c.Policy, led, c.genesisBaseline)
+	if err != nil {
+		return fmt.Errorf("replay init epoch 1: %w", err)
+	}
+	replay := &Chain{
+		Schedule:                c.Schedule,
+		Policy:                  c.Policy,
+		Validators:              c.BootstrapValidators,
+		BootstrapValidators:     c.BootstrapValidators,
+		AutoSyncValidators:      c.AutoSyncValidators,
+		ValidatorStakes:         make(map[ncrypto.Address]uint64),
+		ValidatorPubKeys:        make(map[ncrypto.Address][]byte),
+		ValidatorSetAtHeight:    make(map[uint64]*ValidatorSet),
+		SlashedEquivocations:    make(map[EquivocationKey]bool),
+		Ledger:                  led,
+		Nonces:                  make(map[ncrypto.Address]uint64),
+		Blocks:                  []*Block{c.Blocks[0]},
+		mempoolIDs:              make(map[ncrypto.Hash]struct{}),
+		ActiveEpoch:             ep1,
+		BootstrapDifficultyBits: c.BootstrapDifficultyBits,
+		genesisBalances:         c.genesisBalances,
+		genesisBaseline:         c.genesisBaseline,
+	}
+	for i := 1; i < len(c.Blocks); i++ {
+		if err := replay.ApplyBlock(c.Blocks[i]); err != nil {
+			return fmt.Errorf("replay height %d: %w", i, err)
+		}
+	}
+	if replay.ComputeStateRoot() != c.ComputeStateRoot() {
+		return fmt.Errorf("%w: full replay state root %s != live chain %s",
+			ErrStateRootMismatch, replay.ComputeStateRoot().Short(), c.ComputeStateRoot().Short())
+	}
+	return nil
 }
