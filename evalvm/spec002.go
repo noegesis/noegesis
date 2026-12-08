@@ -103,7 +103,8 @@ func bdot32Q8PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
 	var acc int64
 	for b := range xBlocks {
 		off := b * Q8BlockWords
-		wScale := rowWords[off]
+		blk := rowWords[off : off+Q8BlockWords]
+		wScale := blk[0]
 		if wScale == 0 {
 			continue
 		}
@@ -111,14 +112,24 @@ func bdot32Q8PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
 		if xb.ScaleQ16 == 0 {
 			continue
 		}
+		xw := &xb.Weights
 		var dot int32
-		for w := 0; w < 8; w++ {
-			u := uint32(rowWords[off+1+w])
-			dot += int32(int8(u&0xFF)) * int32(xb.Weights[4*w])
-			dot += int32(int8((u>>8)&0xFF)) * int32(xb.Weights[4*w+1])
-			dot += int32(int8((u>>16)&0xFF)) * int32(xb.Weights[4*w+2])
-			dot += int32(int8((u>>24)&0xFF)) * int32(xb.Weights[4*w+3])
-		}
+		u0 := uint32(blk[1])
+		dot += int32(int8(u0))*int32(xw[0]) + int32(int8(u0>>8))*int32(xw[1]) + int32(int8(u0>>16))*int32(xw[2]) + int32(int8(u0>>24))*int32(xw[3])
+		u1 := uint32(blk[2])
+		dot += int32(int8(u1))*int32(xw[4]) + int32(int8(u1>>8))*int32(xw[5]) + int32(int8(u1>>16))*int32(xw[6]) + int32(int8(u1>>24))*int32(xw[7])
+		u2 := uint32(blk[3])
+		dot += int32(int8(u2))*int32(xw[8]) + int32(int8(u2>>8))*int32(xw[9]) + int32(int8(u2>>16))*int32(xw[10]) + int32(int8(u2>>24))*int32(xw[11])
+		u3 := uint32(blk[4])
+		dot += int32(int8(u3))*int32(xw[12]) + int32(int8(u3>>8))*int32(xw[13]) + int32(int8(u3>>16))*int32(xw[14]) + int32(int8(u3>>24))*int32(xw[15])
+		u4 := uint32(blk[5])
+		dot += int32(int8(u4))*int32(xw[16]) + int32(int8(u4>>8))*int32(xw[17]) + int32(int8(u4>>16))*int32(xw[18]) + int32(int8(u4>>24))*int32(xw[19])
+		u5 := uint32(blk[6])
+		dot += int32(int8(u5))*int32(xw[20]) + int32(int8(u5>>8))*int32(xw[21]) + int32(int8(u5>>16))*int32(xw[22]) + int32(int8(u5>>24))*int32(xw[23])
+		u6 := uint32(blk[7])
+		dot += int32(int8(u6))*int32(xw[24]) + int32(int8(u6>>8))*int32(xw[25]) + int32(int8(u6>>16))*int32(xw[26]) + int32(int8(u6>>24))*int32(xw[27])
+		u7 := uint32(blk[8])
+		dot += int32(int8(u7))*int32(xw[28]) + int32(int8(u7>>8))*int32(xw[29]) + int32(int8(u7>>16))*int32(xw[30]) + int32(int8(u7>>24))*int32(xw[31])
 		combinedScale := (int64(wScale) * int64(xb.ScaleQ16)) >> FracBits
 		acc += (int64(dot) * combinedScale) >> 14
 	}
@@ -129,7 +140,8 @@ func bdot32Q4PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
 	var acc int64
 	for b := range xBlocks {
 		off := b * Q4BlockWords
-		wScale := rowWords[off]
+		blk := rowWords[off : off+Q4BlockWords]
+		wScale := blk[0]
 		if wScale == 0 {
 			continue
 		}
@@ -137,17 +149,19 @@ func bdot32Q4PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
 		if xb.ScaleQ16 == 0 {
 			continue
 		}
+		xw := &xb.Weights
 		var dot int32
 		for w := 0; w < 4; w++ {
-			u := uint32(rowWords[off+1+w])
-			for k := 0; k < 4; k++ {
-				p := uint8((u >> (8 * uint(k))) & 0xFF)
-				lo := int8(p&0x0F) << 4 >> 4
-				hi := int8(p) >> 4
-				idx := 8*w + 2*k
-				dot += int32(lo) * int32(xb.Weights[idx])
-				dot += int32(hi) * int32(xb.Weights[idx+1])
-			}
+			u := uint32(blk[1+w])
+			base := 8 * w
+			p0 := uint8(u)
+			dot += int32(int8(p0&0x0F)<<4>>4)*int32(xw[base]) + int32(int8(p0)>>4)*int32(xw[base+1])
+			p1 := uint8(u >> 8)
+			dot += int32(int8(p1&0x0F)<<4>>4)*int32(xw[base+2]) + int32(int8(p1)>>4)*int32(xw[base+3])
+			p2 := uint8(u >> 16)
+			dot += int32(int8(p2&0x0F)<<4>>4)*int32(xw[base+4]) + int32(int8(p2)>>4)*int32(xw[base+5])
+			p3 := uint8(u >> 24)
+			dot += int32(int8(p3&0x0F)<<4>>4)*int32(xw[base+6]) + int32(int8(p3)>>4)*int32(xw[base+7])
 		}
 		combinedScale := (int64(wScale) * int64(xb.ScaleQ16)) >> FracBits
 		acc += (int64(dot) * combinedScale) >> 10
@@ -163,27 +177,41 @@ func bdot32Q4PackedRow(rowWords []int32, x []int32) int32 {
 	return bdot32Q4PreQuantizedRow(rowWords, quantizeActivationVectorQ8(x))
 }
 
+func qMatVecWorkers(rows, numBlocks int) int {
+	workers := runtime.GOMAXPROCS(0)
+	if workers <= 1 || rows < 8 || rows*numBlocks < qMatVecParallelThreshold {
+		return 1
+	}
+	if maxW := rows / 4; workers > maxW {
+		workers = maxW
+	}
+	// Cap worker count by compute volume (~2048 block-dots per worker) so small hidden
+	// projections avoid spawning 36 goroutines for 5us of arithmetic.
+	if volW := (rows * numBlocks) / 2048; volW < 2 {
+		return 2
+	} else if workers > volW {
+		workers = volW
+	}
+	return workers
+}
+
 // QMatVecQ8Packed computes dst[r] = BDot32Q8(W[r], x) for all rows r in [0, rows).
 // Activation quantization happens once per call, and large matrices are partitioned
 // into disjoint row slices across GOMAXPROCS workers while preserving exact
 // bit-for-bit identity with single-threaded execution.
 func QMatVecQ8Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
 	xBlocks := quantizeActivationVectorQ8(x)
-	numBlocks := len(xBlocks)
-	workers := runtime.GOMAXPROCS(0)
-	if workers <= 1 || rows < 8 || rows*numBlocks < qMatVecParallelThreshold {
+	workers := qMatVecWorkers(rows, len(xBlocks))
+	if workers <= 1 {
 		for r := 0; r < rows; r++ {
 			off := r * rowWords
 			dst[r] = bdot32Q8PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
 		}
 		return
 	}
-	if maxW := rows / 4; workers > maxW {
-		workers = maxW
-	}
 	var wg sync.WaitGroup
-	wg.Add(workers)
-	for w := 0; w < workers; w++ {
+	wg.Add(workers - 1)
+	for w := 0; w < workers-1; w++ {
 		start := (w * rows) / workers
 		end := ((w + 1) * rows) / workers
 		go func(s, e int) {
@@ -194,6 +222,11 @@ func QMatVecQ8Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
 			}
 		}(start, end)
 	}
+	// Execute the final slice directly on the caller goroutine
+	for r := ((workers - 1) * rows) / workers; r < rows; r++ {
+		off := r * rowWords
+		dst[r] = bdot32Q8PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
+	}
 	wg.Wait()
 }
 
@@ -203,21 +236,17 @@ func QMatVecQ8Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
 // bit-for-bit identity with single-threaded execution.
 func QMatVecQ4Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
 	xBlocks := quantizeActivationVectorQ8(x)
-	numBlocks := len(xBlocks)
-	workers := runtime.GOMAXPROCS(0)
-	if workers <= 1 || rows < 8 || rows*numBlocks < qMatVecParallelThreshold {
+	workers := qMatVecWorkers(rows, len(xBlocks))
+	if workers <= 1 {
 		for r := 0; r < rows; r++ {
 			off := r * rowWords
 			dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
 		}
 		return
 	}
-	if maxW := rows / 4; workers > maxW {
-		workers = maxW
-	}
 	var wg sync.WaitGroup
-	wg.Add(workers)
-	for w := 0; w < workers; w++ {
+	wg.Add(workers - 1)
+	for w := 0; w < workers-1; w++ {
 		start := (w * rows) / workers
 		end := ((w + 1) * rows) / workers
 		go func(s, e int) {
@@ -227,6 +256,10 @@ func QMatVecQ4Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
 				dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
 			}
 		}(start, end)
+	}
+	for r := ((workers - 1) * rows) / workers; r < rows; r++ {
+		off := r * rowWords
+		dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
 	}
 	wg.Wait()
 }
@@ -479,19 +512,18 @@ func CausalAttnMultiHeadQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqr
 		startSlot = (stepPos + 1) % capSlots
 	}
 
-	scores := make([]int32, active)
-	weights := make([]int64, active)
-
-	for h := 0; h < numHeads; h++ {
+	runHead := func(h int) {
 		hOff := h * headDim
 		qHead := q[hOff : hOff+headDim]
+		scores := make([]int32, active)
+		weights := make([]int64, active)
 		var maxScore int32
 		for p := uint64(0); p < active; p++ {
 			slot := (startSlot + p) % capSlots
-			kOff := int(slot)*d + hOff
+			kSlice := kRing[int(slot)*d+hOff : int(slot)*d+hOff+headDim]
 			var dotAcc int64
 			for j := 0; j < headDim; j++ {
-				dotAcc += int64(qHead[j]) * int64(kRing[kOff+j])
+				dotAcc += int64(qHead[j]) * int64(kSlice[j])
 			}
 			dotQ16 := Sat32(dotAcc >> FracBits)
 			sc := QMul(dotQ16, invSqrtHeadDQ16)
@@ -511,13 +543,39 @@ func CausalAttnMultiHeadQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqr
 			sumW = 1
 		}
 
-		for j := 0; j < headDim; j++ {
-			var acc int64
-			for p := uint64(0); p < active; p++ {
-				slot := (startSlot + p) % capSlots
-				acc += weights[p] * int64(vRing[int(slot)*d+hOff+j])
+		// Cache-contiguous V accumulation (outer p, inner j): bit-identical int64 sum with zero stride misses
+		acc := make([]int64, headDim)
+		for p := uint64(0); p < active; p++ {
+			w := weights[p]
+			if w == 0 {
+				continue
 			}
-			out[hOff+j] = Sat32(acc / sumW)
+			slot := (startSlot + p) % capSlots
+			vSlice := vRing[int(slot)*d+hOff : int(slot)*d+hOff+headDim]
+			for j := 0; j < headDim; j++ {
+				acc[j] += w * int64(vSlice[j])
+			}
+		}
+		outHead := out[hOff : hOff+headDim]
+		for j := 0; j < headDim; j++ {
+			outHead[j] = Sat32(acc[j] / sumW)
+		}
+	}
+
+	if numHeads > 1 && active >= 32 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(numHeads - 1)
+		for h := 0; h < numHeads-1; h++ {
+			go func(head int) {
+				defer wg.Done()
+				runHead(head)
+			}(h)
+		}
+		runHead(numHeads - 1)
+		wg.Wait()
+	} else {
+		for h := 0; h < numHeads; h++ {
+			runHead(h)
 		}
 	}
 }

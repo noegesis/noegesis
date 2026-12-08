@@ -9,11 +9,15 @@ import (
 )
 
 const (
-	DomainArch   = "noegesis/v0/arch"
-	DomainWeight = "noegesis/v0/weight"
-	DomainExam   = "noegesis/v0/exam"
-	DomainInit   = "noegesis/v0/init"
-	DomainStep   = "noegesis/v0/step"
+	DomainArch       = "noegesis/v0/arch"
+	DomainWeight     = "noegesis/v0/weight"
+	DomainExam       = "noegesis/v0/exam"
+	DomainInit       = "noegesis/v0/init"
+	DomainStep       = "noegesis/v0/step"
+	DomainStepMerkle = "noegesis/v0/step-merkle"
+	DomainStateLeaf  = "noegesis/v0/state-leaf"
+	DomainStateNode  = "noegesis/v0/state-node"
+	DomainStatePad   = "noegesis/v0/state-pad"
 )
 
 // Opcode identifies a deterministic pure-integer tensor instruction per SPEC-001 section 4.

@@ -117,7 +117,7 @@ func zeroTransientRegisters(regs [][]int32, isState []bool) {
 	}
 }
 
-func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uint32, stepPos uint64) {
+func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uint32, stepPos uint64, tracker *stateMerkleTree) {
 	p := brain.Program
 	ws := brain.Weights
 
@@ -244,7 +244,14 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uin
 			d := len(src)
 			capSlots := uint64(len(dst) / d)
 			slot := stepPos % capSlots
-			copy(dst[int(slot)*d:(int(slot)+1)*d], src)
+			lo := int(slot) * d
+			hi := lo + d
+			copy(dst[lo:hi], src)
+			if tracker != nil {
+				if sIdx := tracker.regToStateIdx[inst.Dst]; sIdx >= 0 {
+					tracker.MarkDirtyRange(sIdx, lo, hi)
+				}
+			}
 
 		case OpCausalAttnQ16:
 			q := regs[inst.SrcA]
@@ -262,6 +269,11 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uin
 			out := scratch[:len(dst)]
 			TopKRouteQ16(out, regs[inst.SrcA], int(inst.Shift))
 			copy(dst, out)
+		}
+		if tracker != nil && inst.Op != OpRingWrite {
+			if sIdx := tracker.regToStateIdx[inst.Dst]; sIdx >= 0 {
+				tracker.MarkDirtyReg(sIdx)
+			}
 		}
 	}
 }
@@ -305,11 +317,17 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 
 	prevH := initCheckpoint(brain, exam.Hash())
 	var runningMicroNats int64
-	stateBuf := make([]byte, stateRegsByteLen(p))
+	var stateBuf []byte
+	var tracker *stateMerkleTree
+	if useStateMerkle(p) {
+		tracker = newStateMerkleTree(p)
+	} else {
+		stateBuf = make([]byte, stateRegsByteLen(p))
+	}
 
 	for t := uint64(0); t < steps; t++ {
 		zeroTransientRegisters(regs, isState)
-		executeTokenStep(brain, regs, scratch, exam.Tokens[t], t)
+		executeTokenStep(brain, regs, scratch, exam.Tokens[t], t, tracker)
 
 		logits := regs[p.OutputReg]
 		loss, err := CrossEntropyMicroNats(logits, exam.Tokens[t+1])
@@ -319,8 +337,13 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 		runningMicroNats += loss
 		stepLosses[t] = loss
 
-		stateBytes := serializeStateRegsInto(p, regs, stateBuf)
-		h := stepCheckpoint(prevH, t, runningMicroNats, stateBytes)
+		var h ncrypto.Hash
+		if tracker != nil {
+			h = stepCheckpointMerkle(prevH, t, runningMicroNats, tracker.UpdateAndRoot(regs))
+		} else {
+			stateBytes := serializeStateRegsInto(p, regs, stateBuf)
+			h = stepCheckpoint(prevH, t, runningMicroNats, stateBytes)
+		}
 		checkpoints[t] = h
 		prevH = h
 	}
@@ -367,17 +390,28 @@ func CaptureStepSnapshot(brain *Brain, exam *Exam, limits TierLimits, stepIndex 
 
 	prevH := initCheckpoint(brain, exam.Hash())
 	var runningMicroNats int64
+	var stateBuf []byte
+	var tracker *stateMerkleTree
+	if useStateMerkle(p) {
+		tracker = newStateMerkleTree(p)
+	} else {
+		stateBuf = make([]byte, stateRegsByteLen(p))
+	}
 
 	for t := uint64(0); t < stepIndex; t++ {
 		zeroTransientRegisters(regs, isState)
-		executeTokenStep(brain, regs, scratch, exam.Tokens[t], t)
+		executeTokenStep(brain, regs, scratch, exam.Tokens[t], t, tracker)
 
 		loss, err := CrossEntropyMicroNats(regs[p.OutputReg], exam.Tokens[t+1])
 		if err != nil {
 			return nil, err
 		}
 		runningMicroNats += loss
-		prevH = stepCheckpoint(prevH, t, runningMicroNats, serializeStateRegs(p, regs))
+		if tracker != nil {
+			prevH = stepCheckpointMerkle(prevH, t, runningMicroNats, tracker.UpdateAndRoot(regs))
+		} else {
+			prevH = stepCheckpoint(prevH, t, runningMicroNats, serializeStateRegsInto(p, regs, stateBuf))
+		}
 	}
 
 	stateBefore := make([][]int32, len(p.StateRegs))
@@ -428,12 +462,16 @@ func VerifySingleStep(brain *Brain, limits TierLimits, snap *StepSnapshot) (step
 	}
 	scratch := make([]int32, maxDim)
 
-	executeTokenStep(brain, regs, scratch, snap.InputToken, snap.StepIndex)
+	executeTokenStep(brain, regs, scratch, snap.InputToken, snap.StepIndex, nil)
 	stepLoss, err = CrossEntropyMicroNats(regs[p.OutputReg], snap.TargetToken)
 	if err != nil {
 		return 0, ncrypto.Hash{}, 0, err
 	}
 	nextRunning = snap.PrevRunningMicroNats + stepLoss
-	nextCheckpoint = stepCheckpoint(snap.PrevCheckpoint, snap.StepIndex, nextRunning, serializeStateRegs(p, regs))
+	if useStateMerkle(p) {
+		nextCheckpoint = stepCheckpointMerkle(snap.PrevCheckpoint, snap.StepIndex, nextRunning, computeStateMerkleRootFromScratch(p, regs))
+	} else {
+		nextCheckpoint = stepCheckpoint(snap.PrevCheckpoint, snap.StepIndex, nextRunning, serializeStateRegs(p, regs))
+	}
 	return stepLoss, nextCheckpoint, nextRunning, nil
 }
