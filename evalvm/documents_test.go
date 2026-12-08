@@ -1,0 +1,239 @@
+package evalvm
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+)
+
+// makeStatefulRecurrentTestBrain builds a deterministic recurrent brain with
+// persistent state register 1 updated via OpSSMScanStep, so any cross-document
+// state leak would immediately change subsequent documents' logits and losses.
+func makeStatefulRecurrentTestBrain() *Brain {
+	// Vocab = 4, Reg0 = embed(4), Reg1 = persistent state(4), Reg2 = out(4)
+	embed := []int32{
+		Scale, 0, 0, 0,
+		0, Scale, 0, 0,
+		0, 0, Scale, 0,
+		0, 0, 0, Scale,
+	}
+	decay := []int32{Scale / 2, Scale / 2, Scale / 2, Scale / 2}
+	// Linear head mapping persistent state h -> next-token logits (cyclic shift +1)
+	head := []int32{
+		0, 2 * Scale, 0, 0,
+		0, 0, 2 * Scale, 0,
+		0, 0, 0, 2 * Scale,
+		2 * Scale, 0, 0, 0,
+	}
+	return &Brain{
+		Name: "spec004-stateful-ssm",
+		Program: &Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4, 4, 4},
+			StateRegs:    []uint16{1}, // Persistent recurrent state!
+			OutputReg:    2,
+			Instructions: []Instruction{
+				{Op: OpEmbedLookup, Dst: 0, WeightID: 0},
+				{Op: OpSSMScanStep, Dst: 1, SrcA: 0, SrcB: 0, WeightID: 1}, // h = 0.5*h + x*x
+				{Op: OpMatVec, Dst: 2, SrcA: 1, WeightID: 2},               // logits = W_head * h
+			},
+		},
+		Weights: &Weights{
+			Tensors: []WeightTensor{
+				{Rows: 4, Cols: 4, Values: embed},
+				{Rows: 1, Cols: 4, Values: decay},
+				{Rows: 4, Cols: 4, Values: head},
+			},
+		},
+	}
+}
+
+func makeSpec004GoldenDocs() []ExamDocument {
+	docs := make([]ExamDocument, 0, 12)
+	// 10 L1 documents of varied lengths (including >4096 steps to test multi-batch + trailing short batch)
+	lengths := []int{5000, 4097, 2500, 1200, 4100, 3000, 500, 4096, 2048, 1500}
+	for i, n := range lengths {
+		toks := make([]uint32, n)
+		for k := 0; k < n; k++ {
+			toks[k] = uint32((k + i) % 4)
+		}
+		docs = append(docs, ExamDocument{
+			ContentHash: ncrypto.DomainHash("spec004-golden-doc", []byte{byte(i)}),
+			Tokens:      toks,
+		})
+	}
+	// 2 L2 masked documents (prompt bytes excluded from loss, answer bytes scored)
+	for j := 0; j < 2; j++ {
+		toks := make([]uint32, 65) // 64 steps: first 48 prompt (unscored), last 16 answer (scored)
+		mask := make([]bool, 64)
+		for k := 0; k < 65; k++ {
+			toks[k] = uint32((k*3 + j) % 4)
+		}
+		for k := 48; k < 64; k++ {
+			mask[k] = true
+		}
+		docs = append(docs, ExamDocument{
+			ContentHash: ncrypto.DomainHash("spec004-golden-l2", []byte{byte(j)}),
+			Tokens:      toks,
+			ScoreMask:   mask,
+		})
+	}
+	return docs
+}
+
+// TestSpec004EvaluateDocumentsIsolationMaskAndT10Parallelism verifies SPEC-004
+// §6.1, §6.5, §10 Step 5, and §11 T10:
+//  1. Fresh-state per-document isolation on a stateful recurrent brain (no context spill).
+//  2. Per-document 4096-byte batch splitting (including trailing short batch, never crossing docs).
+//  3. Layer 2 ScoreMask (prompt updates persistent state; ONLY answer steps contribute to loss).
+//  4. T10: GOMAXPROCS=1 vs GOMAXPROCS=8 produces bit-identical per-batch totals & TraceRoot.
+//  5. Cross-platform golden vector lock (evalvm/testdata/spec004_eval_docs_golden_vectors.json).
+func TestSpec004EvaluateDocumentsIsolationMaskAndT10Parallelism(t *testing.T) {
+	brain := makeStatefulRecurrentTestBrain()
+	limits := TierEdge
+
+	// 1. Fresh-state isolation test: evaluating docB alone MUST yield the exact
+	//    same TotalMicroNats & TraceRoot as evaluating [docA, docB] even though
+	//    the brain carries persistent recurrent state in Register 1.
+	docA := ExamDocument{
+		ContentHash: ncrypto.DomainHash("iso", []byte("A")),
+		Tokens:      []uint32{3, 3, 3, 3, 2, 2, 1, 0},
+	}
+	docB := ExamDocument{
+		ContentHash: ncrypto.DomainHash("iso", []byte("B")),
+		Tokens:      []uint32{0, 1, 2, 3, 0, 1, 2, 3},
+	}
+	aloneB, err := EvaluateDocuments(brain, []ExamDocument{docB}, limits)
+	if err != nil {
+		t.Fatalf("EvaluateDocuments(aloneB): %v", err)
+	}
+	pairAB, err := EvaluateDocuments(brain, []ExamDocument{docA, docB}, limits)
+	if err != nil {
+		t.Fatalf("EvaluateDocuments(pairAB): %v", err)
+	}
+	if pairAB.Docs[1].TotalMicroNats != aloneB.Docs[0].TotalMicroNats ||
+		pairAB.Docs[1].TraceRoot != aloneB.Docs[0].TraceRoot {
+		t.Fatalf("cross-document context leak detected! alone=(%d, %s) pair[1]=(%d, %s)",
+			aloneB.Docs[0].TotalMicroNats, aloneB.Docs[0].TraceRoot.Short(),
+			pairAB.Docs[1].TotalMicroNats, pairAB.Docs[1].TraceRoot.Short())
+	}
+
+	// 2. Layer 2 ScoreMask test: prompt steps MUST condition persistent state
+	//    while contributing ZERO to TotalMicroNats / ScoredSteps!
+	//    Two docs with identical answer suffix but DIFFERENT prompt prefix must
+	//    have ScoredSteps == len(answer) and DIFFERENT answer loss (proving
+	//    prompt conditioned the recurrent state) while unmasked total > masked total.
+	prompt1 := []uint32{0, 0, 0, 0, 1, 2, 3, 0}
+	prompt2 := []uint32{3, 3, 3, 3, 1, 2, 3, 0}
+	mask := []bool{false, false, false, false, true, true, true} // 3 answer steps
+	m1, err := EvaluateDocuments(brain, []ExamDocument{{ContentHash: docA.ContentHash, Tokens: prompt1, ScoreMask: mask}}, limits)
+	if err != nil {
+		t.Fatalf("masked eval 1: %v", err)
+	}
+	m2, err := EvaluateDocuments(brain, []ExamDocument{{ContentHash: docA.ContentHash, Tokens: prompt2, ScoreMask: mask}}, limits)
+	if err != nil {
+		t.Fatalf("masked eval 2: %v", err)
+	}
+	unmasked, err := EvaluateDocuments(brain, []ExamDocument{{ContentHash: docA.ContentHash, Tokens: prompt1}}, limits)
+	if err != nil {
+		t.Fatalf("unmasked eval: %v", err)
+	}
+	if m1.TotalScoredSteps != 3 || m2.TotalScoredSteps != 3 {
+		t.Fatalf("expected 3 scored answer steps, got %d / %d", m1.TotalScoredSteps, m2.TotalScoredSteps)
+	}
+	if m1.TotalMicroNats >= unmasked.TotalMicroNats {
+		t.Fatalf("masked answer-only loss %d should be strictly less than full unmasked loss %d", m1.TotalMicroNats, unmasked.TotalMicroNats)
+	}
+	if m1.TotalMicroNats == m2.TotalMicroNats {
+		t.Fatalf("prompt failed to condition persistent recurrent state: both yielded %d", m1.TotalMicroNats)
+	}
+	// Reject invalid masks (wrong length or zero scored steps)
+	if _, err := EvaluateDocuments(brain, []ExamDocument{{Tokens: prompt1, ScoreMask: []bool{true}}}, limits); !errors.Is(err, ErrInvalidExam) {
+		t.Fatalf("expected ErrInvalidExam for mismatched ScoreMask len, got %v", err)
+	}
+	if _, err := EvaluateDocuments(brain, []ExamDocument{{Tokens: prompt1, ScoreMask: make([]bool, 7)}}, limits); !errors.Is(err, ErrInvalidExam) {
+		t.Fatalf("expected ErrInvalidExam for all-false ScoreMask, got %v", err)
+	}
+
+	// 3. T10: Parallel determinism (GOMAXPROCS=1 vs GOMAXPROCS=8) + within-doc batch boundaries!
+	goldenDocs := makeSpec004GoldenDocs()
+	prevProcs := runtime.GOMAXPROCS(1)
+	res1, err := EvaluateDocuments(brain, goldenDocs, limits)
+	if err != nil {
+		runtime.GOMAXPROCS(prevProcs)
+		t.Fatalf("GOMAXPROCS=1 EvaluateDocuments: %v", err)
+	}
+	runtime.GOMAXPROCS(8)
+	res8, err := EvaluateDocuments(brain, goldenDocs, limits)
+	runtime.GOMAXPROCS(prevProcs)
+	if err != nil {
+		t.Fatalf("GOMAXPROCS=8 EvaluateDocuments: %v", err)
+	}
+
+	// Verify doc 0 (5000 tokens = 4999 steps) split into 2 batches: 4096 + 903 (trailing short batch)
+	if len(res1.Docs[0].Batches) != 2 || res1.Docs[0].Batches[0].ByteCount != 4096 || res1.Docs[0].Batches[1].ByteCount != 903 {
+		t.Fatalf("unexpected doc 0 batching: %+v", res1.Docs[0].Batches)
+	}
+
+	if res1.LossInt64 != res8.LossInt64 ||
+		res1.TotalMicroNats != res8.TotalMicroNats ||
+		res1.TotalScoredSteps != res8.TotalScoredSteps ||
+		res1.TotalGas != res8.TotalGas ||
+		res1.TraceRoot != res8.TraceRoot ||
+		len(res1.Batches) != len(res8.Batches) {
+		t.Fatalf("T10 FAILED: GOMAXPROCS=1 vs 8 divergence!\n  1: loss=%d total=%d root=%s\n  8: loss=%d total=%d root=%s",
+			res1.LossInt64, res1.TotalMicroNats, res1.TraceRoot.Hex(),
+			res8.LossInt64, res8.TotalMicroNats, res8.TraceRoot.Hex())
+	}
+	for i := range res1.Batches {
+		if res1.Batches[i] != res8.Batches[i] {
+			t.Fatalf("T10 FAILED: batch %d mismatch: %+v vs %+v", i, res1.Batches[i], res8.Batches[i])
+		}
+	}
+
+	// 4. Cross-platform golden vector check
+	gvPath := filepath.Join("testdata", "spec004_eval_docs_golden_vectors.json")
+	raw, err := os.ReadFile(gvPath)
+	if err != nil {
+		t.Fatalf("read golden vectors %s: %v", gvPath, err)
+	}
+	var gv struct {
+		TotalMicroNats   int64    `json:"total_micro_nats"`
+		TotalScoredSteps uint64   `json:"total_scored_steps"`
+		LossInt64        int64    `json:"loss_int64"`
+		TotalGas         uint64   `json:"total_gas"`
+		TraceRoot        string   `json:"trace_root"`
+		BatchTotals      []int64  `json:"batch_totals"`
+		DocTraceRoots    []string `json:"doc_trace_roots"`
+	}
+	if err := json.Unmarshal(raw, &gv); err != nil {
+		t.Fatalf("unmarshal golden vectors: %v", err)
+	}
+	if res1.TotalMicroNats != gv.TotalMicroNats ||
+		res1.TotalScoredSteps != gv.TotalScoredSteps ||
+		res1.LossInt64 != gv.LossInt64 ||
+		res1.TotalGas != gv.TotalGas ||
+		res1.TraceRoot.Hex() != gv.TraceRoot {
+		t.Fatalf("SPEC-004 EvaluateDocuments golden vector mismatch!\n  got:  total=%d steps=%d loss=%d gas=%d root=%s\n  want: total=%d steps=%d loss=%d gas=%d root=%s",
+			res1.TotalMicroNats, res1.TotalScoredSteps, res1.LossInt64, res1.TotalGas, res1.TraceRoot.Hex(),
+			gv.TotalMicroNats, gv.TotalScoredSteps, gv.LossInt64, gv.TotalGas, gv.TraceRoot)
+	}
+	if len(res1.Batches) != len(gv.BatchTotals) {
+		t.Fatalf("batch count mismatch: got %d, want %d", len(res1.Batches), len(gv.BatchTotals))
+	}
+	for i, wantB := range gv.BatchTotals {
+		if res1.Batches[i].TotalMicroNats != wantB {
+			t.Fatalf("batch %d TotalMicroNats = %d, want %d", i, res1.Batches[i].TotalMicroNats, wantB)
+		}
+	}
+	for i, wantR := range gv.DocTraceRoots {
+		if res1.Docs[i].TraceRoot.Hex() != wantR {
+			t.Fatalf("doc %d TraceRoot = %s, want %s", i, res1.Docs[i].TraceRoot.Hex(), wantR)
+		}
+	}
+}
