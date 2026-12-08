@@ -406,15 +406,15 @@
           <a class="btn-ctrl" style="text-decoration:none;" href="/#playground">${lang === "zh" ? "一键轻神经元验真" : "Light Neuron Verify"}</a>
         </div>
       </div>
-      <div class="niche-card live">
+      <div class="niche-card">
         <div class="niche-head">
-          <strong>Tier 2 · Flagship (40%)</strong>
-          <span class="niche-badge">SPEC-002 VERIFIED · 0 FLOATS</span>
+          <strong>Tier 2 · Flagship (40% · Phase C)</strong>
+          <span class="niche-badge">${lang === "zh" ? "离线研究演示 · 非链上可挖" : "OFFLINE RESEARCH DEMO · NOT ON-CHAIN"}</span>
         </div>
         <div class="niche-stat">1.684 bpb</div>
         <div class="niche-meta">
           <div><strong>Qwen2.5-0.5B Q8</strong> (151K vocab · L1: 1.684 bpb · L2: 1.351 bpb &amp; 28.6% ExactMatch)</div>
-          <div>${lang === "zh" ? "同卷全面领先 SmolLM2-135M Q8（L1: 1.774 / L2: 1.490 bpb, 0% ExactMatch）· 纯整数增量默克尔树跨核逐 bit 恒等" : "Leads SmolLM2-135M Q8 on both L1 (1.774) & L2 (1.490 bpb, 0% ExactMatch) · 1-core vs multi-core bit-exact"}</div>
+          <div>${lang === "zh" ? "仅限本地 noegesis-eval -tier spec002 离线评测（TierID=10，链上奖励为 0 NOE）；Tier 2 需等 Phase C (SPEC-006) 开放" : "Local offline benchmark via noegesis-eval -tier spec002 (TierID=10, 0 NOE on-chain); Tier 2 remains locked until Phase C (SPEC-006)"}</div>
           <div><code>noegesis-import</code> · <code>noegesis-eval -tier spec002 -layer2 -exact-match</code></div>
         </div>
         <div class="niche-actions">
@@ -549,8 +549,8 @@
           <div style="margin-top:0.45rem;">${taskHtml}</div>
           <div style="font-family:var(--mono);font-size:0.7rem;color:var(--ink-faint);margin-top:0.45rem;">
             ${lang === "zh"
-              ? "纯整数自回归实测：Qwen2.5-0.5B Q8 1.351 bpb · ExactMatch 28.6% (gcd/sort 满分) vs SmolLM2-135M Q8 1.490 bpb · 0%"
-              : "Pure-int autoregressive eval: Qwen2.5-0.5B Q8 1.351 bpb · 28.6% ExactMatch (gcd/sort) vs SmolLM2-135M Q8 1.490 bpb · 0%"}
+              ? "离线纯整数研究实测（非链上）：Qwen2.5-0.5B Q8 1.351 bpb · ExactMatch 28.6% (gcd/sort 满分) vs SmolLM2-135M Q8 1.490 bpb · 0%"
+              : "Offline pure-int research eval (non-consensus): Qwen2.5-0.5B Q8 1.351 bpb · 28.6% ExactMatch (gcd/sort) vs SmolLM2-135M Q8 1.490 bpb · 0%"}
           </div>
         `;
       }

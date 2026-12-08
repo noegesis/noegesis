@@ -36,19 +36,31 @@ Noegesis replaces legacy blockchain plumbing jargon with a biological cognitive 
 
 ---
 
-## Empirical SPEC-002 Local Benchmarks (Zero Floats, Pure Go 1.27 — Offline `noegesis-eval` Only)
+## Empirical SPEC-002 Local Benchmarks (Offline Research Demo — NOT Mineable On-Chain)
+
+> **Important — Offline Evaluation Only (`0 NOE` Consensus Reward)**: The `Qwen2.5-0.5B` and `SmolLM2-135M` benchmarks below were executed **offline** with `cmd/noegesis-eval -tier spec002` using the CLI-only preset `SPEC002-Flagship` (`TierID=10`, `2 GiB` memory, `1<<32` gas, `8,192` ops). `TierID=10` is **NOT** a consensus tier: `protocol.tierLambdaQ48` (`protocol/monetary.go`) does not recognize `TierID=10` and yields **`0 NOE`**, and `.noe` files above `16 MiB` cannot be transmitted in `v0.9` `TxReveal` (`MaxFrameBytes` in `p2p/wire.go`). These numbers demonstrate pure-integer `SPEC-002` VM fidelity and cross-core bit-exactness only; they are **not** mineable on-chain in `v0.9`.
 
 Compiled directly from HuggingFace Safetensors (`BF16/F16/F32`) via zero-dependency `noegesis-import` and evaluated **locally** on an identical `1,536`-byte post-cutoff Layer 1 (`arXiv` + `GitHub`) exam with lossless byte-coverage verification (`Decode(Encode(exam)) == exam`):
 
-| Model (Pure-Integer `SPEC-002`) | Compile Time / `.noe` Size | BPE Tokens (1536 B) | `Loss/Byte_int64` | Compression (Lower Is Better) | Eval Time / Throughput | On-Chain Submittable in `v0.9`? |
+| Model (Pure-Integer `SPEC-002`) | Compile Time / `.noe` Size | BPE Tokens (1536 B) | `Loss/Byte_int64` | Compression (Lower Is Better) | Eval Time / Throughput | On-Chain Mineable in `v0.9`? |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`Qwen2.5-0.5B` (Q8, 151K vocab)** | `722 ms` / `1086.9 MiB` | `406` | **`1,167,063`** | **`1.684 bpb` (`4.75×`)** | `8.217 s` (`49.4 tok/s`) | **No** (`> 16 MiB` `v0.9` wire cap; Phase C) |
-| **`Qwen2.5-0.5B` (Q4, 151K vocab)** | `619 ms` / `835.6 MiB` | `406` | **`1,226,628`** | **`1.770 bpb` (`4.52×`)** | `9.683 s` (`41.9 tok/s`) | **No** (`> 16 MiB` `v0.9` wire cap; Phase C) |
-| `SmolLM2-135M` (Q8, 49K vocab) | `194 ms` / `268.9 MiB` | `472` | `1,229,542` | `1.774 bpb` (`4.51×`) | `5.847 s` (`80.7 tok/s`) | **No** (`> 16 MiB` `v0.9` wire cap; Phase C) |
+| **`Qwen2.5-0.5B` (Q8, 151K vocab)** | `722 ms` / `1086.9 MiB` | `406` | **`1,167,063`** | **`1.684 bpb` (`4.75×`)** | `8.217 s` (`49.4 tok/s`) | **No — Offline Demo Only** (`TierID=10`, `0 NOE`) |
+| **`Qwen2.5-0.5B` (Q4, 151K vocab)** | `619 ms` / `835.6 MiB` | `406` | **`1,226,628`** | **`1.770 bpb` (`4.52×`)** | `9.683 s` (`41.9 tok/s`) | **No — Offline Demo Only** (`TierID=10`, `0 NOE`) |
+| `SmolLM2-135M` (Q8, 49K vocab) | `194 ms` / `268.9 MiB` | `472` | `1,229,542` | `1.774 bpb` (`4.51×`) | `5.847 s` (`80.7 tok/s`) | **No — Offline Demo Only** (`TierID=10`, `0 NOE`) |
 | *Reference: `Gen #0` Uniform Prior* | `—` / `1 KiB` | `1536` (byte) | `5,545,177` | `8.000 bpb` (`1.00×`) | `< 1 ms` | Yes (genesis baseline) |
 
+### Authoritative `evalvm.Evaluate` Consensus-Validity & Tier Matrix
+
+`evalvm.Evaluate(brain, exam, limits)` is a general deterministic interpreter that accepts any `TierLimits` struct. **Only calls whose `limits` match the active network's consensus `NichePolicy.Tier` (`TierID ∈ {0, 1, 2}`)** have consensus validity and reward eligibility:
+
+| `TierID` | Preset / Symbol | Consensus Valid? | `v0.9` Code Cap (`evalvm/brain.go`) | `v0.9` Gas/Tok / Max Ops | Target Phase C/D Cap (`SPEC-002 §6`) | Reward Weight (`w_c`) | Roadmap & Verification Budget |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`0`** | `evalvm.TierEdge` | **Yes** (mainnet target) | `64 KiB` | `16,384` / `64` | `≤ 2 GiB` (`G_max ≤ 2×10⁹`) | **`25%`** (`2500 bps`) | Opens first in Phase D Edge-only public testnet; full-node CPU re-verification (`~1.5–2h`/epoch for `0.5B Q4` on `544 KiB` exam before doc-parallelism, `SPEC-004 §9`). |
+| **`1`** | `evalvm.TierDesktop` | **Yes** (`v0.9` devnet/testnet only; locked on mainnet) | `512 KiB` | `131,072` / `256` | `≤ 16 GiB` (`G_max ≤ 1.6×10¹⁰`) | **`35%`** (`3500 bps`) | Mainnet activation gated on Phase C `SPEC-006` (4-level interactive bisection + chunked reveal + P2P DA). |
+| **`2`** | `evalvm.TierFlagship` | **Yes** (protocol-defined; locked until Phase C) | `4 MiB` | `1,048,576` / `1,024` | `≤ 256 GiB` (`G_max ≤ 1.2×10¹¹`) | **`40%`** (`4000 bps`) | Gated on Phase C `SPEC-006` (interactive bisection + P2P DA + GPU integer `BDOT32` kernels). |
+| **`10`** | `SPEC002-Flagship` (`cmd/noegesis-eval -tier spec002`) | **No (CLI / offline research only)** | `2 GiB` *(CLI only; exceeds `16 MiB` `MaxFrameBytes`)* | `4,294,967,296` (`1<<32`) / `8,192` | *Never a consensus tier* | **`0%` (`0 NOE`)** | Offline benchmarking only. `0.5B–3B Q4` models enter consensus under **Tier 0 Edge** once Phase C chunked reveal (`WeightRootV2` + DAS) lifts the `v0.9` wire cap. |
+
 - **Current On-Chain Testnet Champion Context**: The engineering testnet (`noegesis-testnet-1`) active champion is `Gen #2 NeuralSSM-d32` (`~324 KiB`, `4.801 bpb` on its Epoch 12 `1,536 B` exam vs. `5.017 bpb` incumbent `Gen #1`; note that raw `bpb` across different `1,536 B` exams is not directly comparable—see [`WHITEPAPER.md §5.3`](WHITEPAPER.md#53-exam-size-statistical-significance-and-same-exam-comparability)).
-- **Size Cap Single Source of Truth**: Target production niche caps in [`SPEC-002 §6`](spec/SPEC-002-TENSOR-ISA.md) are **Tier 0 Edge `≤ 2 GiB`**, **Tier 1 Desktop `≤ 16 GiB`**, **Tier 2 Flagship `≤ 256 GiB`**; however, `v0.9` currently caps `TxReveal` P2P wire frames at **`16 MiB`** (`MaxFrameBytes` in `p2p/wire.go`) and prototype VM limits at `64 KiB / 512 KiB / 4 MiB` (`evalvm/brain.go`). Therefore `Qwen2.5-0.5B` (`1.09 GB`) and `SmolLM2-135M` (`268.9 MiB`) are for **local `noegesis-eval` verification only** until Phase C (`SPEC-006`) chunked reveal ships.
 - **Bit-Exact Parallelism**: `GOMAXPROCS=1` vs `GOMAXPROCS=36` verified bit-identical (`Loss/Byte_int64` and 32-byte `TraceRoot`) on both `Qwen2.5-0.5B` and `SmolLM2-135M`.
 - **Single-Source Network Policy & Interim `v0.9` Statistical Caveat (`protocol.PolicyForNetwork`)**: All binaries resolve `NichePolicy` from one canonical registry committed into `GenesisHash` (`PolicyHash`) and enforced at P2P `MsgHello` handshake (`SPEC-003 §3.8 & §4.2`):
   - `noegesis-mainnet-1`: `DefaultEdgePolicy()` — **Edge tier (`25%` weight)**, `4,096 B × 32` batches (`≥ 128 KiB` full exam), `Z = 3` (`SPEC-005 §3`).

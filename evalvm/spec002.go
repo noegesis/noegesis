@@ -487,17 +487,153 @@ func ApplyRoPEQ16(dst, src, cosSinRow []int32) {
 	}
 }
 
+// AttnScratch holds reusable per-evaluation buffers for CausalAttnMultiHeadQ16,
+// avoiding per-step, per-head slice allocations. Each head operates on disjoint
+// sub-slices so concurrent multi-head execution remains race-free.
+type AttnScratch struct {
+	scores  []int32
+	weights []int64
+	acc     []int64
+}
+
+func newAttnScratch(p *Program) *AttnScratch {
+	var maxAct, maxD int
+	for _, inst := range p.Instructions {
+		if inst.Op != OpCausalAttnQ16 {
+			continue
+		}
+		d := int(p.RegisterDims[inst.SrcA])
+		if d <= 0 {
+			continue
+		}
+		kLen := int(p.RegisterDims[inst.SrcB])
+		capSlots := kLen / d
+		if capSlots <= 0 {
+			continue
+		}
+		numHeads := int(inst.Shift)
+		if numHeads <= 1 || d%numHeads != 0 {
+			numHeads = 1
+		}
+		if need := numHeads * capSlots; need > maxAct {
+			maxAct = need
+		}
+		if d > maxD {
+			maxD = d
+		}
+	}
+	if maxAct == 0 {
+		return nil
+	}
+	return &AttnScratch{
+		scores:  make([]int32, 0, maxAct),
+		weights: make([]int64, 0, maxAct),
+		acc:     make([]int64, 0, maxD),
+	}
+}
+
+func (s *AttnScratch) ensure(numHeads, active, d int) {
+	needAct := numHeads * active
+	if cap(s.scores) < needAct {
+		s.scores = make([]int32, needAct)
+	} else {
+		s.scores = s.scores[:needAct]
+	}
+	if cap(s.weights) < needAct {
+		s.weights = make([]int64, needAct)
+	} else {
+		s.weights = s.weights[:needAct]
+	}
+	if cap(s.acc) < d {
+		s.acc = make([]int64, d)
+	} else {
+		s.acc = s.acc[:d]
+	}
+}
+
 // CausalAttnQ16 computes deterministic pure-integer single-head scaled dot-product
 // causal attention over persistent KV ring buffers (kRing, vRing) at chronological stepPos.
 func CausalAttnQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqrtDQ16 int32) {
-	CausalAttnMultiHeadQ16(out, q, kRing, vRing, stepPos, invSqrtDQ16, 1)
+	causalAttnMultiHeadQ16WithScratch(out, q, kRing, vRing, stepPos, invSqrtDQ16, 1, nil)
 }
 
 // CausalAttnMultiHeadQ16 computes deterministic pure-integer multi-head scaled
 // dot-product causal attention over persistent KV ring buffers (kRing, vRing) at
 // chronological stepPos. When numHeads <= 1 it executes exact single-head attention.
 func CausalAttnMultiHeadQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqrtHeadDQ16 int32, numHeads int) {
+	causalAttnMultiHeadQ16WithScratch(out, q, kRing, vRing, stepPos, invSqrtHeadDQ16, numHeads, nil)
+}
+
+func causalAttnRunHead(out, q, kRing, vRing []int32, scratch *AttnScratch, d, headDim, act int, active, startSlot, capSlots uint64, invSqrtHeadDQ16 int32, h int) {
+	hOff := h * headDim
+	qHead := q[hOff : hOff+headDim]
+	sOff := h * act
+	scores := scratch.scores[sOff : sOff+act]
+	weights := scratch.weights[sOff : sOff+act]
+	var maxScore int32
+	for p := uint64(0); p < active; p++ {
+		slot := (startSlot + p) % capSlots
+		kSlice := kRing[int(slot)*d+hOff : int(slot)*d+hOff+headDim]
+		var dotAcc int64
+		for j := 0; j < headDim; j++ {
+			dotAcc += int64(qHead[j]) * int64(kSlice[j])
+		}
+		dotQ16 := Sat32(dotAcc >> FracBits)
+		sc := QMul(dotQ16, invSqrtHeadDQ16)
+		scores[p] = sc
+		if p == 0 || sc > maxScore {
+			maxScore = sc
+		}
+	}
+
+	var sumW int64
+	for p := uint64(0); p < active; p++ {
+		w := int64(ExpQ16(int64(scores[p]) - int64(maxScore)))
+		weights[p] = w
+		sumW += w
+	}
+	if sumW == 0 {
+		sumW = 1
+	}
+
+	// Cache-contiguous V accumulation (outer p, inner j): bit-identical int64 sum with zero stride misses
+	acc := scratch.acc[hOff : hOff+headDim]
+	clear(acc)
+	for p := uint64(0); p < active; p++ {
+		w := weights[p]
+		if w == 0 {
+			continue
+		}
+		slot := (startSlot + p) % capSlots
+		vSlice := vRing[int(slot)*d+hOff : int(slot)*d+hOff+headDim]
+		for j := 0; j < headDim; j++ {
+			acc[j] += w * int64(vSlice[j])
+		}
+	}
+	outHead := out[hOff : hOff+headDim]
+	for j := 0; j < headDim; j++ {
+		outHead[j] = Sat32(acc[j] / sumW)
+	}
+}
+
+func causalAttnRunMultiHeadParallel(out, q, kRing, vRing []int32, scratch *AttnScratch, numHeads, d, headDim, act int, active, startSlot, capSlots uint64, invSqrtHeadDQ16 int32) {
+	var wg sync.WaitGroup
+	wg.Add(numHeads - 1)
+	for h := 0; h < numHeads-1; h++ {
+		go func(head int) {
+			defer wg.Done()
+			causalAttnRunHead(out, q, kRing, vRing, scratch, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16, head)
+		}(h)
+	}
+	causalAttnRunHead(out, q, kRing, vRing, scratch, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16, numHeads-1)
+	wg.Wait()
+}
+
+func causalAttnMultiHeadQ16WithScratch(out, q, kRing, vRing []int32, stepPos uint64, invSqrtHeadDQ16 int32, numHeads int, scratch *AttnScratch) {
 	d := len(q)
+	if d == 0 || len(out) < d || len(kRing) < d || len(vRing) < d {
+		return
+	}
 	if numHeads <= 1 || d%numHeads != 0 {
 		numHeads = 1
 	}
@@ -514,70 +650,17 @@ func CausalAttnMultiHeadQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqr
 		startSlot = (stepPos + 1) % capSlots
 	}
 
-	runHead := func(h int) {
-		hOff := h * headDim
-		qHead := q[hOff : hOff+headDim]
-		scores := make([]int32, active)
-		weights := make([]int64, active)
-		var maxScore int32
-		for p := uint64(0); p < active; p++ {
-			slot := (startSlot + p) % capSlots
-			kSlice := kRing[int(slot)*d+hOff : int(slot)*d+hOff+headDim]
-			var dotAcc int64
-			for j := 0; j < headDim; j++ {
-				dotAcc += int64(qHead[j]) * int64(kSlice[j])
-			}
-			dotQ16 := Sat32(dotAcc >> FracBits)
-			sc := QMul(dotQ16, invSqrtHeadDQ16)
-			scores[p] = sc
-			if p == 0 || sc > maxScore {
-				maxScore = sc
-			}
-		}
-
-		var sumW int64
-		for p := uint64(0); p < active; p++ {
-			w := int64(ExpQ16(int64(scores[p]) - int64(maxScore)))
-			weights[p] = w
-			sumW += w
-		}
-		if sumW == 0 {
-			sumW = 1
-		}
-
-		// Cache-contiguous V accumulation (outer p, inner j): bit-identical int64 sum with zero stride misses
-		acc := make([]int64, headDim)
-		for p := uint64(0); p < active; p++ {
-			w := weights[p]
-			if w == 0 {
-				continue
-			}
-			slot := (startSlot + p) % capSlots
-			vSlice := vRing[int(slot)*d+hOff : int(slot)*d+hOff+headDim]
-			for j := 0; j < headDim; j++ {
-				acc[j] += w * int64(vSlice[j])
-			}
-		}
-		outHead := out[hOff : hOff+headDim]
-		for j := 0; j < headDim; j++ {
-			outHead[j] = Sat32(acc[j] / sumW)
-		}
+	act := int(active)
+	if scratch == nil {
+		scratch = &AttnScratch{}
 	}
+	scratch.ensure(numHeads, act, d)
 
 	if numHeads > 1 && active >= 32 && runtime.GOMAXPROCS(0) > 1 {
-		var wg sync.WaitGroup
-		wg.Add(numHeads - 1)
-		for h := 0; h < numHeads-1; h++ {
-			go func(head int) {
-				defer wg.Done()
-				runHead(head)
-			}(h)
-		}
-		runHead(numHeads - 1)
-		wg.Wait()
+		causalAttnRunMultiHeadParallel(out, q, kRing, vRing, scratch, numHeads, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16)
 	} else {
 		for h := 0; h < numHeads; h++ {
-			runHead(h)
+			causalAttnRunHead(out, q, kRing, vRing, scratch, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16, h)
 		}
 	}
 }

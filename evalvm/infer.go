@@ -46,6 +46,7 @@ func InferGreedy(brain *Brain, prompt []uint32, genSteps int, topK int, limits T
 		}
 	}
 	scratch := make([]int32, maxDim)
+	attnScratch := newAttnScratch(p)
 
 	var runningLoss int64
 	var lossSteps int64
@@ -53,7 +54,7 @@ func InferGreedy(brain *Brain, prompt []uint32, genSteps int, topK int, limits T
 	// Feed prompt tokens and score prompt cross-entropy
 	for i := 0; i < len(prompt); i++ {
 		zeroTransientRegisters(regs, isState)
-		executeTokenStep(brain, regs, scratch, prompt[i], uint64(i), nil)
+		executeTokenStep(brain, regs, scratch, attnScratch, prompt[i], uint64(i), nil)
 		if i+1 < len(prompt) {
 			l, err := CrossEntropyMicroNats(regs[p.OutputReg], prompt[i+1])
 			if err != nil {
@@ -80,7 +81,7 @@ func InferGreedy(brain *Brain, prompt []uint32, genSteps int, topK int, limits T
 		generated = append(generated, nextTok)
 		for step := 1; step < genSteps; step++ {
 			zeroTransientRegisters(regs, isState)
-			executeTokenStep(brain, regs, scratch, nextTok, uint64(len(prompt)+step-1), nil)
+			executeTokenStep(brain, regs, scratch, attnScratch, nextTok, uint64(len(prompt)+step-1), nil)
 			bestTok, _ := topKArgmax(regs[p.OutputReg], 1)
 			nextTok = bestTok[0]
 			generated = append(generated, nextTok)

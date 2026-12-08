@@ -161,7 +161,16 @@ Within each **currently active niche's** $(S_{\max}, G_{\max}, W_{\max})$ budget
 | **Tier 1 — Desktop** | `≤ 16 GiB` | `≤ 1.6 × 10¹⁰` | `7B–24B` `Q4_B32` / Sparse MoE (`24B × 0.625 B ≈ 14.0 GiB`) | **Gated on Phase C**: requires real multi-round interactive $O(\log_2 T)$ bisection + reward-scaled bonds (`B_i ≥ β·R_claimed`, `SPEC-005 §4.3`). Not viable under full-node CPU re-execution. |
 | **Tier 2 — Flagship** | `≤ 256 GiB` | `≤ 1.2 × 10¹¹` | `70B–400B` `Q4_B32` Active-Sparse MoE (`400B × 0.625 B ≈ 232.8 GiB`) *(Note: a `671B` model at `Q4_B32` is `~391 GiB` and exceeds `256 GiB` unless pruned/distilled or below 4-bit)* | **Gated on Phase C**: requires interactive bisection + chunked P2P DA + GPU integer `BDOT32` kernels (`SPEC-005 §4.3`). |
 
-*(Note: Phase 0 prototype `evalvm/brain.go:70-90` currently enforces compact development caps `64 KiB / 512 KiB / 4 MiB` for rapid testing.)*
+### 6.1 Consensus Validity of `evalvm.Evaluate` Calls (`v0.9` Code Caps vs. Target Envelopes)
+
+`evalvm.Evaluate(brain, exam, limits)` is a pure deterministic interpreter that validates against whichever `TierLimits` struct the caller supplies. **An `Evaluate` result has consensus validity ONLY when `limits` equals the active network's genesis-committed `NichePolicy.Tier` (`TierID ∈ {0, 1, 2}`)** and the brain fits within the active wire/DA reveal limit:
+
+| `TierID` | Go Symbol / CLI Preset | Consensus Valid? | `v0.9` Code Cap (`evalvm/brain.go`) | `v0.9` Max Gas/Tok / Max Ops | Reward Weight (`protocol.tierLambdaQ48`) | Status in `v0.9` |
+| :---: | :--- | :---: | :---: | :---: | :---: | :--- |
+| **`0`** | `evalvm.TierEdge` | **Yes** | `64 KiB` | `16,384` / `64` | `25%` (`2500 bps`) | Mainnet target (`DefaultEdgePolicy`); expands to `≤ 2 GiB` after Phase C chunked reveal (`SPEC-006`). |
+| **`1`** | `evalvm.TierDesktop` | **Yes** | `512 KiB` | `131,072` / `256` | `35%` (`3500 bps`) | Active on `v0.9` devnet/testnet (`InterimDevnetDesktopPolicy`); **locked** on mainnet until Phase C `SPEC-006`. |
+| **`2`** | `evalvm.TierFlagship` | **Yes** | `4 MiB` | `1,048,576` / `1,024` | `40%` (`4000 bps`) | Defined in protocol; **locked** until Phase C `SPEC-006`. |
+| **`10`** | `SPEC002-Flagship` (`cmd/noegesis-eval -tier spec002`) | **No (offline CLI only)** | `2 GiB` | `4,294,967,296` (`1<<32`) / `8,192` | **`0%` (`0 NOE`, unrecognized)** | Local research benchmarking only; never accepted by consensus or `TxReveal` (`16 MiB` `MaxFrameBytes`). |
 
 ---
 

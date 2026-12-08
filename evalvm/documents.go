@@ -99,6 +99,7 @@ func evaluateSingleDocument(
 		}
 	}
 	scratch := make([]int32, maxDim)
+	attnScratch := newAttnScratch(p)
 
 	docHash := doc.ContentHash
 	if docHash.IsZero() {
@@ -126,7 +127,7 @@ func evaluateSingleDocument(
 
 	for t := uint64(0); t < steps; t++ {
 		zeroTransientRegisters(regs, isState)
-		executeTokenStep(brain, regs, scratch, doc.Tokens[t], t, tracker)
+		executeTokenStep(brain, regs, scratch, attnScratch, doc.Tokens[t], t, tracker)
 
 		bIdx := int(t) / batchSize
 		batches[bIdx].ByteCount++
