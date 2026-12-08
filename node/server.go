@@ -12,40 +12,49 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
 
 // StatusResponse is returned by GET /api/status.
 type StatusResponse struct {
-	Height              uint64  `json:"height"`
-	TipHash             string  `json:"tip_hash"`
-	Epoch               uint64  `json:"epoch"`
-	Stage               string  `json:"stage"`
-	HStart              uint64  `json:"h_start"`
-	HCommit             uint64  `json:"h_commit"`
-	HExam               uint64  `json:"h_exam"`
-	HReveal             uint64  `json:"h_reveal"`
-	HFinal              uint64  `json:"h_final"`
-	MempoolCount        int     `json:"mempool_count"`
-	Generation          int     `json:"generation"`
-	BaselineName        string  `json:"baseline_name"`
-	BaselineBitsPerByte float64 `json:"baseline_bits_per_byte"`
-	BaselineLossMicro   int64   `json:"baseline_loss_micro_nats"`
-	BaselineGasPerToken uint64  `json:"baseline_gas_per_token"`
-	BaselineMemoryKiB   float64 `json:"baseline_memory_kib"`
-	BaselineArchHash    string  `json:"baseline_arch_hash"`
-	BaselineWeightRoot  string  `json:"baseline_weight_root"`
-	CirculatingNOE      float64 `json:"circulating_noe"`
-	TotalMintedNOE      float64 `json:"total_minted_noe"`
-	TotalBurnedNOE      float64 `json:"total_burned_noe"`
-	RemainingReserveNOE float64 `json:"remaining_reserve_noe"`
-	StorageChunks       int     `json:"storage_chunks"`
-	StorageBytes        uint64  `json:"storage_bytes"`
-	DataDir             string  `json:"data_dir,omitempty"`
-	P2PAddr             string  `json:"p2p_addr,omitempty"`
-	PeerCount           int     `json:"peer_count"`
-	ChainVerified       bool    `json:"chain_verified"`
+	Network             string             `json:"network"`
+	NetworkID           string             `json:"network_id"`
+	ZeroPremine         bool               `json:"zero_premine"`
+	GenesisHash         string             `json:"genesis_hash"`
+	CorpusRoot          string             `json:"corpus_root"`
+	ProtocolVersion     uint32             `json:"protocol_version"`
+	ClientVersion       string             `json:"client_version"`
+	Height              uint64             `json:"height"`
+	TipHash             string             `json:"tip_hash"`
+	Epoch               uint64             `json:"epoch"`
+	Stage               string             `json:"stage"`
+	HStart              uint64             `json:"h_start"`
+	HCommit             uint64             `json:"h_commit"`
+	HExam               uint64             `json:"h_exam"`
+	HReveal             uint64             `json:"h_reveal"`
+	HFinal              uint64             `json:"h_final"`
+	MempoolCount        int                `json:"mempool_count"`
+	Generation          int                `json:"generation"`
+	BaselineName        string             `json:"baseline_name"`
+	BaselineBitsPerByte float64            `json:"baseline_bits_per_byte"`
+	BaselineLossMicro   int64              `json:"baseline_loss_micro_nats"`
+	BaselineGasPerToken uint64             `json:"baseline_gas_per_token"`
+	BaselineMemoryKiB   float64            `json:"baseline_memory_kib"`
+	BaselineArchHash    string             `json:"baseline_arch_hash"`
+	BaselineWeightRoot  string             `json:"baseline_weight_root"`
+	CirculatingNOE      float64            `json:"circulating_noe"`
+	TotalMintedNOE      float64            `json:"total_minted_noe"`
+	TotalBurnedNOE      float64            `json:"total_burned_noe"`
+	RemainingReserveNOE float64            `json:"remaining_reserve_noe"`
+	StorageChunks       int                `json:"storage_chunks"`
+	StorageBytes        uint64             `json:"storage_bytes"`
+	DataDir             string             `json:"data_dir,omitempty"`
+	P2PAddr             string             `json:"p2p_addr,omitempty"`
+	PeerCount           int                `json:"peer_count"`
+	Upgrade             *p2p.UpgradeStatus `json:"upgrade,omitempty"`
+	ChainVerified       bool               `json:"chain_verified"`
 }
 
 // BlockDTO is a JSON view of a sealed Fast Layer block.
@@ -158,7 +167,24 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	latestGen := n.Lineage[len(n.Lineage)-1]
 	verified := n.Chain.VerifyChain() == nil
 
+	var upgrade *p2p.UpgradeStatus
+	protoVer := p2p.CurrentProtocolVersion
+	clientVer := p2p.CurrentClientVersion
+	if n.Peer != nil {
+		st := n.Peer.UpgradeStatus()
+		upgrade = &st
+		protoVer = st.LocalProtocol
+		clientVer = st.LocalClient
+	}
+
 	writeJSON(w, http.StatusOK, StatusResponse{
+		Network:             n.Network.Mode,
+		NetworkID:           n.Network.NetworkID,
+		ZeroPremine:         n.Network.ZeroPremine,
+		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
+		CorpusRoot:          n.CorpusRoot.Hex(),
+		ProtocolVersion:     protoVer,
+		ClientVersion:       clientVer,
 		Height:              n.Chain.Height(),
 		TipHash:             n.Chain.Tip().Hash().Hex(),
 		Epoch:               ep,
@@ -186,6 +212,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		DataDir:             func() string { if n.Disk != nil { return n.Disk.Dir }; return "" }(),
 		P2PAddr:             n.P2PAddr(),
 		PeerCount:           n.PeerCount(),
+		Upgrade:             upgrade,
 		ChainVerified:       verified,
 	})
 }

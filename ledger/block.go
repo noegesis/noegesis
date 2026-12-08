@@ -31,6 +31,18 @@ func DefaultTestnetSchedule() EpochSchedule {
 	}
 }
 
+// DefaultMainnetSchedule returns a 7-day (10,080-block @ 60s/block) production
+// epoch clock matching WHITEPAPER.md (4d Commit, 1d Future Reality delay,
+// 1d Reveal & DAS, 1d Bisection Challenge).
+func DefaultMainnetSchedule() EpochSchedule {
+	return EpochSchedule{
+		CommitBlocks:      5_760, // 4 days
+		FutureDelayBlocks: 1_440, // 1 day post-cutoff confirmation delay
+		RevealBlocks:      1_440, // 1 day reveal & DAS audit window
+		ChallengeBlocks:   1_440, // 1 day interactive bisection challenge window
+	}
+}
+
 // Validate checks that every epoch phase has positive block duration.
 func (s EpochSchedule) Validate() error {
 	if s.CommitBlocks == 0 || s.FutureDelayBlocks == 0 || s.RevealBlocks == 0 || s.ChallengeBlocks == 0 {

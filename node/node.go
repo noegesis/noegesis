@@ -57,21 +57,27 @@ type bountySecret struct {
 	Nonce [ncrypto.NonceSize]byte
 }
 
-// Config controls optional persistent disk storage and multi-node TCP P2P sync.
+// Config controls network mode, persistent disk storage, and multi-node TCP P2P sync.
 type Config struct {
-	NodeID  string
-	DataDir string
-	P2PAddr string
-	Peers   []string
+	Network         string // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
+	NodeID          string
+	DataDir         string
+	P2PAddr         string
+	Peers           []string
+	ProtocolVersion uint32 // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
+	MinPeerVersion  uint32 // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
+	ClientVersion   string // Optional client version string ("" = p2p.CurrentClientVersion)
 }
 
 // DevnetNode runs a living Noegesis open-superintelligence node.
 type DevnetNode struct {
-	mu       sync.RWMutex
-	Chain    *ledger.Chain
-	Proposer *ncrypto.KeyPair
-	Accounts map[string]*ncrypto.KeyPair
-	AccOrder []string
+	mu         sync.RWMutex
+	Network    NetworkSpec
+	CorpusRoot ncrypto.Hash
+	Chain      *ledger.Chain
+	Proposer   *ncrypto.KeyPair
+	Accounts   map[string]*ncrypto.KeyPair
+	AccOrder   []string
 
 	// Real-world byte corpora: TrainCorpus for built-in miners, RealityCorpus for
 	// post-cutoff exams (strictly held-out and sliced by blockhash(H_exam)).
@@ -143,33 +149,64 @@ func NewDevnetNode() (*DevnetNode, error) {
 }
 
 // NewDevnetNodeWithConfig initializes a living 256-byte open-superintelligence node
-// with optional crash-safe disk persistence (DataDir) and multi-node TCP P2P sync (P2PAddr/Peers).
+// with optional network mode (devnet/testnet/mainnet), crash-safe disk persistence
+// (DataDir), and multi-node TCP P2P sync (P2PAddr/Peers).
 func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
-	proposer, err := devnetKey("proposer")
+	netSpec, err := ResolveNetwork(cfg.Network)
 	if err != nil {
 		return nil, err
 	}
 
-	names := []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
-	accounts := make(map[string]*ncrypto.KeyPair, len(names))
-	genesisBalances := make(map[ncrypto.Address]uint64, len(names))
-	for _, n := range names {
-		kp, err := devnetKey(n)
+	proposer, err := devnetKey(netSpec.ProposerKey)
+	if err != nil {
+		return nil, err
+	}
+
+	var names []string
+	accounts := make(map[string]*ncrypto.KeyPair)
+	genesisBalances := make(map[ncrypto.Address]uint64)
+	if !netSpec.ZeroPremine {
+		// Devnet-only ergonomic test accounts. Testnet & Mainnet strictly enforce
+		// TotalGenesis = 0 NOE (zero premine, zero team/founder allocation).
+		names = []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
+		for _, n := range names {
+			kp, err := devnetKey(n)
+			if err != nil {
+				return nil, err
+			}
+			accounts[n] = kp
+			genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
+		}
+	}
+
+	var ds *DiskStore
+	if cfg.DataDir != "" {
+		ds, err = OpenDiskStore(cfg.DataDir)
 		if err != nil {
 			return nil, err
 		}
-		accounts[n] = kp
-		genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
 	}
 
-	trainCorpus := loadCorpusOrFallback(
-		[]string{"WHITEPAPER.md", "../WHITEPAPER.md"},
-		fallbackTrainText,
-	)
-	realityCorpus := loadCorpusOrFallback(
-		[]string{"spec/SPEC-001-DETERMINISTIC-VM.md", "../spec/SPEC-001-DETERMINISTIC-VM.md"},
-		fallbackRealityText,
-	)
+	var trainCorpus, realityCorpus []byte
+	if netSpec.Mode == NetworkDevnet {
+		trainCorpus = loadCorpusOrFallback(
+			[]string{"WHITEPAPER.md", "../WHITEPAPER.md"},
+			fallbackTrainText,
+		)
+		initialReality := loadCorpusOrFallback(
+			[]string{"spec/SPEC-001-DETERMINISTIC-VM.md", "../spec/SPEC-001-DETERMINISTIC-VM.md"},
+			fallbackRealityText,
+		)
+		realityCorpus, err = ds.LoadOrSaveRealityCorpus(initialReality)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Testnet & Mainnet NEVER depend on process working directory (CWD):
+		// canonical corpus is compiled into the binary and content-addressed.
+		trainCorpus = CanonicalTrainCorpus()
+		realityCorpus = CanonicalRealityCorpus()
+	}
 
 	policy := protocol.NichePolicy{
 		Tier:                      evalvm.TierDesktop,
@@ -185,11 +222,14 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 
 	genesisBrain := miner.NewByteUniformBrain()
 	node := &DevnetNode{
+		Network:       netSpec,
+		CorpusRoot:    CorpusHash(realityCorpus),
 		Proposer:      proposer,
 		Accounts:      accounts,
 		AccOrder:      names,
 		TrainCorpus:   trainCorpus,
 		RealityCorpus: realityCorpus,
+		Disk:          ds,
 		CanaryExams:   make(map[uint64]*evalvm.Exam),
 		FullExams:     make(map[uint64]*evalvm.Exam),
 		Pending:       make(map[string]*PendingSubmission),
@@ -236,7 +276,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	}
 
 	chain, err := ledger.NewChain(
-		ledger.DefaultTestnetSchedule(),
+		netSpec.Schedule,
 		policy,
 		proposer,
 		genesisBalances,
@@ -255,13 +295,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	node.Bounties = protocol.NewBountyMarket(chain.Ledger)
 	node.BountySecrets = make(map[uint64]bountySecret)
 
-	// Open persistent disk store & deterministically replay any prior blocks from Genesis
-	if cfg.DataDir != "" {
-		ds, err := OpenDiskStore(cfg.DataDir)
-		if err != nil {
-			return nil, err
-		}
-		node.Disk = ds
+	// Deterministically replay any prior persisted blocks from Genesis
+	if ds != nil {
 		_, _ = ds.SaveBrainNOE(0, genesisBrain)
 
 		persisted, err := ds.LoadBlocks()
@@ -283,6 +318,10 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			nodeID = "noegesis-node"
 		}
 		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
+		peer.OnUpgradeSignal = func(st p2p.UpgradeStatus) {
+			fmt.Fprintf(os.Stderr, "\n[NOEGESIS P2P ADVISORY] %s\n\n", st.Notice)
+		}
 		peer.OnBlockApplied = func(blk *ledger.Block) {
 			node.mu.Lock()
 			defer node.mu.Unlock()

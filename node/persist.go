@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	blocksLogFile = "blocks.log"
-	brainsSubDir  = "brains"
+	blocksLogFile     = "blocks.log"
+	brainsSubDir      = "brains"
+	realityCorpusFile = "reality_corpus.bin"
 )
 
 // DiskStore manages crash-safe append-only block persistence (<dataDir>/blocks.log)
@@ -128,4 +129,23 @@ func (ds *DiskStore) SaveBrainNOE(gen int, brain *evalvm.Brain) (string, error) 
 		return "", err
 	}
 	return fullPath, nil
+}
+
+// LoadOrSaveRealityCorpus pins the node's exam reality corpus inside dataDir
+// so cold restarts replay blocks.log bit-identically regardless of the process
+// working directory (CWD).
+func (ds *DiskStore) LoadOrSaveRealityCorpus(initial []byte) ([]byte, error) {
+	if ds == nil {
+		return initial, nil
+	}
+	path := filepath.Join(ds.Dir, realityCorpusFile)
+	if existing, err := os.ReadFile(path); err == nil && len(existing) >= 512 {
+		return existing, nil
+	}
+	if len(initial) > 0 {
+		if err := os.WriteFile(path, initial, 0o644); err != nil {
+			return nil, fmt.Errorf("node: persist reality corpus: %w", err)
+		}
+	}
+	return initial, nil
 }

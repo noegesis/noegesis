@@ -20,6 +20,15 @@ import (
 const (
 	MaxFrameBytes = 16 * 1024 * 1024 // 16 MiB max wire message frame
 
+	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
+	CurrentProtocolVersion uint32 = 3
+	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
+	DefaultMinPeerVersion uint32 = 1
+	// CurrentClientVersion identifies this node software release on the P2P wire.
+	CurrentClientVersion = "noegesis-node/0.3.1"
+	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
+	DefaultNetworkID = "noegesis-devnet-1"
+
 	MsgHello       byte = 0x01
 	MsgGetBlocks   byte = 0x02
 	MsgBlock       byte = 0x03
@@ -34,11 +43,17 @@ var (
 	ErrUnknownMsg    = errors.New("p2p: unknown wire message type")
 )
 
-// HelloMsg is exchanged upon TCP connection to advertise genesis identity & tip height.
+// HelloMsg is exchanged upon TCP connection to isolate networks (NetworkID),
+// verify GenesisHash, advertise tip height, and broadcast decentralized protocol
+// upgrade signals without any central auto-update killswitch.
 type HelloMsg struct {
-	PeerID      string
-	GenesisHash ncrypto.Hash
-	Height      uint64
+	PeerID          string
+	NetworkID       string
+	ProtocolVersion uint32
+	MinPeerVersion  uint32
+	ClientVersion   string
+	GenesisHash     ncrypto.Hash
+	Height          uint64
 }
 
 // GetBlocksMsg requests consecutive blocks starting at FromHeight.

@@ -16,8 +16,32 @@ import (
 )
 
 type peerConn struct {
-	conn net.Conn
-	wmu  sync.Mutex
+	conn         net.Conn
+	wmu          sync.Mutex
+	helloSeen    bool
+	remoteID     string
+	remoteNetID  string
+	remoteProto  uint32
+	remoteMin    uint32
+	remoteClient string
+}
+
+// UpgradeStatus summarizes decentralized upgrade signals observed from connected
+// P2P peers. Nodes NEVER silently auto-execute remote binaries; instead, once a
+// threshold of peers (>=30%) advertise a higher ProtocolVersion or require a
+// higher MinPeerVersion, operators receive a clear advisory to verify
+// SHA256SUMS + post-quantum release signatures and upgrade voluntarily.
+type UpgradeStatus struct {
+	NetworkID           string `json:"network_id"`
+	LocalProtocol       uint32 `json:"local_protocol_version"`
+	LocalClient         string `json:"local_client_version"`
+	ConnectedPeers      int    `json:"connected_peers"`
+	HigherVersionPeers  int    `json:"higher_version_peers"`
+	HighestPeerProtocol uint32 `json:"highest_peer_protocol"`
+	HighestPeerClient   string `json:"highest_peer_client,omitempty"`
+	UpgradeRecommended  bool   `json:"upgrade_recommended"`
+	UpgradeRequired     bool   `json:"upgrade_required"`
+	Notice              string `json:"notice,omitempty"`
 }
 
 func (pc *peerConn) send(msgType byte, payload any) error {
@@ -29,18 +53,25 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 // PeerNode wraps a local ledger.Chain with a zero-dependency TCP gossip and
 // block/brain synchronization server.
 type PeerNode struct {
-	ID             string
-	Chain          *ledger.Chain
-	chainMu        *sync.RWMutex
-	ln             net.Listener
-	peersMu  sync.RWMutex
-	peers    map[*peerConn]struct{}
-	seenMu         sync.Mutex
-	seen           map[ncrypto.Hash]bool
-	rejected       int
-	OnBlockApplied func(*ledger.Block) // Optional hook invoked after a remote block is verified & applied
-	closed         chan struct{}
-	wg             sync.WaitGroup
+	ID              string
+	NetworkID       string
+	ProtocolVersion uint32
+	MinPeerVersion  uint32
+	ClientVersion   string
+	Chain           *ledger.Chain
+	chainMu         *sync.RWMutex
+	ln              net.Listener
+	peersMu         sync.RWMutex
+	peers           map[*peerConn]struct{}
+	rejectedPeers   int
+	lastAlertProto  uint32
+	seenMu          sync.Mutex
+	seen            map[ncrypto.Hash]bool
+	rejected        int
+	OnBlockApplied  func(*ledger.Block) // Optional hook invoked after a remote block is verified & applied
+	OnUpgradeSignal func(UpgradeStatus) // Optional hook invoked when peers signal a newer protocol version
+	closed          chan struct{}
+	wg              sync.WaitGroup
 }
 
 // NewPeerNode initializes a P2P node around an existing ledger.Chain.
@@ -59,13 +90,92 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		seen[b.Hash()] = true
 	}
 	return &PeerNode{
-		ID:      id,
-		Chain:   chain,
-		chainMu: mu,
-		peers:   make(map[*peerConn]struct{}),
-		seen:    seen,
-		closed:  make(chan struct{}),
+		ID:              id,
+		NetworkID:       DefaultNetworkID,
+		ProtocolVersion: CurrentProtocolVersion,
+		MinPeerVersion:  DefaultMinPeerVersion,
+		ClientVersion:   CurrentClientVersion,
+		Chain:           chain,
+		chainMu:         mu,
+		peers:           make(map[*peerConn]struct{}),
+		seen:            seen,
+		closed:          make(chan struct{}),
 	}
+}
+
+// SetProtocolIdentity overrides the network isolation ID and protocol/client
+// version advertised in P2P Hello handshakes.
+func (p *PeerNode) SetProtocolIdentity(networkID string, protoVer, minPeerVer uint32, clientVer string) {
+	p.peersMu.Lock()
+	defer p.peersMu.Unlock()
+	if networkID != "" {
+		p.NetworkID = networkID
+	}
+	if protoVer > 0 {
+		p.ProtocolVersion = protoVer
+	}
+	if minPeerVer > 0 {
+		p.MinPeerVersion = minPeerVer
+	}
+	if clientVer != "" {
+		p.ClientVersion = clientVer
+	}
+}
+
+// RejectedPeers returns the count of peers disconnected for incompatible
+// NetworkID, GenesisHash, or protocol version requirements.
+func (p *PeerNode) RejectedPeers() int {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	return p.rejectedPeers
+}
+
+// UpgradeStatus inspects all handshaked peers and computes whether decentralized
+// peer version signals recommend or require a node software upgrade.
+func (p *PeerNode) UpgradeStatus() UpgradeStatus {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	return p.computeUpgradeStatusLocked()
+}
+
+func (p *PeerNode) computeUpgradeStatusLocked() UpgradeStatus {
+	st := UpgradeStatus{
+		NetworkID:     p.NetworkID,
+		LocalProtocol: p.ProtocolVersion,
+		LocalClient:   p.ClientVersion,
+	}
+	for pc := range p.peers {
+		if !pc.helloSeen {
+			continue
+		}
+		st.ConnectedPeers++
+		if pc.remoteProto > st.HighestPeerProtocol {
+			st.HighestPeerProtocol = pc.remoteProto
+			st.HighestPeerClient = pc.remoteClient
+		}
+		if pc.remoteProto > p.ProtocolVersion {
+			st.HigherVersionPeers++
+		}
+		if pc.remoteMin > p.ProtocolVersion {
+			st.UpgradeRequired = true
+		}
+	}
+	if st.ConnectedPeers > 0 && st.HigherVersionPeers > 0 && st.HigherVersionPeers*100 >= st.ConnectedPeers*30 {
+		st.UpgradeRecommended = true
+	}
+	switch {
+	case st.UpgradeRequired:
+		st.Notice = fmt.Sprintf(
+			"UPGRADE REQUIRED: peer(s) require protocol >= v%d (%s); local is v%d (%s). Verify official SHA256SUMS + ML-DSA-65 release signature before upgrading.",
+			st.HighestPeerProtocol, st.HighestPeerClient, st.LocalProtocol, st.LocalClient,
+		)
+	case st.UpgradeRecommended:
+		st.Notice = fmt.Sprintf(
+			"UPGRADE AVAILABLE: %d/%d peers advertise protocol v%d (%s); local is v%d (%s). Verify official release signature before upgrading.",
+			st.HigherVersionPeers, st.ConnectedPeers, st.HighestPeerProtocol, st.HighestPeerClient, st.LocalProtocol, st.LocalClient,
+		)
+	}
+	return st
 }
 
 // Start binds a TCP listener on listenAddr (e.g. "127.0.0.1:0") and accepts peers.
@@ -205,11 +315,22 @@ func (p *PeerNode) attachConn(conn net.Conn) {
 	p.peersMu.Unlock()
 
 	// Send Hello immediately
+	p.peersMu.RLock()
+	netID := p.NetworkID
+	protoVer := p.ProtocolVersion
+	minVer := p.MinPeerVersion
+	clientVer := p.ClientVersion
+	p.peersMu.RUnlock()
+
 	p.chainMu.RLock()
 	hello := HelloMsg{
-		PeerID:      p.ID,
-		GenesisHash: p.Chain.Blocks[0].Hash(),
-		Height:      p.Chain.Height(),
+		PeerID:          p.ID,
+		NetworkID:       netID,
+		ProtocolVersion: protoVer,
+		MinPeerVersion:  minVer,
+		ClientVersion:   clientVer,
+		GenesisHash:     p.Chain.Blocks[0].Hash(),
+		Height:          p.Chain.Height(),
 	}
 	p.chainMu.RUnlock()
 	_ = pc.send(MsgHello, hello)
@@ -238,13 +359,57 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&h); err != nil {
 				continue
 			}
+			p.peersMu.RLock()
+			myNetID := p.NetworkID
+			myMinVer := p.MinPeerVersion
+			p.peersMu.RUnlock()
+
 			p.chainMu.RLock()
 			myGenesis := p.Chain.Blocks[0].Hash()
 			myHeight := p.Chain.Height()
 			p.chainMu.RUnlock()
+
+			// Enforce strict NetworkID isolation (prevents mainnet <-> testnet cross-talk)
+			if h.NetworkID != "" && myNetID != "" && h.NetworkID != myNetID {
+				p.peersMu.Lock()
+				p.rejectedPeers++
+				p.peersMu.Unlock()
+				return
+			}
+			// Enforce local MinPeerVersion if peer explicitly advertises an older version
+			if h.ProtocolVersion > 0 && h.ProtocolVersion < myMinVer {
+				p.peersMu.Lock()
+				p.rejectedPeers++
+				p.peersMu.Unlock()
+				return
+			}
 			if h.GenesisHash != myGenesis {
+				p.peersMu.Lock()
+				p.rejectedPeers++
+				p.peersMu.Unlock()
 				return // incompatible chain
 			}
+
+			// Record peer version metadata & evaluate decentralized upgrade signaling
+			var trigger *UpgradeStatus
+			p.peersMu.Lock()
+			pc.helloSeen = true
+			pc.remoteID = h.PeerID
+			pc.remoteNetID = h.NetworkID
+			pc.remoteProto = h.ProtocolVersion
+			pc.remoteMin = h.MinPeerVersion
+			pc.remoteClient = h.ClientVersion
+			st := p.computeUpgradeStatusLocked()
+			if (st.UpgradeRecommended || st.UpgradeRequired) && st.HighestPeerProtocol > p.lastAlertProto {
+				p.lastAlertProto = st.HighestPeerProtocol
+				cp := st
+				trigger = &cp
+			}
+			p.peersMu.Unlock()
+			if trigger != nil && p.OnUpgradeSignal != nil {
+				p.OnUpgradeSignal(*trigger)
+			}
+
 			if h.Height > myHeight {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: myHeight + 1})
 			}
