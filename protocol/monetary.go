@@ -4,12 +4,16 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"math/bits"
 
+	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 )
 
 const (
+	// DomainNichePolicy is the canonical hash domain for NichePolicy.PolicyHash().
+	DomainNichePolicy = "noegesis/v1/niche-policy"
 	// NoetsPerNOE is the smallest indivisible unit: 1 NOE = 10^8 noets.
 	NoetsPerNOE uint64 = 100_000_000
 
@@ -57,7 +61,8 @@ type NichePolicy struct {
 	NonRevealPenaltyBps       uint64 // Bond fraction slashed if committed miner fails to reveal
 }
 
-// DefaultEdgePolicy returns the canonical Edge niche policy aligned with SPEC-005.
+// DefaultEdgePolicy returns the canonical Edge niche policy aligned with SPEC-005
+// (normative target for noegesis-mainnet-1 and Phase D Edge-only public testnet).
 func DefaultEdgePolicy() NichePolicy {
 	return NichePolicy{
 		Tier:                      evalvm.TierEdge,
@@ -73,6 +78,70 @@ func DefaultEdgePolicy() NichePolicy {
 		ChallengeBondNoets:        50 * NoetsPerNOE,
 		NonRevealPenaltyBps:       5_000, // 50% griefing penalty
 	}
+}
+
+// InterimDevnetDesktopPolicy returns the v0.9 engineering transition policy used
+// by local devnet (noegesis-devnet-1), the legacy v0.9 testnet (noegesis-testnet-1),
+// and offline noegesis-miner simulations while exam payloads remain 1,536–2,048 B
+// (prior to Phase B SPEC-004 128–512 KiB exams).
+//
+// WARNING: 64-byte batches are shorter than typical byte autocorrelation spans,
+// so Z=3 on 64 B × 16 underestimates true standard error. This profile is for
+// engineering pipeline testing only and MUST NEVER be used for mainnet issuance.
+func InterimDevnetDesktopPolicy() NichePolicy {
+	return NichePolicy{
+		Tier:                      evalvm.TierDesktop,
+		WeightBps:                 3_500, // 35% Desktop niche share
+		AlphaDenom:                DefaultAlphaDenom,
+		RMinQ16:                   RMinQ16,
+		RUnitQ16:                  RUnitQ16,
+		SignificanceBatchBytes:    64, // Interim v0.9 1,536 B exam -> 24 batches
+		SignificanceMinBatches:    16,
+		SignificanceZ:             SignificanceZ,
+		CanarySpamMarginMicroNats: 150_000,
+		MinBondNoets:              BondFloorNoets,
+		ChallengeBondNoets:        50 * NoetsPerNOE,
+		NonRevealPenaltyBps:       5_000,
+	}
+}
+
+// PolicyForNetwork is the single source of truth mapping a canonical NetworkID
+// to its deterministic NichePolicy (committed into GenesisHash via PolicyHash).
+func PolicyForNetwork(networkID string) (NichePolicy, bool) {
+	switch networkID {
+	case "noegesis-mainnet-1":
+		return DefaultEdgePolicy(), true
+	case "noegesis-testnet-1", "noegesis-devnet-1":
+		return InterimDevnetDesktopPolicy(), true
+	default:
+		return NichePolicy{}, false
+	}
+}
+
+// PolicyHash computes the canonical 32-byte domain-separated SHA-256 commitment
+// over every field of NichePolicy and TierLimits. Committed into StateRoot /
+// GenesisHash and verified on P2P MsgHello so parameter drift fails fast at
+// handshake rather than surfacing as a late StateRoot divergence.
+func (p NichePolicy) PolicyHash() ncrypto.Hash {
+	buf := make([]byte, 0, 128+len(p.Tier.Name))
+	buf = binary.BigEndian.AppendUint32(buf, p.Tier.TierID)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(p.Tier.Name)))
+	buf = append(buf, []byte(p.Tier.Name)...)
+	buf = binary.BigEndian.AppendUint64(buf, p.Tier.MaxMemoryBytes)
+	buf = binary.BigEndian.AppendUint64(buf, p.Tier.MaxGasPerToken)
+	buf = binary.BigEndian.AppendUint32(buf, p.Tier.MaxProgramOps)
+	buf = binary.BigEndian.AppendUint64(buf, p.WeightBps)
+	buf = binary.BigEndian.AppendUint64(buf, p.AlphaDenom)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.RMinQ16))
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.RUnitQ16))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(p.SignificanceBatchBytes))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(p.SignificanceMinBatches))
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.SignificanceZ))
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.CanarySpamMarginMicroNats))
+	buf = binary.BigEndian.AppendUint64(buf, p.MinBondNoets)
+	buf = binary.BigEndian.AppendUint64(buf, p.ChallengeBondNoets)
+	buf = binary.BigEndian.AppendUint64(buf, p.NonRevealPenaltyBps)
+	return ncrypto.DomainHash(DomainNichePolicy, buf)
 }
 
 // ComputeLogRelativeGainQ16 computes r_q16 = ln_q16(floor((L_base << 16) / L_new))

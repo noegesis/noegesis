@@ -213,10 +213,14 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		return bytes.Compare(addrs[i][:], addrs[j][:]) < 0
 	})
 
-	buf := make([]byte, 0, 24+64+len(addrs)*56)
+	buf := make([]byte, 0, 24+96+len(addrs)*56)
 	buf = binary.BigEndian.AppendUint64(buf, c.Ledger.TotalGenesis)
 	buf = binary.BigEndian.AppendUint64(buf, c.Ledger.TotalMinted)
 	buf = binary.BigEndian.AppendUint64(buf, c.Ledger.TotalBurned)
+
+	// SPEC-003 §3.8: Commit canonical NichePolicy into StateRoot (and Block #0 GenesisHash).
+	polHash := c.Policy.PolicyHash()
+	buf = append(buf, polHash[:]...)
 
 	arch := c.ActiveEpoch.Baseline.ArchHash()
 	wroot := c.ActiveEpoch.Baseline.WeightRoot()

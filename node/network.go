@@ -8,6 +8,7 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 // NetworkMode selects the chain isolation domain, genesis supply model,
@@ -27,31 +28,38 @@ type NetworkSpec struct {
 	ZeroPremine     bool                 `json:"zero_premine"`
 	DefaultDNSSeeds []string             `json:"default_dns_seeds,omitempty"`
 	Schedule        ledger.EpochSchedule `json:"-"`
+	Policy          protocol.NichePolicy `json:"-"`
 	ProposerKey     string               `json:"-"`
 }
 
-// ResolveNetwork maps a CLI/config network flag onto its deterministic NetworkSpec.
+// ResolveNetwork maps a CLI/config network flag onto its deterministic NetworkSpec,
+// sourcing NichePolicy from the single registry protocol.PolicyForNetwork.
 // Empty string defaults to NetworkDevnet to keep local development ergonomic.
 func ResolveNetwork(mode string) (NetworkSpec, error) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", NetworkDevnet:
+		pol, _ := protocol.PolicyForNetwork(p2p.DefaultNetworkID)
 		return NetworkSpec{
 			Mode:        NetworkDevnet,
 			NetworkID:   p2p.DefaultNetworkID,
 			ZeroPremine: false,
 			Schedule:    ledger.DefaultTestnetSchedule(),
+			Policy:      pol,
 			ProposerKey: "proposer",
 		}, nil
 	case NetworkTestnet:
+		pol, _ := protocol.PolicyForNetwork("noegesis-testnet-1")
 		return NetworkSpec{
 			Mode:            NetworkTestnet,
 			NetworkID:       "noegesis-testnet-1",
 			ZeroPremine:     true,
 			DefaultDNSSeeds: []string{"seed1.noegesis.com:9090", "seed2.noegesis.com:9090"},
 			Schedule:        ledger.DefaultTestnetSchedule(),
+			Policy:          pol,
 			ProposerKey:     "noegesis-testnet-1/genesis-proposer",
 		}, nil
 	case NetworkMainnet:
+		pol, _ := protocol.PolicyForNetwork("noegesis-mainnet-1")
 		return NetworkSpec{
 			Mode:        NetworkMainnet,
 			NetworkID:   "noegesis-mainnet-1",
@@ -60,6 +68,7 @@ func ResolveNetwork(mode string) (NetworkSpec, error) {
 			// live and publicly verifiable; pass explicit -peers or -dns-seeds.
 			DefaultDNSSeeds: nil,
 			Schedule:        ledger.DefaultMainnetSchedule(),
+			Policy:          pol,
 			ProposerKey:     "noegesis-mainnet-1/genesis-proposer",
 		}, nil
 	default:

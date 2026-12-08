@@ -113,20 +113,7 @@ func runMinerCLI(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Held-out exam: %s (%d bytes available; sampling %d full / %d canary)\n\n",
 		strings.Join(evalPaths, ", "), len(evalCorpus), *fullTokens, *canaryTokens)
 
-	policy := protocol.NichePolicy{
-		Tier:                      evalvm.TierDesktop,
-		WeightBps:                 3_500,
-		AlphaDenom:                protocol.DefaultAlphaDenom,
-		RMinQ16:                   protocol.RMinQ16,
-		RUnitQ16:                  protocol.RUnitQ16,
-		SignificanceBatchBytes:    64,
-		SignificanceMinBatches:    8,
-		SignificanceZ:             protocol.SignificanceZ,
-		CanarySpamMarginMicroNats: 100_000,
-		MinBondNoets:              protocol.BondFloorNoets,
-		ChallengeBondNoets:        50 * protocol.NoetsPerNOE,
-		NonRevealPenaltyBps:       5_000,
-	}
+	policy := protocol.InterimDevnetDesktopPolicy()
 
 	ledger := protocol.NewLedger()
 	kp, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis-miner-cli", []byte("default-miner")))

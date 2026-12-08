@@ -143,6 +143,7 @@ type HelloMsg struct {
 	MinPeerVersion  uint32
 	ClientVersion   string
 	ListenAddr      string // Advertised dialable host:port for Peer Exchange (PEX)
+	PolicyHash      ncrypto.Hash
 	GenesisHash     ncrypto.Hash
 	Height          uint64
 }

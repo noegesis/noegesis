@@ -205,14 +205,15 @@ When `SPEC-004` activates in Wire `v8`:
 - `WireTx` adds `ExamData`, `BeaconCommit`, and `BeaconReveal` fields so `TxExamData` / `TxBeaconCommit` / `TxBeaconReveal` gossip natively over `MsgTx (0x0F)`.
 - `Block.ExamPayload` (Phase A2 interim) is removed; `BlockHeader.ExamRoot` at `H_exam+1` becomes a pure consensus checksum derived independently by every node via `DeriveExam(chain)`.
 
-### 3.8 Genesis Committee Commitment & `GenesisHash` Binding (`node/genesis_ceremony.go`, `ledger/chain.go`)
+### 3.8 Genesis Committee & Policy Commitment (`GenesisHash` Binding, `node/genesis_ceremony.go`, `ledger/chain.go`)
 
-To prevent silent network splits caused by operators passing mismatched out-of-band `-bft-committee` files, the genesis BFT validator committee is committed directly into Block #0 (`GenesisHash`):
+To prevent silent network splits caused by operators passing mismatched out-of-band `-bft-committee` files or mismatched economic/tier policies (`NichePolicy`), both the economic policy and the genesis BFT validator committee are committed directly into Block #0 (`GenesisHash`):
 
-1. **Canonical Genesis Spec (`genesis.json`)**: `GenesisFileSpec` carries `genesis_committee: []ValidatorPubEntry` (each entry containing canonical `address`, ML-DSA-65 `pubkey_hex`, and `voting_power`, sorted ascending by `address`) and `genesis_committee_hash` (`ValidatorSet.Hash()`).
-2. **State Root & `GenesisHash` Commitment**: Whenever `BootstrapValidators != nil`, `Chain.ComputeStateRoot()` appends `0x01 || BootstrapValidators.Hash()` before sealing Block #0 (`NewChainWithCommittee`) and on every subsequent block. Because `ValidatorSet.Hash()` hashes every validator's `Address` (`AddressFromPublicKey(PubKey)`) and `be64(VotingPower)` in canonical sorted order, any mismatch in validator keys, membership, or weights changes Block #0's `StateRoot` and therefore `GenesisHash = Block[0].Hash()`.
-3. **Handshake Enforcement (`MsgHello`, §4.2)**: Two nodes booted with different genesis committees compute different `GenesisHash` values and immediately disconnect at `MsgHello` before any proposals, votes, or blocks are exchanged.
-4. **CLI Isolation**: On `testnet` and `mainnet`, nodes MUST load the genesis committee from `-genesis-file genesis.json` (generated via `noegesis-node genesis -committee <file> -out genesis.json`); the standalone `-bft-committee` flag is restricted to `-network devnet` only.
+1. **Canonical Policy Commitment (`PolicyHash`)**: `protocol.NichePolicy.PolicyHash()` hashes every field of `NichePolicy` and `evalvm.TierLimits` under domain `"noegesis/v1/niche-policy"` in fixed big-endian order. `Chain.ComputeStateRoot()` commits `PolicyHash` into Block #0's `StateRoot` (and every subsequent block), so any node booted with a different tier, weight, `r_min`/`r_unit`, batch-significance threshold, or bond floor derives a different `GenesisHash`.
+2. **Canonical Genesis Spec (`genesis.json`)**: `GenesisFileSpec` carries `policy_hash` (`NichePolicy.PolicyHash()`), `genesis_committee: []ValidatorPubEntry` (each entry containing canonical `address`, ML-DSA-65 `pubkey_hex`, and `voting_power`, sorted ascending by `address`), and `genesis_committee_hash` (`ValidatorSet.Hash()`).
+3. **State Root & `GenesisHash` Commitment**: Whenever `BootstrapValidators != nil`, `Chain.ComputeStateRoot()` appends `0x01 || BootstrapValidators.Hash()` before sealing Block #0 (`NewChainWithCommittee`) and on every subsequent block. Because `ValidatorSet.Hash()` hashes every validator's `Address` (`AddressFromPublicKey(PubKey)`) and `be64(VotingPower)` in canonical sorted order, any mismatch in validator keys, membership, or weights changes Block #0's `StateRoot` and therefore `GenesisHash = Block[0].Hash()`.
+4. **Handshake Enforcement (`MsgHello`, §4.2)**: `HelloMsg` carries both `PolicyHash` and `GenesisHash`. Two nodes booted with different policies or genesis committees fail `MsgHello` immediately (with explicit policy-mismatch accounting) before any proposals, votes, or blocks are exchanged.
+5. **CLI Isolation**: On `testnet` and `mainnet`, nodes MUST load the genesis committee from `-genesis-file genesis.json` (generated via `noegesis-node genesis -committee <file> -out genesis.json`); the standalone `-bft-committee` flag is restricted to `-network devnet` only.
 
 ---
 
@@ -231,7 +232,7 @@ Frames with `payloadLen == 0` or `payloadLen > MaxFrameBytes` (`16 MiB = 16,777,
 
 | `msgType` | Name | Go Struct & Canonical Fields (`p2p/wire.go`) |
 | :---: | :--- | :--- |
-| `0x01` | `MsgHello` | `HelloMsg{PeerID string, NetworkID string, ProtocolVersion uint32, MinPeerVersion uint32, ClientVersion string, ListenAddr string, GenesisHash [32]byte, Height uint64}` |
+| `0x01` | `MsgHello` | `HelloMsg{PeerID string, NetworkID string, ProtocolVersion uint32, MinPeerVersion uint32, ClientVersion string, ListenAddr string, PolicyHash [32]byte, GenesisHash [32]byte, Height uint64}` |
 | `0x02` | `MsgGetBlocks` | `GetBlocksMsg{FromHeight uint64}` |
 | `0x03` | `MsgBlock` | `BlockMsg{Block *WireBlock}` (`.noe` brains inside `TxReveal` encoded via canonical `miner.EncodeBrain`) |
 | `0x04` | `MsgGetManifest` | `GetManifestMsg{}` |
@@ -250,7 +251,7 @@ Frames with `payloadLen == 0` or `payloadLen > MaxFrameBytes` (`16 MiB = 16,777,
 ### 4.2 Network Isolation & Non-Security Peer Upgrade Advisory (`p2p/peer.go`)
 
 Upon receiving `MsgHello`:
-1. Mismatched `NetworkID`, `ProtocolVersion < local.MinPeerVersion`, or mismatched `GenesisHash` → **disconnect immediately**.
+1. Mismatched `NetworkID`, `ProtocolVersion < local.MinPeerVersion`, mismatched `PolicyHash`, or mismatched `GenesisHash` → **disconnect immediately**.
 2. **Non-Security Informational Upgrade Hint**: Counting peers advertising `remoteProto > localProto` (`>= 30%` sets `UpgradeRecommended`; `remoteMin > localProto` sets `UpgradeRequired`) is **strictly non-security telemetry**—an attacker operating Sybil peers can trivially trigger the 30% threshold. Nodes MUST NEVER auto-download or auto-execute binaries, and operators MUST verify any release independently via `noegesis-node check-update -manifest <url> -trusted-signer <pinned_noe1_addr> -verify-file <binary>` (§5).
 
 ### 4.3 PEX Bounds & DNS Seeds (`p2p/discovery.go`)

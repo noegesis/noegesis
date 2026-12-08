@@ -199,6 +199,16 @@ A provisional winner mints only if **all** of these hold:
    | Minimum batch count `n_b` | `32` (so the full exam is at least 128 KiB) |
    | `Z` | `3` |
 
+   **Single-Source Network Policy & Interim `v0.9` Disclosure (`protocol.PolicyForNetwork`)**:
+   All binaries (`noegesis-node`, `noegesis-miner`) resolve their `NichePolicy` from one canonical registry in `protocol/monetary.go`, committed into `GenesisHash` and verified at `MsgHello` (`PolicyHash`):
+
+   | Network ID | Constructor | Tier / Weight | Batch Size `B` × Min Batches `n_b` | Minimum Exam | Status |
+   |---|---|---|---|---|---|
+   | `noegesis-mainnet-1` | `DefaultEdgePolicy()` | `Edge` / `25%` | `4096 B × 32` | `128 KiB` | Normative Phase D / mainnet target |
+   | `noegesis-testnet-1`, `noegesis-devnet-1` | `InterimDevnetDesktopPolicy()` | `Desktop` / `35%` | `64 B × 16` | `1,024 B` (1,536 B exam → 24 batches) | **Engineering transition only** (before Phase B `SPEC-004`) |
+
+   *Statistical-power warning on the interim `64 B × 16` profile:* natural-language and code bytes exhibit strong autocorrelation across sentence/function spans far longer than 64 bytes. Treating 64-byte chunks as near-independent batches **underestimates the true standard error `SE`**, inflating the false-positive rate above the nominal `Z = 3` (`0.135%`) normal tail, while a `1,536 B` total exam retains large cross-document variance (`0.149 nat/B` empirical window SD; `WHITEPAPER.md §5.3`). Consequently, `InterimDevnetDesktopPolicy()` is strictly for end-to-end engineering tests on zero-value devnet/testnet and MUST NOT be used for mainnet issuance.
+
 4. **Data availability.** The DA audit passed (SPEC-003 / Phase C). Until network DAS
    exists, this condition is **reported but not enforced**, and the status table must
    say so.

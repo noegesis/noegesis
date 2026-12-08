@@ -36,6 +36,7 @@ type GenesisFileSpec struct {
 	CorpusRoot           string              `json:"corpus_root"`
 	BaselineArchHash     string              `json:"baseline_arch_hash"`
 	BaselineWeightRoot   string              `json:"baseline_weight_root"`
+	PolicyHash           string              `json:"policy_hash"`
 	GenesisCommittee     []ValidatorPubEntry `json:"genesis_committee,omitempty"`
 	GenesisCommitteeHash string              `json:"genesis_committee_hash,omitempty"`
 	GenesisHash          string              `json:"genesis_hash"`
@@ -117,6 +118,7 @@ func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUni
 		CorpusRoot:           dn.CorpusRoot.Hex(),
 		BaselineArchHash:     g0.Header.BaselineArchHash.Hex(),
 		BaselineWeightRoot:   g0.Header.BaselineWeightRoot.Hex(),
+		PolicyHash:           dn.Chain.Policy.PolicyHash().Hex(),
 		GenesisCommittee:     canonicalEntries,
 		GenesisCommitteeHash: committeeHash,
 		GenesisHash:          g0.Hash().Hex(),
@@ -139,13 +141,14 @@ func VerifyGenesisFile(spec *GenesisFileSpec) error {
 	}
 	if spec.NetworkID != recomputed.NetworkID ||
 		spec.GenesisHash != recomputed.GenesisHash ||
+		spec.PolicyHash != recomputed.PolicyHash ||
 		spec.GenesisCommitteeHash != recomputed.GenesisCommitteeHash ||
 		spec.CorpusRoot != recomputed.CorpusRoot ||
 		spec.BaselineArchHash != recomputed.BaselineArchHash ||
 		spec.BaselineWeightRoot != recomputed.BaselineWeightRoot ||
 		spec.EpochDurationBlocks != recomputed.EpochDurationBlocks {
-		return fmt.Errorf("%w: file genesis=%s (committee=%s) != recomputed=%s (committee=%s)",
-			ErrGenesisFileMismatch, spec.GenesisHash, spec.GenesisCommitteeHash, recomputed.GenesisHash, recomputed.GenesisCommitteeHash)
+		return fmt.Errorf("%w: file genesis=%s (policy=%s committee=%s) != recomputed=%s (policy=%s committee=%s)",
+			ErrGenesisFileMismatch, spec.GenesisHash, spec.PolicyHash, spec.GenesisCommitteeHash, recomputed.GenesisHash, recomputed.PolicyHash, recomputed.GenesisCommitteeHash)
 	}
 	return nil
 }

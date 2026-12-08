@@ -322,20 +322,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		realityCorpus = CanonicalRealityCorpus()
 	}
 
-	policy := protocol.NichePolicy{
-		Tier:                      evalvm.TierDesktop,
-		WeightBps:                 3_500, // 35% Desktop niche share
-		AlphaDenom:                protocol.DefaultAlphaDenom,
-		RMinQ16:                   protocol.RMinQ16,
-		RUnitQ16:                  protocol.RUnitQ16,
-		SignificanceBatchBytes:    64, // Interim v0.9 1,536 B exam -> 24 batches; scales to 4096 B × 32 in Phase B SPEC-004
-		SignificanceMinBatches:    16,
-		SignificanceZ:             protocol.SignificanceZ,
-		CanarySpamMarginMicroNats: 150_000,
-		MinBondNoets:              protocol.BondFloorNoets,
-		ChallengeBondNoets:        50 * protocol.NoetsPerNOE,
-		NonRevealPenaltyBps:       5_000,
-	}
+	policy := netSpec.Policy
 
 	genesisBrain := miner.NewByteUniformBrain()
 	node := &DevnetNode{

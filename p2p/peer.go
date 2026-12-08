@@ -190,6 +190,7 @@ type PeerNode struct {
 	dialingAddrs      map[string]bool
 	reconnectStarted  bool
 	rejectedPeers     int
+	policyMismatches  int
 	lastAlertProto    uint32
 
 	// Configurable transport limits (0 = Default*).
@@ -310,6 +311,14 @@ func (p *PeerNode) SetProtocolIdentity(networkID string, protoVer, minPeerVer ui
 	if clientVer != "" {
 		p.ClientVersion = clientVer
 	}
+}
+
+// PolicyMismatchCount returns the number of peers disconnected during
+// MsgHello specifically because their NichePolicy.PolicyHash differed.
+func (p *PeerNode) PolicyMismatchCount() int {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	return p.policyMismatches
 }
 
 // RejectedPeers returns the count of peers disconnected for incompatible
@@ -913,6 +922,7 @@ func completeClientHello(conn net.Conn, peerID string) error {
 		ProtocolVersion: CurrentProtocolVersion,
 		MinPeerVersion:  DefaultMinPeerVersion,
 		ClientVersion:   CurrentClientVersion,
+		PolicyHash:      srv.PolicyHash,
 		GenesisHash:     srv.GenesisHash,
 		Height:          0,
 	})
@@ -1005,6 +1015,7 @@ func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string, inbound bool) bo
 		MinPeerVersion:  minVer,
 		ClientVersion:   clientVer,
 		ListenAddr:      selfAddr,
+		PolicyHash:      p.Chain.Policy.PolicyHash(),
 		GenesisHash:     p.Chain.Blocks[0].Hash(),
 		Height:          p.Chain.Height(),
 	}
@@ -1063,6 +1074,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.peersMu.RUnlock()
 
 			p.chainMu.RLock()
+			myPolicyHash := p.Chain.Policy.PolicyHash()
 			myGenesis := p.Chain.Blocks[0].Hash()
 			myHeight := p.Chain.Height()
 			p.chainMu.RUnlock()
@@ -1081,6 +1093,18 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if h.ProtocolVersion > 0 && h.ProtocolVersion < myMinVer {
 				p.peersMu.Lock()
 				p.rejectedPeers++
+				if pc.remoteListen != "" {
+					p.incompatiblePeers[pc.remoteListen] = struct{}{}
+				}
+				p.peersMu.Unlock()
+				return
+			}
+			// SPEC-003 §3.8 & §4.2: Explicitly verify NichePolicy commitment before GenesisHash
+			// so economic parameter drift surfaces cleanly at handshake instead of late StateRoot forks.
+			if h.PolicyHash != myPolicyHash {
+				p.peersMu.Lock()
+				p.rejectedPeers++
+				p.policyMismatches++
 				if pc.remoteListen != "" {
 					p.incompatiblePeers[pc.remoteListen] = struct{}{}
 				}
