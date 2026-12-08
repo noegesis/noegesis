@@ -133,7 +133,7 @@ In Stage 7 (`FinalizeRatchetAndMint`), while `winner != nil && winner.Commitment
 
 ---
 
-## 4. P2P Wire Protocol (`v5`), PEX, Exam Bundle Sync & Decentralized Upgrade Signaling
+## 4. P2P Wire Protocol (`v6`), PEX, Exam Bundle Sync, Cross-Process BFT & Upgrade Signaling
 
 ### 4.1 Wire Framing (`p2p/wire.go`)
 
@@ -158,6 +158,8 @@ Frames exceeding `MaxFrameBytes = 16 MiB` (`16,777,216` bytes) MUST be rejected 
 | `0x09` | `MsgPeers` | Return validated peer `host:port` addresses for decentralized auto-mesh discovery |
 | `0x0A` | `MsgGetExamBundle` | Request canonical Layer 1 `RealityBundle` for `Epoch` (`0` = all cached bundles up to `MaxExamBundlesPerSync = 64`) |
 | `0x0B` | `MsgExamBundle` | Gossip/deliver compact `WireExamBundle` (`RawBytes <= 256 KiB`, `CanaryLen`, `Selected` provenance, `ExamRoot`) |
+| `0x0C` | `MsgProposal` | Broadcast candidate BFT block (`QC == nil`) proposed by the height's stake-weighted rotating validator |
+| `0x0D` | `MsgVote` | Broadcast individual validator FIPS 204 ML-DSA-65 `CommitVote` for cross-process `2/3+` QC aggregation |
 
 ### 4.2 Strict Network Isolation & Decentralized Upgrade Advisories (`p2p/peer.go`)
 

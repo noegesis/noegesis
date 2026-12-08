@@ -349,7 +349,46 @@ type EpochEngine struct {
 	ProvisionalIndex  int // Index into RankedSurvivors, or -1 if none
 	Challenges        []BisectionResult
 	TotalBurnedEpoch  uint64
+	SkipGC            bool // Set on dry-run proposal clones so CASStore GC does not touch live chunks
 	Summary           *EpochSummary
+}
+
+// CloneForDryRun returns an isolated copy of the EpochEngine backed by clonedLedger
+// for zero-mutation BFT proposal construction and validation.
+func (e *EpochEngine) CloneForDryRun(clonedLedger *Ledger) *EpochEngine {
+	cp := *e
+	cp.Ledger = clonedLedger
+	cp.SkipGC = true
+	cp.Candidates = make(map[ncrypto.Address]*CandidateRecord, len(e.Candidates))
+	for addr, rec := range e.Candidates {
+		if rec != nil {
+			rCopy := *rec
+			cp.Candidates[addr] = &rCopy
+		}
+	}
+	cp.CandidateOrder = append([]ncrypto.Address(nil), e.CandidateOrder...)
+	cp.RankedSurvivors = append([]ncrypto.Address(nil), e.RankedSurvivors...)
+	cp.Challenges = append([]BisectionResult(nil), e.Challenges...)
+	cp.Summary = nil
+	return &cp
+}
+
+// Clone returns an isolated deep copy of the Ledger balances, locked bonds, and supply counters.
+func (l *Ledger) Clone() *Ledger {
+	cp := &Ledger{
+		Balances:     make(map[ncrypto.Address]uint64, len(l.Balances)),
+		LockedBonds:  make(map[ncrypto.Address]uint64, len(l.LockedBonds)),
+		TotalGenesis: l.TotalGenesis,
+		TotalMinted:  l.TotalMinted,
+		TotalBurned:  l.TotalBurned,
+	}
+	for k, v := range l.Balances {
+		cp.Balances[k] = v
+	}
+	for k, v := range l.LockedBonds {
+		cp.LockedBonds[k] = v
+	}
+	return cp
 }
 
 // NewEpochEngine creates a Stage 1 (Commit) engine seeded with incumbent baseline M_{t-1}.
@@ -861,7 +900,7 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 
 	// Reclaim all losing/spam tensor chunks immediately at epoch end, keeping ONLY
 	// chunks pinned by the active winning baseline manifest.
-	if e.DAStore != nil && e.BaselineManifest != nil {
+	if !e.SkipGC && e.DAStore != nil && e.BaselineManifest != nil {
 		reclaimedChunks, reclaimedBytes := e.DAStore.GarbageCollect([]*storage.BrainManifest{e.BaselineManifest})
 		summary.GCReclaimedChunks = reclaimedChunks
 		summary.GCReclaimedBytes = reclaimedBytes

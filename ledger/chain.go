@@ -410,11 +410,83 @@ func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.Ke
 	return blk, nil
 }
 
+// CloneForProposal creates an isolated in-memory dry-run copy of the chain so
+// cross-process BFT proposers and voters can build and verify candidate blocks
+// without mutating live chain state prior to reaching 2/3+ quorum finality.
+func (c *Chain) CloneForProposal() *Chain {
+	clonedLed := c.Ledger.Clone()
+	clonedNonces := make(map[ncrypto.Address]uint64, len(c.Nonces))
+	for k, v := range c.Nonces {
+		clonedNonces[k] = v
+	}
+	clonedStakes := make(map[ncrypto.Address]uint64, len(c.ValidatorStakes))
+	for k, v := range c.ValidatorStakes {
+		clonedStakes[k] = v
+	}
+	clonedPubs := make(map[ncrypto.Address][]byte, len(c.ValidatorPubKeys))
+	for k, v := range c.ValidatorPubKeys {
+		clonedPubs[k] = append([]byte(nil), v...)
+	}
+	clonedHistVS := make(map[uint64]*ValidatorSet, len(c.ValidatorSetAtHeight))
+	for k, v := range c.ValidatorSetAtHeight {
+		clonedHistVS[k] = v
+	}
+	return &Chain{
+		Schedule:                c.Schedule,
+		Policy:                  c.Policy,
+		Validators:              c.Validators,
+		StakedValidators:        c.StakedValidators,
+		AutoSyncValidators:      c.AutoSyncValidators,
+		ValidatorStakes:         clonedStakes,
+		ValidatorPubKeys:        clonedPubs,
+		ValidatorSetAtHeight:    clonedHistVS,
+		TotalProposerFees:       c.TotalProposerFees,
+		Ledger:                  clonedLed,
+		Nonces:                  clonedNonces,
+		Blocks:                  append([]*Block(nil), c.Blocks...),
+		Mempool:                 append([]*Tx(nil), c.Mempool...),
+		ActiveEpoch:             c.ActiveEpoch.CloneForDryRun(clonedLed),
+		EpochHistory:            append([]*protocol.EpochSummary(nil), c.EpochHistory...),
+		ExamProvider:            c.ExamProvider,
+		ExamRootLookup:          c.ExamRootLookup,
+		DAStore:                 c.DAStore,
+		DASSamples:              c.DASSamples,
+		BootstrapDifficultyBits: c.BootstrapDifficultyBits,
+	}
+}
+
+// BuildCandidateBlock constructs and signs a candidate BFT block (QC == nil) on
+// an isolated dry-run clone without mutating live chain state. Callers broadcast
+// the proposal over P2P, collect 2/3+ ML-DSA-65 CommitVotes, attach QC, and commit
+// via ApplyBlock.
+func (c *Chain) BuildCandidateBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*Block, error) {
+	if c.Validators != nil {
+		nextHeight := c.Height() + 1
+		expected := c.Validators.ProposerForHeight(nextHeight, c.Tip().Hash())
+		if proposer.Address != expected.Address {
+			return nil, fmt.Errorf("%w: got %s, scheduled %s", ErrUnexpectedProposer, proposer.Address.Short(), expected.Address.Short())
+		}
+	}
+	dry := c.CloneForProposal()
+	return dry.ProduceBlock(proposer, timestampUnix)
+}
+
+// VerifyCandidateBlock independently validates a proposed BFT block (prior to QC
+// attachment) on an isolated dry-run clone without mutating live chain state.
+func (c *Chain) VerifyCandidateBlock(blk *Block) error {
+	dry := c.CloneForProposal()
+	return dry.applyBlock(blk, false)
+}
+
 // ApplyBlock independently verifies and replays a block received from a remote
 // peer. It checks height/PrevHash linkage, ML-DSA-65 proposer signature, TxRoot,
 // replays every transaction and slow-layer epoch transition locally, and asserts
-// bit-exact equality of StateRoot, BaselineArchHash, and BaselineWeightRoot.
+// bit-exact equality of StateRoot, BaselineArchHash, BaselineWeightRoot, and ExamRoot.
 func (c *Chain) ApplyBlock(blk *Block) error {
+	return c.applyBlock(blk, true)
+}
+
+func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	if blk == nil {
 		return ErrInvalidBlock
 	}
@@ -439,8 +511,10 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 		if blk.Header.Proposer != expectedProp.Address {
 			return fmt.Errorf("%w: height %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 		}
-		if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
-			return err
+		if requireQC {
+			if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
+				return err
+			}
 		}
 	}
 

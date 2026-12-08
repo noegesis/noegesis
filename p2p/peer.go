@@ -77,6 +77,8 @@ type PeerNode struct {
 	examMu          sync.RWMutex
 	examBundles     map[uint64]*miner.RealityBundle
 	rejectedExams   int
+	bftMu           sync.Mutex
+	bft             bftState
 	OnBlockApplied  func(*ledger.Block)        // Optional hook invoked after a remote block is verified & applied
 	OnExamBundle    func(*miner.RealityBundle) // Optional hook invoked after a verified Layer 1 RealityBundle arrives
 	OnUpgradeSignal func(UpgradeStatus)        // Optional hook invoked when peers signal a newer protocol version
@@ -112,6 +114,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		dialingAddrs:    make(map[string]bool),
 		seen:            seen,
 		examBundles:     make(map[uint64]*miner.RealityBundle),
+		bft:             newBFTState(),
 		closed:          make(chan struct{}),
 	}
 }
@@ -890,6 +893,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				cb(b)
 			}
 			p.BroadcastExamBundle(b, pc)
+
+		case MsgProposal:
+			p.handleProposal(pc, payload)
+
+		case MsgVote:
+			p.handleVote(pc, payload)
 		}
 	}
 }

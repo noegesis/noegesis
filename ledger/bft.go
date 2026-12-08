@@ -79,6 +79,15 @@ func (vs *ValidatorSet) QuorumPower() uint64 {
 	return (2*vs.TotalPower)/3 + 1
 }
 
+// HasValidator reports whether addr is an active member of this BFT committee.
+func (vs *ValidatorSet) HasValidator(addr ncrypto.Address) bool {
+	if vs == nil {
+		return false
+	}
+	_, ok := vs.byAddr[addr]
+	return ok
+}
+
 // ProposerForHeight deterministically selects the rotating block proposer for
 // (height, prevHash) weighted by VotingPower (preventing Sybil key splitting).
 func (vs *ValidatorSet) ProposerForHeight(height uint64, prevHash ncrypto.Hash) Validator {
@@ -138,6 +147,23 @@ func SignCommitVote(kp *ncrypto.KeyPair, header BlockHeader) (CommitVote, error)
 		ValidatorAddr: kp.Address,
 		Signature:     sig,
 	}, nil
+}
+
+// VerifyCommitVote validates a single validator's FIPS 204 ML-DSA-65 commit vote
+// against vs and returns the validator's VotingPower if valid.
+func VerifyCommitVote(vs *ValidatorSet, height uint64, blockHash ncrypto.Hash, vote CommitVote) (uint64, error) {
+	if vs == nil {
+		return 0, ErrEmptyValidatorSet
+	}
+	val, ok := vs.byAddr[vote.ValidatorAddr]
+	if !ok {
+		return 0, fmt.Errorf("%w: %s", ErrUnknownValidator, vote.ValidatorAddr.Short())
+	}
+	signBytes := bftVoteSignBytes(height, blockHash)
+	if err := ncrypto.Verify(val.PubKey, ContextBFTCommit, signBytes, vote.Signature); err != nil {
+		return 0, fmt.Errorf("%w: validator %s: %v", ErrInvalidBlock, vote.ValidatorAddr.Short(), err)
+	}
+	return val.VotingPower, nil
 }
 
 // VerifyQuorumCertificate verifies that qc carries valid, unique ML-DSA-65

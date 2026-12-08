@@ -23,7 +23,7 @@ const (
 	MaxExamBundlesPerSync = 64               // Bound bundles prefetched during block catch-up
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
-	CurrentProtocolVersion uint32 = 5
+	CurrentProtocolVersion uint32 = 6
 	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
 	DefaultMinPeerVersion uint32 = 1
 	// CurrentClientVersion identifies this node software release on the P2P wire.
@@ -42,6 +42,8 @@ const (
 	MsgPeers         byte = 0x09
 	MsgGetExamBundle byte = 0x0A
 	MsgExamBundle    byte = 0x0B
+	MsgProposal      byte = 0x0C
+	MsgVote          byte = 0x0D
 )
 
 var (
@@ -120,6 +122,20 @@ type WireExamBundle struct {
 // ExamBundleMsg carries an optional WireExamBundle (Bundle == nil indicates not found).
 type ExamBundleMsg struct {
 	Bundle *WireExamBundle
+}
+
+// ProposalMsg broadcasts an unsigned-QC candidate BFT block proposed by the
+// height's scheduled rotating validator for cross-process ML-DSA-65 voting.
+type ProposalMsg struct {
+	Block *WireBlock
+}
+
+// VoteMsg broadcasts a single validator's FIPS 204 ML-DSA-65 BFT finality vote
+// for (Height, BlockHash) so peers can independently aggregate a 2/3+ QC.
+type VoteMsg struct {
+	Height    uint64
+	BlockHash ncrypto.Hash
+	Vote      ledger.CommitVote
 }
 
 func toWireExamBundle(b *miner.RealityBundle) (*WireExamBundle, error) {
