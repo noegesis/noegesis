@@ -10,7 +10,7 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
-	"github.com/noegesis/noegesis/sim"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 	"github.com/noegesis/noegesis/storage"
 )
 
@@ -81,7 +81,7 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 	}
 
 	newChain := func() *ledger.Chain {
-		c, err := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
+		c, err := ledger.NewChain(schedule, policy, proposer, genesisBalances, testfixtures.NewGenesisUniformBrain())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,10 +106,10 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 	}
 
 	const fee uint64 = 1_000
-	m1 := sim.NewBigramBrain()
-	malloryBrain := sim.NewGenesisUniformBrain()
+	m1 := testfixtures.NewBigramBrain()
+	malloryBrain := testfixtures.NewGenesisUniformBrain()
 	malloryBrain.Name = "Mallory-P2P-Fraud"
-	spamBrain := sim.NewSpamGarbageBrain()
+	spamBrain := testfixtures.NewSpamGarbageBrain()
 
 	nAlice := ncrypto.DomainHash("p2p-n", []byte("alice"))
 	nMallory := ncrypto.DomainHash("p2p-n", []byte("mallory"))
@@ -253,8 +253,8 @@ func TestByzantineForgedStateRootRejectedOverTCP(t *testing.T) {
 		alice.Address: 1_000 * protocol.NoetsPerNOE,
 	}
 
-	cA, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
-	cB, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
+	cA, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, testfixtures.NewGenesisUniformBrain())
+	cB, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, testfixtures.NewGenesisUniformBrain())
 
 	nodeA := NewPeerNode("rogue-A", cA)
 	nodeB := NewPeerNode("honest-B", cB)

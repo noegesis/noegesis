@@ -82,6 +82,9 @@ noegesis/
 ├── cmd/noegesis-wallet/                # Zero-dep post-quantum P2MR CLI wallet
 ├── cmd/noegesis-import/                # Zero-dep parallel Go HuggingFace Safetensors -> SPEC-002 .noe compiler
 ├── cmd/noegesis-eval/                  # Deterministic SPEC-001/002 .noe & HuggingFace tokenizer.json evaluator CLI
+├── cmd/noegesis-sim/                   # 3-epoch regression scenario & parameterized SPEC-005 Monte Carlo economic simulator (-mode montecarlo -miners -epochs -seed -tier)
+├── internal/testfixtures/              # Shared toy SPEC-001 Brain fixtures (VocabSize=4) for unit tests & sim
+├── sim/                                # Deterministic scenario harness, attack scenario tests & SPEC-005 Monte Carlo simulator
 ├── docker-compose.yml                  # 3-neuron zero-premine PEX testnet cluster
 └── docker-compose.bft.yml              # 3-cortex autonomous ML-DSA-65 BFT consensus cluster
 ```

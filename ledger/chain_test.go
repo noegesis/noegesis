@@ -6,7 +6,7 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/protocol"
-	"github.com/noegesis/noegesis/sim"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 )
 
 func chainKey(t *testing.T, label string) *ncrypto.KeyPair {
@@ -43,7 +43,7 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	examFull := &evalvm.Exam{Name: "post-cutoff-full", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
 	examPayload := ExamPayloadFromExams("post-cutoff", examCanary, examFull)
 
-	chain, err := NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
+	chain, err := NewChain(schedule, policy, proposer, genesisBalances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +53,10 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	// -------------------------------------------------------------------------
 	// EPOCH 1 (Blocks 1..10)
 	// -------------------------------------------------------------------------
-	m1 := sim.NewBigramBrain()
-	malloryBrain := sim.NewGenesisUniformBrain()
+	m1 := testfixtures.NewBigramBrain()
+	malloryBrain := testfixtures.NewGenesisUniformBrain()
 	malloryBrain.Name = "Mallory-Fraud-Chain"
-	spamBrain := sim.NewSpamGarbageBrain()
+	spamBrain := testfixtures.NewSpamGarbageBrain()
 
 	nonceAlice := ncrypto.DomainHash("n", []byte("alice-ep1"))
 	nonceMallory := ncrypto.DomainHash("n", []byte("mallory-ep1"))

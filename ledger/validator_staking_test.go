@@ -6,7 +6,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/protocol"
-	"github.com/noegesis/noegesis/sim"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 )
 
 func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.T) {
@@ -29,11 +29,11 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		v2.Address:   1_000 * protocol.NoetsPerNOE,
 		user.Address: 500 * protocol.NoetsPerNOE,
 	}
-	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, sim.NewGenesisUniformBrain())
+	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, sim.NewGenesisUniformBrain())
+	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,11 +203,11 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 	}
 
 	// Build two chains sharing the same genesis + bootstrap committee + dynamic BFT.
-	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, sim.NewGenesisUniformBrain())
+	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, sim.NewGenesisUniformBrain())
+	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}

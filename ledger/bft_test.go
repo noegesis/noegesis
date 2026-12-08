@@ -6,7 +6,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/protocol"
-	"github.com/noegesis/noegesis/sim"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 )
 
 func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
@@ -39,11 +39,11 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 		kps[0].Address: 1_000 * protocol.NoetsPerNOE,
 	}
 
-	producerChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, sim.NewGenesisUniformBrain())
+	producerChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifierChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, sim.NewGenesisUniformBrain())
+	verifierChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}

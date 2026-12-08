@@ -1,12 +1,24 @@
-// Package sim implements an end-to-end multi-epoch, multi-miner game-theoretic
-// simulation of the Noegesis protocol, verifying the complete closed loop:
+// Package sim provides two distinct verification & modeling tools for Noegesis:
 //
-//  1. Breakthrough & NOE minting
-//  2. Irreversible Open-Source Baseline Ratchet (M_0 -> M_1 -> M_2)
-//  3. Architectural evolution without hard forks (Linear -> Recurrent Gated)
-//  4. Plagiarism / front-running zero reward
-//  5. Garbage/spam Canary bond slashing & O(log T) bisection fraud slashing
-//  6. Stagnation epoch with strictly zero issuance & net deflation
+//  1. Deterministic Scenario / Regression Harness (RunFullScenario):
+//     A fixed 3-epoch scripted regression suite using toy VocabSize=4 models
+//     (from internal/testfixtures) and pre-funded test accounts (6,000 NOE
+//     genesis balances) to verify protocol invariants end to end:
+//       - Breakthrough & NOE minting
+//       - Irreversible Open-Source Baseline Ratchet (M_0 -> M_1 -> M_2)
+//       - Architectural evolution without hard forks (Linear -> Recurrent Gated)
+//       - Plagiarism / front-running zero reward
+//       - Garbage/spam Canary bond slashing & O(log T) bisection fraud slashing
+//       - Stagnation epoch with strictly zero issuance & net deflation
+//     NOTE: RunFullScenario is a fixed-script regression scenario, NOT a
+//     game-theoretic equilibrium proof.
+//
+//  2. Parameterized Monte Carlo Economic Simulation (RunMonteCarlo):
+//     A seeded multi-epoch, multi-miner stochastic economic simulator driven by
+//     the exact SPEC-005 pure-integer issuance and Z=3 batch-means significance
+//     functions in package protocol, reporting issuance concentration (Gini /
+//     Top-N share), breakthrough false-positive rate, free-slot saturation
+//     probability, and early issuance share.
 package sim
 
 import (
@@ -16,10 +28,11 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 	"github.com/noegesis/noegesis/protocol"
 )
 
-// SimulationReport holds full auditable telemetry from the 3-epoch closed loop.
+// SimulationReport holds auditable telemetry from the 3-epoch regression scenario.
 type SimulationReport struct {
 	Policy           protocol.NichePolicy
 	Ledger           *protocol.Ledger
@@ -30,153 +43,23 @@ type SimulationReport struct {
 	Miners           map[string]*ncrypto.KeyPair
 }
 
+// deterministicKey derives a reproducible ML-DSA-65 keypair from a public label.
+//
+// WARNING — TEST-ONLY: Do NOT use deterministic label-derived keys on any
+// testnet, mainnet, or shared network; anyone who knows the label can recover
+// the private key and forge signatures.
 func deterministicKey(label string) (*ncrypto.KeyPair, error) {
 	seed := ncrypto.DomainHash("noegesis/v0/sim-seed", []byte(label))
 	return ncrypto.KeyPairFromSeed(seed)
 }
 
-// Brain M0: Genesis Uniform Baseline (all-zero logits, Loss ~ ln(4) = 1.386 nats).
-func NewGenesisUniformBrain() *evalvm.Brain {
-	return &evalvm.Brain{
-		Name: "M0-Genesis-Uniform",
-		Program: &evalvm.Program{
-			VocabSize:    4,
-			RegisterDims: []uint32{4},
-			OutputReg:    0,
-			Instructions: []evalvm.Instruction{
-				{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0},
-			},
-		},
-		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{
-				{Rows: 1, Cols: 4, Values: []int32{0, 0, 0, 0}},
-			},
-		},
-	}
-}
-
-// Brain M1: First-order Bigram/Embedding Predictor (stateless architecture).
-// Learns dominant transitions 0->1, 1->2, 2->3, 3->0, dramatically beating M0.
-func NewBigramBrain() *evalvm.Brain {
-	return &evalvm.Brain{
-		Name: "M1-Bigram-Linear",
-		Program: &evalvm.Program{
-			VocabSize:    4,
-			RegisterDims: []uint32{4},
-			OutputReg:    0,
-			Instructions: []evalvm.Instruction{
-				{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0},
-				{Op: evalvm.OpAddBias, Dst: 0, WeightID: 1},
-			},
-		},
-		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{
-				// Row t predicts logits for next token after seeing token t
-				{Rows: 4, Cols: 4, Values: []int32{
-					-32768, 98304, -32768, 0, // 0 -> strongly favors 1
-					0, -32768, 98304, 16384, // 1 -> favors 2 (sometimes 3)
-					-32768, 0, -32768, 98304, // 2 -> favors 3
-					98304, 16384, -32768, 0, // 3 -> favors 0 (sometimes 1)
-				}},
-				{Rows: 1, Cols: 4, Values: []int32{0, 0, 0, 0}},
-			},
-		},
-	}
-}
-
-// Brain M2: Recurrent Gated Residual Brain (evolves architecture without hard fork!).
-// Uses persistent state register r1 to track 2-step parity/context and achieves
-// substantially lower cross-entropy than stateless M1 on context-dependent streams.
-func NewRecurrentGatedBrain() *evalvm.Brain {
-	// Sequence structure in Epoch 2 & 3:
-	//   0 -> 1 -> 2 -> 3 -> 0 -> 1 -> 3 -> 0 (alternating after 1: 0->1->2 vs 3->1->3, or strong 2-step trend)
-	// Even more cleanly, M2 builds a sharper recurrent state representation using
-	// EMBED_LOOKUP, SCALE_SHIFT, VEC_ADD, RELU, MATVEC, CLAMP, VEC_MUL, COPY.
-	return &evalvm.Brain{
-		Name: "M2-Recurrent-Gated-StateSpace",
-		Program: &evalvm.Program{
-			VocabSize:    4,
-			RegisterDims: []uint32{4, 4, 4, 4},
-			StateRegs:    []uint16{1},
-			OutputReg:    3,
-			Instructions: []evalvm.Instruction{
-				{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0},
-				{Op: evalvm.OpScaleShift, Dst: 1, Shift: 1},
-				{Op: evalvm.OpVecAdd, Dst: 1, SrcA: 1, SrcB: 0},
-				{Op: evalvm.OpReLU, Dst: 1},
-				{Op: evalvm.OpMatVec, Dst: 2, SrcA: 1, WeightID: 1},
-				{Op: evalvm.OpAddBias, Dst: 2, WeightID: 2},
-				{Op: evalvm.OpClamp, Dst: 2, MinQ16: 0, MaxQ16: evalvm.Scale},
-				{Op: evalvm.OpVecMul, Dst: 2, SrcA: 1, SrcB: 2},
-				{Op: evalvm.OpMatVec, Dst: 3, SrcA: 2, WeightID: 3},
-				{Op: evalvm.OpAddBias, Dst: 3, WeightID: 4},
-				{Op: evalvm.OpCopy, Dst: 1, SrcA: 2},
-			},
-		},
-		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{
-				// W0: 4x4 sharp one-hot embedding
-				{Rows: 4, Cols: 4, Values: []int32{
-					65536, 0, 0, 0,
-					0, 65536, 0, 0,
-					0, 0, 65536, 0,
-					0, 0, 0, 65536,
-				}},
-				// W1: 4x4 gate projection
-				{Rows: 4, Cols: 4, Values: []int32{
-					65536, 0, 0, 0,
-					0, 65536, 0, 0,
-					0, 0, 65536, 0,
-					0, 0, 0, 65536,
-				}},
-				// W2: gate bias (keeps gate open at ~1.0)
-				{Rows: 1, Cols: 4, Values: []int32{32768, 32768, 32768, 32768}},
-				// W3: 4x4 high-confidence cyclic + momentum output projection
-				{Rows: 4, Cols: 4, Values: []int32{
-					-65536, -32768, -65536, 229376,
-					229376, -65536, -32768, -65536,
-					-65536, 229376, -65536, -32768,
-					-32768, -65536, 229376, -65536,
-				}},
-				// W4: output bias
-				{Rows: 1, Cols: 4, Values: []int32{0, 0, 0, 0}},
-			},
-		},
-	}
-}
-
-// Brain Spammer: Anti-correlated garbage model that predicts the wrong token strongly.
-func NewSpamGarbageBrain() *evalvm.Brain {
-	return &evalvm.Brain{
-		Name: "Spam-Garbage-AntiPredictor",
-		Program: &evalvm.Program{
-			VocabSize:    4,
-			RegisterDims: []uint32{4},
-			OutputReg:    0,
-			Instructions: []evalvm.Instruction{
-				{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0},
-			},
-		},
-		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{
-				{Rows: 4, Cols: 4, Values: []int32{
-					196608, -196608, 0, 0,
-					0, 196608, -196608, 0,
-					0, 0, 196608, -196608,
-					-196608, 0, 0, 196608,
-				}},
-			},
-		},
-	}
-}
-
-// Brain TrivialTweak: Tiny perturbation of M2 that fails to clear DeltaL_min in Epoch 3.
-func NewTrivialTweakBrain() *evalvm.Brain {
-	m2 := NewRecurrentGatedBrain()
-	m2.Name = "M2-Trivial-Noise-Tweak"
-	m2.Weights.Tensors[4].Values[0] = 64 // negligible 0.001 logit bias tweak
-	return m2
-}
+// Toy brain constructors forwarded from internal/testfixtures so sim depends
+// only on testfixtures while preserving existing sim.* helper signatures.
+func NewGenesisUniformBrain() *evalvm.Brain { return testfixtures.NewGenesisUniformBrain() }
+func NewBigramBrain() *evalvm.Brain         { return testfixtures.NewBigramBrain() }
+func NewRecurrentGatedBrain() *evalvm.Brain { return testfixtures.NewRecurrentGatedBrain() }
+func NewSpamGarbageBrain() *evalvm.Brain    { return testfixtures.NewSpamGarbageBrain() }
+func NewTrivialTweakBrain() *evalvm.Brain   { return testfixtures.NewTrivialTweakBrain() }
 
 func commitAndSign(
 	kp *ncrypto.KeyPair,
@@ -198,7 +81,10 @@ func commitAndSign(
 	return sc, nonce, err
 }
 
-// RunFullScenario executes the complete 3-epoch adversarial closed-loop simulation.
+// RunFullScenario executes the deterministic 3-epoch regression scenario on
+// toy VocabSize=4 models with pre-funded test balances (6,000 NOE total).
+// For zero-premine cold-start testing and statistical economics, see
+// TestZeroPremineColdStartFromZeroNOE and RunMonteCarlo.
 func RunFullScenario() (*SimulationReport, error) {
 	policy := protocol.DefaultEdgePolicy()
 	// Synthetic toy scenario runs on compact 16-step exams; scale batch size
@@ -253,9 +139,9 @@ func RunFullScenario() (*SimulationReport, error) {
 		}
 	}
 
-	// Stage 2: Future reality stream born strictly after H_commit
-	canary1 := &evalvm.Exam{Name: "ep1-canary", Tokens: []uint32{0, 1, 2, 3, 0, 1}}
-	full1 := &evalvm.Exam{Name: "ep1-reality-stream", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
+	// Stage 2: Synthetic toy exam stream for Epoch 1 (distinct across Ep1/Ep2/Ep3)
+	canary1 := &evalvm.Exam{Name: "ep1-toy-canary", Tokens: []uint32{0, 1, 2, 3, 0, 1}}
+	full1 := &evalvm.Exam{Name: "ep1-toy-stream", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
 	if err := ep1.FinalizeFutureReality(ncrypto.DomainHash("future-blockhash", []byte("epoch-1")), canary1, full1); err != nil {
 		return nil, err
 	}
@@ -345,8 +231,8 @@ func RunFullScenario() (*SimulationReport, error) {
 		return nil, err
 	}
 
-	canary2 := &evalvm.Exam{Name: "ep2-canary", Tokens: []uint32{0, 1, 2, 3, 0, 1}}
-	full2 := &evalvm.Exam{Name: "ep2-reality-stream", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
+	canary2 := &evalvm.Exam{Name: "ep2-toy-canary", Tokens: []uint32{1, 2, 3, 0, 1, 2}}
+	full2 := &evalvm.Exam{Name: "ep2-toy-stream", Tokens: []uint32{1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1}}
 	if err := ep2.FinalizeFutureReality(ncrypto.DomainHash("future-blockhash", []byte("epoch-2")), canary2, full2); err != nil {
 		return nil, err
 	}
@@ -384,6 +270,7 @@ func RunFullScenario() (*SimulationReport, error) {
 
 	// =========================================================================
 	// EPOCH 3: Stagnation (No Breakthrough => Strictly 0 NOE Minted + Deflation)
+	//          Uses a distinct phase-shifted toy exam stream (not identical to Ep1)
 	// =========================================================================
 	ep3, err := protocol.NewEpochEngine(3, policy, ledger, currentBaseline)
 	if err != nil {
@@ -401,8 +288,8 @@ func RunFullScenario() (*SimulationReport, error) {
 		return nil, err
 	}
 
-	canary3 := &evalvm.Exam{Name: "ep3-canary", Tokens: []uint32{0, 1, 2, 3, 0, 1}}
-	full3 := &evalvm.Exam{Name: "ep3-reality-stream", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
+	canary3 := &evalvm.Exam{Name: "ep3-toy-canary", Tokens: []uint32{2, 3, 0, 1, 2, 3}}
+	full3 := &evalvm.Exam{Name: "ep3-toy-stream", Tokens: []uint32{2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
 	if err := ep3.FinalizeFutureReality(ncrypto.DomainHash("future-blockhash", []byte("epoch-3")), canary3, full3); err != nil {
 		return nil, err
 	}
@@ -439,10 +326,11 @@ func RunFullScenario() (*SimulationReport, error) {
 	return report, nil
 }
 
-// FormatSummary renders a clean human-readable audit report of the simulation.
+// FormatSummary renders a clean human-readable audit report of the regression scenario.
 func (r *SimulationReport) FormatSummary() string {
 	var sb strings.Builder
-	sb.WriteString("=== Noegesis (NOE) Phase 0 Closed-Loop Verification Report ===\n")
+	sb.WriteString("=== Noegesis (NOE) Deterministic 3-Epoch Regression Scenario Report ===\n")
+	sb.WriteString("Scope: Fixed toy-model (VocabSize=4) regression harness (NOT a game-theoretic equilibrium proof).\n")
 	sb.WriteString(fmt.Sprintf("Tier: %s | r_min_q16=%d | r_unit_q16=%d | Alpha=1/%d\n\n",
 		r.Policy.Tier.Name, r.Policy.RMinQ16, r.Policy.RUnitQ16, r.Policy.AlphaDenom))
 
