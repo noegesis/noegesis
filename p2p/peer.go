@@ -86,6 +86,7 @@ type PeerNode struct {
 	bftMu                  sync.Mutex
 	bft                    bftState
 	OnBlockApplied         func(*ledger.Block)                                                                      // Optional hook invoked after a remote block is verified & applied
+	OnTxDropped            func([]ledger.TxRejection)                                                               // Optional hook invoked when mempool txs are rejected or dropped
 	OnExamBundle           func(*miner.RealityBundle)                                                               // Optional hook invoked after a verified Layer 1 RealityBundle arrives
 	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
 	OnUpgradeSignal        func(UpgradeStatus)                                                                      // Optional hook invoked when peers signal a newer protocol version
@@ -1082,8 +1083,21 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			p.chainMu.Lock()
 			err = p.Chain.SubmitTx(tx)
+			curH := p.Chain.Height()
+			curEp := p.Chain.ActiveEpoch.Epoch
 			p.chainMu.Unlock()
 			if err != nil {
+				if cb := p.OnTxDropped; cb != nil {
+					cb([]ledger.TxRejection{{
+						TxID:   txID,
+						Type:   tx.Type,
+						Sender: tx.Sender,
+						Nonce:  tx.Nonce,
+						Height: curH + 1,
+						Epoch:  curEp,
+						Reason: err.Error(),
+					}})
+				}
 				continue
 			}
 			p.BroadcastTx(tx, pc)

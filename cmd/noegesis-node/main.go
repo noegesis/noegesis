@@ -366,10 +366,10 @@ func main() {
 		dn.Chain.Blocks[0].Hash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion)
 	if dn.Identity != nil && dn.Identity.LatticeKey != nil {
 		if dn.IdentityPath != "" {
-			fmt.Printf("Address   : %s | wallet=%s (0600)\n",
+			fmt.Printf("Node ID   : %s | P2P node wallet=%s (0600)\n",
 				dn.Identity.LatticeKey.Address.String(), dn.IdentityPath)
 		} else {
-			fmt.Printf("Address   : %s | ephemeral (pass -data-dir to persist 0600 wallet)\n",
+			fmt.Printf("Node ID   : %s | ephemeral P2P identity (pass -data-dir to persist 0600 wallet)\n",
 				dn.Identity.LatticeKey.Address.String())
 		}
 	}
@@ -391,8 +391,11 @@ func main() {
 		if dn.Chain.Validators != nil {
 			valCount = len(dn.Chain.Validators.Validators)
 		}
-		fmt.Printf("BFT Node  : validator=%s | committee=%d | auto_interval=%s | dynamic_bft=%v\n",
+		fmt.Printf("Validator : %s | BFT consensus signer (committee=%d, interval=%s, dynamic_bft=%v)\n",
 			dn.ValidatorKey.Address.String(), valCount, bftInterval.String(), *dynamicBFT)
+		if dn.Identity != nil && dn.Identity.LatticeKey != nil && dn.Identity.LatticeKey.Address != dn.ValidatorKey.Address {
+			fmt.Println("Identity  : Validator key (BFT blocks/votes) is separate from Node ID / Miner wallets; mining rewards accrue to the client wallet used with noegesis-wallet.")
+		}
 	} else if dn.Network.Mode != node.NetworkDevnet {
 		fmt.Fprintf(os.Stderr, "[WARNING] No BFT committee configured on %s — plain full nodes do NOT produce blocks; height stays at #%d until syncing with active BFT validators.\n",
 			dn.Network.Mode, dn.ChainHeight())
@@ -400,7 +403,7 @@ func main() {
 	fmt.Println("Studio UI : http://" + *addr + "/")
 	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")
 	fmt.Println("Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
-	fmt.Println("Signed TX : POST /api/tx/submit    (all user transactions client-signed via noegesis-wallet)")
+	fmt.Println("Signed TX : POST /api/tx/submit    | GET /api/tx?id=<hex> (client-signed via noegesis-wallet)")
 	fmt.Println("Exam API  : GET /api/exam/current  | GET /api/exam/bundle | GET /api/exam/formal")
 	fmt.Println("Next Steps:")
 	fmt.Println("  1. Check sync/peers : curl -s http://" + *addr + "/api/status")

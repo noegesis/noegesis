@@ -87,6 +87,20 @@ type Config struct {
 	AllowedHosts       []string          // Optional extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)
 }
 
+// TxStatusRecord exposes the operational lifecycle of a transaction seen by
+// this node via GET /api/tx?id=<hex> ("pending", "included", or "rejected").
+type TxStatusRecord struct {
+	TxID        string `json:"tx_id"`
+	Type        string `json:"type"`
+	Sender      string `json:"sender"`
+	Nonce       uint64 `json:"nonce"`
+	Status      string `json:"status"` // "pending", "included", "rejected"
+	Reason      string `json:"reason,omitempty"`
+	BlockHeight uint64 `json:"block_height,omitempty"`
+	BlockHash   string `json:"block_hash,omitempty"`
+	Epoch       uint64 `json:"epoch,omitempty"`
+}
+
 // DevnetNode runs a living Noegesis open-superintelligence node.
 type DevnetNode struct {
 	mu         sync.RWMutex
@@ -133,6 +147,10 @@ type DevnetNode struct {
 	// HTTP security policy (AGENTS.md §2.8: no wildcard CORS, DNS rebinding guard)
 	CORSOrigins  []string
 	AllowedHosts []string
+
+	// Operational transaction lifecycle tracker for GET /api/tx
+	txStatuses    map[ncrypto.Hash]*TxStatusRecord
+	txStatusOrder []ncrypto.Hash
 
 	BaseTime int64
 }
@@ -290,6 +308,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		Pending:       make(map[string]*PendingSubmission),
 		CORSOrigins:   append([]string(nil), cfg.CORSOrigins...),
 		AllowedHosts:  append([]string(nil), cfg.AllowedHosts...),
+		txStatuses:    make(map[ncrypto.Hash]*TxStatusRecord),
 		BaseTime:      time.Now().Unix(),
 		Lineage: []BrainGeneration{
 			{
@@ -329,8 +348,12 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	node.Chain = chain
 	node.Store = cas
 
-	// P0-1 security invariant: NEVER allow publicly derivable label-based validator
-	// seeds on testnet/mainnet unless explicitly opting into local demo mode.
+	// P0-2 security invariant: mainnet UNCONDITIONALLY forbids label-derived
+	// demo seeds and -allow-insecure-demo-seeds (zero flag bypass). Testnet
+	// rejects label seeds by default unless explicitly opting into local demo mode.
+	if netSpec.Mode == NetworkMainnet && (cfg.ValidatorSeed != "" || len(cfg.BFTCommitteeSeeds) > 0 || cfg.AllowInsecureDemoSeeds) {
+		return nil, errors.New("node: deterministic label validator seeds and -allow-insecure-demo-seeds are unconditionally forbidden on mainnet (cannot be overridden by any flag); generate 0600 wallets via `noegesis-wallet keygen` and use -validator-key + -bft-committee")
+	}
 	if netSpec.Mode != NetworkDevnet && (cfg.ValidatorSeed != "" || len(cfg.BFTCommitteeSeeds) > 0) {
 		if !cfg.AllowInsecureDemoSeeds {
 			return nil, fmt.Errorf("node: deterministic label validator seeds (-validator-seed / NOEGESIS_VALIDATOR_SEED / -bft-committee-seeds) are forbidden on %s because anyone can derive the private key from public labels; generate 0600 wallets via `noegesis-wallet keygen` and use -validator-key + -bft-committee (or pass -allow-insecure-demo-seeds strictly for local single-machine demos)", netSpec.Mode)
@@ -457,10 +480,16 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.mu.Lock()
 			defer node.mu.Unlock()
 			node.recordBlockExamLocked(blk)
+			node.recordBlockTxsLocked(blk)
 			if node.Disk != nil {
 				_ = node.Disk.AppendBlock(blk)
 			}
 			node.syncLineageLocked()
+		}
+		peer.OnTxDropped = func(dropped []ledger.TxRejection) {
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			node.recordDroppedTxsLocked("BFT/P2P", dropped)
 		}
 		// Seed P2P exam cache with any bundles restored from disk WAL before listening
 		for _, b := range node.ExamBundles {
@@ -720,6 +749,7 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 			return produced, err
 		}
 		n.recordBlockExamLocked(blk)
+		n.recordBlockTxsLocked(blk)
 		if newBundle != nil {
 			n.ExamBundles[epBefore] = newBundle
 			if n.Disk != nil {
@@ -786,13 +816,93 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 	}
 
 	if err := n.Chain.SubmitTx(tx); err != nil {
+		n.recordTxStatusLocked(tx.ID(), &TxStatusRecord{
+			TxID:   tx.ID().Hex(),
+			Type:   tx.Type.String(),
+			Sender: tx.Sender.String(),
+			Nonce:  tx.Nonce,
+			Status: "rejected",
+			Reason: err.Error(),
+			Epoch:  n.Chain.ActiveEpoch.Epoch,
+		})
+		fmt.Fprintf(os.Stderr, "[MEMPOOL] Rejected tx %s (%s, sender=%s, nonce=%d): %v\n",
+			tx.ID().Short(), tx.Type.String(), tx.Sender.Short(), tx.Nonce, err)
 		return 0, err
 	}
+	n.recordTxStatusLocked(tx.ID(), &TxStatusRecord{
+		TxID:   tx.ID().Hex(),
+		Type:   tx.Type.String(),
+		Sender: tx.Sender.String(),
+		Nonce:  tx.Nonce,
+		Status: "pending",
+		Epoch:  n.Chain.ActiveEpoch.Epoch,
+	})
 	memCount := len(n.Chain.Mempool)
 	if n.Peer != nil {
 		go n.Peer.BroadcastTx(tx, nil)
 	}
 	return memCount, nil
+}
+
+const maxTrackedTxStatuses = 1024
+
+func (n *DevnetNode) recordTxStatusLocked(id ncrypto.Hash, rec *TxStatusRecord) {
+	if n.txStatuses == nil {
+		n.txStatuses = make(map[ncrypto.Hash]*TxStatusRecord)
+	}
+	if _, exists := n.txStatuses[id]; !exists {
+		n.txStatusOrder = append(n.txStatusOrder, id)
+		if len(n.txStatusOrder) > maxTrackedTxStatuses {
+			evict := n.txStatusOrder[0]
+			n.txStatusOrder = n.txStatusOrder[1:]
+			delete(n.txStatuses, evict)
+		}
+	}
+	cp := *rec
+	n.txStatuses[id] = &cp
+}
+
+func (n *DevnetNode) recordBlockTxsLocked(blk *ledger.Block) {
+	if blk == nil {
+		return
+	}
+	blkHash := blk.Hash().Hex()
+	for _, tx := range blk.Txs {
+		n.recordTxStatusLocked(tx.ID(), &TxStatusRecord{
+			TxID:        tx.ID().Hex(),
+			Type:        tx.Type.String(),
+			Sender:      tx.Sender.String(),
+			Nonce:       tx.Nonce,
+			Status:      "included",
+			BlockHeight: blk.Header.Height,
+			BlockHash:   blkHash,
+			Epoch:       blk.Header.Epoch,
+		})
+	}
+	if len(n.Chain.LastDroppedTxs) > 0 {
+		n.recordDroppedTxsLocked("MEMPOOL", n.Chain.LastDroppedTxs)
+	}
+}
+
+func (n *DevnetNode) recordDroppedTxsLocked(tag string, dropped []ledger.TxRejection) {
+	for _, rej := range dropped {
+		// Never overwrite an already-included transaction status
+		if cur, ok := n.txStatuses[rej.TxID]; ok && cur.Status == "included" {
+			continue
+		}
+		n.recordTxStatusLocked(rej.TxID, &TxStatusRecord{
+			TxID:        rej.TxID.Hex(),
+			Type:        rej.Type.String(),
+			Sender:      rej.Sender.String(),
+			Nonce:       rej.Nonce,
+			Status:      "rejected",
+			Reason:      rej.Reason,
+			BlockHeight: rej.Height,
+			Epoch:       rej.Epoch,
+		})
+		fmt.Fprintf(os.Stderr, "[%s] Dropped/evicted tx %s (%s, sender=%s, nonce=%d, height=#%d, epoch=%d): %s\n",
+			tag, rej.TxID.Short(), rej.Type.String(), rej.Sender.Short(), rej.Nonce, rej.Height, rej.Epoch, rej.Reason)
+	}
 }
 
 func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPair {

@@ -500,7 +500,9 @@ def run_cli():
     ap.add_argument("--rounds", type=int, default=3, help="Number of autonomous RSI epochs to run")
     ap.add_argument("--max-train-bytes", type=int, default=14000, help="Max off-chain bytes per SGD round for fast pure-Python runs")
     ap.add_argument("--min-val-gain", type=float, default=0.02, help="Minimum held-out bpb gain before risking NOE bond")
-    ap.add_argument("--wait-timeout", type=float, default=20.0, help="Seconds to wait for BFT blocks to advance before failing")
+    ap.add_argument("--state-file", default=sdk.default_pending_state_path(), help="Path to persist pending reveal state (mode 0600)")
+    ap.add_argument("--resume", action="store_true", help="Resume a previously committed pending reveal from --state-file")
+    ap.add_argument("--wait-timeout", type=float, default=30.0, help="Seconds to wait for BFT blocks to advance before failing")
     ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
     args = ap.parse_args()
 
@@ -533,6 +535,27 @@ def run_cli():
         print(f"[WARNING] {init_st.get('sync_warning')}", file=sys.stderr)
     print(f"    Local split: train={len(train_bytes)} B | local-val={len(val_bytes)} B (post-cutoff exam remains unseen!)")
 
+    if args.resume:
+        pending = sdk.load_pending_reveal(args.state_file)
+        with open(pending["brain_path"], "rb") as bf:
+            noe_bytes = bf.read()
+        target_epoch = int(pending["epoch"])
+        print(f"\n[RSI Resume] Epoch {target_epoch} | commit_tx={pending['commit_tx_id'][:16]}... | brain={pending['brain_path']}")
+        if pending.get("commit_tx_id") and init_st.get("network") != "devnet":
+            sdk.wait_for_tx_included(base_url, pending["commit_tx_id"], wait_seconds=args.wait_timeout, label="commit")
+        sdk.wait_for_exam_available(base_url, target_epoch, int(pending["h_exam"]) + 1, wait_seconds=args.wait_timeout)
+        rev = sdk.submit_reveal(base_url, identity, noe_bytes, pending["nonce_hex"])
+        if init_st.get("network") != "devnet":
+            if rev.get("tx_id"):
+                sdk.wait_for_tx_included(base_url, rev["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
+            sdk.wait_for_epoch_finalize(base_url, target_epoch, int(pending["h_final"]), wait_seconds=args.wait_timeout)
+        sdk.clear_pending_reveal(args.state_file, pending)
+        st_after = sdk.http_json("GET", f"{base_url}/api/status")
+        bal_now = sdk.get_balance(base_url, address_hex=identity.get("address_hex", ""), account_name=identity.get("miner_name", ""))
+        print(f"    [On-Chain Verdict] Unseen Exam={rev['bits_per_byte']:.3f} bpb | Active Gen #{st_after['generation']} {st_after['baseline_name']} ({st_after['baseline_bits_per_byte']:.3f} bpb)")
+        print(f"    [Economics] Agent Balance={bal_now:.4f} NOE (+{bal_now - start_bal:.4f}) | Circulating={st_after['circulating_noe']:.2f} NOE")
+        return
+
     for r in range(1, args.rounds + 1):
         t0 = time.time()
         st = sdk.http_json("GET", f"{base_url}/api/status")
@@ -558,26 +581,51 @@ def run_cli():
             print(f"    [Self-Discipline] Gain {gain:.3f} < min {args.min_val_gain:.3f} bpb -> Skipping submission to protect NOE bond!")
             continue
 
+        # On live BFT networks, wait for an open Commit window BEFORE signing/submitting
+        # (prevents submitting an already-expired commitment after H_commit).
+        if st.get("network") != "devnet":
+            st = sdk.wait_for_commit_window(base_url, wait_seconds=args.wait_timeout)
+
         # Stage 1: Blind commit before H_commit (auto-select 0-NOE free slot vs standard NOE bond)
         nonce_hex = secrets.token_bytes(32).hex()
         c_res, mode_used = sdk.submit_commit(base_url, st, identity, arch_hash, weight_root, nonce_hex)
+        pending = sdk.save_pending_reveal(
+            args.state_file,
+            base_url=base_url,
+            identity=identity,
+            status=st,
+            commit_res=c_res,
+            mode_used=mode_used,
+            brain_name=name,
+            noe_bytes=noe_bytes,
+            arch_hash=arch_hash,
+            weight_root=weight_root,
+            nonce_hex=nonce_hex,
+        )
         if mode_used == "bootstrap_commit":
-            print(f"    [Free-Entry Micro-PoW] Admitted {c_res.get('miner_short')} with 0 NOE ({c_res.get('difficulty_bits')}-bit ticket, PowNonce={c_res.get('pow_nonce')})")
+            print(f"    [Free-Entry Micro-PoW] Admitted {c_res.get('miner_short')} with 0 NOE ({c_res.get('difficulty_bits')}-bit ticket, PowNonce={c_res.get('pow_nonce')}, tx={c_res.get('tx_id','')[:16]}...)")
         else:
             print(f"    [NOE-Bonded Commit] Admitted (tx={c_res['tx_id'][:16]}...)")
 
         sdk.maybe_auto_advance(base_url, st, args.auto_advance, st["h_exam"] + 1 - st["height"])
+        if st.get("network") != "devnet" and c_res.get("tx_id"):
+            inc_rec = sdk.wait_for_tx_included(base_url, c_res["tx_id"], wait_seconds=args.wait_timeout, label="commit")
+            print(f"    [On-Chain Commit] Confirmed in block #{inc_rec.get('block_height')} (resume state saved: {args.state_file})")
 
         # Stage 3: Wait for H_exam+1 availability before Reveal (fails non-zero if chain is stalled)
         sdk.wait_for_exam_available(base_url, st["epoch"], st["h_exam"] + 1, wait_seconds=args.wait_timeout)
 
         rev = sdk.submit_reveal(base_url, identity, noe_bytes, nonce_hex)
+        if st.get("network") != "devnet" and rev.get("tx_id"):
+            rev_inc = sdk.wait_for_tx_included(base_url, rev["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
+            print(f"    [On-Chain Reveal] Confirmed in block #{rev_inc.get('block_height')}")
 
         if args.auto_advance and st.get("network") == "devnet":
             st2 = sdk.http_json("GET", f"{base_url}/api/status")
             sdk.maybe_auto_advance(base_url, st2, args.auto_advance, st2["h_final"] - st2["height"])
         elif st.get("network") != "devnet":
             sdk.wait_for_epoch_finalize(base_url, st["epoch"], st["h_final"], wait_seconds=args.wait_timeout)
+        sdk.clear_pending_reveal(args.state_file, pending)
 
         st_after = sdk.http_json("GET", f"{base_url}/api/status")
         stor = sdk.http_json("GET", f"{base_url}/api/storage/stats")

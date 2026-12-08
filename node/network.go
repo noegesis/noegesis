@@ -53,10 +53,12 @@ func ResolveNetwork(mode string) (NetworkSpec, error) {
 		}, nil
 	case NetworkMainnet:
 		return NetworkSpec{
-			Mode:            NetworkMainnet,
-			NetworkID:       "noegesis-mainnet-1",
-			ZeroPremine:     true,
-			DefaultDNSSeeds: []string{"seed1.noegesis.com:9090", "seed2.noegesis.com:9090"},
+			Mode:        NetworkMainnet,
+			NetworkID:   "noegesis-mainnet-1",
+			ZeroPremine: true,
+			// DefaultDNSSeeds stays empty until official mainnet seed nodes are
+			// live and publicly verifiable; pass explicit -peers or -dns-seeds.
+			DefaultDNSSeeds: nil,
 			Schedule:        ledger.DefaultMainnetSchedule(),
 			ProposerKey:     "noegesis-mainnet-1/genesis-proposer",
 		}, nil

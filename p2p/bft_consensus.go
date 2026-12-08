@@ -331,9 +331,24 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		}
 
 		p.chainMu.RLock()
+		var dropped []ledger.TxRejection
 		var err error
-		cand, err = p.Chain.BuildCandidateBlockForRoundWithExam(kp, round, timestampUnix, examPayload)
+		cand, dropped, err = p.Chain.BuildCandidateBlockForRoundWithExamReport(kp, round, timestampUnix, examPayload)
 		p.chainMu.RUnlock()
+		if len(dropped) > 0 {
+			// Evict head-nonce or expired transactions that failed candidate execution
+			// so terminally invalid txs cannot stay jammed in the proposer's mempool.
+			p.chainMu.Lock()
+			for _, rej := range dropped {
+				if rej.Nonce <= p.Chain.Nonces[rej.Sender] {
+					p.Chain.EvictMempoolTx(rej.TxID)
+				}
+			}
+			p.chainMu.Unlock()
+			if cb := p.OnTxDropped; cb != nil {
+				cb(dropped)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

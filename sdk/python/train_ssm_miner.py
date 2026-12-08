@@ -278,7 +278,9 @@ def run_cli():
     ap.add_argument("--train", default="WHITEPAPER.md,README.md", help="Comma-separated off-chain training files")
     ap.add_argument("--name", default="PythonSSM-RecurrentResidual-v2", help="New evolved brain name")
     ap.add_argument("--state-dim", type=int, default=32, help="Recurrent state vector dimension")
-    ap.add_argument("--wait-timeout", type=float, default=20.0, help="Seconds to wait for BFT blocks to reach H_exam+1 before failing")
+    ap.add_argument("--state-file", default=sdk.default_pending_state_path(), help="Path to persist pending reveal state (mode 0600)")
+    ap.add_argument("--resume", action="store_true", help="Resume a previously committed pending reveal from --state-file")
+    ap.add_argument("--wait-timeout", type=float, default=30.0, help="Seconds to wait for BFT blocks to advance before failing")
     ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
     args = ap.parse_args()
 
@@ -294,6 +296,26 @@ def run_cli():
     )
     if status.get("isolated"):
         print(f"[WARNING] {status.get('sync_warning')}", file=sys.stderr)
+
+    if args.resume:
+        pending = sdk.load_pending_reveal(args.state_file)
+        with open(pending["brain_path"], "rb") as bf:
+            noe_bytes = bf.read()
+        target_epoch = int(pending["epoch"])
+        print(f"[RESUME] Loaded pending Epoch {target_epoch} commit (tx={pending['commit_tx_id'][:16]}..., brain={pending['brain_path']})")
+        if pending.get("commit_tx_id") and status.get("network") != "devnet":
+            sdk.wait_for_tx_included(base_url, pending["commit_tx_id"], wait_seconds=args.wait_timeout, label="commit")
+        exam = sdk.wait_for_exam_available(base_url, target_epoch, int(pending["h_exam"]) + 1, wait_seconds=args.wait_timeout)
+        print(f"[5/6] Post-cutoff unseen exam live! FullHash={exam['full_hash'][:16]}...")
+        r_res = sdk.submit_reveal(base_url, identity, noe_bytes, pending["nonce_hex"])
+        print(f"[6/6] Revealed .noe binary! Verified SPEC-001 Loss_int64={r_res['full_loss_int64']} ({r_res['bits_per_byte']:.3f} bpb)")
+        if status.get("network") != "devnet":
+            if r_res.get("tx_id"):
+                sdk.wait_for_tx_included(base_url, r_res["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
+            st_final = sdk.wait_for_epoch_finalize(base_url, target_epoch, int(pending["h_final"]), wait_seconds=args.wait_timeout)
+            sdk.clear_pending_reveal(args.state_file, pending)
+            print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+        return
 
     incumbent_noe = sdk.http_bytes(f"{base_url}/api/brain/download")
     inc_name, _, inc_tensors = sdk.decode_brain_noe(incumbent_noe)
@@ -349,15 +371,30 @@ def run_cli():
     noe_bytes, arch_hash, weight_root = sdk.encode_brain_noe(args.name, prog, tensors)
     print(f"      Compiled {args.name}.noe ({len(noe_bytes)/1024:.1f} KiB) in {time.time()-t0:.2f}s | ArchHash={arch_hash[:16]}...")
 
-    # Ensure we are in Commit window if --auto-advance (devnet-only)
+    # Ensure we are in an open Commit window (devnet auto-advance or BFT wait)
     if args.auto_advance and status["height"] >= status["h_commit"]:
         rem = status["h_final"] - status["height"]
         if sdk.maybe_auto_advance(base_url, status, args.auto_advance, rem):
             status = sdk.http_json("GET", f"{base_url}/api/status")
+    elif status.get("network") != "devnet":
+        status = sdk.wait_for_commit_window(base_url, wait_seconds=args.wait_timeout)
 
     # 3. Blind Commitment before H_commit (auto-selects bootstrap_commit on zero-premine testnet/mainnet)
     nonce_hex = secrets.token_bytes(32).hex()
     c_res, mode_used = sdk.submit_commit(base_url, status, identity, arch_hash, weight_root, nonce_hex)
+    pending = sdk.save_pending_reveal(
+        args.state_file,
+        base_url=base_url,
+        identity=identity,
+        status=status,
+        commit_res=c_res,
+        mode_used=mode_used,
+        brain_name=args.name,
+        noe_bytes=noe_bytes,
+        arch_hash=arch_hash,
+        weight_root=weight_root,
+        nonce_hex=nonce_hex,
+    )
     if mode_used == "bootstrap_commit":
         print(
             f"[4/6] Zero-NOE Free-Slot Commitment anchored in Epoch {status['epoch']} "
@@ -367,6 +404,9 @@ def run_cli():
         print(f"[4/6] Blind commitment anchored in Epoch {status['epoch']} (tx={c_res['tx_id'][:16]}...)")
 
     sdk.maybe_auto_advance(base_url, status, args.auto_advance, status["h_exam"] + 1 - status["height"])
+    if status.get("network") != "devnet" and c_res.get("tx_id"):
+        inc_rec = sdk.wait_for_tx_included(base_url, c_res["tx_id"], wait_seconds=args.wait_timeout, label="commit")
+        print(f"      Commit confirmed on-chain at block #{inc_rec.get('block_height')} (resume state saved: {args.state_file})")
 
     # 4. Wait for post-cutoff unseen exam (fails non-zero if chain is stalled)
     exam = sdk.wait_for_exam_available(base_url, status["epoch"], status["h_exam"] + 1, wait_seconds=args.wait_timeout)
@@ -379,10 +419,15 @@ def run_cli():
     if args.auto_advance and status.get("network") == "devnet":
         st2 = sdk.http_json("GET", f"{base_url}/api/status")
         if sdk.maybe_auto_advance(base_url, st2, args.auto_advance, st2["h_final"] - st2["height"]):
+            sdk.clear_pending_reveal(args.state_file, pending)
             st_final = sdk.http_json("GET", f"{base_url}/api/status")
             print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
     elif status.get("network") != "devnet":
+        if r_res.get("tx_id"):
+            rev_inc = sdk.wait_for_tx_included(base_url, r_res["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
+            print(f"      Reveal confirmed on-chain at block #{rev_inc.get('block_height')}")
         st_final = sdk.wait_for_epoch_finalize(base_url, status["epoch"], status["h_final"], wait_seconds=args.wait_timeout)
+        sdk.clear_pending_reveal(args.state_file, pending)
         print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
 
 

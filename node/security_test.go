@@ -204,3 +204,190 @@ func TestP0SecurityCrossOriginCSRFAndCustodialSigningBlocked(t *testing.T) {
 		t.Fatalf("expected 200 for legitimate client-signed TxBootstrapCommit, got %d (%s)", recGood.Code, recGood.Body.String())
 	}
 }
+
+// TestP0MainnetUnconditionallyForbidsDemoSeedsAndSeparatesIdentity verifies:
+//  1. Mainnet unconditionally rejects label validator seeds & -allow-insecure-demo-seeds.
+//  2. Mainnet has empty DefaultDNSSeeds until live seeds exist.
+//  3. Validator nodes expose distinct node_address and validator_address in /api/status.
+func TestP0MainnetUnconditionallyForbidsDemoSeedsAndSeparatesIdentity(t *testing.T) {
+	mainSpec, err := ResolveNetwork(NetworkMainnet)
+	if err != nil {
+		t.Fatalf("ResolveNetwork(mainnet): %v", err)
+	}
+	if len(mainSpec.DefaultDNSSeeds) != 0 {
+		t.Fatalf("mainnet DefaultDNSSeeds must be empty before seed deployment, got %v", mainSpec.DefaultDNSSeeds)
+	}
+
+	cases := []Config{
+		{Network: NetworkMainnet, ValidatorSeed: "x", AllowInsecureDemoSeeds: true},
+		{Network: NetworkMainnet, BFTCommitteeSeeds: []string{"x"}, AllowInsecureDemoSeeds: true},
+		{Network: NetworkMainnet, AllowInsecureDemoSeeds: true},
+	}
+	for i, cfg := range cases {
+		if _, err := NewDevnetNodeWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "unconditionally forbidden on mainnet") {
+			t.Fatalf("case %d: expected mainnet to unconditionally reject demo seeds, got err=%v", i, err)
+		}
+	}
+
+	// Testnet local demo with -allow-insecure-demo-seeds exposes distinct validator_address vs node_address.
+	tn, err := NewDevnetNodeWithConfig(Config{
+		Network:                NetworkTestnet,
+		DataDir:                t.TempDir(),
+		ValidatorSeed:          "demo-val-1",
+		BFTCommitteeSeeds:      []string{"demo-val-1", "demo-val-2", "demo-val-3"},
+		AllowInsecureDemoSeeds: true,
+	})
+	if err != nil {
+		t.Fatalf("init testnet demo validator: %v", err)
+	}
+	defer tn.Close()
+
+	rec := httptest.NewRecorder()
+	tn.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/status: %d %s", rec.Code, rec.Body.String())
+	}
+	var st StatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.ValidatorAddress == "" || st.NodeAddress == "" {
+		t.Fatalf("expected both validator_address and node_address in /api/status, got %+v", st)
+	}
+	if st.ValidatorAddress == st.NodeAddress {
+		t.Fatalf("expected distinct validator_address and node_address when using separate validator key")
+	}
+}
+
+// TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI verifies:
+//  1. Valid TxBootstrapCommit transitions pending -> included via GET /api/tx?id=...
+//  2. Out-of-window TxBootstrapCommit after H_commit is rejected immediately with reason in GET /api/tx?id=...
+//  3. A stale mempool tx crossing H_commit is evicted during ApplyBlock (zero zombie mempool txs).
+func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
+	tn, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkTestnet,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tn.Close()
+	tn.BaseTime = 1770000000
+
+	h := tn.Handler()
+	mkBootTx := func(kp *ncrypto.KeyPair, ep uint64, nonce uint64, tag string) *ledger.Tx {
+		archH := ncrypto.DomainHash("arch", []byte(tag))
+		weightR := ncrypto.DomainHash("weight", []byte(tag))
+		nHash := ncrypto.DomainHash("nonce", []byte(tag))
+		tier := tn.Chain.Policy.Tier.TierID
+		diff, _, err := tn.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(tn.Chain.BootstrapDifficultyBits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+			MinerAddr:  kp.Address,
+			Tier:       tier,
+			Epoch:      ep,
+			ArchHash:   archH,
+			WeightRoot: weightR,
+			Nonce:      nHash,
+		})
+		ticket := protocol.MineGenesisTicket(kp.Address, ep, tier, ch, diff)
+		sc, err := ncrypto.SignCommitment(kp, tier, ep, 0, ch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := ledger.NewBootstrapCommitTx(kp, sc, &ticket, 0, nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+
+	submit := func(tx *ledger.Tx) *httptest.ResponseRecorder {
+		raw, err := p2p.EncodeTx(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]string{"tx_base64": base64.StdEncoding.EncodeToString(raw)})
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090/api/tx/submit", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	getTx := func(id string) TxStatusRecord {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/tx?id="+id, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/tx?id=%s failed: %d %s", id, rec.Code, rec.Body.String())
+		}
+		var out TxStatusRecord
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// 1. Valid in-window commit -> pending -> included
+	kp1, _ := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("m1", []byte("1")))
+	tx1 := mkBootTx(kp1, 1, 0, "valid-ep1")
+	if rec := submit(tx1); rec.Code != http.StatusOK {
+		t.Fatalf("submit valid tx1: %d %s", rec.Code, rec.Body.String())
+	}
+	if st := getTx(tx1.ID().Hex()); st.Status != "pending" {
+		t.Fatalf("expected tx1 status=pending, got %+v", st)
+	}
+	if _, err := tn.ProduceBlocks(1); err != nil {
+		t.Fatal(err)
+	}
+	if st := getTx(tx1.ID().Hex()); st.Status != "included" || st.BlockHeight != 1 {
+		t.Fatalf("expected tx1 status=included at height 1, got %+v", st)
+	}
+
+	// 2. Advance past H_commit (blocks 2..3 -> height=3 == H_commit; next block is 4 > H_commit)
+	if _, err := tn.ProduceBlocks(2); err != nil {
+		t.Fatal(err)
+	}
+	kp2, _ := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("m2", []byte("2")))
+	lateTx := mkBootTx(kp2, 1, 0, "late-ep1")
+	if rec := submit(lateTx); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting late commit after H_commit, got %d %s", rec.Code, rec.Body.String())
+	}
+	if len(tn.Chain.Mempool) != 0 {
+		t.Fatalf("late commit leaked into mempool: len=%d", len(tn.Chain.Mempool))
+	}
+	if st := getTx(lateTx.ID().Hex()); st.Status != "rejected" || !strings.Contains(st.Reason, "closed") {
+		t.Fatalf("expected rejected tx status with window-closed reason, got %+v", st)
+	}
+
+	// 3. Adversarial ApplyBlock mempool eviction: simulate a stale commit already in mempool crossing H_commit
+	follower, err := NewDevnetNodeWithConfig(Config{Network: NetworkTestnet, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer follower.Close()
+	// Replay blocks 1..2 on follower (height=2), then put kp2's Epoch 1 commit into follower mempool
+	for i := 1; i <= 2; i++ {
+		if err := follower.Chain.ApplyBlock(tn.Chain.Blocks[i]); err != nil {
+			t.Fatalf("follower apply block %d: %v", i, err)
+		}
+	}
+	if err := follower.Chain.SubmitTx(lateTx); err != nil {
+		t.Fatalf("follower admit tx at height 2 (< H_commit=3): %v", err)
+	}
+	if len(follower.Chain.Mempool) != 1 {
+		t.Fatalf("expected 1 mempool tx before H_commit")
+	}
+	// Block 3 (H_commit) does NOT include lateTx -> next block is #4 > H_commit -> ApplyBlock MUST evict lateTx!
+	if err := follower.Chain.ApplyBlock(tn.Chain.Blocks[3]); err != nil {
+		t.Fatalf("follower apply block 3: %v", err)
+	}
+	if len(follower.Chain.Mempool) != 0 {
+		t.Fatalf("zombie mempool tx was NOT evicted after H_commit: len=%d", len(follower.Chain.Mempool))
+	}
+	if len(follower.Chain.LastDroppedTxs) != 1 || follower.Chain.LastDroppedTxs[0].TxID != lateTx.ID() {
+		t.Fatalf("expected LastDroppedTxs to record evicted lateTx, got %+v", follower.Chain.LastDroppedTxs)
+	}
+}

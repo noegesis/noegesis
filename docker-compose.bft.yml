@@ -4,13 +4,33 @@
 #   This Compose file uses deterministic public seed labels (-allow-insecure-demo-seeds)
 #   strictly for zero-setup local testing and CI verification. Anyone can derive the
 #   private keys from these public labels. NEVER use this file or -validator-seed on a
-#   public testnet or mainnet! For real deployments, generate 0600 wallets via
+#   public testnet or mainnet! Mainnet unconditionally rejects label seeds (even with
+#   -allow-insecure-demo-seeds). For real deployments, generate 0600 wallets via
 #   `noegesis-wallet keygen` and mount `-validator-key` + `-bft-committee`.
 #
+# Identity Separation:
+#   - Validator Identity (`validator_address` in /api/status): signs BFT blocks & votes
+#     using NOEGESIS_VALIDATOR_SEED (or -validator-key in production).
+#   - Node Identity (`node_address` in /api/status): persisted at /data/node-identity.json
+#     for P2P peer identity.
+#   - Miner / Client Wallet: generated locally with `noegesis-wallet keygen`; signs all
+#     TxBootstrapCommit/TxCommit/TxReveal locally and receives minted NOE rewards.
+#
 # Usage (requires Docker):
-#   docker compose -f docker-compose.bft.yml up --build -d
-#   curl -s http://127.0.0.1:8090/api/validators | python3 -m json.tool
-#   curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
+#   1. Start 3-validator BFT cluster (blocks finalize every ~2s):
+#        docker compose -f docker-compose.bft.yml up --build -d
+#   2. Verify validators & advancing block height:
+#        curl -s http://127.0.0.1:8090/api/validators | python3 -m json.tool
+#        curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
+#   3. Generate a local 0600 ML-DSA-65 miner wallet (never sends keys over HTTP):
+#        go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/wallet.json
+#   4. Run end-to-end 0-NOE mining (auto-waits for Commit window -> H_exam+1 -> Reveal -> Mint):
+#        python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --wallet ~/.noegesis/wallet.json --rounds 1
+#      (If interrupted after commit, resume reveal without losing your slot:
+#        python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --wallet ~/.noegesis/wallet.json --resume)
+#   5. Inspect transaction status (pending / included / rejected) & minted balance:
+#        curl -s http://127.0.0.1:8090/api/tx | python3 -m json.tool
+#        go run ./cmd/noegesis-wallet balance -node http://127.0.0.1:8090 -wallet ~/.noegesis/wallet.json
 
 services:
   val-1:

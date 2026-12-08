@@ -26,6 +26,19 @@ type EquivocationKey struct {
 	Height   uint64
 }
 
+// TxRejection records why a mempool transaction was dropped during block
+// proposal or evicted during block application (operational telemetry; not part
+// of consensus StateRoot).
+type TxRejection struct {
+	TxID   ncrypto.Hash
+	Type   TxType
+	Sender ncrypto.Address
+	Nonce  uint64
+	Height uint64
+	Epoch  uint64
+	Reason string
+}
+
 // Chain couples Noegesis's Fast Layer post-quantum blockchain with the Slow Layer
 // seven-stage evolutionary EpochEngine. All state transitions are pure functions
 // of block data (zero I/O, zero callbacks, zero wall clock).
@@ -46,6 +59,7 @@ type Chain struct {
 	Nonces                  map[ncrypto.Address]uint64
 	Blocks                  []*Block
 	Mempool                 []*Tx
+	LastDroppedTxs          []TxRejection // Non-consensus operational log of txs dropped/evicted on the last block
 	ActiveEpoch             *protocol.EpochEngine
 	EpochHistory            []*protocol.EpochSummary
 	DAStore                 *storage.CASStore
@@ -305,10 +319,61 @@ func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
 	c.TotalProposerFees += tip
 }
 
-// SubmitTx verifies ML-DSA-65 authentication and admits a transaction to the mempool,
-// deduplicating identical transaction IDs across multi-peer P2P gossip.
-func (c *Chain) SubmitTx(tx *Tx) error {
+// CheckTxMempoolEligibility verifies ML-DSA-65 authentication plus current
+// nonce and active epoch window eligibility so expired or out-of-window
+// commitments/reveals/challenges are rejected immediately instead of lingering
+// in the mempool.
+func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	if err := VerifyTx(tx); err != nil {
+		return err
+	}
+	if tx.Nonce < c.Nonces[tx.Sender] {
+		return fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, c.Nonces[tx.Sender])
+	}
+	nextHeight := c.Height() + 1
+	epoch := c.ActiveEpoch.Epoch
+	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
+
+	switch tx.Type {
+	case TxCommit, TxBootstrapCommit:
+		if tx.Commitment.Epoch != epoch {
+			return fmt.Errorf("%w: commitment epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Commitment.Epoch, epoch)
+		}
+		if nextHeight > hCommit {
+			return fmt.Errorf("%w: commit window for epoch %d closed at H_commit=%d (next block #%d); wait for epoch %d (height #%d)",
+				ErrTxWindowClosed, epoch, hCommit, nextHeight, epoch+1, hFinal)
+		}
+		if _, dup := c.ActiveEpoch.Candidates[tx.Sender]; dup {
+			return protocol.ErrDuplicateCommitment
+		}
+		if tx.Type == TxBootstrapCommit && c.ActiveEpoch.FreeSlotsUsed >= protocol.MaxFreeEntrySlotsPerEpoch {
+			return protocol.ErrFreeSlotsExhausted
+		}
+	case TxReveal:
+		if tx.Reveal.Epoch != epoch {
+			return fmt.Errorf("%w: reveal epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Reveal.Epoch, epoch)
+		}
+		if nextHeight <= hExam || nextHeight > hReveal {
+			return fmt.Errorf("%w: reveal for epoch %d at next block #%d outside (%d, %d]",
+				ErrTxWindowClosed, epoch, nextHeight, hExam, hReveal)
+		}
+	case TxChallenge:
+		if tx.ChallengeEpoch != epoch {
+			return fmt.Errorf("%w: challenge epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.ChallengeEpoch, epoch)
+		}
+		if nextHeight <= hReveal || nextHeight > hFinal {
+			return fmt.Errorf("%w: challenge for epoch %d at next block #%d outside (%d, %d]",
+				ErrTxWindowClosed, epoch, nextHeight, hReveal, hFinal)
+		}
+	}
+	return nil
+}
+
+// SubmitTx verifies ML-DSA-65 authentication and current epoch/window eligibility
+// before admitting a transaction to the mempool, deduplicating identical
+// transaction IDs across multi-peer P2P gossip.
+func (c *Chain) SubmitTx(tx *Tx) error {
+	if err := c.CheckTxMempoolEligibility(tx); err != nil {
 		return err
 	}
 	id := tx.ID()
@@ -399,11 +464,22 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 
 	pending := c.Mempool
 	c.Mempool = nil
+	c.LastDroppedTxs = nil
 
 	var included []*Tx
 	for _, tx := range pending {
 		if err := c.applyTx(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
-			// Invalid/out-of-window transactions are deterministically dropped without halting the chain
+			// Invalid/out-of-window transactions are deterministically dropped without halting the chain;
+			// record the exact reason in LastDroppedTxs for operational logging & /api/tx visibility.
+			c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
+				TxID:   tx.ID(),
+				Type:   tx.Type,
+				Sender: tx.Sender,
+				Nonce:  tx.Nonce,
+				Height: nextHeight,
+				Epoch:  epoch,
+				Reason: err.Error(),
+			})
 			continue
 		}
 		included = append(included, tx)
@@ -644,15 +720,36 @@ func (c *Chain) BuildCandidateBlockForRound(proposer *ncrypto.KeyPair, round uin
 // BuildCandidateBlockForRoundWithExam constructs and signs a candidate BFT block
 // attaching examPayload when Height+1 == H_exam+1.
 func (c *Chain) BuildCandidateBlockForRoundWithExam(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
+	blk, _, err := c.BuildCandidateBlockForRoundWithExamReport(proposer, round, timestampUnix, examPayload)
+	return blk, err
+}
+
+// BuildCandidateBlockForRoundWithExamReport constructs and signs a candidate BFT
+// block on an isolated dry-run clone and also returns any mempool transactions
+// dropped during block construction so callers can log and evict them cleanly.
+func (c *Chain) BuildCandidateBlockForRoundWithExamReport(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, []TxRejection, error) {
 	if c.Validators != nil {
 		nextHeight := c.Height() + 1
 		expected := c.Validators.ProposerForRound(nextHeight, round, c.Tip().Hash())
 		if proposer.Address != expected.Address {
-			return nil, fmt.Errorf("%w: round %d got %s, scheduled %s", ErrUnexpectedProposer, round, proposer.Address.Short(), expected.Address.Short())
+			return nil, nil, fmt.Errorf("%w: round %d got %s, scheduled %s", ErrUnexpectedProposer, round, proposer.Address.Short(), expected.Address.Short())
 		}
 	}
 	dry := c.CloneForProposal()
-	return dry.produceBlockForRound(proposer, round, timestampUnix, examPayload)
+	blk, err := dry.produceBlockForRound(proposer, round, timestampUnix, examPayload)
+	return blk, dry.LastDroppedTxs, err
+}
+
+// EvictMempoolTx removes a specific transaction ID from the local mempool when
+// it is known to be terminally invalid (e.g. failed at head nonce during proposal).
+func (c *Chain) EvictMempoolTx(txID ncrypto.Hash) bool {
+	for i, tx := range c.Mempool {
+		if tx.ID() == txID {
+			c.Mempool = append(c.Mempool[:i], c.Mempool[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // VerifyCandidateBlock independently validates a proposed BFT block (prior to QC
@@ -800,18 +897,32 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 
 	c.Blocks = append(c.Blocks, blk)
-	// Prune transactions included in blk (or superseded by higher sender nonces) from local mempool
+	c.LastDroppedTxs = nil
+	// Prune transactions included in blk, superseded by higher sender nonces, or
+	// permanently expired past their epoch/phase window so dead txs never jam the mempool.
 	if len(c.Mempool) > 0 {
 		includedIDs := make(map[ncrypto.Hash]struct{}, len(blk.Txs))
 		for _, tx := range blk.Txs {
 			includedIDs[tx.ID()] = struct{}{}
 		}
+		nextH := c.Height() + 1
+		activeEp := c.ActiveEpoch.Epoch
+		_, hC, _, hR, hF := c.Schedule.Bounds(activeEp)
 		kept := c.Mempool[:0]
 		for _, tx := range c.Mempool {
 			if _, done := includedIDs[tx.ID()]; done {
 				continue
 			}
-			if tx.Nonce < c.Nonces[tx.Sender] {
+			if reason := c.mempoolEvictionReason(tx, nextH, activeEp, hC, hR, hF); reason != "" {
+				c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
+					TxID:   tx.ID(),
+					Type:   tx.Type,
+					Sender: tx.Sender,
+					Nonce:  tx.Nonce,
+					Height: expectedHeight,
+					Epoch:  activeEp,
+					Reason: reason,
+				})
 				continue
 			}
 			kept = append(kept, tx)
@@ -826,6 +937,57 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 
 	return nil
+}
+
+func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, hReveal, hFinal uint64) string {
+	if tx.Nonce < c.Nonces[tx.Sender] {
+		return fmt.Sprintf("%s: tx nonce %d < account next nonce %d", ErrInvalidNonce.Error(), tx.Nonce, c.Nonces[tx.Sender])
+	}
+	switch tx.Type {
+	case TxCommit, TxBootstrapCommit:
+		if tx.Commitment == nil {
+			return ErrInvalidTxPayload.Error()
+		}
+		if tx.Commitment.Epoch < activeEpoch {
+			return fmt.Sprintf("%s: commitment epoch %d < active epoch %d (expired)", protocol.ErrEpochMismatch.Error(), tx.Commitment.Epoch, activeEpoch)
+		}
+		if tx.Commitment.Epoch == activeEpoch && nextHeight > hCommit {
+			return fmt.Sprintf("%s: commit window for epoch %d closed at H_commit=%d (next block #%d)", ErrTxWindowClosed.Error(), activeEpoch, hCommit, nextHeight)
+		}
+		if tx.Commitment.Epoch == activeEpoch {
+			if _, dup := c.ActiveEpoch.Candidates[tx.Sender]; dup {
+				return protocol.ErrDuplicateCommitment.Error()
+			}
+			if tx.Type == TxBootstrapCommit && c.ActiveEpoch.FreeSlotsUsed >= protocol.MaxFreeEntrySlotsPerEpoch {
+				return protocol.ErrFreeSlotsExhausted.Error()
+			}
+		}
+	case TxReveal:
+		if tx.Reveal == nil {
+			return ErrInvalidTxPayload.Error()
+		}
+		if tx.Reveal.Epoch < activeEpoch {
+			return fmt.Sprintf("%s: reveal epoch %d < active epoch %d (expired)", protocol.ErrEpochMismatch.Error(), tx.Reveal.Epoch, activeEpoch)
+		}
+		if tx.Reveal.Epoch == activeEpoch && nextHeight > hReveal {
+			return fmt.Sprintf("%s: reveal window for epoch %d closed at H_reveal=%d (next block #%d)", ErrTxWindowClosed.Error(), activeEpoch, hReveal, nextHeight)
+		}
+	case TxChallenge:
+		if tx.ChallengeEpoch < activeEpoch {
+			return fmt.Sprintf("%s: challenge epoch %d < active epoch %d (expired)", protocol.ErrEpochMismatch.Error(), tx.ChallengeEpoch, activeEpoch)
+		}
+		if tx.ChallengeEpoch == activeEpoch && nextHeight > hFinal {
+			return fmt.Sprintf("%s: challenge window for epoch %d closed at H_final=%d (next block #%d)", ErrTxWindowClosed.Error(), activeEpoch, hFinal, nextHeight)
+		}
+	case TxEquivocationEvidence:
+		if tx.Evidence != nil {
+			offender := tx.Evidence.VoteA.ValidatorAddr
+			if c.SlashedEquivocations[EquivocationKey{Offender: offender, Height: tx.Evidence.Height}] {
+				return ErrDuplicateEvidence.Error()
+			}
+		}
+	}
+	return ""
 }
 
 func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, hExam, hReveal, hFinal uint64) error {

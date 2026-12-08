@@ -65,6 +65,8 @@ type StatusResponse struct {
 	StorageBytes        uint64             `json:"storage_bytes"`
 	NodeAddress         string             `json:"node_address,omitempty"`
 	NodeAddressHex      string             `json:"node_address_hex,omitempty"`
+	ValidatorAddress    string             `json:"validator_address,omitempty"`
+	ValidatorAddressHex string             `json:"validator_address_hex,omitempty"`
 	IdentityFile        string             `json:"identity_file,omitempty"`
 	DataDir             string             `json:"data_dir,omitempty"`
 	P2PAddr             string             `json:"p2p_addr,omitempty"`
@@ -136,8 +138,9 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/models", n.handleOpenAIModels)
 	mux.HandleFunc("POST /v1/chat/completions", n.handleOpenAIChatCompletions)
 
-	// Client-signed post-quantum transaction broadcast (works on ALL networks: devnet/testnet/mainnet; zero node-hosted user accounts)
+	// Client-signed post-quantum transaction broadcast & status lookup (works on ALL networks: devnet/testnet/mainnet; zero node-hosted user accounts)
 	mux.HandleFunc("POST /api/tx/submit", n.handleSubmitSignedTx)
+	mux.HandleFunc("GET /api/tx", n.handleTxStatus)
 
 	// Fast-layer controls & devnet-only shortcut endpoints
 	mux.HandleFunc("POST /api/block/produce", n.handleProduceBlock)
@@ -333,10 +336,14 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	peers := n.PeerCount()
 	isolated, syncWarn := n.isolationStatusLocked(peers)
-	var nodeAddr, nodeAddrHex string
+	var nodeAddr, nodeAddrHex, valAddr, valAddrHex string
 	if n.Identity != nil && n.Identity.LatticeKey != nil {
 		nodeAddr = n.Identity.LatticeKey.Address.String()
 		nodeAddrHex = n.Identity.LatticeKey.Address.Hex()
+	}
+	if n.ValidatorKey != nil {
+		valAddr = n.ValidatorKey.Address.String()
+		valAddrHex = n.ValidatorKey.Address.Hex()
 	}
 	writeJSON(w, http.StatusOK, StatusResponse{
 		Network:             n.Network.Mode,
@@ -380,6 +387,8 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		StorageBytes:        n.Store.TotalBytes(),
 		NodeAddress:         nodeAddr,
 		NodeAddressHex:      nodeAddrHex,
+		ValidatorAddress:    valAddr,
+		ValidatorAddressHex: valAddrHex,
 		IdentityFile:        n.IdentityPath,
 		DataDir:             func() string { if n.Disk != nil { return n.Disk.Dir }; return "" }(),
 		P2PAddr:             n.P2PAddr(),
@@ -1068,6 +1077,84 @@ func (n *DevnetNode) handleSubmitSignedTx(w http.ResponseWriter, r *http.Request
 		"sender":        tx.Sender.String(),
 		"nonce":         tx.Nonce,
 		"mempool_count": memCount,
+	})
+}
+
+// handleTxStatus reports the operational lifecycle of a transaction (?id=<64-hex>)
+// or summarizes pending mempool and recent tracked transactions when id is omitted.
+func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
+	idHex := strings.TrimSpace(r.URL.Query().Get("id"))
+
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	if idHex != "" {
+		txID, err := decodeHash32(idHex)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("id: %w", err))
+			return
+		}
+		if rec, ok := n.txStatuses[txID]; ok {
+			writeJSON(w, http.StatusOK, rec)
+			return
+		}
+		// Fallback scan: check live mempool and recent blocks in case tx arrived via P2P or WAL replay
+		for _, tx := range n.Chain.Mempool {
+			if tx.ID() == txID {
+				writeJSON(w, http.StatusOK, TxStatusRecord{
+					TxID:   txID.Hex(),
+					Type:   tx.Type.String(),
+					Sender: tx.Sender.String(),
+					Nonce:  tx.Nonce,
+					Status: "pending",
+					Epoch:  n.Chain.ActiveEpoch.Epoch,
+				})
+				return
+			}
+		}
+		for i := len(n.Chain.Blocks) - 1; i >= 0; i-- {
+			blk := n.Chain.Blocks[i]
+			for _, tx := range blk.Txs {
+				if tx.ID() == txID {
+					writeJSON(w, http.StatusOK, TxStatusRecord{
+						TxID:        txID.Hex(),
+						Type:        tx.Type.String(),
+						Sender:      tx.Sender.String(),
+						Nonce:       tx.Nonce,
+						Status:      "included",
+						BlockHeight: blk.Header.Height,
+						BlockHash:   blk.Hash().Hex(),
+						Epoch:       blk.Header.Epoch,
+					})
+					return
+				}
+			}
+		}
+		writeErr(w, http.StatusNotFound, fmt.Errorf("transaction %s not found", idHex))
+		return
+	}
+
+	pending := make([]TxStatusRecord, 0, len(n.Chain.Mempool))
+	for _, tx := range n.Chain.Mempool {
+		pending = append(pending, TxStatusRecord{
+			TxID:   tx.ID().Hex(),
+			Type:   tx.Type.String(),
+			Sender: tx.Sender.String(),
+			Nonce:  tx.Nonce,
+			Status: "pending",
+			Epoch:  n.Chain.ActiveEpoch.Epoch,
+		})
+	}
+	recent := make([]TxStatusRecord, 0, 50)
+	for i := len(n.txStatusOrder) - 1; i >= 0 && len(recent) < 50; i-- {
+		if rec, ok := n.txStatuses[n.txStatusOrder[i]]; ok {
+			recent = append(recent, *rec)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mempool_count": len(pending),
+		"pending":       pending,
+		"recent":        recent,
 	})
 }
 
