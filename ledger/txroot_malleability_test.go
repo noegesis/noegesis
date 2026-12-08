@@ -19,15 +19,15 @@ func TestTxRootMalleabilityDefeated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tx0, err := NewTransferTx(alice, bob.Address, 1_000, 100, 0)
+	tx0, err := NewTransferTx(alice, bob.Address, 1_000, 1_000, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx1, err := NewTransferTx(alice, bob.Address, 2_000, 100, 1)
+	tx1, err := NewTransferTx(alice, bob.Address, 2_000, 1_000, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx2, err := NewTransferTx(alice, bob.Address, 3_000, 100, 2)
+	tx2, err := NewTransferTx(alice, bob.Address, 3_000, 1_000, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

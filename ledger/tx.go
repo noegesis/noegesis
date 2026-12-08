@@ -96,6 +96,9 @@ var (
 	ErrFreeSlotBanned           = errors.New("ledger: address is in free-slot fraud cooldown")
 	ErrMempoolFull              = errors.New("ledger: mempool capacity exceeded")
 	ErrSenderMempoolFull        = errors.New("ledger: per-sender mempool limit exceeded")
+	ErrFeeTooLow                = errors.New("ledger: transaction fee below mempool minimum")
+	ErrReplacementUnderpriced   = errors.New("ledger: replacement transaction fee bump below RBF minimum")
+	ErrBlockTooLarge            = errors.New("ledger: block exceeds maximum transaction count or byte size")
 )
 
 // EquivocationReporterBps caps the equivocation reporter bounty at 10% (90% burned).

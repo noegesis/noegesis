@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sort"
 	"sync"
 	"time"
@@ -129,15 +130,47 @@ func (pc *peerConn) allowGetBlocks(now time.Time) bool {
 	return true
 }
 
+// rateLimitIPKey normalizes a remote IP address for per-IP connection limits
+// and ban tracking: IPv4 (and IPv4-mapped IPv6) addresses are keyed verbatim,
+// while IPv6 addresses are aggregated by their /64 prefix so a single /64
+// allocation cannot bypass per-IP limits by cycling interface identifiers.
+func rateLimitIPKey(rawIP string) string {
+	addr, err := netip.ParseAddr(rawIP)
+	if err != nil {
+		return rawIP
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
 func remoteIPFromConn(conn net.Conn) string {
 	if conn == nil || conn.RemoteAddr() == nil {
 		return ""
 	}
 	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
 	if err != nil {
-		return conn.RemoteAddr().String()
+		return rateLimitIPKey(conn.RemoteAddr().String())
 	}
-	return host
+	return rateLimitIPKey(host)
+}
+
+// isObjectiveInvalidTxError returns true ONLY when err reflects objective
+// cryptographic or structural invalidity (bad signature, address mismatch,
+// malformed payload, or invalid equivocation evidence). State/nonce/window/fee/
+// mempool-capacity races return false so honest peers relaying raced txs are
+// never penalized or banned (P0 #4).
+func isObjectiveInvalidTxError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ledger.ErrNilTx) ||
+		errors.Is(err, ledger.ErrInvalidTxPayload) ||
+		errors.Is(err, ledger.ErrInvalidEvidence) ||
+		errors.Is(err, ncrypto.ErrAddressMismatch) ||
+		errors.Is(err, ncrypto.ErrInvalidSignature)
 }
 
 // UpgradeStatus summarizes decentralized upgrade signals observed from connected
@@ -1198,28 +1231,45 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 				continue
 			}
-			// Prefetch cached Layer 1 RealityBundles on the same FIFO TCP stream BEFORE
-			// sending blocks so catching-up peers hold the exact canonical ExamRoot
-			// before ApplyBlock reaches H_exam.
-			for _, b := range p.snapshotExamBundles(MaxExamBundlesPerSync) {
-				if wb, err := toWireExamBundle(b); err == nil {
-					_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: wb})
-				}
-			}
+			// P0 #4: Validate requested block range FIRST before sending anything,
+			// and send cached exam bundles ONLY for epochs covered by the requested range.
 			p.chainMu.RLock()
-			var toSend []*ledger.Block
 			tipH := p.Chain.Height()
-			if req.FromHeight > 0 && req.FromHeight <= tipH {
-				endH := tipH
-				if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
-					endH = maxEnd
-				}
-				toSend = make([]*ledger.Block, 0, endH-req.FromHeight+1)
-				for h := req.FromHeight; h <= endH; h++ {
-					toSend = append(toSend, p.Chain.Blocks[h])
+			if req.FromHeight == 0 || req.FromHeight > tipH {
+				p.chainMu.RUnlock()
+				continue
+			}
+			endH := tipH
+			if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
+				endH = maxEnd
+			}
+			toSend := make([]*ledger.Block, 0, endH-req.FromHeight+1)
+			epochSet := make(map[uint64]struct{})
+			var reqEpochs []uint64
+			for h := req.FromHeight; h <= endH; h++ {
+				blk := p.Chain.Blocks[h]
+				toSend = append(toSend, blk)
+				if _, seenEp := epochSet[blk.Header.Epoch]; !seenEp {
+					epochSet[blk.Header.Epoch] = struct{}{}
+					reqEpochs = append(reqEpochs, blk.Header.Epoch)
 				}
 			}
 			p.chainMu.RUnlock()
+
+			sort.Slice(reqEpochs, func(i, j int) bool { return reqEpochs[i] < reqEpochs[j] })
+			sentBundles := 0
+			var zeroHash ncrypto.Hash
+			for _, ep := range reqEpochs {
+				if sentBundles >= MaxExamBundlesPerSync {
+					break
+				}
+				if b, ok := p.GetExamBundle(ep, zeroHash); ok {
+					if wb, err := toWireExamBundle(b); err == nil {
+						_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: wb})
+						sentBundles++
+					}
+				}
+			}
 			for _, blk := range toSend {
 				if wb, err := toWireBlock(blk); err == nil {
 					_ = pc.send(MsgBlock, wb)
@@ -1466,8 +1516,10 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 			txID := tx.ID()
+			// P0 #4: Check read-only seenTx first; ONLY mark seen AFTER SubmitTx succeeds
+			// so rejected/raced txs cannot poison the dedup cache before valid admission.
 			p.seenTxMu.Lock()
-			already := !p.seenTx.Add(txID)
+			already := p.seenTx.Has(txID)
 			p.seenTxMu.Unlock()
 			if already {
 				continue
@@ -1489,12 +1541,21 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 						Reason: err.Error(),
 					}})
 				}
-				if p.penalizePeer(pc, 20) {
-					return
+				// P0 #4: Penalize peer ONLY on objective cryptographic/structural invalidity,
+				// never on state/nonce/window/balance/fee/mempool-capacity races!
+				if isObjectiveInvalidTxError(err) {
+					if p.penalizePeer(pc, 20) {
+						return
+					}
 				}
 				continue
 			}
-			p.BroadcastTx(tx, pc)
+			p.seenTxMu.Lock()
+			newlySeen := p.seenTx.Add(txID)
+			p.seenTxMu.Unlock()
+			if newlySeen {
+				p.BroadcastTx(tx, pc)
+			}
 		}
 	}
 }

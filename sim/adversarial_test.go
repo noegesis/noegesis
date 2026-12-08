@@ -313,8 +313,8 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 	if err := chain.SubmitTx(tx1); err != nil {
 		t.Fatal(err)
 	}
-	if err := chain.SubmitTx(tx2); err != nil {
-		t.Fatal(err)
+	if err := chain.SubmitTx(tx2); !errors.Is(err, ledger.ErrReplacementUnderpriced) {
+		t.Fatalf("expected ErrReplacementUnderpriced for same-nonce same-fee replay, got %v", err)
 	}
 	blk1, err := chain.ProduceBlock(proposer, 1001)
 	if err != nil {

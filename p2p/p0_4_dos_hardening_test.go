@@ -1,0 +1,266 @@
+package p2p
+
+import (
+	"bytes"
+	"encoding/gob"
+	"net"
+	"testing"
+	"time"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/internal/testfixtures"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/protocol"
+)
+
+// TestP0_4TxSeenOnlyAfterAdmissionAndHonestRaceNoBan verifies P0 #4 P2P hardening:
+//  1. Relaying validly signed transactions that fail mempool admission due to
+//     state races (e.g. insufficient balance or stale/future nonce) MUST NOT
+//     penalize or ban the relaying peer, AND MUST NOT mark txID in seenTx.
+//  2. Once the sender's state becomes eligible, re-sending the exact same txID
+//     is admitted cleanly (proving seenTx was not poisoned before admission).
+//  3. Relaying objectively invalid txs (tampered ML-DSA signature) STILL penalizes
+//     and bans the malicious peer.
+func TestP0_4TxSeenOnlyAfterAdmissionAndHonestRaceNoBan(t *testing.T) {
+	proposer := p2pSecKey(t, "p04-p2p-prop")
+	alice := p2pSecKey(t, "p04-p2p-alice")
+	bob := p2pSecKey(t, "p04-p2p-bob")
+	charlie := p2pSecKey(t, "p04-p2p-charlie")
+
+	ch, err := ledger.NewChain(
+		ledger.DefaultTestnetSchedule(),
+		protocol.DefaultEdgePolicy(),
+		proposer,
+		map[ncrypto.Address]uint64{
+			alice.Address: 100 * protocol.NoetsPerNOE,
+		},
+		testfixtures.NewGenesisUniformBrain(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := NewPeerNode("p04-target", ch)
+	node.BanThreshold = 60 // Would ban after 3 penalties of 20
+	if err := node.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	// Connect an honest peer and send 6 validly-signed txs from bob (balance=0 -> ErrInsufficientFunds race)
+	// plus a future-nonce tx from alice that exceeds MaxNonceGap. None of these are objective invalidity!
+	conn, err := net.DialTimeout("tcp", node.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := completeClientHello(conn, "honest-relayer"); err != nil {
+		t.Fatal(err)
+	}
+
+	bobTx, err := ledger.NewTransferTx(bob, charlie.Address, 1*protocol.NoetsPerNOE, 1_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wBobTx, err := toWireTx(bobTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		if err := writeFrame(conn, MsgTx, TxMsg{Tx: wBobTx}); err != nil {
+			t.Fatalf("write raced tx %d: %v", i, err)
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	// Honest peer MUST NOT be banned (0 penalties for state race)!
+	if node.BannedCount() != 0 {
+		t.Fatalf("honest peer was banned on state-raced valid txs: banned=%d", node.BannedCount())
+	}
+	// bobTx MUST NOT have been poisoned into seenTx prior to admission!
+	node.seenTxMu.Lock()
+	poisoned := node.seenTx.Has(bobTx.ID())
+	node.seenTxMu.Unlock()
+	if poisoned {
+		t.Fatalf("rejected tx was prematurely marked in seenTx before mempool admission")
+	}
+
+	// Now fund bob via alice -> bob transfer block, then re-send the EXACT SAME bobTx over TCP!
+	fundTx, err := ledger.NewTransferTx(alice, bob.Address, 10*protocol.NoetsPerNOE, 1_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.chainMu.Lock()
+	if err := node.Chain.SubmitTx(fundTx); err != nil {
+		node.chainMu.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := node.Chain.ProduceBlock(proposer, 1_800_000_001); err != nil {
+		node.chainMu.Unlock()
+		t.Fatal(err)
+	}
+	node.chainMu.Unlock()
+
+	if err := writeFrame(conn, MsgTx, TxMsg{Tx: wBobTx}); err != nil {
+		t.Fatalf("re-send bobTx after funding: %v", err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		node.chainMu.RLock()
+		defer node.chainMu.RUnlock()
+		return node.Chain.PendingMempoolCount() == 1
+	}, "previously raced bobTx admitted cleanly once sender funded")
+
+	// Objective invalidity: tampered ML-DSA signature MUST penalize and ban!
+	forgedTx, err := ledger.NewTransferTx(alice, charlie.Address, 1*protocol.NoetsPerNOE, 1_000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedTx.Signature[0] ^= 0xFF
+	wForged, err := toWireTx(forgedTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		_ = writeFrame(conn, MsgTx, TxMsg{Tx: wForged})
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return node.BannedCount() >= 1
+	}, "peer sending objectively invalid signatures gets banned")
+}
+
+// TestP0_4GetBlocksValidatesRangeBeforeExamBundles verifies that MsgGetBlocks:
+//  1. Rejects out-of-range FromHeight (0 or > tip) BEFORE sending any exam bundles.
+//  2. Sends exam bundles ONLY for epochs actually spanned by the requested blocks.
+func TestP0_4GetBlocksValidatesRangeBeforeExamBundles(t *testing.T) {
+	proposer := p2pSecKey(t, "p04-gb-prop")
+	ch, err := ledger.NewChain(
+		ledger.DefaultTestnetSchedule(),
+		protocol.DefaultEdgePolicy(),
+		proposer,
+		nil,
+		testfixtures.NewGenesisUniformBrain(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ch.ProduceBlock(proposer, 1_800_000_001); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ch.ProduceBlock(proposer, 1_800_000_002); err != nil {
+		t.Fatal(err)
+	}
+
+	node := NewPeerNode("p04-gb-srv", ch)
+	// Seed valid cached exam bundles for epochs 1, 2, 3 (only epoch 1 is on chain heights 1..2).
+	for ep := uint64(1); ep <= 3; ep++ {
+		bh := ncrypto.DomainHash("test/p04-gb", []byte{byte(ep)})
+		var arts []miner.RealityArtifact
+		sources := []string{"arxiv", "github", "ietf-rfc"}
+		for si, src := range sources {
+			for i := 0; i < 6; i++ {
+				arts = append(arts, miner.RealityArtifact{
+					Source:        src,
+					ID:            src + "-" + string(rune('a'+i)),
+					PublishedUnix: 1_800_000_100 + int64(si*100+i),
+					Content:       []byte("Deterministic post-cutoff scientific prose from " + src + " entry #" + string(rune('0'+i)) + " epoch " + string(rune('0'+ep)) + " verifying range-gated GetBlocks exam bundle delivery."),
+				})
+			}
+		}
+		pol := miner.DefaultRealityPolicy(1_800_000_000, 1_800_001_000, 64, 512)
+		b, err := miner.AssembleLayer1RealityBundle(ep, bh, arts, pol)
+		if err != nil {
+			t.Fatalf("AssembleLayer1RealityBundle ep %d: %v", ep, err)
+		}
+		if _, err := node.PutExamBundle(b); err != nil {
+			t.Fatalf("PutExamBundle ep %d: %v", ep, err)
+		}
+	}
+
+	if err := node.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	conn, err := net.DialTimeout("tcp", node.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := completeClientHello(conn, "p04-gb-client"); err != nil {
+		t.Fatal(err)
+	}
+	// Drain initial server MsgGetPeers / MsgGetExamBundle sent right after Hello.
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	for {
+		if _, _, err := readFrame(conn); err != nil {
+			break
+		}
+	}
+
+	// 1. Out-of-range GetBlocks (FromHeight=0 and FromHeight=999) MUST send ZERO frames!
+	if err := writeFrame(conn, MsgGetBlocks, GetBlocksMsg{FromHeight: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(conn, MsgGetBlocks, GetBlocksMsg{FromHeight: 999}); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if mt, _, err := readFrame(conn); err == nil {
+		t.Fatalf("out-of-range GetBlocks must not send any frame, got msgType=0x%02x", mt)
+	}
+
+	// 2. Valid range GetBlocks(FromHeight=1) MUST send ONLY epoch 1's exam bundle + blocks 1..2!
+	if err := writeFrame(conn, MsgGetBlocks, GetBlocksMsg{FromHeight: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var gotBundleEpochs []uint64
+	var gotBlockHeights []uint64
+	_ = conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+	for len(gotBlockHeights) < 2 {
+		mt, payload, err := readFrame(conn)
+		if err != nil {
+			t.Fatalf("read response frame: %v (bundles=%v blocks=%v)", err, gotBundleEpochs, gotBlockHeights)
+		}
+		switch mt {
+		case MsgExamBundle:
+			var em ExamBundleMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&em); err != nil {
+				t.Fatal(err)
+			}
+			if em.Bundle != nil {
+				gotBundleEpochs = append(gotBundleEpochs, em.Bundle.Epoch)
+			}
+		case MsgBlock:
+			var wb WireBlock
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&wb); err != nil {
+				t.Fatal(err)
+			}
+			gotBlockHeights = append(gotBlockHeights, wb.Header.Height)
+		}
+	}
+	if len(gotBundleEpochs) != 1 || gotBundleEpochs[0] != 1 {
+		t.Fatalf("expected ONLY epoch 1 exam bundle for heights 1..2, got epochs %v", gotBundleEpochs)
+	}
+	if len(gotBlockHeights) != 2 || gotBlockHeights[0] != 1 || gotBlockHeights[1] != 2 {
+		t.Fatalf("expected blocks [1, 2], got %v", gotBlockHeights)
+	}
+}
+
+// TestP0_4IPv6Slash64Aggregation verifies that per-IP rate limiting and bans
+// aggregate IPv6 addresses by /64 prefix while preserving exact IPv4 keys.
+func TestP0_4IPv6Slash64Aggregation(t *testing.T) {
+	k1 := rateLimitIPKey("2001:db8:abcd:0001::1")
+	k2 := rateLimitIPKey("2001:db8:abcd:0001:ffff:1234:5678:9abc")
+	kOther := rateLimitIPKey("2001:db8:abcd:0002::1")
+	if k1 != "2001:db8:abcd:1::/64" || k1 != k2 {
+		t.Fatalf("IPv6 addresses in same /64 must share key: k1=%q k2=%q", k1, k2)
+	}
+	if kOther == k1 || kOther != "2001:db8:abcd:2::/64" {
+		t.Fatalf("IPv6 addresses in distinct /64 must differ: kOther=%q", kOther)
+	}
+	v4 := rateLimitIPKey("198.51.100.7")
+	v4Mapped := rateLimitIPKey("::ffff:198.51.100.7")
+	if v4 != "198.51.100.7" || v4Mapped != v4 {
+		t.Fatalf("IPv4 and IPv4-mapped IPv6 must normalize identically: v4=%q mapped=%q", v4, v4Mapped)
+	}
+}

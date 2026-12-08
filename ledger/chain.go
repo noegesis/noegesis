@@ -39,14 +39,6 @@ type TxRejection struct {
 	Reason string
 }
 
-// Mempool DoS-protection bounds (default values used when Chain.MaxMempoolSize
-// or Chain.MaxMempoolPerSender are zero).
-const (
-	DefaultMaxMempoolSize      = 4096
-	DefaultMaxMempoolPerSender = 64
-	DefaultMaxNonceGap         = 64
-)
-
 // Chain couples Noegesis's Fast Layer post-quantum blockchain with the Slow Layer
 // seven-stage evolutionary EpochEngine. All state transitions are pure functions
 // of block data (zero I/O, zero callbacks, zero wall clock).
@@ -67,11 +59,18 @@ type Chain struct {
 	Ledger                  *protocol.Ledger
 	Nonces                  map[ncrypto.Address]uint64
 	Blocks                  []*Block
-	Mempool                 []*Tx
-	mempoolIDs              map[ncrypto.Hash]struct{} // O(1) mempool dedup index
-	MaxMempoolSize          int                       // Global mempool tx cap (0 = DefaultMaxMempoolSize)
-	MaxMempoolPerSender     int                       // Per-sender mempool tx cap (0 = DefaultMaxMempoolPerSender)
-	LastDroppedTxs          []TxRejection             // Non-consensus operational log of txs dropped/evicted on the last block
+	Mempool                 []*Tx                           // Synchronized read view of pendingMempool + queuedMempool
+	pendingMempool          []*Tx                           // Executable (contiguous-nonce) mempool queue
+	queuedMempool           []*Tx                           // Non-executable (future-nonce) mempool queue with height TTL
+	mempoolQueuedAt         map[ncrypto.Hash]uint64         // Chain height at which each queued tx entered queuedMempool
+	mempoolIDs              map[ncrypto.Hash]struct{}       // O(1) mempool dedup index
+	MaxMempoolSize          int                             // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxQueuedMempoolSize    int                             // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
+	MaxMempoolPerSender     int                             // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
+	MaxQueuedPerSender      int                             // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
+	MinMempoolFeeNoets      uint64                          // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
+	QueuedTxLifetimeBlocks  uint64                          // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
+	LastDroppedTxs          []TxRejection                   // Non-consensus operational log of txs dropped/evicted on the last block
 	ActiveEpoch             *protocol.EpochEngine
 	EpochHistory            []*protocol.EpochSummary
 	DAStore                 *storage.CASStore
@@ -147,6 +146,7 @@ func NewChainWithCommittee(
 		FreeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
+		mempoolQueuedAt:         make(map[ncrypto.Hash]uint64),
 		mempoolIDs:              make(map[ncrypto.Hash]struct{}),
 		ActiveEpoch:             ep1,
 		BootstrapDifficultyBits: DefaultBootstrapDifficultyBits,
@@ -407,6 +407,9 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	if tx.Nonce > expectedNonce+DefaultMaxNonceGap {
 		return fmt.Errorf("%w: tx nonce %d exceeds max future gap (%d + %d)", ErrInvalidNonce, tx.Nonce, expectedNonce, DefaultMaxNonceGap)
 	}
+	if !c.isZeroFeeExempt(tx) && tx.Fee < c.minMempoolFee() {
+		return fmt.Errorf("%w: fee %d < min %d", ErrFeeTooLow, tx.Fee, c.minMempoolFee())
+	}
 	bal := c.Ledger.Balances[tx.Sender]
 	if bal < tx.Fee {
 		return ErrInsufficientFunds
@@ -477,52 +480,6 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 				ErrTxWindowClosed, epoch, nextHeight, hReveal, hFinal)
 		}
 	}
-	return nil
-}
-
-func (c *Chain) rebuildMempoolIndex() {
-	c.mempoolIDs = make(map[ncrypto.Hash]struct{}, len(c.Mempool))
-	for _, tx := range c.Mempool {
-		c.mempoolIDs[tx.ID()] = struct{}{}
-	}
-}
-
-// SubmitTx verifies ML-DSA-65 authentication, nonce/balance/window eligibility,
-// and global/per-sender mempool caps before admitting a transaction with O(1)
-// transaction-ID deduplication.
-func (c *Chain) SubmitTx(tx *Tx) error {
-	if err := c.CheckTxMempoolEligibility(tx); err != nil {
-		return err
-	}
-	if c.mempoolIDs == nil {
-		c.rebuildMempoolIndex()
-	}
-	id := tx.ID()
-	if _, exists := c.mempoolIDs[id]; exists {
-		return nil
-	}
-	maxTotal := c.MaxMempoolSize
-	if maxTotal <= 0 {
-		maxTotal = DefaultMaxMempoolSize
-	}
-	if len(c.Mempool) >= maxTotal {
-		return fmt.Errorf("%w: %d/%d", ErrMempoolFull, len(c.Mempool), maxTotal)
-	}
-	maxPerSender := c.MaxMempoolPerSender
-	if maxPerSender <= 0 {
-		maxPerSender = DefaultMaxMempoolPerSender
-	}
-	senderCount := 0
-	for _, existing := range c.Mempool {
-		if existing.Sender == tx.Sender {
-			senderCount++
-			if senderCount >= maxPerSender {
-				return fmt.Errorf("%w: sender %s has %d/%d pending txs", ErrSenderMempoolFull, tx.Sender.Short(), senderCount, maxPerSender)
-			}
-		}
-	}
-	c.Mempool = append(c.Mempool, tx)
-	c.mempoolIDs[id] = struct{}{}
 	return nil
 }
 
@@ -626,42 +583,28 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		return nil, fmt.Errorf("%w: unexpected exam payload at height %d (only allowed at H_exam+1=%d)", ErrExamPayloadInvalid, nextHeight, hExam+1)
 	}
 
-	pending := append([]*Tx(nil), c.Mempool...)
-	// Deterministically sort pending transactions by (Sender, Nonce) while preserving
-	// FIFO arrival order for conflicting same-(Sender, Nonce) transactions so
-	// out-of-order nonce arrivals execute in order and first-seen wins conflicts.
-	sort.SliceStable(pending, func(i, j int) bool {
-		if cmp := bytes.Compare(pending[i].Sender[:], pending[j].Sender[:]); cmp != 0 {
-			return cmp < 0
-		}
-		return pending[i].Nonce < pending[j].Nonce
-	})
+	// Pack executable pending transactions in descending fee/byte order while
+	// strictly preserving per-sender ascending nonce order and enforcing per-block
+	// tx-count (MaxBlockTxs) and byte-size (MaxBlockTxBytes <= MaxFrameBytes/2) caps.
+	ordered := c.selectPendingForBlock()
 	c.LastDroppedTxs = nil
 
 	var included []*Tx
-	var kept []*Tx
-	for _, tx := range pending {
+	includedIDs := make(map[ncrypto.Hash]struct{}, len(ordered))
+	var blockTxBytes uint64
+	for _, tx := range ordered {
+		if len(included) >= MaxBlockTxs {
+			break
+		}
+		txBytes := EstimateTxBytes(tx)
+		if blockTxBytes+txBytes > MaxBlockTxBytes {
+			continue
+		}
 		expectedNonce := c.Nonces[tx.Sender]
 		if tx.Nonce > expectedNonce {
-			// Retain future-nonce transactions in the mempool unless expired by epoch/window.
-			if reason := c.mempoolEvictionReason(tx, nextHeight+1, epoch, hCommit, hReveal, hFinal); reason != "" {
-				c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
-					TxID:   tx.ID(),
-					Type:   tx.Type,
-					Sender: tx.Sender,
-					Nonce:  tx.Nonce,
-					Height: nextHeight,
-					Epoch:  epoch,
-					Reason: reason,
-				})
-				continue
-			}
-			kept = append(kept, tx)
 			continue
 		}
 		if err := c.applyTx(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
-			// Invalid/out-of-window transactions at or below head nonce are deterministically
-			// dropped without halting the chain; record exact reason in LastDroppedTxs.
 			c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
 				TxID:   tx.ID(),
 				Type:   tx.Type,
@@ -671,12 +614,14 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 				Epoch:  epoch,
 				Reason: err.Error(),
 			})
+			c.EvictMempoolTx(tx.ID())
 			continue
 		}
 		included = append(included, tx)
+		includedIDs[tx.ID()] = struct{}{}
+		blockTxBytes += txBytes
 	}
-	c.Mempool = kept
-	c.rebuildMempoolIndex()
+	c.pruneMempoolAfterBlock(includedIDs, nextHeight)
 
 	// Release matured validator unbonding entries AFTER block transactions so
 	// equivocation evidence arriving on the unlock block still slashes the offender.
@@ -901,6 +846,9 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.Nonces = dry.Nonces
 	c.Blocks = dry.Blocks
 	c.Mempool = dry.Mempool
+	c.pendingMempool = dry.pendingMempool
+	c.queuedMempool = dry.queuedMempool
+	c.mempoolQueuedAt = dry.mempoolQueuedAt
 	c.mempoolIDs = dry.mempoolIDs
 	c.LastDroppedTxs = dry.LastDroppedTxs
 	c.ActiveEpoch = dry.ActiveEpoch
@@ -937,7 +885,15 @@ func (c *Chain) CloneForProposal() *Chain {
 		clonedFreeSlotBans[k] = v
 	}
 	clonedUnbonding := append([]UnbondingEntry(nil), c.UnbondingQueue...)
-	clonedMempool := append([]*Tx(nil), c.Mempool...)
+	clonedPending := append([]*Tx(nil), c.pendingMempool...)
+	clonedQueued := append([]*Tx(nil), c.queuedMempool...)
+	clonedQueuedAt := make(map[ncrypto.Hash]uint64, len(c.mempoolQueuedAt))
+	for k, v := range c.mempoolQueuedAt {
+		clonedQueuedAt[k] = v
+	}
+	clonedMempool := make([]*Tx, 0, len(clonedPending)+len(clonedQueued))
+	clonedMempool = append(clonedMempool, clonedPending...)
+	clonedMempool = append(clonedMempool, clonedQueued...)
 	clonedMemIDs := make(map[ncrypto.Hash]struct{}, len(clonedMempool))
 	for _, tx := range clonedMempool {
 		clonedMemIDs[tx.ID()] = struct{}{}
@@ -968,9 +924,16 @@ func (c *Chain) CloneForProposal() *Chain {
 		Nonces:                  clonedNonces,
 		Blocks:                  append([]*Block(nil), c.Blocks...),
 		Mempool:                 clonedMempool,
+		pendingMempool:          clonedPending,
+		queuedMempool:           clonedQueued,
+		mempoolQueuedAt:         clonedQueuedAt,
 		mempoolIDs:              clonedMemIDs,
 		MaxMempoolSize:          c.MaxMempoolSize,
+		MaxQueuedMempoolSize:    c.MaxQueuedMempoolSize,
 		MaxMempoolPerSender:     c.MaxMempoolPerSender,
+		MaxQueuedPerSender:      c.MaxQueuedPerSender,
+		MinMempoolFeeNoets:      c.MinMempoolFeeNoets,
+		QueuedTxLifetimeBlocks:  c.QueuedTxLifetimeBlocks,
 		ActiveEpoch:             clonedEpoch,
 		EpochHistory:            append([]*protocol.EpochSummary(nil), c.EpochHistory...),
 		DAStore:                 dryStore,
@@ -1015,21 +978,6 @@ func (c *Chain) BuildCandidateBlockForRoundWithExamReport(proposer *ncrypto.KeyP
 	dry := c.CloneForProposal()
 	blk, err := dry.produceBlockForRoundInPlace(proposer, round, timestampUnix, examPayload)
 	return blk, dry.LastDroppedTxs, err
-}
-
-// EvictMempoolTx removes a specific transaction ID from the local mempool when
-// it is known to be terminally invalid (e.g. failed at head nonce during proposal).
-func (c *Chain) EvictMempoolTx(txID ncrypto.Hash) bool {
-	for i, tx := range c.Mempool {
-		if tx.ID() == txID {
-			c.Mempool = append(c.Mempool[:i], c.Mempool[i+1:]...)
-			if c.mempoolIDs != nil {
-				delete(c.mempoolIDs, txID)
-			}
-			return true
-		}
-	}
-	return false
 }
 
 // VerifyCandidateBlock independently validates a proposed BFT block (prior to QC
@@ -1077,6 +1025,16 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 	if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
 		return fmt.Errorf("%w: tx root mismatch", ErrInvalidBlock)
+	}
+	if len(blk.Txs) > MaxBlockTxs {
+		return fmt.Errorf("%w: %d txs > MaxBlockTxs %d", ErrBlockTooLarge, len(blk.Txs), MaxBlockTxs)
+	}
+	var blockTxBytes uint64
+	for _, tx := range blk.Txs {
+		blockTxBytes += EstimateTxBytes(tx)
+		if blockTxBytes > MaxBlockTxBytes {
+			return fmt.Errorf("%w: tx bytes %d > MaxBlockTxBytes %d", ErrBlockTooLarge, blockTxBytes, MaxBlockTxBytes)
+		}
 	}
 	if c.Validators != nil {
 		if blk.Header.Round > MaxBFTRound {
@@ -1225,37 +1183,12 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 
 	c.Blocks = append(c.Blocks, blk)
 	c.LastDroppedTxs = nil
-	// Prune transactions included in blk, superseded by higher sender nonces, or
-	// permanently expired past their epoch/phase window so dead txs never jam the mempool.
-	if len(c.Mempool) > 0 {
+	if len(c.pendingMempool) > 0 || len(c.queuedMempool) > 0 {
 		includedIDs := make(map[ncrypto.Hash]struct{}, len(blk.Txs))
 		for _, tx := range blk.Txs {
 			includedIDs[tx.ID()] = struct{}{}
 		}
-		nextH := c.Height() + 1
-		activeEp := c.ActiveEpoch.Epoch
-		_, hC, _, hR, hF := c.Schedule.Bounds(activeEp)
-		kept := c.Mempool[:0]
-		for _, tx := range c.Mempool {
-			if _, done := includedIDs[tx.ID()]; done {
-				continue
-			}
-			if reason := c.mempoolEvictionReason(tx, nextH, activeEp, hC, hR, hF); reason != "" {
-				c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
-					TxID:   tx.ID(),
-					Type:   tx.Type,
-					Sender: tx.Sender,
-					Nonce:  tx.Nonce,
-					Height: expectedHeight,
-					Epoch:  activeEp,
-					Reason: reason,
-				})
-				continue
-			}
-			kept = append(kept, tx)
-		}
-		c.Mempool = kept
-		c.rebuildMempoolIndex()
+		c.pruneMempoolAfterBlock(includedIDs, expectedHeight)
 	}
 	c.ValidatorSetAtHeight[expectedHeight] = c.Validators
 	if c.AutoSyncValidators && nextValidators != nil {
@@ -1611,6 +1544,7 @@ func (c *Chain) VerifyChain() error {
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
 		Blocks:                  []*Block{c.Blocks[0]},
+		mempoolQueuedAt:         make(map[ncrypto.Hash]uint64),
 		mempoolIDs:              make(map[ncrypto.Hash]struct{}),
 		ActiveEpoch:             ep1,
 		BootstrapDifficultyBits: c.BootstrapDifficultyBits,
