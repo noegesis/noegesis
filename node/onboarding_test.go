@@ -84,8 +84,6 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		{"/api/block/produce", `{"count":1}`},
 		{"/api/miner/train_epoch", `{"miner":"Alice","arch":"unigram"}`},
 		{"/api/tx/transfer", `{"from":"Alice","to":"VerifierBob","amount_noe":1}`},
-		{"/api/bounties/create", `{"sponsor":"VerifierBob","title":"x","mode":"compression","reward_noe":10,"exam_text":"hello"}`},
-		{"/api/bounties/settle", `{"id":1}`},
 		{"/api/validator/stake", `{"account":"Alice","amount_noe":100}`},
 		{"/api/validator/unstake", `{"account":"Alice","amount_noe":100}`},
 	}

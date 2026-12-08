@@ -13,7 +13,6 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/miner"
-	"github.com/noegesis/noegesis/protocol"
 )
 
 func postJSON(t *testing.T, url string, body any) map[string]any {
@@ -166,28 +165,29 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatalf("expected live Merkle DAS chunk proof verified=true, got %+v", proof)
 	}
 
-	// 7. Verify Layer 3 NOE Market Bounty API (Create Commit-Escrow -> Reveal & Settle -> Payout & Conservation)
-	createdB := postJSON(t, srv.URL+"/api/bounties/create", map[string]any{
-		"sponsor":             "VerifierBob",
-		"title":               "Layer 3 Domain Compression Bounty",
-		"mode":                "compression",
-		"reward_noe":          75.0,
-		"max_loss_micro_nats": 4_500_000,
-		"exam_text":           "Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.",
-	})
-	settledB := postJSON(t, srv.URL+"/api/bounties/settle", map[string]any{
-		"id": createdB["id"],
-	})
-	if settledB["status"].(string) != string(protocol.BountyPaid) || settledB["winner"].(string) == "" {
-		t.Fatalf("expected Layer 3 bounty to settle & pay out, got %+v", settledB)
+	// 7. Phase A1 invariant: off-consensus bounty mutation endpoints MUST be removed
+	// even on devnet so chain.Ledger is never mutated outside applyTx/applyBlock.
+	stateBefore := dn.Chain.ComputeStateRoot()
+	for _, ep := range []string{"/api/bounties/create", "/api/bounties/settle"} {
+		resp, err := http.Post(srv.URL+ep, "application/json", bytes.NewBufferString(`{"sponsor":"VerifierBob","id":1}`))
+		if err != nil {
+			t.Fatalf("POST %s: %v", ep, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("Phase A1 violated: POST %s returned %d, want 404/405", ep, resp.StatusCode)
+		}
+	}
+	if dn.Chain.ComputeStateRoot() != stateBefore {
+		t.Fatalf("Phase A1 violated: off-consensus HTTP bounty call mutated chain StateRoot")
 	}
 	bList := getJSON[[]map[string]any](t, srv.URL+"/api/bounties")
-	if len(bList) != 1 || bList[0]["status"].(string) != string(protocol.BountyPaid) {
-		t.Fatalf("expected 1 paid bounty in /api/bounties, got %+v", bList)
+	if len(bList) != 0 {
+		t.Fatalf("expected empty read-only /api/bounties list, got %+v", bList)
 	}
 	stFinal := getJSON[StatusResponse](t, srv.URL+"/api/status")
 	if !stFinal.ChainVerified {
-		t.Fatalf("ledger conservation failed after Layer 3 bounty payout")
+		t.Fatalf("ledger conservation failed")
 	}
 
 	// 8. Verify OpenAI-compatible /v1/models and /v1/chat/completions endpoints
@@ -210,6 +210,46 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatalf("expected OpenAI response backed by Gen 2 pure-integer brain, got %+v", noeMeta)
 	}
 
-	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f | CAS live=%v chunks, GC=%v | L3 Bounty Winner=%s (%s) | OpenAI /v1/chat/completions OK",
-		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2, stStats["live_chunks"], stStats["cumulative_gc_chunks"], settledB["winner"], settledB["winner_brain"])
+	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f | CAS live=%v chunks, GC=%v | Phase A1 L3 off-chain mutation removed | OpenAI /v1/chat/completions OK",
+		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2, stStats["live_chunks"], stStats["cumulative_gc_chunks"])
+}
+
+// TestA1AdversarialBountyEndpointsCannotMutateLedger verifies from an attacker's
+// perspective that calling legacy off-consensus bounty HTTP endpoints on devnet
+// is rejected and cannot alter chain.Ledger balances or state root.
+func TestA1AdversarialBountyEndpointsCannotMutateLedger(t *testing.T) {
+	n, err := NewDevnetNode()
+	if err != nil {
+		t.Fatalf("NewDevnetNode: %v", err)
+	}
+	defer n.Close()
+	srv := httptest.NewServer(n.Handler())
+	defer srv.Close()
+
+	beforeRoot := n.Chain.ComputeStateRoot()
+	beforeBal := n.Chain.Ledger.Balances[n.Accounts["VerifierBob"].Address]
+
+	attacks := []struct {
+		path string
+		body string
+	}{
+		{"/api/bounties/create", `{"sponsor":"VerifierBob","title":"evil","mode":"compression","reward_noe":500,"exam_text":"attack"}`},
+		{"/api/bounties/settle", `{"id":1}`},
+	}
+	for _, atk := range attacks {
+		resp, err := http.Post(srv.URL+atk.path, "application/json", bytes.NewBufferString(atk.body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", atk.path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("attacker POST %s got HTTP %d, expected 404/405", atk.path, resp.StatusCode)
+		}
+	}
+	if got := n.Chain.ComputeStateRoot(); got != beforeRoot {
+		t.Fatalf("state root mutated by off-consensus HTTP call: %s != %s", got.Short(), beforeRoot.Short())
+	}
+	if got := n.Chain.Ledger.Balances[n.Accounts["VerifierBob"].Address]; got != beforeBal {
+		t.Fatalf("VerifierBob balance mutated outside applyTx/applyBlock: %d != %d", got, beforeBal)
+	}
 }

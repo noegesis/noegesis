@@ -193,14 +193,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	epochs := make([]*protocol.EpochSummary, len(n.Chain.EpochHistory))
 	copy(epochs, n.Chain.EpochHistory)
 
-	bounties := make([]bountyDTO, 0, len(n.BountyOrder))
-	if n.Bounties != nil {
-		for _, id := range n.BountyOrder {
-			if b, ok := n.Bounties.Bounties[id]; ok {
-				bounties = append(bounties, n.toBountyDTOLocked(b))
-			}
-		}
-	}
+	bounties := []bountyDTO{}
 
 	activeNeurons := 1 + peers
 	if len(vals) > activeNeurons {
