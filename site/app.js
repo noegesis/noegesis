@@ -8,6 +8,7 @@
       nav_exp: "进化观测台",
       nav_mech: "核心机制",
       nav_genesis: "快速接入",
+      nav_sec: "验签安全",
       nav_econ: "纪元与铸币",
       nav_faq: "问答与边界",
       hero_meta: "NOEGESIS.COM · v0.9.0 · 开源 AI 竞赛协议 · 零预挖",
@@ -356,7 +357,7 @@
       s9_num: "SECTION 09 · 可运行代码与跨平台实证 (v0.9.0)",
       s9_title: "零外部依赖 Go 1.27 参考实现、P2P PEX 与抗量子钱包",
       s9_lead: "不空谈愿景——10 个零依赖 Go 1.27 核心包（SPEC-001/002/003 纯整数 VM、P2MR 双叶子抗量子账户、TCP 增量分片与 PEX 自动组网、CAS/DAS 防扣留存储、Layer 3 悬赏与只读 check-update）及自主 RSI / HF 工具链均已通过三平台 CI 验证。",
-      proto_curve_cap: "实测开源棘轮曲线（未见后置考卷）：创世均匀分布 8.000 bpb → 外部 Python Kneser-Ney Bigram 5.022 bpb → 站在 M1.noe 肩膀上训练的循环状态空间残差模型 4.433 bpb（1.80x 无损压缩，324 KiB，全纯整数逐 bit 验收）。",
+      proto_curve_cap: "实测开源棘轮曲线（与观测台同源 /synapse/pulse，纵轴为累计同卷等效进度）：Gen #0 创世均匀分布 8.000 bpb → Gen #1（Ep 6 同卷 8.000→4.607，-3.393 bpb）→ Gen #2（Ep 12 同卷 5.017→4.801，-0.217 bpb，累计等效 4.390 eq. bpb，324 KiB，全纯整数逐 bit 验收）。",
       proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.9.0）",
       protos: [
         {
@@ -383,6 +384,7 @@
       nav_exp: "Explorer",
       nav_mech: "Mechanism",
       nav_genesis: "Quick Start",
+      nav_sec: "Security",
       nav_econ: "Epochs & Mint",
       nav_faq: "FAQ & Frontier",
       hero_meta: "NOEGESIS.COM · v0.9.0 · OPEN AI COMPETITION · ZERO PREMINE",
@@ -731,7 +733,7 @@
       s9_num: "SECTION 09 · Running Code & Empirical Verification (v0.9.0)",
       s9_title: "Zero-Dependency Go 1.27 Implementation, P2P PEX & PQ Wallet",
       s9_lead: "Grounded in running code—not vaporware. Ten zero-dependency Go 1.27 packages (SPEC-001/002/003 VM, P2MR dual-leaf accounts, TCP delta sync & PEX auto-mesh, CAS/DAS storage, Layer 3 bounties, read-only PQ check-update) plus autonomous RSI & HF tooling pass 3-platform CI.",
-      proto_curve_cap: "Empirical Open-Source Ratchet curve on unseen post-cutoff bytes: Genesis Uniform 8.000 bpb -> External Python Kneser-Ney Bigram 5.022 bpb -> Recurrent State-Space Residual trained on top of M1.noe at 4.433 bpb (1.80x lossless compression, 324 KiB, zero floating-point).",
+      proto_curve_cap: "Empirical Open-Source Ratchet curve synced live from /synapse/pulse (y-axis = cumulative same-exam progress): Gen #0 Uniform 8.000 bpb -> Gen #1 (Ep 6 same-exam 8.000→4.607, -3.393 bpb) -> Gen #2 (Ep 12 same-exam 5.017→4.801, -0.217 bpb, cumulative eq. 4.390 eq. bpb, 324 KiB, pure-integer bit-exact).",
       proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.9.0)",
       protos: [
         {
@@ -905,18 +907,21 @@
     renderStages();
     renderBisect();
     renderLab();
+    if (typeof window.__refreshPlaygroundLang === "function") {
+      window.__refreshPlaygroundLang();
+    }
   }
 
   let liveLineage = [
     { generation: 0, epoch: 0, name: "ByteM0-Genesis-Uniform", bits_per_byte: 8.0, incumbent_bits_per_byte: 8.0, delta_l_micro_nats: 0, memory_kib: 2.0, minted_noe: 0 },
     { generation: 1, epoch: 6, name: "GenesisChallenger-KN-Bigram", bits_per_byte: 4.607, incumbent_bits_per_byte: 8.0, delta_l_micro_nats: 2351748, memory_kib: 258.0, minted_noe: 28710.94 },
-    { generation: 2, epoch: 12, name: "NeuralSSM-RecurrentResidual-d32", bits_per_byte: 4.801, incumbent_bits_per_byte: 5.018, delta_l_micro_nats: 150326, memory_kib: 324.25, minted_noe: 8620.20 }
+    { generation: 2, epoch: 12, name: "NeuralSSM-RecurrentResidual-d32", bits_per_byte: 4.801, incumbent_bits_per_byte: 5.017, delta_l_micro_nats: 150326, memory_kib: 324.25, minted_noe: 8620.20 }
   ];
 
   function renderProtoCurve() {
     const el = $("proto-curve-svg");
     if (!el) return;
-    const W = 880, H = 195, padL = 78, padR = 72, padT = 28, padB = 42;
+    const W = 880, H = 195, padL = 78, padR = 32, padT = 28, padB = 42;
     const maxB = 8.2, minB = 3.8;
     const n = Math.max(liveLineage.length, 1);
     let cumEq = 8.0;
@@ -937,13 +942,14 @@
     const pts = series.map((s, i) => `${xOf(i).toFixed(1)},${yOf(s.eqBpb).toFixed(1)}`).join(" ");
     const dots = series.map((s, i) => {
       const x = xOf(i), y = yOf(s.eqBpb);
+      const anchor = i === 0 ? "start" : (i === series.length - 1 && series.length > 1 ? "end" : "middle");
       const topLbl = i === 0
         ? "Gen #0: 8.000 bpb (Genesis)"
         : `Gen #${s.g.generation} (Ep ${s.g.epoch}): ${s.incBpb.toFixed(3)}→${Number(s.g.bits_per_byte).toFixed(3)} (-${s.dBpb.toFixed(3)} bpb)`;
       const yLbl = i === 1 ? y + 19 : y - 11;
       return `<circle cx="${x}" cy="${y}" r="${i === series.length - 1 ? 6 : 5}" fill="var(--accent)" />` +
-        `<text x="${x}" y="${yLbl}" text-anchor="middle" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="var(--ink)">${topLbl}</text>` +
-        `<text x="${x}" y="${H - 12}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${s.g.name.slice(0, 26)} (${Number(s.g.memory_kib || 0).toFixed(0)} KiB)</text>`;
+        `<text x="${x}" y="${yLbl}" text-anchor="${anchor}" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="var(--ink)">${topLbl}</text>` +
+        `<text x="${x}" y="${H - 12}" text-anchor="${anchor}" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${s.g.name.slice(0, 26)} (${Number(s.g.memory_kib || 0).toFixed(0)} KiB)</text>`;
     }).join("");
     el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Live Testnet Same-Exam Evolution Curve">${grid}` +
       (series.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.6" points="${pts}" />` : "") +
@@ -1054,7 +1060,7 @@
 
   // Exact integer PoI monetary calculation (Section 5)
   const ALPHA_DEN = 256n;
-  const DL_MIN = 50_000n;
+  const DL_MIN = 20_000n;
   const DL_REF = 500_000n;
   const CANARY_SPAM_MARGIN = -100_000n; // worse than baseline by >100k micro-nats triggers canary slash
   const BOND_NOE = 100n;
@@ -1146,8 +1152,8 @@
     } else {
       $("out-sandbag").textContent =
         lang === "zh"
-          ? "当 ΔL ≥ 2·ΔL_min（100,000 μnat）时，此处将自动对比一次性发布与拆期藏私的精确铸币收益。"
-          : "Increase ΔL to at least 2·ΔL_min (100,000 μnat) to compare honest release vs. 2-epoch sandbagging payouts.";
+          ? "当 ΔL ≥ 2·ΔL_min（40,000 μnat）时，此处将自动对比一次性发布与拆期藏私的精确铸币收益。"
+          : "Increase ΔL to at least 2·ΔL_min (40,000 μnat) to compare honest release vs. 2-epoch sandbagging payouts.";
     }
   }
 
@@ -1245,7 +1251,7 @@ function initPlayground() {
       id: 2,
       file: "brains/gen2.noe",
       label: "Gen #2 · NeuralSSM-d32",
-      sub: "Ep 12: 5.018→4.801 (-0.217 bpb) · +8.6k NOE",
+      sub: "Ep 12: 5.017→4.801 (-0.217 bpb) · +8.6k NOE",
       expectedArch: "323ce1dc6b97c422",
       expectedWRoot: "5509a19d7654dc5c"
     }
@@ -1331,14 +1337,16 @@ function initPlayground() {
         : "SHA-256 Computed";
       document.getElementById("pm-verify").style.color = archOK ? "var(--accent)" : "var(--ink)";
       document.getElementById("pm-hashes").textContent =
-        "Arch: " + hashes.archHashHex.slice(0, 16) + "... · WeightRoot: " + hashes.weightRootHex.slice(0, 16) + "...";
+        "Arch: " + hashes.archHashHex.slice(0, 12) + "… · WRoot: " + hashes.weightRootHex.slice(0, 12) + "…";
 
-      const nonAsciiEl = document.getElementById("play-nonascii-hint");
-      if (nonAsciiEl) {
-        const hasNonAscii = /[^\x00-\x7f]/.test(text);
+      function renderNonAsciiHint() {
+        const nonAsciiEl = document.getElementById("play-nonascii-hint");
+        if (!nonAsciiEl) return;
+        const curText = promptEl.value || "Noegesis: Proof of Intelligence ";
+        const hasNonAscii = /[^\x00-\x7f]/.test(curText);
         if (hasNonAscii && activeIdx > 0) {
           nonAsciiEl.hidden = false;
-          const isZh = document.documentElement.lang.startsWith("zh");
+          const isZh = (document.documentElement.lang || "zh").toLowerCase().startsWith("zh");
           nonAsciiEl.innerHTML = isZh
             ? `<strong>为什么中文得分偏高、热力图显示 0x 字节？</strong> 当前 Gen #${g.id} 仅为 321 KiB 的早期英文语料字节基座，UTF-8 中文每个字占 3 字节，尚未被充分训练——<strong>这正是开放给你用多语言模型击败它并赚取 NOE 的机会！</strong> <a href="explorer.html#join" style="color:var(--accent);font-weight:700;">去提交更强模型 →</a>`
             : `<strong>Why is non-English text scoring high / showing 0x hex bytes?</strong> Current Gen #${g.id} is an early 321 KiB English-trained byte floor—UTF-8 multi-byte characters are under-trained. <strong>That gap is your exact open opportunity to beat it and mint NOE!</strong> <a href="explorer.html#join" style="color:var(--accent);font-weight:700;">Submit a stronger model →</a>`;
@@ -1346,6 +1354,8 @@ function initPlayground() {
           nonAsciiEl.hidden = true;
         }
       }
+      renderNonAsciiHint();
+      window.__refreshPlaygroundLang = renderNonAsciiHint;
 
       // Per-byte surprise heatmap
       const hm = document.getElementById("play-heatmap");
