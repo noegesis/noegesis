@@ -45,6 +45,7 @@ const (
 	MsgProposal      byte = 0x0C
 	MsgVote          byte = 0x0D
 	MsgViewChange    byte = 0x0E
+	MsgTx            byte = 0x0F
 )
 
 var (
@@ -223,6 +224,13 @@ func fromWireExamBundle(wb *WireExamBundle) (*miner.RealityBundle, error) {
 	return b, nil
 }
 
+// TxMsg gossips a signed Fast/Slow Layer transaction (Transfer, Commit,
+// BootstrapCommit, Reveal, ValidatorStake/Unstake) across all P2P peers so
+// whichever rotating BFT validator proposes the next block includes it.
+type TxMsg struct {
+	Tx *WireTx
+}
+
 // WireTx carries a ledger.Tx on the wire, serializing any revealed SPEC-001
 // Brain via the canonical .noe binary codec (miner.EncodeBrain/DecodeBrain).
 type WireTx struct {
@@ -265,6 +273,86 @@ type WireBlock struct {
 	QC             *ledger.QuorumCertificate
 }
 
+func toWireTx(tx *ledger.Tx) (*WireTx, error) {
+	if tx == nil {
+		return nil, errors.New("p2p: nil tx")
+	}
+	wtx := &WireTx{
+		Type:           tx.Type,
+		Sender:         tx.Sender,
+		SenderPubKey:   tx.SenderPubKey,
+		Nonce:          tx.Nonce,
+		Fee:            tx.Fee,
+		To:             tx.To,
+		Amount:         tx.Amount,
+		Commitment:     tx.Commitment,
+		GenesisTicket:  tx.GenesisTicket,
+		ChallengeEpoch: tx.ChallengeEpoch,
+		ChallengeTier:  tx.ChallengeTier,
+		Signature:      tx.Signature,
+	}
+	if tx.Reveal != nil {
+		noeBytes, err := miner.EncodeBrain(tx.Reveal.Brain)
+		if err != nil {
+			return nil, fmt.Errorf("p2p: encode reveal brain: %w", err)
+		}
+		wtx.RevealMeta = &WireReveal{
+			MinerAddr:         tx.Reveal.MinerAddr,
+			MinerPubKey:       tx.Reveal.MinerPubKey,
+			Tier:              tx.Reveal.Tier,
+			Epoch:             tx.Reveal.Epoch,
+			BrainNOE:          noeBytes,
+			Nonce:             tx.Reveal.Nonce,
+			ClaimedCanaryLoss: tx.Reveal.ClaimedCanaryLoss,
+			ClaimedFullLoss:   tx.Reveal.ClaimedFullLoss,
+			ClaimedTraceRoot:  tx.Reveal.ClaimedTraceRoot,
+			ClaimedSteps:      tx.Reveal.ClaimedSteps,
+			Signature:         tx.Reveal.Signature,
+		}
+	}
+	return wtx, nil
+}
+
+func fromWireTx(wtx *WireTx) (*ledger.Tx, error) {
+	if wtx == nil {
+		return nil, errors.New("p2p: nil wire tx")
+	}
+	tx := &ledger.Tx{
+		Type:           wtx.Type,
+		Sender:         wtx.Sender,
+		SenderPubKey:   wtx.SenderPubKey,
+		Nonce:          wtx.Nonce,
+		Fee:            wtx.Fee,
+		To:             wtx.To,
+		Amount:         wtx.Amount,
+		Commitment:     wtx.Commitment,
+		GenesisTicket:  wtx.GenesisTicket,
+		ChallengeEpoch: wtx.ChallengeEpoch,
+		ChallengeTier:  wtx.ChallengeTier,
+		Signature:      wtx.Signature,
+	}
+	if wtx.RevealMeta != nil {
+		brain, err := miner.DecodeBrain(wtx.RevealMeta.BrainNOE)
+		if err != nil {
+			return nil, fmt.Errorf("p2p: decode reveal .noe brain: %w", err)
+		}
+		tx.Reveal = &protocol.RevealSubmission{
+			MinerAddr:         wtx.RevealMeta.MinerAddr,
+			MinerPubKey:       wtx.RevealMeta.MinerPubKey,
+			Tier:              wtx.RevealMeta.Tier,
+			Epoch:             wtx.RevealMeta.Epoch,
+			Brain:             brain,
+			Nonce:             wtx.RevealMeta.Nonce,
+			ClaimedCanaryLoss: wtx.RevealMeta.ClaimedCanaryLoss,
+			ClaimedFullLoss:   wtx.RevealMeta.ClaimedFullLoss,
+			ClaimedTraceRoot:  wtx.RevealMeta.ClaimedTraceRoot,
+			ClaimedSteps:      wtx.RevealMeta.ClaimedSteps,
+			Signature:         wtx.RevealMeta.Signature,
+		}
+	}
+	return tx, nil
+}
+
 func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 	wb := &WireBlock{
 		Header:         b.Header,
@@ -274,79 +362,21 @@ func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 		QC:             b.QC,
 	}
 	for i, tx := range b.Txs {
-		wtx := WireTx{
-			Type:           tx.Type,
-			Sender:         tx.Sender,
-			SenderPubKey:   tx.SenderPubKey,
-			Nonce:          tx.Nonce,
-			Fee:            tx.Fee,
-			To:             tx.To,
-			Amount:         tx.Amount,
-			Commitment:     tx.Commitment,
-			GenesisTicket:  tx.GenesisTicket,
-			ChallengeEpoch: tx.ChallengeEpoch,
-			ChallengeTier:  tx.ChallengeTier,
-			Signature:      tx.Signature,
+		wtx, err := toWireTx(tx)
+		if err != nil {
+			return nil, err
 		}
-		if tx.Reveal != nil {
-			noeBytes, err := miner.EncodeBrain(tx.Reveal.Brain)
-			if err != nil {
-				return nil, fmt.Errorf("p2p: encode reveal brain: %w", err)
-			}
-			wtx.RevealMeta = &WireReveal{
-				MinerAddr:         tx.Reveal.MinerAddr,
-				MinerPubKey:       tx.Reveal.MinerPubKey,
-				Tier:              tx.Reveal.Tier,
-				Epoch:             tx.Reveal.Epoch,
-				BrainNOE:          noeBytes,
-				Nonce:             tx.Reveal.Nonce,
-				ClaimedCanaryLoss: tx.Reveal.ClaimedCanaryLoss,
-				ClaimedFullLoss:   tx.Reveal.ClaimedFullLoss,
-				ClaimedTraceRoot:  tx.Reveal.ClaimedTraceRoot,
-				ClaimedSteps:      tx.Reveal.ClaimedSteps,
-				Signature:         tx.Reveal.Signature,
-			}
-		}
-		wb.Txs[i] = wtx
+		wb.Txs[i] = *wtx
 	}
 	return wb, nil
 }
 
 func fromWireBlock(wb *WireBlock) (*ledger.Block, error) {
 	txs := make([]*ledger.Tx, len(wb.Txs))
-	for i, wtx := range wb.Txs {
-		tx := &ledger.Tx{
-			Type:           wtx.Type,
-			Sender:         wtx.Sender,
-			SenderPubKey:   wtx.SenderPubKey,
-			Nonce:          wtx.Nonce,
-			Fee:            wtx.Fee,
-			To:             wtx.To,
-			Amount:         wtx.Amount,
-			Commitment:     wtx.Commitment,
-			GenesisTicket:  wtx.GenesisTicket,
-			ChallengeEpoch: wtx.ChallengeEpoch,
-			ChallengeTier:  wtx.ChallengeTier,
-			Signature:      wtx.Signature,
-		}
-		if wtx.RevealMeta != nil {
-			brain, err := miner.DecodeBrain(wtx.RevealMeta.BrainNOE)
-			if err != nil {
-				return nil, fmt.Errorf("p2p: decode reveal .noe brain: %w", err)
-			}
-			tx.Reveal = &protocol.RevealSubmission{
-				MinerAddr:         wtx.RevealMeta.MinerAddr,
-				MinerPubKey:       wtx.RevealMeta.MinerPubKey,
-				Tier:              wtx.RevealMeta.Tier,
-				Epoch:             wtx.RevealMeta.Epoch,
-				Brain:             brain,
-				Nonce:             wtx.RevealMeta.Nonce,
-				ClaimedCanaryLoss: wtx.RevealMeta.ClaimedCanaryLoss,
-				ClaimedFullLoss:   wtx.RevealMeta.ClaimedFullLoss,
-				ClaimedTraceRoot:  wtx.RevealMeta.ClaimedTraceRoot,
-				ClaimedSteps:      wtx.RevealMeta.ClaimedSteps,
-				Signature:         wtx.RevealMeta.Signature,
-			}
+	for i := range wb.Txs {
+		tx, err := fromWireTx(&wb.Txs[i])
+		if err != nil {
+			return nil, err
 		}
 		txs[i] = tx
 	}

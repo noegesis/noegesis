@@ -743,7 +743,11 @@ func (n *DevnetNode) StakeValidator(accountName string, amountNoets uint64) (*le
 		n.mu.Unlock()
 		return nil, err
 	}
+	peer := n.Peer
 	n.mu.Unlock()
+	if peer != nil {
+		go peer.BroadcastTx(tx, nil)
+	}
 	if _, err := n.ProduceBlocks(1); err != nil {
 		return nil, err
 	}
@@ -769,7 +773,11 @@ func (n *DevnetNode) UnstakeValidator(accountName string, amountNoets uint64) (*
 		n.mu.Unlock()
 		return nil, err
 	}
+	peer := n.Peer
 	n.mu.Unlock()
+	if peer != nil {
+		go peer.BroadcastTx(tx, nil)
+	}
 	if _, err := n.ProduceBlocks(1); err != nil {
 		return nil, err
 	}
@@ -819,6 +827,9 @@ func (n *DevnetNode) submitCommitLocked(kp *ncrypto.KeyPair, archHash, weightRoo
 	}
 	if err := n.Chain.SubmitTx(tx); err != nil {
 		return ncrypto.Hash{}, err
+	}
+	if n.Peer != nil {
+		go n.Peer.BroadcastTx(tx, nil)
 	}
 	return tx.ID(), nil
 }
@@ -898,6 +909,9 @@ func (n *DevnetNode) SubmitBootstrapCommitWithKey(
 	if err := n.Chain.SubmitTx(tx); err != nil {
 		return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, err
 	}
+	if n.Peer != nil {
+		go n.Peer.BroadcastTx(tx, nil)
+	}
 	return tx.ID(), ticket, diffBits, nil
 }
 
@@ -966,6 +980,9 @@ func (n *DevnetNode) submitExternalRevealLocked(kp *ncrypto.KeyPair, brain *eval
 	}
 	if err := n.Chain.SubmitTx(tx); err != nil {
 		return ncrypto.Hash{}, 0, 0, err
+	}
+	if n.Peer != nil {
+		go n.Peer.BroadcastTx(tx, nil)
 	}
 	return tx.ID(), cRes.LossInt64, fRes.LossInt64, nil
 }
@@ -1104,6 +1121,9 @@ func (n *DevnetNode) SubmitTransfer(fromName, toName string, amountNoets uint64)
 	}
 	if err := n.Chain.SubmitTx(tx); err != nil {
 		return ncrypto.Hash{}, err
+	}
+	if n.Peer != nil {
+		go n.Peer.BroadcastTx(tx, nil)
 	}
 	return tx.ID(), nil
 }

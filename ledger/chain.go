@@ -215,10 +215,17 @@ func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
 	c.TotalProposerFees += tip
 }
 
-// SubmitTx verifies ML-DSA-65 authentication and admits a transaction to the mempool.
+// SubmitTx verifies ML-DSA-65 authentication and admits a transaction to the mempool,
+// deduplicating identical transaction IDs across multi-peer P2P gossip.
 func (c *Chain) SubmitTx(tx *Tx) error {
 	if err := VerifyTx(tx); err != nil {
 		return err
+	}
+	id := tx.ID()
+	for _, existing := range c.Mempool {
+		if existing.ID() == id {
+			return nil
+		}
 	}
 	c.Mempool = append(c.Mempool, tx)
 	return nil
@@ -628,6 +635,24 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 
 	c.Blocks = append(c.Blocks, blk)
+	// Prune transactions included in blk (or superseded by higher sender nonces) from local mempool
+	if len(c.Mempool) > 0 && !c.isDryRun {
+		includedIDs := make(map[ncrypto.Hash]struct{}, len(blk.Txs))
+		for _, tx := range blk.Txs {
+			includedIDs[tx.ID()] = struct{}{}
+		}
+		kept := c.Mempool[:0]
+		for _, tx := range c.Mempool {
+			if _, done := includedIDs[tx.ID()]; done {
+				continue
+			}
+			if tx.Nonce < c.Nonces[tx.Sender] {
+				continue
+			}
+			kept = append(kept, tx)
+		}
+		c.Mempool = kept
+	}
 	c.ValidatorSetAtHeight[expectedHeight] = c.Validators
 	if c.StakedValidators != nil && (c.AutoSyncValidators || c.Validators != nil) {
 		c.Validators = c.StakedValidators

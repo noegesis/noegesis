@@ -73,6 +73,8 @@ type PeerNode struct {
 	lastAlertProto  uint32
 	seenMu          sync.Mutex
 	seen            map[ncrypto.Hash]bool
+	seenTxMu        sync.Mutex
+	seenTx          map[ncrypto.Hash]bool
 	rejected        int
 	examMu                 sync.RWMutex
 	examBundles            map[uint64]*miner.RealityBundle
@@ -115,6 +117,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		knownAddrs:      make(map[string]struct{}),
 		dialingAddrs:    make(map[string]bool),
 		seen:            seen,
+		seenTx:          make(map[ncrypto.Hash]bool),
 		examBundles:     make(map[uint64]*miner.RealityBundle),
 		examCandidates:  make(map[ncrypto.Hash]*miner.RealityBundle),
 		bft:             newBFTState(),
@@ -275,6 +278,35 @@ func (p *PeerNode) PeerCount() int {
 // MarkSeen records a locally produced block hash so gossip echoes are ignored.
 func (p *PeerNode) MarkSeen(h ncrypto.Hash) {
 	p.markSeen(h)
+}
+
+// BroadcastTx gossips a signed Fast/Slow Layer transaction across all connected
+// peers (excluding exclude) so whichever rotating BFT validator proposes the next
+// block includes it in consensus.
+func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
+	if tx == nil {
+		return
+	}
+	wt, err := toWireTx(tx)
+	if err != nil {
+		return
+	}
+	txID := tx.ID()
+	p.seenTxMu.Lock()
+	p.seenTx[txID] = true
+	p.seenTxMu.Unlock()
+
+	p.peersMu.RLock()
+	targets := make([]*peerConn, 0, len(p.peers))
+	for pc := range p.peers {
+		if pc != exclude {
+			targets = append(targets, pc)
+		}
+	}
+	p.peersMu.RUnlock()
+	for _, pc := range targets {
+		_ = pc.send(MsgTx, TxMsg{Tx: wt})
+	}
 }
 
 // PutExamBundle verifies and caches a canonical Layer 1 RealityBundle for P2P
@@ -1000,6 +1032,33 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 
 		case MsgViewChange:
 			p.handleViewChange(pc, payload)
+
+		case MsgTx:
+			var tm TxMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&tm); err != nil || tm.Tx == nil {
+				continue
+			}
+			tx, err := fromWireTx(tm.Tx)
+			if err != nil {
+				continue
+			}
+			txID := tx.ID()
+			p.seenTxMu.Lock()
+			already := p.seenTx[txID]
+			if !already {
+				p.seenTx[txID] = true
+			}
+			p.seenTxMu.Unlock()
+			if already {
+				continue
+			}
+			p.chainMu.Lock()
+			err = p.Chain.SubmitTx(tx)
+			p.chainMu.Unlock()
+			if err != nil {
+				continue
+			}
+			p.BroadcastTx(tx, pc)
 		}
 	}
 }
