@@ -1,8 +1,9 @@
-const CACHE_NAME = "noegesis-pwa-v16";
+const CACHE_NAME = "noegesis-pwa-v17";
 const CORE_ASSETS = [
   "/",
   "/index.html",
   "/explorer.html",
+  "/explorer.js",
   "/security.html",
   "/styles.css",
   "/vm.js",
@@ -32,23 +33,10 @@ self.addEventListener("fetch", (event) => {
   // Never intercept live Synapse Pulse SSE streams or edge pulse endpoints
   if (url.pathname.startsWith("/synapse/")) return;
 
-  // Cache-first for immutable .noe brain weights; network-first with offline fallback for app shell
-  if (url.pathname.startsWith("/brains/")) {
-    event.respondWith(
-      caches.match(event.request).then((cached) => {
-        if (cached) return cached;
-        return fetch(event.request).then((resp) => {
-          if (resp.ok) {
-            const clone = resp.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
-          }
-          return resp;
-        });
-      })
-    );
-    return;
-  }
-
+  // Network-first with offline cache fallback for BOTH app shell and /brains/*.noe:
+  // /brains/genN.noe filenames are not content-addressed, so serving stale cache-first
+  // forever would hide weight updates after a network reset. Client-side app.js also
+  // verifies SHA-256 ArchHash + WeightRoot on every load and purges mismatched entries.
   event.respondWith(
     fetch(event.request)
       .then((resp) => {

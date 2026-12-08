@@ -102,7 +102,7 @@ noegesis/
 
 > **Release Alignment Rule**: This Quick Start documents **only** commands verified against the latest published binary release (`v0.9.0`). Features added on `main` after `v0.9.0` (auto-persisted `node-identity.json`, `noegesis-wallet stake/unstake`, updated `sdk/python` `bootstrap_commit`, Phase A consensus hygiene, `SPEC-005` Step 1) live in the **[Unreleased (`main` — Target `v0.9.1`)](#unreleased-main--build-from-source-target-v091)** section below until `v0.9.1` is released.
 
-Verify downloads with your OS tool (`shasum` / `sha256sum`) **before** executing any downloaded binary, then run second-layer FIPS 204 ML-DSA-65 verification against the independent signer fingerprint channels (`https://noegesis.com/security` · `https://noegesis.com/.well-known/noegesis-signer.txt`):
+Verify downloads with your OS tool (`shasum` / `sha256sum`) **before** executing any downloaded binary, then run second-layer FIPS 204 ML-DSA-65 verification against the website HTTPS mirror (`https://noegesis.com/security.html` · `https://noegesis.com/.well-known/noegesis-signer.txt` — note that this mirror shares the repository/website deployment trust root; see `security.html` for the full trust-boundary matrix and cross-check with `gh attestation verify`):
 
 ```bash
 # 1. Auto-detect OS/Arch and download v0.9.0 node + wallet + checksums + ML-DSA-65 manifest
@@ -118,7 +118,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 # gh attestation verify "./${BIN}" --owner noegesis
 
 # 3. Layer-2 post-quantum ML-DSA-65 manifest check (read-only, never auto-executes remote code)
-# Independent channels: https://noegesis.com/security & https://noegesis.com/.well-known/noegesis-signer.txt
+# Website HTTPS mirror (see https://noegesis.com/security.html for trust boundaries): https://noegesis.com/.well-known/noegesis-signer.txt
 # Trusted Signer (canonical full address): noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995
 chmod +x "./${BIN}" "./${WALLET}"
 "./${BIN}" check-update \

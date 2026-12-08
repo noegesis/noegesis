@@ -918,6 +918,15 @@
     { generation: 2, epoch: 12, name: "NeuralSSM-RecurrentResidual-d32", bits_per_byte: 4.801, incumbent_bits_per_byte: 5.017, delta_l_micro_nats: 150326, memory_kib: 324.25, minted_noe: 8620.20 }
   ];
 
+  function escSvgText(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function renderProtoCurve() {
     const el = $("proto-curve-svg");
     if (!el) return;
@@ -926,9 +935,9 @@
     const n = Math.max(liveLineage.length, 1);
     let cumEq = 8.0;
     const series = liveLineage.map((g, i) => {
-      const dBpb = g.delta_l_bits_per_byte || ((g.delta_l_micro_nats || 0) / 693147.18);
+      const dBpb = Number(g.delta_l_bits_per_byte || ((Number(g.delta_l_micro_nats || 0)) / 693147.18));
       if (i > 0) cumEq = Math.max(0.5, cumEq - dBpb);
-      const incBpb = g.incumbent_bits_per_byte || ((g.loss_micro_nats ? (g.loss_micro_nats + (g.delta_l_micro_nats || 0)) / 693147.18 : g.bits_per_byte + dBpb));
+      const incBpb = Number(g.incumbent_bits_per_byte || ((g.loss_micro_nats ? (Number(g.loss_micro_nats) + Number(g.delta_l_micro_nats || 0)) / 693147.18 : Number(g.bits_per_byte || 8) + dBpb)));
       return { g, eqBpb: i === 0 ? 8.0 : cumEq, incBpb, dBpb };
     });
     const xOf = (i) => n === 1 ? W / 2 : padL + (i / (n - 1)) * (W - padL - padR);
@@ -943,13 +952,16 @@
     const dots = series.map((s, i) => {
       const x = xOf(i), y = yOf(s.eqBpb);
       const anchor = i === 0 ? "start" : (i === series.length - 1 && series.length > 1 ? "end" : "middle");
+      const genNum = Number(s.g.generation || 0);
+      const epNum = Number(s.g.epoch || 0);
       const topLbl = i === 0
         ? "Gen #0: 8.000 bpb (Genesis)"
-        : `Gen #${s.g.generation} (Ep ${s.g.epoch}): ${s.incBpb.toFixed(3)}→${Number(s.g.bits_per_byte).toFixed(3)} (-${s.dBpb.toFixed(3)} bpb)`;
+        : `Gen #${genNum} (Ep ${epNum}): ${s.incBpb.toFixed(3)}→${Number(s.g.bits_per_byte || 8).toFixed(3)} (-${s.dBpb.toFixed(3)} bpb)`;
       const yLbl = i === 1 ? y + 19 : y - 11;
+      const safeName = String(s.g.name || "").slice(0, 26);
       return `<circle cx="${x}" cy="${y}" r="${i === series.length - 1 ? 6 : 5}" fill="var(--accent)" />` +
-        `<text x="${x}" y="${yLbl}" text-anchor="${anchor}" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="var(--ink)">${topLbl}</text>` +
-        `<text x="${x}" y="${H - 12}" text-anchor="${anchor}" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${s.g.name.slice(0, 26)} (${Number(s.g.memory_kib || 0).toFixed(0)} KiB)</text>`;
+        `<text x="${x}" y="${yLbl}" text-anchor="${anchor}" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="var(--ink)">${escSvgText(topLbl)}</text>` +
+        `<text x="${x}" y="${H - 12}" text-anchor="${anchor}" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${escSvgText(safeName)} (${Number(s.g.memory_kib || 0).toFixed(0)} KiB)</text>`;
     }).join("");
     el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Live Testnet Same-Exam Evolution Curve">${grid}` +
       (series.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.6" points="${pts}" />` : "") +
@@ -1297,18 +1309,58 @@ function initPlayground() {
   }
 
   function escHtml(s) {
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  async function purgeBrainFromCache(filePath) {
+    if (typeof caches === "undefined") return;
+    try {
+      const absUrl = new URL(filePath, window.location.href).href;
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.map(async (k) => {
+          const c = await caches.open(k);
+          await c.delete(filePath);
+          await c.delete("/" + filePath.replace(/^\/+/, ""));
+          await c.delete(absUrl);
+        })
+      );
+    } catch {}
+  }
+
+  async function fetchAndVerifyBrain(g, fetchOpts) {
+    const resp = await fetch(g.file, fetchOpts);
+    if (!resp.ok) throw new Error("Failed to fetch " + g.file + " (HTTP " + resp.status + ")");
+    const buf = await resp.arrayBuffer();
+    const brain = window.NoegesisVM.decodeBrainNOE(buf);
+    const hashes = await window.NoegesisVM.verifyBrainHashes(brain);
+    const archOK = !g.expectedArch || hashes.archHashHex.startsWith(g.expectedArch);
+    const wrootOK = !g.expectedWRoot || hashes.weightRootHex.startsWith(g.expectedWRoot);
+    return { brain, hashes, archOK, wrootOK };
   }
 
   async function loadBrain(idx) {
     if (cache[idx]) return cache[idx];
     const g = GENS[idx];
-    const resp = await fetch(g.file);
-    if (!resp.ok) throw new Error("Failed to fetch " + g.file);
-    const buf = await resp.arrayBuffer();
-    const brain = window.NoegesisVM.decodeBrainNOE(buf);
-    const hashes = await window.NoegesisVM.verifyBrainHashes(brain);
-    cache[idx] = { brain, hashes };
+    let loaded = await fetchAndVerifyBrain(g, {});
+    if (!loaded.archOK || !loaded.wrootOK) {
+      // Stale/corrupted SW or HTTP cache entry detected — purge and refetch fresh from network once.
+      await purgeBrainFromCache(g.file);
+      loaded = await fetchAndVerifyBrain(g, { cache: "reload" });
+      if (!loaded.archOK || !loaded.wrootOK) {
+        throw new Error(
+          "Integrity mismatch for " + g.file +
+          " (expected Arch " + g.expectedArch + "… / WRoot " + g.expectedWRoot +
+          "…, got " + loaded.hashes.archHashHex.slice(0, 16) + "… / " + loaded.hashes.weightRootHex.slice(0, 16) + "…)"
+        );
+      }
+    }
+    cache[idx] = { brain: loaded.brain, hashes: loaded.hashes };
     return cache[idx];
   }
 
@@ -1324,6 +1376,8 @@ function initPlayground() {
       const res = window.NoegesisVM.analyzePrompt(brain, text);
 
       const archOK = hashes.archHashHex.startsWith(g.expectedArch);
+      const wrootOK = hashes.weightRootHex.startsWith(g.expectedWRoot);
+      const verifiedOK = archOK && wrootOK;
       document.getElementById("pm-bpb").textContent = res.promptBitsPerByte.toFixed(3) + " bpb";
       const savedPct = ((8.0 - res.promptBitsPerByte) / 8.0) * 100;
       document.getElementById("pm-delta").textContent =
@@ -1332,10 +1386,10 @@ function initPlayground() {
       document.getElementById("pm-gas").textContent =
         res.gasPerToken.toLocaleString("en-US") + " gas/byte · " + (brain.byteLength / 1024).toFixed(1) + " KiB";
 
-      document.getElementById("pm-verify").textContent = archOK
+      document.getElementById("pm-verify").textContent = verifiedOK
         ? "✓ SHA-256 ArchHash & WeightRoot Verified (0 floats)"
-        : "SHA-256 Computed";
-      document.getElementById("pm-verify").style.color = archOK ? "var(--accent)" : "var(--ink)";
+        : "⚠ Hash Mismatch Detected";
+      document.getElementById("pm-verify").style.color = verifiedOK ? "var(--accent)" : "var(--amber)";
       document.getElementById("pm-hashes").textContent =
         "Arch: " + hashes.archHashHex.slice(0, 12) + "… · WRoot: " + hashes.weightRootHex.slice(0, 12) + "…";
 

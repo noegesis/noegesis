@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Noegesis Security &amp; Release Signer Verification — noegesis.com/security</title>
-  <meta name="description" content="Official independent channel for Noegesis FIPS 204 ML-DSA-65 release signer fingerprint, non-circular SHA-256 verification, and build provenance." />
+  <meta name="description" content="Noegesis FIPS 204 ML-DSA-65 release signer fingerprint, verification channel trust boundaries, non-circular SHA-256 verification, and build provenance." />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -25,10 +25,10 @@
   </header>
 
   <main style="max-width: 900px; margin: 2rem auto; padding: 0 1.25rem 3rem;">
-    <div class="sec-num">INDEPENDENT TRUST CHANNEL · FIPS 204 ML-DSA-65</div>
-    <h1 style="font-family: var(--serif); margin-top: 0.35rem;">官方发布签发者指纹与无循环验签指南</h1>
+    <div class="sec-num">RELEASE SIGNER &amp; TRUST BOUNDARIES · FIPS 204 ML-DSA-65</div>
+    <h1 style="font-family: var(--serif); margin-top: 0.35rem;">官方发布签发者指纹、信任边界与无循环验签指南</h1>
     <p class="lead">
-      本页面与 <code>https://noegesis.com/.well-known/noegesis-signer.txt</code> 作为独立于 GitHub 仓库的官方校验渠道，供用户在运行任何二进制前完成交叉核验。
+      <strong>诚实披露：</strong>本页面与 <code>https://noegesis.com/.well-known/noegesis-signer.txt</code> 是与官网/代码仓库同源部署的 <strong>HTTPS 镜像渠道</strong>，<strong>并非</strong>与 GitHub 仓库或 Cloudflare 账号完全隔离的独立信任根。请结合下方信任边界矩阵进行多层核验。
     </p>
 
     <div class="card" style="margin-top: 1.25rem;">
@@ -38,12 +38,54 @@
         <div><strong>Canonical Address</strong>: <code>noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995</code></div>
         <div><strong>Raw 64-Hex</strong>       : <code>f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995</code></div>
         <div><strong>Derivation</strong>: <code>SHA256("noegesis/v0/addr\0" || ml_dsa_65_pubkey_1952B)</code></div>
-        <div><strong>Channels</strong>  : <a href="/.well-known/noegesis-signer.txt">noegesis.com/.well-known/noegesis-signer.txt</a> · <a href="https://github.com/noegesis/noegesis/blob/main/README.md" target="_blank" rel="noopener">GitHub README.md</a></div>
+        <div><strong>Mirrors</strong>   : <a href="/.well-known/noegesis-signer.txt">noegesis.com/.well-known/noegesis-signer.txt</a> (website HTTPS mirror) · <a href="https://github.com/noegesis/noegesis/blob/main/README.md" target="_blank" rel="noopener">GitHub README.md</a></div>
       </div>
     </div>
 
     <div class="card" style="margin-top: 1.25rem;">
-      <h2 style="margin-top: 0;">2. 正确的两步验签流程（消除「用未验证二进制自验」循环）</h2>
+      <h2 style="margin-top: 0;">2. 校验渠道信任边界矩阵（防什么 / 不防什么）</h2>
+      <div class="table-wrap" style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>渠道 / 机制</th>
+              <th>当前状态</th>
+              <th>能防什么</th>
+              <th>不能防什么（真实边界）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>noegesis.com/.well-known/noegesis-signer.txt</code> &amp; 本页</td>
+              <td>已上线（同源镜像）</td>
+              <td>防止仅 GitHub Release 资产被单点替换、或第三方镜像站投毒</td>
+              <td>与主仓库/Cloudflare 部署共享管理信任根，<strong>不防</strong>代码仓库与网站部署账号同时被控</td>
+            </tr>
+            <tr>
+              <td>GitHub Release <code>SHA256SUMS.txt</code> + ML-DSA-65 签名清单</td>
+              <td>已上线</td>
+              <td>防止传输损坏、未签名上传；若签名私钥离线保管，可防未授权构建冒充</td>
+              <td>仅核对同一来源的 <code>SHA256SUMS.txt</code> 无法防 GitHub 账号与清单同被替换</td>
+            </tr>
+            <tr>
+              <td>GitHub OIDC <code>gh attestation verify</code>（Sigstore 透明日志）</td>
+              <td>CI Release Workflow 已启用</td>
+              <td>将构建产物密码学绑定到公开 commit 与特定 CI 工作流，且记录进不可篡改透明日志</td>
+              <td>不防源码主干在提交时已被植入恶意代码（需结合代码审计与多维护者签名）</td>
+            </tr>
+            <tr>
+              <td>真正独立渠道：DNSSEC 签名 DNS TXT、GPG/SSH 签名 Git Tag、多维护者门限签名</td>
+              <td>主网前待补齐（规划中）</td>
+              <td>跨独立运维域与离线硬件密钥交叉背书，降低单点账号失陷风险</td>
+              <td>尚未上线，当前切勿假定已具备跨组织独立多签保障</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.25rem;">
+      <h2 style="margin-top: 0;">3. 正确的两步验签流程（消除「用未验证二进制自验」循环）</h2>
       <p style="color: var(--ink-muted); font-size: 0.92rem;">
         <strong>第一步必须先用操作系统自带工具（<code>shasum</code> / <code>sha256sum</code> 或 <code>gh attestation verify</code>）校验下载文件，确认哈希无误后再执行二进制做第二层 ML-DSA-65 抗量子签名校验。</strong>
       </p>
@@ -59,14 +101,14 @@ curl -fSLO "${BASE}/${BIN}"
 curl -fSLO "${BASE}/SHA256SUMS.txt"
 curl -fSLO "${BASE}/release-manifest-${VER}.json"
 
-# 2. 第一层校验（运行前！使用系统自带工具校验 SHA-256）
+# 2. 第一层校验（运行前！使用系统自带工具校验 SHA-256；CI 发布件建议同时运行 gh attestation verify）
 # macOS:
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 # Linux:
 # sha256sum -c --ignore-missing SHA256SUMS.txt
-# （由 CI release workflow 构建的版本亦可用：gh attestation verify "./${BIN}" --owner noegesis）
+# gh attestation verify "./${BIN}" --owner noegesis
 
-# 3. 核对独立官网渠道的签发者指纹后，再执行第二层 ML-DSA-65 抗量子清单验签
+# 3. 核对官网 HTTPS 镜像的签发者指纹后，再执行第二层 ML-DSA-65 抗量子清单验签
 SIGNER=$(curl -fsSL https://noegesis.com/.well-known/noegesis-signer.txt | awk -F= '/^signer_hex=/{print $2}')
 chmod +x "./${BIN}"
 "./${BIN}" check-update \
@@ -76,13 +118,17 @@ chmod +x "./${BIN}"
     </div>
 
     <div class="card" style="margin-top: 1.25rem;">
-      <h2 style="margin-top: 0;">3. P2P 端口绑定与防火墙说明</h2>
+      <h2 style="margin-top: 0;">4. 本地 API、P2P 端口绑定与防火墙说明</h2>
       <ul style="color: var(--ink-muted); font-size: 0.92rem; line-height: 1.75; margin: 0; padding-left: 1.2rem;">
         <li>普通桌面/笔记本用户<strong>无需传 <code>-p2p-addr 0.0.0.0:9090</code></strong>：省略 <code>-p2p-addr</code>（仅出站连接）或使用 <code>-p2p-addr 127.0.0.1:9090</code> 即可避免暴露局域网/公网端口并避免 macOS 弹出传入连接防火墙提示。</li>
-        <li>仅在运行公网种子节点或需要接收局域网/公网其他节点主动入站连接时，才显式绑定 <code>-p2p-addr 0.0.0.0:9090</code>。</li>
-        <li>首次带 <code>-data-dir ./data-neuron</code> 启动时，节点会自动生成 ML-DSA-65 / P2MR 身份并持久化到 <code>./data-neuron/node-identity.json</code>（严格 <code>0600</code> 权限），可用 <code>noegesis-wallet</code> 直接查看地址与余额。</li>
+        <li>本地 HTTP 接口默认仅监听 <code>127.0.0.1:8090</code> 且不返回通配符 CORS；若希望从 <code>https://noegesis.com/explorer.html</code> 跨域接入本机只读观测，请显式传入 <code>-cors-origin https://noegesis.com</code>。</li>
+        <li>最新 <code>main</code> 节点<strong>不再通过 HTTP 代签任何用户交易</strong>，所有转账、挖矿、质押均需使用 <code>noegesis-wallet</code> 本地签名后经 <code>POST /api/tx/submit</code> 广播。</li>
       </ul>
     </div>
   </main>
+
+  <footer>
+    <div>Noegesis Security · <strong>noegesis.com/security</strong> · Site source: <a href="https://github.com/noegesis/noegesis/tree/main/site" target="_blank" rel="noopener">github.com/noegesis/noegesis/site</a></div>
+  </footer>
 </body>
 </html>
