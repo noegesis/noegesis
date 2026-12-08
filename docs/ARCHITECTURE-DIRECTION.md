@@ -138,29 +138,32 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 
 ---
 
-## 5. 实现状态表（每次 PR 更新）
+## 5. 实现状态表（每次 PR 更新；最近一次架构验收：`da4e7ae`，2026-12-08）
 
 | 能力 | 状态 | 证据 / 备注 |
 |---|---|---|
 | SPEC-001/002 确定性 VM | 已实现+有测试 | `evalvm/`，golden vectors |
-| 共识不变量 AST 门禁 | 已实现+有测试 | `ledger/invariants_test.go`（零 I/O、零墙钟、零浮点，覆盖 `ledger/`、`protocol/`、`evalvm/`） |
+| 共识不变量 AST 门禁 | 部分 | `ledger/invariants_test.go` 按导入路径整包禁 `time`/`math`/`net`/`os`；**验收 `da4e7ae` 实测可绕过**：`strconv.ParseFloat`、`math/big.Float`、`math/cmplx`、`json`→`any`、`//go:linkname runtime.walltime`、`fmt` 打印；不递归子目录；未覆盖 `p2p/bft_*`；不查不变量 #4 |
 | HF → .noe 编译 | 已实现+有测试 | `miner/hf_import.go` |
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |
 | 交互式二分挑战 | 桩（规范已出：SPEC-006） | 链上 O(T) 重跑 |
-| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；仍由 proposer 决定（Phase B `SPEC-004` 根治） |
+| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；仍由 proposer 决定（Phase B `SPEC-004` 根治）。**素材时间戳不入块，验证者无法核对「截止后」**；实时素材全被拒时 `node/node.go:639` 静默回退内置固定语料（违反 Axiom 2，待删） |
 | Layer 2 形式化题 | 部分 | 未接共识、难度过低 |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
 | DAS 防扣留 | 桩 | 本地自证 |
 | 大模型提交/分发 | 未实现 | 16 MiB 帧上限 |
-| ΔL 统计显著性 | 已实现+有测试 | SPEC-005 Step 1：`evalvm` 4096 B 分批输出 + `protocol/monetary.go` 128 位批均值检验（`B=4096, n_b≥32, Z=3`）与路径无关对数相对奖励（含跨平台 golden vectors） |
-| BFT | 部分 | 当前 `v7` 单阶段无 POL，活性存疑；Phase A5 已在 `SPEC-003 §4.5` 起草 Tendermint 2018（arXiv:1807.04938 Algorithm 1）两阶段含 POL 与 Wire `v8` 方案，待架构评审后实现 |
+| ΔL 统计显著性 | 部分 | SPEC-005 Step 1：`evalvm` 4096 B 分批输出 + `protocol/monetary.go` 128 位批均值检验与路径无关对数相对奖励（含跨平台 golden vectors）。**缺口**：节点实际跑 `B=64, n_b≥16`（`node/node.go:258`），`NichePolicy` 不入 genesis/ParamSetHash，`SignificanceMinBatches=0` 会关闭门禁；计分集仍为未截尾全卷、按 token 步分批（SPEC-004 §6 未接入）；L 域拆分误差超出 §2.4 的 100 noets 界（相对误差约 1e-6） |
+| BFT | 部分 | 当前 `v7` 单阶段无 POL，活性存疑；Phase A5 已在 `SPEC-003 §4.5` 起草 Tendermint 2018（arXiv:1807.04938 Algorithm 1）两阶段含 POL 与 Wire `v8` 方案，**架构评审（2026-12-08）：有条件通过**，实现前须补齐 POL 传输、QC 不入 BlockHash、提议者选择算法、高度→验证者集合映射、投票签名载荷全字段、WAL/超时的不变量豁免范围 |
 | 状态根 | 部分 | 扁平哈希，无 Merkle 证明；epoch 内部状态未入根 |
 | 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |
-| 验证者罚没 / 解绑期 | 已实现+有测试 | Phase A8（E2）：`TxEquivocationEvidence`（`0x08`）双签 100% 罚没（50% 销毁/50% 赏举报者）+ `TxValidatorUnstake` 1 完整纪元解绑期（`SPEC-003 §3.6`） |
+| 验证者罚没 / 解绑期 | 部分 | Phase A8（E2）：`TxEquivocationEvidence`（`0x08`）双签 100% 罚没（50% 销毁/50% 赏举报者）+ `TxValidatorUnstake` 1 完整纪元解绑期（`SPEC-003 §3.6`）。**缺口**：投票签名 `ledger/bft.go:144` 不含 genesis/round/类型，证据可跨网重放；防双签锁 `votedHeight` 仅内存，重启后诚实节点可被误罚；不校验证据高度时 offender 在委员会；双签者自举报可回收 50% |
 | 评估费 / 防免费席位抢占 | 未实现 | §6 E4 |
-| 纪元时钟受共识约束 | 已实现+有测试 | Phase A3 + A9（E6）：区块头单调递增+步长上限（`≤7200s`）、`H_commit` 截止锚点、以及四阶段共识最短时长门槛（`SPEC-003 §3.5`） |
-| 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004 |
+| 纪元时钟受共识约束 | 部分 | Phase A3 + A9（E6）：区块头单调递增+步长上限（`≤7200s`）、`H_commit` 截止锚点、以及四阶段共识最短时长门槛（`SPEC-003 §3.5`）。**缺口**：无验证者侧时间戳上界（应采用 CometBFT PBTS），proposer 每块可 +7200s，约 6 块即可跨过 `H_exam` 12h 门槛；`EpochSchedule.Validate` 不查 `Min*Sec ≤ 块数×7200` 可行性 |
+| 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004；`TxExamData`/信标交易格式已入 `SPEC-003 §3.7` 但缺 5 条校验规则（每发送者上限、最低费、每块字节上限、每纪元单次承诺、PowTicket 绑定 ContentHash），无代码 |
+| 逐文档评估 `EvaluateDocuments` | 部分 | SPEC-004 §10 Step 5：新鲜状态、ScoreMask、T10 并行一致已有测试；**按 token 步而非原始字节分批**（BPE 大脑无法配对比较），文档 TraceRoot 未绑定叶子数 |
+| `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go` 覆盖 §9 全部参数；漏子窗口/L2 生成器版本/采样常量/引导门槛，无 golden 值，无调用方 |
+| 考卷加权采样（SPEC-004 附录 A） | 驳回待修 | Q16 量化随池规模放大权重偏差，约 2⁻¹⁶ 概率 key=0；平局按可研磨的 ContentHash 打破；改为 Q62 log2 + 128 位交叉乘比较 + 种子相关平局键 |
 
 ---
 
