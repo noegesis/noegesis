@@ -60,6 +60,11 @@ func inspectConsensusAST(filename string, src any) ([]string, error) {
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
+		case *ast.FuncDecl:
+			switch node.Name.Name {
+			case "OverrideActiveExam", "OverrideFutureReality", "SetExamRoot":
+				violations = append(violations, fmt.Sprintf("%s:%d: forbidden out-of-block epoch mutator %q (Consensus Invariant #5)", filename, fset.Position(node.Pos()).Line, node.Name.Name))
+			}
 		case *ast.Ident:
 			switch node.Name {
 			case "float32", "float64", "complex64", "complex128":
@@ -168,6 +173,14 @@ func TestA4AdversarialInvariantGateRejectsViolations(t *testing.T) {
 		{
 			name: "math_rand_nondeterminism",
 			src:  "package evil\nimport \"math/rand\"\nfunc f() int { return rand.Int() }\n",
+		},
+		{
+			name: "out_of_block_exam_override",
+			src:  "package evil\ntype E struct{}\nfunc (e *E) OverrideFutureReality() error { return nil }\n",
+		},
+		{
+			name: "out_of_block_active_exam_override",
+			src:  "package evil\ntype C struct{}\nfunc (c *C) OverrideActiveExam() error { return nil }\n",
 		},
 	}
 

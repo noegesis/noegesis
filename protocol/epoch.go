@@ -491,35 +491,6 @@ func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canary
 	return nil
 }
 
-// SetExamRoot binds a verified Layer 1 RealityBundle.ExamRoot onto this epoch after
-// FinalizeFutureReality so consensus block headers in [H_exam+1, H_final] anchor the
-// exact multi-source provenance root.
-func (e *EpochEngine) SetExamRoot(root ncrypto.Hash) {
-	if !root.IsZero() {
-		e.ExamRoot = root
-	}
-}
-
-// OverrideFutureReality replaces the speculative pre-commit Layer 1 exam at H_exam
-// with the BFT-proposed, cryptographically verified RealityBundle right as H_exam+1
-// is validated or finalized on-chain. Refuses any override outside StageReveal or
-// against a mismatched FutureBlockHash.
-func (e *EpochEngine) OverrideFutureReality(futureBlockHash ncrypto.Hash, canaryExam, fullExam *evalvm.Exam, examRoot ncrypto.Hash) error {
-	if e.Stage != StageReveal {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageReveal)
-	}
-	if futureBlockHash.IsZero() || futureBlockHash != e.FutureBlockHash {
-		return ErrInvalidExam
-	}
-	if canaryExam == nil || fullExam == nil || canaryExam.Steps() == 0 || fullExam.Steps() == 0 || examRoot.IsZero() {
-		return ErrInvalidExam
-	}
-	e.CanaryExam = canaryExam
-	e.FullExam = fullExam
-	e.ExamRoot = examRoot
-	return nil
-}
-
 // Stage 3: SubmitReveal verifies ML-DSA-65 signature AND verifies that the revealed
 // (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
 // Any attempt to copy/front-run another miner's revealed brain fails cryptographically.

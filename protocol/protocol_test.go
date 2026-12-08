@@ -406,3 +406,37 @@ func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestAdversarialLockedExamCannotBeReplaced verifies Consensus Invariant #5:
+// once FinalizeFutureReality locks the epoch exam and canonical ExamRoot,
+// any attempt to re-finalize or replace the exam is rejected and leaves the
+// locked exam and ExamRoot unchanged.
+func TestAdversarialLockedExamCannotBeReplaced(t *testing.T) {
+	policy := DefaultEdgePolicy()
+	led := NewLedger()
+	eng, err := NewEpochEngine(1, policy, led, makeTestBaseline(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bh := ncrypto.DomainHash("bh-lock", []byte("1"))
+	canary := &evalvm.Exam{Name: "c1", Tokens: []uint32{0, 1, 2, 3}}
+	full := &evalvm.Exam{Name: "f1", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3}}
+	if err := eng.FinalizeFutureReality(bh, canary, full); err != nil {
+		t.Fatalf("first FinalizeFutureReality: %v", err)
+	}
+	lockedRoot := eng.ExamRoot
+	if lockedRoot.IsZero() {
+		t.Fatalf("expected non-zero canonical ExamRoot")
+	}
+
+	// Adversarial second call trying to swap in a different exam during StageReveal.
+	evilCanary := &evalvm.Exam{Name: "evil-c", Tokens: []uint32{3, 2, 1, 0}}
+	evilFull := &evalvm.Exam{Name: "evil-f", Tokens: []uint32{3, 2, 1, 0, 3, 2, 1, 0}}
+	if err := eng.FinalizeFutureReality(bh, evilCanary, evilFull); !errors.Is(err, ErrWrongStage) {
+		t.Fatalf("expected ErrWrongStage on second FinalizeFutureReality, got %v", err)
+	}
+	if eng.ExamRoot != lockedRoot || eng.CanaryExam != canary || eng.FullExam != full {
+		t.Fatalf("locked epoch exam/root was mutated by rejected FinalizeFutureReality call")
+	}
+}
