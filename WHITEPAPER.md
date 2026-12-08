@@ -159,13 +159,11 @@ Noegesis rejects time-only inflation schedules that mint coins regardless of mea
 
 - **Hard Asymptotic Supply Cap**: $S_{\max} = 21{,}000{,}000\text{ NOE} = 2.1 \times 10^{15}\text{ noets}$.
 - **Current Circulating Supply at Start of Epoch $t$**: $S_t < S_{\max}$, with remaining unminted reserve $U_t = S_{\max} - S_t$.
-- **Maximum Epoch Issuance Envelope**:
-  $$R_{\max}(t) = \left\lfloor \alpha \cdot U_t \right\rfloor, \qquad \alpha = \frac{1}{256} \approx 0.390625\%$$
-  which produces smooth exponential decay with no sudden halving cliffs and guarantees $\sum R_t < S_{\max}$ forever.
+- **Base Release Rate ($\alpha = 1/256 \approx 0.390625\%$)**: Single-epoch reserve drawdown is governed by the uncapped exponential formula in Section 5.2 (`SPEC-005 §2.3`) with **no per-epoch cap**; each standard release unit (`n = 1`, i.e., $r = r_{\text{unit}}$) draws $\alpha \cdot w_c \cdot U_t$, producing smooth exponential decay with no halving cliffs and guaranteeing $R(t, c) < U_t$ and $\sum R_t < S_{\max}$ forever.
 
-**Issuance Half-Life & Epoch Clocks**:
+**Issuance Half-Life & Epoch Clocks** *(illustrated at 1 standard release $n = 1$ per epoch)*:
 
-| Regime | Max Reserve Released / Epoch | Epochs to 50% Supply (if max every epoch) | Calendar Half-Life (`7–14 days/epoch`) |
+| Regime | Standard Release ($n = 1$) / Epoch | Epochs to 50% Supply (at $n = 1$ every epoch) | Calendar Half-Life (`7–14 days/epoch`) |
 | :--- | :---: | :---: | :---: |
 | **All 3 Tiers Active (`100%` weight)** | $\alpha = 1/256 \approx 0.391\%$ | $\lceil \ln 2 / \ln(256/255) \rceil \approx \mathbf{177\text{ epochs}}$ | **~3.4–6.8 years** (longer whenever epochs have partial or zero mint) |
 | **Edge Tier Only (`25%` weight, Phase D / early mainnet)** | $0.25/256 \approx 0.098\%$ | $\approx \mathbf{709\text{ epochs}}$ | **~13.6–27.2 years** |
@@ -173,19 +171,19 @@ Noegesis rejects time-only inflation schedules that mint coins regardless of mea
 
 Mainnet's epoch clock is `10,080` blocks (`5,760` Commit / `1,440` Future Delay / `1,440` Reveal / `1,440` Challenge, `ledger/block.go:37`, targeting ~7 days at 60s/block), enforced in Phase A/B by consensus block timestamp validation and minimum phase wall-clock durations (`SPEC-004 §2`, closing `E6`).
 
-### 5.2 Path-Independent Log-Relative Issuance (`SPEC-005 §2` — Implemented in `protocol/monetary.go`)
+### 5.2 Path-Independent Log-Relative Issuance (`SPEC-005 §2.3`, E9 Amendment — Implemented in `protocol/monetary.go`)
 
-Audit findings `E5` and `E9` identified two flaws in fixed-cap absolute-$\Delta L$ issuance: (a) an absolute $\Delta L$ scale severely front-loads issuance onto early drops from `8.0 bpb` while starving mature breakthroughs near `1.6 bpb`, and (b) capping each epoch at `min(1, r / r_ref)` rewards hoarding and drip-feeding large breakthroughs across multiple epochs (e.g., splitting a `6·r_unit` leap into 6 epochs earned ~6× as much as revealing it at once). Plain relative ratio $\Delta L / L_{\text{base}}$ would likewise fail split-neutrality because $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$.
+Audit findings `E5` and `E9` identified two flaws in the historical `v0.9` fixed-cap absolute-$\Delta L$ formula (now **superseded by `SPEC-005`**): (a) an absolute $\Delta L$ scale severely front-loads issuance onto early drops from `8.0 bpb` while starving mature breakthroughs near `1.6 bpb`, and (b) capping each epoch at one standard release (`min(1, r / r_unit)`) rewards hoarding and drip-feeding large breakthroughs across multiple epochs—splitting a `6·r_unit` leap into 6 epochs earned ~6× as much as revealing it at once (the direct motivation for `E9`). Plain relative ratio $\Delta L / L_{\text{base}}$ would likewise fail split-neutrality because $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$.
 
-Therefore `protocol/monetary.go` implements the **strictly additive log-relative metric** and **path-independent exponential reserve drawdown** (`SPEC-005 §2`, pure integer `evalvm.LnQ16` + `Q48` 128-bit arithmetic, zero floats):
+Therefore `protocol/monetary.go` implements the **strictly additive log-relative metric** and **uncapped, path-independent exponential reserve drawdown** (`SPEC-005 §2.3`, pure integer `evalvm.LnQ16` + `Q48` 128-bit arithmetic, zero floats):
 
 $$r = \ln\!\left(\frac{L_{\text{base}}}{L_{\text{new}}}\right), \qquad n = \frac{r}{r_{\text{unit}}}, \qquad \beta_c = 1 - \frac{w_c}{256}$$
 
 $$R(t, c) = \begin{cases} 0 & \text{if } r < r_{\min} \text{ or statistical significance fails} \\ \left\lfloor U_t \cdot \left(1 - \beta_c^{\,n}\right) \right\rfloor & \text{otherwise} \end{cases}$$
 
-- **Exact Path Independence**: Because $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$ and $U(1-\beta^x) + U\beta^x(1-\beta^y) = U(1-\beta^{x+y})$, splitting a breakthrough across epochs earns **identical** total reward (bounded to $\le 100$ noets rounding jitter across 2–20 splits, verified by cross-platform golden vectors), and **strictly less** whenever another tier mints or a competitor overtakes in between. Revealing everything immediately is weakly dominant at every breakthrough size.
-- **Same Normal-Range Calibration & Reserve Safety**: At $n = 1$ ($r = r_{\text{unit}}$), $R = U_t(1-\beta_c) = w_c \cdot U_t / 256$ reproduces one standard epoch envelope, while $R < U_t$ holds unconditionally without any artificial cap.
-- **Centralized `*calibrate*` Parameters (`protocol/params.go`)**: $r_{\min} \approx 0.5\%$ (`RMinQ16 = 328`), $r_{\text{unit}} \approx 5\%$ (`RUnitQ16 = 3361`). In Phase B (`SPEC-004 §6.3, §7.2`), $r$ becomes the weighted blend $(1 - w_{\text{L2}})r_{\text{L1}} + w_{\text{L2}}r_{\text{L2}}$ (`L2WeightBps = 25%`), with `DataShareBps = 5%` of minted `R(t,c)` distributed to honest Layer 1 exam-data contributors.
+- **Exact Path Independence (No Split Arbitrage)**: Because $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$ and $U(1-\beta^x) + U\beta^x(1-\beta^y) = U(1-\beta^{x+y})$, splitting a breakthrough across epochs earns **at most** the exact same total reward as revealing it at once (and **strictly less** whenever another tier mints in between or a competitor overtakes). Revealing everything immediately is weakly dominant at every breakthrough size.
+- **Same Normal-Range Calibration & Uncapped Reserve Safety**: At $n = 1$ ($r = r_{\text{unit}}$), $R = U_t(1-\beta_c) = w_c \cdot U_t / 256$ equals one standard release, while $R < U_t$ holds unconditionally with **no per-epoch cap**.
+- **Centralized `*calibrate*` Parameters (`protocol/params.go`)**: $r_{\min} \approx 0.5\%$ (`RMinQ16 = 328`), $r_{\text{unit}} \approx 5\%$ (`RUnitQ16 = 3361`, the relative improvement worth one standard release). In Phase B (`SPEC-004 §6.3, §7.2`), $r$ becomes the weighted blend $(1 - w_{\text{L2}})r_{\text{L1}} + w_{\text{L2}}r_{\text{L2}}$ (`L2WeightBps = 25%`), with `DataShareBps = 5%` of minted `R(t,c)` distributed to honest Layer 1 exam-data contributors in the **trimmed scored set** (`SPEC-004 §7.2`).
 
 **Economic Properties & Fee Architecture**:
 - **Zero Breakthrough, Zero Issuance**: Stagnant epochs mint strictly `0 NOE`.
@@ -195,7 +193,7 @@ $$R(t, c) = \begin{cases} 0 & \text{if } r < r_{\min} \text{ or statistical sign
 ### 5.3 Exam Size, Statistical Significance, and Same-Exam Comparability
 
 **Why the `v0.9` Prototype Exam Size (`1,536 B`) Is Insufficient for Production**:
-In `v0.9` (`node/node.go:314`, `protocol/monetary.go:51`), the prototype runs a compact `1,536`-byte exam with a fixed `ΔL_min = 20,000 μnat` (`0.02 nat/B ≈ 0.029 bpb`). Because adjacent bytes in language and code are positively autocorrelated and heterogeneous across documents, naive i.i.d. standard errors severely underestimate true exam variance. Empirical measurement on the live testnet's `Gen #1` (`KN-Bigram`) vs. `Gen #2` (`NeuralSSM-d32`) `.noe` brains confirms this directly:
+In `v0.9` *(historical prototype, superseded by `SPEC-005`)*, the prototype ran a compact `1,536`-byte exam with a fixed absolute `ΔL_min = 20,000 μnat` (`0.02 nat/B ≈ 0.029 bpb`). Because adjacent bytes in language and code are positively autocorrelated and heterogeneous across documents, naive i.i.d. standard errors severely underestimate true exam variance. Empirical measurement on the live testnet's `Gen #1` (`KN-Bigram`) vs. `Gen #2` (`NeuralSSM-d32`) `.noe` brains confirms this directly:
 
 - On `118,784 B` of homogeneous English technical markdown (`spec/*.md`, `README.md`, English `WHITEPAPER.md`): per-byte paired difference `sd = 0.6612 nat/B` with lag-1 autocorrelation $\rho_1 = 0.293$. Naive i.i.d. `SE(1,536 B) = 0.0169 nat/B`, whereas the **actual empirical standard deviation across 79 non-overlapping `1,536 B` windows is `0.1490 nat/B` (`0.215 bpb`)**—**7.5× larger** than `ΔL_min = 0.02 nat/B`.
 - On `81,920 B` of mixed bilingual text, cross-domain shift further inflates `1,536 B` window SD to `0.3276 nat/B` (`0.473 bpb`).
@@ -244,7 +242,7 @@ Mainnet (`noegesis-mainnet-1`) addresses this at the protocol level via three ha
 
 - *Threat*: A dominant lab drip-feeds breakthroughs across epochs; hyperscalers monopolize minting; or an early winner stakes minted `NOE` to capture BFT block production and steer exams ("mint → stake → propose → exam control", audit finding `E3`).
 - *Defense*:
-  1. **Against Sandbagging**: Strict additivity of log-relative rewards ($r = \ln(L_{\text{base}}/L_{\text{new}})$, `SPEC-005 §2`) plus shrinking reserve $U_t$ and winner-take-epoch preemption make withholding negative-EV.
+  1. **Against Sandbagging**: The uncapped path-independent reserve drawdown ($R(t,c) = \lfloor U_t(1-\beta_c^n) \rfloor$, `SPEC-005 §2.3`) makes splitting earn at most the same as revealing at once—and strictly less whenever another tier mints in between or a competitor overtakes.
   2. **Against Hardware Monopoly**: Multi-scale Pareto niches reserve 60% of long-term issuance for Edge (25%) and Desktop (35%) budgets once Phase C enables Desktop; the Open-Source Ratchet resets every winner's lead to zero at epoch $t+1$.
   3. **Against Mint→Stake→Exam Capture (`E3`)**: Per-validator stake caps can be bypassed by Sybil splitting (`SPEC-005 §5.4`), so the real structural firewall is **proposer-neutral exam derivation (`SPEC-004`)**—even a majority staker cannot pick Layer 1 documents or grind Layer 2 seeds—reinforced by validator equivocation slashing and ≥1-epoch unbonding (`Phase A E2`) plus public sunset of bootstrap validators (`SPEC-005 §5.2`).
 
@@ -557,13 +555,11 @@ Noegesis 拒绝「只要时间流逝就无条件印钞」的通胀模型。货�
 
 - **渐近总量硬顶**：$S_{\max} = 21{,}000{,}000\text{ NOE} = 2.1 \times 10^{15}\text{ noets}$。
 - **纪元 $t$ 初始流通量与剩余储备**：当前供应 $S_t < S_{\max}$，未铸造储备 $U_t = S_{\max} - S_t$。
-- **单纪元最大铸币信封**：
-  $$R_{\max}(t) = \left\lfloor \alpha \cdot U_t \right\rfloor, \qquad \alpha = \frac{1}{256} \approx 0.390625\%$$
-  呈平滑指数衰减，无阶跃减半冲击，且数学上永久保证累计发行 $\sum R_t < S_{\max}$。
+- **基础释放率（$\alpha = 1/256 \approx 0.390625\%$）**：单期储备提取由第 5.2 节（`SPEC-005 §2.3`）的指数提取公式决定，**没有单期封顶**；每份标准释放额度（$n = 1$，即 $r = r_{\text{unit}}$）对应释放 $\alpha \cdot w_c \cdot U_t$，呈平滑指数衰减、无阶跃减半冲击，且恒有 $R(t, c) < U_t$ 与累计发行 $\sum R_t < S_{\max}$。
 
-**发行半衰期与纪元时钟对照**：
+**发行半衰期与纪元时钟对照** *（按每期 1 份标准释放额度 $n = 1$ 示意）*：
 
-| 运行模式 | 单纪元最大储备释放比例 | 释放一半总量所需纪元（假设每期满额） | 对应现实时间（按 `7–14 天/纪元`） |
+| 运行模式 | 每份标准额度（$n = 1$）释放比例 | 释放一半总量所需纪元（按每期 $n = 1$ 计） | 对应现实时间（按 `7–14 天/纪元`） |
 | :--- | :---: | :---: | :---: |
 | **三档全开（`100%` 权重）** | $\alpha = 1/256 \approx 0.391\%$ | $\lceil \ln 2 / \ln(256/255) \rceil \approx \mathbf{177\text{ 纪元}}$ | **约 3.4–6.8 年**（存在部分突破或零增发纪元时更长） |
 | **仅开放 Edge 档（`25%` 权重，Phase D / 主网初期）** | $0.25/256 \approx 0.098\%$ | 约 **709 纪元** | **约 13.6–27.2 年** |
@@ -571,19 +567,19 @@ Noegesis 拒绝「只要时间流逝就无条件印钞」的通胀模型。货�
 
 主网默认纪元时钟为 `10,080` 区块（`5,760` 承诺 / `1,440` 后置等待 / `1,440` 揭示 / `1,440` 挑战，`ledger/block.go:37`，按 60 秒/块约 7 天），并在 Phase A/B 叠加共识区块时间戳校验与各阶段最短时长约束（`SPEC-004 §2`，修复审计项 `E6`）。
 
-### 5.2 路径无关的对数相对发行公式（`SPEC-005 §2` — 已实现于 `protocol/monetary.go`）
+### 5.2 路径无关的对数相对发行公式（`SPEC-005 §2.3`，E9 修订 — 已实现于 `protocol/monetary.go`）
 
-代币经济审计 `E5` 与 `E9` 指出固定上限 + 绝对 $\Delta L$ 存在两项根本缺陷：（1）绝对 $\Delta L$ 使发行严重前置到早期 `8.0 bpb` 阶段，而成熟期 `1.6 bpb` 附近的真实突破只能拿零头；（2）单纪元封顶 `min(1, r / r_ref)` 会激励矿工**囤积并分批挤牙膏释放**重大突破（例如将 `6·r_unit` 拆成 6 期释放可多拿约 6 倍奖励）。若改用简单比值 $\Delta L / L_{\text{base}}$，又因 $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$ 而破坏拆期中性。
+代币经济审计 `E5` 与 `E9` 指出历史 `v0.9` 固定上限 + 绝对 $\Delta L$ 公式（**已被 `SPEC-005` 取代**）存在两项根本缺陷：（1）绝对 $\Delta L$ 使发行严重前置到早期 `8.0 bpb` 阶段，而成熟期 `1.6 bpb` 附近的真实突破只能拿零头；（2）旧的封顶公式（单期封顶于 `min(1, r / r_unit)`）会激励矿工**囤积并分期释放**重大突破——将 `6` 份额度（`6·r_unit`）的突破拆成 6 期释放约可多拿 6 倍奖励，这正是 `E9` 的修复动机。若改用简单比值 $\Delta L / L_{\text{base}}$，又因 $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$ 而破坏拆期中性。
 
-因此，`protocol/monetary.go` 现已采用纯整数 `evalvm.LnQ16` 与 `Q48` 128 位中间值（零浮点）实现**严格可加的对数相对进步**与**路径无关的指数储备提取**（`SPEC-005 §2`）：
+因此，`protocol/monetary.go` 现已采用纯整数 `evalvm.LnQ16` 与 `Q48` 128 位中间值（零浮点）实现**严格可加的对数相对进步**与**无封顶、路径无关的储备指数提取**（`SPEC-005 §2.3`）：
 
 $$r = \ln\!\left(\frac{L_{\text{base}}}{L_{\text{new}}}\right), \qquad n = \frac{r}{r_{\text{unit}}}, \qquad \beta_c = 1 - \frac{w_c}{256}$$
 
 $$R(t, c) = \begin{cases} 0 & \text{若 } r < r_{\min} \text{ 或未通过批均值统计显著性检验} \\ \left\lfloor U_t \cdot \left(1 - \beta_c^{\,n}\right) \right\rfloor & \text{其他情形} \end{cases}$$
 
-- **严格路径无关**：由于 $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$ 且 $U(1-\beta^x) + U\beta^x(1-\beta^y) = U(1-\beta^{x+y})$，将任意幅度突破拆成多期释放的总收益与一次性公开**完全等价**（纯整数舍入误差在 2–20 期拆分中严格不超过 `100 noets`，由三平台黄金向量锁定）；一旦期间有其他档位铸币或对手抢先，拆期收益严格更低，立即完整公开在任何突破幅度下均为弱占优策略。
-- **常规区间平滑衔接且无储备溢出风险**：当 $n = 1$（$r = r_{\text{unit}}$）时，$R = U_t(1-\beta_c) = w_c \cdot U_t / 256$ 与原单纪元信封一致，且无需人工封顶即恒有 $R < U_t$。
-- **集中管理的待校准参数（`protocol/params.go`）**：$r_{\min} \approx 0.5\%$（`RMinQ16 = 328`）、$r_{\text{unit}} \approx 5\%$（`RUnitQ16 = 3361`）。在 Phase B（`SPEC-004 §6.3, §7.2`）中，$r$ 将升级为双层混合进步 $(1 - w_{\text{L2}})r_{\text{L1}} + w_{\text{L2}}r_{\text{L2}}$（`L2WeightBps = 25%`），成功铸币时拨出 `DataShareBps = 5%` 分配给进入截尾计分集的诚实考卷数据贡献者。
+- **严格路径无关（拆期无套利）**：由于 $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$ 且 $U(1-\beta^x) + U\beta^x(1-\beta^y) = U(1-\beta^{x+y})$，新公式与拆分方式无关——拆期释放**最多**与一次性交出拿得一样多；一旦期间有其他档位铸币或被对手抢先，拆期收益严格更亏，立即完整公开在任何突破幅度下均为弱占优策略。
+- **常规区间平滑衔接且无封顶安全**：当 $n = 1$（$r = r_{\text{unit}}$）时，$R = U_t(1-\beta_c) = w_c \cdot U_t / 256$ 对应一份标准释放额度，且无需人工封顶即恒有 $R < U_t$。
+- **集中管理的待校准参数（`protocol/params.go`）**：$r_{\min} \approx 0.5\%$（`RMinQ16 = 328`）、$r_{\text{unit}} \approx 5\%$（`RUnitQ16 = 3361`，含义：值一份标准额度的相对改进）。在 Phase B（`SPEC-004 §6.3, §7.2`）中，$r$ 将升级为双层混合进步 $(1 - w_{\text{L2}})r_{\text{L1}} + w_{\text{L2}}r_{\text{L2}}$（`L2WeightBps = 25%`），成功铸币时拨出 `DataShareBps = 5%` 分配给进入**截尾计分集**（`SPEC-004 §7.2`）的诚实考卷数据贡献者。
 
 **核心经济学与手续费规则**：
 - **无突破即零增发**：停滞纪元严格铸造 `0 NOE`。
@@ -593,7 +589,7 @@ $$R(t, c) = \begin{cases} 0 & \text{若 } r < r_{\min} \text{ 或未通过批均
 ### 5.3 考卷规模、统计显著性与同卷可比原则
 
 **为什么 `v0.9` 原型的 `1,536 B` 考卷不足以支撑主网铸币？**
-`v0.9` 原型代码（`node/node.go:314`、`protocol/monetary.go:51`）仅使用 `1,536` 字节考卷与固定门槛 `ΔL_min = 20,000 μnat`（`0.02 nat/B ≈ 0.029 bpb`）。由于自然语言与代码的相邻字节存在强自相关且跨文档异质，天真的 i.i.d. 误差公式会严重低估真实抽样波动。我们使用线上测试网真实 `.noe` 大脑 `Gen #1`（`KN-Bigram`）与 `Gen #2`（`NeuralSSM-d32`）做了直接实测：
+`v0.9` 历史原型（**已被 `SPEC-005` 取代**）仅使用 `1,536` 字节考卷与固定绝对门槛 `ΔL_min = 20,000 μnat`（`0.02 nat/B ≈ 0.029 bpb`）。由于自然语言与代码的相邻字节存在强自相关且跨文档异质，天真的 i.i.d. 误差公式会严重低估真实抽样波动。我们使用线上测试网真实 `.noe` 大脑 `Gen #1`（`KN-Bigram`）与 `Gen #2`（`NeuralSSM-d32`）做了直接实测：
 
 - 在 `118,784 B` 同质英文技术文档（`spec/*.md`、`README.md` 与英文版白皮书）上：逐字节配对差值标准差 `sd = 0.6612 nat/B`，1 阶自相关 $\rho_1 = 0.293$。按 i.i.d. 估算的 `SE(1,536 B) = 0.0169 nat/B`，但 **79 个不重叠 `1,536 B` 窗口的真实经验标准差高达 `0.1490 nat/B`（`0.215 bpb`）**——是 `ΔL_min = 0.02 nat/B` 的 **7.5 倍**！
 - 在 `81,920 B` 中英双语混合语料上，跨语域切换使 `1,536 B` 窗口真实标准差进一步放大到 `0.3276 nat/B`（`0.473 bpb`）。
@@ -642,7 +638,7 @@ $$R(t, c) = \begin{cases} 0 & \text{若 } r < r_{\min} \text{ 或未通过批均
 
 - **威胁**：大厂分段慢放突破；算力巨头垄断铸币；或早期赢家把铸出的 `NOE` 拿去质押以控制 BFT 出块权，进而操纵考卷持续赢币（「铸币→质押→出块→控卷→再铸币」正反馈，审计项 `E3`）。
 - **防御**：
-  1. **破解藏私**：对数相对进步（`SPEC-005 §2`）严格可加，拆期零增益，且储备递减叠加对手抢先突破使藏私期望收益为负。
+  1. **破解藏私**：无封顶的路径无关储备指数提取（$R(t,c) = \lfloor U_t(1-\beta_c^n) \rfloor$，`SPEC-005 §2.3`）使拆期最多与一次性公开拿得一样多；其他档位在中间铸币或被对手抢先时，拆期严格更亏。
   2. **破解算力垄断**：多尺度生态位在 Phase C 开放 Desktop 后将 60% 长期铸币权留给端侧（25%）与桌面（35%）预算赛道；开源棘轮使胜者私有领先在下期起跑线归零。
   3. **切断「铸币→质押→控卷」闭环（`E3`）**：单验证者质押上限可被拆分成多个地址绕过（`SPEC-005 §5.4`），因此根本防火墙是**出块者对考卷零裁量（`SPEC-004`）**——即便大户掌握高质押比例，也既不能挑选 Layer 1 文档也不能研磨 Layer 2 种子；再辅以双签罚没与至少一整个纪元的解绑期（Phase A `E2`）及创世验证者自动退出日落机制（`SPEC-005 §5.2`）。
 
