@@ -88,8 +88,9 @@ type Config struct {
 // DevnetNode runs a living Noegesis open-superintelligence node.
 type DevnetNode struct {
 	mu         sync.RWMutex
-	Network    NetworkSpec
-	CorpusRoot ncrypto.Hash
+	Network       NetworkSpec
+	GenesisAnchor string // Public external anchor (if configured via -genesis-anchor or -genesis-file)
+	CorpusRoot    ncrypto.Hash
 	Chain      *ledger.Chain
 	Proposer   *ncrypto.KeyPair
 	Accounts   map[string]*ncrypto.KeyPair
@@ -266,6 +267,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	genesisBrain := miner.NewByteUniformBrain()
 	node := &DevnetNode{
 		Network:       netSpec,
+		GenesisAnchor: cfg.GenesisAnchor,
 		CorpusRoot:    CorpusHash(realityCorpus),
 		Proposer:      proposer,
 		Accounts:      accounts,
@@ -471,7 +473,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			resolved := p2p.ResolveDNSSeeds(ctx, nil, cfg.DNSSeeds, p2p.DefaultP2PPort)
 			cancel()
 			if len(resolved) == 0 {
-				fmt.Fprintf(os.Stderr, "[P2P] DNS seeds (%s) resolved 0 reachable addresses; check DNS or pass -peers <host:port>\n", strings.Join(cfg.DNSSeeds, ", "))
+				fmt.Fprintf(os.Stderr, "[WARN] [P2P] DNS seeds (%s) resolved 0 reachable addresses; check DNS or pass -peers <host:port>\n", strings.Join(cfg.DNSSeeds, ", "))
 			} else {
 				peer.AddPersistentPeers(resolved)
 				for _, remote := range resolved {

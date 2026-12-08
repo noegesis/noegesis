@@ -1,92 +1,145 @@
 # Noegesis Public Testnet & Fair-Launch Operator Guide
-# 智生（Noegesis）公开测试网与全球节点接入指南
 
-> **Current Public Seed Status (`v0.9.x` — Phase D Not Yet Open)**:  
-> **Public inbound TCP seed nodes are NOT yet deployed** (`seed1.noegesis.com` and `seed2.noegesis.com` do not currently resolve). The commands in Section 3 below are an **operator runbook for self-hosted/private clusters** and the upcoming Phase D Edge-only public testnet—once public seed hosts go live, their real IP/DNS addresses, operator identities, and node counts will be published here. All testnet `NOE` have **zero value** and will be **wiped before mainnet**.
+> **Honest Status Disclosure (`v0.9.x` — Phase D Public Testnet Not Yet Open)**:
+> 1. **Observatory Network (`noegesis.com/explorer`)**: The running telemetry network (`genesis_hash = a5f802f71b2e50dac82f1dc0cd77178106eed7ed89f282796af137595befabdc`, `noegesis-testnet-1`, 4 operator bootstrap validators, 10-block epochs) is a **maintainer-hosted internal engineering/demo network**, NOT a publicly announced fair-launch testnet. Its anchor was not published via a fair-launch ceremony, its inbound TCP seeds are not open, and its testnet `NOE` have **zero monetary value** and will **never carry over to mainnet**.
+> 2. **Public TCP Seeds**: `seed1.noegesis.com` and `seed2.noegesis.com` are **not yet deployed** (DNS currently does not resolve; `main` / `v0.9.1+` logs `[WARN] [P2P]` when DNS seed resolution returns 0 peers). Once the Phase D Edge-only public testnet launches, real seed addresses, operator identities, node counts, and the signed fair-launch `genesis.json` will be published here.
+> 3. **Audit & Wipe Risk**: No independent third-party security or cryptographic audit has been completed yet. All pre-mainnet testnet balances will be wiped before mainnet launch.
 
-This guide explains how any independent operator, miner, or AI agent can verify official binaries, participate in a **Fair-Launch Genesis Ceremony** (`TotalGenesis = 0 NOE`), run a self-hosted P2P/PEX mesh (or join the Phase D public testnet once seeds open), and start mining or serving pure-integer inference with **`0 NOE`**.
-
----
-
-## 1. Download & Verify Official Binaries (Zero Trust)
-
-Download the static zero-dependency binaries (`CGO_ENABLED=0`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/noegesis/noegesis/releases/latest):
-
-```bash
-# Example for linux/amd64 (replace with darwin-arm64 or linux-arm64 as needed)
-BASE="https://github.com/noegesis/noegesis/releases/download/v0.4.0"
-curl -sSfLO "$BASE/SHA256SUMS.txt"
-curl -sSfLO "$BASE/noegesis-node-v0.4.0-linux-amd64"
-curl -sSfLO "$BASE/noegesis-wallet-v0.4.0-linux-amd64"
-
-grep "linux-amd64" SHA256SUMS.txt | shasum -a 256 -c -
-chmod +x noegesis-node-v0.4.0-linux-amd64 noegesis-wallet-v0.4.0-linux-amd64
-```
-
-### Read-Only Post-Quantum Release Check (`check-update`)
-
-Noegesis **never** auto-downloads or auto-executes remote code. When ≥ 30% of P2P peers advertise a higher `ProtocolVersion`, verify the maintainer's **FIPS 204 ML-DSA-65** signed release manifest yourself before upgrading:
-
-```bash
-./noegesis-node check-update \
-  -manifest release-v0.4.0.json \
-  -trusted-signer <64-hex-maintainer-address> \
-  -verify-file ./noegesis-node-v0.4.0-linux-amd64
-```
+This guide documents how independent operators, validators, and miners verify official binaries, organize and independently verify a **Fair-Launch Genesis Ceremony** (`TotalGenesis = 0 NOE`), run a self-hosted P2P/BFT testnet cluster, and interact with local wallet, mining, and OpenAI-compatible inference endpoints.
 
 ---
 
-## 2. Fair-Launch Genesis Ceremony（防偷跑公平创世仪式）
+## 1. Download & Verify Official Binaries (Published Release `v0.9.0`)
 
-To prove **zero pre-mining before public launch**, operators agree on an unpredictable future public external anchor (such as a specific future Bitcoin mainnet block hash + headline) and independently generate the exact same `genesis.json`:
+Verify downloads with your OS checksum tool (`shasum` / `sha256sum`) **before** executing any downloaded binary, then verify the read-only **FIPS 204 ML-DSA-65** release manifest against the independent signer fingerprint channels (`https://noegesis.com/security` and `https://noegesis.com/.well-known/noegesis-signer.txt`):
 
 ```bash
-# Every operator runs the same command after the agreed anchor block is published:
-./noegesis-node genesis \
-  -network testnet \
-  -anchor "btc:<future-bitcoin-block-hash> | <public-date-headline>" \
-  -out genesis.json
+# 1. Auto-detect OS/Arch and download the latest published release (v0.9.0)
+VER=v0.9.0; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+BIN="noegesis-node-${VER}-${OS}-${ARCH}"; WALLET="noegesis-wallet-${VER}-${OS}-${ARCH}"
+BASE="https://github.com/noegesis/noegesis/releases/download/${VER}"
+curl -fSLO "${BASE}/${BIN}" -fSLO "${BASE}/${WALLET}" -fSLO "${BASE}/SHA256SUMS.txt" -fSLO "${BASE}/release-manifest-${VER}.json"
 
-# Verify any received genesis.json independently (rejects any 1-bit tamper):
-./noegesis-node verify-genesis -file genesis.json
+# 2. Layer-1 SHA-256 verification BEFORE running anything (Linux: sha256sum -c --ignore-missing SHA256SUMS.txt)
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+chmod +x "./${BIN}" "./${WALLET}"
+
+# 3. Layer-2 read-only post-quantum ML-DSA-65 manifest verification (never auto-executes remote code)
+# Independent signer fingerprint channels:
+#   https://noegesis.com/security
+#   https://noegesis.com/.well-known/noegesis-signer.txt
+# Canonical Trusted Signer address:
+#   noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995
+"./${BIN}" check-update \
+  -manifest "./release-manifest-${VER}.json" \
+  -trusted-signer noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
+  -verify-file "./${BIN}"
 ```
 
-All nodes booted with `-genesis-file genesis.json` (or identical `-genesis-anchor`) derive the exact same 32-byte `GenesisHash` and `TotalGenesis = 0 NOE`. Any pre-mined or mismatched-anchor node is immediately disconnected on the first P2P `MsgHello` frame.
+*(Note: Features marked **`main` / `v0.9.1+`** below—including `genesis_anchor` in `/api/status`, auto-persisted `node-identity.json`, `noegesis-wallet stake/unstake`, and `main`'s `sdk/python/rsi_agent.py`—require building from `main` with Go `1.27+` until `v0.9.1` is released. Do not mix `main`'s Python SDK with `v0.9.0` binaries.)*
 
 ---
 
-## 3. Run a Seed Node or Full Node（运行种子节点 / 全节点）
+## 2. Fair-Launch Genesis Ceremony & Independent Anchor Verification
+
+### 2.1 Ceremony Governance Process (Required for Phase D Public Testnet & Mainnet)
+
+A credible zero-premine launch requires a public pre-commitment **before** the entropy anchor exists:
+
+1. **Signed Pre-Launch Announcement**: Core maintainers publish an ML-DSA-65 signed launch notice on GitHub Releases and `https://noegesis.com/security` at least **7 days** before genesis, specifying:
+   - Target network ID (`noegesis-testnet-2` / `noegesis-mainnet-1`),
+   - Target future **Bitcoin mainnet block height** `H_btc` (chosen at least `1,008` blocks / ~1 week in the future so its hash is unknowable at announcement time),
+   - Public list of initial bootstrap validator public keys (`bft-committee.json`) and operator identities (`SPEC-005 §5`),
+   - Public seed endpoints and exact genesis deadline.
+2. **Structured External Anchor**: Once Bitcoin block `H_btc` is mined and confirmed, every operator independently constructs the identical anchor string:
+   ```text
+   btc:<height>:<64-hex-blockhash> | <ISO8601-UTC-date> | <exact-agreed-headline>
+   ```
+3. **Deterministic Genesis Generation**:
+   ```bash
+   ./noegesis-node genesis \
+     -network testnet \
+     -anchor "btc:950000:000000000000000000012345... | 2026-12-15T00:00:00Z | Noegesis Phase D Fair Launch" \
+     -out genesis.json
+
+   ./noegesis-node verify-genesis -file genesis.json
+   ```
+
+### 2.2 What `verify-genesis` Does — and Does NOT — Verify
+
+> **Important Security Caveat**: `noegesis-node verify-genesis` performs **zero network I/O**. It verifies **only internal file consistency**—namely that `genesis.json`'s `genesis_hash` matches `(network, external_anchor, corpus_root)` and `TotalGenesis == 0`. **A fabricated Bitcoin block hash will still print `GENESIS VERIFIED (file integrity only)`!**
+
+Before trusting any network's fair-launch claim, operators MUST independently check the external anchor against an untrusted-free Bitcoin source (your own `bitcoin-cli` or multiple independent block explorers):
 
 ```bash
-# Operator A (Public Seed Node — open TCP port 9090; keep HTTP 8090 local or behind reverse proxy)
-./noegesis-node \
-  -genesis-file genesis.json \
-  -node-id seed-eu-1 \
-  -addr 127.0.0.1:8090 \
-  -p2p-addr 0.0.0.0:9090 \
-  -data-dir ./noegesis-testnet-data
-
-# Operator B (Joins Operator A's self-hosted seed — PEX auto-discovers other peers!)
-# Note: seed1.noegesis.com does NOT resolve until Phase D public TCP seeds are deployed;
-# omit -dns-seeds when connecting to your own local/private seed IP.
-./noegesis-node \
-  -genesis-file genesis.json \
-  -node-id miner-ap-1 \
-  -addr 127.0.0.1:8090 \
-  -p2p-addr 0.0.0.0:9090 \
-  -peers <your-seed-ip>:9090 \
-  -data-dir ./noegesis-testnet-data
+# Example independent Bitcoin anchor verification using your own Bitcoin node:
+BTC_HEIGHT=950000
+EXPECTED_HASH="000000000000000000012345..."
+ACTUAL_HASH=$(bitcoin-cli getblockhash "$BTC_HEIGHT")
+test "$ACTUAL_HASH" = "$EXPECTED_HASH" && echo "BTC BLOCK HASH MATCH"
+bitcoin-cli getblockheader "$ACTUAL_HASH" | grep -E '"height"|"time"'
+# Confirm: (1) height == pre-announced BTC_HEIGHT, (2) block time > signed announcement UTC time.
 ```
 
-### Docker One-Command 3-Node Zero-Premine PEX Cluster
+On `main` (`v0.9.1+`), every running node exposes both `genesis_hash` and `genesis_anchor` in `GET /api/status` and `/synapse/pulse`, allowing peers to audit the exact anchor string used to derive `GenesisHash`. Per `SPEC-003 §4.2`, peers with mismatched `GenesisHash` are disconnected on `MsgHello`.
+
+---
+
+## 3. Running a Self-Hosted Testnet Cluster & Why Plain Nodes Do Not Produce Blocks
+
+### 3.1 Why Two Connected Plain `testnet` Nodes Stay at `height = 0`
+
+If you launch two plain `-network testnet` nodes with the same `genesis.json` and connect them via `-peers`, they will establish a P2P mesh (`peer_count = 1`), **but block height will remain `0` (`stage = 1.COMMIT`) by design**.
+
+On zero-premine `testnet` and `mainnet`:
+- **Plain full nodes (Neurons)** sync blocks, verify `SPEC-001/002` evaluations, and gossip transactions, **but never produce blocks**.
+- **Blocks are produced only by the BFT validator committee (Cortex nodes)** running with:
+  - A local CSPRNG `0600` validator keyfile (`-validator-key <wallet.json>`),
+  - A shared public-key-only committee file (`-bft-committee bft-committee.json`, assembled from each validator's `noegesis-node validator-pubkey` output),
+  - An autonomous proposer ticker (`-bft-interval 10s`), and optionally `-dynamic-bft` so any account staking `>= 100 NOE` via `noegesis-wallet stake` joins the rotating committee permissionlessly.
+
+For a quick local 3-validator BFT cluster on one machine (uses `-allow-insecure-demo-seeds` — **local demo only, never for public networks**):
 
 ```bash
-# Boots seed + peer-b + peer-c in a scratch (~14 MB) non-root container with PEX auto-mesh
-docker compose up --build -d
+docker compose -f docker-compose.bft.yml up --build -d
 curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
 ```
 
-Verify node status, P2P peers, and free-entry slots:
+### 3.2 Manual Self-Hosted Multi-Operator Cluster (Seed + Validator + Miner)
+
+1. **Each genesis validator** generates an independent `0600` keypair and exports its public-only descriptor:
+   ```bash
+   ./noegesis-wallet keygen -out ./val1-wallet.json
+   ./noegesis-node validator-pubkey -validator-key ./val1-wallet.json -power-noe 100
+   # Combine all validators' JSON objects into a JSON array: bft-committee.json
+   ```
+2. **Operator A (Seed & Validator Cortex — open TCP `9090`, keep HTTP `8090` local)**:
+   ```bash
+   ./noegesis-node \
+     -genesis-file genesis.json \
+     -node-id cortex-seed-1 \
+     -addr 127.0.0.1:8090 \
+     -p2p-addr 0.0.0.0:9090 \
+     -validator-key ./val1-wallet.json \
+     -bft-committee ./bft-committee.json \
+     -bft-interval 10s \
+     -dynamic-bft \
+     -data-dir ./noegesis-cortex-1
+   ```
+3. **Operator B (Non-validator Miner / Full Node — outbound-only or loopback P2P)**:
+   Omit `-p2p-addr` (outbound-only) or bind `127.0.0.1:9090` to avoid LAN/firewall prompts; pass your cluster's seed address via `-peers`. *(Do not pass `-dns-seeds seed1.noegesis.com` until Phase D public DNS seeds are deployed.)*
+   ```bash
+   ./noegesis-node \
+     -genesis-file genesis.json \
+     -node-id miner-ap-1 \
+     -addr 127.0.0.1:8090 \
+     -p2p-addr 127.0.0.1:9090 \
+     -peers <seed-host-or-ip>:9090 \
+     -no-default-seeds \
+     -data-dir ./noegesis-miner-data
+   ```
+
+Verify sync status, `genesis_anchor`, `genesis_hash`, and peer count:
 
 ```bash
 curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
@@ -94,9 +147,9 @@ curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
 
 ---
 
-## 4. Create a Post-Quantum P2MR Wallet（创建抗量子钱包）
+## 4. Create a Post-Quantum Wallet
 
-Every account commits to both **FIPS 204 ML-DSA-65** (fast path) and a **pure `SHA-256` WOTS+ Merkle Tree** fallback (immune to lattice breaks, see [SPEC-003](../spec/SPEC-003-P2MR-AND-NETWORK.md)):
+Create a local `0600` wallet with `noegesis-wallet` (compatible with both `v0.9.0` and `main`):
 
 ```bash
 ./noegesis-wallet keygen -out ~/.noegesis/wallet.json
@@ -104,15 +157,18 @@ Every account commits to both **FIPS 204 ML-DSA-65** (fast path) and a **pure `S
 ./noegesis-wallet balance -wallet ~/.noegesis/wallet.json -node http://127.0.0.1:8090
 ```
 
+> **Honest Cryptography Scope (`SPEC-003 §2`)**: On-chain ledger transactions currently authenticate **bare FIPS 204 ML-DSA-65 addresses only** (`ledger/tx.go`). The P2MR dual-leaf SHA-256 WOTS+ Merkle fallback is implemented in `crypto/` and `noegesis-wallet` (`sign-p2mr` / `verify-p2mr`) only and is **not yet wired into ledger consensus**—do not treat current on-chain balances as having an active on-chain SHA-256 fallback until P2MR ledger integration ships.
+
 ---
 
-## 5. Mine Your First `NOE` With `0 NOE`（零币入场挖出第一枚 NOE）
+## 5. Mine Your First `NOE` With `0 NOE` (`main` / `v0.9.1+` Node Required)
 
-Every epoch reserves **8 permanent bounded free-entry micro-PoW slots** (`MaxFreeEntrySlotsPerEpoch = 8`, escalating `+1 bit` per slot consumed in the same epoch, with mandatory Stage 7 full deterministic verification for unbonded winners).
+Every epoch reserves **8 permanent bounded free-entry micro-PoW slots** (`MaxFreeEntrySlotsPerEpoch = 8`), with unconditional Stage 7 full-exam re-verification for every provisional winner (`Phase A7 / E1`).
 
-Run the zero-dependency autonomous Python RSI agent from `0.0000 NOE`—it automatically uses a free-entry micro-PoW slot on Round 1 and switches to standard zero-PoW `100 NOE` bonds as soon as it mints `NOE`:
+> **Version Requirement**: `sdk/python/rsi_agent.py` and `sdk/python/train_ssm_miner.py` on `main` rely on the auto-persisted `0600` `node-identity.json` wallet introduced after `v0.9.0`. Running `main`'s SDK against a `v0.9.0` node will fail with HTTP `400 miner_seed_hex: expected 64-char hex`. Build `noegesis-node` from `main` (or wait for `v0.9.1`) before running:
 
 ```bash
+# Against a main-built local node (add --auto-advance when targeting -network devnet):
 python3 sdk/python/rsi_agent.py \
   --node http://127.0.0.1:8090 \
   --bootstrap \
@@ -122,9 +178,9 @@ python3 sdk/python/rsi_agent.py \
 
 ---
 
-## 6. Use the Winning Open Brain via OpenAI-Compatible API
+## 6. Query the Active Open Brain via OpenAI-Compatible API
 
-Point any AI agent, IDE, or OpenAI SDK directly at your local node's bit-exact pure-integer `SPEC-001` inference server:
+Point any AI agent, IDE, or OpenAI client at your local node's pure-integer `SPEC-001` inference server:
 
 ```bash
 curl -s http://127.0.0.1:8090/v1/models
@@ -133,4 +189,4 @@ curl -s http://127.0.0.1:8090/v1/chat/completions \
   -d '{"model":"noegesis-latest","messages":[{"role":"user","content":"Noegesis: Proof of Intelligence"}],"max_tokens":48}'
 ```
 
-Or connect your phone/browser with zero installation to the live **Superintelligence Evolution Explorer** at https://noegesis.com/explorer.html.
+> **Gen #0 Behavior Note**: A fresh unsynced node starts with `Gen #0` (an untrained uniform 8.0 bpb prior). On `v0.9.0`, `/v1/chat/completions` on `Gen #0` emitted NUL bytes (`\x00`); on `main` (`v0.9.1+`), it returns an explicit **HTTP `503`** JSON error instructing you to sync peers or train `Gen #1` first. Once at least `Gen #1` is synced or trained, `/v1/chat/completions` returns deterministic completions.

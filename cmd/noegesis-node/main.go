@@ -142,8 +142,9 @@ func runVerifyGenesis(args []string) int {
 		fmt.Fprintf(os.Stderr, "GENESIS VERIFICATION FAILED: %v\n", err)
 		return 1
 	}
-	fmt.Printf("GENESIS VERIFIED: %s (%s) | zero_premine=%v | genesis=%s | anchor=%q\n",
+	fmt.Printf("GENESIS VERIFIED (file integrity only): %s (%s) | zero_premine=%v | genesis=%s | anchor=%q\n",
 		spec.Network, spec.NetworkID, spec.ZeroPremine, spec.GenesisHash[:16]+"...", spec.ExternalAnchor)
+	fmt.Println("Note: verify-genesis checks internal file hash consistency ONLY (zero network I/O). Independently verify the external anchor (e.g. Bitcoin block height, hash, and timestamp > public announcement time) before trusting a fair-launch claim.")
 	return 0
 }
 

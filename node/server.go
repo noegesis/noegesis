@@ -28,6 +28,7 @@ type StatusResponse struct {
 	FreeSlotsUsed       int                `json:"free_slots_used"`
 	FreeSlotsMax        int                `json:"free_slots_max"`
 	GenesisHash         string             `json:"genesis_hash"`
+	GenesisAnchor       string             `json:"genesis_anchor,omitempty"`
 	CorpusRoot          string             `json:"corpus_root"`
 	ProtocolVersion     uint32             `json:"protocol_version"`
 	ClientVersion       string             `json:"client_version"`
@@ -228,6 +229,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		FreeSlotsUsed:       n.Chain.ActiveEpoch.FreeSlotsUsed,
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
 		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
+		GenesisAnchor:       n.GenesisAnchor,
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
 		ClientVersion:       clientVer,

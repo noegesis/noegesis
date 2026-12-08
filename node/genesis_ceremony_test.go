@@ -92,6 +92,15 @@ func TestFairLaunchGenesisCeremonyAndAntiPreMineIsolation(t *testing.T) {
 	}
 	defer impostor.Close()
 
+	// Verify both GET /api/status and SynapsePulse expose genesis_anchor verbatim.
+	pulseA := opA.BuildSynapsePulse()
+	if pulseA.Status.GenesisAnchor != anchor {
+		t.Fatalf("SynapsePulse status.genesis_anchor = %q, want %q", pulseA.Status.GenesisAnchor, anchor)
+	}
+	if opA.GenesisAnchor != anchor || opB.GenesisAnchor != anchor {
+		t.Fatalf("node GenesisAnchor mismatch: opA=%q opB=%q want=%q", opA.GenesisAnchor, opB.GenesisAnchor, anchor)
+	}
+
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if opA.PeerCount() == 1 && opB.PeerCount() == 1 && opA.Peer.RejectedPeers() >= 1 && impostor.PeerCount() == 0 {

@@ -64,6 +64,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		FreeSlotsUsed:       n.Chain.ActiveEpoch.FreeSlotsUsed,
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
 		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
+		GenesisAnchor:       n.GenesisAnchor,
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
 		ClientVersion:       clientVer,

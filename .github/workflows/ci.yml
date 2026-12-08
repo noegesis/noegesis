@@ -78,6 +78,17 @@ jobs:
           test -f /tmp/qs-devnet/node-identity.json
           /tmp/noegesis-wallet address -wallet /tmp/qs-devnet/node-identity.json
           /tmp/noegesis-wallet balance -node http://127.0.0.1:18090 -wallet /tmp/qs-devnet/node-identity.json
+          # Verify PUBLIC-TESTNET fair-launch genesis -> verify-genesis -> genesis_anchor in /api/status
+          /tmp/noegesis-node genesis -network testnet -anchor "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | ci-test" -out /tmp/qs-genesis.json
+          /tmp/noegesis-node verify-genesis -file /tmp/qs-genesis.json | grep -q "file integrity only"
+          /tmp/noegesis-node -genesis-file /tmp/qs-genesis.json -no-default-seeds -addr 127.0.0.1:18091 -data-dir /tmp/qs-testnet >/tmp/qs-tnode.log 2>&1 &
+          TNODE_PID=$!
+          trap 'kill $NODE_PID $TNODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-testnet /tmp/qs-wallet.json /tmp/qs-genesis.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/qs-node.log /tmp/qs-tnode.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18091/api/status >/dev/null; then break; fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:18091/api/status | grep -q '"genesis_anchor":"btc:950000:'
 
       - name: Verify cross-architecture builds
         if: matrix.cross_build
