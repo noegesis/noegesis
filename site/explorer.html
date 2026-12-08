@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Noegesis Evolution Explorer — Living Superintelligence Observatory</title>
+  <meta name="description" content="Not a legacy block explorer — observe the live evolutionary progress, architecture mutations, entropy drop, and frontier champions of Noegesis (NOE)." />
+  <meta name="theme-color" content="#184e3f" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    .exp-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.8rem;
+      padding: 2.2rem 0 1.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .exp-top h1 {
+      font-family: var(--serif);
+      font-size: clamp(1.65rem, 3.2vw, 2.35rem);
+      margin: 0.25rem 0 0.35rem;
+      line-height: 1.2;
+    }
+    .node-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      align-items: center;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 0.45rem 0.65rem;
+    }
+    .node-bar input {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      padding: 0.3rem 0.55rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+      color: var(--ink);
+      width: 215px;
+    }
+    .vitals-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.85rem;
+      margin-top: 1.25rem;
+    }
+    .vital-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.95rem 1.05rem;
+    }
+    .vital-card.accent {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .niche-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1rem;
+    }
+    .niche-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.1rem 1.2rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .niche-card.live {
+      border-color: var(--accent);
+    }
+    .niche-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .niche-badge {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 0.14rem 0.48rem;
+      border-radius: 3px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .niche-badge.pending {
+      background: var(--bg-subtle);
+      color: var(--ink-faint);
+    }
+    .niche-stat {
+      font-family: var(--mono);
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .niche-meta {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--ink-muted);
+      line-height: 1.55;
+    }
+    .niche-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-top: auto;
+      padding-top: 0.5rem;
+    }
+    .lineage-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      margin-top: 1.1rem;
+    }
+    .fossil-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 1rem 1.2rem;
+      display: grid;
+      grid-template-columns: 110px 1fr auto;
+      gap: 1rem;
+      align-items: center;
+    }
+    .fossil-gen {
+      font-family: var(--mono);
+    }
+    .fossil-gen .g-num {
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .fossil-gen .g-ep {
+      font-size: 0.74rem;
+      color: var(--ink-faint);
+    }
+    .fossil-body h3 {
+      margin: 0 0 0.25rem;
+      font-size: 1.02rem;
+    }
+    .fossil-diff {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      margin-bottom: 0.35rem;
+    }
+    .fossil-hashes {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--ink-faint);
+    }
+    .fossil-right {
+      text-align: right;
+      font-family: var(--mono);
+    }
+    .fossil-bpb {
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .fossil-mint {
+      font-size: 0.76rem;
+      color: var(--accent);
+      margin-top: 0.15rem;
+    }
+    .arena-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1rem;
+    }
+    .hf-banner {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 1rem 1.2rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.8rem;
+      margin-top: 1.1rem;
+    }
+    @media (max-width: 860px) {
+      .vitals-grid, .niche-grid, .arena-grid { grid-template-columns: 1fr; }
+      .fossil-card { grid-template-columns: 1fr; gap: 0.5rem; }
+      .fossil-right { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">Noegesis</span>
+        <span class="brand-ticker">EXPLORER</span>
+      </a>
+      <nav class="nav-links" aria-label="Explorer">
+        <a href="/" data-i18n="nav_home">← 返回首页</a>
+        <a href="#champions" data-i18n="nav_champ">当前冠军</a>
+        <a href="#lineage" data-i18n="nav_lin">进化谱系</a>
+        <a href="#arena" data-i18n="nav_arena">纪元战报与悬赏</a>
+        <a href="#plumbing" data-i18n="nav_plumb">底层账本</a>
+      </nav>
+      <div class="controls">
+        <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
+        <button id="lang-en" class="btn-ctrl" type="button">EN</button>
+        <button id="theme-toggle" class="btn-ctrl" type="button" title="Toggle theme">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="exp-top">
+      <div>
+        <div class="sec-num" data-i18n="top_kicker">SUPERINTELLIGENCE EVOLUTION OBSERVATORY · NOT A LEGACY BLOCK EXPLORER</div>
+        <h1 data-i18n="top_title">超级智能进化观测台</h1>
+        <p style="margin:0;color:var(--ink-muted);font-size:0.95rem;" data-i18n="top_sub">这里的主角不是冷冰冰的转账流水，而是全网开源超级智能每一代的架构突变、熵减爬坡与博弈淘汰史。</p>
+      </div>
+      <div class="node-bar">
+        <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-faint);" id="source-pill">Snapshot: Genesis Testnet</span>
+        <input id="node-url" type="text" placeholder="http://127.0.0.1:8090" />
+        <button id="btn-connect" class="btn-ctrl active" type="button" data-i18n="btn_conn">直连实时节点</button>
+      </div>
+    </div>
+
+    <!-- SUPERINTELLIGENCE VITALS -->
+    <div class="vitals-grid" id="vitals-grid"></div>
+
+    <!-- 1. FRONTIER CHAMPIONS BY COMPUTE NICHE -->
+    <section id="champions">
+      <div class="sec-num" data-i18n="c_num">01 · Frontier Champions by Compute Niche</div>
+      <h2 data-i18n="c_title">当前各算力生态位世界冠军大脑</h2>
+      <p class="lead" data-i18n="c_lead">每个生态位独立维护不可逆的开源棘轮主线；所有权重均可在浏览器纯整数验真或一键同步至 HuggingFace 公共镜像。</p>
+
+      <div class="niche-grid" id="niche-grid"></div>
+
+      <div class="hf-banner">
+        <div>
+          <strong style="font-family:var(--serif);font-size:1.02rem;" data-i18n="hf_title">HuggingFace 双向镜像飞轮（防死种 + 全球矿工招募入口）</strong>
+          <div style="font-size:0.86rem;color:var(--ink-muted);margin-top:0.2rem;" data-i18n="hf_desc">
+            链上 32 字节 WeightRoot 是唯一防伪真相；每代冠军同步镜像至 HuggingFace（附 .noe + Safetensors + 链上证明），既提供全球免费 CDN 分发，又让全网开发者看到「击败它即可铸造 NOE」。
+          </div>
+        </div>
+        <a class="btn-cta" href="/#playground" data-i18n="hf_btn">在首页现场试跑 Gen #3 →</a>
+      </div>
+    </section>
+
+    <!-- 2. EVOLUTIONARY LINEAGE & ARCHITECTURE MUTATIONS -->
+    <section id="lineage">
+      <div class="sec-num" data-i18n="l_num">02 · Irreversible Evolutionary Lineage</div>
+      <h2 data-i18n="l_title">不可逆智能进化曲线与架构突变化石层</h2>
+      <p class="lead" data-i18n="l_lead">记录每一次通过时间之箭未见考卷验收的真实跃迁——清晰展示架构从无记忆均匀分布进化至双时间尺度状态空间的全过程。</p>
+
+      <div class="diagram-box">
+        <div id="exp-curve-svg"></div>
+      </div>
+
+      <div class="lineage-list" id="lineage-list"></div>
+    </section>
+
+    <!-- 3. EPOCH ARENA & LAYER 3 BOUNTIES -->
+    <section id="arena">
+      <div class="sec-num" data-i18n="a_num">03 · Epoch Arena &amp; Layer 3 Market Bounties</div>
+      <h2 data-i18n="a_title">纪元博弈战报、欺诈罚没与第三层市场悬赏</h2>
+      <p class="lead" data-i18n="a_lead">展示每期突破铸币、无突破零增发通缩、DAS 防扣留/二分欺诈罚没，以及脱离交叉熵的 Layer 3 功能精确匹配悬赏。</p>
+
+      <div class="arena-grid">
+        <div class="card">
+          <h3 data-i18n="a_ep_title">纪元裁决与安全事件</h3>
+          <div id="arena-events" style="display:flex;flex-direction:column;gap:0.65rem;margin-top:0.65rem;"></div>
+        </div>
+        <div class="card">
+          <h3 data-i18n="a_bn_title">Layer 3 NOE 市场悬赏进度</h3>
+          <div id="arena-bounties" style="display:flex;flex-direction:column;gap:0.65rem;margin-top:0.65rem;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. COLLAPSIBLE LEGACY LEDGER PLUMBING -->
+    <section id="plumbing">
+      <details class="drawer-box">
+        <summary data-i18n="p_summary">底层抗量子账本审计视图（区块高度、ML-DSA-65 账户余额与 StateRoot，退居幕后）</summary>
+        <div style="padding-top:1rem;">
+          <div class="two-col">
+            <div>
+              <div class="sec-num" data-i18n="p_acc">账户与 NOE 余额（或用 noegesis-wallet balance 查询）</div>
+              <div class="table-wrap" style="margin-top:0.5rem;">
+                <table>
+                  <thead><tr><th>Account</th><th>Address</th><th>Liquid NOE</th><th>Nonce</th></tr></thead>
+                  <tbody id="tb-exp-acc"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <div class="sec-num" data-i18n="p_blk">最新快层区块（ML-DSA-65 + SHA-256）</div>
+              <div class="table-wrap" style="margin-top:0.5rem;">
+                <table>
+                  <thead><tr><th>Height</th><th>Epoch</th><th>Tip / Hash</th><th>StateRoot</th></tr></thead>
+                  <tbody id="tb-exp-blk"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    <div>Noegesis Evolution Explorer · <strong>noegesis.com/explorer</strong> · v0.3.0</div>
+    <div style="margin-top:0.4rem;">
+      <a href="/">Home &amp; Live Playground</a> ·
+      <a href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener">GitHub</a> ·
+      <a href="https://github.com/noegesis/noegesis/releases/tag/v0.3.0" target="_blank" rel="noopener">Release v0.3.0</a>
+    </div>
+  </footer>
+
+  <script>
+  (() => {
+    "use strict";
+
+    let lang = "zh";
+    const I18N = {
+      zh: {
+        nav_home: "← 返回首页",
+        nav_champ: "当前冠军",
+        nav_lin: "进化谱系",
+        nav_arena: "纪元战报与悬赏",
+        nav_plumb: "底层账本",
+        top_kicker: "SUPERINTELLIGENCE EVOLUTION OBSERVATORY · 不是老式转账浏览器",
+        top_title: "超级智能进化观测台",
+        top_sub: "这里的主角不是冷冰冰的转账流水，而是全网开源超级智能每一代的架构突变、熵减爬坡与博弈淘汰史。",
+        btn_conn: "直连实时节点",
+        c_num: "01 · FRONTIER CHAMPIONS BY COMPUTE NICHE",
+        c_title: "当前各算力生态位世界冠军大脑",
+        c_lead: "每个生态位独立维护不可逆的开源棘轮主线；所有权重均可在浏览器纯整数验真或镜像分发至 HuggingFace。",
+        hf_title: "HuggingFace 双向镜像飞轮（防死种 + 全球矿工招募入口）",
+        hf_desc: "链上 32 字节 WeightRoot 是唯一防伪真相；每代冠军同步镜像至 HuggingFace（附 .noe + Safetensors + 链上证明），既提供全球免费 CDN 分发，又让全网开发者看到「击败它即可铸造 NOE」。",
+        hf_btn: "在首页现场试跑 Gen #3 →",
+        l_num: "02 · IRREVERSIBLE EVOLUTIONARY LINEAGE",
+        l_title: "不可逆智能进化曲线与架构突变化石层",
+        l_lead: "记录每一次通过时间之箭未见考卷验收的真实跃迁——展示大脑从无记忆均匀分布进化至双时间尺度状态空间的全过程。",
+        a_num: "03 · EPOCH ARENA & LAYER 3 MARKET BOUNTIES",
+        a_title: "纪元博弈战报、欺诈罚没与第三层市场悬赏",
+        a_lead: "展示每期突破铸币、无突破零增发、Merkle DAS 防扣留/二分欺诈罚没，以及脱离交叉熵的 Layer 3 悬赏进度。",
+        a_ep_title: "纪元裁决与安全审计流",
+        a_bn_title: "Layer 3 NOE 市场悬赏进度",
+        p_summary: "展开底层抗量子账本审计视图（区块高度、ML-DSA-65 账户余额与 StateRoot）",
+        p_acc: "账户与 NOE 余额（本地亦可用 noegesis-wallet balance 查询）",
+        p_blk: "最新快层区块（ML-DSA-65 + SHA-256）"
+      },
+      en: {
+        nav_home: "← Home",
+        nav_champ: "Champions",
+        nav_lin: "Lineage",
+        nav_arena: "Arena & Bounties",
+        nav_plumb: "Ledger",
+        top_kicker: "SUPERINTELLIGENCE EVOLUTION OBSERVATORY · NOT A LEGACY BLOCK EXPLORER",
+        top_title: "Superintelligence Evolution Observatory",
+        top_sub: "Transactions stay in the basement—the headline here is the irreversible climb of architecture mutations, entropy reduction, and open frontier brains.",
+        btn_conn: "Connect Live Node",
+        c_num: "01 · FRONTIER CHAMPIONS BY COMPUTE NICHE",
+        c_title: "Active Frontier Champion Brains",
+        c_lead: "Each compute niche maintains its own open-source ratchet mainline—verifiable in-browser with zero floats and mirrorable to HuggingFace.",
+        hf_title: "HuggingFace Two-Way Mirror Flywheel (Zero-Dead-Torrent + Miner Funnel)",
+        hf_desc: "The 32-byte on-chain WeightRoot stays the sole source of truth; mirroring each winning brain to HuggingFace (.noe + Safetensors + on-chain proof) gives free global CDN distribution and turns HuggingFace into a global miner funnel.",
+        hf_btn: "Run Gen #3 Live on Home →",
+        l_num: "02 · IRREVERSIBLE EVOLUTIONARY LINEAGE",
+        l_title: "Irreversible Intelligence Climb & Architecture Mutations",
+        l_lead: "Every verified evolutionary fossil that cleared the Arrow-of-Time unseen exam—from uniform genesis to dual-timescale state-space brains.",
+        a_num: "03 · EPOCH ARENA & LAYER 3 MARKET BOUNTIES",
+        a_title: "Epoch Arena, Slashing Log & Layer 3 Market Bounties",
+        a_lead: "Track epoch breakthroughs, zero-mint stagnation, Merkle DAS / bisection slashing, and beyond-cross-entropy ExactMatch market bounties.",
+        a_ep_title: "Epoch Verdicts & Security Audits",
+        a_bn_title: "Layer 3 NOE Market Bounties",
+        p_summary: "Expand Underlying Post-Quantum Ledger Plumbing (Blocks, ML-DSA-65 Accounts & StateRoots)",
+        p_acc: "Accounts & NOE Balances (or run noegesis-wallet balance)",
+        p_blk: "Recent Fast-Layer Blocks (ML-DSA-65 + SHA-256)"
+      }
+    };
+
+    // Built-in verified genesis testnet snapshot (anonymous, zero private host info)
+    const SNAPSHOT = {
+      status: {
+        height: 31,
+        epoch: 4,
+        stage: "1.COMMIT",
+        tip_hash: "cc034f10dddd4740fa57eee73badad45bb05a391026933357f655e16419fa333",
+        generation: 3,
+        baseline_name: "RSI-Gen3-DualTimescaleSSM-20x20",
+        baseline_bits_per_byte: 4.497,
+        baseline_gas_per_token: 11484,
+        baseline_memory_kib: 340.4,
+        baseline_arch_hash: "85cf69c2d04558b1c7aba385b66b62d849d53aed3b59c73048fca868a29a9a06",
+        baseline_weight_root: "e76d2e0bb57e906768c0402abb51bc43f40f3832a9f5a8101ffae4d6df568cfe",
+        total_minted_noe: 31848.36,
+        total_burned_noe: 0.00007,
+        remaining_reserve_noe: 20968151.64,
+        storage_chunks: 6,
+        storage_bytes: 345088,
+        chain_verified: true
+      },
+      storage: {
+        cumulative_dedup_bytes: 513 * 1024,
+        cumulative_gc_chunks: 4,
+        das_samples_per_epoch: 4
+      },
+      lineage: [
+        {
+          generation: 0, epoch: 0, name: "ByteM0-Genesis-Uniform", winner: "Genesis",
+          bits_per_byte: 8.000, delta_l_micro_nats: 0, gas_per_token: 256, memory_kib: 2.0,
+          minted_noe: 0, arch_hash: "c09861a2c22e138b", weight_root: "30b009091219b757",
+          mutation: "Genesis Floor: 256-byte uniform prior (ln 256 = 8.000 bpb)", file: "brains/gen0.noe"
+        },
+        {
+          generation: 1, epoch: 1, name: "RSI-Gen1-KNBigram", winner: "AutonomousMiner",
+          bits_per_byte: 5.266, delta_l_micro_nats: 1895064, gas_per_token: 512, memory_kib: 258.0,
+          minted_noe: 28710.94, arch_hash: "cc809684964dfcda", weight_root: "7e78346e3f88211b",
+          mutation: "+256x256 Kneser-Ney byte transition matrix (2.734 bpb entropy drop)", file: "brains/gen1.noe"
+        },
+        {
+          generation: 2, epoch: 2, name: "RSI-Gen2-SSM-d16", winner: "AutonomousMiner",
+          bits_per_byte: 5.196, delta_l_micro_nats: 48520, gas_per_token: 4928, memory_kib: 292.1,
+          minted_noe: 1546.84, arch_hash: "9c981db64b40dabb", weight_root: "99b60bf7be6f3f04",
+          mutation: "CAS-reused 256 KiB base + Single-Scale Recurrent State-Space (d=16, decay=0.50)", file: "brains/gen2.noe"
+        },
+        {
+          generation: 3, epoch: 3, name: "RSI-Gen3-DualTimescaleSSM-20x20", winner: "AutonomousMiner",
+          bits_per_byte: 4.497, delta_l_micro_nats: 484500, gas_per_token: 11484, memory_kib: 340.4,
+          minted_noe: 1590.59, arch_hash: "85cf69c2d04558b1", weight_root: "e76d2e0bb57e9067",
+          mutation: "CAS-reused 256 KiB base + Dual-Timescale SSM (h_fast=20@0.50 + h_slow=20@0.75)", file: "brains/gen3.noe"
+        }
+      ],
+      events: [
+        { tag: "EPOCH 3 · RATCHET", text: "RSI-Gen3-DualTimescaleSSM-20x20 dropped unseen exam to 4.497 bpb -> +1,590.59 NOE · CAS DedupSaved=513 KiB · GC=4 chunks" },
+        { tag: "EPOCH 2 · RATCHET", text: "RSI-Gen2-SSM-d16 cleared ΔL_min with 256 KiB zero-copy tensor reuse -> +1,546.84 NOE · Merkle DAS 4/4 passed" },
+        { tag: "EPOCH 1 · GENESIS", text: "RSI-Gen1-KNBigram smashed 8.000 bpb uniform floor to 5.266 bpb -> +28,710.94 NOE minted" },
+        { tag: "SECURITY · VERIFIED", text: "Red-Team 12-scenario suite + P2MR dual-leaf (ML-DSA-65 + pure SHA-256 WOTS+) verified green across 3 platforms" }
+      ],
+      bounties: [
+        { title: "Exact Cyclic Automaton Synthesis", mode: "exact_match", reward: "250.0 NOE", status: "PAID (Pure-Int Functional Match)" },
+        { title: "Domain Compression Threshold (≤ 4.5M μnat)", mode: "compression", reward: "75.0 NOE", status: "PAID (Gen #2 Winner)" },
+        { title: "Open Frontier: Sub-4.0 bpb Edge Brain (≤ 64 KiB)", mode: "compression", reward: "OPEN", status: "Awaiting Tier 0 Edge Challenger" }
+      ],
+      accounts: [
+        { name: "AutonomousMiner", address: "noe1_54496073c2c3", balance_noe: 32848.36, nonce: 6 },
+        { name: "VerifierBob", address: "noe1_8b64ebb7fa2a", balance_noe: 1042.00, nonce: 0 },
+        { name: "Alice", address: "noe1_a3d4056af885", balance_noe: 958.00, nonce: 1 }
+      ],
+      blocks: [
+        { height: 31, epoch: 4, hash: "cc034f10dddd4740", state_root: "verified" },
+        { height: 30, epoch: 3, hash: "38efba443c85bc7f", state_root: "ratchet->Gen3" },
+        { height: 20, epoch: 2, hash: "epoch-2-final...", state_root: "ratchet->Gen2" },
+        { height: 10, epoch: 1, hash: "epoch-1-final...", state_root: "ratchet->Gen1" }
+      ]
+    };
+
+    let currentData = SNAPSHOT;
+
+    function esc(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function renderCurve(lineage) {
+      const W = 880, H = 195, padL = 74, padR = 64, padT = 26, padB = 38;
+      const maxB = 8.2, minB = 3.8;
+      const n = Math.max(lineage.length, 1);
+      const xOf = (i) => n === 1 ? W / 2 : padL + (i / (n - 1)) * (W - padL - padR);
+      const yOf = (b) => padT + ((maxB - Math.max(minB, Math.min(maxB, b))) / (maxB - minB)) * (H - padT - padB);
+
+      let grid = "";
+      [8, 7, 6, 5, 4].forEach((v) => {
+        const y = yOf(v);
+        grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3 3"/>`;
+        grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="11" fill="var(--ink-faint)">${v}.0 bpb</text>`;
+      });
+
+      const pts = lineage.map((g, i) => `${xOf(i).toFixed(1)},${yOf(g.bits_per_byte).toFixed(1)}`).join(" ");
+      const dots = lineage.map((g, i) => {
+        const x = xOf(i), y = yOf(g.bits_per_byte);
+        const labelY = (i === 1) ? y + 20 : y - 12;
+        return `<circle cx="${x}" cy="${y}" r="${i === lineage.length - 1 ? 6 : 5}" fill="var(--accent)"/>` +
+               `<text x="${x}" y="${labelY}" text-anchor="middle" font-family="var(--mono)" font-size="11" font-weight="700" fill="var(--ink)">Gen #${g.generation}: ${g.bits_per_byte.toFixed(3)} bpb</text>` +
+               `<text x="${x}" y="${H - 10}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--ink-muted)">${esc(g.name.slice(0, 22))}</text>`;
+      }).join("");
+
+      document.getElementById("exp-curve-svg").innerHTML =
+        `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Superintelligence Evolution Curve">${grid}` +
+        (lineage.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.8" points="${pts}"/>` : "") +
+        `${dots}</svg>`;
+    }
+
+    function render() {
+      const t = I18N[lang];
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const k = el.getAttribute("data-i18n");
+        if (t[k] !== undefined) el.textContent = t[k];
+      });
+
+      const st = currentData.status;
+      const stor = currentData.storage;
+      const dropBpb = Math.max(0, 8.0 - st.baseline_bits_per_byte);
+      const ratio = 8.0 / Math.max(st.baseline_bits_per_byte, 0.01);
+
+      document.getElementById("vitals-grid").innerHTML = `
+        <div class="vital-card accent">
+          <div class="metric-k">${lang === "zh" ? "当前最强公共大脑" : "Active Frontier Brain"}</div>
+          <div class="metric-v" style="font-size:1.1rem;">Gen #${st.generation} · ${st.baseline_bits_per_byte.toFixed(3)} bpb</div>
+          <div class="metric-sub">${esc(st.baseline_name)}</div>
+        </div>
+        <div class="vital-card">
+          <div class="metric-k">${lang === "zh" ? "累计信息熵减（相对创世）" : "Cumulative Negentropy"}</div>
+          <div class="metric-v">-${dropBpb.toFixed(3)} bpb</div>
+          <div class="metric-sub">${ratio.toFixed(2)}x lossless compression · ${st.baseline_gas_per_token} gas/B</div>
+        </div>
+        <div class="vital-card">
+          <div class="metric-k">${lang === "zh" ? "CAS 去重与 Merkle DAS" : "CAS Dedup & Merkle DAS"}</div>
+          <div class="metric-v">${Math.round((stor.cumulative_dedup_bytes || 0) / 1024)} KiB saved</div>
+          <div class="metric-sub">${st.storage_chunks} live chunks · ${stor.cumulative_gc_chunks || 0} GC'd · 100% DAS OK</div>
+        </div>
+        <div class="vital-card">
+          <div class="metric-k">${lang === "zh" ? "NOE 弹性铸币进度" : "NOE Issuance Progress"}</div>
+          <div class="metric-v">${Number(st.total_minted_noe).toLocaleString("en-US", { maximumFractionDigits: 1 })} NOE</div>
+          <div class="metric-sub">${((st.total_minted_noe / 21000000) * 100).toFixed(3)}% of 21M cap · Height #${st.height}</div>
+        </div>
+      `;
+
+      // Niche champion cards
+      document.getElementById("niche-grid").innerHTML = `
+        <div class="niche-card live">
+          <div class="niche-head">
+            <strong>Tier 1 · Desktop (35%)</strong>
+            <span class="niche-badge">LIVE · GEN #${st.generation}</span>
+          </div>
+          <div class="niche-stat">${st.baseline_bits_per_byte.toFixed(3)} bpb</div>
+          <div class="niche-meta">
+            <div><strong>${esc(st.baseline_name)}</strong></div>
+            <div>Footprint: ${st.baseline_memory_kib.toFixed(1)} KiB · ${st.baseline_gas_per_token} gas/byte · 0 floats</div>
+            <div>Arch: ${esc(st.baseline_arch_hash.slice(0, 16))}...</div>
+            <div>WeightRoot: ${esc(st.baseline_weight_root.slice(0, 16))}...</div>
+          </div>
+          <div class="niche-actions">
+            <a class="btn-ctrl active" style="text-decoration:none;" href="/#playground">${lang === "zh" ? "浏览器试跑" : "Run Live"}</a>
+            <a class="btn-ctrl" style="text-decoration:none;" href="brains/gen3.noe" download="noegesis-gen3.noe">.noe ↓</a>
+          </div>
+        </div>
+        <div class="niche-card">
+          <div class="niche-head">
+            <strong>Tier 0 · Edge Mobile (25%)</strong>
+            <span class="niche-badge">≤ 64 KiB / Mobile</span>
+          </div>
+          <div class="niche-stat">SPEC-001/002</div>
+          <div class="niche-meta">
+            <div>${lang === "zh" ? "目标：手机 / 笔记本 100% 离线运行 + 轻节点验真" : "Target: 100% offline phone/laptop inference & light verification"}</div>
+            <div>${lang === "zh" ? "支持手机端离线 PWA 与一键 Canary + Merkle DAS 审计" : "Mobile offline PWA + 1-click Canary & Merkle DAS audit live"}</div>
+          </div>
+          <div class="niche-actions">
+            <a class="btn-ctrl" style="text-decoration:none;" href="/#playground">${lang === "zh" ? "一键轻节点验真" : "Light Verifier"}</a>
+          </div>
+        </div>
+        <div class="niche-card">
+          <div class="niche-head">
+            <strong>Tier 2 · Flagship (40%)</strong>
+            <span class="niche-badge pending">SPEC-002 Q8/Q4 READY</span>
+          </div>
+          <div class="niche-stat">HF → .noe</div>
+          <div class="niche-meta">
+            <div>${lang === "zh" ? "支持直接导入 HuggingFace Llama/Qwen Safetensors 与 tokenizer.json，按原始字节无锁死计分" : "Direct HuggingFace Llama/Qwen Safetensors + tokenizer.json import with zero-tokenizer-lock-in byte scoring"}</div>
+            <div><code>sdk/python/hf_to_noe.py</code> · <code>cmd/noegesis-eval</code></div>
+          </div>
+          <div class="niche-actions">
+            <a class="btn-ctrl" style="text-decoration:none;" href="https://github.com/noegesis/noegesis/blob/main/spec/SPEC-002-TENSOR-ISA.md" target="_blank" rel="noopener">SPEC-002 ↗</a>
+          </div>
+        </div>
+      `;
+
+      renderCurve(currentData.lineage);
+
+      document.getElementById("lineage-list").innerHTML = currentData.lineage.slice().reverse().map((g) => `
+        <div class="fossil-card">
+          <div class="fossil-gen">
+            <div class="g-num">Gen #${g.generation}</div>
+            <div class="g-ep">Epoch ${g.epoch}</div>
+          </div>
+          <div class="fossil-body">
+            <h3>${esc(g.name)}</h3>
+            <div class="fossil-diff">${esc(g.mutation || (g.memory_kib.toFixed(1) + " KiB · " + g.gas_per_token + " gas/byte · Winner: " + g.winner))}</div>
+            <div class="fossil-hashes">Arch: ${esc(String(g.arch_hash).slice(0, 16))}... · WeightRoot: ${esc(String(g.weight_root).slice(0, 16))}... · ${g.memory_kib.toFixed(1)} KiB</div>
+          </div>
+          <div class="fossil-right">
+            <div class="fossil-bpb">${g.bits_per_byte.toFixed(3)} bpb</div>
+            <div class="fossil-mint">${g.minted_noe > 0 ? "+" + Number(g.minted_noe).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " NOE" : "Genesis Floor"}</div>
+            ${g.file ? `<a class="btn-ctrl" style="display:inline-block;margin-top:0.35rem;text-decoration:none;font-size:0.7rem;" href="${g.file}" download="noegesis-gen${g.generation}.noe">.noe ↓</a>` : ""}
+          </div>
+        </div>
+      `).join("");
+
+      document.getElementById("arena-events").innerHTML = currentData.events.map((e) => `
+        <div style="border-left:2px solid var(--accent);padding-left:0.65rem;">
+          <div style="font-family:var(--mono);font-size:0.72rem;color:var(--accent);font-weight:700;">${esc(e.tag)}</div>
+          <div style="font-size:0.86rem;color:var(--ink-muted);margin-top:0.15rem;">${esc(e.text)}</div>
+        </div>
+      `).join("");
+
+      document.getElementById("arena-bounties").innerHTML = currentData.bounties.map((b) => `
+        <div style="border-left:2px solid var(--amber);padding-left:0.65rem;">
+          <div style="font-family:var(--mono);font-size:0.74rem;color:var(--ink);font-weight:700;">${esc(b.title)} · <span style="color:var(--accent);">${esc(b.reward)}</span></div>
+          <div style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);margin-top:0.15rem;">Mode: ${esc(b.mode)} · ${esc(b.status)}</div>
+        </div>
+      `).join("");
+
+      document.getElementById("tb-exp-acc").innerHTML = currentData.accounts.map((a) => `
+        <tr><td><strong>${esc(a.name)}</strong></td><td><code>${esc(a.address)}</code></td><td>${Number(a.balance_noe).toFixed(2)}</td><td>${a.nonce}</td></tr>
+      `).join("");
+
+      document.getElementById("tb-exp-blk").innerHTML = currentData.blocks.slice(0, 8).map((b) => `
+        <tr><td>#${b.height}</td><td>Ep ${b.epoch}</td><td><code>${esc(String(b.hash).slice(0, 16))}</code></td><td><code>${esc(String(b.state_root).slice(0, 16))}</code></td></tr>
+      `).join("");
+    }
+
+    async function connectLiveNode() {
+      const rawUrl = (document.getElementById("node-url").value || "http://127.0.0.1:8090").replace(/\/+$/, "");
+      const pill = document.getElementById("source-pill");
+      pill.textContent = "Connecting " + rawUrl + "...";
+      try {
+        const [st, lin, stor, accs, blks, bnts] = await Promise.all([
+          fetch(rawUrl + "/api/status").then((r) => r.json()),
+          fetch(rawUrl + "/api/brain/lineage").then((r) => r.json()),
+          fetch(rawUrl + "/api/storage/stats").then((r) => r.json()),
+          fetch(rawUrl + "/api/accounts").then((r) => r.json()),
+          fetch(rawUrl + "/api/blocks").then((r) => r.json()),
+          fetch(rawUrl + "/api/bounties").then((r) => r.json())
+        ]);
+        currentData = {
+          status: st,
+          storage: stor,
+          lineage: lin,
+          events: lin.slice().reverse().map((g) => ({
+            tag: "GEN #" + g.generation + " · EPOCH " + g.epoch,
+            text: g.name + " -> " + g.bits_per_byte.toFixed(3) + " bpb (" + g.memory_kib.toFixed(1) + " KiB) · +" + g.minted_noe.toFixed(2) + " NOE"
+          })),
+          bounties: bnts.length ? bnts.map((b) => ({
+            title: b.title, mode: b.mode, reward: b.reward_noe.toFixed(1) + " NOE", status: b.status + (b.winner ? " (" + b.winner + ")" : "")
+          })) : SNAPSHOT.bounties,
+          accounts: accs,
+          blocks: blks
+        };
+        pill.textContent = "LIVE NODE · Height #" + st.height;
+        pill.style.color = "var(--accent)";
+        render();
+      } catch (err) {
+        pill.textContent = "Snapshot (Node unreachable)";
+        pill.style.color = "var(--amber)";
+      }
+    }
+
+    document.getElementById("btn-connect").addEventListener("click", connectLiveNode);
+    document.getElementById("lang-zh").addEventListener("click", () => {
+      lang = "zh";
+      document.getElementById("lang-zh").classList.add("active");
+      document.getElementById("lang-en").classList.remove("active");
+      render();
+    });
+    document.getElementById("lang-en").addEventListener("click", () => {
+      lang = "en";
+      document.getElementById("lang-en").classList.add("active");
+      document.getElementById("lang-zh").classList.remove("active");
+      render();
+    });
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+      const root = document.documentElement;
+      root.setAttribute("data-theme", root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    });
+
+    render();
+  })();
+  </script>
+</body>
+</html>
