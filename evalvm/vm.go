@@ -65,12 +65,15 @@ func initCheckpoint(brain *Brain, examHash ncrypto.Hash) ncrypto.Hash {
 	return ncrypto.DomainHash(DomainInit, archHash[:], weightRoot[:], examHash[:])
 }
 
-func serializeStateRegs(p *Program, regs [][]int32) []byte {
+func stateRegsByteLen(p *Program) int {
 	var totalElems int
 	for _, r := range p.StateRegs {
 		totalElems += int(p.RegisterDims[r])
 	}
-	buf := make([]byte, totalElems*4)
+	return totalElems * 4
+}
+
+func serializeStateRegsInto(p *Program, regs [][]int32, buf []byte) []byte {
 	off := 0
 	for _, r := range p.StateRegs {
 		for _, v := range regs[r] {
@@ -78,7 +81,12 @@ func serializeStateRegs(p *Program, regs [][]int32) []byte {
 			off += 4
 		}
 	}
-	return buf
+	return buf[:off]
+}
+
+func serializeStateRegs(p *Program, regs [][]int32) []byte {
+	buf := make([]byte, stateRegsByteLen(p))
+	return serializeStateRegsInto(p, regs, buf)
 }
 
 func stepCheckpoint(prev ncrypto.Hash, step uint64, runningMicroNats int64, stateBytes []byte) ncrypto.Hash {
@@ -189,9 +197,7 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uin
 			m := int(w.Rows)
 			rowWords := int(w.Cols)
 			out := scratch[:m]
-			for i := 0; i < m; i++ {
-				out[i] = bdot32Q8PackedRow(w.Values[i*rowWords:(i+1)*rowWords], src)
-			}
+			QMatVecQ8Packed(out, w.Values, m, rowWords, src)
 			copy(dst, out)
 
 		case OpQMatVecQ4:
@@ -200,9 +206,7 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uin
 			m := int(w.Rows)
 			rowWords := int(w.Cols)
 			out := scratch[:m]
-			for i := 0; i < m; i++ {
-				out[i] = bdot32Q4PackedRow(w.Values[i*rowWords:(i+1)*rowWords], src)
-			}
+			QMatVecQ4Packed(out, w.Values, m, rowWords, src)
 			copy(dst, out)
 
 		case OpRMSNormQ16:
@@ -251,7 +255,7 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, tokenID uin
 				invSqrtD = Scale
 			}
 			out := scratch[:len(q)]
-			CausalAttnQ16(out, q, kRing, vRing, stepPos, invSqrtD)
+			CausalAttnMultiHeadQ16(out, q, kRing, vRing, stepPos, invSqrtD, int(inst.Shift))
 			copy(dst, out)
 
 		case OpTopKRoute:
@@ -301,6 +305,7 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 
 	prevH := initCheckpoint(brain, exam.Hash())
 	var runningMicroNats int64
+	stateBuf := make([]byte, stateRegsByteLen(p))
 
 	for t := uint64(0); t < steps; t++ {
 		zeroTransientRegisters(regs, isState)
@@ -314,7 +319,7 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 		runningMicroNats += loss
 		stepLosses[t] = loss
 
-		stateBytes := serializeStateRegs(p, regs)
+		stateBytes := serializeStateRegsInto(p, regs, stateBuf)
 		h := stepCheckpoint(prevH, t, runningMicroNats, stateBytes)
 		checkpoints[t] = h
 		prevH = h

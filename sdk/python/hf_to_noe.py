@@ -100,11 +100,13 @@ def write_safetensors(path: str, tensors: Dict[str, Tuple[List[int], List[float]
 def quantize_matrix_q8_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int, int, List[int]]:
     """
     Packs a (rows x cols) float matrix into SPEC-002 Q8_B32 WeightTensor words
-    matching evalvm.PackQ8Matrix bit-for-bit (9 int32 words per 32-weight block).
+    matching evalvm.PackQ8Matrix bit-for-bit (9 int32 words per 32-weight block),
+    calibrated to evalvm BDot32Q8's exact shift (wScale = amax * 16384 / 127 in Q16.16).
     """
     if cols % BLOCK_SIZE != 0:
         raise ValueError(f"Q8_B32 inner dim {cols} must be a multiple of 32")
     blocks_per_row = cols // BLOCK_SIZE
+    scale_mul = 16384.0 / 127.0
     packed: List[int] = []
     for r in range(rows):
         row_off = r * cols
@@ -114,7 +116,7 @@ def quantize_matrix_q8_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int
             if amax == 0.0:
                 packed.extend([0] * 9)
                 continue
-            scale_q16 = max(1, sdk.quantize_q16(amax))
+            scale_q16 = max(1, sdk.quantize_q16(amax * scale_mul))
             packed.append(scale_q16)
             qs = [max(-127, min(127, int(round((v / amax) * 127.0)))) for v in seg]
             for w in range(8):
@@ -130,11 +132,13 @@ def quantize_matrix_q8_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int
 def quantize_matrix_q4_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int, int, List[int]]:
     """
     Packs a (rows x cols) float matrix into SPEC-002 Q4_B32 WeightTensor words
-    matching evalvm.PackQ4Matrix bit-for-bit (5 int32 words per 32-weight block).
+    matching evalvm.PackQ4Matrix bit-for-bit (5 int32 words per 32-weight block),
+    calibrated to evalvm BDot32Q4's exact shift (wScale = amax * 1024 / 7 in Q16.16).
     """
     if cols % BLOCK_SIZE != 0:
         raise ValueError(f"Q4_B32 inner dim {cols} must be a multiple of 32")
     blocks_per_row = cols // BLOCK_SIZE
+    scale_mul = 1024.0 / 7.0
     packed: List[int] = []
     for r in range(rows):
         row_off = r * cols
@@ -144,7 +148,7 @@ def quantize_matrix_q4_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int
             if amax == 0.0:
                 packed.extend([0] * 5)
                 continue
-            scale_q16 = max(1, sdk.quantize_q16(amax))
+            scale_q16 = max(1, sdk.quantize_q16(amax * scale_mul))
             packed.append(scale_q16)
             qs = [max(-8, min(7, int(round((v / amax) * 7.0)))) for v in seg]
             nibs = [(qs[2 * i] & 0x0F) | ((qs[2 * i + 1] & 0x0F) << 4) for i in range(16)]
@@ -212,17 +216,48 @@ def build_demo_safetensors(sf_path: str, vocab: int = 256, dim: int = 32):
     })
 
 
-def build_rope_table_q16(max_seq: int, dim: int, theta: float = 10000.0) -> Tuple[int, int, List[int]]:
-    """Precomputes canonical interleaved [cos_0, sin_0, cos_1, sin_1, ...] Q16.16 RoPE table."""
-    vals: List[int] = []
-    half = dim // 2
+def build_rope_table_q16(
+    max_seq: int, dim: int, theta: float = 10000.0, num_heads: int = 1, head_dim: int = 0
+) -> Tuple[int, int, List[int]]:
+    """Precomputes canonical interleaved [cos_0, sin_0, ...] Q16.16 RoPE table per head."""
+    if head_dim <= 0 or num_heads * head_dim > dim:
+        num_heads = 1
+        head_dim = dim
+    half = head_dim // 2
+    inv_freq = [1.0 / (theta ** (2.0 * k / float(head_dim))) for k in range(half)]
+    vals: List[int] = [0] * (max_seq * dim)
     for pos in range(max_seq):
-        for k in range(half):
-            freq = 1.0 / (theta ** (2.0 * k / float(dim)))
-            ang = pos * freq
-            vals.append(sdk.quantize_q16(math.cos(ang)))
-            vals.append(sdk.quantize_q16(math.sin(ang)))
+        row_off = pos * dim
+        for h in range(num_heads):
+            h_off = row_off + h * head_dim
+            for k in range(half):
+                ang = pos * inv_freq[k]
+                vals[h_off + 2 * k] = sdk.quantize_q16(math.cos(ang))
+                vals[h_off + 2 * k + 1] = sdk.quantize_q16(math.sin(ang))
+        for j in range(num_heads * head_dim, dim - 1, 2):
+            vals[row_off + j] = sdk.SCALE
+            vals[row_off + j + 1] = 0
     return max_seq, dim, vals
+
+
+def permute_llama_half_split_rope_rows(
+    vals: List[float], rows: int, cols: int, num_heads: int, head_dim: int
+) -> List[float]:
+    """Reorders Llama half-split RoPE rows [0..H/2-1, H/2..H-1] into interleaved pairs [0, H/2, 1, H/2+1, ...]."""
+    if num_heads <= 0 or head_dim <= 2 or head_dim % 2 != 0 or num_heads * head_dim != rows:
+        return vals
+    out = [0.0] * (rows * cols)
+    half = head_dim // 2
+    for h in range(num_heads):
+        base = h * head_dim
+        for k in range(half):
+            src_e = (base + k) * cols
+            src_o = (base + half + k) * cols
+            dst_e = (base + 2 * k) * cols
+            dst_o = (base + 2 * k + 1) * cols
+            out[dst_e : dst_e + cols] = vals[src_e : src_e + cols]
+            out[dst_o : dst_o + cols] = vals[src_o : src_o + cols]
+    return out
 
 
 def pad32(n: int) -> int:
@@ -248,18 +283,24 @@ def pad_vec(vals: List[float], target_dim: int, fill: float = 0.0) -> List[float
     return vals + [fill] * (target_dim - len(vals))
 
 
-def expand_gqa_rows(vals: List[float], kv_rows: int, cols: int, q_rows: int) -> List[float]:
-    """Expands Grouped-Query Attention (GQA) K/V projection rows from kv_rows to q_rows."""
+def expand_gqa_rows(
+    vals: List[float], kv_rows: int, cols: int, q_rows: int, num_kv_heads: int = 0, head_dim: int = 0
+) -> List[float]:
+    """Expands Grouped-Query Attention (GQA) K/V projection rows by contiguous KV head blocks."""
     if kv_rows == q_rows:
         return vals
     if q_rows % kv_rows != 0:
         raise ValueError(f"GQA q_rows {q_rows} not divisible by kv_rows {kv_rows}")
+    if num_kv_heads <= 0 or head_dim <= 0 or num_kv_heads * head_dim != kv_rows:
+        num_kv_heads = kv_rows
+        head_dim = 1
     rep = q_rows // kv_rows
+    head_elems = head_dim * cols
     out: List[float] = []
-    for r in range(kv_rows):
-        row = vals[r * cols : (r + 1) * cols]
+    for h in range(num_kv_heads):
+        blk = vals[h * head_elems : (h + 1) * head_elems]
         for _ in range(rep):
-            out.extend(row)
+            out.extend(blk)
     return out
 
 
@@ -268,15 +309,30 @@ def compile_hf_llama_safetensors_to_noe(
 ) -> Tuple[bytes, str, str]:
     """
     Compiles multi-layer HuggingFace LlamaForCausalLM / Qwen2ForCausalLM Safetensors
-    checkpoints (supporting arbitrary layer counts model.layers.0..L-1, GQA head
-    expansion, and automatic 32-lane block padding) into a pure-integer SPEC-002
-    Causal Transformer (RoPE + per-layer KV Ring + SwiGLU + Q8/Q4) .noe binary!
+    checkpoints (supporting arbitrary layer counts model.layers.0..L-1, multi-head GQA
+    expansion, Llama RoPE permutation, and automatic 32-lane block padding) into a
+    pure-integer SPEC-002 Causal Transformer .noe binary!
     """
     st = read_safetensors(sf_path)
+    cfg = {}
+    cfg_path = os.path.join(os.path.dirname(os.path.abspath(sf_path)), "config.json")
+    if os.path.exists(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8") as cf:
+            cfg = json.load(cf)
+
     emb_shape, emb_vals = st["model.embed_tokens.weight"]
     raw_V, raw_D = emb_shape[0], emb_shape[1]
     V = raw_V if (vocab_limit <= 0 or vocab_limit >= raw_V) else vocab_limit
     D = pad32(raw_D)
+
+    num_heads = int(cfg.get("num_attention_heads", 1))
+    if num_heads <= 0 or num_heads > 255 or raw_D % num_heads != 0 or D % num_heads != 0:
+        num_heads = 1
+    num_kv_heads = int(cfg.get("num_key_value_heads", num_heads))
+    if num_kv_heads <= 0 or num_heads % num_kv_heads != 0:
+        num_kv_heads = num_heads
+    head_dim = raw_D // num_heads
+    rope_theta = float(cfg.get("rope_theta", 10000.0))
 
     # Auto-detect number of Transformer layers (model.layers.0 .. L-1)
     num_layers = 0
@@ -297,7 +353,7 @@ def compile_hf_llama_safetensors_to_noe(
 
     emb_padded = pad_matrix_rows_cols(emb_vals[: V * raw_D], V, raw_D, V, D)
     w_embed = add_tensor((V, D, [sdk.quantize_q16(v) for v in emb_padded]))
-    w_rope = add_tensor(build_rope_table_q16(max_seq, D))
+    w_rope = add_tensor(build_rope_table_q16(max_seq, D, theta=rope_theta, num_heads=num_heads, head_dim=head_dim))
 
     # Fixed working registers:
     #  r0: x (D), r1: norm (D), r2: Q (D), r3: K (D), r4: V (D),
@@ -313,7 +369,8 @@ def compile_hf_llama_safetensors_to_noe(
         reg_dims.append(kv_cap * D)
         state_regs.extend([k_reg, v_reg])
 
-    inv_sqrt_d = sdk.quantize_q16(1.0 / math.sqrt(float(raw_D)))
+    inv_sqrt_d = sdk.quantize_q16(1.0 / math.sqrt(float(head_dim)))
+    attn_shift = num_heads if num_heads > 1 else 0
     insts: List[Tuple[int, int, int, int, int, int, int, int]] = [
         (sdk.OP_EMBED_LOOKUP, 0, 0, 0, w_embed, 0, 0, 0),
     ]
@@ -331,11 +388,13 @@ def compile_hf_llama_safetensors_to_noe(
         v_sh, v_v = st[f"{pfx}.self_attn.v_proj.weight"]
         o_sh, o_v = st[f"{pfx}.self_attn.o_proj.weight"]
 
-        k_exp = expand_gqa_rows(k_v, k_sh[0], k_sh[1], q_sh[0])
-        v_exp = expand_gqa_rows(v_v, v_sh[0], v_sh[1], q_sh[0])
+        k_exp = expand_gqa_rows(k_v, k_sh[0], k_sh[1], q_sh[0], num_kv_heads=num_kv_heads, head_dim=head_dim)
+        v_exp = expand_gqa_rows(v_v, v_sh[0], v_sh[1], q_sh[0], num_kv_heads=num_kv_heads, head_dim=head_dim)
+        q_perm = permute_llama_half_split_rope_rows(q_v, q_sh[0], q_sh[1], num_heads, head_dim)
+        k_perm = permute_llama_half_split_rope_rows(k_exp, q_sh[0], k_sh[1], num_heads, head_dim)
 
-        w_q = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(q_v, q_sh[0], q_sh[1], D, D)))
-        w_k = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(k_exp, q_sh[0], k_sh[1], D, D)))
+        w_q = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(q_perm, q_sh[0], q_sh[1], D, D)))
+        w_k = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(k_perm, q_sh[0], k_sh[1], D, D)))
         w_v = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(v_exp, q_sh[0], v_sh[1], D, D)))
         w_o = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(o_v, o_sh[0], o_sh[1], D, D)))
 
@@ -358,7 +417,7 @@ def compile_hf_llama_safetensors_to_noe(
             (OP_RING_WRITE,      k_ring_reg, 3, 0, 0, 0, 0, 0),
             (OP_QMATVEC_Q8,      4, 1, 0, w_v, 0, 0, 0),
             (OP_RING_WRITE,      v_ring_reg, 4, 0, 0, 0, 0, 0),
-            (OP_CAUSAL_ATTN_Q16, 5, 2, k_ring_reg, 0, v_ring_reg, inv_sqrt_d, 0),
+            (OP_CAUSAL_ATTN_Q16, 5, 2, k_ring_reg, 0, v_ring_reg, inv_sqrt_d, attn_shift),
             (OP_QMATVEC_Q8,      5, 5, 0, w_o, 0, 0, 0),
             (sdk.OP_VEC_ADD,     0, 0, 5, 0, 0, 0, 0),
             (OP_RMS_NORM_Q16,    1, 0, 0, w_post_norm, 1, 0, 0),

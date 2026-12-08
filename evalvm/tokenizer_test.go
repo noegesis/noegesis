@@ -139,3 +139,56 @@ func TestParseHFTokenizerJSON(t *testing.T) {
 		t.Fatalf("expected ErrInvalidTokenizer when byte fallback 0xFF is missing, got %v", err)
 	}
 }
+
+func TestParseHFTokenizerJSONByteLevel(t *testing.T) {
+	// Construct a GPT-2 / SmolLM2 / Qwen2 ByteLevel BPE tokenizer.json covering all 256 bytes
+	u2b := gpt2ByteLevelUnicodeToByte()
+	b2u := make(map[byte]rune, 256)
+	for r, b := range u2b {
+		b2u[b] = r
+	}
+	encodeBL := func(raw []byte) string {
+		rs := make([]rune, len(raw))
+		for i, b := range raw {
+			rs[i] = b2u[b]
+		}
+		return string(rs)
+	}
+
+	vocab := map[string]int{
+		"<|endoftext|>": 0,
+	}
+	for b := 0; b < 256; b++ {
+		vocab[string(b2u[byte(b)])] = 1 + b
+	}
+	vocab[encodeBL([]byte(" Noegesis"))] = 257
+	vocab[encodeBL([]byte("\nProof"))] = 258
+	vocab[encodeBL([]byte("智生"))] = 259
+
+	doc := map[string]any{
+		"model":   map[string]any{"vocab": vocab},
+		"decoder": map[string]any{"type": "ByteLevel"},
+		"added_tokens": []map[string]any{
+			{"id": 0, "content": "<|endoftext|>", "special": true},
+		},
+	}
+	rawJSON, _ := json.Marshal(doc)
+
+	tok, err := ParseHFTokenizerJSON(rawJSON)
+	if err != nil {
+		t.Fatalf("ParseHFTokenizerJSON ByteLevel failed: %v", err)
+	}
+	if tok.BOS != 0 {
+		t.Fatalf("expected BOS=0, got %d", tok.BOS)
+	}
+
+	sample := []byte(" Noegesis\nProof 智生\x00\xff\t!")
+	enc := tok.EncodeGreedyLongest(sample)
+	if len(enc) >= len(sample) {
+		t.Fatalf("expected ByteLevel BPE compression, got %d tokens for %d bytes", len(enc), len(sample))
+	}
+	dec, err := tok.Decode(enc)
+	if err != nil || !bytes.Equal(dec, sample) {
+		t.Fatalf("ByteLevel lossless round-trip failed: got %x, want %x", dec, sample)
+	}
+}

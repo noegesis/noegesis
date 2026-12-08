@@ -389,3 +389,90 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 	t.Logf("SPEC-002 LLAMA+KV+ROPE+MOE GOLDEN: Loss_int64=%d Gas/tok=%d TraceRoot=%s",
 		res.LossInt64, res.GasPerToken, res.TraceRoot.Hex())
 }
+
+func TestQMatVecParallelBitExactIdentity(t *testing.T) {
+	const rows = 512
+	const cols = 128 // 4 blocks/row -> 512*4 = 2048+ triggers parallel worker path
+	const blocksPerRow = cols / BlockSize32
+
+	x := make([]int32, cols)
+	for j := 0; j < cols; j++ {
+		x[j] = int32(((j*29)%97)-48) * (Scale / 16)
+	}
+
+	// Q8 matrix
+	q8Blocks := make([]Q8Block32, rows*blocksPerRow)
+	for i := range q8Blocks {
+		q8Blocks[i].ScaleQ16 = Scale*64 + int32((i%19)*1024)
+		for j := 0; j < BlockSize32; j++ {
+			q8Blocks[i].Weights[j] = int8(((i*13 + j*7) % 251) - 125)
+		}
+	}
+	wQ8, err := PackQ8Matrix(rows, cols, q8Blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotQ8 := make([]int32, rows)
+	QMatVecQ8Packed(gotQ8, wQ8.Values, rows, int(wQ8.Cols), x)
+	for r := 0; r < rows; r++ {
+		want := bdot32Q8PackedRow(wQ8.Values[r*int(wQ8.Cols):(r+1)*int(wQ8.Cols)], x)
+		if gotQ8[r] != want {
+			t.Fatalf("QMatVecQ8Packed row %d mismatch: parallel=%d serial=%d", r, gotQ8[r], want)
+		}
+	}
+
+	// Q4 matrix
+	q4Blocks := make([]Q4Block32, rows*blocksPerRow)
+	for i := range q4Blocks {
+		var vals [BlockSize32]int8
+		for j := 0; j < BlockSize32; j++ {
+			vals[j] = int8(((i*11 + j*5) % 16) - 8)
+		}
+		q4Blocks[i] = PackQ4Block32(Scale*64+int32((i%17)*1024), vals)
+	}
+	wQ4, err := PackQ4Matrix(rows, cols, q4Blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotQ4 := make([]int32, rows)
+	QMatVecQ4Packed(gotQ4, wQ4.Values, rows, int(wQ4.Cols), x)
+	for r := 0; r < rows; r++ {
+		want := bdot32Q4PackedRow(wQ4.Values[r*int(wQ4.Cols):(r+1)*int(wQ4.Cols)], x)
+		if gotQ4[r] != want {
+			t.Fatalf("QMatVecQ4Packed row %d mismatch: parallel=%d serial=%d", r, gotQ4[r], want)
+		}
+	}
+}
+
+func TestCausalAttnMultiHeadIsolation(t *testing.T) {
+	// D=8, numHeads=2 (headDim=4), 2 slots in KV ring.
+	// Head 0 queries match slot 0 strongly; Head 1 queries match slot 1 strongly.
+	const D = 8
+	q := []int32{
+		4 * Scale, 0, 0, 0, // Head 0 query
+		0, 4 * Scale, 0, 0, // Head 1 query
+	}
+	kRing := []int32{
+		4 * Scale, 0, 0, 0, -4 * Scale, 0, 0, 0, // slot 0: Head 0 matches, Head 1 mismatches
+		-4 * Scale, 0, 0, 0, 0, 4 * Scale, 0, 0, // slot 1: Head 0 mismatches, Head 1 matches
+	}
+	vRing := []int32{
+		Scale, 0, 0, 0, 0, 0, 0, 0, // slot 0 value: Head 0 = 1.0, Head 1 = 0
+		0, 0, 0, 0, 0, 2 * Scale, 0, 0, // slot 1 value: Head 0 = 0, Head 1 = 2.0
+	}
+
+	out := make([]int32, D)
+	invSqrt4 := Scale / 2 // 1/sqrt(4) = 0.5
+	CausalAttnMultiHeadQ16(out, q, kRing, vRing, 1, invSqrt4, 2)
+
+	// Head 0 should attend almost 100% to slot 0 (-> out[0] ~= Scale),
+	// Head 1 should attend almost 100% to slot 1 (-> out[5] ~= 2*Scale).
+	if out[0] < Scale-256 || out[0] > Scale+256 {
+		t.Fatalf("Head 0 failed to isolate slot 0: out[0]=%d want ~%d", out[0], Scale)
+	}
+	if out[5] < 2*Scale-256 || out[5] > 2*Scale+256 {
+		t.Fatalf("Head 1 failed to isolate slot 1: out[5]=%d want ~%d", out[5], 2*Scale)
+	}
+}

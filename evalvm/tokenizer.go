@@ -138,18 +138,67 @@ func (bt *ByteTokenizer) Decode(tokens []uint32) ([]byte, error) {
 	return out, nil
 }
 
+// gpt2ByteLevelUnicodeToByte returns the canonical inverse bijection of OpenAI's
+// GPT-2 bytes_to_unicode() table used by HuggingFace ByteLevel BPE tokenizers
+// (GPT-2, SmolLM2, Qwen2, Llama-3, etc.).
+func gpt2ByteLevelUnicodeToByte() map[rune]byte {
+	direct := make([]int, 0, 256)
+	seen := make([]bool, 256)
+	addRange := func(lo, hi int) {
+		for b := lo; b <= hi; b++ {
+			direct = append(direct, b)
+			seen[b] = true
+		}
+	}
+	addRange('!', '~')
+	addRange(0xA1, 0xAC)
+	addRange(0xAE, 0xFF)
+
+	u2b := make(map[rune]byte, 256)
+	for _, b := range direct {
+		u2b[rune(b)] = byte(b)
+	}
+	extra := 0
+	for b := 0; b < 256; b++ {
+		if !seen[b] {
+			u2b[rune(256+extra)] = byte(b)
+			extra++
+		}
+	}
+	return u2b
+}
+
+func decodeByteLevelToken(tokStr string, u2b map[rune]byte) ([]byte, bool) {
+	out := make([]byte, 0, len(tokStr))
+	for _, r := range tokStr {
+		b, ok := u2b[r]
+		if !ok {
+			return nil, false
+		}
+		out = append(out, b)
+	}
+	return out, true
+}
+
 // ParseHFTokenizerJSON parses a standard HuggingFace tokenizer.json file
 // (supporting both SentencePiece <0x00>..<0xFF> + U+2581 '▁' vocabularies like
-// Llama/Mistral and GPT-2/Qwen byte-level BPE vocabularies) into a lossless
-// ByteTokenizer with zero external dependencies.
+// Llama/Mistral and full GPT-2/SmolLM2/Qwen2/Llama-3 ByteLevel BPE vocabularies)
+// into a lossless ByteTokenizer with zero external dependencies.
 func ParseHFTokenizerJSON(rawJSON []byte) (*ByteTokenizer, error) {
 	var parsed struct {
 		Model struct {
 			Vocab map[string]int `json:"vocab"`
 		} `json:"model"`
+		Decoder struct {
+			Type     string `json:"type"`
+			Decoders []struct {
+				Type string `json:"type"`
+			} `json:"decoders"`
+		} `json:"decoder"`
 		AddedTokens []struct {
 			ID      int    `json:"id"`
 			Content string `json:"content"`
+			Special bool   `json:"special"`
 		} `json:"added_tokens"`
 	}
 	if err := json.Unmarshal(rawJSON, &parsed); err != nil {
@@ -159,21 +208,49 @@ func ParseHFTokenizerJSON(rawJSON []byte) (*ByteTokenizer, error) {
 		return nil, fmt.Errorf("%w: empty model.vocab", ErrInvalidTokenizer)
 	}
 
+	isByteLevel := parsed.Decoder.Type == "ByteLevel"
+	if !isByteLevel {
+		for _, dec := range parsed.Decoder.Decoders {
+			if dec.Type == "ByteLevel" {
+				isByteLevel = true
+				break
+			}
+		}
+	}
+	if !isByteLevel {
+		// Heuristic fallback when decoder block is omitted: ByteLevel maps 0x00 -> U+0100 ('Ā') and 0x20 -> U+0120 ('Ġ')
+		_, hasNull := parsed.Model.Vocab["\u0100"]
+		_, hasSpace := parsed.Model.Vocab["\u0120"]
+		_, hasSPNull := parsed.Model.Vocab["<0x00>"]
+		if hasNull && hasSpace && !hasSPNull {
+			isByteLevel = true
+		}
+	}
+
 	maxID := 0
 	for _, id := range parsed.Model.Vocab {
 		if id > maxID {
 			maxID = id
 		}
 	}
+	specialIDs := make(map[int]bool, len(parsed.AddedTokens))
+	var bos uint32
+	foundBOS := false
 	for _, at := range parsed.AddedTokens {
 		if at.ID > maxID {
 			maxID = at.ID
 		}
+		if at.Special {
+			specialIDs[at.ID] = true
+			if !foundBOS && (at.Content == "<s>" || at.Content == "<|begin_of_text|>" || at.Content == "<|endoftext|>") {
+				bos = uint32(at.ID)
+				foundBOS = true
+			}
+		}
 	}
 
 	vocab := make([][]byte, maxID+1)
-	var bos uint32
-	foundBOS := false
+	u2b := gpt2ByteLevelUnicodeToByte()
 
 	for tokStr, id := range parsed.Model.Vocab {
 		if id < 0 || id >= len(vocab) {
@@ -186,7 +263,7 @@ func ParseHFTokenizerJSON(rawJSON []byte) (*ByteTokenizer, error) {
 			}
 			continue
 		}
-		if tokStr == "</s>" || tokStr == "<unk>" || tokStr == "<pad>" {
+		if specialIDs[id] || tokStr == "</s>" || tokStr == "<unk>" || tokStr == "<pad>" {
 			continue
 		}
 		// SentencePiece byte-fallback token "<0xNN>"
@@ -196,9 +273,15 @@ func ParseHFTokenizerJSON(rawJSON []byte) (*ByteTokenizer, error) {
 				continue
 			}
 		}
+		if isByteLevel {
+			if decoded, ok := decodeByteLevelToken(tokStr, u2b); ok {
+				vocab[id] = decoded
+				continue
+			}
+		}
 		// SentencePiece word-boundary marker U+2581 ('▁') -> ASCII space ' '
 		cleaned := strings.ReplaceAll(tokStr, "\u2581", " ")
-		// GPT-2 / Qwen byte-level BPE common markers: Ġ (U+0120) -> ' ', Ċ (U+010A) -> '\n'
+		// GPT-2 / Qwen byte-level BPE common markers fallback: Ġ (U+0120) -> ' ', Ċ (U+010A) -> '\n'
 		cleaned = strings.ReplaceAll(cleaned, "\u0120", " ")
 		cleaned = strings.ReplaceAll(cleaned, "\u010a", "\n")
 		vocab[id] = []byte(cleaned)

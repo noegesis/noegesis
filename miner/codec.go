@@ -1,6 +1,7 @@
 package miner
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -17,76 +18,152 @@ var (
 )
 
 const (
-	brainFormatVersion uint32 = 1
-	MaxBrainFileBytes         = 64 * 1024 * 1024 // 64 MiB hard cap against OOM bombs
-	MaxProgramBytes           = 4 * 1024 * 1024  // 4 MiB max bytecode size
-	MaxBrainTensors           = 65536
+	brainFormatVersion        uint32 = 1
+	MaxBrainFileBytes                = 64 * 1024 * 1024        // 64 MiB hard cap for untrusted P2P/HTTP payloads
+	MaxFlagshipBrainFileBytes int64  = 2 * 1024 * 1024 * 1024  // 2 GiB cap for local flagship SPEC-002 models
+	MaxProgramBytes                  = 4 * 1024 * 1024         // 4 MiB max bytecode size
+	MaxBrainTensors                  = 65536
 )
 
-// EncodeBrain serializes a complete SPEC-001 Brain (name, architecture bytecode,
-// and quantized Q16.16 weight tensors) into a deterministic binary blob.
-func EncodeBrain(b *evalvm.Brain) ([]byte, error) {
+// WriteBrain streams a complete SPEC-001/002 Brain into w using canonical binary encoding.
+func WriteBrain(w io.Writer, b *evalvm.Brain) error {
 	if b == nil || b.Program == nil || b.Weights == nil {
-		return nil, evalvm.ErrNilBrain
+		return evalvm.ErrNilBrain
 	}
-	var buf bytes.Buffer
-	buf.Write(brainFileMagic)
-	_ = binary.Write(&buf, binary.BigEndian, brainFormatVersion)
-
+	bw := bufio.NewWriterSize(w, 256*1024)
+	if _, err := bw.Write(brainFileMagic); err != nil {
+		return err
+	}
+	var hdr4 [4]byte
+	writeU32 := func(v uint32) error {
+		binary.BigEndian.PutUint32(hdr4[:], v)
+		_, err := bw.Write(hdr4[:])
+		return err
+	}
+	if err := writeU32(brainFormatVersion); err != nil {
+		return err
+	}
 	nameBytes := []byte(b.Name)
-	_ = binary.Write(&buf, binary.BigEndian, uint32(len(nameBytes)))
-	buf.Write(nameBytes)
-
-	// Canonical program bytecode (matches evalvm.Program.Encode())
+	if err := writeU32(uint32(len(nameBytes))); err != nil {
+		return err
+	}
+	if _, err := bw.Write(nameBytes); err != nil {
+		return err
+	}
 	progBytes := b.Program.Encode()
-	_ = binary.Write(&buf, binary.BigEndian, uint32(len(progBytes)))
-	buf.Write(progBytes)
-
-	// Quantized Q16.16 weights
-	_ = binary.Write(&buf, binary.BigEndian, uint32(len(b.Weights.Tensors)))
+	if err := writeU32(uint32(len(progBytes))); err != nil {
+		return err
+	}
+	if _, err := bw.Write(progBytes); err != nil {
+		return err
+	}
+	if err := writeU32(uint32(len(b.Weights.Tensors))); err != nil {
+		return err
+	}
+	var chunk [16384]byte
 	for _, t := range b.Weights.Tensors {
-		_ = binary.Write(&buf, binary.BigEndian, t.Rows)
-		_ = binary.Write(&buf, binary.BigEndian, t.Cols)
-		_ = binary.Write(&buf, binary.BigEndian, uint32(len(t.Values)))
-		for _, v := range t.Values {
-			_ = binary.Write(&buf, binary.LittleEndian, v)
+		if err := writeU32(t.Rows); err != nil {
+			return err
 		}
+		if err := writeU32(t.Cols); err != nil {
+			return err
+		}
+		if err := writeU32(uint32(len(t.Values))); err != nil {
+			return err
+		}
+		vals := t.Values
+		for len(vals) > 0 {
+			n := len(vals)
+			if n > len(chunk)/4 {
+				n = len(chunk) / 4
+			}
+			for i := 0; i < n; i++ {
+				binary.LittleEndian.PutUint32(chunk[4*i:4*i+4], uint32(vals[i]))
+			}
+			if _, err := bw.Write(chunk[:4*n]); err != nil {
+				return err
+			}
+			vals = vals[n:]
+		}
+	}
+	return bw.Flush()
+}
+
+// EncodeBrain serializes a complete SPEC-001/002 Brain (name, architecture bytecode,
+// and quantized weight tensors) into a deterministic binary blob.
+func EncodeBrain(b *evalvm.Brain) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := WriteBrain(&buf, b); err != nil {
+		return nil, err
 	}
 	return buf.Bytes(), nil
 }
 
-// DecodeBrain reconstructs a SPEC-001 Brain from its canonical binary blob.
-// All length prefixes are bounds-checked against remaining bytes BEFORE any
-// slice allocation to defeat crafted OOM / memory-bomb .noe payloads.
+// DecodeBrain reconstructs a SPEC-001/002 Brain from its canonical binary blob
+// under the default 64 MiB untrusted network cap.
 func DecodeBrain(data []byte) (*evalvm.Brain, error) {
-	if len(data) > MaxBrainFileBytes {
-		return nil, fmt.Errorf("%w: file size %d exceeds max %d", ErrBadBrainBin, len(data), MaxBrainFileBytes)
+	return DecodeBrainWithLimit(data, MaxBrainFileBytes)
+}
+
+// DecodeBrainWithLimit reconstructs a Brain from data with an explicit maxBytes cap.
+func DecodeBrainWithLimit(data []byte, maxBytes int64) (*evalvm.Brain, error) {
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w: file size %d exceeds max %d", ErrBadBrainBin, len(data), maxBytes)
 	}
-	r := bytes.NewReader(data)
+	return DecodeBrainReader(bytes.NewReader(data), int64(len(data)), maxBytes)
+}
+
+// DecodeBrainReader streams a canonical .noe binary of known totalBytes from r
+// without duplicating the payload in memory. All length prefixes are bounds-checked
+// against remaining bytes BEFORE slice allocation to defeat OOM bombs.
+func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.Brain, error) {
+	if totalBytes < 0 || totalBytes > maxBytes {
+		return nil, fmt.Errorf("%w: file size %d exceeds max %d", ErrBadBrainBin, totalBytes, maxBytes)
+	}
+	br := bufio.NewReaderSize(r, 256*1024)
+	rem := totalBytes
+	readFull := func(dst []byte) error {
+		if int64(len(dst)) > rem {
+			return io.ErrUnexpectedEOF
+		}
+		if _, err := io.ReadFull(br, dst); err != nil {
+			return err
+		}
+		rem -= int64(len(dst))
+		return nil
+	}
+	var u32Buf [4]byte
+	readU32 := func() (uint32, error) {
+		if err := readFull(u32Buf[:]); err != nil {
+			return 0, err
+		}
+		return binary.BigEndian.Uint32(u32Buf[:]), nil
+	}
+
 	magic := make([]byte, len(brainFileMagic))
-	if _, err := io.ReadFull(r, magic); err != nil || !bytes.Equal(magic, brainFileMagic) {
+	if err := readFull(magic); err != nil || !bytes.Equal(magic, brainFileMagic) {
 		return nil, fmt.Errorf("%w: bad magic", ErrBadBrainBin)
 	}
-	var ver uint32
-	if err := binary.Read(r, binary.BigEndian, &ver); err != nil || ver != brainFormatVersion {
+	ver, err := readU32()
+	if err != nil || ver != brainFormatVersion {
 		return nil, fmt.Errorf("%w: unsupported version %d", ErrBadBrainBin, ver)
 	}
 
-	var nameLen uint32
-	if err := binary.Read(r, binary.BigEndian, &nameLen); err != nil || nameLen > 1024 || int(nameLen) > r.Len() {
+	nameLen, err := readU32()
+	if err != nil || nameLen > 1024 || int64(nameLen) > rem {
 		return nil, fmt.Errorf("%w: invalid name len", ErrBadBrainBin)
 	}
 	nameBytes := make([]byte, nameLen)
-	if _, err := io.ReadFull(r, nameBytes); err != nil {
+	if err := readFull(nameBytes); err != nil {
 		return nil, fmt.Errorf("%w: truncated name", ErrBadBrainBin)
 	}
 
-	var progLen uint32
-	if err := binary.Read(r, binary.BigEndian, &progLen); err != nil || progLen == 0 || progLen > MaxProgramBytes || int(progLen) > r.Len() {
+	progLen, err := readU32()
+	if err != nil || progLen == 0 || progLen > MaxProgramBytes || int64(progLen) > rem {
 		return nil, fmt.Errorf("%w: invalid program len", ErrBadBrainBin)
 	}
 	progBytes := make([]byte, progLen)
-	if _, err := io.ReadFull(r, progBytes); err != nil {
+	if err := readFull(progBytes); err != nil {
 		return nil, fmt.Errorf("%w: truncated program", ErrBadBrainBin)
 	}
 	prog, err := decodeProgram(progBytes)
@@ -94,31 +171,45 @@ func DecodeBrain(data []byte) (*evalvm.Brain, error) {
 		return nil, err
 	}
 
-	var numTensors uint32
-	if err := binary.Read(r, binary.BigEndian, &numTensors); err != nil || numTensors > MaxBrainTensors || uint64(numTensors)*12 > uint64(r.Len()) {
+	numTensors, err := readU32()
+	if err != nil || numTensors > MaxBrainTensors || int64(numTensors)*12 > rem {
 		return nil, fmt.Errorf("%w: invalid tensor count", ErrBadBrainBin)
 	}
 	tensors := make([]evalvm.WeightTensor, numTensors)
+	var chunk [16384]byte
 	for i := uint32(0); i < numTensors; i++ {
-		var rows, cols, valLen uint32
-		if err := binary.Read(r, binary.BigEndian, &rows); err != nil {
+		rows, err := readU32()
+		if err != nil {
 			return nil, fmt.Errorf("%w: tensor %d rows", ErrBadBrainBin, i)
 		}
-		if err := binary.Read(r, binary.BigEndian, &cols); err != nil {
+		cols, err := readU32()
+		if err != nil {
 			return nil, fmt.Errorf("%w: tensor %d cols", ErrBadBrainBin, i)
 		}
-		if err := binary.Read(r, binary.BigEndian, &valLen); err != nil {
+		valLen, err := readU32()
+		if err != nil {
 			return nil, fmt.Errorf("%w: tensor %d len", ErrBadBrainBin, i)
 		}
 		if uint64(valLen) != uint64(rows)*uint64(cols) {
 			return nil, fmt.Errorf("%w: tensor %d shape mismatch", ErrBadBrainBin, i)
 		}
-		if uint64(valLen)*4 > uint64(r.Len()) {
+		if int64(valLen)*4 > rem {
 			return nil, fmt.Errorf("%w: tensor %d payload truncated", ErrBadBrainBin, i)
 		}
 		vals := make([]int32, valLen)
-		if err := binary.Read(r, binary.LittleEndian, vals); err != nil {
-			return nil, fmt.Errorf("%w: tensor %d values", ErrBadBrainBin, i)
+		off := 0
+		for off < len(vals) {
+			n := len(vals) - off
+			if n > len(chunk)/4 {
+				n = len(chunk) / 4
+			}
+			if err := readFull(chunk[:4*n]); err != nil {
+				return nil, fmt.Errorf("%w: tensor %d values", ErrBadBrainBin, i)
+			}
+			for k := 0; k < n; k++ {
+				vals[off+k] = int32(binary.LittleEndian.Uint32(chunk[4*k : 4*k+4]))
+			}
+			off += n
 		}
 		tensors[i] = evalvm.WeightTensor{
 			Rows:   rows,
@@ -200,20 +291,35 @@ func decodeProgram(b []byte) (*evalvm.Program, error) {
 	return &p, nil
 }
 
-// SaveBrain writes a compiled SPEC-001 brain to path.
+// SaveBrain writes a compiled SPEC-001/002 brain to path using buffered streaming I/O.
 func SaveBrain(path string, b *evalvm.Brain) error {
-	raw, err := EncodeBrain(b)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o644)
+	if err := WriteBrain(f, b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
-// LoadBrain reads a compiled SPEC-001 brain from path.
+// LoadBrain reads a compiled SPEC-001/002 brain from path under the default 64 MiB cap.
 func LoadBrain(path string) (*evalvm.Brain, error) {
-	raw, err := os.ReadFile(path)
+	return LoadBrainWithLimit(path, MaxBrainFileBytes)
+}
+
+// LoadBrainWithLimit streams a compiled .noe brain from path with an explicit byte limit
+// (e.g. MaxFlagshipBrainFileBytes = 2 GiB for local flagship SPEC-002 models).
+func LoadBrainWithLimit(path string, maxBytes int64) (*evalvm.Brain, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	return DecodeBrain(raw)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return DecodeBrainReader(f, info.Size(), maxBytes)
 }

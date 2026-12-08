@@ -432,6 +432,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if p.RegisterDims[inst.SrcA] != dstDim {
 				return 0, fmt.Errorf("%w: op %d CAUSAL_ATTN_Q16 Q dim mismatch", ErrInvalidProgram, idx)
 			}
+			if inst.Shift > 1 && dstDim%uint32(inst.Shift) != 0 {
+				return 0, fmt.Errorf("%w: op %d CAUSAL_ATTN_Q16 dim %d not divisible by %d heads", ErrInvalidProgram, idx, dstDim, inst.Shift)
+			}
 			kRingDim := p.RegisterDims[inst.SrcB]
 			vRingDim := p.RegisterDims[vRingReg]
 			if kRingDim == 0 || kRingDim != vRingDim || kRingDim%dstDim != 0 {

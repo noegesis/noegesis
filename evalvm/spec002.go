@@ -3,6 +3,8 @@ package evalvm
 import (
 	"errors"
 	"math/bits"
+	"runtime"
+	"sync"
 )
 
 const (
@@ -82,16 +84,30 @@ func PackQ4Matrix(rows, innerCols int, blocks []Q4Block32) (WeightTensor, error)
 	}, nil
 }
 
-func bdot32Q8PackedRow(rowWords []int32, x []int32) int32 {
+const (
+	// qMatVecParallelThreshold is the minimum rows*blocks work count before
+	// spawning deterministic row-partitioned worker goroutines.
+	qMatVecParallelThreshold = 2048
+)
+
+func quantizeActivationVectorQ8(x []int32) []Q8Block32 {
 	numBlocks := len(x) / BlockSize32
-	var acc int64
+	xBlocks := make([]Q8Block32, numBlocks)
 	for b := 0; b < numBlocks; b++ {
+		xBlocks[b] = QuantizeActivationBlockQ8(x[b*BlockSize32 : (b+1)*BlockSize32])
+	}
+	return xBlocks
+}
+
+func bdot32Q8PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
+	var acc int64
+	for b := range xBlocks {
 		off := b * Q8BlockWords
 		wScale := rowWords[off]
 		if wScale == 0 {
 			continue
 		}
-		xb := QuantizeActivationBlockQ8(x[b*BlockSize32 : (b+1)*BlockSize32])
+		xb := &xBlocks[b]
 		if xb.ScaleQ16 == 0 {
 			continue
 		}
@@ -109,16 +125,15 @@ func bdot32Q8PackedRow(rowWords []int32, x []int32) int32 {
 	return Sat32(acc)
 }
 
-func bdot32Q4PackedRow(rowWords []int32, x []int32) int32 {
-	numBlocks := len(x) / BlockSize32
+func bdot32Q4PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
 	var acc int64
-	for b := 0; b < numBlocks; b++ {
+	for b := range xBlocks {
 		off := b * Q4BlockWords
 		wScale := rowWords[off]
 		if wScale == 0 {
 			continue
 		}
-		xb := QuantizeActivationBlockQ8(x[b*BlockSize32 : (b+1)*BlockSize32])
+		xb := &xBlocks[b]
 		if xb.ScaleQ16 == 0 {
 			continue
 		}
@@ -138,6 +153,82 @@ func bdot32Q4PackedRow(rowWords []int32, x []int32) int32 {
 		acc += (int64(dot) * combinedScale) >> 10
 	}
 	return Sat32(acc)
+}
+
+func bdot32Q8PackedRow(rowWords []int32, x []int32) int32 {
+	return bdot32Q8PreQuantizedRow(rowWords, quantizeActivationVectorQ8(x))
+}
+
+func bdot32Q4PackedRow(rowWords []int32, x []int32) int32 {
+	return bdot32Q4PreQuantizedRow(rowWords, quantizeActivationVectorQ8(x))
+}
+
+// QMatVecQ8Packed computes dst[r] = BDot32Q8(W[r], x) for all rows r in [0, rows).
+// Activation quantization happens once per call, and large matrices are partitioned
+// into disjoint row slices across GOMAXPROCS workers while preserving exact
+// bit-for-bit identity with single-threaded execution.
+func QMatVecQ8Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
+	xBlocks := quantizeActivationVectorQ8(x)
+	numBlocks := len(xBlocks)
+	workers := runtime.GOMAXPROCS(0)
+	if workers <= 1 || rows < 8 || rows*numBlocks < qMatVecParallelThreshold {
+		for r := 0; r < rows; r++ {
+			off := r * rowWords
+			dst[r] = bdot32Q8PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
+		}
+		return
+	}
+	if maxW := rows / 4; workers > maxW {
+		workers = maxW
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		start := (w * rows) / workers
+		end := ((w + 1) * rows) / workers
+		go func(s, e int) {
+			defer wg.Done()
+			for r := s; r < e; r++ {
+				off := r * rowWords
+				dst[r] = bdot32Q8PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
+			}
+		}(start, end)
+	}
+	wg.Wait()
+}
+
+// QMatVecQ4Packed computes dst[r] = BDot32Q4(W[r], x) for all rows r in [0, rows).
+// Activation quantization happens once per call, and large matrices are partitioned
+// into disjoint row slices across GOMAXPROCS workers while preserving exact
+// bit-for-bit identity with single-threaded execution.
+func QMatVecQ4Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
+	xBlocks := quantizeActivationVectorQ8(x)
+	numBlocks := len(xBlocks)
+	workers := runtime.GOMAXPROCS(0)
+	if workers <= 1 || rows < 8 || rows*numBlocks < qMatVecParallelThreshold {
+		for r := 0; r < rows; r++ {
+			off := r * rowWords
+			dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
+		}
+		return
+	}
+	if maxW := rows / 4; workers > maxW {
+		workers = maxW
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		start := (w * rows) / workers
+		end := ((w + 1) * rows) / workers
+		go func(s, e int) {
+			defer wg.Done()
+			for r := s; r < e; r++ {
+				off := r * rowWords
+				dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
+			}
+		}(start, end)
+	}
+	wg.Wait()
 }
 
 // Q8Block32 holds 32 symmetric int8 weights [-127, 127] sharing one Q16.16 scale.
@@ -361,10 +452,21 @@ func ApplyRoPEQ16(dst, src, cosSinRow []int32) {
 	}
 }
 
-// CausalAttnQ16 computes deterministic pure-integer scaled dot-product causal
-// attention over persistent KV ring buffers (kRing, vRing) at chronological stepPos.
+// CausalAttnQ16 computes deterministic pure-integer single-head scaled dot-product
+// causal attention over persistent KV ring buffers (kRing, vRing) at chronological stepPos.
 func CausalAttnQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqrtDQ16 int32) {
+	CausalAttnMultiHeadQ16(out, q, kRing, vRing, stepPos, invSqrtDQ16, 1)
+}
+
+// CausalAttnMultiHeadQ16 computes deterministic pure-integer multi-head scaled
+// dot-product causal attention over persistent KV ring buffers (kRing, vRing) at
+// chronological stepPos. When numHeads <= 1 it executes exact single-head attention.
+func CausalAttnMultiHeadQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqrtHeadDQ16 int32, numHeads int) {
 	d := len(q)
+	if numHeads <= 1 || d%numHeads != 0 {
+		numHeads = 1
+	}
+	headDim := d / numHeads
 	capSlots := uint64(len(kRing) / d)
 	active := stepPos + 1
 	if active > capSlots {
@@ -378,40 +480,45 @@ func CausalAttnQ16(out, q, kRing, vRing []int32, stepPos uint64, invSqrtDQ16 int
 	}
 
 	scores := make([]int32, active)
-	var maxScore int32
-	for p := uint64(0); p < active; p++ {
-		slot := (startSlot + p) % capSlots
-		kOff := int(slot) * d
-		var dotAcc int64
-		for j := 0; j < d; j++ {
-			dotAcc += int64(q[j]) * int64(kRing[kOff+j])
-		}
-		dotQ16 := Sat32(dotAcc >> FracBits)
-		sc := QMul(dotQ16, invSqrtDQ16)
-		scores[p] = sc
-		if p == 0 || sc > maxScore {
-			maxScore = sc
-		}
-	}
-
 	weights := make([]int64, active)
-	var sumW int64
-	for p := uint64(0); p < active; p++ {
-		w := int64(ExpQ16(int64(scores[p]) - int64(maxScore)))
-		weights[p] = w
-		sumW += w
-	}
-	if sumW == 0 {
-		sumW = 1
-	}
 
-	for j := 0; j < d; j++ {
-		var acc int64
+	for h := 0; h < numHeads; h++ {
+		hOff := h * headDim
+		qHead := q[hOff : hOff+headDim]
+		var maxScore int32
 		for p := uint64(0); p < active; p++ {
 			slot := (startSlot + p) % capSlots
-			acc += weights[p] * int64(vRing[int(slot)*d+j])
+			kOff := int(slot)*d + hOff
+			var dotAcc int64
+			for j := 0; j < headDim; j++ {
+				dotAcc += int64(qHead[j]) * int64(kRing[kOff+j])
+			}
+			dotQ16 := Sat32(dotAcc >> FracBits)
+			sc := QMul(dotQ16, invSqrtHeadDQ16)
+			scores[p] = sc
+			if p == 0 || sc > maxScore {
+				maxScore = sc
+			}
 		}
-		out[j] = Sat32(acc / sumW)
+
+		var sumW int64
+		for p := uint64(0); p < active; p++ {
+			w := int64(ExpQ16(int64(scores[p]) - int64(maxScore)))
+			weights[p] = w
+			sumW += w
+		}
+		if sumW == 0 {
+			sumW = 1
+		}
+
+		for j := 0; j < headDim; j++ {
+			var acc int64
+			for p := uint64(0); p < active; p++ {
+				slot := (startSlot + p) % capSlots
+				acc += weights[p] * int64(vRing[int(slot)*d+hOff+j])
+			}
+			out[hOff+j] = Sat32(acc / sumW)
+		}
 	}
 }
 

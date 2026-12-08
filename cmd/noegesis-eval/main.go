@@ -23,6 +23,7 @@ func main() {
 	maxSourceBps := flag.Int("max-source-bps", 5500, "Max single-source byte share in bps (e.g. 4000=40%, 5500=55%)")
 	seedStr := flag.String("seed", "noegesis-live-layer1", "Deterministic future-block-hash seed label for -live-feeds")
 	tierFlag := flag.String("tier", "desktop", "Resource tier: edge | desktop | flagship | spec002")
+	maxBrainMB := flag.Int("max-brain-mb", 0, "Max .noe file size in MiB (0 = auto: 64 MiB edge/desktop, 2048 MiB spec002/flagship)")
 	flag.Parse()
 
 	if *brainPath == "" {
@@ -31,19 +32,25 @@ func main() {
 	}
 
 	limits := evalvm.TierDesktop
+	loadMaxBytes := int64(miner.MaxBrainFileBytes)
 	switch *tierFlag {
 	case "edge":
 		limits = evalvm.TierEdge
 	case "flagship":
 		limits = evalvm.TierFlagship
+		loadMaxBytes = miner.MaxFlagshipBrainFileBytes
 	case "spec002":
 		limits = evalvm.TierLimits{
 			TierID:         10,
-			Name:           "SPEC002-Edge",
-			MaxMemoryBytes: 64 * 1024 * 1024, // 64 MiB for imported HF checkpoints
-			MaxGasPerToken: 16 * 1024 * 1024,
-			MaxProgramOps:  4096,
+			Name:           "SPEC002-Flagship",
+			MaxMemoryBytes: uint64(miner.MaxFlagshipBrainFileBytes), // 2 GiB for real imported HF checkpoints
+			MaxGasPerToken: 1 << 32,
+			MaxProgramOps:  8192,
 		}
+		loadMaxBytes = miner.MaxFlagshipBrainFileBytes
+	}
+	if *maxBrainMB > 0 {
+		loadMaxBytes = int64(*maxBrainMB) * 1024 * 1024
 	}
 
 	var tok *evalvm.ByteTokenizer
@@ -129,18 +136,26 @@ func main() {
 		if p == "" {
 			continue
 		}
-		brain, err := miner.LoadBrain(p)
+		tLoad := time.Now()
+		brain, err := miner.LoadBrainWithLimit(p, loadMaxBytes)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "load .noe (%s) error: %v\n", p, err)
 			os.Exit(1)
 		}
+		loadDur := time.Since(tLoad)
+		tEval := time.Now()
 		byteRes, err := evalvm.EvaluateRawBytes(brain, tok, evalData, limits)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "SPEC-001/002 eval (%s) error: %v\n", p, err)
 			os.Exit(1)
 		}
+		evalDur := time.Since(tEval)
 		res := byteRes.Eval
 		bpb := miner.MicroNatsToBitsPerByte(byteRes.LossPerByteMicroNats)
+		tokPerSec := 0.0
+		if evalDur.Seconds() > 0 {
+			tokPerSec = float64(res.Steps) / evalDur.Seconds()
+		}
 
 		if idx > 0 {
 			fmt.Println("---")
@@ -154,8 +169,9 @@ func main() {
 		}
 		fmt.Printf("Loss/Byte_int64: %d micro-nats/byte (%.3f bits/byte | %.2fx lossless compression)\n",
 			byteRes.LossPerByteMicroNats, bpb, 8.0/bpb)
-		fmt.Printf("Gas/Token      : %d | EvalSteps: %d | Mem: %.1f KiB\n",
-			res.GasPerToken, res.Steps, float64(brain.Program.RegisterBytes()+brain.Weights.TotalBytes())/1024.0)
+		fmt.Printf("Gas/Token      : %d | EvalSteps: %d | Mem: %.1f MiB | Load: %s | Eval: %s (%.1f tok/s)\n",
+			res.GasPerToken, res.Steps, float64(brain.Program.RegisterBytes()+brain.Weights.TotalBytes())/(1024.0*1024.0),
+			loadDur.Round(time.Millisecond), evalDur.Round(time.Millisecond), tokPerSec)
 		fmt.Printf("TraceRoot      : %s\n", res.TraceRoot.Hex())
 	}
 }
