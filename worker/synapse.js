@@ -3,7 +3,7 @@
 // Security & credibility invariants:
 // - Every response (API, well-known, static assets, errors) carries strict security headers.
 // - POST /synapse/ingest rejects wildcard CORS, enforces application/json, and blocks silent genesis switching.
-// - Single-publisher provenance metadata is attached explicitly for transparent UI disclosure.
+// - Genesis pinning blocks silent genesis_hash switching unless explicitly authorized.
 
 const KV_KEY = "synapse:latest";
 const MAX_INGEST_BYTES = 512 * 1024;
@@ -127,23 +127,10 @@ function sanitizePulse(raw) {
       })
     : [];
 
-  const sourceMeta = {
-    publisher_model: "single_authenticated_relay",
-    active_neurons_self_reported: true,
-    browser_signature_verified: false,
-    source_node_address: typeof st.node_address === "string" ? st.node_address : "",
-    source_validator_address: typeof st.validator_address === "string" ? st.validator_address : "",
-    genesis_hash: typeof st.genesis_hash === "string" ? st.genesis_hash : "",
-    genesis_anchor: typeof st.genesis_anchor === "string" ? st.genesis_anchor : "",
-    client_version: typeof st.client_version === "string" ? st.client_version : "",
-    client_commit: typeof st.client_commit === "string" ? st.client_commit : "",
-  };
-
   return {
     schema: "noegesis/synapse-pulse/v1",
     pushed_at_unix: nowUnix,
     active_neurons: activeNeurons,
-    source_meta: sourceMeta,
     status: st,
     validators: raw.validators || null,
     lineage,
@@ -159,21 +146,8 @@ function sanitizePulse(raw) {
 function decoratePulse(pulse) {
   const nowUnix = Math.floor(Date.now() / 1000);
   const age = Math.max(0, nowUnix - Number(pulse.pushed_at_unix || 0));
-  const st = pulse.status || {};
-  const sourceMeta = pulse.source_meta || {
-    publisher_model: "single_authenticated_relay",
-    active_neurons_self_reported: true,
-    browser_signature_verified: false,
-    source_node_address: typeof st.node_address === "string" ? st.node_address : "",
-    source_validator_address: typeof st.validator_address === "string" ? st.validator_address : "",
-    genesis_hash: typeof st.genesis_hash === "string" ? st.genesis_hash : "",
-    genesis_anchor: typeof st.genesis_anchor === "string" ? st.genesis_anchor : "",
-    client_version: typeof st.client_version === "string" ? st.client_version : "",
-    client_commit: typeof st.client_commit === "string" ? st.client_commit : "",
-  };
   return {
     ...pulse,
-    source_meta: sourceMeta,
     age_seconds: age,
     live: age <= LIVE_WINDOW_SECONDS,
   };

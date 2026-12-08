@@ -388,50 +388,124 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 	}
 }
 
-// TestBrainProvenanceEndpointAttestsCommittedFacts verifies GET /api/brain/provenance
-// returns network_id, genesis_hash, height, and a verifiable ML-DSA-65 attestation
-// under ContextBrainProvenance (strictly separated from tx signing contexts).
-func TestBrainProvenanceEndpointAttestsCommittedFacts(t *testing.T) {
-	dn, err := NewDevnetNode()
+// TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
+// verifies P0 #6 (SPEC-003 §5.3 & AGENTS.md §2.8):
+//  1. GET /api/brain/provenance NEVER signs with the node's validator or identity key
+//     (returns no "attestation" field).
+//  2. Instead it returns raw on-chain artifacts (finalized_header_hex, commit_tx_base64,
+//     reveal_tx_base64, and finalized_qc when BFT is active) that a client can
+//     independently verify without trusting the HTTP node.
+func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning(t *testing.T) {
+	dn, err := NewDevnetNodeWithConfig(Config{
+		Network:       NetworkDevnet,
+		ValidatorSeed: "prov-consensus-key-must-never-sign-http",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dn.Close()
+	dn.BaseTime = 1770000000
+
+	// Run a real client-signed Epoch 1 breakthrough so Gen #1 has on-chain TxCommit + TxReveal + H_final block.
+	sum := clientTrainAndRunEpoch(t, dn, "Alice", "unigram")
+	if !sum.Ratcheted {
+		t.Fatalf("expected Epoch 1 breakthrough, got %+v", sum)
+	}
 
 	rec := httptest.NewRecorder()
-	dn.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/brain/provenance", nil))
+	dn.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/brain/provenance?gen=1", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/brain/provenance failed: %d %s", rec.Code, rec.Body.String())
 	}
+
+	var rawMap map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasAtt := rawMap["attestation"]; hasAtt {
+		t.Fatalf("P0 #6 violated: GET /api/brain/provenance MUST NOT return node-signed attestation")
+	}
+
 	var out struct {
-		Network     string                      `json:"network"`
-		NetworkID   string                      `json:"network_id"`
-		GenesisHash string                      `json:"genesis_hash"`
-		Attestation *BrainProvenanceAttestation `json:"attestation"`
+		Network              string `json:"network"`
+		NetworkID            string `json:"network_id"`
+		GenesisHash          string `json:"genesis_hash"`
+		PolicyHash           string `json:"policy_hash"`
+		ArchHash             string `json:"arch_hash"`
+		WeightRoot           string `json:"weight_root"`
+		CommitTxID           string `json:"commit_tx_id"`
+		CommitTxBase64       string `json:"commit_tx_base64"`
+		RevealTxID           string `json:"reveal_tx_id"`
+		RevealTxBase64       string `json:"reveal_tx_base64"`
+		FinalizedBlockHeight uint64 `json:"finalized_block_height"`
+		FinalizedBlockHash   string `json:"finalized_block_hash"`
+		FinalizedHeaderHex   string `json:"finalized_header_hex"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Network != NetworkDevnet || out.NetworkID == "" || out.GenesisHash == "" || out.Attestation == nil {
-		t.Fatalf("missing provenance fields: %+v", out)
+	if out.Network != NetworkDevnet || out.NetworkID == "" || out.GenesisHash == "" || out.PolicyHash == "" {
+		t.Fatalf("missing chain anchor fields: %+v", out)
 	}
-	if out.Attestation.Context != ContextBrainProvenance {
-		t.Fatalf("unexpected attestation context %q", out.Attestation.Context)
+	if out.CommitTxBase64 == "" || out.RevealTxBase64 == "" || out.FinalizedHeaderHex == "" {
+		t.Fatalf("missing client-verifiable chain proof artifacts: commit=%d reveal=%d hdr=%d",
+			len(out.CommitTxBase64), len(out.RevealTxBase64), len(out.FinalizedHeaderHex))
 	}
-	pub, err := hex.DecodeString(out.Attestation.SignerPubKeyHex)
+
+	// Client-side Step 1: Verify BlockHeader hash and baseline roots from raw finalized_header_hex.
+	hdrBytes, err := hex.DecodeString(out.FinalizedHeaderHex)
+	if err != nil {
+		t.Fatalf("decode finalized_header_hex: %v", err)
+	}
+	computedHdrHash := ncrypto.DomainHash(ledger.DomainBlockHeader, hdrBytes).Hex()
+	if computedHdrHash != out.FinalizedBlockHash {
+		t.Fatalf("client header hash mismatch: computed %s != reported %s", computedHdrHash, out.FinalizedBlockHash)
+	}
+	if hex.EncodeToString(hdrBytes[120:152]) != out.ArchHash || hex.EncodeToString(hdrBytes[152:184]) != out.WeightRoot {
+		t.Fatalf("client header baseline roots do not match reported ArchHash/WeightRoot")
+	}
+
+	// Client-side Step 2: Decode and cryptographically verify both on-chain ML-DSA-65 transactions
+	// and assert the reveal's brain + nonce match the pre-cutoff blind commitment C_i.
+	rawCommit, err := base64.StdEncoding.DecodeString(out.CommitTxBase64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dig, err := hex.DecodeString(out.Attestation.DigestSHA256)
+	commitTx, err := p2p.DecodeTx(rawCommit)
+	if err != nil {
+		t.Fatalf("decode commit_tx: %v", err)
+	}
+	if err := ledger.VerifyTx(commitTx); err != nil {
+		t.Fatalf("client VerifyTx(commit_tx) failed: %v", err)
+	}
+	if commitTx.ID().Hex() != out.CommitTxID {
+		t.Fatalf("commit_tx ID mismatch: %s != %s", commitTx.ID().Hex(), out.CommitTxID)
+	}
+
+	rawReveal, err := base64.StdEncoding.DecodeString(out.RevealTxBase64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := hex.DecodeString(out.Attestation.SignatureHex)
+	revealTx, err := p2p.DecodeTx(rawReveal)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("decode reveal_tx: %v", err)
 	}
-	if err := ncrypto.Verify(pub, ContextBrainProvenance, dig, sig); err != nil {
-		t.Fatalf("provenance ML-DSA-65 attestation failed verification: %v", err)
+	if err := ledger.VerifyTx(revealTx); err != nil {
+		t.Fatalf("client VerifyTx(reveal_tx) failed: %v", err)
+	}
+	if revealTx.ID().Hex() != out.RevealTxID {
+		t.Fatalf("reveal_tx ID mismatch: %s != %s", revealTx.ID().Hex(), out.RevealTxID)
+	}
+	expectedCommit := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  revealTx.Reveal.MinerAddr,
+		Tier:       revealTx.Reveal.Tier,
+		Epoch:      revealTx.Reveal.Epoch,
+		ArchHash:   revealTx.Reveal.Brain.ArchHash(),
+		WeightRoot: revealTx.Reveal.Brain.WeightRoot(),
+		Nonce:      revealTx.Reveal.Nonce,
+	})
+	if expectedCommit != commitTx.Commitment.Commitment {
+		t.Fatalf("client blind commitment check failed: reveal does not match pre-cutoff commit")
 	}
 }
 

@@ -147,9 +147,11 @@ def build_model_card(
     bpb: Optional[float],
     minted_noe: Optional[float],
     reveal_tx_id: str,
+    commit_tx_id: str,
+    finalized_block_hash: str,
     exam_hash: str,
     has_exam_bin: bool,
-    attestation: Optional[Dict],
+    has_qc: bool,
     verification_status: str,
     license_id: str,
     license_source: str,
@@ -179,30 +181,29 @@ def build_model_card(
         badge = "[UNVERIFIED LOCAL EXPORT]"
         banner = (
             "> **UNVERIFIED LOCAL EXPORT**: This repository was exported from a local `.noe` file "
-            "without live node/chain provenance attestation. Do **not** treat any metadata below as "
-            "an official Noegesis mainnet result."
-        )
-    elif network == "mainnet":
-        badge = f"[MAINNET Gen #{generation}]"
-        banner = (
-            f"> **Noegesis Mainnet Export** (`{network_id}`, Genesis `{genesis_hash[:16]}...`, Height `#{height}`). "
-            "Verify `ArchHash`, `WeightRoot`, `exam.bin`, and the ML-DSA-65 node attestation locally before trusting."
+            "without on-chain block header, commitment transaction, or BFT QC verification. Do **not** "
+            "treat any metadata below as an official Noegesis mainnet result."
         )
     else:
-        badge = f"[{network.upper()} DEMO · Gen #{generation}]"
+        badge = f"[{network.upper()} EXPORT · Gen #{generation}]"
+        qc_note = (
+            "On-chain `BlockHeader` hash and brain roots matched locally; verify the ML-DSA-65 `finalized_qc` "
+            "and `commit_tx`/`reveal_tx` signatures against your trusted genesis committee before trusting."
+            if has_qc
+            else "On-chain `BlockHeader` hash and brain roots matched locally (no BFT QuorumCertificate present; non-BFT/devnet export)."
+        )
         banner = (
-            f"> **{network.upper()} DEMO / NON-MAINNET EXPORT**: Exported from a `{network}` node "
-            f"(`{network_id}`, Genesis `{genesis_hash[:16]}...`, Height `#{height}`). "
-            "This is **NOT** a mainnet champion and carries no mainnet NOE value."
+            f"> **{network.upper()} Export (`{verification_status}`)**: `{network_id}`, Genesis `{genesis_hash[:16]}...`, "
+            f"Height `#{height}`. {qc_note}"
         )
 
-    bpb_str = "Unverified (not evaluated on an attested exam)"
+    bpb_str = "Unverified (not evaluated on a verified exam)"
     if bpb is not None:
         ratio = 8.0 / max(bpb, 0.01)
         if verification_status == "unverified_local_export":
             bpb_str = f"`{bpb:.3f} bits/byte` (`{ratio:.2f}x`) — **UNVERIFIED (self-reported)**"
         else:
-            bpb_str = f"**`{bpb:.3f} bits/byte`** (`{ratio:.2f}x` vs `8.000 bpb` uniform floor)"
+            bpb_str = f"**`{bpb:.3f} bits/byte`** (`{ratio:.2f}x` vs `8.000 bpb` uniform floor; reproduce with `noegesis-eval`)"
 
     minted_str = "N/A"
     if minted_noe is not None:
@@ -211,11 +212,11 @@ def build_model_card(
         else:
             minted_str = f"`+{minted_noe:,.2f} NOE` (`{network}`)"
 
-    att_str = "None (local file export)"
-    if attestation:
-        att_str = (
-            f"`{attestation.get('signer_role', 'node')}` `{attestation.get('signer_address', '')[:20]}...` "
-            f"(ML-DSA-65 sig `{attestation.get('signature_hex', '')[:16]}...`)"
+    proof_str = "None (local file export)"
+    if finalized_block_hash:
+        proof_str = (
+            f"Block `{finalized_block_hash[:16]}...` "
+            + ("(BFT QC bundled in `noegesis_proof.json`; verify ML-DSA-65 votes locally)" if has_qc else "(no BFT QC)")
         )
 
     license_notice = ""
@@ -248,9 +249,10 @@ This repository packages a `.noe` binary compiled for the Noegesis pure-integer 
 | **Network / Network ID** | `{network}` (`{network_id}`) |
 | **Genesis Hash** | `{genesis_hash}` |
 | **Chain Height / Epoch / Gen** | `#{height if height is not None else 'N/A'}` / `Ep {epoch if epoch is not None else 'N/A'}` / `Gen #{generation if generation is not None else 'N/A'}` |
+| **Commit Tx ID** | `{commit_tx_id or 'N/A'}` |
 | **Reveal Tx ID** | `{reveal_tx_id or 'N/A'}` |
 | **Exam Hash** | `{exam_hash or 'N/A'}` |
-| **Node Attestation** | {att_str} |
+| **Chain Proof (`SPEC-003 §5.3`)** | {proof_str} |
 | **Reported Loss** | {bpb_str} |
 | **Minted Reward** | {minted_str} |
 | **License** | `{license_id}` *(source: `{license_source}`)* |
@@ -270,14 +272,42 @@ git clone https://github.com/noegesis/noegesis.git && cd noegesis
 
 - `model.noe` — Canonical Noegesis binary executable brain (architecture bytecode + integer weights).
 - `model.safetensors` — Standard HuggingFace Safetensors export (`I32` weights).
-{exam_line}- `noegesis_proof.json` — Machine-readable provenance record (`network_id`, `genesis_hash`, `height`, `reveal_tx_id`, `ArchHash`, `WeightRoot`, and optional ML-DSA-65 node attestation).
+{exam_line}- `noegesis_proof.json` — Machine-readable on-chain provenance bundle (`network_id`, `genesis_hash`, `policy_hash`, `commit_tx_base64`, `reveal_tx_base64`, `finalized_header_hex`, `finalized_qc`, `ArchHash`, `WeightRoot`) for client-side verification per `SPEC-003 §5.3`.
 """
+
+
+def verify_header_commitment(finalized_header_hex: str, finalized_block_hash: str, arch_hash: str, weight_root: str) -> None:
+    """Independently checks canonical BlockHeader hash and baseline roots per SPEC-003 §5.3."""
+    hdr_bytes = bytes.fromhex(finalized_header_hex)
+    # BlockHeader.Encode() canonical layout (ledger/block.go):
+    #   [0:8]     Height (be64)
+    #   [8:40]    PrevHash (32)
+    #   [40:48]   Epoch (be64)
+    #   [48:56]   TimestampUnix (be64)
+    #   [56:88]   TxRoot (32)
+    #   [88:120]  StateRoot (32)
+    #   [120:152] BaselineArchHash (32)
+    #   [152:184] BaselineWeightRoot (32)
+    #   [184:216] Proposer (32)
+    #   optional  ExamRoot (32, when non-zero)
+    #   optional  0xFF || be32(Round) (5, when Round > 0)
+    if len(hdr_bytes) not in (216, 221, 248, 253):
+        raise RuntimeError(f"Unexpected finalized_header_hex length {len(hdr_bytes)} (expected 216/221/248/253)")
+    computed_hash = hashlib.sha256(b"noegesis/v0/block-header\x00" + hdr_bytes).hexdigest()
+    if computed_hash != finalized_block_hash:
+        raise RuntimeError(f"Header hash mismatch: computed {computed_hash} != reported {finalized_block_hash}")
+    hdr_arch = hdr_bytes[120:152].hex()
+    hdr_wroot = hdr_bytes[152:184].hex()
+    if hdr_arch != arch_hash:
+        raise RuntimeError(f"Header BaselineArchHash {hdr_arch} != model.noe ArchHash {arch_hash}")
+    if hdr_wroot != weight_root:
+        raise RuntimeError(f"Header BaselineWeightRoot {hdr_wroot} != model.noe WeightRoot {weight_root}")
 
 
 def main():
     ap = argparse.ArgumentParser(description="Package a Noegesis .noe brain into an honest HuggingFace Model Repo")
     ap.add_argument("--brain", default="", help="Path to local .noe brain binary (exported as UNVERIFIED local export)")
-    ap.add_argument("--node", default="", help="Live Noegesis node URL (exports active brain with node-signed on-chain provenance & exam.bin)")
+    ap.add_argument("--node", default="", help="Live Noegesis node URL (exports active brain with client-verifiable on-chain header/tx/QC provenance per SPEC-003 §5.3)")
     ap.add_argument("--out", required=True, help="Output directory for HuggingFace repository files")
     ap.add_argument("--tier", default="Tier 1 — Desktop", help="Compute niche label")
     ap.add_argument("--gen", type=int, default=-1, help="Generation index to export from --node (default latest)")
@@ -301,6 +331,7 @@ def main():
     network = "local-unverified"
     network_id = "unverified"
     genesis_hash = "unverified"
+    policy_hash = ""
     genesis_anchor = ""
     height: Optional[int] = None
     tip_hash = ""
@@ -308,14 +339,21 @@ def main():
     gen: Optional[int] = None
     bpb: Optional[float] = None
     minted: Optional[float] = None
+    commit_tx_id = ""
+    commit_block_height = 0
+    commit_block_hash = ""
+    commit_tx_base64 = ""
     reveal_tx_id = ""
+    reveal_block_height = 0
+    reveal_block_hash = ""
+    reveal_tx_base64 = ""
     finalized_block_height = 0
     finalized_block_hash = ""
+    finalized_header_hex = ""
+    finalized_qc: Optional[Dict] = None
     exam_root = ""
     exam_hash = ""
     exam_bytes: Optional[bytes] = None
-    attestation: Optional[Dict] = None
-    canonical_payload = ""
     verification_status = "unverified_local_export"
 
     if args.node:
@@ -325,6 +363,7 @@ def main():
         network = str(prov.get("network", "devnet"))
         network_id = str(prov.get("network_id", ""))
         genesis_hash = str(prov.get("genesis_hash", ""))
+        policy_hash = str(prov.get("policy_hash", ""))
         genesis_anchor = str(prov.get("genesis_anchor", ""))
         height = int(prov.get("height", 0))
         tip_hash = str(prov.get("tip_hash", ""))
@@ -332,16 +371,22 @@ def main():
         gen = int(prov.get("generation", 0))
         bpb = float(prov.get("bits_per_byte", 8.0))
         minted = float(prov.get("minted_noe", 0.0))
+        commit_tx_id = str(prov.get("commit_tx_id", ""))
+        commit_block_height = int(prov.get("commit_block_height", 0))
+        commit_block_hash = str(prov.get("commit_block_hash", ""))
+        commit_tx_base64 = str(prov.get("commit_tx_base64", ""))
         reveal_tx_id = str(prov.get("reveal_tx_id", ""))
+        reveal_block_height = int(prov.get("reveal_block_height", 0))
+        reveal_block_hash = str(prov.get("reveal_block_hash", ""))
+        reveal_tx_base64 = str(prov.get("reveal_tx_base64", ""))
         finalized_block_height = int(prov.get("finalized_block_height", 0))
         finalized_block_hash = str(prov.get("finalized_block_hash", ""))
+        finalized_header_hex = str(prov.get("finalized_header_hex", ""))
+        finalized_qc = prov.get("finalized_qc")
         exam_root = str(prov.get("exam_root", ""))
         exam_hash = str(prov.get("exam_hash", ""))
-        attestation = prov.get("attestation")
-        canonical_payload = str(prov.get("canonical_payload", ""))
         if prov.get("exam_base64"):
             exam_bytes = base64.b64decode(prov["exam_base64"])
-        verification_status = "node_attested_mainnet" if network == "mainnet" else f"node_attested_{network}_demo"
 
         dl_q = f"?gen={gen}"
         with urllib.request.urlopen(f"{base_url}/api/brain/download{dl_q}", timeout=15) as resp:
@@ -360,6 +405,12 @@ def main():
             raise RuntimeError(f"Downloaded brain ArchHash {arch_hash} != provenance {prov['arch_hash']}")
         if prov.get("weight_root") and prov["weight_root"] != weight_root:
             raise RuntimeError(f"Downloaded brain WeightRoot {weight_root} != provenance {prov['weight_root']}")
+        if not finalized_header_hex or not finalized_block_hash:
+            raise RuntimeError("Provenance response missing finalized_header_hex or finalized_block_hash")
+        verify_header_commitment(finalized_header_hex, finalized_block_hash, arch_hash, weight_root)
+        # Pure-Python exporter verifies BlockHeader hash & brain roots locally; full ML-DSA-65
+        # QC + tx signature verification requires the Go verifier against a trusted committee.
+        verification_status = "header_hash_verified_qc_unverified"
 
     os.makedirs(args.out, exist_ok=True)
     noe_path = os.path.join(args.out, "model.noe")
@@ -404,6 +455,7 @@ def main():
         "network": network,
         "network_id": network_id,
         "genesis_hash": genesis_hash,
+        "policy_hash": policy_hash,
         "genesis_anchor": genesis_anchor,
         "height": height,
         "tip_hash": tip_hash,
@@ -415,9 +467,18 @@ def main():
         "license_source": license_source,
         "unseen_bits_per_byte": bpb,
         "minted_noe": minted,
+        "commit_tx_id": commit_tx_id,
+        "commit_block_height": commit_block_height,
+        "commit_block_hash": commit_block_hash,
+        "commit_tx_base64": commit_tx_base64,
         "reveal_tx_id": reveal_tx_id,
+        "reveal_block_height": reveal_block_height,
+        "reveal_block_hash": reveal_block_hash,
+        "reveal_tx_base64": reveal_tx_base64,
         "finalized_block_height": finalized_block_height,
         "finalized_block_hash": finalized_block_hash,
+        "finalized_header_hex": finalized_header_hex,
+        "finalized_qc": finalized_qc,
         "exam_root": exam_root,
         "exam_hash": exam_hash,
         "exam_bundled": has_exam_bin,
@@ -427,8 +488,6 @@ def main():
         "model_noe_bytes": len(noe_bytes),
         "tensor_count": len(tensors),
         "total_params_i32": total_params,
-        "canonical_payload": canonical_payload,
-        "attestation": attestation,
         "verify_command": verify_command,
     }
     proof_path = os.path.join(args.out, "noegesis_proof.json")
@@ -448,9 +507,11 @@ def main():
         bpb=bpb,
         minted_noe=minted,
         reveal_tx_id=reveal_tx_id,
+        commit_tx_id=commit_tx_id,
+        finalized_block_hash=finalized_block_hash,
         exam_hash=exam_hash,
         has_exam_bin=has_exam_bin,
-        attestation=attestation,
+        has_qc=finalized_qc is not None,
         verification_status=verification_status,
         license_id=license_id,
         license_source=license_source,

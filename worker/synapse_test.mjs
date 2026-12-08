@@ -155,11 +155,7 @@ test("P0-1: Ingest records provenance, strips unsafe hrefs, blocks silent genesi
   const pulseResp = await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {});
   assert.equal(pulseResp.status, 200);
   const pulse = await pulseResp.json();
-  assert.equal(pulse.source_meta.publisher_model, "single_authenticated_relay");
-  assert.equal(pulse.source_meta.active_neurons_self_reported, true);
-  assert.equal(pulse.source_meta.browser_signature_verified, false);
-  assert.equal(pulse.source_meta.source_node_address, "noe1_publisher_addr");
-  assert.equal(pulse.source_meta.genesis_anchor, "noegesis-testnet-anchor-v1");
+  assert.equal(pulse.source_meta, undefined);
   assert.equal(pulse.status.data_dir, undefined);
   assert.equal(pulse.lineage[0].file, undefined);
   assert.equal(pulse.lineage[1].file, "brains/gen2.noe");

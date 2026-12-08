@@ -135,7 +135,6 @@
       snapshot_at_utc: "2026-12-08T00:00:00Z",
       snapshot_source: "Built-in fallback from noegesis-testnet-1 (Height #255, Gen #2)"
     },
-    source_meta: null,
     genesis_reset: null,
     pushed_at_unix: 0,
     live: false,
@@ -316,7 +315,6 @@
     });
 
     const st = currentData.status || {};
-    const sm = currentData.source_meta || {};
     const cumDeltaBpb = currentData.lineage.reduce((acc, g, idx) => acc + (idx > 0 ? sameExamStats(g).dBpb : 0), 0);
     const eqBpb = Math.max(0.5, 8.0 - cumDeltaBpb);
 
@@ -333,59 +331,6 @@
         resetBanner.hidden = true;
         resetBanner.innerHTML = "";
       }
-    }
-
-    const dsBanner = document.getElementById("data-source-banner");
-    if (dsBanner) {
-      const genesisHash = String(st.genesis_hash || sm.genesis_hash || "");
-      const genesisAnchor = String(st.genesis_anchor || sm.genesis_anchor || "");
-      const sourceNode = String(sm.source_node_address || st.node_address || "");
-      const clientVer = String(st.client_version || sm.client_version || "noegesis-node/0.9.0");
-      const clientCommit = String(st.client_commit || sm.client_commit || "");
-      const updatedUtc = currentData.data_mode === "snapshot"
-        ? String((currentData.snapshot_meta && currentData.snapshot_meta.snapshot_at_utc) || "")
-        : (fmtUnixUtc(currentData.pushed_at_unix) || "");
-
-      const provParts = [];
-      if (genesisHash) {
-        provParts.push(`Genesis: <code title="${esc(genesisHash)}">${esc(genesisHash.slice(0, 16))}…</code>`);
-      } else {
-        provParts.push(lang === "zh" ? "Genesis: <code>未推送（内置静态快照）</code>" : "Genesis: <code>not reported (built-in snapshot)</code>");
-      }
-      if (genesisAnchor) provParts.push(`Anchor: <code>${esc(genesisAnchor)}</code>`);
-      if (sourceNode) provParts.push(`Publisher: <code title="${esc(sourceNode)}">${esc(sourceNode.slice(0, 18))}…</code>`);
-      if (updatedUtc) provParts.push(`Updated: <code>${esc(updatedUtc)}</code>`);
-      provParts.push(`Client: <code>${esc(clientVer)}${clientCommit ? " (" + esc(clientCommit.slice(0, 12)) + ")" : ""}</code>`);
-
-      let modeHtml = "";
-      if (currentData.data_mode === "snapshot") {
-        const snapSrc = String((currentData.snapshot_meta && currentData.snapshot_meta.snapshot_source) || "Built-in fallback");
-        modeHtml = lang === "zh"
-          ? `<strong>当前显示：内置静态快照（非实时数据）</strong> — 来源：${esc(snapSrc)}。未收到实时 Synapse Pulse 时自动回退至此快照，切勿将其当作实时链上最终性。`
-          : `<strong>Currently Showing: Built-In Static Snapshot (Not Live)</strong> — Source: ${esc(snapSrc)}. Displayed only while live Synapse Pulse is unavailable; do not treat as live finality.`;
-      } else if (currentData.data_mode === "local") {
-        modeHtml = lang === "zh"
-          ? `<strong>当前显示：直连本地节点（<code>${esc(currentData.local_origin || "127.0.0.1")}</code>）</strong> — 直接读取你本机运行的 <code>noegesis-node</code>，不经过官网中继。`
-          : `<strong>Currently Showing: Direct Local Node (<code>${esc(currentData.local_origin || "127.0.0.1")}</code>)</strong> — Reading directly from your local <code>noegesis-node</code> without the hosted relay.`;
-      } else {
-        modeHtml = lang === "zh"
-          ? `<strong>数据源与信任边界披露（单一推送源 · 浏览器未验签）：</strong><code>noegesis.com/synapse/pulse</code> 由单一持有 <code>SYNAPSE_INGEST_TOKEN</code> 的推送节点向 Cloudflare KV 写入；<code>active_neurons</code> 为推送者自报，浏览器当前<strong>不对 Pulse 执行 ML-DSA-65 验签</strong>（已开启禁止静默切换 <code>genesis_hash</code> 保护）。独立验真请在本机运行 <code>noegesis-node</code> 或 <code>noegesis-eval</code>；跨源接入本地节点需以 <code>-cors-origin https://noegesis.com</code> 启动节点。`
-          : `<strong>Data Source &amp; Trust Boundary Disclosure (Single-Publisher Relay · Not Browser-Verified):</strong> <code>noegesis.com/synapse/pulse</code> is written by a single authenticated publisher holding <code>SYNAPSE_INGEST_TOKEN</code>; <code>active_neurons</code> is self-reported by that publisher, and the browser does <strong>not</strong> verify ML-DSA-65 signatures on pulses (silent <code>genesis_hash</code> switching is blocked server-side). For independent verification, run <code>noegesis-node</code> or <code>noegesis-eval</code> locally; connecting a local node from <code>https://noegesis.com</code> requires starting it with <code>-cors-origin https://noegesis.com</code>.`;
-      }
-
-      const hintHtml = lastConnectHint
-        ? `<div style="margin-top:0.45rem;color:var(--amber);font-family:var(--mono);font-size:0.74rem;">${esc(lastConnectHint)}</div>`
-        : "";
-
-      const resetNotice = lang === "zh"
-        ? `<div style="margin-top:0.45rem;color:var(--amber);font-size:0.82rem;"><strong>⚠ WeightRootV2 测试网重置说明：</strong><code>SPEC-006 §6.1</code> 引入 4 KiB 分块 <code>WeightRootV2</code> 后改变了所有承诺、检查点与 <code>TraceRoot</code>，旧 <code>noegesis-testnet-1</code> 数据作废，新测试网（候选 <code>noegesis-testnet-2</code>）待架构评审后另行重置发布；<strong>所有测试网 NOE 均无任何经济价值且绝不映射至主网</strong>。</div>`
-        : `<div style="margin-top:0.45rem;color:var(--amber);font-size:0.82rem;"><strong>⚠ WeightRootV2 Testnet Reset Notice:</strong> Upgrading to 4 KiB chunked <code>WeightRootV2</code> (<code>SPEC-006 §6.1</code>) changes all commitments, checkpoints, and <code>TraceRoot</code> values. Legacy <code>noegesis-testnet-1</code> data is void, and candidate <code>noegesis-testnet-2</code> awaits architect review before launch; <strong>all testnet NOE have zero monetary value and will never carry over to mainnet</strong>.</div>`;
-
-      dsBanner.innerHTML =
-        `<div>${modeHtml}</div>` +
-        resetNotice +
-        `<div style="margin-top:0.45rem;font-family:var(--mono);font-size:0.73rem;color:var(--ink-muted);word-break:break-all;">${provParts.join(" · ")}</div>` +
-        hintHtml;
     }
 
     const seNote = document.getElementById("same-exam-note");
@@ -917,7 +862,6 @@ docker compose -f docker-compose.bft.yml up --build -d`
     currentData = {
       data_mode: dataMode || "relay",
       local_origin: localOrigin || "",
-      source_meta: pulse.source_meta || null,
       genesis_reset: pulse.genesis_reset || null,
       pushed_at_unix: Number(pulse.pushed_at_unix || 0),
       live: pulse.live !== false,
@@ -1033,7 +977,6 @@ docker compose -f docker-compose.bft.yml up --build -d`
       currentData = {
         data_mode: "local",
         local_origin: info.origin,
-        source_meta: null,
         genesis_reset: null,
         pushed_at_unix: Math.floor(Date.now() / 1000),
         live: true,

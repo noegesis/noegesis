@@ -42,6 +42,7 @@ package node
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -635,16 +636,38 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 	}
 	gen := n.Lineage[genIdx]
 	genesisHash := n.Chain.Blocks[0].Hash().Hex()
+	policyHash := n.Chain.Policy.PolicyHash().Hex()
 	curHeight := n.Chain.Height()
 	tipHash := n.Chain.Tip().Hash().Hex()
 
+	type qcVoteDTO struct {
+		ValidatorAddr string `json:"validator_addr"`
+		SignatureHex  string `json:"signature_hex"`
+	}
+	type qcDTO struct {
+		Height    uint64      `json:"height"`
+		BlockHash string      `json:"block_hash"`
+		Votes     []qcVoteDTO `json:"votes"`
+	}
+
 	var (
+		commitTxID           string
+		commitBlockHeight    uint64
+		commitBlockHash      string
+		commitTxBase64       string
 		revealTxID           string
+		revealBlockHeight    uint64
+		revealBlockHash      string
+		revealTxBase64       string
 		finalizedBlockHeight uint64
 		finalizedBlockHash   string
+		finalizedHeaderHex   string
+		finalizedQC          *qcDTO
 		examRoot             string
 		examHash             string
 		examBase64           string
+		winnerAddr           ncrypto.Address
+		hasWinnerAddr        bool
 	)
 	if gen.Epoch > 0 {
 		_, _, _, _, hFinal := n.Chain.Schedule.Bounds(gen.Epoch)
@@ -652,8 +675,23 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			fBlk := n.Chain.Blocks[hFinal]
 			finalizedBlockHeight = fBlk.Header.Height
 			finalizedBlockHash = fBlk.Hash().Hex()
+			finalizedHeaderHex = hex.EncodeToString(fBlk.Header.Encode())
 			if !fBlk.Header.ExamRoot.IsZero() {
 				examRoot = fBlk.Header.ExamRoot.Hex()
+			}
+			if fBlk.QC != nil {
+				votes := make([]qcVoteDTO, 0, len(fBlk.QC.Votes))
+				for _, v := range fBlk.QC.Votes {
+					votes = append(votes, qcVoteDTO{
+						ValidatorAddr: v.ValidatorAddr.String(),
+						SignatureHex:  hex.EncodeToString(v.Signature),
+					})
+				}
+				finalizedQC = &qcDTO{
+					Height:    fBlk.QC.Height,
+					BlockHash: fBlk.QC.BlockHash.Hex(),
+					Votes:     votes,
+				}
 			}
 		}
 		// Locate the exact winning TxReveal matching gen.ArchHash and gen.WeightRoot in gen.Epoch.
@@ -666,12 +704,42 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 					if tx.Reveal.Brain.ArchHash().Hex() == gen.ArchHash &&
 						tx.Reveal.Brain.WeightRoot().Hex() == gen.WeightRoot {
 						revealTxID = tx.ID().Hex()
+						revealBlockHeight = blk.Header.Height
+						revealBlockHash = blk.Hash().Hex()
+						winnerAddr = tx.Sender
+						hasWinnerAddr = true
+						if raw, err := p2p.EncodeTx(tx); err == nil {
+							revealTxBase64 = base64.StdEncoding.EncodeToString(raw)
+						}
 						break
 					}
 				}
 			}
 			if revealTxID != "" {
 				break
+			}
+		}
+		// Locate the matching pre-cutoff TxCommit / TxBootstrapCommit by winnerAddr in gen.Epoch.
+		if hasWinnerAddr {
+			for _, blk := range n.Chain.Blocks {
+				if blk.Header.Epoch != gen.Epoch {
+					continue
+				}
+				for _, tx := range blk.Txs {
+					if (tx.Type == ledger.TxCommit || tx.Type == ledger.TxBootstrapCommit) &&
+						tx.Commitment != nil && tx.Sender == winnerAddr {
+						commitTxID = tx.ID().Hex()
+						commitBlockHeight = blk.Header.Height
+						commitBlockHash = blk.Hash().Hex()
+						if raw, err := p2p.EncodeTx(tx); err == nil {
+							commitTxBase64 = base64.StdEncoding.EncodeToString(raw)
+						}
+						break
+					}
+				}
+				if commitTxID != "" {
+					break
+				}
 			}
 		}
 		if full, ok := n.FullExams[gen.Epoch]; ok && full != nil {
@@ -682,21 +750,21 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			}
 			examBase64 = base64.StdEncoding.EncodeToString(raw)
 		}
+	} else {
+		g0 := n.Chain.Blocks[0]
+		finalizedBlockHeight = 0
+		finalizedBlockHash = g0.Hash().Hex()
+		finalizedHeaderHex = hex.EncodeToString(g0.Header.Encode())
 	}
 
-	canonicalPayload := fmt.Sprintf(
-		"net=%s|netid=%s|genesis=%s|height=%d|tip=%s|gen=%d|ep=%d|arch=%s|weight=%s|loss=%d|tx=%s|fblk=%d:%s|exam=%s:%s",
-		n.Network.Mode, n.Network.NetworkID, genesisHash, curHeight, tipHash,
-		gen.Generation, gen.Epoch, gen.ArchHash, gen.WeightRoot, gen.LossMicroNats,
-		revealTxID, finalizedBlockHeight, finalizedBlockHash, examRoot, examHash,
-	)
-	digest := ncrypto.DomainHash("noegesis/v0/brain-provenance", []byte(canonicalPayload))
-	att := n.attestBrainProvenanceLocked(digest)
-
+	// SPEC-003 §5.3 & AGENTS.md §2.8: NEVER sign GET /api/brain/provenance with
+	// the node's validator or identity key. Clients independently verify the
+	// returned header, commitment/reveal transactions, and BFT QuorumCertificate.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"network":                n.Network.Mode,
 		"network_id":             n.Network.NetworkID,
 		"genesis_hash":           genesisHash,
+		"policy_hash":            policyHash,
 		"genesis_anchor":         n.GenesisAnchor,
 		"height":                 curHeight,
 		"tip_hash":               tipHash,
@@ -709,14 +777,21 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		"minted_noe":             gen.MintedNOE,
 		"arch_hash":              gen.ArchHash,
 		"weight_root":            gen.WeightRoot,
+		"commit_tx_id":           commitTxID,
+		"commit_block_height":    commitBlockHeight,
+		"commit_block_hash":      commitBlockHash,
+		"commit_tx_base64":       commitTxBase64,
 		"reveal_tx_id":           revealTxID,
+		"reveal_block_height":    revealBlockHeight,
+		"reveal_block_hash":      revealBlockHash,
+		"reveal_tx_base64":       revealTxBase64,
 		"finalized_block_height": finalizedBlockHeight,
 		"finalized_block_hash":   finalizedBlockHash,
+		"finalized_header_hex":   finalizedHeaderHex,
+		"finalized_qc":           finalizedQC,
 		"exam_root":              examRoot,
 		"exam_hash":              examHash,
 		"exam_base64":            examBase64,
-		"canonical_payload":      canonicalPayload,
-		"attestation":            att,
 	})
 }
 

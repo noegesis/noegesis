@@ -422,6 +422,22 @@ Where `lenStr(s) = be32(len(s)) || UTF8(s)`.
 3. Derived 32-byte `AddressFromPublicKey(SignerPubKey)` MUST match the operator-pinned trusted signer address (`noe1_<64-hex>`).
 4. Optional `-verify-file <binary>` asserts local `SHA-256` equals `SHA256Sums[artifact]`.
 
+### 5.3 Client-Verifiable On-Chain Brain Provenance (`GET /api/brain/provenance`)
+
+Per Consensus Invariant #8 (`AGENTS.md §2.8`), HTTP endpoints MUST NEVER sign arbitrary or on-demand responses with a validator consensus key or node identity key. Accordingly, `GET /api/brain/provenance` performs **zero cryptographic signing** and instead serves raw on-chain consensus artifacts for the requested winning brain generation `gen`:
+
+1. **Returned Consensus Artifacts**:
+   - Chain anchor: `network`, `network_id`, `genesis_hash`, `policy_hash`.
+   - Winning brain roots: `generation`, `epoch`, `arch_hash`, `weight_root`, `loss_micro_nats`.
+   - On-chain transactions: `commit_tx_id`, `commit_block_height`, `commit_block_hash`, `commit_tx_base64` (winning miner's pre-cutoff `TxCommit`/`TxBootstrapCommit` encoded via `p2p.EncodeTx`), plus `reveal_tx_id`, `reveal_block_height`, `reveal_block_hash`, `reveal_tx_base64` (`TxReveal`).
+   - Finalized block proof: `finalized_block_height` (`H_final`), `finalized_block_hash`, `finalized_header_hex` (canonical `BlockHeader.Encode()` bytes), and `finalized_qc` (the BFT `QuorumCertificate` carrying `>= QuorumPower` ML-DSA-65 `CommitVote` signatures when BFT is active).
+2. **Normative Client Verification Steps** (without trusting the HTTP node):
+   - Recompute `ArchHash(model.noe)` and `WeightRoot(model.noe)` locally and assert equality with `arch_hash` and `weight_root`.
+   - Decode `finalized_header_hex`, verify `DomainHash("noegesis/v0/block-header", headerBytes) == finalized_block_hash`, and assert `header.BaselineArchHash == arch_hash` and `header.BaselineWeightRoot == weight_root`.
+   - Decode `commit_tx_base64` and `reveal_tx_base64`, verify their ML-DSA-65 transaction signatures (`ledger.VerifyTx`), and verify that `reveal_tx`'s brain roots and nonce match `commit_tx`'s pre-cutoff blind commitment `C_i`.
+   - In BFT mode, verify `ledger.VerifyQuorumCertificate(committee, genesis_hash, finalized_header, finalized_qc)` against the client's trusted genesis/committee state.
+   - Any exporter that does not cryptographically verify `finalized_qc` locally MUST NOT label an export as attested or verified (legacy `node_attested_*` labels are forbidden).
+
 ---
 
 ## 6. Normative Golden Test Vectors

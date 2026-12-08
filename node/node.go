@@ -6,7 +6,6 @@ package node
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -972,49 +971,6 @@ func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockEx
 		}
 	}
 	return n.Chain.ProduceBFTBlockWithExam(propKP, signers, ts, examPayload)
-}
-
-// ContextBrainProvenance is a strictly separated ML-DSA-65 signing context for
-// read-only node attestations of committed on-chain brain lineage facts
-// (GET /api/brain/provenance). It NEVER signs user transactions or caller data.
-const ContextBrainProvenance = "noegesis/v0/sig/brain-provenance"
-
-// BrainProvenanceAttestation is a read-only ML-DSA-65 node signature over
-// committed chain provenance metadata for a winning brain generation.
-type BrainProvenanceAttestation struct {
-	SignerRole      string `json:"signer_role"`
-	SignerAddress   string `json:"signer_address"`
-	SignerPubKeyHex string `json:"signer_pubkey_hex"`
-	Context         string `json:"context"`
-	DigestSHA256    string `json:"digest_sha256"`
-	SignatureHex    string `json:"signature_hex"`
-}
-
-func (n *DevnetNode) attestBrainProvenanceLocked(digest ncrypto.Hash) *BrainProvenanceAttestation {
-	var kp *ncrypto.KeyPair
-	role := ""
-	if n.ValidatorKey != nil {
-		kp = n.ValidatorKey
-		role = "validator"
-	} else if n.Identity != nil && n.Identity.LatticeKey != nil {
-		kp = n.Identity.LatticeKey
-		role = "node"
-	}
-	if kp == nil {
-		return nil
-	}
-	sig, err := kp.SignDeterministic(ContextBrainProvenance, digest[:])
-	if err != nil {
-		return nil
-	}
-	return &BrainProvenanceAttestation{
-		SignerRole:      role,
-		SignerAddress:   kp.Address.String(),
-		SignerPubKeyHex: hex.EncodeToString(kp.PublicKeyBytes()),
-		Context:         ContextBrainProvenance,
-		DigestSHA256:    digest.Hex(),
-		SignatureHex:    hex.EncodeToString(sig),
-	}
 }
 
 func (n *DevnetNode) nextMempoolNonce(addr ncrypto.Address) uint64 {
