@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"errors"
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -182,4 +183,80 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	}
 	t.Logf("DYNAMIC POS VALIDATOR STAKING + 50/50 FEE SPLIT + BFT ROTATION VERIFIED: ProposerFees=%d Burned=%d ActiveVals=%d",
 		chainA.TotalProposerFees, chainA.Ledger.TotalBurned, len(chainA.Validators.Validators))
+}
+
+// TestP1bEffectiveValidatorsRejectsBrokenCommittee verifies that effectiveValidators
+// never silently falls back to a stale ValidatorSet when merging bootstrap and
+// staked validators fails (e.g. a staker missing its ML-DSA-65 pubkey), and that
+// both produceBlockForRound and applyBlock reject the block without mutating Blocks.
+func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
+	v0 := chainKey(t, "p1b-boot-0")
+	v1 := chainKey(t, "p1b-boot-1")
+	staker := chainKey(t, "p1b-staker")
+
+	bootVS, err := NewValidatorSet([]Validator{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+		{Address: v1.Address, PubKey: v1.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build two chains sharing the same genesis + bootstrap committee + dynamic BFT.
+	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, sim.NewGenesisUniformBrain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, sim.NewGenesisUniformBrain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainA.EnableBFT(bootVS)
+	chainA.EnableDynamicStakedBFT()
+	chainB.EnableBFT(bootVS)
+	chainB.EnableDynamicStakedBFT()
+
+	// 1. Produce a valid block #1 on chainA first (before injecting corruption on chainB).
+	sched1 := chainA.Validators.ProposerForHeight(1, chainA.Tip().Hash())
+	prop1 := v0
+	if sched1.Address == v1.Address {
+		prop1 = v1
+	}
+	validBlk1, err := chainA.ProduceBFTBlock(prop1, []*ncrypto.KeyPair{v0, v1}, 1770000001)
+	if err != nil {
+		t.Fatalf("produce valid block 1: %v", err)
+	}
+
+	// 2. Corrupt chainA's ValidatorStakes with a staker that is missing its pubkey in ValidatorPubKeys.
+	chainA.ValidatorStakes[staker.Address] = 100 * protocol.NoetsPerNOE
+	delete(chainA.ValidatorPubKeys, staker.Address)
+
+	// Direct effectiveValidators check MUST fail with ErrAddressMismatch (never silently return c.Validators).
+	if vs, err := chainA.effectiveValidators(); !errors.Is(err, ncrypto.ErrAddressMismatch) || vs != nil {
+		t.Fatalf("expected effectiveValidators error ErrAddressMismatch, got vs=%v err=%v", vs, err)
+	}
+
+	// produceBlockForRound MUST reject height #2 and leave chainA.Height() unchanged at 1.
+	sched2 := chainA.Validators.ProposerForHeight(2, chainA.Tip().Hash())
+	prop2 := v0
+	if sched2.Address == v1.Address {
+		prop2 = v1
+	}
+	if blk2, err := chainA.ProduceBFTBlock(prop2, []*ncrypto.KeyPair{v0, v1}, 1770000002); !errors.Is(err, ncrypto.ErrAddressMismatch) || blk2 != nil {
+		t.Fatalf("expected ProduceBFTBlock to reject broken committee merge, got blk=%v err=%v", blk2, err)
+	}
+	if chainA.Height() != 1 {
+		t.Fatalf("rejected ProduceBFTBlock mutated chain height to %d", chainA.Height())
+	}
+
+	// 3. Inject the same missing-pubkey staker on follower chainB and verify ApplyBlock rejects validBlk1
+	//    instead of silently falling back to bootVS, leaving chainB.Height() unchanged at 0!
+	chainB.ValidatorStakes[staker.Address] = 100 * protocol.NoetsPerNOE
+	delete(chainB.ValidatorPubKeys, staker.Address)
+	if err := chainB.ApplyBlock(validBlk1); !errors.Is(err, ncrypto.ErrAddressMismatch) {
+		t.Fatalf("expected ApplyBlock to reject broken committee merge with ErrAddressMismatch, got %v", err)
+	}
+	if chainB.Height() != 0 {
+		t.Fatalf("rejected ApplyBlock mutated follower height to %d", chainB.Height())
+	}
 }

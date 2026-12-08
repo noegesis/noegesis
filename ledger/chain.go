@@ -268,15 +268,17 @@ func (c *Chain) rebuildStakedValidators() error {
 // on-chain ValidatorStakes deterministically when AutoSyncValidators is enabled.
 // This ensures a permissionless staker joins a running genesis BFT committee
 // seamlessly instead of evicting the genesis committee and halting consensus.
-func (c *Chain) effectiveValidators() *ValidatorSet {
+// Any inconsistency (e.g. missing/mismatched validator pubkey) returns an error
+// instead of silently falling back to a stale validator set.
+func (c *Chain) effectiveValidators() (*ValidatorSet, error) {
 	if !c.AutoSyncValidators {
-		return c.Validators
+		return c.Validators, nil
 	}
 	if c.BootstrapValidators == nil {
-		return c.StakedValidators
+		return c.StakedValidators, nil
 	}
 	if len(c.ValidatorStakes) == 0 {
-		return c.BootstrapValidators
+		return c.BootstrapValidators, nil
 	}
 	merged := make(map[ncrypto.Address]Validator, len(c.BootstrapValidators.Validators)+len(c.ValidatorStakes))
 	for _, bv := range c.BootstrapValidators.Validators {
@@ -302,9 +304,9 @@ func (c *Chain) effectiveValidators() *ValidatorSet {
 	}
 	vs, err := NewValidatorSet(vals)
 	if err != nil {
-		return c.Validators
+		return nil, fmt.Errorf("ledger: merge effective validators: %w", err)
 	}
-	return vs
+	return vs, nil
 }
 
 func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
@@ -555,12 +557,19 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 		ProposerPubKey: proposer.PublicKeyBytes(),
 		ProposerSig:    sig,
 	}
+	var nextValidators *ValidatorSet
+	if c.AutoSyncValidators {
+		eff, err := c.effectiveValidators()
+		if err != nil {
+			return nil, fmt.Errorf("height %d: %w", nextHeight, err)
+		}
+		nextValidators = eff
+	}
+
 	c.Blocks = append(c.Blocks, blk)
 	c.ValidatorSetAtHeight[nextHeight] = c.Validators
-	if c.AutoSyncValidators {
-		if eff := c.effectiveValidators(); eff != nil {
-			c.Validators = eff
-		}
+	if c.AutoSyncValidators && nextValidators != nil {
+		c.Validators = nextValidators
 	}
 
 	return blk, nil
@@ -571,7 +580,7 @@ func (c *Chain) EnableBFT(vs *ValidatorSet) {
 	c.BootstrapValidators = vs
 	c.Validators = vs
 	if c.AutoSyncValidators {
-		if eff := c.effectiveValidators(); eff != nil {
+		if eff, err := c.effectiveValidators(); err == nil && eff != nil {
 			c.Validators = eff
 		}
 	}
@@ -582,7 +591,7 @@ func (c *Chain) EnableBFT(vs *ValidatorSet) {
 // rotating BFT committee starting on the block following the staking transaction.
 func (c *Chain) EnableDynamicStakedBFT() {
 	c.AutoSyncValidators = true
-	if eff := c.effectiveValidators(); eff != nil {
+	if eff, err := c.effectiveValidators(); err == nil && eff != nil {
 		c.Validators = eff
 	}
 }
@@ -896,6 +905,15 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		return fmt.Errorf("%w: local baseline weight root %s != header %s", ErrStateRootMismatch, c.ActiveEpoch.Baseline.WeightRoot().Short(), blk.Header.BaselineWeightRoot.Short())
 	}
 
+	var nextValidators *ValidatorSet
+	if c.AutoSyncValidators {
+		eff, err := c.effectiveValidators()
+		if err != nil {
+			return fmt.Errorf("apply height %d: %w", expectedHeight, err)
+		}
+		nextValidators = eff
+	}
+
 	c.Blocks = append(c.Blocks, blk)
 	c.LastDroppedTxs = nil
 	// Prune transactions included in blk, superseded by higher sender nonces, or
@@ -930,10 +948,8 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		c.Mempool = kept
 	}
 	c.ValidatorSetAtHeight[expectedHeight] = c.Validators
-	if c.AutoSyncValidators {
-		if eff := c.effectiveValidators(); eff != nil {
-			c.Validators = eff
-		}
+	if c.AutoSyncValidators && nextValidators != nil {
+		c.Validators = nextValidators
 	}
 
 	return nil
