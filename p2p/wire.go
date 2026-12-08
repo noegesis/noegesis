@@ -21,11 +21,11 @@ const (
 	MaxFrameBytes = 16 * 1024 * 1024 // 16 MiB max wire message frame
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
-	CurrentProtocolVersion uint32 = 3
+	CurrentProtocolVersion uint32 = 4
 	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
 	DefaultMinPeerVersion uint32 = 1
 	// CurrentClientVersion identifies this node software release on the P2P wire.
-	CurrentClientVersion = "noegesis-node/0.3.1"
+	CurrentClientVersion = "noegesis-node/0.4.0"
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
 	DefaultNetworkID = "noegesis-devnet-1"
 
