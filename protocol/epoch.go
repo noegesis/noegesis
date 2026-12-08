@@ -124,6 +124,17 @@ func (l *Ledger) UnlockBond(addr ncrypto.Address, amount uint64) {
 	l.Balances[addr] += amount
 }
 
+// PayEscrow transfers locked escrow funds atomically from sponsor to beneficiary
+// (used by Layer 3 Market Bounties while preserving strict ledger conservation).
+func (l *Ledger) PayEscrow(from, to ncrypto.Address, amount uint64) error {
+	if l.LockedBonds[from] < amount {
+		return ErrInsufficientBalance
+	}
+	l.LockedBonds[from] -= amount
+	l.Balances[to] += amount
+	return nil
+}
+
 // SlashBond removes amount from locked escrow, burning 50% permanently and
 // awarding the remaining 50% to beneficiary (or burning 100% if beneficiary is nil).
 func (l *Ledger) SlashBond(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address) (burned uint64, rewarded uint64) {
