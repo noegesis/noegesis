@@ -285,6 +285,17 @@
           <div id="arena-bounties" style="display:flex;flex-direction:column;gap:0.65rem;margin-top:0.65rem;"></div>
         </div>
       </div>
+
+      <div class="arena-grid" style="margin-top:1rem;">
+        <div class="card">
+          <h3 data-i18n="t_l1_title">Layer 1 多源后置现实考卷溯源（防单源灌水）</h3>
+          <div id="telemetry-l1" style="margin-top:0.65rem;font-size:0.84rem;"></div>
+        </div>
+        <div class="card">
+          <h3 data-i18n="t_p2p_title">0-NOE 永久免费槽（SPEC-003）与 P2P 升级信号</h3>
+          <div id="telemetry-p2p" style="margin-top:0.65rem;font-size:0.84rem;"></div>
+        </div>
+      </div>
     </section>
 
     <!-- 4. COLLAPSIBLE LEGACY LEDGER PLUMBING -->
@@ -356,6 +367,8 @@
         a_lead: "展示每期突破铸币、无突破零增发、Merkle DAS 防扣留/二分欺诈罚没，以及脱离交叉熵的 Layer 3 悬赏进度。",
         a_ep_title: "纪元裁决与安全审计流",
         a_bn_title: "Layer 3 NOE 市场悬赏进度",
+        t_l1_title: "Layer 1 多源后置现实考卷溯源（防单源灌水）",
+        t_p2p_title: "0-NOE 永久免费槽（SPEC-003）与 P2P 升级信号",
         p_summary: "展开底层抗量子账本审计视图（区块高度、ML-DSA-65 账户余额与 StateRoot）",
         p_acc: "账户与 NOE 余额（本地亦可用 noegesis-wallet balance 查询）",
         p_blk: "最新快层区块（ML-DSA-65 + SHA-256）"
@@ -384,6 +397,8 @@
         a_lead: "Track epoch breakthroughs, zero-mint stagnation, Merkle DAS / bisection slashing, and beyond-cross-entropy ExactMatch market bounties.",
         a_ep_title: "Epoch Verdicts & Security Audits",
         a_bn_title: "Layer 3 NOE Market Bounties",
+        t_l1_title: "Layer 1 Multi-Source Reality Exam Provenance",
+        t_p2p_title: "0-NOE Free Slots (SPEC-003) & P2P Upgrade Signal",
         p_summary: "Expand Underlying Post-Quantum Ledger Plumbing (Blocks, ML-DSA-65 Accounts & StateRoots)",
         p_acc: "Accounts & NOE Balances (or run noegesis-wallet balance)",
         p_blk: "Recent Fast-Layer Blocks (ML-DSA-65 + SHA-256)"
@@ -393,6 +408,25 @@
     // Built-in verified genesis testnet snapshot (anonymous, zero private host info)
     const SNAPSHOT = {
       status: {
+        network: "testnet",
+        network_id: "noegesis-testnet-1",
+        zero_premine: true,
+        protocol_version: 4,
+        client_version: "noegesis-node/0.5.0",
+        bootstrap_open: true,
+        bootstrap_difficulty_bits: 14,
+        free_slots_used: 0,
+        free_slots_max: 8,
+        peer_count: 2,
+        known_peers: ["seed-eu:9090", "seed-ap:9090"],
+        upgrade: {
+          local_protocol_version: 4,
+          local_client_version: "noegesis-node/0.5.0",
+          connected_peers: 2,
+          higher_version_peers: 0,
+          upgrade_recommended: false,
+          upgrade_required: false
+        },
         height: 31,
         epoch: 4,
         stage: "1.COMMIT",
@@ -415,6 +449,14 @@
         cumulative_dedup_bytes: 513 * 1024,
         cumulative_gc_chunks: 4,
         das_samples_per_epoch: 4
+      },
+      examBundle: {
+        epoch: 3,
+        mode: "layer1-live-feeds",
+        exam_root: "8acef24fd0bfef38c47a63434ef232974fd1e1f749ee659d89204e677fd3d329",
+        canary_root: "1acf0e49dddb0b01b67016ac8df691db9b2d0553dce6ffe1c1e7a92792066c4f",
+        exam_bytes: 1536,
+        source_bytes: { "arxiv": 614, "github-go": 614, "github-noegesis": 308 }
       },
       lineage: [
         {
@@ -621,6 +663,63 @@
         </div>
       `).join("");
 
+      const eb = currentData.examBundle || {};
+      const srcEntries = Object.entries(eb.source_bytes || {});
+      const totalSrcB = srcEntries.reduce((acc, [, v]) => acc + Number(v || 0), 0) || Number(eb.exam_bytes || 1);
+      const srcBars = srcEntries.length
+        ? srcEntries.map(([src, bytes]) => {
+            const pct = Math.min(100, (Number(bytes) / totalSrcB) * 100);
+            return `
+              <div style="margin-top:0.45rem;">
+                <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:0.72rem;">
+                  <span>${esc(src)}</span>
+                  <span style="color:var(--ink-muted);">${bytes} B (${pct.toFixed(1)}%)</span>
+                </div>
+                <div style="height:6px;background:var(--bg-alt);border-radius:3px;overflow:hidden;margin-top:0.18rem;">
+                  <div style="height:100%;width:${pct.toFixed(1)}%;background:var(--accent);"></div>
+                </div>
+              </div>`;
+          }).join("")
+        : `<div style="font-family:var(--mono);font-size:0.74rem;color:var(--ink-muted);margin-top:0.4rem;">${
+            lang === "zh" ? "规范内置语料模式（canonical-corpus）· 零 CWD 漂移" : "Canonical compiled corpus mode · CWD-independent"
+          }</div>`;
+      document.getElementById("telemetry-l1").innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <span class="niche-badge">${esc(eb.mode || "canonical-corpus")}</span>
+          <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">${eb.exam_bytes ? eb.exam_bytes + " B" : "Pending H_exam"} · ${lang === "zh" ? "单源硬顶 ≤ 40%" : "Single-source cap ≤ 40%"}</span>
+        </div>
+        <div style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-faint);margin-top:0.5rem;word-break:break-all;">
+          ExamRoot: ${esc(String(eb.exam_root || eb.exam_hash || "pending").slice(0, 32))}...
+        </div>
+        ${srcBars}
+      `;
+
+      const usedSlots = Number(st.free_slots_used || 0);
+      const maxSlots = Number(st.free_slots_max || 8);
+      const freeDiff = Number(st.bootstrap_difficulty_bits || 12);
+      const upg = st.upgrade || {};
+      const upgBanner = (upg.upgrade_recommended || upg.upgrade_required)
+        ? `<div style="margin-top:0.55rem;padding:0.5rem 0.65rem;border:1px solid var(--amber);border-radius:4px;font-family:var(--mono);font-size:0.72rem;color:var(--amber);">${esc(upg.notice || "Upgrade available from >=30% peers")}</div>`
+        : `<div style="margin-top:0.55rem;font-family:var(--mono);font-size:0.72rem;color:var(--accent);">✓ ${
+            lang === "zh"
+              ? "协议同步 · 零中心化静默更新后门（只读 ML-DSA-65 check-update）"
+              : "In sync · Zero forced auto-update killswitch (read-only ML-DSA-65 check-update)"
+          }</div>`;
+      const knownList = Array.isArray(st.known_peers) && st.known_peers.length
+        ? st.known_peers.slice(0, 4).join(", ")
+        : (lang === "zh" ? "本地单节点模式" : "Local standalone mode");
+      document.getElementById("telemetry-p2p").innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <span class="niche-badge">${esc(st.network_id || "noegesis-testnet-1")}</span>
+          <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">proto v${st.protocol_version || 4} · ${esc(st.client_version || "noegesis-node/0.5.0")}</span>
+        </div>
+        <div style="font-family:var(--mono);font-size:0.76rem;margin-top:0.55rem;display:grid;gap:0.3rem;color:var(--ink-muted);">
+          <div><strong>${lang === "zh" ? "0-NOE 免费槽" : "0-NOE Free Slots"}:</strong> ${usedSlots} / ${maxSlots} (${freeDiff}-bit ${lang === "zh" ? "递增微 PoW · Stage 7 无押金强制验真" : "adaptive micro-PoW · Stage 7 zero-trust verify"})</div>
+          <div><strong>${lang === "zh" ? "P2P PEX 邻居" : "P2P PEX Peers"}:</strong> ${Number(st.peer_count || 0)} connected · <code>${esc(knownList)}</code></div>
+        </div>
+        ${upgBanner}
+      `;
+
       document.getElementById("tb-exp-acc").innerHTML = currentData.accounts.map((a) => `
         <tr><td><strong>${esc(a.name)}</strong></td><td><code>${esc(a.address)}</code></td><td>${Number(a.balance_noe).toFixed(2)}</td><td>${a.nonce}</td></tr>
       `).join("");
@@ -635,17 +734,19 @@
       const pill = document.getElementById("source-pill");
       pill.textContent = "Connecting " + rawUrl + "...";
       try {
-        const [st, lin, stor, accs, blks, bnts] = await Promise.all([
+        const [st, lin, stor, accs, blks, bnts, bundle] = await Promise.all([
           fetch(rawUrl + "/api/status").then((r) => r.json()),
           fetch(rawUrl + "/api/brain/lineage").then((r) => r.json()),
           fetch(rawUrl + "/api/storage/stats").then((r) => r.json()),
           fetch(rawUrl + "/api/accounts").then((r) => r.json()),
           fetch(rawUrl + "/api/blocks").then((r) => r.json()),
-          fetch(rawUrl + "/api/bounties").then((r) => r.json())
+          fetch(rawUrl + "/api/bounties").then((r) => r.json()),
+          fetch(rawUrl + "/api/exam/bundle").then((r) => r.ok ? r.json() : null).catch(() => null)
         ]);
         currentData = {
           status: st,
           storage: stor,
+          examBundle: bundle || SNAPSHOT.examBundle,
           lineage: lin,
           events: lin.slice().reverse().map((g) => ({
             tag: "GEN #" + g.generation + " · EPOCH " + g.epoch,
