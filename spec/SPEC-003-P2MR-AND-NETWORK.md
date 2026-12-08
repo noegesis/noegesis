@@ -1,200 +1,196 @@
-# SPEC-003: Post-Quantum P2MR Accounts, Bounded Free-Entry Slots & P2P/PEX Network Protocol
+# SPEC-003: Post-Quantum Cryptography, Free-Entry Slots, P2P Wire Protocol & Release Signing
 
-**Status**: Reference Specification v0.4 (`protocol_version = 4`)  
-**Scope**: P2MR dual-leaf post-quantum cryptography (`FIPS 204 ML-DSA-65` + pure `SHA-256` `WOTS+` Merkle fallback + Lattice Tripwire), zero-premine network parameters & permanent bounded free-entry slots, TCP P2P wire framing (`0x01`–`0x09`), PEX/DNS discovery, decentralized upgrade signaling, and read-only signed release verification.
+**Status**: Reference Specification v0.7 (`protocol_version = 7`, aligned with `p2p/wire.go` & `main` Prototype `v0.9.x`)  
+**Supersession Notice**:
+- **§3.2** (v0.9 first-come-first-served free slots) is **superseded in Phase B by `SPEC-005 §4.4`** (best-work lowest-hash selection + canary-gas difficulty floor).
+- **§4.4** (v0.9 proposer-mediated `MsgExamBundle` Layer 1 sync) is **superseded in Phase B by `SPEC-004`** (on-chain `TxExamData` + commit-reveal beacon + proposer-neutral trimmed scoring).
+- **Normative Test Vectors**: `crypto/testdata/spec003_golden_vectors.json` & `evalvm/testdata/golden_vectors.json`.
 
 ---
 
-## 1. Cryptographic Conventions
+## 1. Cryptographic Conventions, Endianness & Merkle Tree Rules
 
-All hashes use standard `SHA-256` (32 bytes) with strict null-terminated domain separation:
+### 1.1 Domain Separation & Endianness
 
+All hashes use standard `SHA-256` (32 bytes) with null-terminated domain separation:
 ```text
 DomainHash(domain, p_1, ..., p_k) = SHA256(UTF8(domain) || 0x00 || p_1 || ... || p_k)
 ```
 
-All fixed-width integers in hash preimages and wire frames MUST be encoded in **big-endian** byte order (`uint32` = 4 bytes, `uint64` = 8 bytes).
+**Cross-SPEC Endianness Convention**:
+- **Big-Endian (`be16`, `be32`, `be64`)**: All `SPEC-003` hash preimages, `BlockHeader`, `Tx.signBytes()`, `ReleaseManifest`, `GenesisTicket`, P2P frame length prefixes, and `SPEC-001/002` structural metadata (`idx`, `rows`, `cols`, `step`, `runningMicroNats`, `Exam.Hash()`, `ByteTokenizer.Hash()`).
+- **Little-Endian (`le32`)**: Raw `SPEC-001/002` numeric tensor/register payloads (`WeightTensor.Values` in `LeafHash`, `StateBytes_t`, `Instruction.MinQ16/MaxQ16`, and packed `Q8_B32`/`Q4_B32` blocks).
 
-Merkle tree construction (`ComputeMerkleRoot`) hashes leaf digests directly without re-wrapping, duplicating the odd trailing node on uneven levels:
+### 1.2 Binary Merkle Tree (`crypto/merkle.go`) & Odd-Leaf Duplication Analysis (`CVE-2012-2459`)
 
-```text
-parent(L, R) = DomainHash("noegesis/v0/merkle-node", L || R)
-```
+`ComputeMerkleRoot(leaves)` hashes leaf digests directly without re-wrapping:
+- Empty slice (`len == 0`) → `DomainHash("noegesis/v0/merkle-null")`.
+- Non-empty slice → pair `(L, R)` as `DomainHash("noegesis/v0/merkle-node", L || R)`, duplicating the odd trailing node on uneven levels (`R = L`).
+
+**Security Analysis (CVE-2012-2459-Class Trailing-Leaf Duplication)**:
+Because odd levels duplicate the trailing node, `[A, B, C]` and `[A, B, C, C]` produce the **exact same root** (demonstrated explicitly in `crypto/testdata/spec003_golden_vectors.json`):
+- **Protected callers**:
+  - `P2MR` (`crypto/p2mr.go`) always has a fixed leaf count (`3` leaves) with distinct domain-separated leaf tags (`p2mr-leaf-lattice`, `p2mr-leaf-hash`, `p2mr-leaf-hybrid`).
+  - `WeightRoot` (`evalvm/brain.go:170`) hashes the tensor index `be32(idx)` into every leaf, so appending a duplicate tensor at index `k` yields a *different* leaf hash than index `k-1`.
+  - `TxRoot` (`ledger/chain.go`) validates transaction nonces sequentially during `applyTx`, so a duplicated trailing transaction `[txA, txB, txC, txC]` fails consensus with `ErrInvalidNonce`.
+- **Residual caveat & v8 upgrade**: Generic callers that verify roots without committing leaf count or unique per-leaf indices MUST NOT assume collision resistance against trailing-leaf duplication. New v8 / `SPEC-004` Merkle commitments SHOULD bind `be64(len(leaves))` into the final root (or reject duplicate sibling pairs in inclusion proofs).
 
 ---
 
-## 2. P2MR Dual-Leaf Post-Quantum Account (`crypto/p2mr.go`)
+## 2. P2MR Dual-Leaf Post-Quantum Accounts (`crypto/p2mr.go`)
 
-Noegesis eliminates single-assumption lattice risk (inspired by Bitcoin Core's `P2MR + SHRINCS + Tripwire`) by committing every account address to a **3-leaf Merkle root** with zero bare public-key exposure before spend.
+> **IMPORTANT IMPLEMENTATION STATUS (Honesty Disclosure)**:
+> The 3-leaf P2MR account, pure `SHA-256` WOTS+ Merkle fallback, and Lattice Tripwire verification are **implemented and tested in `crypto/p2mr.go` and `cmd/noegesis-wallet` (`sign-p2mr` / `verify-p2mr`)**, **BUT are NOT yet wired into `ledger/` transaction consensus**. In `v0.9.x`, `ledger/tx.go:91,195` authenticates bare `FIPS 204 ML-DSA-65` `Sender` addresses ONLY (`AddressFromPublicKey(SenderPubKey)`). Tripping a Lattice Tripwire does **not** currently unlock on-chain `SHA-256` spending for ledger balances. Per `AGENTS.md §1`, P2MR ledger extensions are currently frozen while Phase A/B/C Proof-of-Intelligence priorities complete.
 
 ### 2.1 Master Seed Derivation
 
-From a single 32-byte `masterSeed`:
-
+From a 32-byte CSPRNG `masterSeed`:
 ```text
 latSeed  = DomainHash("noegesis/v0/p2mr-seed-lattice", masterSeed)
 hashSeed = DomainHash("noegesis/v0/p2mr-seed-hash",    masterSeed)
 ```
-
 - `latSeed` derives a deterministic **FIPS 204 ML-DSA-65** keypair (`crypto/mldsa`).
 - `hashSeed` derives a stateful pure-`SHA-256` **WOTS+ Merkle Tree** of height $H \in [1, 12]$ ($2^H$ one-time signing slots).
 
 ### 2.2 Pure `SHA-256` WOTS+ Merkle Tree (`HashSigKeyPair`)
 
-Parameters (zero lattice or elliptic-curve assumptions; security reduces strictly to `SHA-256` preimage & second-preimage resistance):
-
-| Parameter | Value | Description |
-| :--- | :---: | :--- |
-| `wotsLogW` | `4` | Winternitz parameter $w = 16$ (4-bit nibbles) |
-| `wotsMsgChains` | `64` | 32-byte digest split into 64 big-endian nibbles |
-| `wotsCsumLen` | `3` | Checksum $\sum (15 - d_i) \le 960 < 16^3$, 3 big-endian nibbles |
-| `wotsTotalLen` | `67` | 67 hash chains × 32 B = **2,144 B** raw WOTS+ signature |
-
-Chain & key generation:
+Parameters (zero lattice or elliptic-curve assumptions): `wotsLogW = 4` ($w = 16$), `wotsMsgChains = 64`, `wotsCsumLen = 3`, `wotsTotalLen = 67` (`67 × 32 B = 2,144 B` raw WOTS+ signature).
 
 ```text
 pubSeed        = DomainHash("noegesis/v0/wots-pubseed", hashSeed)
-sk(leaf, c)    = DomainHash("noegesis/v0/wots-sk", hashSeed, uint32(leaf), uint32(c))
-step(x,l,c,s)  = DomainHash("noegesis/v0/wots-chain", pubSeed, uint32(l), uint32(c), uint32(s), x)
+sk(leaf, c)    = DomainHash("noegesis/v0/wots-sk", hashSeed, be32(leaf), be32(c))
+step(x,l,c,s)  = DomainHash("noegesis/v0/wots-chain", pubSeed, be32(l), be32(c), be32(s), x)
 pk(leaf, c)    = iterate step(..., s = 0..14) starting from sk(leaf, c)
 leafHash(leaf) = DomainHash("noegesis/v0/wots-pk", pubSeed, pk(leaf,0) || ... || pk(leaf,66))
 hashRoot       = ComputeMerkleRoot([leafHash(0), ..., leafHash(2^H - 1)])
 ```
 
-Signing message `msg` with unused slot `leafIdx`:
+> **CRITICAL STATEFUL WOTS+ SECURITY WARNING**:
+> WOTS+ is a **one-time signature scheme**. The wallet's default tree height `H = 4` provides **ONLY 16 one-time hash signatures** (`hash_next_index = 0..15`). Restoring an older wallet backup after signing with the `hash` or `hybrid` leaf rolls back `hash_next_index` and **catastrophically reuses a one-time WOTS+ key**, allowing forgery. Operators planning hash-only use SHOULD generate wallets with higher height (e.g., `-height 8` or `10` = 256–1,024 slots) and immediately refresh offline backups after every hash/hybrid signature. Any future on-chain P2MR ledger integration MUST track spent WOTS+ leaf indices on-chain and reconcile `hash_next_index` against chain state before signing.
 
-```text
-digest = DomainHash("noegesis/v0/wots-msg", pubSeed, msg)
-digits = wotsMessageDigits(digest) // 64 msg nibbles + 3 big-endian checksum nibbles
-sig[c] = iterate step(..., s = 0..digits[c]-1) starting from sk(leafIdx, c)
-```
+### 2.3 Three-Leaf Account Root & Leaf Index vs. Leaf Version
 
-Verification completes each chain from `startStep = digits[c]` for `rem = 15 - digits[c]` steps, recomputes `leafHash`, and verifies the Merkle authentication path against `hashRoot`.
+Notice the strict distinction between **0-based Merkle Leaf Index (`0, 1, 2`)** and **1-based Wire `P2MRLeafVersion` (`1, 2, 3`)**:
 
-### 2.3 Three-Leaf Account Root & Lattice Tripwire
-
-Each P2MR account commits to three ordered leaves:
-
-| Index | `P2MRLeafVersion` | Leaf Preimage | Purpose |
+| Merkle Leaf Index | `P2MRLeafVersion` (Wire Enum) | Leaf Preimage | Purpose |
 | :---: | :---: | :--- | :--- |
-| `0` | `1` (`P2MRLeafLattice`) | `DomainHash("noegesis/v0/p2mr-leaf-lattice", latPub)` | Fast stateless `ML-DSA-65` path (context `"noegesis/v0/sig/p2mr"`) |
-| `1` | `2` (`P2MRLeafHashOnly`) | `DomainHash("noegesis/v0/p2mr-leaf-hash", hashRoot)` | Permanent pure-`SHA-256` fallback (~2,240 B) |
-| `2` | `3` (`P2MRLeafHybrid`) | `DomainHash("noegesis/v0/p2mr-leaf-hybrid", latPub, hashRoot)` | Dual signature requiring BOTH `ML-DSA-65` AND `SHA-256` |
+| `0` | `1` (`P2MRLeafLattice`) | `DomainHash("noegesis/v0/p2mr-leaf-lattice", latPub)` | Stateless `ML-DSA-65` path (context `"noegesis/v0/sig/p2mr"`) |
+| `1` | `2` (`P2MRLeafHashOnly`) | `DomainHash("noegesis/v0/p2mr-leaf-hash", hashRoot)` | Stateful pure-`SHA-256` fallback (`~2,240 B`) |
+| `2` | `3` (`P2MRLeafHybrid`) | `DomainHash("noegesis/v0/p2mr-leaf-hybrid", latPub, hashRoot)` | Dual signature (`ML-DSA-65` AND `SHA-256`) |
 
 ```text
-AccountAddress = ComputeMerkleRoot([Leaf[0], Leaf[1], Leaf[2]])
+AccountAddress = ComputeMerkleRoot([Leaf[index=0], Leaf[index=1], Leaf[index=2]])
 ```
 
-**Consensus Lattice Tripwire (`P2MRPolicy.LatticeTripwireTripped`)**:
-- When `false` (normal operation): Leaves `1`, `2`, and `3` are all valid.
-- When `true` (lattice cryptanalysis emergency): Leaf `1` (`P2MRLeafLattice`) MUST be rejected (`ErrLatticeTripwireTripped`). Leaves `2` (`P2MRLeafHashOnly`) and `3` (`P2MRLeafHybrid`) remain spendable without freezing a single `NOE` or requiring emergency address migration.
+**Canonical Lossless Address Encoding (`crypto/mldsa.go`)**: All addresses serialize losslessly as `noe1_` + 64 lowercase hex chars (69 chars total), accepted by `crypto.ParseAddress` alongside raw 64-hex.
+
+**Lattice Tripwire (`P2MRPolicy.LatticeTripwireTripped`, crypto-layer)**: When `true`, `P2MRLeafVersion = 1` (Index `0`) is rejected (`ErrLatticeTripwireTripped`), while `P2MRLeafVersion = 2` (Index `1`) and `3` (Index `2`) remain valid.
 
 ---
 
-## 3. Zero-Premine Networks & Permanent Bounded Free-Entry Slots
+## 3. Networks, Canonical Monetary Constants & Free-Entry Slots
 
-### 3.1 Canonical Network Modes (`node/network.go`, `ledger/block.go`)
+### 3.1 Canonical Network Modes & Single-Source Monetary Constants (`node/network.go`, `protocol/monetary.go`)
 
-| Mode | `NetworkID` | `TotalGenesis` | Epoch Schedule (`Commit / Delay / Reveal / Challenge`) | Exam Reality Corpus |
+| Mode | `NetworkID` | `TotalGenesis` | Epoch Schedule (`Commit / Delay / Reveal / Challenge`) | Default Exam Substrate |
 | :--- | :--- | :---: | :--- | :--- |
 | `devnet` | `noegesis-devnet-1` | `5,000 NOE` (demo) | `3 / 2 / 3 / 2` (`10` blocks) | `<data-dir>/reality_corpus.bin` snapshot |
-| `testnet` | `noegesis-testnet-1` | **`0 NOE`** | `3 / 2 / 3 / 2` (`10` blocks) | Compiled `CanonicalRealityCorpus()` (CWD-free) |
-| `mainnet` | `noegesis-mainnet-1` | **`0 NOE`** | `5760 / 1440 / 1440 / 1440` (`10,080` blocks ≈ 7 days) | Compiled `CanonicalRealityCorpus()` (CWD-free) |
+| `testnet` | `noegesis-testnet-1` | **`0 NOE`** | `3 / 2 / 3 / 2` (`10` blocks) | `-reality-feeds` live feeds; offline fallback `CanonicalRealityCorpus()` (**devnet/test fixture ONLY**) |
+| `mainnet` | `noegesis-mainnet-1` | **`0 NOE`** | `5760 / 1440 / 1440 / 1440` (`10,080` blocks ≈ 7 days) | **MUST NOT use `CanonicalRealityCorpus()`** — Phase B `SPEC-004` `TxExamData` only (`0 NOE` minted if pool `< MinL1Bytes`) |
 
-### 3.2 `GenesisTicket` & Permanent Bounded Adaptive Free Slots (`protocol/genesis.go`)
+> **WARNING — `CanonicalRealityCorpus()` Is NOT Valid for Minting (`node/network.go:76`)**:
+> `CanonicalRealityCorpus()` repeats a fixed `~1.5 KiB` compiled string to `8 KiB` for deterministic offline startup. Because it is trivially memorizable, **mainnet MUST NEVER mint NOE on `CanonicalRealityCorpus()`**. Under `SPEC-004 §5.4`, if post-commit Layer 1 `TxExamData` falls below `MinL1Bytes` (`128 KiB`) or `MinDistinctSenders` (`16`), the epoch is marked `L1-insufficient` and mints strictly `0 NOE`.
 
-To eliminate both founder premine AND post-genesis "must buy `NOE` first" gatekeeping—without introducing complex L1 sponsor co-signers—every epoch reserves a strictly bounded quota of zero-bond admissions:
+**Canonical `v0.9` Monetary Constants (Single Source of Truth: `protocol/monetary.go:14-57`, `node/node.go:262-272`)**:
+- `MaxSupplyNOE = 21,000,000` (`1 NOE = 10^8 noets`), `DefaultAlphaDenom = 256` ($\alpha = 1/256$), `SlashBurnBps = 5000` (`50%`).
+- `MinBreakthroughMicroNats (ΔL_min) = 20,000 μnat` (`0.02 nat/B ≈ 0.0289 bpb`).
+- `RefBreakthroughMicroNats (ΔL_ref) = 500,000 μnat` (`0.50 nat/B ≈ 0.7213 bpb`).
+- `MinBondNoets = 100 NOE`, `ChallengeBondNoets = 50 NOE`, `MinValidatorStakeNoets = 100 NOE`.
+- *Phase B Supersession*: `SPEC-005 §2–3` supersedes fixed `ΔL_min`/`ΔL_ref` with log-relative `r_min_q16 = 328` (~0.5%), `r_ref_q16 = 3361` (~5%), and `Z = 3` batch-means significance over `≥ 32 × 4 KiB = 128 KiB`.
 
-- **Transaction Type**: `TxBootstrapCommit = 0x05` (allows `Bond = 0`, `Fee = 0`; matching `TxReveal` for a `Bond == 0` candidate also allows `Fee = 0` when liquid balance `< DefaultBaseFee`).
-- **Permissionless BFT Validator Staking & 50/50 Fee Split (`ledger/tx.go`, `ledger/bft.go`)**:
-  - `TxValidatorStake = 0x06` bonds `Amount >= MinValidatorStakeNoets` (`100 NOE`) into `LockedBonds` to join/top-up the Fast Layer post-quantum BFT committee (`ProposerForHeight` is stake-weighted to prevent Sybil key splitting); `TxValidatorUnstake = 0x07` exits/reduces stake while prohibiting emptying an active committee (`ErrLastValidatorCannotLeave`).
-  - All Fast Layer transaction fees are split **50% to the rotating block proposer** (`Balances[Proposer] += fee - burn`) and **50% permanently burned** (`FeeBurnBps = 5000`), sustaining Fast Layer liveness even during `0-NOE` AI breakthrough sleep.
-- **Ticket Digest**:
-  ```text
-  TicketHash = DomainHash("noegesis/v0/genesis-pow-ticket",
-                          MinerAddr[32] || uint64(Epoch) || uint32(Tier) || CommitHash[32] || uint64(PowNonce))
-  ```
-- **Hard Per-Epoch Cap**: `MaxFreeEntrySlotsPerEpoch = 8`. Any 9th zero-bond admission in the same epoch MUST be rejected with `ErrFreeSlotsExhausted`. Standard bonded commits (`TxCommit`) remain completely unbounded and unaffected.
-- **Exponential Anti-Sybil Difficulty Ramp**:
-  Let `baseBits` be the chain's base difficulty (`DefaultBootstrapDifficultyBits = 12`) and `used = FreeSlotsUsed` ($0 \le \text{used} < 8$):
-  ```text
-  reqBits = baseBits + used + (2 if CirculatingSupply >= 1,000 NOE else 0)
-  ```
-  `TicketHash` MUST start with at least `reqBits` leading zero bits (`HasLeadingZeroBits`). Each additional free slot consumed in the same epoch doubles the required SHA-256 work (`+1 bit = 2x`).
+### 3.2 `GenesisTicket` Free-Entry Slots (`protocol/genesis.go`) & Squatting Analysis
 
-### 3.3 Mandatory Stage 7 Zero-Trust Guard for Unbonded Winners (`protocol/epoch.go`)
+In `v0.9`, `TxBootstrapCommit = 0x05` allows `Bond = 0`, `Fee = 0` for up to `MaxFreeEntrySlotsPerEpoch = 8` admissions per epoch using:
+```text
+TicketHash = DomainHash("noegesis/v0/genesis-pow-ticket",
+                        MinerAddr[32] || be64(Epoch) || be32(Tier) || CommitHash[32] || be64(PowNonce))
+reqBits    = 12 + used + (2 if CirculatingSupply >= 1,000 NOE else 0)   // range 12..21 bits
+```
 
-Because a `Bond == 0` free-entry candidate has no slashable bond to pay a `50%` challenger bounty, consensus MUST NEVER rely solely on optimistic challenges for unbonded provisional winners.
+**Known `v0.9` Squatting Vulnerability & Attack Cost Analysis (`docs/ARCHITECTURE-DIRECTION.md §6.2 E4`)**:
+- In `v0.9`, first-come-first-served allocation caps at `reqBits = 21` (`used = 7`, post-bootstrap). Filling all 8 slots requires an expected $\sum_{u=0}^{7} 2^{14+u} = 2^{14}(2^8 - 1) = 4{,}177{,}920$ SHA-256 hashes—**taking only ~1–3 seconds on a single laptop CPU**—and failing to reveal a `Bond = 0` commit incurs zero financial penalty!
+- **Approved Phase B Redesign (`SPEC-005 §4.4`)**: Replaces `v0.9` first-come-first-served slots with:
+  1. **Best-Work Selection at `H_commit`**: Any number of `GenesisTicket` commits may compete during `[H_start, H_commit]`; at `H_commit`, only the **8 tickets with the lowest `TicketHash`** win the slots (so a squatter cannot lock out higher-work honest miners by arriving first).
+  2. **Verification-Cost Difficulty Floor**: Minimum difficulty `ceil(log2(MaxCanaryGas(tier) * K_work))` ensures squatting all 8 slots costs at least as much compute as the network spends verifying their canaries.
+  3. **Edge-Only Restriction**: Free-entry (`Bond == 0`) slots are restricted to **Tier 0 Edge** only (see §3.3).
 
-In Stage 7 (`FinalizeRatchetAndMint`), while `winner != nil && winner.Commitment.Bond == 0`:
-1. Re-execute `evalvm.Evaluate(winner.Reveal.Brain, FullExam, Policy.Tier)` deterministically on-chain.
-2. Verify `evalErr == nil && trueEval.LossInt64 == winner.Reveal.ClaimedFullLoss && trueEval.TraceRoot == winner.Reveal.ClaimedTraceRoot`.
-3. If verification fails, mark `winner.Status = StatusFraudSlash` (`0 NOE` minted), advance `ProvisionalIndex` to the next eligible survivor, and repeat.
+### 3.3 Mandatory Stage 7 Verification Guard & Multi-Tier Scaling Boundary (`protocol/epoch.go`)
+
+- **Tier 0 Edge & Phase A Interim Rule**: In `v0.9`, `FinalizeRatchetAndMint` unconditionally re-executes `evalvm.Evaluate` on full $E_t$ for any `Bond == 0` provisional winner (Phase A `E1` extends unconditional full re-verification to **all** winners—bonded or unbonded—until Phase C interactive bisection ships).
+- **Tier 1 Desktop & Tier 2 Flagship Boundary**: Full-network re-execution of `Bond == 0` winners is **computationally infeasible** for `7B–400B` models. Therefore, Desktop and Flagship tiers **do NOT permit `Bond == 0` free slots** and will open only in **Phase C** under optimistic interactive $O(\log_2 T)$ bisection with reward-scaled bonds ($B_i \ge \beta \cdot R_{\text{claimed}}, \beta \ge 1$, `SPEC-005 §4.3`).
+
+### 3.4 Permissionless BFT Validator Staking & 50/50 Fee Split (`ledger/tx.go`, `ledger/bft.go`)
+
+- `TxValidatorStake = 0x06` (`Amount >= 100 NOE`) and `TxValidatorUnstake = 0x07` are client-signed ML-DSA-65 transactions submitted via `noegesis-wallet stake|unstake` → `POST /api/tx/submit` (and gossiped via `MsgTx = 0x0F`).
+- Fast-layer fees split **50% to block proposer / 50% burned**.
+- *Known Phase A/B Gaps*: Equivocation slashing and ≥1-epoch unbonding (`E2`), bootstrap validator sunset (`SPEC-005 §5.2`), and consensus timestamp bounds (`E6`) are specified but not yet implemented in `v0.9`.
 
 ---
 
-## 4. P2P Wire Protocol (`v7`), PEX, Exam Bundle Sync, Cross-Process BFT & View-Change
+## 4. P2P Wire Protocol (`v7`), PEX & Exam Sync (`p2p/wire.go`)
 
-### 4.1 Wire Framing (`p2p/wire.go`)
+### 4.1 Wire Framing & Serialization Format (`v7` Go `gob` vs. `v8` Canonical Binary)
 
-Every TCP message frame is length-prefixed:
-
+Every TCP message frame is length-prefixed with a 5-byte big-endian header:
 ```text
-[uint32 big-endian payloadLen] [uint8 msgType] [gob-encoded payload (payloadLen - 1 bytes)]
+[be32(payloadLen)] [uint8(msgType)] [payload (payloadLen - 1 bytes)]
 ```
+Frames with `payloadLen == 0` or `payloadLen > MaxFrameBytes` (`16 MiB = 16,777,216 B`) MUST be rejected before allocation (`ErrFrameTooLarge`).
 
-Frames exceeding `MaxFrameBytes = 16 MiB` (`16,777,216` bytes) MUST be rejected before allocation (`ErrFrameTooLarge`).
+> **Cross-Language Honest Caveat (`v7` uses Go `encoding/gob`)**:
+> In `protocol_version = 7` (`p2p/wire.go`), the `payload` bytes are serialized using Go's standard-library `encoding/gob` over the Go structs listed below. Consequently, `v7` wire payloads are **Go-specific** and not trivially re-implemented in Rust/C/Python without a Go `gob` decoder. When `SPEC-004` bumps the wire protocol to **`v8`**, `gob` will be replaced by a canonical big-endian length-prefixed binary schema (matching `BlockHeader` and `ReleaseManifest`).
 
-| `msgType` | Name | Direction / Semantics |
+| `msgType` | Name | Go Struct & Canonical Fields (`p2p/wire.go`) |
 | :---: | :--- | :--- |
-| `0x01` | `MsgHello` | Immediate handshake carrying `PeerID`, `NetworkID`, `ProtocolVersion`, `MinPeerVersion`, `ClientVersion`, `ListenAddr`, `GenesisHash`, `Height` |
-| `0x02` | `MsgGetBlocks` | Request sequential blocks starting at `FromHeight` |
-| `0x03` | `MsgBlock` | Broadcast/deliver sealed `WireBlock` (`.noe` brains encoded via canonical bounds-checked `miner.EncodeBrain`) |
-| `0x04` | `MsgGetManifest` | Request active baseline `BrainManifest` (architecture + chunk hashes, no weights) |
-| `0x05` | `MsgManifest` | Return compact `BrainManifest` |
-| `0x06` | `MsgGetChunks` | Request only missing content-addressed tensor chunk hashes (cross-gen delta sync) |
-| `0x07` | `MsgChunks` | Return requested `StoredChunk` payloads (verified bit-for-bit against on-chain `WeightRoot`) |
-| `0x08` | `MsgGetPeers` | Request up to `MaxCount` known peer `host:port` addresses (PEX) |
-| `0x09` | `MsgPeers` | Return validated peer `host:port` addresses for decentralized auto-mesh discovery |
-| `0x0A` | `MsgGetExamBundle` | Request canonical Layer 1 `RealityBundle` for `Epoch` (`0` = all cached bundles up to `MaxExamBundlesPerSync = 64`) |
-| `0x0B` | `MsgExamBundle` | Gossip/deliver compact `WireExamBundle` (`RawBytes <= 256 KiB`, `CanaryLen`, `Selected` provenance, `ExamRoot`) |
-| `0x0C` | `MsgProposal` | Broadcast candidate BFT block (`QC == nil`) proposed by the height/round's rotating validator |
-| `0x0D` | `MsgVote` | Broadcast individual validator FIPS 204 ML-DSA-65 `CommitVote` for cross-process `2/3+` QC aggregation |
-| `0x0E` | `MsgViewChange` | Broadcast ML-DSA-65 timeout view-change vote `(Height, NewRound > 0)` so `2/3+` survivors bypass a crashed primary proposer |
+| `0x01` | `MsgHello` | `HelloMsg{PeerID string, NetworkID string, ProtocolVersion uint32, MinPeerVersion uint32, ClientVersion string, ListenAddr string, GenesisHash [32]byte, Height uint64}` |
+| `0x02` | `MsgGetBlocks` | `GetBlocksMsg{FromHeight uint64}` |
+| `0x03` | `MsgBlock` | `BlockMsg{Block *WireBlock}` (`.noe` brains inside `TxReveal` encoded via canonical `miner.EncodeBrain`) |
+| `0x04` | `MsgGetManifest` | `GetManifestMsg{}` |
+| `0x05` | `MsgManifest` | `ManifestMsg{Manifest *storage.BrainManifest}` |
+| `0x06` | `MsgGetChunks` | `GetChunksMsg{Hashes [][32]byte}` |
+| `0x07` | `MsgChunks` | `ChunksMsg{Chunks []storage.StoredChunk}` |
+| `0x08` | `MsgGetPeers` | `GetPeersMsg{MaxCount int}` |
+| `0x09` | `MsgPeers` | `PeersMsg{Addrs []string}` |
+| `0x0A` | `MsgGetExamBundle` | `GetExamBundleMsg{Epoch uint64}` *(deprecated in `SPEC-004` / v8)* |
+| `0x0B` | `MsgExamBundle` | `ExamBundleMsg{Bundle *WireExamBundle}` *(deprecated in `SPEC-004` / v8)* |
+| `0x0C` | `MsgProposal` | `ProposalMsg{Block *WireBlock}` |
+| `0x0D` | `MsgVote` | `VoteMsg{Height uint64, BlockHash [32]byte, Vote ledger.CommitVote}` |
+| `0x0E` | `MsgViewChange` | `ViewChangeMsg{Height uint64, NewRound uint32, Vote ledger.ViewChangeVote}` |
+| `0x0F` | `MsgTx` | `TxMsg{RawTx []byte}` (gob-encoded `WireTx` via `p2p.EncodeTx`/`DecodeTx`) |
 
-### 4.2 Strict Network Isolation & Decentralized Upgrade Advisories (`p2p/peer.go`)
+### 4.2 Network Isolation & Non-Security Peer Upgrade Advisory (`p2p/peer.go`)
 
 Upon receiving `MsgHello`:
-1. If `h.NetworkID != "" && local.NetworkID != "" && h.NetworkID != local.NetworkID` → **disconnect immediately** (`rejectedPeers++`).
-2. If `h.ProtocolVersion > 0 && h.ProtocolVersion < local.MinPeerVersion` → **disconnect immediately**.
-3. If `h.GenesisHash != local.GenesisHash` → **disconnect immediately**.
-4. **Decentralized Upgrade Signaling (Zero Central Killswitch)**:
-   - Count handshaked peers advertising `remoteProto > localProto` (`higherPeers`).
-   - If `higherPeers > 0 && higherPeers * 100 >= connectedPeers * 30` (≥ 30% peer quorum), set `UpgradeRecommended = true`.
-   - If any peer advertises `remoteMin > localProto`, set `UpgradeRequired = true`.
-   - Nodes surface the advisory in stderr logs and `GET /api/status` (`upgrade`), and **MUST NEVER** auto-download or auto-execute remote binaries.
+1. Mismatched `NetworkID`, `ProtocolVersion < local.MinPeerVersion`, or mismatched `GenesisHash` → **disconnect immediately**.
+2. **Non-Security Informational Upgrade Hint**: Counting peers advertising `remoteProto > localProto` (`>= 30%` sets `UpgradeRecommended`; `remoteMin > localProto` sets `UpgradeRequired`) is **strictly non-security telemetry**—an attacker operating Sybil peers can trivially trigger the 30% threshold. Nodes MUST NEVER auto-download or auto-execute binaries, and operators MUST verify any release independently via `noegesis-node check-update -manifest <url> -trusted-signer <pinned_noe1_addr> -verify-file <binary>` (§5).
 
-### 4.3 PEX Anti-Poisoning Bounds & DNS Seeds (`p2p/discovery.go`)
+### 4.3 PEX Bounds & DNS Seeds (`p2p/discovery.go`)
 
-- `ValidatePeerAddr(addr)` MUST reject empty strings, entries `> 128` bytes, missing/invalid ports (`<= 0` or `> 65535`), and unspecified wildcard IPs (`0.0.0.0`, `::`).
-- Per-node discovery caps: `MaxKnownPeers = 256`, `MaxPEXShare = 32`, `MaxAutoDialPeers = 16`, default P2P port `9090`.
-- `ResolveDNSSeeds` resolves configured hostnames via standard DNS `A`/`AAAA` lookups, skips unreachable seeds gracefully, deduplicates results, and dials discovered peers best-effort.
+- `ValidatePeerAddr` rejects empty strings, `> 128` bytes, invalid ports (`<= 0` or `> 65535`), and wildcard IPs (`0.0.0.0`, `::`).
+- Caps: `MaxKnownPeers = 256`, `MaxPEXShare = 32`, `MaxAutoDialPeers = 16`, default P2P port `9090`.
+- `ResolveDNSSeeds` queries DNS `A`/`AAAA` records (`seed1.noegesis.com:9090`, `seed2.noegesis.com:9090` by default on `testnet`/`mainnet`; note public TCP seed VPS hosts are not yet deployed as of `v0.9.x`).
 
-### 4.4 Layer 1 Exam Bundle Synchronization (`p2p/peer.go`, `miner/reality_feed.go`)
+### 4.4 Layer 1 Exam Bundle Sync (`v0.9` Interim — **SUPERSEDED BY `SPEC-004`**)
 
-To guarantee that all nodes converge on the exact same Layer 1 post-cutoff `ExamRoot` even if external Atom/RSS feeds drift across fetch timestamps or late-joining peers lack HTTP feed access:
-1. **FIFO Prefetch & Proactive Gossip**: When a block producer seals `H_exam` with a newly assembled `RealityBundle`, it broadcasts `MsgExamBundle` on the same FIFO TCP stream *prior* to broadcasting the `H_exam` `MsgBlock`. Similarly, when answering `MsgGetBlocks`, a peer streams cached `MsgExamBundle`s before sending historical blocks.
-2. **Zero-Trust Verification**: Upon receiving `MsgExamBundle`, peers MUST run `miner.VerifyRealityBundleIntegrity`—enforcing `PublishedUnix > CutoffUnix` on every selected artifact, re-deriving `CanaryExam` and `FullExam` deterministically from `(RawBytes, FutureBlockHash, CanaryLen)` via `BuildPostCutoffExam`, and verifying `CanaryRoot` and canonical `ExamRoot` bit-for-bit.
-3. **Anti-Equivocation**: Once a valid `RealityBundle` is cached for `(Epoch, FutureBlockHash)`, conflicting bundles with a different `ExamRoot` MUST be rejected (`rejectedExams++`).
-4. **Consensus Block Header Anchoring (`ledger/block.go`, `ledger/chain.go`)**: Because `blockhash(H_exam)` causally seeds the exam, `BlockHeader.ExamRoot` MUST be zero for `[0, H_exam]` (preserving GenesisHash compatibility and Axiom 2 causality) and MUST equal the locked 32-byte `ExamRoot` (the Layer 1 `RealityBundle.ExamRoot`, or canonical fallback digest) for every block in `[H_exam+1, H_final]`. Any block carrying a premature or diverging `ExamRoot` MUST be rejected with `ErrExamRootMismatch`, preventing silent partition-induced exam forks.
+> **TRUST ASSUMPTION & SUPERSESSION WARNING**:
+> In `v0.9`, `MsgExamBundle` allows the `H_exam` block proposer to fetch and choose Atom/GitHub entries, while peers check only internal consistency (`VerifyRealityBundleIntegrity`: `PublishedUnix > CutoffUnix`, `ExamRoot` derivation) and first-seen anti-equivocation (`rejectedExams++`). Peers **cannot prove** that selected items actually existed publicly or were unbiased—a malicious proposer who is also a miner can poison the exam (`docs/ARCHITECTURE-DIRECTION.md §1.4-A`).
+> **Resolution**: `SPEC-004` (Phase B) **deletes `MsgGetExamBundle`/`MsgExamBundle` and `ExamProvider` completely**, replacing them with on-chain `TxExamData`, a slashed validator commit-reveal beacon, proposer-neutral weighted sampling, `10%` trimmed paired comparison, and `25%` Layer 2 formal verification weight.
 
 ---
 
 ## 5. Read-Only Post-Quantum Signed Release Manifest (`node/update.go`)
 
-Operators verify new software releases offline or online via `noegesis-node check-update` without trusting transport mirrors or GitHub accounts alone.
-
-### 5.1 Canonical Signed Byte Layout
+### 5.1 Canonical Signed Byte Layout (Big-Endian)
 
 ```text
 Domain  = "noegesis/v0/release-manifest"
@@ -203,22 +199,30 @@ Context = "noegesis/v0/sig/release-manifest"
 CanonicalBytes(m) =
     UTF8(Domain) || 0x00 ||
     lenStr(Version) ||
-    uint32(ProtocolVersion) ||
-    uint32(MinPeerVersion) ||
+    be32(ProtocolVersion) ||
+    be32(MinPeerVersion) ||
     lenStr(NetworkID) ||
-    uint64(PublishedUnix) ||
+    be64(PublishedUnix) ||
     lenStr(ReleaseURL) ||
     lenStr(Notes) ||
-    uint32(len(SHA256Sums)) ||
+    be32(len(SHA256Sums)) ||
     for k in sorted_keys(SHA256Sums):
         lenStr(k) || lenStr(lowercase(trim(SHA256Sums[k])))
 ```
-
-Where `lenStr(s) = uint32(len(s)) || UTF8(s)`.
+Where `lenStr(s) = be32(len(s)) || UTF8(s)`.
 
 ### 5.2 Verification Rules
 
-1. Remote HTTP(S) manifest fetches MUST enforce a strict size cap (`MaxReleaseManifestSize = 1 MiB`) and timeout (`10 s`).
-2. `VerifyReleaseManifest` checks the **FIPS 204 ML-DSA-65** signature over `CanonicalBytes(m)` under `Context` (`ErrInvalidReleaseSignature` on any 1-bit tamper).
-3. The derived 32-byte `AddressFromPublicKey(SignerPubKey)` MUST match an operator-pinned trusted maintainer address (`ErrUntrustedReleaseSigner` otherwise).
-4. Optional `-verify-file <binary>` computes the local file's `SHA-256` and asserts exact equality with `SHA256Sums[artifact]` (`ErrBinaryHashMismatch` otherwise).
+1. Remote HTTP(S) manifest fetches enforce `MaxReleaseManifestSize = 1 MiB` and timeout `10 s`.
+2. Verify **FIPS 204 ML-DSA-65** signature over `CanonicalBytes(m)` under `Context`.
+3. Derived 32-byte `AddressFromPublicKey(SignerPubKey)` MUST match the operator-pinned trusted signer address (`noe1_<64-hex>`).
+4. Optional `-verify-file <binary>` asserts local `SHA-256` equals `SHA256Sums[artifact]`.
+
+---
+
+## 6. Normative Golden Test Vectors
+
+Independent implementations MUST pass [`crypto/testdata/spec003_golden_vectors.json`](../crypto/testdata/spec003_golden_vectors.json) (locked by `TestSpec003GoldenVectors`):
+- `ComputeMerkleRoot` for empty, 2-leaf, 3-leaf odd-duplication, and 4-leaf collision-equivalence cases.
+- `P2MR` deterministic derivation from `masterSeed = 0102..20` (`H = 4`) → exact `mldsa_address`, `hash_root`, `p2mr_address`, and `HashOnly` signature verification under `LatticeTripwireTripped = true`.
+- P2P v7 5-byte big-endian frame prefix (`0000000601`).

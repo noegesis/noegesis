@@ -1,6 +1,6 @@
 {
   "spec": "SPEC-001",
-  "version": "v0.1",
+  "version": "v0.2",
   "description": "Cross-platform bit-exact pure-integer golden test vectors for Noegesis Deterministic Evaluation VM (evalvm). Identical across arm64, amd64, riscv64, Linux, macOS, and Windows.",
   "exam": {
     "name": "golden-cyclic-v0",
@@ -27,5 +27,31 @@
       "weight_root": "16343cb8938700eeb4f5a712198facd411fedd42f92c7f82d18a8458fb6fb1a6",
       "trace_root": "877e7f0b525d95feceff1dbac644c809f1d22e0b4d78226e8f148a96e61982ac"
     }
+  ],
+  "exp_q16": [
+    { "input": 0, "output": 65536 },
+    { "input": -1, "output": 65535 },
+    { "input": -22713, "output": 46341 },
+    { "input": -45425, "output": 32760 },
+    { "input": -45426, "output": 32768 },
+    { "input": -65536, "output": 24109 },
+    { "input": -131072, "output": 8868 },
+    { "input": -1048575, "output": 0 },
+    { "input": -1048576, "output": 0 }
+  ],
+  "ln_q16": [
+    { "input": 65536, "output": 0 },
+    { "input": 98304, "output": 26570 },
+    { "input": 131071, "output": 45420 },
+    { "input": 131072, "output": 45426 },
+    { "input": 262144, "output": 90852 },
+    { "input": 1000000, "output": 178588 },
+    { "input": 16777216, "output": 363408 }
+  ],
+  "cross_entropy_micro_nats": [
+    { "logits": [0, 65536, -65536, 131072], "target": 0, "output": 2440093 },
+    { "logits": [0, 65536, -65536, 131072], "target": 1, "output": 1440093 },
+    { "logits": [0, 65536, -65536, 131072], "target": 2, "output": 3440093 },
+    { "logits": [0, 65536, -65536, 131072], "target": 3, "output": 440093 }
   ]
 }

@@ -219,12 +219,12 @@ func (p *PeerNode) computeUpgradeStatusLocked() UpgradeStatus {
 	switch {
 	case st.UpgradeRequired:
 		st.Notice = fmt.Sprintf(
-			"UPGRADE REQUIRED: peer(s) require protocol >= v%d (%s); local is v%d (%s). Verify official SHA256SUMS + ML-DSA-65 release signature before upgrading.",
+			"UPGRADE ADVISORY (non-security peer signal, Sybil-spoofable): peer(s) require protocol >= v%d (%s); local is v%d (%s). Do NOT trust peer count alone—verify official releases with `noegesis-node check-update -manifest <url> -trusted-signer <pinned_noe1_addr> -verify-file <binary>`.",
 			st.HighestPeerProtocol, st.HighestPeerClient, st.LocalProtocol, st.LocalClient,
 		)
 	case st.UpgradeRecommended:
 		st.Notice = fmt.Sprintf(
-			"UPGRADE AVAILABLE: %d/%d peers advertise protocol v%d (%s); local is v%d (%s). Verify official release signature before upgrading.",
+			"UPGRADE ADVISORY (non-security peer signal, Sybil-spoofable): %d/%d peers advertise protocol v%d (%s); local is v%d (%s). Verify official releases with `noegesis-node check-update -manifest <url> -trusted-signer <pinned_noe1_addr> -verify-file <binary>`.",
 			st.HigherVersionPeers, st.ConnectedPeers, st.HighestPeerProtocol, st.HighestPeerClient, st.LocalProtocol, st.LocalClient,
 		)
 	}

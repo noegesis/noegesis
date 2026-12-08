@@ -72,7 +72,12 @@ func CorpusHash(data []byte) ncrypto.Hash {
 }
 
 // CanonicalRealityCorpus returns a CWD-independent, bit-identical byte stream
-// compiled directly into the node binary for zero-drift testnet/mainnet startup.
+// compiled directly into the node binary for offline devnet/determinism fixtures.
+//
+// WARNING: Because this fixture repeats a static ~1.5 KiB seed string, it is
+// trivially memorizable and MUST NEVER be used for production mainnet minting.
+// In Phase B (SPEC-004), consensus removes this fallback entirely and fails
+// safe to 0 NOE minted whenever on-chain TxExamData is below MinL1Bytes.
 func CanonicalRealityCorpus() []byte {
 	var out []byte
 	for len(out) < 8192 {
@@ -106,6 +111,6 @@ const canonicalRealitySeed = `SPEC-001 Pure-Integer Deterministic Evaluation Vir
 4. Optimistic Bisection Fraud Proofs: Any disputed full-evaluation loss isolates the single diverging token step t* in ceil(log2 T) interactive rounds over SHA-256 state checkpoints.
 5. Merkle Data Availability Sampling (DAS): Winning submissions must serve randomized FutureBlockHash-seeded tensor chunks; withholding a single chunk triggers immediate bond slashing.
 6. Non-Concave Elastic Issuance: Reward scales monotonically with marginal entropy reduction DeltaL_t >= DeltaL_min across Edge, Desktop, and Flagship Pareto compute niches.
-7. Zero-Premine Genesis Bootstrap: When circulating supply is below 1,000 NOE, CPU micro-PoW anti-Sybil tickets substitute for NOE bonds and auto-retire permanently once circulation begins.
+7. Zero-Premine Genesis Bootstrap: When circulating supply is below 1,000 NOE, CPU micro-PoW anti-Sybil tickets substitute for NOE bonds, then transition to 8 bounded permanent free-entry slots per epoch (upgraded to best-work selection in SPEC-005).
 8. Decentralized Upgrade Signaling: Peers exchange NetworkID, ProtocolVersion, and MinPeerVersion in P2P Hello handshakes without any centralized forced auto-update killswitch.
 `

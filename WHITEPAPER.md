@@ -86,7 +86,7 @@ Intelligence breakthroughs happen on timescales of days to weeks; economic coord
 
 Noegesis separates consensus into two cleanly interfaced layers:
 
-- **Fast Layer (Post-Quantum Minimalist Ledger)**: Handles transaction ordering, epoch height clocks, bond escrow, commitment anchoring, and low-latency micropayments for humans and AI agents. Accounts use a **P2MR Dual-Leaf Post-Quantum** commitment (`crypto/p2mr.go`): each 32-byte address is a Merkle root over three spending paths—**Leaf (a) Fast Path** (`FIPS 204 ML-DSA-65`, NIST security level 3), **Leaf (b) Hash-Only Fallback** (pure `SHA-256` WOTS+ Merkle Tree, `~2,240 B`, zero lattice assumptions), and **Leaf (c) Hybrid Dual-Signature** (`ML-DSA-65 + SHA-256`). A consensus **Lattice Tripwire** can sunset Leaf (a) if lattice assumptions are ever weakened, falling back to pure `SHA-256` without freezing existing `NOE`.
+- **Fast Layer (Post-Quantum Minimalist Ledger)**: Handles transaction ordering, epoch height clocks, bond escrow, commitment anchoring, and low-latency micropayments for humans and AI agents using **FIPS 204 ML-DSA-65** signatures (`ledger/tx.go`, canonical `noe1_<64-hex>` addresses). At the cryptography and wallet layer (`crypto/p2mr.go`, `noegesis-wallet`), the project also ships a **P2MR Dual-Leaf Post-Quantum** prototype binding ML-DSA-65 with a stateful pure-`SHA-256` WOTS+ Merkle fallback and Lattice Tripwire; however, **on-chain ledger consensus currently authenticates bare ML-DSA-65 addresses only** (P2MR spend paths and consensus tripwire activation are not yet wired into `ledger/`, see `SPEC-003 §2` and Section 9).
 - **Slow Layer (Evolutionary Epoch Engine)**: Targets 7–14 day epochs on mainnet (`10,080` blocks @ 60s = 7 days in `ledger/block.go:37`, paired with minimum wall-time checks in `SPEC-004 §2`; testnet uses compact 10-block epochs for rapid iteration). Performs bond-backed **Canary Screening**, deterministic evaluation, **Optimistic Bisection Fraud Challenges** (planned for Phase C; until shipped, winners must be fully re-verified), baseline ratcheting, and elastic issuance.
 
 ---
@@ -356,7 +356,7 @@ This repository ships a zero-external-dependency Go `1.27+` reference implementa
 | :--- | :---: | :--- |
 | **Pure-Integer Deterministic VM (`SPEC-001/002`)** | `Implemented + Tested` | `evalvm/` — zero-float AST gate, cross-platform golden vectors, row-parallel `QMATVEC_Q8/Q4`, multi-head attention, lossless byte scoring. |
 | **HuggingFace → `.noe` Compiler** | `Implemented + Tested` | `miner/hf_import.go`, `cmd/noegesis-import` — zero-dep Go compiler verified on `SmolLM2-135M` and `Qwen2.5-0.5B` (`Q8_B32`/`Q4_B32`). |
-| **Post-Quantum P2MR Accounts & Release Signing** | `Implemented + Tested` | `crypto/p2mr.go`, `node/update.go`, `cmd/noegesis-wallet` — FIPS 204 ML-DSA-65 + SHA-256 WOTS+ fallback + Lattice Tripwire; canonical `noe1_<64-hex>` addresses. |
+| **Post-Quantum Accounts (ML-DSA-65 & P2MR)** | `Partial` (ML-DSA-65 live; P2MR crypto-only) | `crypto/p2mr.go`, `ledger/tx.go`, `node/update.go` — FIPS 204 ML-DSA-65 ledger signatures, canonical `noe1_<64-hex>` addresses, and signed release manifests are `Implemented + Tested`. P2MR dual-leaf WOTS+ & Lattice Tripwire are implemented in `crypto/` + `noegesis-wallet` only, **not yet wired into `ledger/` consensus** (`SPEC-003 §2`). |
 | **Seven-Stage Epoch State Machine** | `Implemented + Tested` | `ledger/chain.go`, `protocol/epoch.go` — height-driven stages, canary re-verification, unconditional Stage 7 re-verify for unbonded winners. *(Phase A `E1` extends full re-verify to bonded winners too.)* |
 | **Permissionless Staking & Client-Signed Txs** | `Implemented + Tested` | `ledger/tx.go`, `cmd/noegesis-wallet` (`stake`/`unstake`/`send`), `POST /api/tx/submit`, `-dynamic-bft` bootstrap+staker merge. *(Validator equivocation slashing & unbonding period `E2` are still `Design-Only`.)* |
 | **Python Miner SDK (`train_ssm_miner.py`, `rsi_agent.py`)** | `Implemented + Tested` | `sdk/python/` — auto-detects `testnet`/`mainnet` to use local node identity + `bootstrap_commit`; `--auto-advance` restricted to `devnet`; `rsi_agent.py --bootstrap` functional. |
@@ -481,7 +481,7 @@ Noegesis 将**训练**与**验收**彻底分离：
 
 Noegesis 将协议解耦为两层：
 
-- **快层（抗量子极简账本）**：负责交易排序、纪元高度时钟、押金托管、承诺锚定与高频微支付。账户采用 **P2MR 双叶子抗量子架构（`crypto/p2mr.go`）**：每个 32 字节地址是对三条花费路径的 Merkle 根承诺——**叶子 (a) 快速路径**（`FIPS 204 ML-DSA-65`，NIST 安全级别 3）、**叶子 (b) 纯哈希永久逃生通道**（纯 `SHA-256` WOTS+ Merkle 树，约 `2,240 B`，零格密码假设）以及**叶子 (c) 混合双签路径**（`ML-DSA-65 + SHA-256`）。配合共识级**格密码熔断绊线（Lattice Tripwire）**，即便未来格密码学出现数学突破，全网也可熔断叶子 (a) 并回退至纯 `SHA-256` 签名，不冻结存量 `NOE`。
+- **快层（抗量子极简账本）**：负责交易排序、纪元高度时钟、押金托管、承诺锚定与高频微支付，当前链上交易统一采用 **FIPS 204 ML-DSA-65** 签名验真（`ledger/tx.go`，规范 `noe1_<64-hex>` 地址）。在密码库与钱包层（`crypto/p2mr.go`、`noegesis-wallet`），项目同时实现了绑定 ML-DSA-65 与纯 `SHA-256` WOTS+ 有状态逃生路径及格密码熔断绊线的 **P2MR 双叶子原型**，但**链上账本共识目前仅验签裸 ML-DSA-65 地址**（P2MR 链上花费路径与熔断激活尚未接入 `ledger/`，详见 `SPEC-003 §2` 与第 9 节）。
 - **慢层（智能进化纪元引擎）**：主网以 7–14 天为一个纪元（`ledger/block.go:37` 定义为 `10,080` 区块 ≈ 7 天，配合 `SPEC-004 §2` 最短区块时长校验；测试网为方便联调设为 10 区块）。负责押金/评估费驱动的**金丝雀快筛**、全量确定性评估、**乐观二分欺诈挑战**（Phase C 规划；上线前一律全量复算赢家）、基线棘轮更新与弹性铸币发行。
 
 ---
@@ -751,7 +751,7 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
 | :--- | :---: | :--- |
 | **纯整数确定性 VM（`SPEC-001/002`）** | `已实现+有测试` | `evalvm/` — AST 零浮点门禁、跨平台黄金向量、多核确定性 `QMATVEC_Q8/Q4`、多头注意力、无分词器锁死字节计分。 |
 | **HuggingFace → `.noe` 编译器** | `已实现+有测试` | `miner/hf_import.go`、`cmd/noegesis-import` — 零依赖 Go 编译器，已实跑 `SmolLM2-135M` 与 `Qwen2.5-0.5B`（`Q8_B32`/`Q4_B32`）。 |
-| **抗量子 P2MR 账户与发布验签** | `已实现+有测试` | `crypto/p2mr.go`、`node/update.go`、`cmd/noegesis-wallet` — FIPS 204 ML-DSA-65 + SHA-256 WOTS+ 逃生路径与熔断绊线；统一 69 字符规范地址 `noe1_<64-hex>`。 |
+| **抗量子账户（ML-DSA-65 与 P2MR）** | `部分`（ML-DSA-65 已接入；P2MR 仅密码库） | `crypto/p2mr.go`、`ledger/tx.go`、`node/update.go` — FIPS 204 ML-DSA-65 链上验签、69 字符规范地址与发布清单验签已实现并测试；P2MR 双叶子 WOTS+ 与熔断绊线仅在 `crypto/` 与 `noegesis-wallet` 实现，**尚未接入 `ledger/` 共识**（`SPEC-003 §2`）。 |
 | **七阶段纪元状态机** | `已实现+有测试` | `ledger/chain.go`、`protocol/epoch.go` — 区块高度驱动、全节点复算金丝雀、无押金赢家 Stage 7 强制全量复算。*（Phase A `E1` 将全量复算扩展至所有带押金赢家。）* |
 | **无许可质押与客户端本地签名交易** | `已实现+有测试` | `ledger/tx.go`、`cmd/noegesis-wallet`（`stake`/`unstake`/`send`）、`POST /api/tx/submit`、`-dynamic-bft` 创世+质押合并。*（验证者双签罚没与解绑期 `E2` 仍属 `仅设计`。）* |
 | **Python 矿工 SDK（`train_ssm_miner.py` / `rsi_agent.py`）** | `已实现+有测试` | `sdk/python/` — 自动识别 `testnet`/`mainnet` 走本节点身份与 `bootstrap_commit`；`--auto-advance` 仅限 `devnet`；`rsi_agent.py --bootstrap` 可用。 |

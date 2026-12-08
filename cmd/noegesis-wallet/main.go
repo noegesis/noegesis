@@ -161,8 +161,10 @@ func cmdKeygen(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "  ML-DSA-65 Fast Address (DEFAULT) : %s\n", wf.MLDSAAddress)
 	fmt.Fprintf(stdout, "    -> Use this address by default for balances, receiving NOE, transfers (`send`), mining, and staking (`stake`).\n")
 	fmt.Fprintf(stdout, "  P2MR Address (Dual-Leaf Merkle)  : %s\n", wf.P2MRAddress)
-	fmt.Fprintf(stdout, "    -> Post-quantum Merkle root binding ML-DSA-65 + %d SHA-256 WOTS+ emergency fallback slots (`sign-p2mr` / `verify-p2mr`).\n", 1<<wf.HashTreeHeight)
-	fmt.Fprintf(stdout, "  BACKUP WARNING: Back up %s offline securely. Losing this file permanently loses access to your NOE; NEVER share master_seed_hex.\n", *out)
+	fmt.Fprintf(stdout, "    -> Crypto/wallet-layer dual-leaf root binding ML-DSA-65 + %d stateful SHA-256 WOTS+ slots (`sign-p2mr` / `verify-p2mr`).\n", 1<<wf.HashTreeHeight)
+	fmt.Fprintf(stdout, "    -> NOTE: On-chain ledger transactions currently authenticate bare ML-DSA-65 addresses ONLY (P2MR spend paths are not yet wired into ledger consensus).\n")
+	fmt.Fprintf(stdout, "  STATEFUL WOTS+ WARNING: Default height H=%d provides ONLY %d one-time hash signatures. Restoring an older wallet backup after using `sign-p2mr -leaf hash|hybrid` rolls back `hash_next_index` and catastrophically reuses a one-time WOTS+ key!\n", wf.HashTreeHeight, 1<<wf.HashTreeHeight)
+	fmt.Fprintf(stdout, "  BACKUP WARNING: Back up %s offline securely (and re-back up immediately after any hash/hybrid P2MR signature). Losing this file permanently loses access to your NOE; NEVER share master_seed_hex.\n", *out)
 	return nil
 }
 
@@ -465,10 +467,17 @@ func cmdSignP2MR(args []string, stdout io.Writer) error {
 	}
 	// Persist updated stateful WOTS+ slot index if hash or hybrid leaf was used
 	if leaf == ncrypto.P2MRLeafHashOnly || leaf == ncrypto.P2MRLeafHybrid {
+		usedIdx := wf.HashNextIndex
 		wf.HashNextIndex = acc.HashKey.NextIndex
 		if err := saveWallet(*walletPath, wf); err != nil {
 			return err
 		}
+		totalSlots := uint32(1) << wf.HashTreeHeight
+		rem := uint32(0)
+		if wf.HashNextIndex < totalSlots {
+			rem = totalSlots - wf.HashNextIndex
+		}
+		fmt.Fprintf(os.Stderr, "STATEFUL WOTS+ NOTICE: consumed one-time slot #%d (%d/%d remaining). Immediately refresh offline backups of %s so hash_next_index=%d is never rolled back.\n", usedIdx, rem, totalSlots, *walletPath, wf.HashNextIndex)
 	}
 
 	raw, err := json.MarshalIndent(sig, "", "  ")

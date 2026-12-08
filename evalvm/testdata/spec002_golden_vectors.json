@@ -1,0 +1,24 @@
+{
+  "spec": "SPEC-002",
+  "version": "v0.2",
+  "description": "Cross-language golden test vectors for SPEC-002 Q8_B32 / Q4_B32 BDOT32 dequantization scaling and ByteTokenizer greedy longest-match encoding.",
+  "bdot32_unit_ones": {
+    "description": "All 32 weights W_j=1.0 and activations X_j=1.0 (65536 Q16.16) -> true dot product = 32.0 (~2,097,152 Q16.16).",
+    "x_q16_value": 65536,
+    "expected_x_scale_q16": 517,
+    "expected_xq_value": 127,
+    "q8_w_scale_q16": 8454659,
+    "q8_w_value": 127,
+    "expected_q8_out_q16": 2101085,
+    "q4_w_scale_q16": 9586981,
+    "q4_w_value": 7,
+    "expected_q4_out_q16": 2101068
+  },
+  "byte_tokenizer": {
+    "extra_tokens": ["Noe", "gesis", "Noegesis", "<bos>"],
+    "bos_id": 259,
+    "expected_hash": "eaa25e6ae304bf73fb986c903b22895d1657dd20cdd6919a238d814329efaeda",
+    "sample_text": "Noegesis! Noe",
+    "expected_tokens": [258, 33, 32, 256]
+  }
+}

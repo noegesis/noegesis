@@ -1,7 +1,8 @@
 # SPEC-001: Noegesis Pure-Integer Deterministic Evaluation VM (`evalvm`)
 
-**Status**: Draft v0.1 (Phase 0 Reference Specification)  
-**Scope**: Consensus-critical deterministic inference, integer cross-entropy loss (`Loss_int64`), gas/memory accounting, and bisection fraud-proof checkpoints.
+**Status**: Reference Specification v0.2 (Implemented & Tested in `evalvm/` — Prototype `v0.9.x`)  
+**Scope**: Consensus-critical deterministic inference, integer cross-entropy loss (`Loss_int64`), gas/memory accounting, binary encodings, and bisection fraud-proof checkpoints.  
+**Normative Test Vectors**: `evalvm/testdata/golden_vectors.json` (verified in CI across `arm64`/`amd64`, Linux/macOS/Windows).
 
 ---
 
@@ -18,15 +19,21 @@ Any two independent implementations of `SPEC-001`—running on different ISAs (`
 
 ---
 
-## 2. Fixed-Point Representation & Arithmetic Rules
+## 2. Fixed-Point Representation, Overflow & Endianness Rules
 
-### 2.1 Number Format: `Q16.16`
+### 2.1 Number Format (`Q16.16`) and `int64` Accumulator Overflow Semantics
 
-All tensor activations and quantized weights use signed 32-bit fixed-point numbers (`int32`) in **`Q16.16`** format:
+All tensor activations and `SPEC-001` dense weights use signed 32-bit two's-complement fixed-point integers (`int32`) in **`Q16.16`** format:
 
-- Scale factor: $S = 2^{16} = 65{,}536$ (`FRAC_BITS = 16`).
+- Scale factor: `Scale = 65536` (`1 << 16`, `FRAC_BITS = 16`).
 - Real value represented by integer $x \in [-2^{31}, 2^{31}-1]$ is $x / 65536$.
-- Intermediate dot-product accumulations MUST use signed 64-bit integers (`int64`) in **`Q32.32`** before shifting right by `16` bits.
+- Intermediate `MATVEC` dot-product accumulations use signed 64-bit integers (`int64`) in **`Q32.32`** before shifting right by `16` bits.
+
+**Normative `int64` Accumulator Overflow Semantics (`evalvm/vm.go:139-145`)**:
+- Because Go's signed `int64` addition wraps modulo $2^{64}$ in two's complement, any independent implementation MUST use **exact wrapping 64-bit two's-complement addition** for `MATVEC` accumulation (e.g., `i64::wrapping_add` in Rust, `(int64_t)((uint64_t)acc + (uint64_t)prod)` in C/C++ to avoid signed-overflow UB).
+- **Provable Non-Overflow Bound**: Each product satisfies $|w_{i,j} \cdot x_j| \le 2^{62}$ (achieved when both inputs equal $-2^{31}$). Therefore, for unrestricted arbitrary `int32` inputs, no dimension $n \ge 2$ is universally immune to `int64` wraparound—making wrapping semantics mandatory for consensus determinism. For well-behaved weights and activations bounded by $|w_{i,j}|, |x_j| \le M$, `acc` is provably overflow-free whenever:
+  $$n \cdot M^2 < 2^{63}$$
+  For example, when $|w_{i,j}|, |x_j| \le 2^{24}$ (`±256.0` in `Q16.16`), any inner dimension $n \le 2^{15} = 32{,}768$ is strictly overflow-free; when $|w_{i,j}|, |x_j| \le 2^{22}$ (`±64.0`), any $n \le 2^{19} = 524{,}288$ is strictly overflow-free.
 
 ### 2.2 Rounding and Saturation
 
@@ -34,106 +41,169 @@ To eliminate platform/language rounding ambiguity:
 
 - **Arithmetic right shift** (`>> 16`) on signed two's-complement `int64` (floor toward $-\infty$) is the canonical rescaling rule:
   $$\text{qmul}(a, b) = \text{sat32}\!\left( (\text{int64}(a) \cdot \text{int64}(b)) \gg 16 \right)$$
+  *(In C/C++, where right-shifting negative signed integers is implementation-defined before C++20, implementers MUST ensure arithmetic shift / floor toward $-\infty$.)*
 - **Saturation** `sat32(v)`:
-  - If $v > 2^{31}-1$, return $2^{31}-1$.
-  - If $v < -2^{31}$, return $-2^{31}$.
+  - If $v > 2^{31}-1$ (`2147483647`), return `2147483647`.
+  - If $v < -2^{31}$ (`-2147483648`), return `-2147483648`.
   - Otherwise return `int32(v)`.
 - **Addition / Subtraction**: computed in `int64` and clamped via `sat32`.
-- **Reduction Order**: Every matrix-vector product and vector reduction MUST iterate strictly in ascending index order `0, 1, ..., n-1` with zero reordering.
+- **Reduction Order**: Every `SPEC-001` `MATVEC` and vector reduction MUST iterate strictly in ascending index order `0, 1, ..., n-1` with zero reordering.
+
+### 2.3 Canonical Byte Order (Endianness) Summary
+
+To prevent cross-language serialization ambiguity across `SPEC-001`–`SPEC-003`:
+- **Big-Endian (`be16`, `be32`, `be64`)**: All structural counts, register dimensions, register/weight indices, `Exam.Hash()` token lists, `WeightTensor.LeafHash` metadata (`idx`, `rows`, `cols`), and `stepCheckpoint` (`step`, `runningMicroNats`).
+- **Little-Endian (`le32`)**: Raw `Q16.16` numeric payloads—specifically `Instruction.MinQ16`, `Instruction.MaxQ16`, `WeightTensor.Values` inside `LeafHash`, and `StateBytes_t` inside `stepCheckpoint`.
 
 ---
 
-## 3. Architecture-Agnostic Brain Package
+## 3. Architecture-Agnostic Brain Package (`evalvm/brain.go`)
 
-A submitted brain consists of two canonically hashed components:
+All domain-separated SHA-256 digests follow `DomainHash(domain, parts...) = SHA256(UTF8(domain) || 0x00 || parts...)`.
 
-1. **`Program` (`arch_hash = SHA256("noegesis/v0/arch" || canonical_bytecode)`)**:
-   - Declares vocabulary size $V$, number of tensor registers $R$ (with fixed vector lengths), persistent recurrent state register index(es), output logit register index, and a linear sequence of deterministic integer tensor instructions.
-   - Because miners control the instruction sequence, linear models, MLPs, recurrent networks (RNN/GRU-like state updates), gated residual blocks, or novel future architectures can all execute inside the same VM without protocol changes.
-2. **`Weights` (`weight_merkle_root`)**:
-   - A list of named/indexed `Q16.16` weight tensors (1D vectors or 2D row-major matrices), each leaf hashed as `SHA256("noegesis/v0/weight" || idx || rows || cols || le32_values...)` into a binary SHA-256 Merkle tree.
+1. **`Program` (`arch_hash = DomainHash("noegesis/v0/arch", Encode(Program))`)**:
+   Exact canonical byte layout (`evalvm/brain.go:116-141`):
+   ```text
+   be32(VocabSize) ||
+   be32(len(RegisterDims)) || [be32(RegisterDims[0]), ...] ||
+   be32(len(StateRegs))    || [be16(StateRegs[0]), ...]    ||
+   be16(OutputReg) ||
+   be32(len(Instructions)) ||
+   for each inst in Instructions:
+       uint8(Op) || be16(Dst) || be16(SrcA) || be16(SrcB) || be16(WeightID) ||
+       le32(uint32(MinQ16)) || le32(uint32(MaxQ16)) || uint8(Shift)
+   ```
+2. **`Weights` (`weight_merkle_root = ComputeMerkleRoot([LeafHash(0), ..., LeafHash(k-1)])`)**:
+   Each tensor leaf `idx` (`0 .. k-1`) is hashed as (`evalvm/brain.go:170-181`):
+   ```text
+   LeafHash(idx) = DomainHash("noegesis/v0/weight",
+       be32(idx) || be32(Rows) || be32(Cols) || le32(uint32(Values[0])) || ... )
+   ```
+   Because `idx` is committed inside every leaf hash, `WeightRoot` is immune to odd-leaf trailing duplication ambiguity (see `SPEC-003 §1.2`).
 
 ---
 
-## 4. Instruction Set (Phase 0 Minimal Core)
+## 4. Instruction Set (Core `0x01..0x09`)
 
-Each register `reg[r]` holds a fixed-length vector of `Q16.16` `int32` values. Weight tensors are immutable read-only matrices/vectors addressed by `weight_id`.
+Each register `reg[r]` holds a fixed-length vector of `Q16.16` `int32` values. Non-state transient registers are zeroed before every token step; `StateRegs` persist across steps. Weight tensors are immutable read-only matrices/vectors addressed by `weight_id`.
 
 | Opcode | Name | Semantics (Exact Integer Order) | Gas Cost |
 | :---: | :--- | :--- | :--- |
 | `0x01` | `EMBED_LOOKUP` | Copy row `token_id` of weight matrix `W[w]` into `reg[dst]`. | `dim` |
-| `0x02` | `MATVEC` | For row $i \in [0, m)$: `acc = 0`; for $j \in [0, n)$: `acc += int64(W[i,j]) * int64(reg[src][j])`; `reg[dst][i] = sat32(acc >> 16)`. | `m * n` |
+| `0x02` | `MATVEC` | For row $i \in [0, m)$: `acc = 0`; for $j \in [0, n)$: `acc = wrapping_add(acc, int64(W[i,j]) * int64(reg[src][j]))`; `reg[dst][i] = sat32(acc >> 16)`. | `m * n` |
 | `0x03` | `ADD_BIAS` | For $i \in [0, d)$: `reg[dst][i] = sat32(int64(reg[dst][i]) + int64(W[w][i]))`. | `d` |
-| `0x04` | `VEC_ADD` | Element-wise saturating add: `reg[dst][i] = sat32(reg[a][i] + reg[b][i])`. | `d` |
-| `0x05` | `VEC_MUL` | Element-wise `Q16.16` multiply (gating / residual scaling): `reg[dst][i] = qmul(reg[a][i], reg[b][i])`. | `2 * d` |
+| `0x04` | `VEC_ADD` | Element-wise saturating add: `reg[dst][i] = sat32(int64(reg[a][i]) + int64(reg[b][i]))`. | `d` |
+| `0x05` | `VEC_MUL` | Element-wise `Q16.16` multiply: `reg[dst][i] = qmul(reg[a][i], reg[b][i])`. | `2 * d` |
 | `0x06` | `RELU` | Element-wise `max(0, reg[dst][i])`. | `d` |
-| `0x07` | `CLAMP` | Element-wise clamp to `[min_q16, max_q16]` (enables bounded linear/piecewise activations). | `d` |
-| `0x08` | `SCALE_SHIFT` | Element-wise arithmetic shift right by constant `shift` (`0..15`), useful for fixed decay/averaging. | `d` |
-| `0x09` | `COPY` | Copy `reg[src]` into `reg[dst]` (used for persistent state carry across tokens). | `d` |
+| `0x07` | `CLAMP` | Element-wise clamp to `[min_q16, max_q16]`. | `d` |
+| `0x08` | `SCALE_SHIFT` | Element-wise arithmetic shift right by constant `shift` (`0..15`). | `d` |
+| `0x09` | `COPY` | Copy `reg[src]` into `reg[dst]`. | `d` |
+
+*(Extended block-quantized tensor opcodes `0x10..0x19` are defined in `SPEC-002 §3`.)*
 
 ### Hard Resource Limits (Per Niche Tier)
 
-Before execution begins and on every instruction, the VM enforces:
+Before execution begins, `Brain.Validate` enforces:
 - `TotalRegisterBytes + TotalWeightBytes <= Tier.MaxMemoryBytes`
-- `GasUsedPerToken <= Tier.MaxGasPerToken`
+- `GasPerToken <= Tier.MaxGasPerToken`
 - `len(Instructions) <= Tier.MaxProgramOps`
 
-Any violation aborts deterministically with a consensus-defined error code (triggering Canary slashing).
+Any violation aborts deterministically with a consensus error code.
 
 ---
 
-## 5. Pure-Integer Cross-Entropy Loss (`Loss_int64`)
+## 5. Pure-Integer Cross-Entropy Loss (`Loss_int64`, `evalvm/fixedpoint.go`)
 
-Given logit vector $z = (z_0, \dots, z_{V-1})$ in `Q16.16` and ground-truth next token $y \in [0, V-1]$, the exact real cross-entropy is:
+Given logit vector $z = (z_0, \dots, z_{V-1})$ in `Q16.16` and ground-truth next token $y \in [0, V-1]$, the real cross-entropy is:
 
 $$\ell(z, y) = \ln\!\left(\sum_{k=0}^{V-1} e^{z_k - z_{\max}}\right) - (z_y - z_{\max}), \quad z_{\max} = \max_k z_k$$
 
-To compute $\ell(z, y)$ with **zero floating-point arithmetic**:
+### Normative Constants
 
-### 5.1 Deterministic `exp_q16(d)` for $d \le 0$
+| Constant | Exact Value | Meaning |
+| :--- | :---: | :--- |
+| `Scale64` | `65536` | `1.0` in `Q16.16` (`1 << 16`) |
+| `LN2Q16` | `45426` | `floor(65536 * ln(2))` |
+| `MinExpInputQ16` | `-1048576` | `-16 * 65536` |
+| `MicroNatsPerNat` | `1000000` | `1 nat = 10^6 micro-nats` |
 
-Let $d = z_k - z_{\max} \le 0$ in `Q16.16`:
+### 5.1 Deterministic `ExpQ16(d int64) int32`
 
-1. If $d \le -16 \cdot 65536$ (i.e., $e^{-16} \approx 1.1 \times 10^{-7}$), return `0`.
-2. Range reduction base 2 using exact integer constant $\text{INV\_LN2\_Q16} = \lfloor 65536 / \ln 2 \rfloor = 94548$ and $\text{LN2\_Q16} = \lfloor 65536 \cdot \ln 2 \rfloor = 45426$:
-   - Compute $q = \lfloor (-d) / \text{LN2\_Q16} \rfloor \ge 0$ and remainder $r = (-d) - q \cdot \text{LN2\_Q16} \in [0, \text{LN2\_Q16})$.
-   - Note $e^{d} = 2^{-q} \cdot e^{-r / 65536}$, where $u = r / 65536 \in [0, \ln 2)$.
-3. Compute $e^{-u}$ in `Q16.16` using a fixed 5th-order Horner-form integer Taylor polynomial on $r \in [0, 45426)$ (truncating each intermediate product via `int64 >> 16`):
-   $$p(u) = 1 - u + \frac{u^2}{2} - \frac{u^3}{6} + \frac{u^4}{24} - \frac{u^5}{120}$$
-   On $[0, \ln 2)$, the truncation error of this degree-5 polynomial is $< 2 \times 10^{-5}$ (at most ~1–2 ULPs in `Q16.16`).
-4. Shift right by $q$: `exp_q16(d) = p_q16 >> q` (minimum `0`, maximum `65536`).
+For $d = \text{int64}(z_k) - \text{int64}(z_{\max}) \le 0$:
 
-### 5.2 Deterministic `ln_q16(s)` for $s \ge 65536$
+1. If `d >= 0`, return `65536`.
+2. If `d <= -1048576` (`-16 * 65536`), return `0`.
+3. Let `negD = -d` (strictly positive `int64`, in `(0, 1048576)`):
+   - `q = negD / 45426` (unsigned/non-negative integer division, truncating toward zero = floor).
+   - `r = negD - q * 45426` (exact remainder in `[0, 45425]`).
+4. Evaluate the 5th-order Horner polynomial for $e^{-r/65536}$ in **exact order** using `int64` arithmetic. Every intermediate product `r * acc` is non-negative (`<= 45425 * 65536 = 2,976,972,800 << 2^63`), so `>> 16` is floor and `/` is truncating integer division toward zero (= floor):
+   ```text
+   acc = 65536
+   acc = 65536 - (((r * acc) >> 16) / 5)
+   acc = 65536 - (((r * acc) >> 16) / 4)
+   acc = 65536 - (((r * acc) >> 16) / 3)
+   acc = 65536 - (((r * acc) >> 16) / 2)
+   acc = 65536 -  ((r * acc) >> 16)
+   ```
+5. If `acc < 0` or `q >= 63`, return `0`.
+6. Compute `res = acc >> uint(q)`. If `res > 65536`, return `65536`; else return `int32(res)`.
 
-Since $z_{\max}$ contributes `exp_q16(0) = 65536`, the integer sum $S_{\text{exp}} = \sum_{k=0}^{V-1} \text{exp\_q16}(z_k - z_{\max}) \ge 65536$:
+**Accuracy Bound (Verified Exhaustively)**: On $u \in [0, \ln 2)$, the analytic degree-5 Taylor remainder is $\le (\ln 2)^6 / 720 \approx 1.54 \times 10^{-4}$; exhaustively measured over all integer inputs $d \in [-45426, 0]$, the exact maximum absolute error of `ExpQ16(d)/65536` against $e^{d/65536}$ is **`1.464 × 10⁻⁴` (`~9.6 ULPs` in `Q16.16`, at `d = -45311`)**.
 
-1. Find integer $m = \lfloor \log_2(S_{\text{exp}}) \rfloor - 16 \ge 0$ via bit length (`bits.Len64`), so normalized mantissa $x = S_{\text{exp}} \gg m \in [65536, 131071]$ represents $1 + f \in [1, 2)$.
-2. Using the identity $\ln(1 + f) = 2 \cdot \text{atanh}\!\left(\frac{f}{2 + f}\right)$ with $t = \frac{(x - 65536) \ll 16}{x + 65536} \in [0, 21845]$ (so $t / 65536 \in [0, 1/3]$):
-   $$\ln(x / 65536) \approx 2\!\left(t + \frac{t^3}{3} + \frac{t^5}{5} + \frac{t^7}{7}\right)$$
-   evaluated strictly in `int64` fixed-point arithmetic (error $< 10^{-6}$ over the entire $[1, 2)$ domain!).
-3. Total $\ln_{\text{q16}}(S_{\text{exp}}) = m \cdot \text{LN2\_Q16} + \text{ln\_norm\_q16}(x)$.
+### 5.2 Deterministic `LnQ16(s int64) (int64, error)`
+
+Since $z_{\max}$ contributes `ExpQ16(0) = 65536`, the integer sum $S_{\text{exp}} = \sum_{k=0}^{V-1} \text{int64}(\text{ExpQ16}(z_k - z_{\max})) \ge 65536$:
+
+1. If `s < 65536`, return `ErrInvalidLnArgument`.
+2. Let `m = bit_length(uint64(s)) - 17` ($\ge 0$, where `bit_length(65536) = 17`), and normalize `x = s >> uint(m)` (in `[65536, 131071]`).
+3. Compute `t` and odd powers strictly in non-negative `int64` arithmetic (all `/` truncate toward zero = floor; all `>> 16` are floor):
+   ```text
+   t  = ((x - 65536) << 16) / (x + 65536)    // in [0, 21845]
+   t2 = (t  * t)  >> 16
+   t3 = (t2 * t)  >> 16
+   t5 = (t3 * t2) >> 16
+   t7 = (t5 * t2) >> 16
+   lnNorm = 2 * (t + t3/3 + t5/5 + t7/7)
+   return int64(m) * 45426 + lnNorm
+   ```
+
+**Accuracy Bound (Verified Exhaustively)**: On $x/65536 \in [1, 2)$ ($t/65536 \in [0, 1/3)$), the analytic truncation remainder is $2 \sum_{k=4}^\infty (1/3)^{2k+1}/(2k+1) \approx 1.27 \times 10^{-5}$. Including integer floor truncation across `t`, `t2`, `t3`, `t5`, `t7`, and divisions `/3, /5, /7`, the exact exhaustively measured maximum absolute error of `LnQ16(s)/65536` against $\ln(s/65536)$ over all $s \in [65536, 131071]$ is **`1.340 × 10⁻⁴` (`~8.8 ULPs` in `Q16.16`, at `s = 129974`)**.
 
 ### 5.3 Micro-Nat Scaling & Mean Loss
 
 Per-token loss in `Q16.16` nats:
-$$\ell_{\text{q16}} = \ln_{\text{q16}}(S_{\text{exp}}) - (z_y - z_{\max}) \ge 0$$
+```text
+targetDiff = int64(logits[y]) - int64(zMax)   // <= 0
+lossQ16    = max(0, logSumExp - targetDiff)   // >= 0
+stepLoss   = (lossQ16 * 1000000) >> 16        // non-negative floor in micro-nats
+```
 
-Convert each step's loss to **micro-nats** (`int64`, $1\text{ nat} = 1{,}000{,}000$):
-$$\ell_{\mu\text{nat}} = (\text{int64}(\ell_{\text{q16}}) \cdot 1{,}000{,}000) \gg 16$$
-
-For an evaluation sequence of $T$ prediction steps, the canonical consensus score is the integer floor mean:
-$$\text{Loss\_int64} = \frac{1}{T} \sum_{t=0}^{T-1} \ell_{\mu\text{nat}}^{(t)} \quad (\text{exact integer division } \text{TotalMicroNats} / T)$$
+For an evaluation sequence of $T = \text{len}(\text{Tokens}) - 1$ prediction steps, the canonical consensus score is exact integer division (floor since non-negative):
+$$\text{Loss\_int64} = \text{TotalMicroNats} / T$$
 
 ---
 
-## 6. Bisection Fraud-Proof Checkpoints
+## 6. Bisection Fraud-Proof Checkpoints (`evalvm/vm.go:62-98`)
 
-To enable $O(\log T)$ interactive optimistic challenges (Stage 6 of the Epoch State Machine), the VM computes a deterministic SHA-256 checkpoint after every token step $t \in [0, T-1]$:
+After every token step $t \in [0, T-1]$:
 
-$$h_t = \text{SHA256}(\text{"noegesis/v0/step"} \parallel h_{t-1} \parallel \text{be64}(t) \parallel \text{be64}(\text{RunningMicroNats}_t) \parallel \text{StateBytes}_t)$$
+```text
+ExamHash = DomainHash("noegesis/v0/exam", be32(len(Tokens)) || be32(Tokens[0]) || ...)
+h_{-1}   = DomainHash("noegesis/v0/init", arch_hash || weight_root || ExamHash)
+h_t      = DomainHash("noegesis/v0/step", h_{t-1} || be64(t) || be64(RunningMicroNats_t) || StateBytes_t)
+```
 
-where $h_{-1} = \text{SHA256}(\text{"noegesis/v0/init"} \parallel \text{arch\_hash} \parallel \text{weight\_root} \parallel \text{exam\_hash})$ and `StateBytes_t` is the canonical little-endian serialization of all persistent state registers after step $t$.
+where `StateBytes_t` is the concatenation of all registers listed in `Program.StateRegs` (in list order), with each `int32` encoded as **4-byte little-endian (`le32`)**. (When `SPEC-002` ring buffers are present, `StateBytes_t` is replaced by the 32-byte `StateMerkleRoot_t` per `SPEC-002 §7`.)
 
-The final checkpoint $h_{T-1}$ is the submission's `TraceRoot`. In a challenge:
-1. Challenger and Claimant bisect $[0, T-1]$ in $\lceil \log_2 T \rceil$ rounds to isolate the earliest step $t^*$ where $h_{t^*-1}$ agrees but $h_{t^*}$ diverges.
-2. The verifier executes **only step $t^*$** from the agreed state snapshot and checks the resulting $h_{t^*}$ and $\ell_{\mu\text{nat}}^{(t^*)}$, resolving the dispute with $O(1)$ on-chain compute.
+The final checkpoint $h_{T-1}$ is `TraceRoot`. *(Status note: single-step capture and replay `CaptureStepSnapshot` / `VerifySingleStep` are implemented and tested in `evalvm/`, while multi-round on-chain `TxBisect` arbitration is scheduled for Phase C.)*
+
+---
+
+## 7. Normative Golden Test Vectors
+
+Independent implementations MUST pass every vector in [`evalvm/testdata/golden_vectors.json`](../evalvm/testdata/golden_vectors.json) (locked by `TestCrossPlatformGoldenVectors` and `TestSpec001FixedPointGoldenVectors`):
+
+- Full VM evaluations (`uniform-baseline-v0`, `recurrent-gated-golden-v1`): exact `arch_hash`, `weight_root`, `loss_int64`, `gas_per_token`, and `trace_root`.
+- `ExpQ16` boundary & interior vectors (`d ∈ {0, -1, -22713, -45425, -45426, -65536, -131072, -1048575, -1048576}`).
+- `LnQ16` boundary & multi-octave vectors (`s ∈ {65536, 98304, 131071, 131072, 262144, 1000000, 16777216}`).
+- `CrossEntropyMicroNats` vectors (`logits = [0, 65536, -65536, 131072]`, targets `0..3` → `2440093, 1440093, 3440093, 440093`).
