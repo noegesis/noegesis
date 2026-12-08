@@ -114,11 +114,11 @@ func TestRejectedBlockRevealDoesNotPolluteCASStore(t *testing.T) {
 	}
 
 	// Height 7 is in StageReveal: build a valid block containing TxReveal.
-	fullEval, err := evalvm.Evaluate(candBrain, producer.ActiveEpoch.FullExam, policy.Tier)
+	fullEval, err := evalvm.Evaluate(candBrain, producer.ActiveEpochFullExam(), policy.Tier)
 	if err != nil {
 		t.Fatal(err)
 	}
-	canEval, err := evalvm.Evaluate(candBrain, producer.ActiveEpoch.CanaryExam, policy.Tier)
+	canEval, err := evalvm.Evaluate(candBrain, producer.ActiveEpochCanaryExam(), policy.Tier)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,8 +148,8 @@ func TestRejectedBlockRevealDoesNotPolluteCASStore(t *testing.T) {
 		t.Fatalf("produce reveal block 7: %v", err)
 	}
 
-	countBefore := victim.DAStore.ChunkCount()
-	bytesBefore := victim.DAStore.TotalBytes()
+	countBefore := victim.daStore.ChunkCount()
+	bytesBefore := victim.daStore.TotalBytes()
 
 	// Tamper StateRoot on block 7 and re-sign so TxReveal executes inside dry-run
 	// before StateRoot check rejects the block!
@@ -164,17 +164,17 @@ func TestRejectedBlockRevealDoesNotPolluteCASStore(t *testing.T) {
 	if err := victim.ApplyBlock(&badBlk7); !errors.Is(err, ErrStateRootMismatch) {
 		t.Fatalf("expected ErrStateRootMismatch on tampered reveal block, got %v", err)
 	}
-	if victim.DAStore.ChunkCount() != countBefore || victim.DAStore.TotalBytes() != bytesBefore {
+	if victim.daStore.ChunkCount() != countBefore || victim.daStore.TotalBytes() != bytesBefore {
 		t.Fatalf("rejected reveal block polluted live CASStore: chunks %d->%d bytes %d->%d",
-			countBefore, victim.DAStore.ChunkCount(), bytesBefore, victim.DAStore.TotalBytes())
+			countBefore, victim.daStore.ChunkCount(), bytesBefore, victim.daStore.TotalBytes())
 	}
 
 	// Now apply the honest reveal block 7 -> overlay MUST flush into live CASStore!
 	if err := victim.ApplyBlock(goodBlk7); err != nil {
 		t.Fatalf("honest reveal block 7 failed: %v", err)
 	}
-	if victim.DAStore.ChunkCount() != countBefore+1 || victim.DAStore.TotalBytes() != bytesBefore+256*256*4 {
+	if victim.daStore.ChunkCount() != countBefore+1 || victim.daStore.TotalBytes() != bytesBefore+256*256*4 {
 		t.Fatalf("accepted reveal block failed to flush overlay into live CASStore: chunks %d->%d bytes %d->%d",
-			countBefore, victim.DAStore.ChunkCount(), bytesBefore, victim.DAStore.TotalBytes())
+			countBefore, victim.daStore.ChunkCount(), bytesBefore, victim.daStore.TotalBytes())
 	}
 }

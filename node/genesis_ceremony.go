@@ -102,10 +102,10 @@ func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUni
 	}
 	defer dn.Close()
 
-	if dn.Chain.Ledger.TotalGenesis != 0 || dn.Chain.Ledger.CirculatingSupply() != 0 {
+	if dn.Chain.TotalGenesis() != 0 || dn.Chain.CirculatingSupply() != 0 {
 		return nil, ErrGenesisRequires0
 	}
-	g0 := dn.Chain.Blocks[0]
+	g0 := dn.Chain.BlocksSnapshot()[0]
 	return &GenesisFileSpec{
 		SpecVersion:          "noegesis/genesis/v1",
 		Network:              netSpec.Mode,
@@ -118,7 +118,7 @@ func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUni
 		CorpusRoot:           dn.CorpusRoot.Hex(),
 		BaselineArchHash:     g0.Header.BaselineArchHash.Hex(),
 		BaselineWeightRoot:   g0.Header.BaselineWeightRoot.Hex(),
-		PolicyHash:           dn.Chain.Policy.PolicyHash().Hex(),
+		PolicyHash:           dn.Chain.Policy().PolicyHash().Hex(),
 		GenesisCommittee:     canonicalEntries,
 		GenesisCommitteeHash: committeeHash,
 		GenesisHash:          g0.Hash().Hex(),

@@ -320,8 +320,8 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	ep := n.Chain.ActiveEpoch.Epoch
-	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule.Bounds(ep)
+	ep := n.Chain.ActiveEpochNumber()
+	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule().Bounds(ep)
 	latestGen := n.Lineage[len(n.Lineage)-1]
 	verified := n.Chain.VerifyHeaders() == nil
 
@@ -337,9 +337,9 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		knownPeers = n.Peer.KnownPeers()
 	}
 
-	reqBits, remSlots, _ := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(n.Chain.BootstrapDifficultyBits)
+	reqBits, remSlots, _ := n.Chain.ActiveEpochRequiredFreeEntryDifficulty()
 	pendingFree := 0
-	for _, tx := range n.Chain.Mempool {
+	for _, tx := range n.Chain.MempoolSnapshot() {
 		if tx.Type == ledger.TxBootstrapCommit {
 			pendingFree++
 		}
@@ -373,12 +373,12 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		ZeroPremine:         n.Network.ZeroPremine,
 		BootstrapOpen:       remSlots > 0,
 		BootstrapDifficulty: reqBits,
-		FreeSlotsUsed:       n.Chain.ActiveEpoch.FreeSlotsUsed,
+		FreeSlotsUsed:       n.Chain.ActiveEpochFreeSlotsUsed(),
 		PendingFreeSlots:    pendingFree,
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
-		TierID:              n.Chain.Policy.Tier.TierID,
-		MinBondNoets:        n.Chain.Policy.MinBondNoets,
-		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
+		TierID:              n.Chain.Policy().Tier.TierID,
+		MinBondNoets:        n.Chain.Policy().MinBondNoets,
+		GenesisHash:         n.Chain.GenesisHash().Hex(),
 		GenesisAnchor:       n.GenesisAnchor,
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
@@ -387,13 +387,13 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Height:              n.Chain.Height(),
 		TipHash:             n.Chain.Tip().Hash().Hex(),
 		Epoch:               ep,
-		Stage:               n.Chain.ActiveEpoch.Stage.String(),
+		Stage:               n.Chain.ActiveEpochStage().String(),
 		HStart:              hStart,
 		HCommit:             hCommit,
 		HExam:               hExam,
 		HReveal:             hReveal,
 		HFinal:              hFinal,
-		MempoolCount:        len(n.Chain.Mempool),
+		MempoolCount:        n.Chain.MempoolCount(),
 		Generation:          latestGen.Generation,
 		BaselineName:        latestGen.Name,
 		BaselineBitsPerByte: latestGen.BitsPerByte,
@@ -402,10 +402,10 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		BaselineMemoryKiB:   latestGen.MemoryKiB,
 		BaselineArchHash:    latestGen.ArchHash,
 		BaselineWeightRoot:  latestGen.WeightRoot,
-		CirculatingNOE:      noetsToNOE(n.Chain.Ledger.CirculatingSupply()),
-		TotalMintedNOE:      noetsToNOE(n.Chain.Ledger.TotalMinted),
-		TotalBurnedNOE:      noetsToNOE(n.Chain.Ledger.TotalBurned),
-		RemainingReserveNOE: noetsToNOE(n.Chain.Ledger.RemainingReserve()),
+		CirculatingNOE:      noetsToNOE(n.Chain.CirculatingSupply()),
+		TotalMintedNOE:      noetsToNOE(n.Chain.TotalMinted()),
+		TotalBurnedNOE:      noetsToNOE(n.Chain.TotalBurned()),
+		RemainingReserveNOE: noetsToNOE(n.Chain.RemainingReserve()),
 		StorageChunks:       n.Store.ChunkCount(),
 		StorageBytes:        n.Store.TotalBytes(),
 		NodeAddress:         nodeAddr,
@@ -440,13 +440,13 @@ func (n *DevnetNode) handleStorageStats(w http.ResponseWriter, _ *http.Request) 
 
 	var totalDedupSaved, totalGCBytes uint64
 	var totalGCChunks int
-	for _, s := range n.Chain.EpochHistory {
+	for _, s := range n.Chain.EpochHistorySnapshot() {
 		totalDedupSaved += s.DedupSavedBytes
 		totalGCBytes += s.GCReclaimedBytes
 		totalGCChunks += s.GCReclaimedChunks
 	}
 
-	m := n.Chain.ActiveEpoch.BaselineManifest
+	m := n.Chain.ActiveEpochBaselineManifest()
 	var chunkRoot string
 	var chunkHashes []string
 	if m != nil {
@@ -465,7 +465,7 @@ func (n *DevnetNode) handleStorageStats(w http.ResponseWriter, _ *http.Request) 
 		"cumulative_dedup_bytes":  totalDedupSaved,
 		"cumulative_gc_chunks":    totalGCChunks,
 		"cumulative_gc_bytes":     totalGCBytes,
-		"das_samples_per_epoch":   n.Chain.DASSamples,
+		"das_samples_per_epoch":   n.Chain.DASSamples(),
 	})
 }
 
@@ -481,7 +481,7 @@ func (n *DevnetNode) handleStorageProof(w http.ResponseWriter, r *http.Request) 
 	}
 
 	n.mu.RLock()
-	m := n.Chain.ActiveEpoch.BaselineManifest
+	m := n.Chain.ActiveEpochBaselineManifest()
 	if m == nil {
 		n.mu.RUnlock()
 		writeErr(w, http.StatusNotFound, errors.New("baseline manifest unavailable"))
@@ -586,8 +586,8 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	liquid := n.Chain.Ledger.Balances[addr]
-	locked := n.Chain.Ledger.LockedBonds[addr]
+	liquid := n.Chain.BalanceOf(addr)
+	locked := n.Chain.LockedBondOf(addr)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":           label,
 		"address":        addr.String(),
@@ -628,8 +628,8 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		genIdx = parsed
 	}
 	gen := n.Lineage[genIdx]
-	genesisHash := n.Chain.Blocks[0].Hash().Hex()
-	policyHash := n.Chain.Policy.PolicyHash().Hex()
+	genesisHash := n.Chain.GenesisHash().Hex()
+	policyHash := n.Chain.Policy().PolicyHash().Hex()
 	curHeight := n.Chain.Height()
 	tipHash := n.Chain.Tip().Hash().Hex()
 
@@ -663,9 +663,9 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		hasWinnerAddr        bool
 	)
 	if gen.Epoch > 0 {
-		_, _, _, _, hFinal := n.Chain.Schedule.Bounds(gen.Epoch)
-		if int(hFinal) < len(n.Chain.Blocks) {
-			fBlk := n.Chain.Blocks[hFinal]
+		_, _, _, _, hFinal := n.Chain.Schedule().Bounds(gen.Epoch)
+		if int(hFinal) < n.Chain.BlockCount() {
+			fBlk := n.Chain.BlocksSnapshot()[hFinal]
 			finalizedBlockHeight = fBlk.Header.Height
 			finalizedBlockHash = fBlk.Hash().Hex()
 			finalizedHeaderHex = hex.EncodeToString(fBlk.Header.Encode())
@@ -688,7 +688,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		// Locate the exact winning TxReveal matching gen.ArchHash and gen.WeightRoot in gen.Epoch.
-		for _, blk := range n.Chain.Blocks {
+		for _, blk := range n.Chain.BlocksSnapshot() {
 			if blk.Header.Epoch != gen.Epoch {
 				continue
 			}
@@ -714,7 +714,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		}
 		// Locate the matching pre-cutoff TxCommit / TxBootstrapCommit by winnerAddr in gen.Epoch.
 		if hasWinnerAddr {
-			for _, blk := range n.Chain.Blocks {
+			for _, blk := range n.Chain.BlocksSnapshot() {
 				if blk.Header.Epoch != gen.Epoch {
 					continue
 				}
@@ -744,7 +744,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			examBase64 = base64.StdEncoding.EncodeToString(raw)
 		}
 	} else {
-		g0 := n.Chain.Blocks[0]
+		g0 := n.Chain.BlocksSnapshot()[0]
 		finalizedBlockHeight = 0
 		finalizedBlockHash = g0.Hash().Hex()
 		finalizedHeaderHex = hex.EncodeToString(g0.Header.Encode())
@@ -826,8 +826,8 @@ func (n *DevnetNode) ChainHeight() uint64 {
 // handleExamCurrent exposes the post-cutoff exam bytes once H_exam has been sealed.
 func (n *DevnetNode) handleExamFormal(w http.ResponseWriter, r *http.Request) {
 	n.mu.RLock()
-	ep := n.Chain.ActiveEpoch.Epoch
-	futureBH := n.Chain.ActiveEpoch.FutureBlockHash
+	ep := n.Chain.ActiveEpochNumber()
+	futureBH := n.Chain.ActiveEpochFutureBlockHash()
 	n.mu.RUnlock()
 
 	if futureBH.IsZero() {
@@ -860,7 +860,7 @@ func (n *DevnetNode) handleExamCurrent(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	ep := n.Chain.ActiveEpoch.Epoch
+	ep := n.Chain.ActiveEpochNumber()
 	canary, ok1 := n.CanaryExams[ep]
 	full, ok2 := n.FullExams[ep]
 	if !ok1 || !ok2 {
@@ -895,7 +895,7 @@ func (n *DevnetNode) handleExamBundle(w http.ResponseWriter, r *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	ep := n.Chain.ActiveEpoch.Epoch
+	ep := n.Chain.ActiveEpochNumber()
 	if q := r.URL.Query().Get("epoch"); q != "" {
 		parsed, err := strconv.ParseUint(q, 10, 64)
 		if err != nil || parsed == 0 {
@@ -941,7 +941,7 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	blocks := n.Chain.Blocks
+	blocks := n.Chain.BlocksSnapshot()
 	start := 0
 	if len(blocks) > 15 {
 		start = len(blocks) - 15
@@ -972,7 +972,7 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 func (n *DevnetNode) handleEpochs(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	writeJSON(w, http.StatusOK, n.Chain.EpochHistory)
+	writeJSON(w, http.StatusOK, n.Chain.EpochHistorySnapshot())
 }
 
 func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
@@ -985,8 +985,8 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 		out = append(out, AccountDTO{
 			Name:       name,
 			Address:    addr.String(),
-			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[addr]),
-			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[addr]),
+			BalanceNOE: noetsToNOE(n.Chain.BalanceOf(addr)),
+			LockedNOE:  noetsToNOE(n.Chain.LockedBondOf(addr)),
 			Nonce:      n.Chain.NextNonce(addr),
 		})
 	}
@@ -995,8 +995,8 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 		out = append(out, AccountDTO{
 			Name:       "LocalNode (ML-DSA-65)",
 			Address:    addr.String(),
-			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[addr]),
-			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[addr]),
+			BalanceNOE: noetsToNOE(n.Chain.BalanceOf(addr)),
+			LockedNOE:  noetsToNOE(n.Chain.LockedBondOf(addr)),
 			Nonce:      n.Chain.NextNonce(addr),
 		})
 	}
@@ -1022,7 +1022,7 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Fallback scan: check live mempool and recent blocks in case tx arrived via P2P or WAL replay
-		for _, tx := range n.Chain.Mempool {
+		for _, tx := range n.Chain.MempoolSnapshot() {
 			if tx.ID() == txID {
 				writeJSON(w, http.StatusOK, TxStatusRecord{
 					TxID:   txID.Hex(),
@@ -1030,13 +1030,13 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 					Sender: tx.Sender.String(),
 					Nonce:  tx.Nonce,
 					Status: "pending",
-					Epoch:  n.Chain.ActiveEpoch.Epoch,
+					Epoch:  n.Chain.ActiveEpochNumber(),
 				})
 				return
 			}
 		}
-		for i := len(n.Chain.Blocks) - 1; i >= 0; i-- {
-			blk := n.Chain.Blocks[i]
+		for i := n.Chain.BlockCount() - 1; i >= 0; i-- {
+			blk := n.Chain.BlocksSnapshot()[i]
 			for _, tx := range blk.Txs {
 				if tx.ID() == txID {
 					writeJSON(w, http.StatusOK, TxStatusRecord{
@@ -1057,15 +1057,15 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pending := make([]TxStatusRecord, 0, len(n.Chain.Mempool))
-	for _, tx := range n.Chain.Mempool {
+	pending := make([]TxStatusRecord, 0, n.Chain.MempoolCount())
+	for _, tx := range n.Chain.MempoolSnapshot() {
 		pending = append(pending, TxStatusRecord{
 			TxID:   tx.ID().Hex(),
 			Type:   tx.Type.String(),
 			Sender: tx.Sender.String(),
 			Nonce:  tx.Nonce,
 			Status: "pending",
-			Epoch:  n.Chain.ActiveEpoch.Epoch,
+			Epoch:  n.Chain.ActiveEpochNumber(),
 		})
 	}
 	recent := make([]TxStatusRecord, 0, 50)
@@ -1085,9 +1085,9 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	vs := n.Chain.Validators
+	vs := n.Chain.Validators()
 	if vs == nil {
-		vs = n.Chain.StakedValidators
+		vs = n.Chain.StakedValidators()
 	}
 	type valDTO struct {
 		Name               string  `json:"name,omitempty"`
@@ -1119,7 +1119,7 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 			if totalPower > 0 {
 				pct = (float64(v.VotingPower) * 100.0) / float64(totalPower)
 			}
-			onChain := n.Chain.ValidatorStakes[v.Address]
+			onChain := n.Chain.ValidatorStakeOf(v.Address)
 			totalOnChainStake += onChain
 			src := "genesis_bootstrap_weight"
 			bootWeight := v.VotingPower
@@ -1141,8 +1141,8 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"bft_active":             n.Chain.Validators != nil,
-		"dynamic_bft_enabled":    n.Chain.AutoSyncValidators,
+		"bft_active":             n.Chain.Validators() != nil,
+		"dynamic_bft_enabled":    n.Chain.AutoSyncValidators(),
 		"validator_count":        len(rows),
 		"validators":             rows,
 		"total_stake_noe":        noetsToNOE(totalPower),
@@ -1152,7 +1152,7 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 		"next_proposer":          nextProposer,
 		"fee_proposer_share_bps": protocol.BasisPoints - ledger.FeeBurnBps,
 		"fee_burn_bps":           ledger.FeeBurnBps,
-		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees),
+		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees()),
 		"zero_premine_note":      "Genesis bootstrap voting_power is non-spendable, non-minted consensus weight (0 liquid NOE, TotalMinted=0). Real on-chain stakes come strictly from TxValidatorStake after minting NOE.",
 	})
 }

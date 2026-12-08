@@ -373,17 +373,17 @@ func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
 	}
 
 	// Simulate Data Withholding attack: remove Withholder's unique tensor chunk from CASStore!
-	wManifest := eng.Candidates[withholder.Address].Manifest
+	wManifest := eng.candidates[withholder.Address].Manifest
 	cas.DeleteChunk(wManifest.ChunkHashes[0])
 
 	if err := eng.RunCanaryScreening(); err != nil {
 		t.Fatal(err)
 	}
-	if eng.Candidates[withholder.Address].Status != StatusDataWithholdingSlash {
-		t.Fatalf("expected withholder to be slashed with %s, got %s", StatusDataWithholdingSlash, eng.Candidates[withholder.Address].Status)
+	if eng.candidates[withholder.Address].Status != StatusDataWithholdingSlash {
+		t.Fatalf("expected withholder to be slashed with %s, got %s", StatusDataWithholdingSlash, eng.candidates[withholder.Address].Status)
 	}
-	if eng.Candidates[alice.Address].Status != StatusPassedCanary {
-		t.Fatalf("expected honest Alice to pass DAS + Canary, got %s", eng.Candidates[alice.Address].Status)
+	if eng.candidates[alice.Address].Status != StatusPassedCanary {
+		t.Fatalf("expected honest Alice to pass DAS + Canary, got %s", eng.candidates[alice.Address].Status)
 	}
 
 	if err := eng.RunDeterministicRanking(); err != nil {
@@ -399,7 +399,7 @@ func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
 	if summary.GCReclaimedChunks == 0 {
 		t.Fatalf("expected epoch-end GC to reclaim superseded baseline chunk, got 0")
 	}
-	if _, err := cas.GetBrain(eng.BaselineManifest); err != nil {
+	if _, err := cas.GetBrain(eng.baselineManifest); err != nil {
 		t.Fatalf("pinned winning baseline must remain intact after GC: %v", err)
 	}
 	if err := ledger.CheckConservation(); err != nil {
@@ -425,7 +425,7 @@ func TestAdversarialLockedExamCannotBeReplaced(t *testing.T) {
 	if err := eng.FinalizeFutureReality(bh, canary, full); err != nil {
 		t.Fatalf("first FinalizeFutureReality: %v", err)
 	}
-	lockedRoot := eng.ExamRoot
+	lockedRoot := eng.examRoot
 	if lockedRoot.IsZero() {
 		t.Fatalf("expected non-zero canonical ExamRoot")
 	}
@@ -436,7 +436,7 @@ func TestAdversarialLockedExamCannotBeReplaced(t *testing.T) {
 	if err := eng.FinalizeFutureReality(bh, evilCanary, evilFull); !errors.Is(err, ErrWrongStage) {
 		t.Fatalf("expected ErrWrongStage on second FinalizeFutureReality, got %v", err)
 	}
-	if eng.ExamRoot != lockedRoot || eng.CanaryExam != canary || eng.FullExam != full {
+	if eng.examRoot != lockedRoot || eng.canaryExam != canary || eng.fullExam != full {
 		t.Fatalf("locked epoch exam/root was mutated by rejected FinalizeFutureReality call")
 	}
 }

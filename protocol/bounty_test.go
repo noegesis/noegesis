@@ -41,8 +41,8 @@ func TestLayer3BountyExactMatchAndCommitReveal(t *testing.T) {
 	if err := market.PostBounty(bounty); err != nil {
 		t.Fatal(err)
 	}
-	if ledger.Balances[sponsor.Address] != 750*NoetsPerNOE || ledger.LockedBonds[sponsor.Address] != reward {
-		t.Fatalf("unexpected sponsor escrow state: balance=%d locked=%d", ledger.Balances[sponsor.Address], ledger.LockedBonds[sponsor.Address])
+	if ledger.balances[sponsor.Address] != 750*NoetsPerNOE || ledger.lockedBonds[sponsor.Address] != reward {
+		t.Fatalf("unexpected sponsor escrow state: balance=%d locked=%d", ledger.balances[sponsor.Address], ledger.lockedBonds[sponsor.Address])
 	}
 
 	// Tampered suite reveal MUST be rejected cryptographically!
@@ -71,8 +71,8 @@ func TestLayer3BountyExactMatchAndCommitReveal(t *testing.T) {
 	if settled.Status != BountyPaid || settled.Winner == nil || *settled.Winner != alice.Address {
 		t.Fatalf("unexpected settled bounty: %+v", settled)
 	}
-	if ledger.Balances[alice.Address] != 350*NoetsPerNOE || ledger.LockedBonds[sponsor.Address] != 0 {
-		t.Fatalf("unexpected post-payout balances: alice=%d sponsorLocked=%d", ledger.Balances[alice.Address], ledger.LockedBonds[sponsor.Address])
+	if ledger.balances[alice.Address] != 350*NoetsPerNOE || ledger.lockedBonds[sponsor.Address] != 0 {
+		t.Fatalf("unexpected post-payout balances: alice=%d sponsorLocked=%d", ledger.balances[alice.Address], ledger.lockedBonds[sponsor.Address])
 	}
 	if err := ledger.CheckConservation(); err != nil {
 		t.Fatal(err)
@@ -118,8 +118,8 @@ func TestLayer3BountyCompressionAndExpiryRefund(t *testing.T) {
 	if err := market.RefundExpiredBounty(2, 3); err != nil {
 		t.Fatal(err)
 	}
-	if ledger.Balances[sponsor.Address] != 600*NoetsPerNOE || ledger.LockedBonds[sponsor.Address] != 0 {
-		t.Fatalf("expected full 600 NOE restored to sponsor, got bal=%d locked=%d", ledger.Balances[sponsor.Address], ledger.LockedBonds[sponsor.Address])
+	if ledger.balances[sponsor.Address] != 600*NoetsPerNOE || ledger.lockedBonds[sponsor.Address] != 0 {
+		t.Fatalf("expected full 600 NOE restored to sponsor, got bal=%d locked=%d", ledger.balances[sponsor.Address], ledger.lockedBonds[sponsor.Address])
 	}
 	if err := ledger.CheckConservation(); err != nil {
 		t.Fatal(err)

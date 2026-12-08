@@ -282,7 +282,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		mu = &sync.RWMutex{}
 	}
 	seen := newBoundedHashSet(DefaultMaxSeenBlocks)
-	for _, b := range chain.Blocks {
+	for _, b := range chain.BlocksSnapshot() {
 		seen.Add(b.Hash())
 	}
 	return &PeerNode{
@@ -822,12 +822,12 @@ func (p *PeerNode) Connect(remoteAddr string) error {
 func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix int64) (*ledger.Block, error) {
 	p.chainMu.RLock()
 	nextH := p.Chain.Height() + 1
-	curEp := p.Chain.ActiveEpoch.Epoch
-	_, hCommit, hExam, _, _ := p.Chain.Schedule.Bounds(curEp)
+	curEp := p.Chain.ActiveEpochNumber()
+	_, hCommit, hExam, _, _ := p.Chain.Schedule().Bounds(curEp)
 	tipHash := p.Chain.Tip().Hash()
 	var hCommitTs int64
-	if int(hCommit) < len(p.Chain.Blocks) {
-		hCommitTs = p.Chain.Blocks[hCommit].Header.TimestampUnix
+	if int(hCommit) < p.Chain.BlockCount() {
+		hCommitTs = p.Chain.BlocksSnapshot()[hCommit].Header.TimestampUnix
 	}
 	builder := p.BuildExamPayload
 	p.chainMu.RUnlock()
@@ -1071,8 +1071,8 @@ func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string, inbound bool) bo
 		MinPeerVersion:  minVer,
 		ClientVersion:   clientVer,
 		ListenAddr:      selfAddr,
-		PolicyHash:      p.Chain.Policy.PolicyHash(),
-		GenesisHash:     p.Chain.Blocks[0].Hash(),
+		PolicyHash:      p.Chain.Policy().PolicyHash(),
+		GenesisHash:     p.Chain.GenesisHash(),
 		Height:          p.Chain.Height(),
 	}
 	p.chainMu.RUnlock()
@@ -1130,8 +1130,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.peersMu.RUnlock()
 
 			p.chainMu.RLock()
-			myPolicyHash := p.Chain.Policy.PolicyHash()
-			myGenesis := p.Chain.Blocks[0].Hash()
+			myPolicyHash := p.Chain.Policy().PolicyHash()
+			myGenesis := p.Chain.GenesisHash()
 			myHeight := p.Chain.Height()
 			p.chainMu.RUnlock()
 
@@ -1247,7 +1247,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			epochSet := make(map[uint64]struct{})
 			var reqEpochs []uint64
 			for h := req.FromHeight; h <= endH; h++ {
-				blk := p.Chain.Blocks[h]
+				blk := p.Chain.BlocksSnapshot()[h]
 				toSend = append(toSend, blk)
 				if _, seenEp := epochSet[blk.Header.Epoch]; !seenEp {
 					epochSet[blk.Header.Epoch] = struct{}{}
@@ -1338,7 +1338,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 
 		case MsgGetManifest:
 			p.chainMu.RLock()
-			manifest := p.Chain.ActiveEpoch.BaselineManifest
+			manifest := p.Chain.ActiveEpochBaselineManifest()
 			p.chainMu.RUnlock()
 			_ = pc.send(MsgManifest, ManifestMsg{Manifest: manifest})
 
@@ -1348,7 +1348,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 			p.chainMu.RLock()
-			store := p.Chain.DAStore
+			store := p.Chain.DAStore()
 			p.chainMu.RUnlock()
 			var chunks []storage.StoredChunk
 			if store != nil {
@@ -1527,7 +1527,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.chainMu.Lock()
 			err = p.Chain.SubmitTx(tx)
 			curH := p.Chain.Height()
-			curEp := p.Chain.ActiveEpoch.Epoch
+			curEp := p.Chain.ActiveEpochNumber()
 			p.chainMu.Unlock()
 			if err != nil {
 				if cb := p.OnTxDropped; cb != nil {

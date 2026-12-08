@@ -78,16 +78,16 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	}
 
 	// Verify 50/50 fee split on Block 1: 3 txs * 20,000 fee = 60,000 -> 30,000 burned, 30,000 paid to proposer v0!
-	if chainA.Ledger.TotalBurned != 30_000 || chainA.TotalProposerFees != 30_000 {
+	if chainA.TotalBurned() != 30_000 || chainA.totalProposerFees != 30_000 {
 		t.Fatalf("expected 50/50 fee split (burn=30000, proposer=30000), got burn=%d proposer=%d",
-			chainA.Ledger.TotalBurned, chainA.TotalProposerFees)
+			chainA.TotalBurned(), chainA.totalProposerFees)
 	}
 
 	// Verify dynamic BFT committee is now active on BOTH chains with total power = 600 NOE, quorum = 400 NOE + 1
-	if chainA.Validators == nil || chainB.Validators == nil {
+	if chainA.validators == nil || chainB.validators == nil {
 		t.Fatalf("expected dynamic BFT Validators activated after Block 1")
 	}
-	if chainA.Validators.Hash() != chainB.Validators.Hash() || len(chainA.Validators.Validators) != 3 {
+	if chainA.validators.Hash() != chainB.validators.Hash() || len(chainA.validators.Validators) != 3 {
 		t.Fatalf("committee mismatch between chainA and chainB")
 	}
 
@@ -102,13 +102,13 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		if err := chainA.SubmitTx(txPay); err != nil {
 			t.Fatal(err)
 		}
-		sched := chainA.Validators.ProposerForHeight(h, chainA.Tip().Hash())
+		sched := chainA.validators.ProposerForHeight(h, chainA.Tip().Hash())
 		propKP := kpByAddr[sched.Address]
-		balBefore := chainA.Ledger.Balances[propKP.Address]
+		balBefore := chainA.BalanceOf(propKP.Address)
 		seenProposers[propKP.Address]++
 
 		var blk *Block
-		if _, _, hExam, _, _ := chainA.Schedule.Bounds(chainA.ActiveEpoch.Epoch); h == hExam+1 {
+		if _, _, hExam, _, _ := chainA.schedule.Bounds(chainA.ActiveEpochNumber()); h == hExam+1 {
 			ep := &BlockExamPayload{
 				Name:         "staking-test-exam",
 				CanaryTokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3},
@@ -125,7 +125,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 			t.Fatalf("height %d chainB ApplyBlock: %v", h, err)
 		}
 		wantGain := fee - (fee*FeeBurnBps)/protocol.BasisPoints
-		actualGain := chainA.Ledger.Balances[propKP.Address] - balBefore
+		actualGain := chainA.BalanceOf(propKP.Address) - balBefore
 		if propKP.Address == v2.Address {
 			// v2 also received the 1 NOE transfer
 			actualGain -= 1 * protocol.NoetsPerNOE
@@ -146,7 +146,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	if err := chainA.SubmitTx(unstakeTx); err != nil {
 		t.Fatal(err)
 	}
-	sched8 := chainA.Validators.ProposerForHeight(8, chainA.Tip().Hash())
+	sched8 := chainA.validators.ProposerForHeight(8, chainA.Tip().Hash())
 	blk8, err := chainA.ProduceBFTBlock(kpByAddr[sched8.Address], kps, 1770000008)
 	if err != nil {
 		t.Fatalf("height 8 ProduceBFTBlock: %v", err)
@@ -154,20 +154,20 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	if err := chainB.ApplyBlock(blk8); err != nil {
 		t.Fatalf("height 8 chainB ApplyBlock: %v", err)
 	}
-	if len(chainA.Validators.Validators) != 2 || len(chainB.Validators.Validators) != 2 {
+	if len(chainA.validators.Validators) != 2 || len(chainB.validators.Validators) != 2 {
 		t.Fatalf("expected 2 remaining validators after v2 exited, got A=%d B=%d",
-			len(chainA.Validators.Validators), len(chainB.Validators.Validators))
+			len(chainA.validators.Validators), len(chainB.validators.Validators))
 	}
-	if chainA.Ledger.LockedBonds[v2.Address] != 100*protocol.NoetsPerNOE {
-		t.Fatalf("expected v2 unstaking 100 NOE to remain locked in unbonding queue, got %d", chainA.Ledger.LockedBonds[v2.Address])
+	if chainA.LockedBondOf(v2.Address) != 100*protocol.NoetsPerNOE {
+		t.Fatalf("expected v2 unstaking 100 NOE to remain locked in unbonding queue, got %d", chainA.LockedBondOf(v2.Address))
 	}
-	if len(chainA.UnbondingQueue) != 1 || chainA.UnbondingQueue[0].UnlockHeight != 8+chainA.Schedule.EpochDuration() {
-		t.Fatalf("expected 1 unbonding entry unlocking at %d, got %+v", 8+chainA.Schedule.EpochDuration(), chainA.UnbondingQueue)
+	if len(chainA.unbondingQueue) != 1 || chainA.unbondingQueue[0].UnlockHeight != 8+chainA.schedule.EpochDuration() {
+		t.Fatalf("expected 1 unbonding entry unlocking at %d, got %+v", 8+chainA.schedule.EpochDuration(), chainA.unbondingQueue)
 	}
 
 	// 4. Block 9: Verify new 2-validator committee (v0 + v1) signs & verifies a BFT block,
 	//    and VerifyChain() validates ALL historical heights 0..9 across committee transitions!
-	sched9 := chainA.Validators.ProposerForHeight(9, chainA.Tip().Hash())
+	sched9 := chainA.validators.ProposerForHeight(9, chainA.Tip().Hash())
 	blk9, err := chainA.ProduceBFTBlock(kpByAddr[sched9.Address], []*ncrypto.KeyPair{v0, v1}, 1770000009)
 	if err != nil {
 		t.Fatalf("height 9 ProduceBFTBlock (2-val committee): %v", err)
@@ -182,7 +182,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		t.Fatalf("chainB VerifyChain across dynamic committee transitions failed: %v", err)
 	}
 	t.Logf("DYNAMIC POS VALIDATOR STAKING + 50/50 FEE SPLIT + BFT ROTATION VERIFIED: ProposerFees=%d Burned=%d ActiveVals=%d",
-		chainA.TotalProposerFees, chainA.Ledger.TotalBurned, len(chainA.Validators.Validators))
+		chainA.totalProposerFees, chainA.TotalBurned(), len(chainA.validators.Validators))
 }
 
 // TestP1bEffectiveValidatorsRejectsBrokenCommittee verifies that effectiveValidators
@@ -217,7 +217,7 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 	chainB.EnableDynamicStakedBFT()
 
 	// 1. Produce a valid block #1 on chainA first (before injecting corruption on chainB).
-	sched1 := chainA.Validators.ProposerForHeight(1, chainA.Tip().Hash())
+	sched1 := chainA.validators.ProposerForHeight(1, chainA.Tip().Hash())
 	prop1 := v0
 	if sched1.Address == v1.Address {
 		prop1 = v1
@@ -228,16 +228,16 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 	}
 
 	// 2. Corrupt chainA's ValidatorStakes with a staker that is missing its pubkey in ValidatorPubKeys.
-	chainA.ValidatorStakes[staker.Address] = 100 * protocol.NoetsPerNOE
-	delete(chainA.ValidatorPubKeys, staker.Address)
+	chainA.validatorStakes[staker.Address] = 100 * protocol.NoetsPerNOE
+	delete(chainA.validatorPubKeys, staker.Address)
 
-	// Direct effectiveValidators check MUST fail with ErrAddressMismatch (never silently return c.Validators).
+	// Direct effectiveValidators check MUST fail with ErrAddressMismatch (never silently return c.validators).
 	if vs, err := chainA.effectiveValidators(); !errors.Is(err, ncrypto.ErrAddressMismatch) || vs != nil {
 		t.Fatalf("expected effectiveValidators error ErrAddressMismatch, got vs=%v err=%v", vs, err)
 	}
 
 	// produceBlockForRound MUST reject height #2 and leave chainA.Height() unchanged at 1.
-	sched2 := chainA.Validators.ProposerForHeight(2, chainA.Tip().Hash())
+	sched2 := chainA.validators.ProposerForHeight(2, chainA.Tip().Hash())
 	prop2 := v0
 	if sched2.Address == v1.Address {
 		prop2 = v1
@@ -251,8 +251,8 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 
 	// 3. Inject the same missing-pubkey staker on follower chainB and verify ApplyBlock rejects validBlk1
 	//    instead of silently falling back to bootVS, leaving chainB.Height() unchanged at 0!
-	chainB.ValidatorStakes[staker.Address] = 100 * protocol.NoetsPerNOE
-	delete(chainB.ValidatorPubKeys, staker.Address)
+	chainB.validatorStakes[staker.Address] = 100 * protocol.NoetsPerNOE
+	delete(chainB.validatorPubKeys, staker.Address)
 	if err := chainB.ApplyBlock(validBlk1); !errors.Is(err, ncrypto.ErrAddressMismatch) {
 		t.Fatalf("expected ApplyBlock to reject broken committee merge with ErrAddressMismatch, got %v", err)
 	}

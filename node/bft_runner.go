@@ -263,7 +263,7 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 				return
 			case <-ticker.C:
 				n.mu.RLock()
-				vs := n.Chain.Validators
+				vs := n.Chain.Validators()
 				curH := n.Chain.Height()
 				nextH := curH + 1
 				tipHash := n.Chain.Tip().Hash()

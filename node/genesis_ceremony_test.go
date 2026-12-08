@@ -252,7 +252,7 @@ func TestP1aGenesisCommitteeBoundInGenesisHashAndMsgHelloRejection(t *testing.T)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if nodeA1.PeerCount() == 1 && nodeA2.PeerCount() == 1 && nodeA1.Peer.RejectedPeers() >= 1 && nodeB.PeerCount() == 0 {
-			if nodeA1.Chain.Validators == nil || len(nodeA1.Chain.Validators.Validators) != 3 {
+			if nodeA1.Chain.Validators() == nil || len(nodeA1.Chain.Validators().Validators) != 3 {
 				t.Fatalf("expected nodeA1 to load 3-validator genesis committee from genesis.json")
 			}
 			return

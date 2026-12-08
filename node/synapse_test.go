@@ -44,7 +44,7 @@ func TestSynapsePulseLayer2FormalExamAndAxiom2Lock(t *testing.T) {
 	}
 
 	// 2. Advance past Epoch 1 H_exam+1 (where ExamPayload is published on-chain): Layer 2 must unlock with 7 sample categories.
-	_, _, hExam1, _, hFinal1 := n.Chain.Schedule.Bounds(1)
+	_, _, hExam1, _, hFinal1 := n.Chain.Schedule().Bounds(1)
 	if _, err := n.ProduceBlocks(int(hExam1 + 1)); err != nil {
 		t.Fatalf("ProduceBlocks to H_exam+1: %v", err)
 	}

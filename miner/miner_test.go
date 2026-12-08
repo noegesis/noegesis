@@ -233,6 +233,6 @@ func TestRealCorpusThreeEpochEvolution(t *testing.T) {
 		if err := ledger.CheckConservation(); err != nil {
 			t.Fatal(err)
 		}
-		baseline = eng.Baseline
+		baseline = eng.Baseline()
 	}
 }

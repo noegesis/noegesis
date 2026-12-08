@@ -394,9 +394,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	if expectedGenesisHex != "" && chain.Blocks[0].Hash().Hex() != expectedGenesisHex {
+	if expectedGenesisHex != "" && chain.GenesisHash().Hex() != expectedGenesisHex {
 		return nil, fmt.Errorf("%w: booted genesis=%s != genesis.json=%s",
-			ErrGenesisFileMismatch, chain.Blocks[0].Hash().Hex(), expectedGenesisHex)
+			ErrGenesisFileMismatch, chain.GenesisHash().Hex(), expectedGenesisHex)
 	}
 	cas := storage.NewCASStore()
 	if err := chain.EnableDAS(cas, 4); err != nil {
@@ -453,9 +453,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				if full == nil {
 					continue
 				}
-				_, _, hExam, _, _ := node.Chain.Schedule.Bounds(ep)
-				if int(hExam) < len(node.Chain.Blocks) {
-					if cached, ok := node.Disk.LoadExamBundle(ep, node.Chain.Blocks[hExam].Hash()); ok {
+				_, _, hExam, _, _ := node.Chain.Schedule().Bounds(ep)
+				if int(hExam) < node.Chain.BlockCount() {
+					if cached, ok := node.Disk.LoadExamBundle(ep, node.Chain.BlocksSnapshot()[hExam].Hash()); ok {
 						node.ExamBundles[ep] = cached
 					}
 				}
@@ -616,14 +616,14 @@ func (n *DevnetNode) PeerCount() int {
 // syncLineageLocked records any newly finalized ratcheted epochs into Lineage
 // and exports their canonical .noe binaries to Disk if configured.
 func (n *DevnetNode) syncLineageLocked() {
-	for n.recordedEpochs < len(n.Chain.EpochHistory) {
-		sum := n.Chain.EpochHistory[n.recordedEpochs]
+	for n.recordedEpochs < len(n.Chain.EpochHistorySnapshot()) {
+		sum := n.Chain.EpochHistorySnapshot()[n.recordedEpochs]
 		n.recordedEpochs++
 		if !sum.Ratcheted || sum.WinnerAddr == nil {
 			continue
 		}
-		newBrain := n.Chain.ActiveEpoch.Baseline
-		gas, _ := newBrain.Validate(n.Chain.Policy.Tier)
+		newBrain := n.Chain.ActiveEpochBaseline()
+		gas, _ := newBrain.Validate(n.Chain.Policy().Tier)
 		winnerName := sum.WinnerAddr.Short()
 		for name, a := range n.AccountAddrs {
 			if a == *sum.WinnerAddr {
@@ -774,12 +774,12 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		// lock when the next block to produce is height H_exam+1.
 		n.mu.RLock()
 		nextH := n.Chain.Height() + 1
-		epBefore := n.Chain.ActiveEpoch.Epoch
-		_, hCommit, hExam, _, _ := n.Chain.Schedule.Bounds(epBefore)
+		epBefore := n.Chain.ActiveEpochNumber()
+		_, hCommit, hExam, _, _ := n.Chain.Schedule().Bounds(epBefore)
 		tipHash := n.Chain.Tip().Hash()
 		var hCommitTs int64
-		if int(hCommit) < len(n.Chain.Blocks) {
-			hCommitTs = n.Chain.Blocks[hCommit].Header.TimestampUnix
+		if int(hCommit) < n.Chain.BlockCount() {
+			hCommitTs = n.Chain.BlocksSnapshot()[hCommit].Header.TimestampUnix
 		}
 		n.mu.RUnlock()
 
@@ -800,7 +800,7 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		}
 		var blk *ledger.Block
 		var err error
-		if n.Chain.Validators != nil {
+		if n.Chain.Validators() != nil {
 			blk, err = n.produceBFTBlockLocked(ts, examPayload)
 		} else {
 			blk, err = n.Chain.ProduceBlockWithExam(n.Proposer, ts, examPayload)
@@ -853,23 +853,23 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 	switch tx.Type {
 	case ledger.TxTransfer:
 		total := tx.Amount + tx.Fee
-		if total < tx.Amount || n.Chain.Ledger.Balances[tx.Sender] < total {
+		if total < tx.Amount || n.Chain.BalanceOf(tx.Sender) < total {
 			return 0, fmt.Errorf("%w: balance=%.4f NOE, need=%.4f NOE (amount+fee)",
-				ledger.ErrInsufficientFunds, noetsToNOE(n.Chain.Ledger.Balances[tx.Sender]), noetsToNOE(total))
+				ledger.ErrInsufficientFunds, noetsToNOE(n.Chain.BalanceOf(tx.Sender)), noetsToNOE(total))
 		}
 	case ledger.TxValidatorStake:
 		total := tx.Amount + tx.Fee
-		if total < tx.Amount || n.Chain.Ledger.Balances[tx.Sender] < total {
+		if total < tx.Amount || n.Chain.BalanceOf(tx.Sender) < total {
 			return 0, fmt.Errorf("%w: balance=%.4f NOE, need=%.4f NOE (stake+fee); acquire >=100 NOE via zero-NOE micro-PoW mining first",
-				ledger.ErrInsufficientFunds, noetsToNOE(n.Chain.Ledger.Balances[tx.Sender]), noetsToNOE(total))
+				ledger.ErrInsufficientFunds, noetsToNOE(n.Chain.BalanceOf(tx.Sender)), noetsToNOE(total))
 		}
-		newStake := n.Chain.ValidatorStakes[tx.Sender] + tx.Amount
+		newStake := n.Chain.ValidatorStakeOf(tx.Sender) + tx.Amount
 		if newStake < tx.Amount || newStake < ledger.MinValidatorStakeNoets {
 			return 0, fmt.Errorf("%w: total stake %.4f NOE < min %.0f NOE",
 				ledger.ErrInsufficientStake, noetsToNOE(newStake), noetsToNOE(ledger.MinValidatorStakeNoets))
 		}
 	case ledger.TxValidatorUnstake:
-		curStake := n.Chain.ValidatorStakes[tx.Sender]
+		curStake := n.Chain.ValidatorStakeOf(tx.Sender)
 		if curStake < tx.Amount {
 			return 0, fmt.Errorf("%w: staked=%.4f NOE, requested=%.4f NOE",
 				ledger.ErrInsufficientStakedAmount, noetsToNOE(curStake), noetsToNOE(tx.Amount))
@@ -884,7 +884,7 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 			Nonce:  tx.Nonce,
 			Status: "rejected",
 			Reason: err.Error(),
-			Epoch:  n.Chain.ActiveEpoch.Epoch,
+			Epoch:  n.Chain.ActiveEpochNumber(),
 		})
 		fmt.Fprintf(os.Stderr, "[MEMPOOL] Rejected tx %s (%s, sender=%s, nonce=%d): %v\n",
 			tx.ID().Short(), tx.Type.String(), tx.Sender.Short(), tx.Nonce, err)
@@ -896,9 +896,9 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 		Sender: tx.Sender.String(),
 		Nonce:  tx.Nonce,
 		Status: "pending",
-		Epoch:  n.Chain.ActiveEpoch.Epoch,
+		Epoch:  n.Chain.ActiveEpochNumber(),
 	})
-	memCount := len(n.Chain.Mempool)
+	memCount := n.Chain.MempoolCount()
 	if n.Peer != nil {
 		go n.Peer.BroadcastTx(tx, nil)
 	}
@@ -977,7 +977,7 @@ func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPa
 }
 
 func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockExamPayload) (*ledger.Block, error) {
-	vs := n.Chain.Validators
+	vs := n.Chain.Validators()
 	nextH := n.Chain.Height() + 1
 	sched := vs.ProposerForHeight(nextH, n.Chain.Tip().Hash())
 	propKP := n.keyPairByAddressLocked(sched.Address)
@@ -995,7 +995,7 @@ func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockEx
 
 func (n *DevnetNode) nextMempoolNonce(addr ncrypto.Address) uint64 {
 	nonce := n.Chain.NextNonce(addr)
-	for _, tx := range n.Chain.Mempool {
+	for _, tx := range n.Chain.MempoolSnapshot() {
 		if tx.Sender == addr {
 			nonce++
 		}

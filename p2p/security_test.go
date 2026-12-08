@@ -174,8 +174,8 @@ func TestP2PMaliciousBlockOverTCPAtomicAndBanned(t *testing.T) {
 	if victim.BannedCount() < 1 {
 		t.Fatalf("expected attacker IP to be banned, got BannedCount=%d", victim.BannedCount())
 	}
-	if victim.Height() != 0 || victimChain.ComputeStateRoot() != rootBefore || victimChain.Ledger.Balances[bob.Address] != 0 {
-		t.Fatalf("victim state corrupted after rejected TCP blocks: height=%d bob=%d", victim.Height(), victimChain.Ledger.Balances[bob.Address])
+	if victim.Height() != 0 || victimChain.ComputeStateRoot() != rootBefore || victimChain.BalanceOf(bob.Address) != 0 {
+		t.Fatalf("victim state corrupted after rejected TCP blocks: height=%d bob=%d", victim.Height(), victimChain.BalanceOf(bob.Address))
 	}
 
 	// Reconnecting from the banned IP MUST be rejected immediately (no MsgHello).

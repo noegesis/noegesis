@@ -52,9 +52,9 @@ func clientSubmitTxOverHTTP(t *testing.T, baseURL string, tx *ledger.Tx) map[str
 func clientSubmitCommit(t *testing.T, dn *DevnetNode, kp *ncrypto.KeyPair, brain *evalvm.Brain, nonce [ncrypto.NonceSize]byte) ncrypto.Hash {
 	t.Helper()
 	dn.mu.RLock()
-	ep := dn.Chain.ActiveEpoch.Epoch
-	tier := dn.Chain.Policy.Tier.TierID
-	minBond := dn.Chain.Policy.MinBondNoets
+	ep := dn.Chain.ActiveEpochNumber()
+	tier := dn.Chain.Policy().Tier.TierID
+	minBond := dn.Chain.Policy().MinBondNoets
 	txNonce := dn.nextMempoolNonce(kp.Address)
 	dn.mu.RUnlock()
 
@@ -83,8 +83,8 @@ func clientSubmitCommit(t *testing.T, dn *DevnetNode, kp *ncrypto.KeyPair, brain
 func clientSubmitReveal(t *testing.T, dn *DevnetNode, kp *ncrypto.KeyPair, brain *evalvm.Brain, nonce [ncrypto.NonceSize]byte) (ncrypto.Hash, int64, int64) {
 	t.Helper()
 	dn.mu.RLock()
-	ep := dn.Chain.ActiveEpoch.Epoch
-	tier := dn.Chain.Policy.Tier
+	ep := dn.Chain.ActiveEpochNumber()
+	tier := dn.Chain.Policy().Tier
 	canary := dn.CanaryExams[ep]
 	full := dn.FullExams[ep]
 	txNonce := dn.nextMempoolNonce(kp.Address)
@@ -121,9 +121,9 @@ func clientTrainAndRunEpoch(t *testing.T, dn *DevnetNode, minerName, archPreset 
 
 	dn.mu.RLock()
 	corpus := append([]byte(nil), dn.TrainCorpus...)
-	ep := dn.Chain.ActiveEpoch.Epoch
+	ep := dn.Chain.ActiveEpochNumber()
 	curH := dn.Chain.Height()
-	_, hCommit, _, _, hFinal := dn.Chain.Schedule.Bounds(ep)
+	_, hCommit, _, _, hFinal := dn.Chain.Schedule().Bounds(ep)
 	dn.mu.RUnlock()
 
 	var brain *evalvm.Brain
@@ -143,8 +143,8 @@ func clientTrainAndRunEpoch(t *testing.T, dn *DevnetNode, minerName, archPreset 
 	}
 
 	dn.mu.RLock()
-	activeEp := dn.Chain.ActiveEpoch.Epoch
-	_, _, hExam, _, hFinal := dn.Chain.Schedule.Bounds(activeEp)
+	activeEp := dn.Chain.ActiveEpochNumber()
+	_, _, hExam, _, hFinal := dn.Chain.Schedule().Bounds(activeEp)
 	curH = dn.Chain.Height()
 	dn.mu.RUnlock()
 
@@ -169,8 +169,8 @@ func clientTrainAndRunEpoch(t *testing.T, dn *DevnetNode, minerName, archPreset 
 
 	dn.mu.RLock()
 	defer dn.mu.RUnlock()
-	if len(dn.Chain.EpochHistory) == 0 {
+	if len(dn.Chain.EpochHistorySnapshot()) == 0 {
 		t.Fatalf("epoch did not finalize")
 	}
-	return dn.Chain.EpochHistory[len(dn.Chain.EpochHistory)-1]
+	return dn.Chain.EpochHistorySnapshot()[len(dn.Chain.EpochHistorySnapshot())-1]
 }

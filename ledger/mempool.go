@@ -123,8 +123,8 @@ func (c *Chain) isZeroFeeExempt(tx *Tx) bool {
 	if tx.Type == TxBootstrapCommit {
 		return true
 	}
-	if tx.Type == TxReveal && c.ActiveEpoch != nil {
-		if cand, ok := c.ActiveEpoch.Candidates[tx.Sender]; ok && cand.Commitment != nil && cand.Commitment.Bond == 0 {
+	if tx.Type == TxReveal && c.activeEpoch != nil {
+		if bond, ok := c.activeEpoch.CandidateBond(tx.Sender); ok && bond == 0 {
 			return true
 		}
 	}
@@ -143,11 +143,11 @@ func (c *Chain) QueuedMempoolCount() int {
 
 func (c *Chain) syncMempoolView() {
 	total := len(c.pendingMempool) + len(c.queuedMempool)
-	c.Mempool = make([]*Tx, 0, total)
-	c.Mempool = append(c.Mempool, c.pendingMempool...)
-	c.Mempool = append(c.Mempool, c.queuedMempool...)
+	c.mempool = make([]*Tx, 0, total)
+	c.mempool = append(c.mempool, c.pendingMempool...)
+	c.mempool = append(c.mempool, c.queuedMempool...)
 	c.mempoolIDs = make(map[ncrypto.Hash]struct{}, total)
-	for _, tx := range c.Mempool {
+	for _, tx := range c.mempool {
 		c.mempoolIDs[tx.ID()] = struct{}{}
 	}
 }
@@ -157,7 +157,7 @@ func (c *Chain) rebuildMempoolIndex() {
 }
 
 func (c *Chain) nextContiguousPendingNonce(sender ncrypto.Address) uint64 {
-	next := c.Nonces[sender]
+	next := c.nonces[sender]
 	for {
 		found := false
 		for _, tx := range c.pendingMempool {
@@ -503,8 +503,8 @@ func (c *Chain) EvictMempoolTx(txID ncrypto.Hash) bool {
 // contiguous queued txs, and updates the synchronized Mempool view.
 func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, blockHeight uint64) {
 	nextH := blockHeight + 1
-	activeEp := c.ActiveEpoch.Epoch
-	_, hC, _, hR, hF := c.Schedule.Bounds(activeEp)
+	activeEp := c.activeEpoch.Epoch()
+	_, hC, _, hR, hF := c.schedule.Bounds(activeEp)
 	ttl := c.queuedTxLifetimeBlocks()
 
 	keptPending := make([]*Tx, 0, len(c.pendingMempool))

@@ -201,7 +201,7 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	genHash := baseChain.Blocks[0].Hash()
+	genHash := baseChain.GenesisHash()
 	sigA, err := ledger.SignProposal(propKP, genHash, 1, 0, -1, candA.Hash())
 	if err != nil {
 		t.Fatal(err)

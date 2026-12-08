@@ -136,8 +136,8 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 		}
 	}
 
-	if eng.FreeSlotsUsed != protocol.MaxFreeEntrySlotsPerEpoch {
-		t.Fatalf("expected all %d free slots saturated, got %d", protocol.MaxFreeEntrySlotsPerEpoch, eng.FreeSlotsUsed)
+	if eng.FreeSlotsUsed() != protocol.MaxFreeEntrySlotsPerEpoch {
+		t.Fatalf("expected all %d free slots saturated, got %d", protocol.MaxFreeEntrySlotsPerEpoch, eng.FreeSlotsUsed())
 	}
 
 	// 9th honest 0-NOE miner is BLOCKED by ErrFreeSlotsExhausted!
@@ -177,12 +177,12 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 	// Assert all 8 Sybils are marked StatusNonRevealSlash, yet burned strictly 0 NOE
 	// (documenting the zero-bond griefing asymmetry addressed by SPEC-005 §4.4 FreeSlotKWork).
 	for i, s := range sybils {
-		if eng.Candidates[s.Address].Status != protocol.StatusNonRevealSlash {
-			t.Fatalf("sybil %d expected StatusNonRevealSlash, got %s", i, eng.Candidates[s.Address].Status)
+		if st, _ := eng.CandidateStatus(s.Address); st != protocol.StatusNonRevealSlash {
+			t.Fatalf("sybil %d expected StatusNonRevealSlash, got %s", i, st)
 		}
 	}
-	if led.TotalBurned != 0 {
-		t.Fatalf("0-NOE free-slot Sybils have 0 bond so TotalBurned must be 0, got %d", led.TotalBurned)
+	if led.TotalBurned() != 0 {
+		t.Fatalf("0-NOE free-slot Sybils have 0 bond so TotalBurned must be 0, got %d", led.TotalBurned())
 	}
 	t.Logf("ATTACK #1 VERIFIED: 8 Sybils saturated all free slots (%d SHA-256 iters at baseBits=%d; ~%.2fM hashes at post-genesis baseBits=14), blocked 9th 0-NOE miner, burned 0 NOE, while bonded miner bypassed DoS.",
 		totalPowIterations, testBaseBits, float64(postGenesisCost)/1e6)
@@ -321,14 +321,14 @@ func TestAttackProposerExamCherryPickingAndForgery(t *testing.T) {
 	}
 
 	// Assert that under Phase A2, colluding proposer + Mallory successfully minted NOE!
-	if chainFollower.Ledger.TotalMinted == 0 {
+	if chainFollower.TotalMinted() == 0 {
 		t.Fatalf("expected Phase A2 proposer cherry-picking attack to succeed in minting NOE (confirming SPEC-004 necessity)")
 	}
-	if chainFollower.Ledger.Balances[mallory.Address] <= 500*protocol.NoetsPerNOE {
-		t.Fatalf("expected Mallory balance > 500 NOE after cherry-picked win, got %d", chainFollower.Ledger.Balances[mallory.Address])
+	if chainFollower.BalanceOf(mallory.Address) <= 500*protocol.NoetsPerNOE {
+		t.Fatalf("expected Mallory balance > 500 NOE after cherry-picked win, got %d", chainFollower.BalanceOf(mallory.Address))
 	}
 	t.Logf("ATTACK #2 VERIFIED: (A) ExamPayload/ExamRoot mismatch rejected by Phase A2; (B) colluding proposer cherry-picked ExamPayload minted %.2f NOE for Mallory (confirms why Phase B SPEC-004 zero-discretion oracle is mandatory before mainnet).",
-		float64(chainFollower.Ledger.TotalMinted)/float64(protocol.NoetsPerNOE))
+		float64(chainFollower.TotalMinted())/float64(protocol.NoetsPerNOE))
 }
 
 // ============================================================================
@@ -608,7 +608,9 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ch.BootstrapDifficultyBits = testDiffBits
+		if err := ch.SetGenesisBootstrapDifficultyBits(testDiffBits); err != nil {
+			t.Fatal(err)
+		}
 		ch.EnableBFT(vs)
 		chains[i] = ch
 
@@ -676,7 +678,7 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 	}
 
 	// Track tip hash across BFT blocks without touching PeerNode's internal lock.
-	tipHash := chains[0].Blocks[0].Hash()
+	tipHash := chains[0].GenesisHash()
 	commitIncludedHeight := uint64(0)
 	revealIncludedHeight := uint64(0)
 
@@ -753,29 +755,29 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 
 	root0 := chains[0].ComputeStateRoot()
 	for i, ch := range chains {
-		if len(ch.Mempool) != 0 {
-			t.Fatalf("validator %d still has %d stuck txs in mempool!", i, len(ch.Mempool))
+		if ch.MempoolCount() != 0 {
+			t.Fatalf("validator %d still has %d stuck txs in mempool!", i, ch.MempoolCount())
 		}
 		if ch.ComputeStateRoot() != root0 {
 			t.Fatalf("validator %d StateRoot diverged from validator 0", i)
 		}
-		if ch.Ledger.TotalGenesis != 0 {
-			t.Fatalf("validator %d TotalGenesis must be 0, got %d", i, ch.Ledger.TotalGenesis)
+		if ch.TotalGenesis() != 0 {
+			t.Fatalf("validator %d TotalGenesis must be 0, got %d", i, ch.TotalGenesis())
 		}
-		if ch.Ledger.TotalMinted == 0 || ch.Ledger.Balances[minerKP.Address] == 0 {
+		if ch.TotalMinted() == 0 || ch.BalanceOf(minerKP.Address) == 0 {
 			t.Fatalf("validator %d 0-NOE miner failed to mint over BFT: minted=%d bal=%d",
-				i, ch.Ledger.TotalMinted, ch.Ledger.Balances[minerKP.Address])
+				i, ch.TotalMinted(), ch.BalanceOf(minerKP.Address))
 		}
-		if len(ch.EpochHistory) != 1 || !ch.EpochHistory[0].Ratcheted || ch.ActiveEpoch.Baseline.Name != "M1-Bigram-Linear" {
+		if len(ch.EpochHistorySnapshot()) != 1 || !ch.EpochHistorySnapshot()[0].Ratcheted || ch.ActiveEpochBaseline().Name != "M1-Bigram-Linear" {
 			t.Fatalf("validator %d expected Epoch 1 ratcheted to M1-Bigram-Linear, got history=%d baseline=%s",
-				i, len(ch.EpochHistory), ch.ActiveEpoch.Baseline.Name)
+				i, len(ch.EpochHistorySnapshot()), ch.ActiveEpochBaseline().Name)
 		}
-		if err := ch.Ledger.CheckConservation(); err != nil {
+		if err := ch.CheckConservation(); err != nil {
 			t.Fatalf("validator %d conservation failed: %v", i, err)
 		}
 	}
 	t.Logf("ATTACK/FLOW #5 VERIFIED: 3-validator P2P BFT cluster packed TxBootstrapCommit (H=%d) and TxReveal (H=%d), drained mempool=0 across all 3 validators, ratcheted Gen #1, and minted %.2f NOE from strictly 0 NOE genesis.",
-		commitIncludedHeight, revealIncludedHeight, float64(chains[0].Ledger.Balances[minerKP.Address])/float64(protocol.NoetsPerNOE))
+		commitIncludedHeight, revealIncludedHeight, float64(chains[0].BalanceOf(minerKP.Address))/float64(protocol.NoetsPerNOE))
 }
 
 // ============================================================================
@@ -802,7 +804,7 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 	carol := redKey(t, "coldstart-carol")
 	newcomerBob := redKey(t, "coldstart-bob-zero-noe")
 
-	if led.TotalGenesis != 0 || led.CirculatingSupply() != 0 {
+	if led.TotalGenesis() != 0 || led.CirculatingSupply() != 0 {
 		t.Fatalf("cold start must begin at strictly 0 NOE")
 	}
 
@@ -852,8 +854,8 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sum1.Breakthrough || sum1.MintedNoets == 0 || led.Balances[alice.Address] != sum1.MintedNoets {
-		t.Fatalf("ep1 cold start must mint first NOE to Alice: sum=%+v bal=%d", sum1, led.Balances[alice.Address])
+	if !sum1.Breakthrough || sum1.MintedNoets == 0 || led.BalanceOf(alice.Address) != sum1.MintedNoets {
+		t.Fatalf("ep1 cold start must mint first NOE to Alice: sum=%+v bal=%d", sum1, led.BalanceOf(alice.Address))
 	}
 	if led.CirculatingSupply() < protocol.GenesisBootstrapThresholdNoets {
 		t.Fatalf("expected ep1 breakthrough mint >= bootstrap threshold (%d), got %d",
@@ -862,10 +864,11 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 
 	// ---- Epoch 2: Bonded Carol (funded from Alice's mined NOE) + 0-NOE Bob (elevated +2 bit difficulty) ----
 	transferAmt := 200 * protocol.NoetsPerNOE
-	led.Balances[alice.Address] -= transferAmt
-	led.Balances[carol.Address] += transferAmt
+	if err := led.Transfer(alice.Address, carol.Address, transferAmt); err != nil {
+		t.Fatal(err)
+	}
 
-	ep2, err := protocol.NewEpochEngine(2, policy, led, ep1.Baseline)
+	ep2, err := protocol.NewEpochEngine(2, policy, led, ep1.Baseline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -931,8 +934,8 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 	if !sum2.Breakthrough || *sum2.WinnerAddr != carol.Address || sum2.MintedNoets == 0 {
 		t.Fatalf("ep2 expected bonded Carol breakthrough, got %+v", sum2)
 	}
-	if led.TotalGenesis != 0 {
-		t.Fatalf("TotalGenesis must remain strictly 0, got %d", led.TotalGenesis)
+	if led.TotalGenesis() != 0 {
+		t.Fatalf("TotalGenesis must remain strictly 0, got %d", led.TotalGenesis())
 	}
 	if err := led.CheckConservation(); err != nil {
 		t.Fatalf("zero-premine conservation failed: %v", err)

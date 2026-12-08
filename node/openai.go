@@ -102,7 +102,7 @@ func (n *DevnetNode) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.
 		}
 	}
 	gen := n.Lineage[genIdx]
-	limits := n.Chain.Policy.Tier
+	limits := n.Chain.Policy().Tier
 	peers := n.PeerCount()
 	netMode := n.Network.Mode
 	n.mu.RUnlock()
@@ -201,7 +201,7 @@ func (n *DevnetNode) handleBrainInfer(w http.ResponseWriter, r *http.Request) {
 		genIdx = *req.Generation
 	}
 	gen := n.Lineage[genIdx]
-	limits := n.Chain.Policy.Tier
+	limits := n.Chain.Policy().Tier
 	n.mu.RUnlock()
 
 	promptBytes := []byte(req.Prompt)

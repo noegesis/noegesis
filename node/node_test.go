@@ -117,9 +117,9 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	minerKP := clientMustDemoKey(t, "PyTorchMiner")
 
 	dn.mu.RLock()
-	ep2 := dn.Chain.ActiveEpoch.Epoch
-	tier2 := dn.Chain.Policy.Tier
-	minBond2 := dn.Chain.Policy.MinBondNoets
+	ep2 := dn.Chain.ActiveEpochNumber()
+	tier2 := dn.Chain.Policy().Tier
+	minBond2 := dn.Chain.Policy().MinBondNoets
 	dn.mu.RUnlock()
 
 	cHash2 := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
@@ -184,7 +184,7 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	// 5. Verify Gen 2 (External-PyTorch-Bigram) took over the global superintelligence & lowered live prompt bpb!
 	st := getJSON[StatusResponse](t, srv.URL+"/api/status")
 	if st.Generation != 2 || st.BaselineName != "External-PyTorch-Bigram" || !st.ChainVerified {
-		t.Fatalf("unexpected final status: %+v | ep2=%+v", st, *dn.Chain.EpochHistory[1])
+		t.Fatalf("unexpected final status: %+v | ep2=%+v", st, *dn.Chain.EpochHistorySnapshot()[1])
 	}
 	inf2 := postJSON(t, srv.URL+"/api/brain/infer", map[string]any{
 		"prompt":     "Noegesis: Proof of Intelligence ",
@@ -272,7 +272,7 @@ func TestA1AdversarialBountyEndpointsCannotMutateLedger(t *testing.T) {
 	defer srv.Close()
 
 	beforeRoot := n.Chain.ComputeStateRoot()
-	beforeBal := n.Chain.Ledger.Balances[n.AccountAddrs["VerifierBob"]]
+	beforeBal := n.Chain.BalanceOf(n.AccountAddrs["VerifierBob"])
 
 	attacks := []struct {
 		path string
@@ -294,7 +294,7 @@ func TestA1AdversarialBountyEndpointsCannotMutateLedger(t *testing.T) {
 	if got := n.Chain.ComputeStateRoot(); got != beforeRoot {
 		t.Fatalf("state root mutated by off-consensus HTTP call: %s != %s", got.Short(), beforeRoot.Short())
 	}
-	if got := n.Chain.Ledger.Balances[n.AccountAddrs["VerifierBob"]]; got != beforeBal {
+	if got := n.Chain.BalanceOf(n.AccountAddrs["VerifierBob"]); got != beforeBal {
 		t.Fatalf("VerifierBob balance mutated outside applyTx/applyBlock: %d != %d", got, beforeBal)
 	}
 }

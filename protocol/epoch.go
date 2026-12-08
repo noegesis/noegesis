@@ -69,40 +69,40 @@ var (
 // Ledger tracks post-quantum account balances, escrowed bonds, cumulative
 // issuance, and permanent deflationary burns in exact integer noets.
 type Ledger struct {
-	Balances     map[ncrypto.Address]uint64
-	LockedBonds  map[ncrypto.Address]uint64
-	TotalGenesis uint64
-	TotalMinted  uint64
-	TotalBurned  uint64
+	balances     map[ncrypto.Address]uint64
+	lockedBonds  map[ncrypto.Address]uint64
+	totalGenesis uint64
+	totalMinted  uint64
+	totalBurned  uint64
 }
 
 // NewLedger initializes an empty protocol ledger.
 func NewLedger() *Ledger {
 	return &Ledger{
-		Balances:    make(map[ncrypto.Address]uint64),
-		LockedBonds: make(map[ncrypto.Address]uint64),
+		balances:    make(map[ncrypto.Address]uint64),
+		lockedBonds: make(map[ncrypto.Address]uint64),
 	}
 }
 
 // CreditGenesis seeds initial test/bootstrap balances (counts toward supply cap
 // accounting cleanly so RemainingReserve never exceeds MaxSupplyNoets).
 func (l *Ledger) CreditGenesis(addr ncrypto.Address, amount uint64) {
-	l.Balances[addr] += amount
-	l.TotalGenesis += amount
+	l.balances[addr] += amount
+	l.totalGenesis += amount
 }
 
 // CheckedCirculatingSupply returns genesis + minted - burned, failing with
 // ErrSupplyUnderflow if TotalBurned exceeds TotalGenesis + TotalMinted instead
 // of silently masking corruption as 0.
 func (l *Ledger) CheckedCirculatingSupply() (uint64, error) {
-	total := l.TotalGenesis + l.TotalMinted
-	if total < l.TotalGenesis {
+	total := l.totalGenesis + l.totalMinted
+	if total < l.totalGenesis {
 		return 0, fmt.Errorf("%w: total supply overflow", ErrSupplyUnderflow)
 	}
-	if l.TotalBurned > total {
-		return 0, fmt.Errorf("%w: burned=%d > genesis(%d)+minted(%d)", ErrSupplyUnderflow, l.TotalBurned, l.TotalGenesis, l.TotalMinted)
+	if l.totalBurned > total {
+		return 0, fmt.Errorf("%w: burned=%d > genesis(%d)+minted(%d)", ErrSupplyUnderflow, l.totalBurned, l.totalGenesis, l.totalMinted)
 	}
-	return total - l.TotalBurned, nil
+	return total - l.totalBurned, nil
 }
 
 // CirculatingSupply returns current live supply = genesis + minted - burned.
@@ -118,19 +118,19 @@ func (l *Ledger) CirculatingSupply() uint64 {
 
 // RemainingReserve returns unminted reserve U_t = MaxSupplyNoets - TotalMinted.
 func (l *Ledger) RemainingReserve() uint64 {
-	if l.TotalMinted >= MaxSupplyNoets {
+	if l.totalMinted >= MaxSupplyNoets {
 		return 0
 	}
-	return MaxSupplyNoets - l.TotalMinted
+	return MaxSupplyNoets - l.totalMinted
 }
 
 // LockBond moves amount from liquid balance to locked bond escrow.
 func (l *Ledger) LockBond(addr ncrypto.Address, amount uint64) error {
-	if l.Balances[addr] < amount {
+	if l.balances[addr] < amount {
 		return ErrInsufficientBalance
 	}
-	l.Balances[addr] -= amount
-	l.LockedBonds[addr] += amount
+	l.balances[addr] -= amount
+	l.lockedBonds[addr] += amount
 	return nil
 }
 
@@ -138,22 +138,22 @@ func (l *Ledger) LockBond(addr ncrypto.Address, amount uint64) error {
 // Fails with ErrInsufficientLockedBond if locked escrow is smaller than amount
 // (never silently clamps).
 func (l *Ledger) UnlockBond(addr ncrypto.Address, amount uint64) error {
-	if l.LockedBonds[addr] < amount {
-		return fmt.Errorf("%w: unlock %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.LockedBonds[addr])
+	if l.lockedBonds[addr] < amount {
+		return fmt.Errorf("%w: unlock %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.lockedBonds[addr])
 	}
-	l.LockedBonds[addr] -= amount
-	l.Balances[addr] += amount
+	l.lockedBonds[addr] -= amount
+	l.balances[addr] += amount
 	return nil
 }
 
 // PayEscrow transfers locked escrow funds atomically from sponsor to beneficiary
 // (used by Layer 3 Market Bounties while preserving strict ledger conservation).
 func (l *Ledger) PayEscrow(from, to ncrypto.Address, amount uint64) error {
-	if l.LockedBonds[from] < amount {
+	if l.lockedBonds[from] < amount {
 		return ErrInsufficientLockedBond
 	}
-	l.LockedBonds[from] -= amount
-	l.Balances[to] += amount
+	l.lockedBonds[from] -= amount
+	l.balances[to] += amount
 	return nil
 }
 
@@ -170,12 +170,12 @@ func (l *Ledger) SlashBond(addr ncrypto.Address, amount uint64, beneficiary *ncr
 // Fails with ErrInsufficientLockedBond if locked escrow is smaller than amount
 // (never silently clamps).
 func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address, bountyBps uint64) (burned uint64, rewarded uint64, err error) {
-	if l.LockedBonds[addr] < amount {
-		return 0, 0, fmt.Errorf("%w: slash %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.LockedBonds[addr])
+	if l.lockedBonds[addr] < amount {
+		return 0, 0, fmt.Errorf("%w: slash %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.lockedBonds[addr])
 	}
-	l.LockedBonds[addr] -= amount
+	l.lockedBonds[addr] -= amount
 	if beneficiary == nil || bountyBps == 0 {
-		l.TotalBurned += amount
+		l.totalBurned += amount
 		return amount, 0, nil
 	}
 	if bountyBps > BasisPoints {
@@ -183,8 +183,8 @@ func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, ben
 	}
 	rewarded = (amount * bountyBps) / BasisPoints
 	burned = amount - rewarded
-	l.TotalBurned += burned
-	l.Balances[*beneficiary] += rewarded
+	l.totalBurned += burned
+	l.balances[*beneficiary] += rewarded
 	return burned, rewarded, nil
 }
 
@@ -196,8 +196,8 @@ func (l *Ledger) Mint(addr ncrypto.Address, amount uint64) {
 	if rem := l.RemainingReserve(); amount > rem {
 		amount = rem
 	}
-	l.TotalMinted += amount
-	l.Balances[addr] += amount
+	l.totalMinted += amount
+	l.balances[addr] += amount
 }
 
 // CheckConservation verifies the fundamental accounting invariant:
@@ -208,10 +208,10 @@ func (l *Ledger) CheckConservation() error {
 		return err
 	}
 	var sum uint64
-	for _, b := range l.Balances {
+	for _, b := range l.balances {
 		sum += b
 	}
-	for _, lb := range l.LockedBonds {
+	for _, lb := range l.lockedBonds {
 		sum += lb
 	}
 	if sum != want {
@@ -371,72 +371,72 @@ type EpochSummary struct {
 
 // EpochEngine executes the seven-stage deterministic state machine for one epoch.
 type EpochEngine struct {
-	Epoch  uint64
-	Policy NichePolicy
-	Ledger *Ledger
-	Stage  Stage
+	epoch  uint64
+	policy NichePolicy
+	ledger *Ledger
+	stage  Stage
 
-	Baseline           *evalvm.Brain
-	BaselineManifest   *storage.BrainManifest
-	DAStore            *storage.CASStore
-	DASSamples         int
-	FutureBlockHash    ncrypto.Hash
-	ExamRoot           ncrypto.Hash // Canonical 32-byte commitment to this epoch's locked post-cutoff exam
-	CanaryExam         *evalvm.Exam
-	FullExam           *evalvm.Exam
-	BaselineCanaryLoss      int64
-	BaselineFullLoss        int64
-	BaselineFullStepLosses  []int64
-	BaselineFullBatchTotals []int64
-	NoExamStagnant          bool // True when H_exam+1 carried nil ExamPayload (insufficient post-cutoff material -> 0 NOE minted, bonds refunded)
+	baseline           *evalvm.Brain
+	baselineManifest   *storage.BrainManifest
+	daStore            *storage.CASStore
+	daSamples         int
+	futureBlockHash    ncrypto.Hash
+	examRoot           ncrypto.Hash // Canonical 32-byte commitment to this epoch's locked post-cutoff exam
+	canaryExam         *evalvm.Exam
+	fullExam           *evalvm.Exam
+	baselineCanaryLoss      int64
+	baselineFullLoss        int64
+	baselineFullStepLosses  []int64
+	baselineFullBatchTotals []int64
+	noExamStagnant          bool // True when H_exam+1 carried nil ExamPayload (insufficient post-cutoff material -> 0 NOE minted, bonds refunded)
 
-	Candidates        map[ncrypto.Address]*CandidateRecord
-	CandidateOrder    []ncrypto.Address // Deterministic insertion order
-	FreeSlotsUsed     int               // Zero-NOE adaptive micro-PoW slots consumed in this epoch (capped at MaxFreeEntrySlotsPerEpoch)
-	RankedSurvivors   []ncrypto.Address
-	ProvisionalIndex  int // Index into RankedSurvivors, or -1 if none
-	Challenges        []BisectionResult
-	TotalBurnedEpoch  uint64
-	SkipGC            bool // Set on dry-run proposal clones so CASStore GC does not touch live chunks
-	Summary           *EpochSummary
+	candidates        map[ncrypto.Address]*CandidateRecord
+	candidateOrder    []ncrypto.Address // Deterministic insertion order
+	freeSlotsUsed     int               // Zero-NOE adaptive micro-PoW slots consumed in this epoch (capped at MaxFreeEntrySlotsPerEpoch)
+	rankedSurvivors   []ncrypto.Address
+	provisionalIndex  int // Index into RankedSurvivors, or -1 if none
+	challenges        []BisectionResult
+	totalBurnedEpoch  uint64
+	skipGC            bool // Set on dry-run proposal clones so CASStore GC does not touch live chunks
+	summary           *EpochSummary
 }
 
 // CloneForDryRun returns an isolated copy of the EpochEngine backed by clonedLedger
 // for zero-mutation BFT proposal construction and validation.
 func (e *EpochEngine) CloneForDryRun(clonedLedger *Ledger) *EpochEngine {
 	cp := *e
-	cp.Ledger = clonedLedger
-	cp.SkipGC = true
-	cp.Candidates = make(map[ncrypto.Address]*CandidateRecord, len(e.Candidates))
-	for addr, rec := range e.Candidates {
+	cp.ledger = clonedLedger
+	cp.skipGC = true
+	cp.candidates = make(map[ncrypto.Address]*CandidateRecord, len(e.candidates))
+	for addr, rec := range e.candidates {
 		if rec != nil {
 			rCopy := *rec
-			cp.Candidates[addr] = &rCopy
+			cp.candidates[addr] = &rCopy
 		}
 	}
-	cp.CandidateOrder = append([]ncrypto.Address(nil), e.CandidateOrder...)
-	cp.RankedSurvivors = append([]ncrypto.Address(nil), e.RankedSurvivors...)
-	cp.Challenges = append([]BisectionResult(nil), e.Challenges...)
-	cp.BaselineFullStepLosses = append([]int64(nil), e.BaselineFullStepLosses...)
-	cp.BaselineFullBatchTotals = append([]int64(nil), e.BaselineFullBatchTotals...)
-	cp.Summary = nil
+	cp.candidateOrder = append([]ncrypto.Address(nil), e.candidateOrder...)
+	cp.rankedSurvivors = append([]ncrypto.Address(nil), e.rankedSurvivors...)
+	cp.challenges = append([]BisectionResult(nil), e.challenges...)
+	cp.baselineFullStepLosses = append([]int64(nil), e.baselineFullStepLosses...)
+	cp.baselineFullBatchTotals = append([]int64(nil), e.baselineFullBatchTotals...)
+	cp.summary = nil
 	return &cp
 }
 
 // Clone returns an isolated deep copy of the Ledger balances, locked bonds, and supply counters.
 func (l *Ledger) Clone() *Ledger {
 	cp := &Ledger{
-		Balances:     make(map[ncrypto.Address]uint64, len(l.Balances)),
-		LockedBonds:  make(map[ncrypto.Address]uint64, len(l.LockedBonds)),
-		TotalGenesis: l.TotalGenesis,
-		TotalMinted:  l.TotalMinted,
-		TotalBurned:  l.TotalBurned,
+		balances:     make(map[ncrypto.Address]uint64, len(l.balances)),
+		lockedBonds:  make(map[ncrypto.Address]uint64, len(l.lockedBonds)),
+		totalGenesis: l.totalGenesis,
+		totalMinted:  l.totalMinted,
+		totalBurned:  l.totalBurned,
 	}
-	for k, v := range l.Balances {
-		cp.Balances[k] = v
+	for k, v := range l.balances {
+		cp.balances[k] = v
 	}
-	for k, v := range l.LockedBonds {
-		cp.LockedBonds[k] = v
+	for k, v := range l.lockedBonds {
+		cp.lockedBonds[k] = v
 	}
 	return cp
 }
@@ -447,13 +447,13 @@ func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *
 		return nil, fmt.Errorf("protocol: invalid incumbent baseline: %w", err)
 	}
 	return &EpochEngine{
-		Epoch:            epoch,
-		Policy:           policy,
-		Ledger:           ledger,
-		Stage:            StageCommit,
-		Baseline:         baseline,
-		Candidates:       make(map[ncrypto.Address]*CandidateRecord),
-		ProvisionalIndex: -1,
+		epoch:            epoch,
+		policy:           policy,
+		ledger:           ledger,
+		stage:            StageCommit,
+		baseline:         baseline,
+		candidates:       make(map[ncrypto.Address]*CandidateRecord),
+		provisionalIndex: -1,
 	}, nil
 }
 
@@ -468,44 +468,44 @@ func (e *EpochEngine) EnableDAS(store *storage.CASStore, samples int) error {
 	if samples <= 0 {
 		samples = 4
 	}
-	manifest, _, err := store.PutBrain(e.Baseline)
+	manifest, _, err := store.PutBrain(e.baseline)
 	if err != nil {
 		return err
 	}
-	e.DAStore = store
-	e.DASSamples = samples
-	e.BaselineManifest = manifest
+	e.daStore = store
+	e.daSamples = samples
+	e.baselineManifest = manifest
 	return nil
 }
 
 // Stage 1: SubmitCommitment anchors a post-quantum signed blind commitment and locks bond B_i.
 func (e *EpochEngine) SubmitCommitment(sc *ncrypto.SignedCommitment) error {
-	if e.Stage != StageCommit {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
+	if e.stage != StageCommit {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
 	if err := ncrypto.VerifySignedCommitment(sc); err != nil {
 		return err
 	}
-	if sc.Epoch != e.Epoch {
+	if sc.Epoch != e.epoch {
 		return ErrEpochMismatch
 	}
-	if sc.Tier != e.Policy.Tier.TierID {
+	if sc.Tier != e.policy.Tier.TierID {
 		return ErrTierMismatch
 	}
-	if sc.Bond < e.Policy.MinBondNoets {
+	if sc.Bond < e.policy.MinBondNoets {
 		return ErrInsufficientBond
 	}
-	if _, exists := e.Candidates[sc.MinerAddr]; exists {
+	if _, exists := e.candidates[sc.MinerAddr]; exists {
 		return ErrDuplicateCommitment
 	}
-	if err := e.Ledger.LockBond(sc.MinerAddr, sc.Bond); err != nil {
+	if err := e.ledger.LockBond(sc.MinerAddr, sc.Bond); err != nil {
 		return err
 	}
-	e.Candidates[sc.MinerAddr] = &CandidateRecord{
+	e.candidates[sc.MinerAddr] = &CandidateRecord{
 		Commitment: sc,
 		Status:     StatusCommitted,
 	}
-	e.CandidateOrder = append(e.CandidateOrder, sc.MinerAddr)
+	e.candidateOrder = append(e.candidateOrder, sc.MinerAddr)
 	return nil
 }
 
@@ -521,18 +521,18 @@ func ComputeCanonicalExamRoot(epoch uint64, futureBlockHash, canaryHash, fullHas
 // Stage 2: FinalizeFutureReality transitions Commit -> FutureReality -> Reveal by
 // locking the post-cutoff public reality exam and canary slice seeded by a future block hash.
 func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canaryExam, fullExam *evalvm.Exam) error {
-	if e.Stage != StageCommit {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
+	if e.stage != StageCommit {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
 	if futureBlockHash.IsZero() || canaryExam == nil || fullExam == nil || canaryExam.Steps() == 0 || fullExam.Steps() == 0 {
 		return ErrInvalidExam
 	}
-	e.Stage = StageFutureReality
-	e.FutureBlockHash = futureBlockHash
-	e.CanaryExam = canaryExam
-	e.FullExam = fullExam
-	e.ExamRoot = ComputeCanonicalExamRoot(e.Epoch, futureBlockHash, canaryExam.Hash(), fullExam.Hash())
-	e.Stage = StageReveal
+	e.stage = StageFutureReality
+	e.futureBlockHash = futureBlockHash
+	e.canaryExam = canaryExam
+	e.fullExam = fullExam
+	e.examRoot = ComputeCanonicalExamRoot(e.epoch, futureBlockHash, canaryExam.Hash(), fullExam.Hash())
+	e.stage = StageReveal
 	return nil
 }
 
@@ -541,19 +541,19 @@ func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canary
 // No reveals are accepted, 0 NOE is minted, and all committed bonds are
 // refunded in full at Stage 7 (Axiom 2: never fall back to static memorizable text).
 func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
-	if e.Stage != StageCommit {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
+	if e.stage != StageCommit {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
 	if futureBlockHash.IsZero() {
 		return ErrInvalidExam
 	}
-	e.Stage = StageFutureReality
-	e.FutureBlockHash = futureBlockHash
-	e.CanaryExam = nil
-	e.FullExam = nil
-	e.ExamRoot = ncrypto.Hash{}
-	e.NoExamStagnant = true
-	e.Stage = StageReveal
+	e.stage = StageFutureReality
+	e.futureBlockHash = futureBlockHash
+	e.canaryExam = nil
+	e.fullExam = nil
+	e.examRoot = ncrypto.Hash{}
+	e.noExamStagnant = true
+	e.stage = StageReveal
 	return nil
 }
 
@@ -561,23 +561,23 @@ func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
 // (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
 // Any attempt to copy/front-run another miner's revealed brain fails cryptographically.
 func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
-	if e.NoExamStagnant {
+	if e.noExamStagnant {
 		return ErrNoExamInEpoch
 	}
-	if e.Stage != StageReveal {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageReveal)
+	if e.stage != StageReveal {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageReveal)
 	}
 	if err := VerifyRevealSignature(sub); err != nil {
 		return err
 	}
-	if sub.Epoch != e.Epoch {
+	if sub.Epoch != e.epoch {
 		return ErrEpochMismatch
 	}
-	if sub.Tier != e.Policy.Tier.TierID {
+	if sub.Tier != e.policy.Tier.TierID {
 		return ErrTierMismatch
 	}
 
-	rec, exists := e.Candidates[sub.MinerAddr]
+	rec, exists := e.candidates[sub.MinerAddr]
 	if !exists {
 		return ErrNoMatchingCommitment
 	}
@@ -597,8 +597,8 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 		return ErrPlagiarismDetected
 	}
 
-	if e.DAStore != nil {
-		manifest, stats, err := e.DAStore.PutBrain(sub.Brain)
+	if e.daStore != nil {
+		manifest, stats, err := e.daStore.PutBrain(sub.Brain)
 		if err != nil {
 			return err
 		}
@@ -615,33 +615,33 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 // the fast deterministic Canary slice, immediately slashing non-revealers, invalid
 // VM submissions, falsified canary claims, and garbage/spam models.
 func (e *EpochEngine) RunCanaryScreening() error {
-	if e.Stage != StageReveal {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageReveal)
+	if e.stage != StageReveal {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageReveal)
 	}
-	e.Stage = StageCanary
-	if e.NoExamStagnant {
-		e.Stage = StageDeterministicEval
+	e.stage = StageCanary
+	if e.noExamStagnant {
+		e.stage = StageDeterministicEval
 		return nil
 	}
 
-	baseCanary, err := evalvm.Evaluate(e.Baseline, e.CanaryExam, e.Policy.Tier)
+	baseCanary, err := evalvm.Evaluate(e.baseline, e.canaryExam, e.policy.Tier)
 	if err != nil {
 		return fmt.Errorf("protocol: baseline canary eval failed: %w", err)
 	}
-	e.BaselineCanaryLoss = baseCanary.LossInt64
+	e.baselineCanaryLoss = baseCanary.LossInt64
 
-	for _, addr := range e.CandidateOrder {
-		rec := e.Candidates[addr]
+	for _, addr := range e.candidateOrder {
+		rec := e.candidates[addr]
 		if rec.Reveal == nil {
 			// Griefing penalty for committing without revealing
-			penalty := (rec.Commitment.Bond * e.Policy.NonRevealPenaltyBps) / BasisPoints
-			burned, _, err := e.Ledger.SlashBond(addr, penalty, nil)
+			penalty := (rec.Commitment.Bond * e.policy.NonRevealPenaltyBps) / BasisPoints
+			burned, _, err := e.ledger.SlashBond(addr, penalty, nil)
 			if err != nil {
 				return err
 			}
 			remainder := rec.Commitment.Bond - penalty
 			if remainder > 0 {
-				if err := e.Ledger.UnlockBond(addr, remainder); err != nil {
+				if err := e.ledger.UnlockBond(addr, remainder); err != nil {
 					return err
 				}
 			}
@@ -650,19 +650,19 @@ func (e *EpochEngine) RunCanaryScreening() error {
 			rec.BondSlashed = penalty
 			rec.BondBurned = burned
 			rec.BondReturned = remainder
-			e.TotalBurnedEpoch += burned
+			e.totalBurnedEpoch += burned
 			continue
 		}
 
 		// LOCAL DAS SELF-CHECK STUB (v0.9 / storage.DASModeLocalSelfCheck):
 		// Because v0.9 TxReveal carries the full Brain inline and SubmitReveal just
-		// inserted it into e.DAStore, this local audit validates 4 KiB Merkle proof
+		// inserted it into e.daStore, this local audit validates 4 KiB Merkle proof
 		// plumbing only (StatusDataWithholdingSlash is unreachable in live v0.9
 		// consensus). True network P2P anti-withholding DAS ships in Phase C (SPEC-006).
-		if e.DAStore != nil && rec.Manifest != nil {
-			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.FutureBlockHash[:], addr[:])
-			if err := storage.RunDASAudit(e.DAStore, rec.Manifest, dasSeed, e.DASSamples); err != nil {
-				burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+		if e.daStore != nil && rec.Manifest != nil {
+			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.futureBlockHash[:], addr[:])
+			if err := storage.RunDASAudit(e.daStore, rec.Manifest, dasSeed, e.daSamples); err != nil {
+				burned, _, serr := e.ledger.SlashBond(addr, rec.Commitment.Bond, nil)
 				if serr != nil {
 					return serr
 				}
@@ -670,14 +670,14 @@ func (e *EpochEngine) RunCanaryScreening() error {
 				rec.Reason = fmt.Sprintf("Merkle DAS audit failed: %v", err)
 				rec.BondSlashed = rec.Commitment.Bond
 				rec.BondBurned = burned
-				e.TotalBurnedEpoch += burned
+				e.totalBurnedEpoch += burned
 				continue
 			}
 		}
 
-		res, evalErr := evalvm.Evaluate(rec.Reveal.Brain, e.CanaryExam, e.Policy.Tier)
+		res, evalErr := evalvm.Evaluate(rec.Reveal.Brain, e.canaryExam, e.policy.Tier)
 		if evalErr != nil {
-			burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			burned, _, serr := e.ledger.SlashBond(addr, rec.Commitment.Bond, nil)
 			if serr != nil {
 				return serr
 			}
@@ -685,13 +685,13 @@ func (e *EpochEngine) RunCanaryScreening() error {
 			rec.Reason = fmt.Sprintf("SPEC-001 VM limit/validity failure: %v", evalErr)
 			rec.BondSlashed = rec.Commitment.Bond
 			rec.BondBurned = burned
-			e.TotalBurnedEpoch += burned
+			e.totalBurnedEpoch += burned
 			continue
 		}
 		rec.ActualCanaryLoss = res.LossInt64
 
 		if res.LossInt64 != rec.Reveal.ClaimedCanaryLoss {
-			burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+			burned, _, serr := e.ledger.SlashBond(addr, rec.Commitment.Bond, nil)
 			if serr != nil {
 				return serr
 			}
@@ -699,28 +699,28 @@ func (e *EpochEngine) RunCanaryScreening() error {
 			rec.Reason = fmt.Sprintf("falsified canary loss: claimed %d != actual %d", rec.Reveal.ClaimedCanaryLoss, res.LossInt64)
 			rec.BondSlashed = rec.Commitment.Bond
 			rec.BondBurned = burned
-			e.TotalBurnedEpoch += burned
+			e.totalBurnedEpoch += burned
 			continue
 		}
 
-		if res.LossInt64 > e.BaselineCanaryLoss+e.Policy.CanarySpamMarginMicroNats {
-			burned, _, serr := e.Ledger.SlashBond(addr, rec.Commitment.Bond, nil)
+		if res.LossInt64 > e.baselineCanaryLoss+e.policy.CanarySpamMarginMicroNats {
+			burned, _, serr := e.ledger.SlashBond(addr, rec.Commitment.Bond, nil)
 			if serr != nil {
 				return serr
 			}
 			rec.Status = StatusCanarySlash
 			rec.Reason = fmt.Sprintf("canary spam threshold exceeded: %d > baseline(%d)+margin(%d)",
-				res.LossInt64, e.BaselineCanaryLoss, e.Policy.CanarySpamMarginMicroNats)
+				res.LossInt64, e.baselineCanaryLoss, e.policy.CanarySpamMarginMicroNats)
 			rec.BondSlashed = rec.Commitment.Bond
 			rec.BondBurned = burned
-			e.TotalBurnedEpoch += burned
+			e.totalBurnedEpoch += burned
 			continue
 		}
 
 		rec.Status = StatusPassedCanary
 	}
 
-	e.Stage = StageDeterministicEval
+	e.stage = StageDeterministicEval
 	return nil
 }
 
@@ -728,56 +728,56 @@ func (e *EpochEngine) RunCanaryScreening() error {
 // exam and optimistically ranks canary-passing candidates by claimed Loss_int64.
 // Only candidates claiming deltaL >= DeltaL_min qualify for ProvisionalWinner.
 func (e *EpochEngine) RunDeterministicRanking() error {
-	if e.Stage != StageDeterministicEval {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageDeterministicEval)
+	if e.stage != StageDeterministicEval {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageDeterministicEval)
 	}
-	if e.NoExamStagnant {
-		e.RankedSurvivors = nil
-		e.ProvisionalIndex = -1
-		e.Stage = StageBisectionChallenge
+	if e.noExamStagnant {
+		e.rankedSurvivors = nil
+		e.provisionalIndex = -1
+		e.stage = StageBisectionChallenge
 		return nil
 	}
 
-	baseFull, err := evalvm.Evaluate(e.Baseline, e.FullExam, e.Policy.Tier)
+	baseFull, err := evalvm.Evaluate(e.baseline, e.fullExam, e.policy.Tier)
 	if err != nil {
 		return fmt.Errorf("protocol: baseline full eval failed: %w", err)
 	}
-	e.BaselineFullLoss = baseFull.LossInt64
-	e.BaselineFullStepLosses = baseFull.StepLosses
-	e.BaselineFullBatchTotals = baseFull.BatchTotalsMicroNats
+	e.baselineFullLoss = baseFull.LossInt64
+	e.baselineFullStepLosses = baseFull.StepLosses
+	e.baselineFullBatchTotals = baseFull.BatchTotalsMicroNats
 
 	var survivors []ncrypto.Address
-	for _, addr := range e.CandidateOrder {
-		if e.Candidates[addr].Status == StatusPassedCanary {
+	for _, addr := range e.candidateOrder {
+		if e.candidates[addr].Status == StatusPassedCanary {
 			survivors = append(survivors, addr)
 		}
 	}
 
 	sort.Slice(survivors, func(i, j int) bool {
-		ri := e.Candidates[survivors[i]]
-		rj := e.Candidates[survivors[j]]
+		ri := e.candidates[survivors[i]]
+		rj := e.candidates[survivors[j]]
 		if ri.Reveal.ClaimedFullLoss != rj.Reveal.ClaimedFullLoss {
 			return ri.Reveal.ClaimedFullLoss < rj.Reveal.ClaimedFullLoss
 		}
 		return bytes.Compare(ri.Commitment.Commitment[:], rj.Commitment.Commitment[:]) < 0
 	})
 
-	e.RankedSurvivors = survivors
+	e.rankedSurvivors = survivors
 	e.selectNextProvisionalWinner(0)
-	e.Stage = StageBisectionChallenge
+	e.stage = StageBisectionChallenge
 	return nil
 }
 
 func (e *EpochEngine) selectNextProvisionalWinner(startIdx int) {
-	e.ProvisionalIndex = -1
-	for i := startIdx; i < len(e.RankedSurvivors); i++ {
-		rec := e.Candidates[e.RankedSurvivors[i]]
+	e.provisionalIndex = -1
+	for i := startIdx; i < len(e.rankedSurvivors); i++ {
+		rec := e.candidates[e.rankedSurvivors[i]]
 		if rec.Status != StatusPassedCanary {
 			continue
 		}
-		rQ16, err := ComputeLogRelativeGainQ16(e.BaselineFullLoss, rec.Reveal.ClaimedFullLoss)
-		if err == nil && rQ16 >= e.Policy.RMinQ16 {
-			e.ProvisionalIndex = i
+		rQ16, err := ComputeLogRelativeGainQ16(e.baselineFullLoss, rec.Reveal.ClaimedFullLoss)
+		if err == nil && rQ16 >= e.policy.RMinQ16 {
+			e.provisionalIndex = i
 			return
 		}
 	}
@@ -785,18 +785,18 @@ func (e *EpochEngine) selectNextProvisionalWinner(startIdx int) {
 
 // ProvisionalWinner returns the current provisional winner record, or nil if none.
 func (e *EpochEngine) ProvisionalWinner() *CandidateRecord {
-	if e.ProvisionalIndex < 0 || e.ProvisionalIndex >= len(e.RankedSurvivors) {
+	if e.provisionalIndex < 0 || e.provisionalIndex >= len(e.rankedSurvivors) {
 		return nil
 	}
-	return e.Candidates[e.RankedSurvivors[e.ProvisionalIndex]]
+	return e.candidates[e.rankedSurvivors[e.provisionalIndex]]
 }
 
 // Stage 6: ChallengeProvisionalWinner executes an O(log T) interactive bisection
 // fraud proof between the provisional winner and a bonded challenger, resolving the
 // dispute with a single O(1) SPEC-001 step execution.
 func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*BisectionResult, error) {
-	if e.Stage != StageBisectionChallenge {
-		return nil, fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageBisectionChallenge)
+	if e.stage != StageBisectionChallenge {
+		return nil, fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageBisectionChallenge)
 	}
 
 	winner := e.ProvisionalWinner()
@@ -804,12 +804,12 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 		return nil, ErrNoProvisionalWinner
 	}
 
-	if err := e.Ledger.LockBond(challenger.Address, e.Policy.ChallengeBondNoets); err != nil {
+	if err := e.ledger.LockBond(challenger.Address, e.policy.ChallengeBondNoets); err != nil {
 		return nil, err
 	}
 
 	// Honest verifier computes true step checkpoints off-chain for bisection queries
-	trueEval, err := evalvm.Evaluate(winner.Reveal.Brain, e.FullExam, e.Policy.Tier)
+	trueEval, err := evalvm.Evaluate(winner.Reveal.Brain, e.fullExam, e.policy.Tier)
 	if err != nil {
 		return nil, err
 	}
@@ -840,11 +840,11 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 	}
 
 	// On-chain O(1) judge executes ONLY disputedStep from agreed pre-state snapshot
-	snap, err := evalvm.CaptureStepSnapshot(winner.Reveal.Brain, e.FullExam, e.Policy.Tier, disputedStep)
+	snap, err := evalvm.CaptureStepSnapshot(winner.Reveal.Brain, e.fullExam, e.policy.Tier, disputedStep)
 	if err != nil {
 		return nil, err
 	}
-	_, verifiedCheckpoint, verifiedRunning, err := evalvm.VerifySingleStep(winner.Reveal.Brain, e.Policy.Tier, snap)
+	_, verifiedCheckpoint, verifiedRunning, err := evalvm.VerifySingleStep(winner.Reveal.Brain, e.policy.Tier, snap)
 	if err != nil {
 		return nil, err
 	}
@@ -882,10 +882,10 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 
 	if claimantDishonest {
 		// Return challenger's bond and slash dishonest claimant (50% burn, 50% to challenger)
-		if err := e.Ledger.UnlockBond(challenger.Address, e.Policy.ChallengeBondNoets); err != nil {
+		if err := e.ledger.UnlockBond(challenger.Address, e.policy.ChallengeBondNoets); err != nil {
 			return nil, err
 		}
-		burned, rewarded, err := e.Ledger.SlashBond(winner.Commitment.MinerAddr, winner.Commitment.Bond, &challenger.Address)
+		burned, rewarded, err := e.ledger.SlashBond(winner.Commitment.MinerAddr, winner.Commitment.Bond, &challenger.Address)
 		if err != nil {
 			return nil, err
 		}
@@ -893,30 +893,30 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 		winner.Reason = details
 		winner.BondSlashed = winner.Commitment.Bond
 		winner.BondBurned = burned
-		e.TotalBurnedEpoch += burned
+		e.totalBurnedEpoch += burned
 
 		res.SlashedAmount = winner.Commitment.Bond
 		res.BurnedAmount = burned
 		res.ChallengerRewarded = rewarded
 
 		// Promote next-best surviving candidate meeting DeltaL_min
-		e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+		e.selectNextProvisionalWinner(e.provisionalIndex + 1)
 	} else {
 		// False challenge: slash challenger's bond (50% burn, 50% to honest claimant)
 		claimantAddr := winner.Commitment.MinerAddr
-		burned, rewarded, err := e.Ledger.SlashBond(challenger.Address, e.Policy.ChallengeBondNoets, &claimantAddr)
+		burned, rewarded, err := e.ledger.SlashBond(challenger.Address, e.policy.ChallengeBondNoets, &claimantAddr)
 		if err != nil {
 			return nil, err
 		}
-		e.TotalBurnedEpoch += burned
+		e.totalBurnedEpoch += burned
 
-		res.SlashedAmount = e.Policy.ChallengeBondNoets
+		res.SlashedAmount = e.policy.ChallengeBondNoets
 		res.BurnedAmount = burned
 		res.ChallengerRewarded = 0
 		_ = rewarded
 	}
 
-	e.Challenges = append(e.Challenges, res)
+	e.challenges = append(e.challenges, res)
 	return &res, nil
 }
 
@@ -925,26 +925,26 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 //     mints NOE reward, returns bond, and ratchets Baseline = Winner.Brain.
 //   - If no breakthrough occurred: mints 0 NOE, retains Baseline, and returns all honest bonds.
 func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
-	if e.Stage != StageBisectionChallenge {
-		return nil, fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageBisectionChallenge)
+	if e.stage != StageBisectionChallenge {
+		return nil, fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageBisectionChallenge)
 	}
-	e.Stage = StageRatchetAndMint
+	e.stage = StageRatchetAndMint
 
 	summary := &EpochSummary{
-		Epoch:              e.Epoch,
-		TierName:           e.Policy.Tier.Name,
-		BaselineBeforeName: e.Baseline.Name,
-		BaselineAfterName:  e.Baseline.Name,
-		BaselineFullLoss:   e.BaselineFullLoss,
-		BaselineCanaryLoss: e.BaselineCanaryLoss,
-		Challenges:         append([]BisectionResult(nil), e.Challenges...),
+		Epoch:              e.epoch,
+		TierName:           e.policy.Tier.Name,
+		BaselineBeforeName: e.baseline.Name,
+		BaselineAfterName:  e.baseline.Name,
+		BaselineFullLoss:   e.baselineFullLoss,
+		BaselineCanaryLoss: e.baselineCanaryLoss,
+		Challenges:         append([]BisectionResult(nil), e.challenges...),
 	}
 
-	if e.NoExamStagnant {
-		for _, addr := range e.CandidateOrder {
-			rec := e.Candidates[addr]
+	if e.noExamStagnant {
+		for _, addr := range e.candidateOrder {
+			rec := e.candidates[addr]
 			if rec.Commitment.Bond > 0 {
-				if err := e.Ledger.UnlockBond(addr, rec.Commitment.Bond); err != nil {
+				if err := e.ledger.UnlockBond(addr, rec.Commitment.Bond); err != nil {
 					return nil, err
 				}
 				rec.BondReturned = rec.Commitment.Bond
@@ -952,9 +952,9 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 			rec.Status = StatusHonestRunnerUp
 			rec.Reason = "stagnant epoch (no exam issued; bond refunded in full)"
 		}
-		summary.TotalBurnedInEpoch = e.TotalBurnedEpoch
-		e.Summary = summary
-		e.Stage = StageFinalized
+		summary.TotalBurnedInEpoch = e.totalBurnedEpoch
+		e.summary = summary
+		e.stage = StageFinalized
 		return summary, nil
 	}
 
@@ -967,19 +967,19 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 	var verifiedWinnerEval *evalvm.EvalResult
 	var verifiedWinnerRQ16 int64
 	for winner != nil {
-		trueEval, evalErr := evalvm.Evaluate(winner.Reveal.Brain, e.FullExam, e.Policy.Tier)
+		trueEval, evalErr := evalvm.Evaluate(winner.Reveal.Brain, e.fullExam, e.policy.Tier)
 		if evalErr != nil ||
 			trueEval.LossInt64 != winner.Reveal.ClaimedFullLoss ||
 			trueEval.TraceRoot != winner.Reveal.ClaimedTraceRoot {
 			addr := winner.Commitment.MinerAddr
 			if winner.Commitment.Bond > 0 {
-				burned, _, serr := e.Ledger.SlashBond(addr, winner.Commitment.Bond, nil)
+				burned, _, serr := e.ledger.SlashBond(addr, winner.Commitment.Bond, nil)
 				if serr != nil {
 					return nil, serr
 				}
 				winner.BondSlashed = winner.Commitment.Bond
 				winner.BondBurned = burned
-				e.TotalBurnedEpoch += burned
+				e.totalBurnedEpoch += burned
 			}
 			winner.Status = StatusFraudSlash
 			if evalErr != nil {
@@ -989,39 +989,39 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 					winner.Reveal.ClaimedFullLoss, winner.Reveal.ClaimedTraceRoot.Short(),
 					trueEval.LossInt64, trueEval.TraceRoot.Short())
 			}
-			e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+			e.selectNextProvisionalWinner(e.provisionalIndex + 1)
 			winner = e.ProvisionalWinner()
 			continue
 		}
 
 		// SPEC-005 §3 Condition 2: log-relative gain r_q16 >= r_min_q16
-		rQ16, rErr := ComputeLogRelativeGainQ16(e.BaselineFullLoss, trueEval.LossInt64)
-		if rErr != nil || rQ16 < e.Policy.RMinQ16 {
-			winner.Reason = fmt.Sprintf("below minimum log-relative gain: r_q16=%d < r_min_q16=%d", rQ16, e.Policy.RMinQ16)
-			e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+		rQ16, rErr := ComputeLogRelativeGainQ16(e.baselineFullLoss, trueEval.LossInt64)
+		if rErr != nil || rQ16 < e.policy.RMinQ16 {
+			winner.Reason = fmt.Sprintf("below minimum log-relative gain: r_q16=%d < r_min_q16=%d", rQ16, e.policy.RMinQ16)
+			e.selectNextProvisionalWinner(e.provisionalIndex + 1)
 			winner = e.ProvisionalWinner()
 			continue
 		}
 
 		// SPEC-005 §3 Condition 3: paired batch-means statistical significance (mean - Z*se >= 0)
-		if e.Policy.SignificanceMinBatches > 0 {
-			batchSize := e.Policy.SignificanceBatchBytes
+		if e.policy.SignificanceMinBatches > 0 {
+			batchSize := e.policy.SignificanceBatchBytes
 			if batchSize <= 0 {
 				batchSize = SignificanceBatchBytes
 			}
 			var baseBatches, candBatches []int64
 			if batchSize == evalvm.DefaultBatchBytes {
-				baseBatches = e.BaselineFullBatchTotals
+				baseBatches = e.baselineFullBatchTotals
 				candBatches = trueEval.BatchTotalsMicroNats
 			} else {
-				baseBatches = evalvm.BatchTotals(e.BaselineFullStepLosses, batchSize)
+				baseBatches = evalvm.BatchTotals(e.baselineFullStepLosses, batchSize)
 				candBatches = evalvm.BatchTotals(trueEval.StepLosses, batchSize)
 			}
-			sig := CheckBatchSignificance(baseBatches, candBatches, e.Policy.SignificanceMinBatches, e.Policy.SignificanceZ)
+			sig := CheckBatchSignificance(baseBatches, candBatches, e.policy.SignificanceMinBatches, e.policy.SignificanceZ)
 			if !sig.Passed {
 				winner.Reason = fmt.Sprintf("failed batch-means significance gate: batches=%d mean=%d se=%d z=%d",
-					sig.Batches, sig.Mean, sig.StdErr, e.Policy.SignificanceZ)
-				e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+					sig.Batches, sig.Mean, sig.StdErr, e.policy.SignificanceZ)
+				e.selectNextProvisionalWinner(e.provisionalIndex + 1)
 				winner = e.ProvisionalWinner()
 				continue
 			}
@@ -1033,16 +1033,16 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 	}
 	if winner != nil && verifiedWinnerEval != nil {
 		// Reward math strictly uses consensus-recomputed verifiedWinnerEval.LossInt64 -> verifiedWinnerRQ16.
-		deltaL := e.BaselineFullLoss - verifiedWinnerEval.LossInt64
+		deltaL := e.baselineFullLoss - verifiedWinnerEval.LossInt64
 		reward := ComputeEpochReward(
-			e.Ledger.RemainingReserve(),
-			e.Policy.Tier.TierID,
+			e.ledger.RemainingReserve(),
+			e.policy.Tier.TierID,
 			verifiedWinnerRQ16,
 		)
 
 		addr := winner.Commitment.MinerAddr
-		e.Ledger.Mint(addr, reward)
-		if err := e.Ledger.UnlockBond(addr, winner.Commitment.Bond); err != nil {
+		e.ledger.Mint(addr, reward)
+		if err := e.ledger.UnlockBond(addr, winner.Commitment.Bond); err != nil {
 			return nil, err
 		}
 
@@ -1051,9 +1051,9 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		winner.BondReturned = winner.Commitment.Bond
 
 		// Irreversible Open-Source Ratchet: M_t <- M*
-		e.Baseline = winner.Reveal.Brain
+		e.baseline = winner.Reveal.Brain
 		if winner.Manifest != nil {
-			e.BaselineManifest = winner.Manifest
+			e.baselineManifest = winner.Manifest
 		}
 
 		summary.Breakthrough = true
@@ -1064,17 +1064,17 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		summary.WinnerRQ16 = verifiedWinnerRQ16
 		summary.SignificancePassed = true
 		summary.MintedNoets = reward
-		summary.BaselineAfterName = e.Baseline.Name
+		summary.BaselineAfterName = e.baseline.Name
 		summary.Ratcheted = true
 	}
 
 	// Return bonds to all other honest canary-passing miners, tally dedup savings,
 	// and collect fraudulent free-slot (bond == 0) addresses for cooldown enforcement.
-	for _, addr := range e.CandidateOrder {
-		rec := e.Candidates[addr]
+	for _, addr := range e.candidateOrder {
+		rec := e.candidates[addr]
 		summary.DedupSavedBytes += rec.DedupSavedBytes
 		if rec.Status == StatusPassedCanary {
-			if err := e.Ledger.UnlockBond(addr, rec.Commitment.Bond); err != nil {
+			if err := e.ledger.UnlockBond(addr, rec.Commitment.Bond); err != nil {
 				return nil, err
 			}
 			rec.Status = StatusHonestRunnerUp
@@ -1091,14 +1091,14 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 
 	// Reclaim all losing/spam tensor chunks immediately at epoch end, keeping ONLY
 	// chunks pinned by the active winning baseline manifest.
-	if !e.SkipGC && e.DAStore != nil && e.BaselineManifest != nil {
-		reclaimedChunks, reclaimedBytes := e.DAStore.GarbageCollect([]*storage.BrainManifest{e.BaselineManifest})
+	if !e.skipGC && e.daStore != nil && e.baselineManifest != nil {
+		reclaimedChunks, reclaimedBytes := e.daStore.GarbageCollect([]*storage.BrainManifest{e.baselineManifest})
 		summary.GCReclaimedChunks = reclaimedChunks
 		summary.GCReclaimedBytes = reclaimedBytes
 	}
 
-	summary.TotalBurnedInEpoch = e.TotalBurnedEpoch
-	e.Summary = summary
-	e.Stage = StageFinalized
+	summary.TotalBurnedInEpoch = e.totalBurnedEpoch
+	e.summary = summary
+	e.stage = StageFinalized
 	return summary, nil
 }

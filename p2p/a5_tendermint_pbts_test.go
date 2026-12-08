@@ -134,7 +134,7 @@ func makeSignedProposal(t *testing.T, kp *ncrypto.KeyPair, genHash ncrypto.Hash,
 func TestA5TendermintSafetyNoConflictingCommits(t *testing.T) {
 	const t0 int64 = 1_800_000_000
 	cl := newA5Cluster(t, "a5-safety", ledger.DefaultTestnetSchedule(), t0, false, true)
-	genHash := cl.nodes[0].Chain.Blocks[0].Hash()
+	genHash := cl.nodes[0].Chain.GenesisHash()
 	prop0Val := cl.vs.ProposerForRound(1, 0, genHash)
 	prop0KP := cl.kpByAddr[prop0Val.Address]
 	prop0Node := cl.nodeByAddr[prop0Val.Address]
@@ -197,7 +197,7 @@ func TestA5TendermintSafetyNoConflictingCommits(t *testing.T) {
 	for _, h := range honest {
 		h.chainMu.RLock()
 		if h.Chain.Height() >= 1 {
-			bh := h.Chain.Blocks[1].Hash()
+			bh := h.Chain.BlocksSnapshot()[1].Hash()
 			if committedHash.IsZero() {
 				committedHash = bh
 			} else if committedHash != bh {
@@ -231,9 +231,9 @@ func TestA5TendermintSafetyNoConflictingCommits(t *testing.T) {
 		return true
 	}, "all 3 honest validators converged safely on height 1")
 
-	ref := honest[0].Chain.Blocks[1].Hash()
+	ref := honest[0].Chain.BlocksSnapshot()[1].Hash()
 	for _, h := range honest[1:] {
-		if got := h.Chain.Blocks[1].Hash(); got != ref {
+		if got := h.Chain.BlocksSnapshot()[1].Hash(); got != ref {
 			t.Fatalf("SAFETY VIOLATION after Round 1: %s committed %s != %s", h.ID, got.Short(), ref.Short())
 		}
 	}
@@ -252,7 +252,7 @@ func TestA5TendermintSafetyNoConflictingCommits(t *testing.T) {
 func TestA5TendermintLivenessAfterLockedProposerCrash(t *testing.T) {
 	const t0 int64 = 1_800_000_000
 	cl := newA5Cluster(t, "a5-lock-crash", ledger.DefaultTestnetSchedule(), t0, false, true)
-	genHash := cl.nodes[0].Chain.Blocks[0].Hash()
+	genHash := cl.nodes[0].Chain.GenesisHash()
 
 	prop0Val := cl.vs.ProposerForRound(1, 0, genHash)
 	prop0KP := cl.kpByAddr[prop0Val.Address]
@@ -400,7 +400,7 @@ func TestA5TendermintLivenessAfterLockedProposerCrash(t *testing.T) {
 func TestA5TendermintPOLUnlockOverridesStaleLock(t *testing.T) {
 	const t0 int64 = 1_800_000_000
 	cl := newA5Cluster(t, "a5-pol-unlock", ledger.DefaultTestnetSchedule(), t0, false, true)
-	genHash := cl.nodes[0].Chain.Blocks[0].Hash()
+	genHash := cl.nodes[0].Chain.GenesisHash()
 
 	prop0KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 0, genHash).Address]
 	prop1KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 1, genHash).Address]
@@ -474,12 +474,12 @@ func TestA5TendermintPOLUnlockOverridesStaleLock(t *testing.T) {
 		pc, _ := ledger.SignPrecommit(cl.kps[i], genHash, 1, 2, cand1.Hash())
 		victim.processBFTVote(nil, MsgPrecommit, BFTVoteMsg{Height: 1, Round: 2, VoteType: ledger.VoteTypeCommit, BlockHash: cand1.Hash(), Vote: pc})
 	}
-	if victim.Height() != 1 || victim.Chain.Blocks[1].Hash() != cand1.Hash() {
+	if victim.Height() != 1 || victim.Chain.BlocksSnapshot()[1].Hash() != cand1.Hash() {
 		t.Fatalf("victim failed to finalize POL-unlocked block B_1: height=%d", victim.Height())
 	}
-	if victim.Chain.Blocks[1].QC.Round != 2 || victim.Chain.Blocks[1].Header.Round != 1 {
+	if victim.Chain.BlocksSnapshot()[1].QC.Round != 2 || victim.Chain.BlocksSnapshot()[1].Header.Round != 1 {
 		t.Fatalf("expected Header.Round=1 QC.Round=2, got header=%d qc=%d",
-			victim.Chain.Blocks[1].Header.Round, victim.Chain.Blocks[1].QC.Round)
+			victim.Chain.BlocksSnapshot()[1].Header.Round, victim.Chain.BlocksSnapshot()[1].QC.Round)
 	}
 	if err := victim.Chain.VerifyChain(); err != nil {
 		t.Fatalf("VerifyChain failed after POL unlock commit: %v", err)
@@ -494,7 +494,7 @@ func TestA5TendermintPOLUnlockOverridesStaleLock(t *testing.T) {
 func TestA5AdversarialFakePOLRejected(t *testing.T) {
 	const t0 int64 = 1_800_000_000
 	cl := newA5Cluster(t, "a5-fake-pol", ledger.DefaultTestnetSchedule(), t0, false, true)
-	genHash := cl.nodes[0].Chain.Blocks[0].Hash()
+	genHash := cl.nodes[0].Chain.GenesisHash()
 
 	prop0KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 0, genHash).Address]
 	prop1KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 1, genHash).Address]
@@ -707,7 +707,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	//  - Trying a timestamp >= ts[H_commit] + 43,200 fails PBTS on all honest validators!
 	cl.simNow.Add(1)
 	tip7 := cl.nodes[0].Chain.Tip().Hash()
-	hCommitTs := cl.nodes[0].Chain.Blocks[2].Header.TimestampUnix
+	hCommitTs := cl.nodes[0].Chain.BlocksSnapshot()[2].Header.TimestampUnix
 	p8 := cl.vs.ProposerForHeight(8, tip7)
 	p8Node := cl.nodeByAddr[p8.Address]
 

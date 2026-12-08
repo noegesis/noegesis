@@ -39,10 +39,10 @@ func TestZeroPremineTestnetAndMainnet(t *testing.T) {
 		if len(n.AccountAddrs) != 0 {
 			t.Fatalf("%s must not seed demo accounts, got %d", name, len(n.AccountAddrs))
 		}
-		if got := n.Chain.Ledger.TotalGenesis; got != 0 {
+		if got := n.Chain.TotalGenesis(); got != 0 {
 			t.Fatalf("%s TotalGenesis must be 0, got %d", name, got)
 		}
-		if got := n.Chain.Ledger.CirculatingSupply(); got != 0 {
+		if got := n.Chain.CirculatingSupply(); got != 0 {
 			t.Fatalf("%s CirculatingSupply must be 0, got %d", name, got)
 		}
 	}
@@ -50,11 +50,11 @@ func TestZeroPremineTestnetAndMainnet(t *testing.T) {
 	if tn.Network.NetworkID == mn.Network.NetworkID {
 		t.Fatalf("testnet and mainnet NetworkID must differ")
 	}
-	if tn.Chain.Blocks[0].Hash() == mn.Chain.Blocks[0].Hash() {
+	if tn.Chain.GenesisHash() == mn.Chain.GenesisHash() {
 		t.Fatalf("testnet and mainnet GenesisHash must differ")
 	}
-	if mn.Chain.Schedule.EpochDuration() != 10_080 {
-		t.Fatalf("mainnet epoch duration = %d, want 10080 (7 days)", mn.Chain.Schedule.EpochDuration())
+	if mn.Chain.Schedule().EpochDuration() != 10_080 {
+		t.Fatalf("mainnet epoch duration = %d, want 10080 (7 days)", mn.Chain.Schedule().EpochDuration())
 	}
 	if tn.CorpusRoot != mn.CorpusRoot {
 		t.Fatalf("canonical CWD-free corpus root mismatch between testnet and mainnet")
@@ -288,11 +288,11 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	}
 
 	// 5. Evaluate post-cutoff exam locally & submit client-signed TxReveal via POST /api/tx/submit
-	cRes, err := evalvm.Evaluate(brain, nodeA.CanaryExams[st0.Epoch], nodeA.Chain.Policy.Tier)
+	cRes, err := evalvm.Evaluate(brain, nodeA.CanaryExams[st0.Epoch], nodeA.Chain.Policy().Tier)
 	if err != nil {
 		t.Fatalf("local canary eval: %v", err)
 	}
-	fRes, err := evalvm.Evaluate(brain, nodeA.FullExams[st0.Epoch], nodeA.Chain.Policy.Tier)
+	fRes, err := evalvm.Evaluate(brain, nodeA.FullExams[st0.Epoch], nodeA.Chain.Policy().Tier)
 	if err != nil {
 		t.Fatalf("local full eval: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	if !st1.BootstrapOpen || st1.BootstrapDifficulty != st0.BootstrapDifficulty+2 || st1.FreeSlotsMax != 8 {
 		t.Fatalf("expected Epoch 2 adaptive free-entry difficulty=%d max=8, got %+v", st0.BootstrapDifficulty+2, st1)
 	}
-	user1Bal := nodeA.Chain.Ledger.Balances[user1KP.Address]
+	user1Bal := nodeA.Chain.BalanceOf(user1KP.Address)
 	if user1Bal == 0 {
 		t.Fatalf("expected User #1 to receive minted NOE, got 0")
 	}
@@ -392,7 +392,7 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	nodeB.mu.RLock()
 	bHeight := nodeB.Chain.Height()
 	bTip := nodeB.Chain.Tip().Hash()
-	bBal := nodeB.Chain.Ledger.Balances[user1KP.Address]
+	bBal := nodeB.Chain.BalanceOf(user1KP.Address)
 	nodeB.mu.RUnlock()
 	nodeA.mu.RLock()
 	aHeight := nodeA.Chain.Height()
@@ -421,7 +421,7 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 		t.Fatalf("cold replay mismatch: h=%d tip=%s != want tip=%s",
 			nodeAReplay.Chain.Height(), nodeAReplay.Chain.Tip().Hash().Hex()[:16], wantTip.Hex()[:16])
 	}
-	if nodeAReplay.Chain.Ledger.Balances[user1KP.Address] != user1Bal {
+	if nodeAReplay.Chain.BalanceOf(user1KP.Address) != user1Bal {
 		t.Fatalf("cold replay User #1 balance mismatch")
 	}
 	t.Logf("ZERO-PREMINE TESTNET E2E VERIFIED: User #1 (%s) minted %.4f NOE from 0.0000 NOE; bootstrap auto-retired; P2P + WAL bit-exact!",

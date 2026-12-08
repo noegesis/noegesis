@@ -33,8 +33,8 @@ func TestFreeSlotFraudCooldownEnforcedAndCommitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainA.BootstrapDifficultyBits = 4
-	chainB.BootstrapDifficultyBits = 4
+	chainA.bootstrapDifficultyBits = 4
+	chainB.bootstrapDifficultyBits = 4
 
 	exam := makeA8ExamPayload()
 	canaryExam := &evalvm.Exam{Name: exam.Name + "-canary", Tokens: exam.CanaryTokens}
@@ -103,11 +103,11 @@ func TestFreeSlotFraudCooldownEnforcedAndCommitted(t *testing.T) {
 	}
 
 	// Verify liar minted 0 NOE and is now banned through Epoch 1 + 8 = 9 on both chains.
-	if chainA.Ledger.TotalMinted != 0 {
-		t.Fatalf("fraudulent free-slot miner minted %d NOE", chainA.Ledger.TotalMinted)
+	if chainA.TotalMinted() != 0 {
+		t.Fatalf("fraudulent free-slot miner minted %d NOE", chainA.TotalMinted())
 	}
 	wantBanUntil := uint64(1) + protocol.FreeSlotFraudCooldownEpochs
-	if got := chainA.FreeSlotBanUntilEpoch[liar.Address]; got != wantBanUntil {
+	if got := chainA.freeSlotBanUntilEpoch[liar.Address]; got != wantBanUntil {
 		t.Fatalf("FreeSlotBanUntilEpoch = %d, want %d", got, wantBanUntil)
 	}
 	if chainA.ComputeStateRoot() != chainB.ComputeStateRoot() {

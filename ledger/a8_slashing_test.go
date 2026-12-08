@@ -94,7 +94,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 
 	// Block 2: normal BFT block; simultaneously, Byzantine v2 double-signs two
 	// conflicting headers at height 2!
-	sched2 := chainA.Validators.ProposerForHeight(2, chainA.Tip().Hash())
+	sched2 := chainA.validators.ProposerForHeight(2, chainA.Tip().Hash())
 	blk2, err := chainA.ProduceBFTBlock(kpByAddr[sched2.Address], kps, 1770000002)
 	if err != nil {
 		t.Fatalf("block 2: %v", err)
@@ -104,7 +104,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 
 	// Construct conflicting header B at height 2 and have v2 sign both!
-	genesisHash := chainA.Blocks[0].Hash()
+	genesisHash := chainA.blocks[0].Hash()
 	hdrA := blk2.Header
 	hdrB := blk2.Header
 	hdrB.TimestampUnix++ // distinct block hash at same height 2
@@ -157,7 +157,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	if err := chainA.SubmitTx(unstakeV2); err != nil {
 		t.Fatal(err)
 	}
-	sched3 := chainA.Validators.ProposerForHeight(3, chainA.Tip().Hash())
+	sched3 := chainA.validators.ProposerForHeight(3, chainA.Tip().Hash())
 	blk3, err := chainA.ProduceBFTBlock(kpByAddr[sched3.Address], kps, 1770000003)
 	if err != nil {
 		t.Fatalf("block 3: %v", err)
@@ -166,16 +166,16 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 		t.Fatalf("chainB block 3: %v", err)
 	}
 	// v2's voting power is immediately revoked, yet 100 NOE remains locked in UnbondingQueue!
-	if chainA.Validators.HasValidator(v2.Address) {
+	if chainA.validators.HasValidator(v2.Address) {
 		t.Fatalf("v2 voting power must be revoked immediately on unstake")
 	}
-	if chainA.Ledger.LockedBonds[v2.Address] != 100*protocol.NoetsPerNOE {
-		t.Fatalf("v2 unstaked 100 NOE must stay locked during unbonding, got %d", chainA.Ledger.LockedBonds[v2.Address])
+	if chainA.LockedBondOf(v2.Address) != 100*protocol.NoetsPerNOE {
+		t.Fatalf("v2 unstaked 100 NOE must stay locked during unbonding, got %d", chainA.LockedBondOf(v2.Address))
 	}
 
 	// Block 4: Honest reporter submits TxEquivocationEvidence for v2's height-2 double-sign!
-	burnedBefore := chainA.Ledger.TotalBurned
-	reporterBalBefore := chainA.Ledger.Balances[reporter.Address]
+	burnedBefore := chainA.TotalBurned()
+	reporterBalBefore := chainA.BalanceOf(reporter.Address)
 	evTx, err := NewEquivocationEvidenceTx(reporter, validEvidence, fee, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 		t.Fatal(err)
 	}
 	activeSigners := []*ncrypto.KeyPair{v0, v1}
-	sched4 := chainA.Validators.ProposerForHeight(4, chainA.Tip().Hash())
+	sched4 := chainA.validators.ProposerForHeight(4, chainA.Tip().Hash())
 	blk4, err := chainA.ProduceBFTBlock(kpByAddr[sched4.Address], activeSigners, 1770000004)
 	if err != nil {
 		t.Fatalf("block 4: %v", err)
@@ -194,18 +194,18 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 
 	// Verify 100% of v2's unbonding 100 NOE was slashed: 90 NOE burned + 10 NOE to reporter!
-	if chainA.Ledger.LockedBonds[v2.Address] != 0 || len(chainA.UnbondingQueue) != 0 {
+	if chainA.LockedBondOf(v2.Address) != 0 || len(chainA.unbondingQueue) != 0 {
 		t.Fatalf("v2 unbonding stake must be completely slashed, locked=%d queue=%+v",
-			chainA.Ledger.LockedBonds[v2.Address], chainA.UnbondingQueue)
+			chainA.LockedBondOf(v2.Address), chainA.unbondingQueue)
 	}
 	wantReporterBal := reporterBalBefore - fee + 10*protocol.NoetsPerNOE
-	if chainA.Ledger.Balances[reporter.Address] != wantReporterBal {
+	if chainA.BalanceOf(reporter.Address) != wantReporterBal {
 		t.Fatalf("reporter balance = %d, want %d (10 NOE slash reward - fee)",
-			chainA.Ledger.Balances[reporter.Address], wantReporterBal)
+			chainA.BalanceOf(reporter.Address), wantReporterBal)
 	}
 	wantBurnDelta := 90*protocol.NoetsPerNOE + (fee*FeeBurnBps)/protocol.BasisPoints
-	if chainA.Ledger.TotalBurned-burnedBefore != wantBurnDelta {
-		t.Fatalf("burned delta = %d, want %d", chainA.Ledger.TotalBurned-burnedBefore, wantBurnDelta)
+	if chainA.TotalBurned()-burnedBefore != wantBurnDelta {
+		t.Fatalf("burned delta = %d, want %d", chainA.TotalBurned()-burnedBefore, wantBurnDelta)
 	}
 	if chainA.ComputeStateRoot() != chainB.ComputeStateRoot() {
 		t.Fatalf("follower state root mismatch after equivocation slash")
@@ -219,7 +219,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	if err := chainA.SubmitTx(dupEvTx); err != nil {
 		t.Fatal(err)
 	}
-	sched5 := chainA.Validators.ProposerForHeight(5, chainA.Tip().Hash())
+	sched5 := chainA.validators.ProposerForHeight(5, chainA.Tip().Hash())
 	blk5, err := chainA.ProduceBFTBlock(kpByAddr[sched5.Address], activeSigners, 1770000005)
 	if err != nil {
 		t.Fatalf("block 5: %v", err)
@@ -240,20 +240,20 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	if err := chainA.SubmitTx(unstakeV1); err != nil {
 		t.Fatal(err)
 	}
-	v1BalBeforeUnlock := chainA.Ledger.Balances[v1.Address]
+	v1BalBeforeUnlock := chainA.BalanceOf(v1.Address)
 	var v1FeeEarned uint64
 	for h := uint64(6); h <= 16; h++ {
 		signers := []*ncrypto.KeyPair{v0}
 		if h == 6 {
 			signers = activeSigners // v1 is still in committee until after block 6
 		}
-		sched := chainA.Validators.ProposerForHeight(h, chainA.Tip().Hash())
+		sched := chainA.validators.ProposerForHeight(h, chainA.Tip().Hash())
 		if h == 6 && sched.Address == v1.Address {
 			v1FeeEarned += fee - (fee*FeeBurnBps)/protocol.BasisPoints
 		}
 		var blk *Block
-		ep := chainA.ActiveEpoch.Epoch
-		_, _, hExam, _, _ := chainA.Schedule.Bounds(ep)
+		ep := chainA.ActiveEpochNumber()
+		_, _, hExam, _, _ := chainA.schedule.Bounds(ep)
 		if h == hExam+1 {
 			blk, err = chainA.ProduceBFTBlockWithExam(kpByAddr[sched.Address], signers, int64(1770000000+h), makeA8ExamPayload())
 		} else {
@@ -266,17 +266,17 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 			t.Fatalf("chainB block %d: %v", h, err)
 		}
 		if h < 16 {
-			if chainA.Ledger.LockedBonds[v1.Address] != 100*protocol.NoetsPerNOE {
+			if chainA.LockedBondOf(v1.Address) != 100*protocol.NoetsPerNOE {
 				t.Fatalf("height %d < 16: v1 unbonding stake unlocked early!", h)
 			}
 		} else {
-			if chainA.Ledger.LockedBonds[v1.Address] != 0 {
+			if chainA.LockedBondOf(v1.Address) != 0 {
 				t.Fatalf("height 16: v1 unbonding stake should have matured and unlocked")
 			}
 			wantV1Bal := v1BalBeforeUnlock - fee + v1FeeEarned + 100*protocol.NoetsPerNOE
-			if chainA.Ledger.Balances[v1.Address] != wantV1Bal {
+			if chainA.BalanceOf(v1.Address) != wantV1Bal {
 				t.Fatalf("height 16: v1 liquid balance mismatch after unlock: got %d, want %d",
-					chainA.Ledger.Balances[v1.Address], wantV1Bal)
+					chainA.BalanceOf(v1.Address), wantV1Bal)
 			}
 		}
 	}
@@ -363,7 +363,7 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	}
 
 	// Block 2: committee is {v0, v1}.
-	sched2 := chain.Validators.ProposerForHeight(2, chain.Tip().Hash())
+	sched2 := chain.validators.ProposerForHeight(2, chain.Tip().Hash())
 	blk2, err := chain.ProduceBFTBlock(kpByAddr[sched2.Address], []*ncrypto.KeyPair{v0, v1}, 1770000002)
 	if err != nil {
 		t.Fatalf("block 2: %v", err)
@@ -377,12 +377,12 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	if err := chain.SubmitTx(lateStake); err != nil {
 		t.Fatal(err)
 	}
-	sched3 := chain.Validators.ProposerForHeight(3, chain.Tip().Hash())
+	sched3 := chain.validators.ProposerForHeight(3, chain.Tip().Hash())
 	if _, err := chain.ProduceBFTBlock(kpByAddr[sched3.Address], []*ncrypto.KeyPair{v0, v1}, 1770000003); err != nil {
 		t.Fatalf("block 3: %v", err)
 	}
 
-	genesisHash := chain.Blocks[0].Hash()
+	genesisHash := chain.blocks[0].Hash()
 	hdrA := blk2.Header
 	hdrB := blk2.Header
 	hdrB.TimestampUnix++
@@ -411,7 +411,7 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, hCommit, hExam, hReveal, hFinal := chain.Schedule.Bounds(chain.ActiveEpoch.Epoch)
+	_, hCommit, hExam, hReveal, hFinal := chain.schedule.Bounds(chain.ActiveEpochNumber())
 	dry := chain.CloneForProposal()
 	if err := dry.applyTx(crossNetTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); !errors.Is(err, ErrInvalidEvidence) {
 		t.Fatalf("cross-network equivocation evidence must fail with ErrInvalidEvidence, got %v", err)
@@ -536,8 +536,8 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	if err := dry.applyTx(prevoteEvTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); err != nil {
 		t.Fatalf("same-round prevote equivocation must slash offender, got %v", err)
 	}
-	if dry.ValidatorStakes[v1.Address] != 0 {
-		t.Fatalf("prevote equivocation offender stake not slashed to 0: got %d", dry.ValidatorStakes[v1.Address])
+	if dry.validatorStakes[v1.Address] != 0 {
+		t.Fatalf("prevote equivocation offender stake not slashed to 0: got %d", dry.validatorStakes[v1.Address])
 	}
 
 	// Attack 6 (Wire v8): Proposal & Prevote signatures MUST bind GenesisHash (cross-network replay rejected).
@@ -545,14 +545,14 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProposal(chain.Validators, genesisHash, 4, 1, 0, hdrA.Hash(), v1.Address, propSigForeign); err == nil {
+	if _, err := VerifyProposal(chain.validators, genesisHash, 4, 1, 0, hdrA.Hash(), v1.Address, propSigForeign); err == nil {
 		t.Fatalf("cross-network proposal signature must be rejected")
 	}
 	propSigValid, err := SignProposal(v1, genesisHash, 4, 1, 0, hdrA.Hash())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProposal(chain.Validators, genesisHash, 4, 1, 0, hdrA.Hash(), v1.Address, propSigValid); err != nil {
+	if _, err := VerifyProposal(chain.validators, genesisHash, 4, 1, 0, hdrA.Hash(), v1.Address, propSigValid); err != nil {
 		t.Fatalf("valid genesis-bound proposal rejected: %v", err)
 	}
 }

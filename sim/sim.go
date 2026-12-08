@@ -186,7 +186,8 @@ func RunFullScenario() (*SimulationReport, error) {
 	if err := ep1.RunCanaryScreening(); err != nil {
 		return nil, err
 	}
-	report.SpamSlashed = ep1.Candidates[miners["Spammer"].Address].Status == protocol.StatusCanarySlash
+	st, _ := ep1.CandidateStatus(miners["Spammer"].Address)
+	report.SpamSlashed = st == protocol.StatusCanarySlash
 
 	// Stage 5: Deterministic Ranking
 	if err := ep1.RunDeterministicRanking(); err != nil {
@@ -209,7 +210,7 @@ func RunFullScenario() (*SimulationReport, error) {
 		return nil, err
 	}
 	report.Epochs = append(report.Epochs, sum1)
-	currentBaseline = ep1.Baseline
+	currentBaseline = ep1.Baseline()
 
 	// =========================================================================
 	// EPOCH 2: Architectural Evolution (Carol's Recurrent Gated M2 beats M1)
@@ -266,7 +267,7 @@ func RunFullScenario() (*SimulationReport, error) {
 		return nil, err
 	}
 	report.Epochs = append(report.Epochs, sum2)
-	currentBaseline = ep2.Baseline
+	currentBaseline = ep2.Baseline()
 
 	// =========================================================================
 	// EPOCH 3: Stagnation (No Breakthrough => Strictly 0 NOE Minted + Deflation)
@@ -358,9 +359,9 @@ func (r *SimulationReport) FormatSummary() string {
 	}
 
 	sb.WriteString(fmt.Sprintf("Ledger Totals: Genesis=%.2f NOE | TotalMinted=%.4f NOE | TotalBurned=%.4f NOE | Circulating=%.4f NOE\n",
-		float64(r.Ledger.TotalGenesis)/float64(protocol.NoetsPerNOE),
-		float64(r.Ledger.TotalMinted)/float64(protocol.NoetsPerNOE),
-		float64(r.Ledger.TotalBurned)/float64(protocol.NoetsPerNOE),
+		float64(r.Ledger.TotalGenesis())/float64(protocol.NoetsPerNOE),
+		float64(r.Ledger.TotalMinted())/float64(protocol.NoetsPerNOE),
+		float64(r.Ledger.TotalBurned())/float64(protocol.NoetsPerNOE),
 		float64(r.Ledger.CirculatingSupply())/float64(protocol.NoetsPerNOE)))
 	sb.WriteString("Conservation Invariant: OK\n")
 	return sb.String()

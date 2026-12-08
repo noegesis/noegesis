@@ -38,8 +38,8 @@ type SynapsePulse struct {
 func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	n.mu.RLock()
 
-	ep := n.Chain.ActiveEpoch.Epoch
-	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule.Bounds(ep)
+	ep := n.Chain.ActiveEpochNumber()
+	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule().Bounds(ep)
 	latestGen := n.Lineage[len(n.Lineage)-1]
 	verified := n.Chain.VerifyHeaders() == nil
 
@@ -53,7 +53,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		clientVer = st.LocalClient
 	}
 
-	reqBits, remSlots, _ := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(n.Chain.BootstrapDifficultyBits)
+	reqBits, remSlots, _ := n.Chain.ActiveEpochRequiredFreeEntryDifficulty()
 	peers := n.PeerCount()
 	status := StatusResponse{
 		Network:             n.Network.Mode,
@@ -61,9 +61,9 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		ZeroPremine:         n.Network.ZeroPremine,
 		BootstrapOpen:       remSlots > 0,
 		BootstrapDifficulty: reqBits,
-		FreeSlotsUsed:       n.Chain.ActiveEpoch.FreeSlotsUsed,
+		FreeSlotsUsed:       n.Chain.ActiveEpochFreeSlotsUsed(),
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
-		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
+		GenesisHash:         n.Chain.GenesisHash().Hex(),
 		GenesisAnchor:       n.GenesisAnchor,
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
@@ -72,13 +72,13 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		Height:              n.Chain.Height(),
 		TipHash:             n.Chain.Tip().Hash().Hex(),
 		Epoch:               ep,
-		Stage:               n.Chain.ActiveEpoch.Stage.String(),
+		Stage:               n.Chain.ActiveEpochStage().String(),
 		HStart:              hStart,
 		HCommit:             hCommit,
 		HExam:               hExam,
 		HReveal:             hReveal,
 		HFinal:              hFinal,
-		MempoolCount:        len(n.Chain.Mempool),
+		MempoolCount:        n.Chain.MempoolCount(),
 		Generation:          latestGen.Generation,
 		BaselineName:        latestGen.Name,
 		BaselineBitsPerByte: latestGen.BitsPerByte,
@@ -87,10 +87,10 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		BaselineMemoryKiB:   latestGen.MemoryKiB,
 		BaselineArchHash:    latestGen.ArchHash,
 		BaselineWeightRoot:  latestGen.WeightRoot,
-		CirculatingNOE:      noetsToNOE(n.Chain.Ledger.CirculatingSupply()),
-		TotalMintedNOE:      noetsToNOE(n.Chain.Ledger.TotalMinted),
-		TotalBurnedNOE:      noetsToNOE(n.Chain.Ledger.TotalBurned),
-		RemainingReserveNOE: noetsToNOE(n.Chain.Ledger.RemainingReserve()),
+		CirculatingNOE:      noetsToNOE(n.Chain.CirculatingSupply()),
+		TotalMintedNOE:      noetsToNOE(n.Chain.TotalMinted()),
+		TotalBurnedNOE:      noetsToNOE(n.Chain.TotalBurned()),
+		RemainingReserveNOE: noetsToNOE(n.Chain.RemainingReserve()),
 		StorageChunks:       n.Store.ChunkCount(),
 		StorageBytes:        n.Store.TotalBytes(),
 		// Intentionally omit DataDir, P2PAddr, and KnownPeers in public Synapse Pulses
@@ -100,10 +100,10 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	}
 
 	// Cortex (BFT Validator Committee) telemetry
-	vs := n.Chain.Validators
+	vs := n.Chain.Validators()
 	bftActive := vs != nil
 	if vs == nil {
-		vs = n.Chain.StakedValidators
+		vs = n.Chain.StakedValidators()
 	}
 	var vals []map[string]any
 	var totalPower, quorumPower uint64
@@ -117,7 +117,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 			if totalPower > 0 {
 				pct = 100.0 * float64(v.VotingPower) / float64(totalPower)
 			}
-			onChain := n.Chain.ValidatorStakes[v.Address]
+			onChain := n.Chain.ValidatorStakeOf(v.Address)
 			src := "genesis_bootstrap_weight"
 			if onChain > 0 {
 				src = "onchain_stake"
@@ -134,26 +134,26 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	}
 	validatorsObj := map[string]any{
 		"bft_active":             bftActive,
-		"dynamic_bft_enabled":    n.Chain.AutoSyncValidators,
+		"dynamic_bft_enabled":    n.Chain.AutoSyncValidators(),
 		"validator_count":        len(vals),
 		"total_stake_noe":        noetsToNOE(totalPower),
 		"quorum_power":           quorumPower,
 		"min_validator_stake":    noetsToNOE(ledger.MinValidatorStakeNoets),
 		"fee_burn_bps":           ledger.FeeBurnBps,
 		"fee_proposer_share_bps": 10000 - ledger.FeeBurnBps,
-		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees),
+		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees()),
 		"next_proposer":          nextProp,
 		"validators":             vals,
 	}
 
 	// Recent blocks (newest first, max 12)
 	start := 0
-	if len(n.Chain.Blocks) > 12 {
-		start = len(n.Chain.Blocks) - 12
+	if n.Chain.BlockCount() > 12 {
+		start = n.Chain.BlockCount() - 12
 	}
-	blocks := make([]map[string]any, 0, len(n.Chain.Blocks)-start)
-	for i := len(n.Chain.Blocks) - 1; i >= start; i-- {
-		b := n.Chain.Blocks[i]
+	blocks := make([]map[string]any, 0, n.Chain.BlockCount()-start)
+	for i := n.Chain.BlockCount() - 1; i >= start; i-- {
+		b := n.Chain.BlocksSnapshot()[i]
 		qcVotes := 0
 		if b.QC != nil {
 			qcVotes = len(b.QC.Votes)
@@ -176,7 +176,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	// Storage & DAS stats
 	var totalDedupSaved, totalGCBytes uint64
 	var totalGCChunks int
-	for _, s := range n.Chain.EpochHistory {
+	for _, s := range n.Chain.EpochHistorySnapshot() {
 		totalDedupSaved += s.DedupSavedBytes
 		totalGCBytes += s.GCReclaimedBytes
 		totalGCChunks += s.GCReclaimedChunks
@@ -187,13 +187,13 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		"total_dedup_saved":  totalDedupSaved,
 		"total_gc_chunks":    totalGCChunks,
 		"total_gc_bytes":     totalGCBytes,
-		"das_samples_per_ep": n.Chain.DASSamples,
+		"das_samples_per_ep": n.Chain.DASSamples(),
 	}
 
 	lineage := make([]BrainGeneration, len(n.Lineage))
 	copy(lineage, n.Lineage)
-	epochs := make([]*protocol.EpochSummary, len(n.Chain.EpochHistory))
-	copy(epochs, n.Chain.EpochHistory)
+	epochs := make([]*protocol.EpochSummary, len(n.Chain.EpochHistorySnapshot()))
+	copy(epochs, n.Chain.EpochHistorySnapshot())
 
 	bounties := []bountyDTO{}
 
@@ -204,7 +204,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 
 	// Layer 1 multi-source RealityBundle provenance (latest sealed epoch, honoring Axiom 2).
 	var examBundleObj map[string]any
-	activeExamLocked := n.Chain.ActiveEpoch.FutureBlockHash.IsZero()
+	activeExamLocked := n.Chain.ActiveEpochFutureBlockHash().IsZero()
 	if b, ok := n.ExamBundles[ep]; ok && b != nil {
 		examBundleObj = buildExamBundlePulseDTO(b, false, hExam)
 	} else {
@@ -224,14 +224,14 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	// Capture deterministic Layer 2 seed (active epoch once H_exam is sealed, else latest finalized H_exam).
 	formalEp := ep
 	formalHExam := hExam
-	formalSeed := n.Chain.ActiveEpoch.FutureBlockHash
+	formalSeed := n.Chain.ActiveEpochFutureBlockHash()
 	if formalSeed.IsZero() && ep > 1 {
 		for prevEp := ep - 1; prevEp >= 1; prevEp-- {
-			_, _, prevHExam, _, _ := n.Chain.Schedule.Bounds(prevEp)
-			if int(prevHExam) < len(n.Chain.Blocks) {
+			_, _, prevHExam, _, _ := n.Chain.Schedule().Bounds(prevEp)
+			if int(prevHExam) < n.Chain.BlockCount() {
 				formalEp = prevEp
 				formalHExam = prevHExam
-				formalSeed = n.Chain.Blocks[prevHExam].Hash()
+				formalSeed = n.Chain.BlocksSnapshot()[prevHExam].Hash()
 				break
 			}
 		}

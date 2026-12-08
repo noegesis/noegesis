@@ -104,20 +104,20 @@ func VerifyGenesisTicket(t GenesisTicket, difficultyBits uint8) bool {
 // in this epoch. Difficulty scales exponentially (+1 bit = 2x work per slot
 // consumed in the same epoch) and hard-caps at MaxFreeEntrySlotsPerEpoch.
 func (e *EpochEngine) RequiredFreeEntryDifficulty(baseBits uint8) (reqBits uint8, remaining int, err error) {
-	if e.FreeSlotsUsed >= MaxFreeEntrySlotsPerEpoch {
+	if e.freeSlotsUsed >= MaxFreeEntrySlotsPerEpoch {
 		return 0, 0, ErrFreeSlotsExhausted
 	}
 	if baseBits == 0 {
 		return 0, 0, ErrInvalidGenesisTicket
 	}
-	total := uint16(baseBits) + uint16(e.FreeSlotsUsed)
-	if e.Ledger.CirculatingSupply() >= GenesisBootstrapThresholdNoets {
+	total := uint16(baseBits) + uint16(e.freeSlotsUsed)
+	if e.ledger.CirculatingSupply() >= GenesisBootstrapThresholdNoets {
 		total += uint16(PostGenesisFreeDifficultyStep)
 	}
 	if total > 255 {
 		total = 255
 	}
-	return uint8(total), MaxFreeEntrySlotsPerEpoch - e.FreeSlotsUsed, nil
+	return uint8(total), MaxFreeEntrySlotsPerEpoch - e.freeSlotsUsed, nil
 }
 
 // SubmitBootstrapCommitment admits a zero-NOE-bond commitment gated by a
@@ -125,8 +125,8 @@ func (e *EpochEngine) RequiredFreeEntryDifficulty(baseBits uint8) (reqBits uint8
 // adaptive-difficulty free-entry quota (max MaxFreeEntrySlotsPerEpoch slots,
 // exponentially doubling work per slot used in the same epoch).
 func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ticket GenesisTicket, baseDifficultyBits uint8) error {
-	if e.Stage != StageCommit {
-		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
+	if e.stage != StageCommit {
+		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
 	reqBits, _, err := e.RequiredFreeEntryDifficulty(baseDifficultyBits)
 	if err != nil {
@@ -135,13 +135,13 @@ func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ti
 	if err := ncrypto.VerifySignedCommitment(sc); err != nil {
 		return err
 	}
-	if sc.Epoch != e.Epoch {
+	if sc.Epoch != e.epoch {
 		return ErrEpochMismatch
 	}
-	if sc.Tier != e.Policy.Tier.TierID {
+	if sc.Tier != e.policy.Tier.TierID {
 		return ErrTierMismatch
 	}
-	if _, exists := e.Candidates[sc.MinerAddr]; exists {
+	if _, exists := e.candidates[sc.MinerAddr]; exists {
 		return ErrDuplicateCommitment
 	}
 	if ticket.MinerAddr != sc.MinerAddr || ticket.Epoch != sc.Epoch || ticket.Tier != sc.Tier || ticket.CommitHash != sc.Commitment {
@@ -151,15 +151,15 @@ func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ti
 		return ErrInvalidGenesisTicket
 	}
 	if sc.Bond > 0 {
-		if err := e.Ledger.LockBond(sc.MinerAddr, sc.Bond); err != nil {
+		if err := e.ledger.LockBond(sc.MinerAddr, sc.Bond); err != nil {
 			return err
 		}
 	}
-	e.Candidates[sc.MinerAddr] = &CandidateRecord{
+	e.candidates[sc.MinerAddr] = &CandidateRecord{
 		Commitment: sc,
 		Status:     StatusCommitted,
 	}
-	e.CandidateOrder = append(e.CandidateOrder, sc.MinerAddr)
-	e.FreeSlotsUsed++
+	e.candidateOrder = append(e.candidateOrder, sc.MinerAddr)
+	e.freeSlotsUsed++
 	return nil
 }

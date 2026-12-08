@@ -24,9 +24,9 @@ func TestDiskPersistenceCrashRestartRecovery(t *testing.T) {
 	wantTip := n1.Chain.Tip().Hash()
 	wantState := n1.Chain.Tip().Header.StateRoot
 	wantGen := len(n1.Lineage) - 1
-	wantArch := n1.Chain.ActiveEpoch.Baseline.ArchHash()
-	wantWRoot := n1.Chain.ActiveEpoch.Baseline.WeightRoot()
-	wantMinted := n1.Chain.Ledger.TotalMinted
+	wantArch := n1.Chain.ActiveEpochBaseline().ArchHash()
+	wantWRoot := n1.Chain.ActiveEpochBaseline().WeightRoot()
+	wantMinted := n1.Chain.TotalMinted()
 	_ = n1.Close()
 
 	// Verify blocks.log and exported open-source .noe files exist on disk
@@ -55,11 +55,11 @@ func TestDiskPersistenceCrashRestartRecovery(t *testing.T) {
 	if len(n2.Lineage)-1 != wantGen {
 		t.Fatalf("restarted Generation mismatch: got %d, want %d", len(n2.Lineage)-1, wantGen)
 	}
-	if n2.Chain.ActiveEpoch.Baseline.ArchHash() != wantArch || n2.Chain.ActiveEpoch.Baseline.WeightRoot() != wantWRoot {
+	if n2.Chain.ActiveEpochBaseline().ArchHash() != wantArch || n2.Chain.ActiveEpochBaseline().WeightRoot() != wantWRoot {
 		t.Fatalf("restarted baseline brain hashes mismatch")
 	}
-	if n2.Chain.Ledger.TotalMinted != wantMinted {
-		t.Fatalf("restarted TotalMinted mismatch: got %d, want %d", n2.Chain.Ledger.TotalMinted, wantMinted)
+	if n2.Chain.TotalMinted() != wantMinted {
+		t.Fatalf("restarted TotalMinted mismatch: got %d, want %d", n2.Chain.TotalMinted(), wantMinted)
 	}
 	if err := n2.Chain.VerifyChain(); err != nil {
 		t.Fatalf("restarted VerifyChain failed: %v", err)

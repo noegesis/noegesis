@@ -44,17 +44,17 @@ func TestFullClosedLoopSimulation(t *testing.T) {
 		t.Fatalf("expected Mallory forged claim to be slashed via O(log T) bisection challenge")
 	}
 	// Eve started with 1000 NOE; her non-reveal in Epoch 1 lost 50 NOE and her copy of M1 in Epoch 2 earned 0 NOE
-	eveBal := report.Ledger.Balances[report.Miners["Eve"].Address]
+	eveBal := report.Ledger.BalanceOf(report.Miners["Eve"].Address)
 	if eveBal >= 1_000*protocol.NoetsPerNOE {
 		t.Fatalf("plagiarist Eve must earn zero and lose non-reveal griefing penalty, got bal=%d", eveBal)
 	}
 	// Spammer lost 100 NOE in Epoch 1 and 100 NOE in Epoch 3
-	spamBal := report.Ledger.Balances[report.Miners["Spammer"].Address]
+	spamBal := report.Ledger.BalanceOf(report.Miners["Spammer"].Address)
 	if spamBal != 800*protocol.NoetsPerNOE {
 		t.Fatalf("expected Spammer balance 800 NOE after 2 Canary slashes, got %d noets", spamBal)
 	}
 	// VerifierBob earned 50% of Mallory's slashed 100 NOE bond = +50 NOE
-	bobBal := report.Ledger.Balances[report.Miners["VerifierBob"].Address]
+	bobBal := report.Ledger.BalanceOf(report.Miners["VerifierBob"].Address)
 	if bobBal != 1_050*protocol.NoetsPerNOE {
 		t.Fatalf("expected VerifierBob balance 1050 NOE (+50 NOE fraud bounty), got %d noets", bobBal)
 	}

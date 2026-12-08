@@ -322,7 +322,7 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	b2, _ := ValidatorKeyFromSeed("boot-2")
 	b3, _ := ValidatorKeyFromSeed("boot-3")
 	signers := []*ncrypto.KeyPair{b1, b2, b3}
-	sched := dynNode.Chain.Validators.ProposerForHeight(1, dynNode.Chain.Tip().Hash())
+	sched := dynNode.Chain.Validators().ProposerForHeight(1, dynNode.Chain.Tip().Hash())
 	var propKP *ncrypto.KeyPair
 	for _, s := range signers {
 		if s.Address == sched.Address {
@@ -333,7 +333,7 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	if _, err := dynNode.Chain.ProduceBFTBlock(propKP, signers, 1770000100); err != nil {
 		t.Fatalf("ProduceBFTBlock with Alice stake tx: %v", err)
 	}
-	if got := len(dynNode.Chain.Validators.Validators); got != 4 {
+	if got := len(dynNode.Chain.Validators().Validators); got != 4 {
 		t.Fatalf("expected dynamic BFT committee to grow 3 -> 4 after Alice TxValidatorStake, got %d", got)
 	}
 }

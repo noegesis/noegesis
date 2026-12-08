@@ -409,12 +409,15 @@ func (s *CASStore) DeleteChunk(h ncrypto.Hash) {
 		return
 	}
 	delete(s.leafToContent, h)
+	stillReferenced := false
 	for _, other := range s.leafToContent {
 		if other.contentHash == bind.contentHash {
-			return
+			stillReferenced = true
 		}
 	}
-	delete(s.blobs, bind.contentHash)
+	if !stillReferenced {
+		delete(s.blobs, bind.contentHash)
+	}
 }
 
 func (s *CASStore) collectBlobSizes(seen map[ncrypto.Hash]uint64) {

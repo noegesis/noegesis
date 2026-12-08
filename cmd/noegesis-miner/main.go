@@ -213,7 +213,7 @@ func runMinerCLI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  ArchHash=%s WeightRoot=%s TraceRoot=%s\n\n",
 			cand.ArchHash().Short(), cand.WeightRoot().Short(), fRes.TraceRoot.Short())
 
-		baseline = eng.Baseline
+		baseline = eng.Baseline()
 	}
 
 	if *savePath != "" {

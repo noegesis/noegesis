@@ -311,12 +311,12 @@ func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
 	// Verify consensus BlockHeader.ExamRoot anchoring (Phase A2: canonical hash of Block[H_exam+1].ExamPayload):
 	//  - Heights 0..5 ([0, H_exam]): zero ExamRoot (pre-exam causal boundary)
 	//  - Heights 6..10 ([H_exam+1, H_final]): exact canonical ExamRoot anchored in every header!
-	wantHeaderExamRoot := nodeA.Chain.Blocks[6].Header.ExamRoot
+	wantHeaderExamRoot := nodeA.Chain.BlocksSnapshot()[6].Header.ExamRoot
 	if wantHeaderExamRoot.IsZero() {
 		nodeC.mu.RUnlock()
 		t.Fatalf("expected non-zero canonical Header.ExamRoot at height 6")
 	}
-	for _, blk := range nodeC.Chain.Blocks {
+	for _, blk := range nodeC.Chain.BlocksSnapshot() {
 		if blk.Header.Height <= 5 {
 			if !blk.Header.ExamRoot.IsZero() {
 				nodeC.mu.RUnlock()
@@ -469,7 +469,7 @@ func TestA3AdversarialArrowOfTimeRejectsPreHCommitArtifactsOnShortEpoch(t *testi
 	if b == nil {
 		t.Fatalf("expected live ExamBundle from strictly post-H_commit artifacts")
 	}
-	wantCutoff := nMixed.Chain.Blocks[3].Header.TimestampUnix
+	wantCutoff := nMixed.Chain.BlocksSnapshot()[3].Header.TimestampUnix
 	if b.CutoffUnix != wantCutoff {
 		t.Fatalf("bundle.CutoffUnix = %d, want Block[H_commit].TimestampUnix = %d", b.CutoffUnix, wantCutoff)
 	}
@@ -521,8 +521,8 @@ func TestA2OfflineReplayFromBlocksLogOnly(t *testing.T) {
 	wantHeight := n1.Chain.Height()
 	wantTip := n1.Chain.Tip().Hash()
 	wantState := n1.Chain.Tip().Header.StateRoot
-	wantExamRoot := n1.Chain.Blocks[6].Header.ExamRoot
-	if wantExamRoot.IsZero() || n1.Chain.Blocks[6].ExamPayload == nil {
+	wantExamRoot := n1.Chain.BlocksSnapshot()[6].Header.ExamRoot
+	if wantExamRoot.IsZero() || n1.Chain.BlocksSnapshot()[6].ExamPayload == nil {
 		t.Fatalf("expected non-zero ExamRoot and embedded ExamPayload in block 6")
 	}
 	n1.Close()
@@ -549,9 +549,9 @@ func TestA2OfflineReplayFromBlocksLogOnly(t *testing.T) {
 			n2.Chain.Height(), n2.Chain.Tip().Hash().Short(), n2.Chain.Tip().Header.StateRoot.Short(),
 			wantHeight, wantTip.Short(), wantState.Short())
 	}
-	if n2.Chain.Blocks[6].Header.ExamRoot != wantExamRoot {
+	if n2.Chain.BlocksSnapshot()[6].Header.ExamRoot != wantExamRoot {
 		t.Fatalf("offline replay ExamRoot mismatch: got %s, want %s",
-			n2.Chain.Blocks[6].Header.ExamRoot.Short(), wantExamRoot.Short())
+			n2.Chain.BlocksSnapshot()[6].Header.ExamRoot.Short(), wantExamRoot.Short())
 	}
 }
 
@@ -586,7 +586,7 @@ func TestP0_3InsufficientRealityFeedsStagnatesZeroMintAndRefundsBonds(t *testing
 
 	aliceKP := clientMustDemoKey(t, "Alice")
 	aliceAddr := aliceKP.Address
-	aliceBefore := dn.Chain.Ledger.Balances[aliceAddr]
+	aliceBefore := dn.Chain.BalanceOf(aliceAddr)
 	brain := miner.TrainByteUnigram("StagnantCand", dn.TrainCorpus, 1.0)
 	nonce := ncrypto.DomainHash("p0-3-nonce", []byte("ep1"))
 	clientSubmitCommit(t, dn, aliceKP, brain, nonce)
@@ -595,27 +595,27 @@ func TestP0_3InsufficientRealityFeedsStagnatesZeroMintAndRefundsBonds(t *testing
 	if _, err := dn.ProduceBlocks(10); err != nil {
 		t.Fatalf("ProduceBlocks(10): %v", err)
 	}
-	blk6 := dn.Chain.Blocks[6]
+	blk6 := dn.Chain.BlocksSnapshot()[6]
 	if blk6.ExamPayload != nil {
 		t.Fatalf("P0 #3 violated: fell back to static corpus ExamPayload at H_exam+1 when live feeds were empty!")
 	}
 	if !blk6.Header.ExamRoot.IsZero() {
 		t.Fatalf("expected zero ExamRoot on stagnant no-exam epoch, got %s", blk6.Header.ExamRoot.Short())
 	}
-	if dn.Chain.Ledger.TotalMinted != 0 {
-		t.Fatalf("expected 0 NOE minted on stagnant epoch, got %d", dn.Chain.Ledger.TotalMinted)
+	if dn.Chain.TotalMinted() != 0 {
+		t.Fatalf("expected 0 NOE minted on stagnant epoch, got %d", dn.Chain.TotalMinted())
 	}
-	if dn.Chain.Ledger.LockedBonds[aliceAddr] != 0 {
-		t.Fatalf("expected Alice's committed bond to be refunded in full, still locked=%d", dn.Chain.Ledger.LockedBonds[aliceAddr])
+	if dn.Chain.LockedBondOf(aliceAddr) != 0 {
+		t.Fatalf("expected Alice's committed bond to be refunded in full, still locked=%d", dn.Chain.LockedBondOf(aliceAddr))
 	}
-	if dn.Chain.Ledger.Balances[aliceAddr] != aliceBefore-DefaultBaseFee {
-		t.Fatalf("expected Alice balance=%d (only tx fee deducted), got %d", aliceBefore-DefaultBaseFee, dn.Chain.Ledger.Balances[aliceAddr])
+	if dn.Chain.BalanceOf(aliceAddr) != aliceBefore-DefaultBaseFee {
+		t.Fatalf("expected Alice balance=%d (only tx fee deducted), got %d", aliceBefore-DefaultBaseFee, dn.Chain.BalanceOf(aliceAddr))
 	}
-	if dn.Chain.ActiveEpoch.Epoch != 2 {
-		t.Fatalf("expected clean rotation to Epoch 2 after stagnant Epoch 1, got Epoch %d", dn.Chain.ActiveEpoch.Epoch)
+	if dn.Chain.ActiveEpochNumber() != 2 {
+		t.Fatalf("expected clean rotation to Epoch 2 after stagnant Epoch 1, got Epoch %d", dn.Chain.ActiveEpochNumber())
 	}
-	if len(dn.Chain.EpochHistory) != 1 || dn.Chain.EpochHistory[0].Ratcheted || dn.Chain.EpochHistory[0].MintedNoets != 0 {
-		t.Fatalf("unexpected stagnant Epoch 1 summary: %+v", dn.Chain.EpochHistory)
+	if len(dn.Chain.EpochHistorySnapshot()) != 1 || dn.Chain.EpochHistorySnapshot()[0].Ratcheted || dn.Chain.EpochHistorySnapshot()[0].MintedNoets != 0 {
+		t.Fatalf("unexpected stagnant Epoch 1 summary: %+v", dn.Chain.EpochHistorySnapshot())
 	}
 	if err := dn.Chain.VerifyChain(); err != nil {
 		t.Fatalf("VerifyChain after stagnant epoch failed: %v", err)

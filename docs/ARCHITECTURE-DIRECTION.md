@@ -143,7 +143,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 能力 | 状态 | 证据 / 备注 |
 |---|---|---|
 | SPEC-001/002 确定性 VM | 已实现+有测试 | `evalvm/`，golden vectors |
-| 共识不变量 AST 门禁 | 部分 | P0 #5：`ledger/invariants_test.go` 升级为 `go/types` 类型检查 + `filepath.WalkDir` 递归遍历 `ledger/`、`protocol/`、`evalvm/`（零豁免）并覆盖 `p2p/bft_*.go`；禁全部浮点/复数类型（含别名与 `math/big.Float`、`math/cmplx`）、`strconv.{Parse,Format,Append}Float`、`encoding/json` 解码入 `any`/`map[string]any`/`[]any`、`//go:linkname`、`fmt.{Print,Fprint}*` 与内置 `print`/`println`、`unsafe`、不变量 #4（map 遍历内早退或直接序列化/哈希，顺手修复 `evalvm/tokenizer.go` map 遍历定序）与不变量 #5；附 30 项对抗用例。`p2p/bft_*` 仅两处显式豁免：`bft_sign_state.go`（`os`/`path/filepath` 写 `priv_validator_state.json` WAL）与 `bft_consensus.go`（`time` 用于 PBTS 窗口与轮次超时，不入 `applyBlock`）。**验收 `1559724` 实测仍有 9 类绕过**：经未扫描包间接调用、`reflect`+`expvar.Float`、arm64 `.s` 读硬件时钟、方法值形式的 `json.Decode`、`log.Printf`、`hash/maphash`、map 遍历内 append/拼接、改名绕过不变量 #5 黑名单、`context.WithTimeout`；只看直接 import；`bft_consensus.go` 整文件豁免 `time`。根治方向：传递闭包导入白名单（默认拒绝）+ 禁 `.s`/cgo + 共识状态字段不导出（由编译器保证 #5） |
+| 共识不变量 AST 门禁 | 已实现+有测试 | P0 #5：`ledger/invariants_test.go` 升级为 `go list -deps -json` 传递闭包扫描（覆盖 `ledger/`、`protocol/`、`evalvm/` 及全部传递可达本地包 `crypto/`、`storage/`）+ 默认拒绝的标准库导入白名单（零外部依赖）；禁止共识包及 `p2p/` 出现 `.s`/`.c`/`cgo` 与 `import "C"`；禁止 `json.Unmarshal`/`(*json.Decoder).Decode` 方法值与空接口解码；不变量 #4 拦截 map 遍历内未立即排序的任意切片 `append` 与字符串 `+`/`+=` 拼接（并顺手修复 `ledger/chain.go` 与 `storage/store.go` 3 处）；`p2p/bft_consensus.go` 的 `time` 豁免收窄到显式函数白名单；不变量 #5 删掉函数名黑名单，改为不导出 `protocol.Ledger`、`protocol.EpochEngine` 与 `ledger.Chain` 全部可变共识状态字段（仅提供只读 getter，由 Go 编译器强制保证）；附全部 9 类审计绕过对抗回归测试 |
 | HF → .noe 编译 | 已实现+有测试 | `miner/hf_import.go` |
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |

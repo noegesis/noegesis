@@ -327,11 +327,11 @@ func (p *PeerNode) SetValidatorKey(kp *ncrypto.KeyPair) {
 // (validators must explicitly initialize the WAL before signing, P0 #2).
 func (p *PeerNode) SetSignStatePath(path string) error {
 	p.chainMu.RLock()
-	if len(p.Chain.Blocks) == 0 {
+	if p.Chain.BlockCount() == 0 {
 		p.chainMu.RUnlock()
 		return errors.New("p2p: chain has no genesis block")
 	}
-	genesisHash := p.Chain.Blocks[0].Hash()
+	genesisHash := p.Chain.GenesisHash()
 	nextH := p.Chain.Height() + 1
 	p.chainMu.RUnlock()
 
@@ -352,11 +352,11 @@ func (p *PeerNode) SetSignStatePath(path string) error {
 // skipThroughHeight > 0 skips that in-progress height before resuming signing.
 func (p *PeerNode) InitSignStatePath(path string, skipThroughHeight uint64) error {
 	p.chainMu.RLock()
-	if len(p.Chain.Blocks) == 0 {
+	if p.Chain.BlockCount() == 0 {
 		p.chainMu.RUnlock()
 		return errors.New("p2p: chain has no genesis block")
 	}
-	genesisHash := p.Chain.Blocks[0].Hash()
+	genesisHash := p.Chain.GenesisHash()
 	nextH := p.Chain.Height() + 1
 	p.chainMu.RUnlock()
 
@@ -775,11 +775,11 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 // if still in (height, round, StepPropose), cast MsgPrevote(nil) and enter StepPrevote.
 func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 	p.chainMu.RLock()
-	vs := p.Chain.Validators
+	vs := p.Chain.Validators()
 	curH := p.Chain.Height()
 	var genesisHash ncrypto.Hash
-	if len(p.Chain.Blocks) > 0 {
-		genesisHash = p.Chain.Blocks[0].Hash()
+	if p.Chain.BlockCount() > 0 {
+		genesisHash = p.Chain.GenesisHash()
 	}
 	p.chainMu.RUnlock()
 	if vs == nil || height != curH+1 {
@@ -816,11 +816,11 @@ func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 // if still in (height, round, StepPrevote), cast MsgPrecommit(nil) and enter StepPrecommit.
 func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 	p.chainMu.RLock()
-	vs := p.Chain.Validators
+	vs := p.Chain.Validators()
 	curH := p.Chain.Height()
 	var genesisHash ncrypto.Hash
-	if len(p.Chain.Blocks) > 0 {
-		genesisHash = p.Chain.Blocks[0].Hash()
+	if p.Chain.BlockCount() > 0 {
+		genesisHash = p.Chain.GenesisHash()
 	}
 	p.chainMu.RUnlock()
 	if vs == nil || height != curH+1 {
@@ -857,11 +857,11 @@ func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 // if still on (height, round), advance to round + 1 (StepPropose).
 func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
 	p.chainMu.RLock()
-	vs := p.Chain.Validators
+	vs := p.Chain.Validators()
 	curH := p.Chain.Height()
 	var genesisHash ncrypto.Hash
-	if len(p.Chain.Blocks) > 0 {
-		genesisHash = p.Chain.Blocks[0].Hash()
+	if p.Chain.BlockCount() > 0 {
+		genesisHash = p.Chain.GenesisHash()
 	}
 	p.chainMu.RUnlock()
 	if vs == nil || height != curH+1 {
@@ -902,8 +902,8 @@ func (p *PeerNode) BuildSignedProposalMsg(round uint32, validRound int64, blk *l
 	}
 	p.chainMu.RLock()
 	var genesisHash ncrypto.Hash
-	if len(p.Chain.Blocks) > 0 {
-		genesisHash = p.Chain.Blocks[0].Hash()
+	if p.Chain.BlockCount() > 0 {
+		genesisHash = p.Chain.GenesisHash()
 	}
 	p.chainMu.RUnlock()
 
@@ -961,14 +961,14 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	}
 
 	p.chainMu.RLock()
-	vs := p.Chain.Validators
+	vs := p.Chain.Validators()
 	if vs == nil {
 		p.chainMu.RUnlock()
 		return nil, ledger.ErrEmptyValidatorSet
 	}
 	nextH := p.Chain.Height() + 1
 	tipHash := p.Chain.Tip().Hash()
-	genesisHash := p.Chain.Blocks[0].Hash()
+	genesisHash := p.Chain.GenesisHash()
 	p.chainMu.RUnlock()
 
 	expectedProp := vs.ProposerForRound(nextH, round, tipHash)
@@ -1004,12 +1004,12 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	if cand == nil {
 		var examPayload *ledger.BlockExamPayload
 		p.chainMu.RLock()
-		curEp := p.Chain.ActiveEpoch.Epoch
-		_, hCommit, hExam, _, _ := p.Chain.Schedule.Bounds(curEp)
+		curEp := p.Chain.ActiveEpochNumber()
+		_, hCommit, hExam, _, _ := p.Chain.Schedule().Bounds(curEp)
 		curTipHash := p.Chain.Tip().Hash()
 		var hCommitTs int64
-		if int(hCommit) < len(p.Chain.Blocks) {
-			hCommitTs = p.Chain.Blocks[hCommit].Header.TimestampUnix
+		if int(hCommit) < p.Chain.BlockCount() {
+			hCommitTs = p.Chain.BlocksSnapshot()[hCommit].Header.TimestampUnix
 		}
 		builder := p.BuildExamPayload
 		p.chainMu.RUnlock()
@@ -1034,7 +1034,7 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		if len(dropped) > 0 {
 			p.chainMu.Lock()
 			for _, rej := range dropped {
-				if rej.Nonce <= p.Chain.Nonces[rej.Sender] {
+				if rej.Nonce <= p.Chain.NextNonce(rej.Sender) {
 					p.Chain.EvictMempoolTx(rej.TxID)
 				}
 			}
@@ -1102,8 +1102,8 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 
 	// Check if height already committed concurrently
 	p.chainMu.RLock()
-	if int(nextH) < len(p.Chain.Blocks) {
-		blk := p.Chain.Blocks[nextH]
+	if int(nextH) < p.Chain.BlockCount() {
+		blk := p.Chain.BlocksSnapshot()[nextH]
 		p.chainMu.RUnlock()
 		return blk, nil
 	}
@@ -1151,12 +1151,12 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	blkHash := blk.Hash()
 
 	p.chainMu.RLock()
-	vs := p.Chain.Validators
+	vs := p.Chain.Validators()
 	curH := p.Chain.Height()
 	tipHash := p.Chain.Tip().Hash()
 	var genesisHash ncrypto.Hash
-	if len(p.Chain.Blocks) > 0 {
-		genesisHash = p.Chain.Blocks[0].Hash()
+	if p.Chain.BlockCount() > 0 {
+		genesisHash = p.Chain.GenesisHash()
 	}
 	p.chainMu.RUnlock()
 
@@ -1349,11 +1349,11 @@ func (p *PeerNode) handleBFTVote(pc *peerConn, msgType byte, payload []byte) {
 
 func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) {
 	p.chainMu.RLock()
-	vs := p.Chain.Validators
+	vs := p.Chain.Validators()
 	curH := p.Chain.Height()
 	var genesisHash ncrypto.Hash
-	if len(p.Chain.Blocks) > 0 {
-		genesisHash = p.Chain.Blocks[0].Hash()
+	if p.Chain.BlockCount() > 0 {
+		genesisHash = p.Chain.GenesisHash()
 	}
 	p.chainMu.RUnlock()
 

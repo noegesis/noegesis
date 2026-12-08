@@ -34,9 +34,9 @@ func TestNewbiePoC_RejectedBlockMutatesState(t *testing.T) {
 	}
 
 	rootBefore := victim.ComputeStateRoot()
-	aliceBefore := victim.Ledger.Balances[alice.Address]
-	bobBefore := victim.Ledger.Balances[bob.Address]
-	nonceBefore := victim.Nonces[alice.Address]
+	aliceBefore := victim.BalanceOf(alice.Address)
+	bobBefore := victim.BalanceOf(bob.Address)
+	nonceBefore := victim.nonces[alice.Address]
 
 	tx, err := NewTransferTx(alice, bob.Address, 1_000_000_000, 1_000, 0)
 	if err != nil {
@@ -69,9 +69,9 @@ func TestNewbiePoC_RejectedBlockMutatesState(t *testing.T) {
 	if victim.ComputeStateRoot() != rootBefore {
 		t.Fatalf("victim StateRoot mutated after rejected block: got %s, want %s", victim.ComputeStateRoot().Short(), rootBefore.Short())
 	}
-	if victim.Ledger.Balances[alice.Address] != aliceBefore || victim.Ledger.Balances[bob.Address] != bobBefore || victim.Nonces[alice.Address] != nonceBefore {
+	if victim.BalanceOf(alice.Address) != aliceBefore || victim.BalanceOf(bob.Address) != bobBefore || victim.nonces[alice.Address] != nonceBefore {
 		t.Fatalf("victim ledger mutated by rejected block: alice=%d bob=%d nonce=%d",
-			victim.Ledger.Balances[alice.Address], victim.Ledger.Balances[bob.Address], victim.Nonces[alice.Address])
+			victim.BalanceOf(alice.Address), victim.BalanceOf(bob.Address), victim.nonces[alice.Address])
 	}
 }
 
@@ -100,8 +100,8 @@ func TestNewbiePoC_AnyoneCanProposeWithoutBFT(t *testing.T) {
 		TimestampUnix:      1770000001,
 		TxRoot:             ComputeTxRoot(nil),
 		StateRoot:          victim.ComputeStateRoot(),
-		BaselineArchHash:   victim.ActiveEpoch.Baseline.ArchHash(),
-		BaselineWeightRoot: victim.ActiveEpoch.Baseline.WeightRoot(),
+		BaselineArchHash:   victim.ActiveEpochBaseline().ArchHash(),
+		BaselineWeightRoot: victim.ActiveEpochBaseline().WeightRoot(),
 		Proposer:           attacker.Address,
 	}
 	sig, err := attacker.SignDeterministic(ContextBlock, hdr.Encode())
@@ -163,8 +163,8 @@ func TestNewbiePoC_OutOfOrderNonceDropped(t *testing.T) {
 	if len(blk1.Txs) != 0 {
 		t.Fatalf("block 1 should have 0 txs while waiting for nonce=0, got %d", len(blk1.Txs))
 	}
-	if len(chain.Mempool) != 1 || chain.Mempool[0].ID() != tx1.ID() {
-		t.Fatalf("expected future nonce=1 to remain in mempool, got %d txs", len(chain.Mempool))
+	if len(chain.mempool) != 1 || chain.mempool[0].ID() != tx1.ID() {
+		t.Fatalf("expected future nonce=1 to remain in mempool, got %d txs", len(chain.mempool))
 	}
 
 	// Now nonce=0 arrives after nonce=1; Block #2 MUST sort and include BOTH tx0 then tx1!
@@ -178,11 +178,11 @@ func TestNewbiePoC_OutOfOrderNonceDropped(t *testing.T) {
 	if len(blk2.Txs) != 2 || blk2.Txs[0].Nonce != 0 || blk2.Txs[1].Nonce != 1 {
 		t.Fatalf("expected Block #2 to execute [nonce=0, nonce=1], got %d txs", len(blk2.Txs))
 	}
-	if chain.Nonces[alice.Address] != 2 || chain.Ledger.Balances[bob.Address] != 3*protocol.NoetsPerNOE {
-		t.Fatalf("unexpected post-block state: nonce=%d bob=%d", chain.Nonces[alice.Address], chain.Ledger.Balances[bob.Address])
+	if chain.nonces[alice.Address] != 2 || chain.BalanceOf(bob.Address) != 3*protocol.NoetsPerNOE {
+		t.Fatalf("unexpected post-block state: nonce=%d bob=%d", chain.nonces[alice.Address], chain.BalanceOf(bob.Address))
 	}
-	if len(chain.Mempool) != 0 {
-		t.Fatalf("expected empty mempool after both txs included, got %d", len(chain.Mempool))
+	if len(chain.mempool) != 0 {
+		t.Fatalf("expected empty mempool after both txs included, got %d", len(chain.mempool))
 	}
 }
 
@@ -227,12 +227,12 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 		TimestampUnix:      1770000001,
 		TxRoot:             ComputeTxRoot([]*Tx{tx0, tx1}),
 		StateRoot:          victim.ComputeStateRoot(),
-		BaselineArchHash:   victim.ActiveEpoch.Baseline.ArchHash(),
-		BaselineWeightRoot: victim.ActiveEpoch.Baseline.WeightRoot(),
+		BaselineArchHash:   victim.ActiveEpochBaseline().ArchHash(),
+		BaselineWeightRoot: victim.ActiveEpochBaseline().WeightRoot(),
 		Proposer:           prop.Address,
 	}
 	sig, _ := prop.SignDeterministic(ContextBlock, hdr.Encode())
-	genesisHash := victim.Blocks[0].Hash()
+	genesisHash := victim.blocks[0].Hash()
 	votes := make([]CommitVote, 0, len(kps))
 	for _, s := range kps {
 		v, _ := SignCommitVote(s, genesisHash, hdr)
@@ -249,7 +249,7 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 	if err := victim.ApplyBlock(badBFTBlk); !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("expected ErrInsufficientFunds on mid-block tx1, got %v", err)
 	}
-	if victim.Height() != 0 || victim.ComputeStateRoot() != rootBefore || victim.Nonces[alice.Address] != 0 || victim.Ledger.Balances[bob.Address] != 0 {
+	if victim.Height() != 0 || victim.ComputeStateRoot() != rootBefore || victim.nonces[alice.Address] != 0 || victim.BalanceOf(bob.Address) != 0 {
 		t.Fatalf("BFT mid-block failing tx leaked partial state mutation!")
 	}
 }
@@ -295,8 +295,8 @@ func TestMempoolBoundsDedupAndIngressValidation(t *testing.T) {
 	if err := chain.SubmitTx(a0); err != nil {
 		t.Fatalf("duplicate tx should be idempotent: %v", err)
 	}
-	if len(chain.Mempool) != 1 {
-		t.Fatalf("expected 1 tx after dedup, got %d", len(chain.Mempool))
+	if len(chain.mempool) != 1 {
+		t.Fatalf("expected 1 tx after dedup, got %d", len(chain.mempool))
 	}
 
 	// 4. Per-sender cap enforced (max 2 for alice)
@@ -346,8 +346,9 @@ func TestVerifyChainFullReplayDetectsStateTampering(t *testing.T) {
 
 	// Secretly move 1 NOE from alice to bob in memory (conservation still holds,
 	// block headers & signatures still valid -> VerifyHeaders passes, VerifyChain MUST fail!).
-	chain.Ledger.Balances[alice.Address] -= 1 * protocol.NoetsPerNOE
-	chain.Ledger.Balances[bob.Address] += 1 * protocol.NoetsPerNOE
+	if err := chain.ledger.Transfer(alice.Address, bob.Address, 1*protocol.NoetsPerNOE); err != nil {
+		t.Fatal(err)
+	}
 	if err := chain.VerifyHeaders(); err != nil {
 		t.Fatalf("expected VerifyHeaders to pass on conservation-preserving tamper, got %v", err)
 	}

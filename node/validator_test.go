@@ -68,7 +68,7 @@ func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
 	kpByAddr := map[ncrypto.Address]*ncrypto.KeyPair{aliceKP.Address: aliceKP, bobKP.Address: bobKP}
 	for i := 0; i < 4; i++ {
 		nextH := dn.Chain.Height() + 1
-		sched := dn.Chain.Validators.ProposerForHeight(nextH, dn.Chain.Tip().Hash())
+		sched := dn.Chain.Validators().ProposerForHeight(nextH, dn.Chain.Tip().Hash())
 		blk, err := dn.Chain.ProduceBFTBlock(kpByAddr[sched.Address], signers, dn.BaseTime+int64(nextH))
 		if err != nil {
 			t.Fatalf("ProduceBFTBlock height %d: %v", nextH, err)
@@ -218,7 +218,7 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 		n1.mu.RUnlock()
 		t.Fatalf("expected autonomous BFT cluster to reach height >= 6, got %d", h1)
 	}
-	blk6 := n1.Chain.Blocks[6]
+	blk6 := n1.Chain.BlocksSnapshot()[6]
 	if blk6.QC == nil || len(blk6.QC.Votes) < 3 {
 		n1.mu.RUnlock()
 		t.Fatalf("expected >= 3 ML-DSA-65 votes in autonomous BFT QC at height 6, got %+v", blk6.QC)
@@ -236,7 +236,7 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 
 	for idx, nd := range []*DevnetNode{n2, n3} {
 		nd.mu.RLock()
-		if nd.Chain.Height() < 6 || nd.Chain.Blocks[6].Hash() != wantBlk6Hash {
+		if nd.Chain.Height() < 6 || nd.Chain.BlocksSnapshot()[6].Hash() != wantBlk6Hash {
 			gotH := nd.Chain.Height()
 			nd.mu.RUnlock()
 			t.Fatalf("node %d diverged at height 6 (h=%d)", idx+2, gotH)
@@ -269,7 +269,7 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	genHash := probe.Chain.Blocks[0].Hash()
+	genHash := probe.Chain.GenesisHash()
 	_ = probe.Close()
 
 	deadPrimary := vs.ProposerForRound(1, 0, genHash)
@@ -338,18 +338,18 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 		alive[0].mu.RUnlock()
 		t.Fatalf("expected autonomous view-change failover to reach height >= 3, got %d", h0)
 	}
-	blk1 := alive[0].Chain.Blocks[1]
+	blk1 := alive[0].Chain.BlocksSnapshot()[1]
 	if blk1.Header.Round == 0 || blk1.Header.Proposer == deadPrimary.Address {
 		alive[0].mu.RUnlock()
 		t.Fatalf("expected Height #1 to finalize via View-Change Round >= 1 backup proposer, got round=%d proposer=%s",
 			blk1.Header.Round, blk1.Header.Proposer.Short())
 	}
-	wantBlk3 := alive[0].Chain.Blocks[3].Hash()
+	wantBlk3 := alive[0].Chain.BlocksSnapshot()[3].Hash()
 	alive[0].mu.RUnlock()
 
 	for i, nd := range alive {
 		nd.mu.RLock()
-		if nd.Chain.Height() < 3 || nd.Chain.Blocks[3].Hash() != wantBlk3 {
+		if nd.Chain.Height() < 3 || nd.Chain.BlocksSnapshot()[3].Hash() != wantBlk3 {
 			nd.mu.RUnlock()
 			t.Fatalf("surviving validator %d diverged at height 3", i)
 		}
@@ -402,7 +402,7 @@ func TestP0_2ValidatorRefusesMissingWALAndEmptyDataDirAndSkipsHeightOnInit(t *te
 	if _, err := n0.ProduceBlocks(2); err != nil {
 		t.Fatal(err)
 	}
-	genHash := n0.Chain.Blocks[0].Hash()
+	genHash := n0.Chain.GenesisHash()
 	n0.Close()
 
 	n1, err := NewDevnetNodeWithConfig(Config{

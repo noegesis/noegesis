@@ -55,7 +55,7 @@ func TestBlockHeaderExamRootAnchoringAndZeroIOReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !chainA.Blocks[0].Header.ExamRoot.IsZero() {
+	if !chainA.blocks[0].Header.ExamRoot.IsZero() {
 		t.Fatalf("genesis header ExamRoot must be zero")
 	}
 
@@ -79,14 +79,14 @@ func TestBlockHeaderExamRootAnchoringAndZeroIOReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chainA ProduceBlockWithExam 6: %v", err)
 	}
-	wantRoot := payload.CanonicalExamRoot(1, chainA.Blocks[5].Hash())
+	wantRoot := payload.CanonicalExamRoot(1, chainA.blocks[5].Hash())
 	if blk6.Header.ExamRoot != wantRoot {
 		t.Fatalf("block 6 ExamRoot=%s != want %s", blk6.Header.ExamRoot.Short(), wantRoot.Short())
 	}
 	if err := chainB.ApplyBlock(blk6); err != nil {
 		t.Fatalf("chainB ApplyBlock 6 failed: %v", err)
 	}
-	if chainB.ActiveEpoch.ExamRoot != wantRoot || chainB.ComputeStateRoot() != chainA.ComputeStateRoot() {
+	if chainB.ActiveEpochExamRoot() != wantRoot || chainB.ComputeStateRoot() != chainA.ComputeStateRoot() {
 		t.Fatalf("follower state/ExamRoot diverged after zero-I/O ApplyBlock(6)")
 	}
 

@@ -256,8 +256,8 @@ func TestRedTeamProtocolGriefingReplayAndReserveEdgeCases(t *testing.T) {
 	if err := eng.RunCanaryScreening(); err != nil {
 		t.Fatal(err)
 	}
-	if eng.Candidates[griefer.Address].Status != protocol.StatusNonRevealSlash {
-		t.Fatalf("expected griefer slashed for non-reveal, got %s", eng.Candidates[griefer.Address].Status)
+	if st, _ := eng.CandidateStatus(griefer.Address); st != protocol.StatusNonRevealSlash {
+		t.Fatalf("expected griefer slashed for non-reveal, got %s", st)
 	}
 	if err := eng.RunDeterministicRanking(); err != nil {
 		t.Fatal(err)
@@ -276,13 +276,13 @@ func TestRedTeamProtocolGriefingReplayAndReserveEdgeCases(t *testing.T) {
 
 	// Reserve exhaustion boundary: minting more than RemainingReserve must clamp cleanly to MaxSupplyNoets
 	led2 := protocol.NewLedger()
-	led2.TotalMinted = protocol.MaxSupplyNoets - 5
+	led2.Mint(honest.Address, protocol.MaxSupplyNoets-5)
 	led2.Mint(honest.Address, 1_000_000)
-	if led2.TotalMinted != protocol.MaxSupplyNoets || led2.RemainingReserve() != 0 {
-		t.Fatalf("supply cap invariant violated: minted=%d rem=%d", led2.TotalMinted, led2.RemainingReserve())
+	if led2.TotalMinted() != protocol.MaxSupplyNoets || led2.RemainingReserve() != 0 {
+		t.Fatalf("supply cap invariant violated: minted=%d rem=%d", led2.TotalMinted(), led2.RemainingReserve())
 	}
 	led2.Mint(honest.Address, 1_000_000) // extra mint at 0 reserve is a strict no-op
-	if led2.TotalMinted != protocol.MaxSupplyNoets {
+	if led2.TotalMinted() != protocol.MaxSupplyNoets {
 		t.Fatalf("supply cap exceeded on zero reserve!")
 	}
 }
@@ -320,8 +320,8 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(blk1.Txs) != 1 || chain.Ledger.Balances[bob.Address] != 100*protocol.NoetsPerNOE {
-		t.Fatalf("double-spend nonce replay was not blocked: txs=%d bobBal=%d", len(blk1.Txs), chain.Ledger.Balances[bob.Address])
+	if len(blk1.Txs) != 1 || chain.BalanceOf(bob.Address) != 100*protocol.NoetsPerNOE {
+		t.Fatalf("double-spend nonce replay was not blocked: txs=%d bobBal=%d", len(blk1.Txs), chain.BalanceOf(bob.Address))
 	}
 
 	// 2. Out-of-window Commit after H_commit (Height 3): advance to H_exam (Height 5) and try committing

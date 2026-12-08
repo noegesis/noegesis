@@ -19,7 +19,7 @@ func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 	policy.SignificanceBatchBytes = 2
 	policy.SignificanceMinBatches = 2
 	ledger := NewLedger() // Strictly ZERO premine: TotalGenesis == 0, CirculatingSupply == 0!
-	if ledger.TotalGenesis != 0 || ledger.CirculatingSupply() != 0 {
+	if ledger.totalGenesis != 0 || ledger.CirculatingSupply() != 0 {
 		t.Fatalf("expected strict 0 premine genesis ledger")
 	}
 
@@ -85,9 +85,9 @@ func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 	if !sum1.Breakthrough || !sum1.Ratcheted || sum1.MintedNoets == 0 {
 		t.Fatalf("expected User #1 to mint first NOE, got %+v", sum1)
 	}
-	if ledger.TotalGenesis != 0 || ledger.Balances[user1.Address] != sum1.MintedNoets {
+	if ledger.totalGenesis != 0 || ledger.balances[user1.Address] != sum1.MintedNoets {
 		t.Fatalf("unexpected genesis supply state: totalGenesis=%d user1Bal=%d minted=%d",
-			ledger.TotalGenesis, ledger.Balances[user1.Address], sum1.MintedNoets)
+			ledger.totalGenesis, ledger.balances[user1.Address], sum1.MintedNoets)
 	}
 	if err := ledger.CheckConservation(); err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 	// Epoch 2: once circulating supply >= 1,000 NOE, free-entry slots remain
 	// permanently open for 0-NOE researchers under elevated difficulty (+2 bits)
 	// and a strict per-epoch cap (MaxFreeEntrySlotsPerEpoch = 8).
-	eng2, err := NewEpochEngine(2, policy, ledger, eng1.Baseline)
+	eng2, err := NewEpochEngine(2, policy, ledger, eng1.Baseline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,11 +322,11 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 		if err := eng.RunCanaryScreening(); err != nil {
 			t.Fatal(err)
 		}
-		if eng.Candidates[spammer.Address].Status != StatusCanarySlash {
-			t.Fatalf("expected spammer StatusCanarySlash, got %s", eng.Candidates[spammer.Address].Status)
+		if eng.candidates[spammer.Address].Status != StatusCanarySlash {
+			t.Fatalf("expected spammer StatusCanarySlash, got %s", eng.candidates[spammer.Address].Status)
 		}
-		if eng.Candidates[griefer.Address].Status != StatusNonRevealSlash {
-			t.Fatalf("expected griefer StatusNonRevealSlash, got %s", eng.Candidates[griefer.Address].Status)
+		if eng.candidates[griefer.Address].Status != StatusNonRevealSlash {
+			t.Fatalf("expected griefer StatusNonRevealSlash, got %s", eng.candidates[griefer.Address].Status)
 		}
 
 		if err := eng.RunDeterministicRanking(); err != nil {
@@ -342,13 +342,13 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if eng.Candidates[liar.Address].Status != StatusFraudSlash {
-			t.Fatalf("expected unchallenged 0-bond liar to be caught as StatusFraudSlash, got %s", eng.Candidates[liar.Address].Status)
+		if eng.candidates[liar.Address].Status != StatusFraudSlash {
+			t.Fatalf("expected unchallenged 0-bond liar to be caught as StatusFraudSlash, got %s", eng.candidates[liar.Address].Status)
 		}
-		if led.Balances[liar.Address] != 0 || led.Balances[spammer.Address] != 0 || led.Balances[griefer.Address] != 0 || led.Balances[plagiarist.Address] != 0 {
+		if led.balances[liar.Address] != 0 || led.balances[spammer.Address] != 0 || led.balances[griefer.Address] != 0 || led.balances[plagiarist.Address] != 0 {
 			t.Fatalf("evil actors must receive strictly 0 NOE")
 		}
-		if !sum.Ratcheted || sum.WinnerAddr == nil || *sum.WinnerAddr != honestZero.Address || led.Balances[honestZero.Address] == 0 {
+		if !sum.Ratcheted || sum.WinnerAddr == nil || *sum.WinnerAddr != honestZero.Address || led.balances[honestZero.Address] == 0 {
 			t.Fatalf("expected honest 0-NOE researcher to be promoted and mint NOE, got %+v", sum)
 		}
 		if err := led.CheckConservation(); err != nil {
@@ -395,15 +395,15 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 		}
 
 		// Attacker deletes all tensor chunks from CAS store to simulate data withholding!
-		for _, ch := range eng.Candidates[withholder.Address].Manifest.ChunkHashes {
+		for _, ch := range eng.candidates[withholder.Address].Manifest.ChunkHashes {
 			cas.DeleteChunk(ch)
 		}
 
 		if err := eng.RunCanaryScreening(); err != nil {
 			t.Fatal(err)
 		}
-		if eng.Candidates[withholder.Address].Status != StatusDataWithholdingSlash {
-			t.Fatalf("expected StatusDataWithholdingSlash, got %s", eng.Candidates[withholder.Address].Status)
+		if eng.candidates[withholder.Address].Status != StatusDataWithholdingSlash {
+			t.Fatalf("expected StatusDataWithholdingSlash, got %s", eng.candidates[withholder.Address].Status)
 		}
 		if err := eng.RunDeterministicRanking(); err != nil {
 			t.Fatal(err)
@@ -412,7 +412,7 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sum.Ratcheted || sum.MintedNoets != 0 || led.Balances[withholder.Address] != 0 {
+		if sum.Ratcheted || sum.MintedNoets != 0 || led.balances[withholder.Address] != 0 {
 			t.Fatalf("data withholder must mint 0 NOE and never ratchet baseline, got %+v", sum)
 		}
 	})

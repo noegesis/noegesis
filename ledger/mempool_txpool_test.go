@@ -115,9 +115,9 @@ func TestP0_4Adversarial64AddressFutureNonceCloggingDefeated(t *testing.T) {
 	if _, err := chain.ProduceBlock(proposer, 1_800_000_003); err != nil {
 		t.Fatal(err)
 	}
-	if chain.QueuedMempoolCount() != 0 || len(chain.Mempool) != 0 {
+	if chain.QueuedMempoolCount() != 0 || len(chain.mempool) != 0 {
 		t.Fatalf("expected stale future-nonce queued txs to expire after TTL=3 blocks, got queued=%d total=%d",
-			chain.QueuedMempoolCount(), len(chain.Mempool))
+			chain.QueuedMempoolCount(), len(chain.mempool))
 	}
 }
 
@@ -165,7 +165,7 @@ func TestP0_4MempoolFeePerByteEvictionRBFAndBlockCaps(t *testing.T) {
 	if chain.PendingMempoolCount() != 3 {
 		t.Fatalf("expected pending count 3 after eviction, got %d", chain.PendingMempoolCount())
 	}
-	for _, tx := range chain.Mempool {
+	for _, tx := range chain.mempool {
 		if tx.ID() == txLow.ID() {
 			t.Fatalf("expected txLow to be evicted by txWhale")
 		}
@@ -203,7 +203,7 @@ func TestP0_4MempoolFeePerByteEvictionRBFAndBlockCaps(t *testing.T) {
 	hdr := BlockHeader{
 		Height:        chain.Height() + 1,
 		PrevHash:      chain.Tip().Hash(),
-		Epoch:         chain.ActiveEpoch.Epoch,
+		Epoch:         chain.ActiveEpochNumber(),
 		TimestampUnix: blk.Header.TimestampUnix + 1,
 		TxRoot:        ComputeTxRoot(oversizedTxs),
 		Proposer:      proposer.Address,

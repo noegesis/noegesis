@@ -279,7 +279,7 @@ func runInitValidatorState(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "init-validator-state load chain error: %v\n", err)
 		return 1
 	}
-	genHash := dn.Chain.Blocks[0].Hash()
+	genHash := dn.Chain.GenesisHash()
 	tipH := dn.Chain.Height()
 	dn.Close()
 
@@ -669,7 +669,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Noegesis Living Open Superintelligence Studio listening on http://%s\n", *nf.addr)
 	fmt.Fprintf(stdout, "Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s, commit=%s)\n",
 		dn.Network.Mode, dn.Network.NetworkID, dn.Network.ZeroPremine,
-		dn.Chain.Blocks[0].Hash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion, p2p.ShortCommit())
+		dn.Chain.GenesisHash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion, p2p.ShortCommit())
 	if dn.Identity != nil && dn.Identity.LatticeKey != nil {
 		if dn.IdentityPath != "" {
 			fmt.Fprintf(stdout, "Node ID   : %s | P2P node wallet=%s (0600)\n",
@@ -694,8 +694,8 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 	}
 	if dn.ValidatorKey != nil {
 		valCount := 0
-		if dn.Chain.Validators != nil {
-			valCount = len(dn.Chain.Validators.Validators)
+		if dn.Chain.Validators() != nil {
+			valCount = len(dn.Chain.Validators().Validators)
 		}
 		fmt.Fprintf(stdout, "Validator : %s | BFT consensus signer (committee=%d, interval=%s, dynamic_bft=%v)\n",
 			dn.ValidatorKey.Address.String(), valCount, nf.bftInterval.String(), *nf.dynamicBFT)

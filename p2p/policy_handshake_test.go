@@ -32,7 +32,7 @@ func TestP2PPolicyHashMismatchRejectedAtHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if chainA.Blocks[0].Hash() == chainB.Blocks[0].Hash() {
+	if chainA.BlocksSnapshot()[0].Hash() == chainB.BlocksSnapshot()[0].Hash() {
 		t.Fatalf("chains with differing NichePolicy must produce distinct GenesisHash")
 	}
 

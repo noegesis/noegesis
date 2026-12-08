@@ -226,10 +226,10 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 		if tipP.Header.StateRoot != tipA.Header.StateRoot {
 			t.Fatalf("%s StateRoot mismatch: %s != %s", peer.ID, tipP.Header.StateRoot.Short(), tipA.Header.StateRoot.Short())
 		}
-		if peer.Chain.ActiveEpoch.Baseline.ArchHash() != m1.ArchHash() {
+		if peer.Chain.ActiveEpochBaseline().ArchHash() != m1.ArchHash() {
 			t.Fatalf("%s did not ratchet to M1-Bigram-Linear", peer.ID)
 		}
-		if peer.Chain.Ledger.CirculatingSupply() != nodeA.Chain.Ledger.CirculatingSupply() {
+		if peer.Chain.CirculatingSupply() != nodeA.Chain.CirculatingSupply() {
 			t.Fatalf("%s circulating supply mismatch", peer.ID)
 		}
 		if err := peer.Chain.VerifyChain(); err != nil {
@@ -240,8 +240,8 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 
 	t.Logf("3-NODE TCP CONSENSUS VERIFIED: Height=10 Tip=%s StateRoot=%s Baseline=%s Circulating=%.4f NOE",
 		tipA.Hash().Short(), tipA.Header.StateRoot.Short(),
-		nodeC.Chain.ActiveEpoch.Baseline.Name,
-		float64(nodeC.Chain.Ledger.CirculatingSupply())/float64(protocol.NoetsPerNOE))
+		nodeC.Chain.ActiveEpochBaseline().Name,
+		float64(nodeC.Chain.CirculatingSupply())/float64(protocol.NoetsPerNOE))
 }
 
 func TestByzantineForgedStateRootRejectedOverTCP(t *testing.T) {
@@ -279,8 +279,8 @@ func TestByzantineForgedStateRootRejectedOverTCP(t *testing.T) {
 		TimestampUnix:      3001,
 		TxRoot:             ledger.ComputeTxRoot(nil),
 		StateRoot:          ncrypto.DomainHash("forged", []byte("fake-mint-1-million-noe")),
-		BaselineArchHash:   cA.ActiveEpoch.Baseline.ArchHash(),
-		BaselineWeightRoot: cA.ActiveEpoch.Baseline.WeightRoot(),
+		BaselineArchHash:   cA.ActiveEpochBaseline().ArchHash(),
+		BaselineWeightRoot: cA.ActiveEpochBaseline().WeightRoot(),
 		Proposer:           proposer.Address,
 	}
 	sig, err := proposer.SignDeterministic(ledger.ContextBlock, forgedHeader.Encode())

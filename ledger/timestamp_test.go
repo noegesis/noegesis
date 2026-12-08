@@ -82,8 +82,8 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 		TimestampUnix:      blk1.Header.TimestampUnix, // equal to parent -> MUST fail!
 		TxRoot:             ComputeTxRoot(nil),
 		StateRoot:          follower.ComputeStateRoot(),
-		BaselineArchHash:   follower.ActiveEpoch.Baseline.ArchHash(),
-		BaselineWeightRoot: follower.ActiveEpoch.Baseline.WeightRoot(),
+		BaselineArchHash:   follower.ActiveEpochBaseline().ArchHash(),
+		BaselineWeightRoot: follower.ActiveEpochBaseline().WeightRoot(),
 		Proposer:           proposer.Address,
 	}
 	sig, err := proposer.SignDeterministic(ContextBlock, forgedHeader.Encode())
@@ -172,7 +172,7 @@ func TestA9AdversarialRushedEpochPhasesRejected(t *testing.T) {
 		badHdr := BlockHeader{
 			Height:             follower.Height() + 1,
 			PrevHash:           follower.Tip().Hash(),
-			Epoch:              follower.ActiveEpoch.Epoch,
+			Epoch:              follower.ActiveEpochNumber(),
 			TimestampUnix:      ts,
 			TxRoot:             ComputeTxRoot(nil),
 			StateRoot:          follower.ComputeStateRoot(),

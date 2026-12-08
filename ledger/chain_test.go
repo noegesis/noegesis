@@ -97,7 +97,7 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	if len(blk1.Txs) != 4 {
 		t.Fatalf("expected 4 txs included in block 1, got %d", len(blk1.Txs))
 	}
-	if chain.Ledger.Balances[agentPayee.Address] != 25*protocol.NoetsPerNOE {
+	if chain.BalanceOf(agentPayee.Address) != 25*protocol.NoetsPerNOE {
 		t.Fatalf("fast-layer micropayment did not clear in 1 block")
 	}
 
@@ -135,7 +135,7 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("produce block 6 (H_exam+1): %v", err)
 	}
-	if chain.ActiveEpoch.FutureBlockHash != hExamHash {
+	if chain.ActiveEpochFutureBlockHash() != hExamHash {
 		t.Fatalf("Arrow of Time violated: FutureBlockHash != blockhash(H_exam)")
 	}
 	if blk6.Header.ExamRoot != examPayload.CanonicalExamRoot(1, hExamHash) {
@@ -174,7 +174,7 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 			t.Fatalf("produce block %d: %v", h, err)
 		}
 	}
-	if chain.ActiveEpoch.ProvisionalWinner() == nil || chain.ActiveEpoch.ProvisionalWinner().Commitment.MinerAddr != mallory.Address {
+	if chain.activeEpoch.ProvisionalWinner() == nil || chain.activeEpoch.ProvisionalWinner().Commitment.MinerAddr != mallory.Address {
 		t.Fatalf("expected Mallory as optimistic provisional winner at H_reveal=8 before challenge")
 	}
 
@@ -186,7 +186,7 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	if _, err := chain.ProduceBlock(proposer, 1009); err != nil {
 		t.Fatal(err)
 	}
-	if chain.ActiveEpoch.ProvisionalWinner() == nil || chain.ActiveEpoch.ProvisionalWinner().Commitment.MinerAddr != alice.Address {
+	if chain.activeEpoch.ProvisionalWinner() == nil || chain.activeEpoch.ProvisionalWinner().Commitment.MinerAddr != alice.Address {
 		t.Fatalf("expected Alice promoted to ProvisionalWinner after TxChallenge at height 9")
 	}
 
@@ -195,24 +195,24 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(chain.EpochHistory) != 1 {
-		t.Fatalf("expected 1 finalized epoch at height 10, got %d", len(chain.EpochHistory))
+	if len(chain.epochHistory) != 1 {
+		t.Fatalf("expected 1 finalized epoch at height 10, got %d", len(chain.epochHistory))
 	}
-	ep1Sum := chain.EpochHistory[0]
+	ep1Sum := chain.epochHistory[0]
 	if !ep1Sum.Breakthrough || !ep1Sum.Ratcheted || *ep1Sum.WinnerAddr != alice.Address || ep1Sum.MintedNoets == 0 {
 		t.Fatalf("unexpected Epoch 1 summary: %+v", ep1Sum)
 	}
 	if blk10.Header.BaselineArchHash != m1.ArchHash() {
 		t.Fatalf("block 10 header must commit to newly ratcheted M1 ArchHash")
 	}
-	if chain.ActiveEpoch.Epoch != 2 {
-		t.Fatalf("expected active epoch 2 after height 10, got %d", chain.ActiveEpoch.Epoch)
+	if chain.ActiveEpochNumber() != 2 {
+		t.Fatalf("expected active epoch 2 after height 10, got %d", chain.ActiveEpochNumber())
 	}
 
 	// -------------------------------------------------------------------------
 	// EPOCH 2 (Blocks 11..20): Stagnation Epoch + Fast Layer Deflationary Transfers
 	// -------------------------------------------------------------------------
-	supplyBeforeEp2 := chain.Ledger.CirculatingSupply()
+	supplyBeforeEp2 := chain.CirculatingSupply()
 	txPay2, _ := NewTransferTx(alice, agentPayee.Address, 10*protocol.NoetsPerNOE, baseFee, chain.NextNonce(alice.Address))
 	if err := chain.SubmitTx(txPay2); err != nil {
 		t.Fatal(err)
@@ -226,14 +226,14 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 			t.Fatalf("produce block %d: %v", h, err)
 		}
 	}
-	if len(chain.EpochHistory) != 2 {
-		t.Fatalf("expected 2 finalized epochs at height 20, got %d", len(chain.EpochHistory))
+	if len(chain.epochHistory) != 2 {
+		t.Fatalf("expected 2 finalized epochs at height 20, got %d", len(chain.epochHistory))
 	}
-	ep2Sum := chain.EpochHistory[1]
+	ep2Sum := chain.epochHistory[1]
 	if ep2Sum.Breakthrough || ep2Sum.MintedNoets != 0 {
 		t.Fatalf("Epoch 2 stagnation must mint 0 NOE, got %+v", ep2Sum)
 	}
-	if chain.Ledger.CirculatingSupply() >= supplyBeforeEp2 {
+	if chain.CirculatingSupply() >= supplyBeforeEp2 {
 		t.Fatalf("expected net deflation during stagnant epoch from burned base fee")
 	}
 

@@ -183,7 +183,7 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	}
 	// Attack A: Outsider sends forged MsgPrecommit -> MUST be rejected!
 	target.chainMu.RLock()
-	genesisHash := target.Chain.Blocks[0].Hash()
+	genesisHash := target.Chain.GenesisHash()
 	target.chainMu.RUnlock()
 	fakeHdr := ledger.BlockHeader{Height: 8, PrevHash: blk7.Hash(), Epoch: 1}
 	badVote, _ := ledger.SignCommitVote(outsiderKP, genesisHash, fakeHdr)
@@ -288,7 +288,7 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	}
 
 	// Identify the scheduled Round-0 PRIMARY proposer for Height #1 and KILL IT!
-	genHash := nodes[0].Chain.Blocks[0].Hash()
+	genHash := nodes[0].Chain.GenesisHash()
 	primary0 := vs.ProposerForRound(1, 0, genHash)
 	backup1 := vs.ProposerForRound(1, 1, genHash)
 	if primary0.Address == backup1.Address {
@@ -561,7 +561,7 @@ func TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds(t *testing.T) {
 	for _, n := range nodes {
 		n.chainMu.RLock()
 		gotTip := n.Chain.Tip().Hash()
-		gotRoot := n.Chain.ActiveEpoch.ExamRoot
+		gotRoot := n.Chain.ActiveEpochExamRoot()
 		n.chainMu.RUnlock()
 		if gotTip != blk6.Hash() || gotRoot != expectedRoot {
 			t.Fatalf("%s diverged after H_exam+1: tip=%s root=%s (want tip=%s root=%s)",

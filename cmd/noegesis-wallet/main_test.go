@@ -145,7 +145,7 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	if _, err := dn.ProduceBlocks(1); err != nil {
 		t.Fatalf("produce block after client-signed stake: %v", err)
 	}
-	if dn.Chain.Validators == nil || len(dn.Chain.Validators.Validators) != 1 || dn.Chain.Validators.Validators[0].Address != acc.LatticeKey.Address {
+	if dn.Chain.Validators() == nil || len(dn.Chain.Validators().Validators) != 1 || dn.Chain.Validators().Validators[0].Address != acc.LatticeKey.Address {
 		t.Fatalf("expected local wallet to activate in dynamic BFT committee after stake")
 	}
 }
@@ -255,7 +255,7 @@ func TestWalletCLIZeroPremineMiningEndToEnd(t *testing.T) {
 	if _, err := tn.ProduceBlocks(4); err != nil {
 		t.Fatalf("produce blocks 7..10: %v", err)
 	}
-	bal := tn.Chain.Ledger.Balances[acc.LatticeKey.Address]
+	bal := tn.Chain.BalanceOf(acc.LatticeKey.Address)
 	if bal == 0 {
 		t.Fatalf("expected wallet to receive minted NOE after Epoch 1, got 0")
 	}

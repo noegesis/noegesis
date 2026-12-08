@@ -98,8 +98,8 @@ func TestP0SecurityCrossOriginCSRFAndCustodialSigningBlocked(t *testing.T) {
 			}
 		}
 	}
-	if len(tn.Chain.Mempool) != 0 || tn.Chain.ActiveEpoch.FreeSlotsUsed != 0 {
-		t.Fatalf("blocked custodial requests mutated mempool=%d or free_slots=%d", len(tn.Chain.Mempool), tn.Chain.ActiveEpoch.FreeSlotsUsed)
+	if tn.Chain.MempoolCount() != 0 || tn.Chain.ActiveEpochFreeSlotsUsed() != 0 {
+		t.Fatalf("blocked custodial requests mutated mempool=%d or free_slots=%d", tn.Chain.MempoolCount(), tn.Chain.ActiveEpochFreeSlotsUsed())
 	}
 
 	// 5. Simple-request CSRF (text/plain and form-urlencoded) rejected with 415 Unsupported Media Type.
@@ -164,12 +164,12 @@ func TestP0SecurityCrossOriginCSRFAndCustodialSigningBlocked(t *testing.T) {
 	archH := ncrypto.DomainHash("sec-arch", []byte("a"))
 	weightR := ncrypto.DomainHash("sec-weight", []byte("w"))
 	nonceH := ncrypto.DomainHash("sec-nonce", []byte("n"))
-	reqBits, _, err := tn.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(tn.Chain.BootstrapDifficultyBits)
+	reqBits, _, err := tn.Chain.ActiveEpochRequiredFreeEntryDifficulty()
 	if err != nil {
 		t.Fatal(err)
 	}
-	tierID := tn.Chain.Policy.Tier.TierID
-	ep := tn.Chain.ActiveEpoch.Epoch
+	tierID := tn.Chain.Policy().Tier.TierID
+	ep := tn.Chain.ActiveEpochNumber()
 	commitH := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
 		MinerAddr:  clientKP.Address,
 		Tier:       tierID,
@@ -275,8 +275,8 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 		archH := ncrypto.DomainHash("arch", []byte(tag))
 		weightR := ncrypto.DomainHash("weight", []byte(tag))
 		nHash := ncrypto.DomainHash("nonce", []byte(tag))
-		tier := tn.Chain.Policy.Tier.TierID
-		diff, _, err := tn.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(tn.Chain.BootstrapDifficultyBits)
+		tier := tn.Chain.Policy().Tier.TierID
+		diff, _, err := tn.Chain.ActiveEpochRequiredFreeEntryDifficulty()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -351,8 +351,8 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 	if rec := submit(lateTx); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 rejecting late commit after H_commit, got %d %s", rec.Code, rec.Body.String())
 	}
-	if len(tn.Chain.Mempool) != 0 {
-		t.Fatalf("late commit leaked into mempool: len=%d", len(tn.Chain.Mempool))
+	if tn.Chain.MempoolCount() != 0 {
+		t.Fatalf("late commit leaked into mempool: len=%d", tn.Chain.MempoolCount())
 	}
 	if st := getTx(lateTx.ID().Hex()); st.Status != "rejected" || !strings.Contains(st.Reason, "closed") {
 		t.Fatalf("expected rejected tx status with window-closed reason, got %+v", st)
@@ -366,22 +366,22 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 	defer follower.Close()
 	// Replay blocks 1..2 on follower (height=2), then put kp2's Epoch 1 commit into follower mempool
 	for i := 1; i <= 2; i++ {
-		if err := follower.Chain.ApplyBlock(tn.Chain.Blocks[i]); err != nil {
+		if err := follower.Chain.ApplyBlock(tn.Chain.BlocksSnapshot()[i]); err != nil {
 			t.Fatalf("follower apply block %d: %v", i, err)
 		}
 	}
 	if err := follower.Chain.SubmitTx(lateTx); err != nil {
 		t.Fatalf("follower admit tx at height 2 (< H_commit=3): %v", err)
 	}
-	if len(follower.Chain.Mempool) != 1 {
+	if follower.Chain.MempoolCount() != 1 {
 		t.Fatalf("expected 1 mempool tx before H_commit")
 	}
 	// Block 3 (H_commit) does NOT include lateTx -> next block is #4 > H_commit -> ApplyBlock MUST evict lateTx!
-	if err := follower.Chain.ApplyBlock(tn.Chain.Blocks[3]); err != nil {
+	if err := follower.Chain.ApplyBlock(tn.Chain.BlocksSnapshot()[3]); err != nil {
 		t.Fatalf("follower apply block 3: %v", err)
 	}
-	if len(follower.Chain.Mempool) != 0 {
-		t.Fatalf("zombie mempool tx was NOT evicted after H_commit: len=%d", len(follower.Chain.Mempool))
+	if follower.Chain.MempoolCount() != 0 {
+		t.Fatalf("zombie mempool tx was NOT evicted after H_commit: len=%d", follower.Chain.MempoolCount())
 	}
 	if len(follower.Chain.LastDroppedTxs) != 1 || follower.Chain.LastDroppedTxs[0].TxID != lateTx.ID() {
 		t.Fatalf("expected LastDroppedTxs to record evicted lateTx, got %+v", follower.Chain.LastDroppedTxs)
