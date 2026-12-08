@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
@@ -18,6 +20,7 @@ import (
 const (
 	blocksLogFile     = "blocks.log"
 	brainsSubDir      = "brains"
+	examsSubDir       = "exams"
 	realityCorpusFile = "reality_corpus.bin"
 )
 
@@ -34,6 +37,9 @@ func OpenDiskStore(dataDir string) (*DiskStore, error) {
 	}
 	if err := os.MkdirAll(filepath.Join(dataDir, brainsSubDir), 0o755); err != nil {
 		return nil, fmt.Errorf("node: create data dir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, examsSubDir), 0o755); err != nil {
+		return nil, fmt.Errorf("node: create exams dir: %w", err)
 	}
 	return &DiskStore{Dir: dataDir}, nil
 }
@@ -148,4 +154,74 @@ func (ds *DiskStore) LoadOrSaveRealityCorpus(initial []byte) ([]byte, error) {
 		}
 	}
 	return initial, nil
+}
+
+type persistedExamBundle struct {
+	Epoch           uint64                   `json:"epoch"`
+	CutoffUnix      int64                    `json:"cutoff_unix"`
+	FutureBlockHash ncrypto.Hash             `json:"future_block_hash"`
+	ExamRoot        ncrypto.Hash             `json:"exam_root"`
+	CanaryRoot      ncrypto.Hash             `json:"canary_root"`
+	SourceBytes     map[string]int           `json:"source_bytes"`
+	Selected        []miner.SelectedArtifact `json:"selected"`
+	RawBytes        []byte                   `json:"raw_bytes"`
+	CanaryTokens    []uint32                 `json:"canary_tokens"`
+	FullTokens      []uint32                 `json:"full_tokens"`
+}
+
+// SaveExamBundle persists an assembled Layer 1 RealityBundle to <dataDir>/exams/
+// so cold WAL replays reconstruct the exact historical post-cutoff exam offline.
+func (ds *DiskStore) SaveExamBundle(b *miner.RealityBundle) error {
+	if ds == nil || b == nil || b.CanaryExam == nil || b.FullExam == nil {
+		return nil
+	}
+	payload := persistedExamBundle{
+		Epoch:           b.Epoch,
+		CutoffUnix:      b.CutoffUnix,
+		FutureBlockHash: b.FutureBlockHash,
+		ExamRoot:        b.ExamRoot,
+		CanaryRoot:      b.CanaryRoot,
+		SourceBytes:     b.SourceBytes,
+		Selected:        b.Selected,
+		RawBytes:        b.RawBytes,
+		CanaryTokens:    b.CanaryExam.Tokens,
+		FullTokens:      b.FullExam.Tokens,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(ds.Dir, examsSubDir, fmt.Sprintf("epoch-%04d.json", b.Epoch))
+	return os.WriteFile(path, raw, 0o644)
+}
+
+// LoadExamBundle loads a previously persisted Layer 1 RealityBundle for epoch, if present.
+func (ds *DiskStore) LoadExamBundle(epoch uint64, expectedFutureBH ncrypto.Hash) (*miner.RealityBundle, bool) {
+	if ds == nil {
+		return nil, false
+	}
+	path := filepath.Join(ds.Dir, examsSubDir, fmt.Sprintf("epoch-%04d.json", epoch))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var p persistedExamBundle
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, false
+	}
+	if p.Epoch != epoch || p.FutureBlockHash != expectedFutureBH {
+		return nil, false
+	}
+	return &miner.RealityBundle{
+		Epoch:           p.Epoch,
+		CutoffUnix:      p.CutoffUnix,
+		FutureBlockHash: p.FutureBlockHash,
+		ExamRoot:        p.ExamRoot,
+		CanaryRoot:      p.CanaryRoot,
+		SourceBytes:     p.SourceBytes,
+		Selected:        p.Selected,
+		RawBytes:        p.RawBytes,
+		CanaryExam:      &evalvm.Exam{Name: fmt.Sprintf("ep%d-layer1-reality-canary", epoch), Tokens: p.CanaryTokens},
+		FullExam:        &evalvm.Exam{Name: fmt.Sprintf("ep%d-layer1-reality-full", epoch), Tokens: p.FullTokens},
+	}, true
 }

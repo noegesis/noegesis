@@ -170,6 +170,8 @@ func main() {
 	p2pAdvertise := flag.String("p2p-advertise", "", "Optional dialable host:port advertised to peers for PEX behind 0.0.0.0/NAT (e.g. seed1.noegesis.com:9090)")
 	peersCSV := flag.String("peers", "", "Optional comma-separated remote P2P peer addresses (e.g. 127.0.0.1:9090)")
 	dnsSeedsCSV := flag.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames for automatic peer discovery (e.g. seed1.noegesis.com)")
+	realityFeedsCSV := flag.String("reality-feeds", "", "Optional comma-separated Layer 1 Atom feeds for H_exam assembly (source=https://...,source=https://...)")
+	realityCutoffHours := flag.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds")
 	nodeID := flag.String("node-id", "noegesis-node", "Human-readable P2P peer identifier")
 	flag.Parse()
 
@@ -183,16 +185,28 @@ func main() {
 		return out
 	}
 
+	var realityFeeds map[string]string
+	for _, entry := range splitCSV(*realityFeedsCSV) {
+		if eq := strings.IndexByte(entry, '='); eq > 0 && eq < len(entry)-1 {
+			if realityFeeds == nil {
+				realityFeeds = make(map[string]string)
+			}
+			realityFeeds[strings.TrimSpace(entry[:eq])] = strings.TrimSpace(entry[eq+1:])
+		}
+	}
+
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
-		Network:       *network,
-		GenesisAnchor: *genesisAnchor,
-		GenesisFile:   *genesisFile,
-		NodeID:        *nodeID,
-		DataDir:       *dataDir,
-		P2PAddr:       *p2pAddr,
-		P2PAdvertise:  *p2pAdvertise,
-		Peers:         splitCSV(*peersCSV),
-		DNSSeeds:      splitCSV(*dnsSeedsCSV),
+		Network:            *network,
+		GenesisAnchor:      *genesisAnchor,
+		GenesisFile:        *genesisFile,
+		NodeID:             *nodeID,
+		DataDir:            *dataDir,
+		P2PAddr:            *p2pAddr,
+		P2PAdvertise:       *p2pAdvertise,
+		Peers:              splitCSV(*peersCSV),
+		DNSSeeds:           splitCSV(*dnsSeedsCSV),
+		RealityFeeds:       realityFeeds,
+		RealityCutoffHours: *realityCutoffHours,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "noegesis-node init error: %v\n", err)
@@ -213,7 +227,7 @@ func main() {
 	fmt.Println("Studio UI : GET /")
 	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")
 	fmt.Println("Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
-	fmt.Println("Miner API : GET /api/exam/current  | POST /api/miner/commit  | POST /api/miner/bootstrap_commit | POST /api/miner/reveal")
+	fmt.Println("Miner API : GET /api/exam/current  | GET /api/exam/bundle | POST /api/miner/commit | POST /api/miner/bootstrap_commit | POST /api/miner/reveal")
 	fmt.Println("Bounty API: GET /api/bounties      | POST /api/bounties/create | POST /api/bounties/settle")
 	fmt.Println("RSI Agent : python3 sdk/python/rsi_agent.py --node http://" + *addr + " --rounds 3 --auto-advance")
 

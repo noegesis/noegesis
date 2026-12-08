@@ -100,6 +100,7 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /api/brain/download", n.handleBrainDownload)
 	mux.HandleFunc("POST /api/brain/infer", n.handleBrainInfer)
 	mux.HandleFunc("GET /api/exam/current", n.handleExamCurrent)
+	mux.HandleFunc("GET /api/exam/bundle", n.handleExamBundle)
 
 	// Content-addressed Storage & Merkle DAS Audit APIs
 	mux.HandleFunc("GET /api/storage/stats", n.handleStorageStats)
@@ -622,6 +623,55 @@ func (n *DevnetNode) handleExamCurrent(w http.ResponseWriter, _ *http.Request) {
 		"full_hash":     full.Hash().Hex(),
 		"canary_base64": base64.StdEncoding.EncodeToString(toBytes(canary.Tokens)),
 		"full_base64":   base64.StdEncoding.EncodeToString(toBytes(full.Tokens)),
+	})
+}
+
+// handleExamBundle exposes the cryptographically auditable Layer 1 multi-source
+// RealityBundle provenance (ExamRoot, source shares, selected artifact hashes)
+// for the requested ?epoch=N (or active epoch).
+func (n *DevnetNode) handleExamBundle(w http.ResponseWriter, r *http.Request) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	ep := n.Chain.ActiveEpoch.Epoch
+	if q := r.URL.Query().Get("epoch"); q != "" {
+		parsed, err := strconv.ParseUint(q, 10, 64)
+		if err != nil || parsed == 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid epoch parameter"))
+			return
+		}
+		ep = parsed
+	}
+	if b, ok := n.ExamBundles[ep]; ok && b != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"epoch":             b.Epoch,
+			"mode":              "layer1-live-feeds",
+			"cutoff_unix":       b.CutoffUnix,
+			"future_block_hash": b.FutureBlockHash.Hex(),
+			"exam_root":         b.ExamRoot.Hex(),
+			"canary_root":       b.CanaryRoot.Hex(),
+			"exam_bytes":        len(b.RawBytes),
+			"source_bytes":      b.SourceBytes,
+			"selected":          b.Selected,
+		})
+		return
+	}
+	full, ok := n.FullExams[ep]
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"epoch":     ep,
+			"available": false,
+			"mode":      "pending-h-exam",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"epoch":       ep,
+		"available":   true,
+		"mode":        "canonical-corpus",
+		"corpus_root": n.CorpusRoot.Hex(),
+		"exam_hash":   full.Hash().Hex(),
+		"exam_bytes":  len(full.Tokens),
 	})
 }
 

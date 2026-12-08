@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,10 +68,12 @@ type Config struct {
 	NodeID          string
 	DataDir         string
 	P2PAddr         string
-	P2PAdvertise    string   // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
-	Peers           []string
-	DNSSeeds        []string // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
-	ProtocolVersion uint32   // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
+	P2PAdvertise       string            // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
+	Peers              []string
+	DNSSeeds           []string          // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
+	RealityFeeds       map[string]string // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
+	RealityCutoffHours int               // Optional Arrow-of-Time lookback window in hours for RealityFeeds (default 168)
+	ProtocolVersion    uint32            // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
 	MinPeerVersion  uint32   // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
 	ClientVersion   string   // Optional client version string ("" = p2p.CurrentClientVersion)
 }
@@ -90,8 +94,10 @@ type DevnetNode struct {
 	RealityCorpus []byte
 
 	// Latest post-cutoff exams keyed by epoch (populated strictly at H_exam)
-	CanaryExams map[uint64]*evalvm.Exam
-	FullExams   map[uint64]*evalvm.Exam
+	CanaryExams  map[uint64]*evalvm.Exam
+	FullExams    map[uint64]*evalvm.Exam
+	ExamBundles  map[uint64]*miner.RealityBundle
+	RealityFeeds map[string]string
 
 	// Content-addressed tensor store with cross-gen dedup, Merkle DAS & epoch GC
 	Store *storage.CASStore
@@ -253,6 +259,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		Disk:          ds,
 		CanaryExams:   make(map[uint64]*evalvm.Exam),
 		FullExams:     make(map[uint64]*evalvm.Exam),
+		ExamBundles:   make(map[uint64]*miner.RealityBundle),
+		RealityFeeds:  cfg.RealityFeeds,
 		Pending:       make(map[string]*PendingSubmission),
 		BaseTime:      time.Now().Unix(),
 		Lineage: []BrainGeneration{
@@ -272,9 +280,65 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		},
 	}
 
+	cutoffHours := cfg.RealityCutoffHours
+	if cutoffHours <= 0 {
+		cutoffHours = 168
+	}
 	examProvider := func(epoch uint64, futureBlockHash ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
 		fullLen := 1536
 		canaryLen := 192
+
+		// 1. Check persisted historical Layer 1 bundle first so offline cold WAL replay is 100% bit-exact!
+		if cached, ok := node.Disk.LoadExamBundle(epoch, futureBlockHash); ok {
+			node.CanaryExams[epoch] = cached.CanaryExam
+			node.FullExams[epoch] = cached.FullExam
+			node.ExamBundles[epoch] = cached
+			return cached.CanaryExam, cached.FullExam, nil
+		}
+
+		// 2. If live Layer 1 public Atom feeds are configured, fetch & assemble a verified multi-source bundle
+		if len(node.RealityFeeds) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			var arts []miner.RealityArtifact
+			feedNames := make([]string, 0, len(node.RealityFeeds))
+			for k := range node.RealityFeeds {
+				feedNames = append(feedNames, k)
+			}
+			sort.Strings(feedNames)
+			for _, src := range feedNames {
+				url := strings.TrimSpace(node.RealityFeeds[src])
+				if url == "" {
+					continue
+				}
+				if fetched, ferr := miner.FetchLiveAtomFeed(ctx, src, url); ferr == nil {
+					arts = append(arts, fetched...)
+				}
+			}
+			cancel()
+
+			cutoffUnix := time.Now().Add(-time.Duration(cutoffHours) * time.Hour).Unix()
+			rPolicy := miner.DefaultRealityPolicy(cutoffUnix, 0, canaryLen, fullLen)
+			if len(feedNames) >= 2 {
+				rPolicy.MinDistinctSources = 2
+				if len(feedNames) == 2 {
+					rPolicy.MaxSourceShareBps = 5_500 // 55% cap for 2-feed deployments
+				}
+			} else {
+				rPolicy.MinDistinctSources = 1
+				rPolicy.MaxSourceShareBps = 10_000
+			}
+			if bundle, berr := miner.AssembleLayer1RealityBundle(epoch, futureBlockHash, arts, rPolicy); berr == nil {
+				if miner.VerifyRealityBundle(bundle, rPolicy) == nil {
+					node.CanaryExams[epoch] = bundle.CanaryExam
+					node.FullExams[epoch] = bundle.FullExam
+					node.ExamBundles[epoch] = bundle
+					_ = node.Disk.SaveExamBundle(bundle)
+					return bundle.CanaryExam, bundle.FullExam, nil
+				}
+			}
+		}
+
+		// 3. Deterministic canonical fallback corpus
 		if len(node.RealityCorpus) < fullLen {
 			fullLen = len(node.RealityCorpus)
 		}
