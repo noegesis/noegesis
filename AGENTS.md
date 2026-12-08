@@ -100,3 +100,33 @@ Credibility is a core asset of this project.
 
 Do not start a later phase's features while an earlier phase still has open P0 items,
 unless the architect explicitly approves.
+
+## 6. Innovation budget and terminology
+
+Innovate only where existing designs do not fit this protocol's purpose. Everywhere else,
+reuse proven designs. Every new component is unreviewed attack surface.
+
+| Layer | Rule | Examples |
+|---|---|---|
+| Mechanism | **Original design is expected** | Proof of Intelligence, exam oracle (SPEC-004), progress-gated issuance (SPEC-005), optimistic AI-eval verification (SPEC-006), deterministic integer VM |
+| Security primitives | **Never invent; use published, peer-reviewed designs** | Hashes, signatures (ML-DSA), Merkle trees, commit-reveal, BFT algorithms, slashing and unbonding |
+| Narrative | Free branding, but every brand term maps 1:1 to a standard term | Website, explorer UI, whitepaper introduction |
+
+### Terminology rules
+
+1. **Normative spec text and code identifiers use standard terms**:
+   - block, transaction, validator, full node, miner, mempool;
+   - Merkle root, quorum certificate, slashing, unbonding.
+
+   Auditors and integrators must be able to recognize known attack classes at a glance.
+2. **New concepts get new names; existing concepts keep their standard names.** For
+   example, `Brain`, `Exam`, `Ratchet` and `ExamRoot` name things that did not exist
+   before, so they are fine. Renaming a BFT validator "Cortex" in a spec or in code is
+   not.
+3. **Brand terms (Neuron, Cortex, Evolver, Synapse Pulse, ...) may appear only in
+   user-facing narrative.** Each one must have exactly one entry in
+   `docs/GLOSSARY.md`, mapping it to its standard term. No brand term may be introduced
+   without a glossary entry.
+4. **Do not spread brand terms into `ledger/`, `protocol/`, `evalvm/`, `crypto/`, `p2p/`
+   comments or identifiers, or into normative SPEC sections.** Where such terms already
+   exist, replace them when the file is next touched.
