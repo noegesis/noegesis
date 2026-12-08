@@ -65,6 +65,7 @@ type vcKey struct {
 
 type bftState struct {
 	validatorKey        *ncrypto.KeyPair
+	signState           *SignStateStore
 	proposals           map[ncrypto.Hash]*ledger.Block
 	votes               map[ncrypto.Hash]map[ncrypto.Address]ledger.CommitVote
 	votedHeight         map[uint64]ncrypto.Hash
@@ -94,6 +95,28 @@ func (p *PeerNode) SetValidatorKey(kp *ncrypto.KeyPair) {
 	p.bftMu.Lock()
 	p.bft.validatorKey = kp
 	p.bftMu.Unlock()
+}
+
+// SetSignStatePath loads (or initializes) a crash-safe priv_validator_state.json
+// WAL bound to this chain's genesis hash. Once configured, every BFT vote is
+// fsynced to disk BEFORE emitting its ML-DSA-65 signature (SPEC-003 §3.6).
+func (p *PeerNode) SetSignStatePath(path string) error {
+	p.chainMu.RLock()
+	if len(p.Chain.Blocks) == 0 {
+		p.chainMu.RUnlock()
+		return errors.New("p2p: chain has no genesis block")
+	}
+	genesisHash := p.Chain.Blocks[0].Hash()
+	p.chainMu.RUnlock()
+
+	store, err := OpenSignStateStore(path, genesisHash)
+	if err != nil {
+		return err
+	}
+	p.bftMu.Lock()
+	p.bft.signState = store
+	p.bftMu.Unlock()
+	return nil
 }
 
 // RejectedProposals returns the count of invalid/Byzantine BFT proposals dropped.
@@ -323,6 +346,7 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		return nil, ledger.ErrEmptyValidatorSet
 	}
 	nextH := p.Chain.Height() + 1
+	genesisHash := p.Chain.Blocks[0].Hash()
 	p.chainMu.RUnlock()
 
 	// Tendermint/HotStuff Locked-Proposal Liveness: if this validator already locked
@@ -394,22 +418,26 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 			return nil, err
 		}
 		blkHash = cand.Hash()
-		vote, err = ledger.SignCommitVote(kp, cand.Header)
-		if err != nil {
-			return nil, err
-		}
-	} else if len(vote.Signature) == 0 {
-		var err error
-		vote, err = ledger.SignCommitVote(kp, cand.Header)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	p.bftMu.Lock()
 	if prevH, already := p.bft.votedHeight[cand.Header.Height]; already && prevH != blkHash {
 		p.bftMu.Unlock()
 		return nil, fmt.Errorf("p2p: anti-equivocation lock refused second proposal at height %d", cand.Header.Height)
+	}
+	if len(vote.Signature) == 0 {
+		if p.bft.signState != nil {
+			if werr := p.bft.signState.CheckAndPersistVote(cand.Header.Height, cand.Header.Round, ledger.VoteTypeCommit, blkHash); werr != nil {
+				p.bftMu.Unlock()
+				return nil, werr
+			}
+		}
+		var serr error
+		vote, serr = ledger.SignCommitVote(kp, genesisHash, cand.Header)
+		if serr != nil {
+			p.bftMu.Unlock()
+			return nil, serr
+		}
 	}
 	p.bft.votedHeight[cand.Header.Height] = blkHash
 	p.bft.proposals[blkHash] = cand
@@ -432,7 +460,7 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	}
 	// Broadcast candidate proposal and our own ML-DSA-65 vote over TCP
 	p.broadcastProposal(cand, nil)
-	p.broadcastVote(VoteMsg{Height: cand.Header.Height, BlockHash: blkHash, Vote: vote}, nil)
+	p.broadcastVote(VoteMsg{Height: cand.Header.Height, Round: cand.Header.Round, BlockHash: blkHash, Vote: vote}, nil)
 
 	var qc *ledger.QuorumCertificate
 	if qcNow != nil {
@@ -498,7 +526,7 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 		var resendVote *VoteMsg
 		if kp := p.bft.validatorKey; kp != nil {
 			if existingVote, ok := p.bft.votes[blkHash][kp.Address]; ok {
-				vm := VoteMsg{Height: blk.Header.Height, BlockHash: blkHash, Vote: existingVote}
+				vm := VoteMsg{Height: blk.Header.Height, Round: blk.Header.Round, BlockHash: blkHash, Vote: existingVote}
 				resendVote = &vm
 			}
 		}
@@ -513,6 +541,10 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 	// Independently verify candidate proposal on an isolated dry-run clone (zero mutation, zero I/O!)
 	p.chainMu.RLock()
 	vs := p.Chain.Validators
+	var genesisHash ncrypto.Hash
+	if len(p.Chain.Blocks) > 0 {
+		genesisHash = p.Chain.Blocks[0].Hash()
+	}
 	var verifyErr error
 	if vs == nil {
 		verifyErr = ledger.ErrEmptyValidatorSet
@@ -551,14 +583,23 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 	if kp != nil && vs.HasValidator(kp.Address) {
 		prevH, already := p.bft.votedHeight[blk.Header.Height]
 		if !already || prevH == blkHash {
-			if v, serr := ledger.SignCommitVote(kp, blk.Header); serr == nil {
-				p.bft.votedHeight[blk.Header.Height] = blkHash
-				if p.bft.votes[blkHash] == nil {
-					p.bft.votes[blkHash] = make(map[ncrypto.Address]ledger.CommitVote)
+			canSign := true
+			if p.bft.signState != nil {
+				if werr := p.bft.signState.CheckAndPersistVote(blk.Header.Height, blk.Header.Round, ledger.VoteTypeCommit, blkHash); werr != nil {
+					p.bft.rejectedProposals++
+					canSign = false
 				}
-				p.bft.votes[blkHash][v.ValidatorAddr] = v
-				vm := VoteMsg{Height: blk.Header.Height, BlockHash: blkHash, Vote: v}
-				myVote = &vm
+			}
+			if canSign {
+				if v, serr := ledger.SignCommitVote(kp, genesisHash, blk.Header); serr == nil {
+					p.bft.votedHeight[blk.Header.Height] = blkHash
+					if p.bft.votes[blkHash] == nil {
+						p.bft.votes[blkHash] = make(map[ncrypto.Address]ledger.CommitVote)
+					}
+					p.bft.votes[blkHash][v.ValidatorAddr] = v
+					vm := VoteMsg{Height: blk.Header.Height, Round: blk.Header.Round, BlockHash: blkHash, Vote: v}
+					myVote = &vm
+				}
 			}
 		}
 	}
@@ -598,6 +639,10 @@ func (p *PeerNode) handleVote(pc *peerConn, payload []byte) {
 	p.chainMu.RLock()
 	vs := p.Chain.Validators
 	curH := p.Chain.Height()
+	var genesisHash ncrypto.Hash
+	if len(p.Chain.Blocks) > 0 {
+		genesisHash = p.Chain.Blocks[0].Hash()
+	}
 	p.chainMu.RUnlock()
 
 	if vs == nil || vm.Height <= curH {
@@ -611,7 +656,7 @@ func (p *PeerNode) handleVote(pc *peerConn, payload []byte) {
 	}
 
 	// Verify FIPS 204 ML-DSA-65 signature and active validator membership
-	if _, err := ledger.VerifyCommitVote(vs, vm.Height, vm.BlockHash, vm.Vote); err != nil {
+	if _, err := ledger.VerifyCommitVote(vs, genesisHash, vm.Height, vm.Round, vm.BlockHash, vm.Vote); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedVotes++
 		p.bftMu.Unlock()

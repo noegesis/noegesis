@@ -162,12 +162,21 @@ Consensus MUST NOT read wall-clock `time.Now()`. Instead, `BlockHeader.Timestamp
 To eliminate zero-risk Byzantine double-signing followed by immediate stake exit (`docs/ARCHITECTURE-DIRECTION.md §6.2 E2`), the Fast Layer enforces a 1-epoch unbonding window and self-verifying equivocation slashing:
 
 - **Unbonding Period (`TxValidatorUnstake = 0x07`)**: Unstaking immediately deducts `Amount` from `ValidatorStakes[sender]` (revoking voting power on the next block) and appends `UnbondingEntry{Validator, Amount, UnlockHeight = blockHeight + Schedule.EpochDuration()}` to `UnbondingQueue`. Funds stay in `LockedBonds[sender]` and remain 100% slashable until `UnlockHeight`; matured entries (`UnlockHeight <= blockHeight`) are unlocked deterministically after block transactions execute.
-- **Equivocation Evidence (`TxEquivocationEvidence = 0x08`)**: Any account may submit `EquivocationEvidence{Height, BlockHashA, BlockHashB, OffenderPubKey, VoteA, VoteB}` (payload hash domain `"noegesis/v0/tx-equivocation-evidence"`). Consensus requires:
-  1. `Height > 0 && Height <= currentHeight` and `currentHeight - Height <= Schedule.EpochDuration()`;
-  2. `BlockHashA != BlockHashB` and `VoteA.ValidatorAddr == VoteB.ValidatorAddr == AddressFromPublicKey(OffenderPubKey)`;
-  3. Both `VoteA.Signature` and `VoteB.Signature` pass FIPS 204 ML-DSA-65 verification under `ContextBFTCommit` over `bftVoteSignBytes(Height, BlockHashA)` and `bftVoteSignBytes(Height, BlockHashB)`;
-  4. `(Offender, Height)` has not already been slashed (`SlashedEquivocations`), and `totalSlashable = activeStake + pendingUnbonding > 0`.
-- **Slash Split & State Commitment**: 100% of `totalSlashable` (both active stake and all pending unbonding entries) is slashed (**50% permanently burned**, **50% awarded to the evidence submitter**). Both `UnbondingQueue` and `SlashedEquivocations` are committed deterministically inside `BlockHeader.StateRoot`.
+- **Canonical BFT Vote Signing Payload (`ledger/bft.go`)**: Every BFT vote binds the chain's `GenesisHash`, `Height`, `Round`, `VoteType` (`VoteTypePrevote = 1`, `VoteTypeCommit = 2`), and `BlockHash` so votes cannot be replayed across networks, rounds, or vote steps:
+  ```text
+  bftVoteSignBytes = "noegesis/v0/bft-vote" || 0x00 ||
+                     GenesisHash[32] || be64(Height) || be32(Round) || uint8(VoteType) || BlockHash[32]
+  ```
+- **Crash-Safe Anti-Double-Sign WAL (`p2p/bft_sign_state.go`)**: Analogous to Tendermint `priv_validator_state.json`, validators MUST atomically persist (`temp + fsync + rename + dir fsync`) `(GenesisHash, LastHeight, LastRound, LastStep, LastBlockHash)` to `<DataDir>/priv_validator_state.json` **before** emitting any BFT vote signature, preventing accidental equivocation across restarts.
+- **Equivocation Evidence (`TxEquivocationEvidence = 0x08`)**: Any account OTHER than the offender may submit `EquivocationEvidence{GenesisHash, Height, Round, VoteType, BlockHashA, BlockHashB, OffenderPubKey, VoteA, VoteB}` (payload hash domain `"noegesis/v0/tx-equivocation-evidence"`). Consensus requires:
+  1. `GenesisHash == Block[0].Hash()` (prevents cross-network evidence forgery);
+  2. `Height > 0 && Height <= currentHeight` and `currentHeight - Height <= Schedule.EpochDuration()`;
+  3. `BlockHashA != BlockHashB` and `VoteA.ValidatorAddr == VoteB.ValidatorAddr == AddressFromPublicKey(OffenderPubKey)`;
+  4. `VoteType` is `VoteTypePrevote (1)` or `VoteTypeCommit (2)`, and both signatures pass FIPS 204 ML-DSA-65 verification under `ContextBFTCommit` over `bftVoteSignBytes(GenesisHash, Height, Round, VoteType, BlockHashA/B)`;
+  5. Offender belonged to the active BFT committee at `Height` (`ValidatorSetAtHeight[Height].HasValidator(Offender)` with matching `PubKey`);
+  6. `tx.Sender != Offender` (`ErrSelfReportForbidden` — offender cannot self-report to recover slashed stake);
+  7. `(Offender, Height)` has not already been slashed (`SlashedEquivocations`), and `totalSlashable = activeStake + pendingUnbonding > 0`.
+- **Slash Split & State Commitment**: 100% of `totalSlashable` (both active stake and all pending unbonding entries) is slashed (**90% permanently burned**, **10% awarded to the evidence submitter**, `EquivocationReporterBps = 1000`). Both `UnbondingQueue` and `SlashedEquivocations` are committed deterministically inside `BlockHeader.StateRoot`.
 
 ### 3.7 Exam Oracle Transactions, State Root & Wire `v8` Upgrade (`SPEC-004` Phase B)
 

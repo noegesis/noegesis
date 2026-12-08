@@ -37,7 +37,7 @@ func makeA8ExamPayload() *BlockExamPayload {
 //     immediately, funds stay locked and slashable until height + EpochDuration()).
 //  2. A Byzantine validator who double-signs at height 2 and IMMEDIATELY submits
 //     TxValidatorUnstake at height 3 to dodge slashing is STILL slashed 100% when
-//     TxEquivocationEvidence is submitted at height 4 (50% burned, 50% to reporter).
+//     TxEquivocationEvidence is submitted at height 4 (90% burned, 10% to reporter).
 //  3. Duplicate evidence, stale evidence (> 1 epoch), identical-hash evidence, and
 //     forged signatures are strictly rejected.
 //  4. Honest unstaking matures cleanly at height + EpochDuration() and follower
@@ -104,19 +104,23 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 
 	// Construct conflicting header B at height 2 and have v2 sign both!
+	genesisHash := chainA.Blocks[0].Hash()
 	hdrA := blk2.Header
 	hdrB := blk2.Header
 	hdrB.TimestampUnix++ // distinct block hash at same height 2
-	voteA, err := SignCommitVote(v2, hdrA)
+	voteA, err := SignCommitVote(v2, genesisHash, hdrA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	voteB, err := SignCommitVote(v2, hdrB)
+	voteB, err := SignCommitVote(v2, genesisHash, hdrB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	validEvidence := &EquivocationEvidence{
+		GenesisHash:    genesisHash,
 		Height:         2,
+		Round:          hdrA.Round,
+		VoteType:       VoteTypeCommit,
 		BlockHashA:     hdrA.Hash(),
 		BlockHashB:     hdrB.Hash(),
 		OffenderPubKey: v2.PublicKeyBytes(),
@@ -126,7 +130,8 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 
 	// VerifyTx must reject identical-hash and forged-signature evidence.
 	sameHashTx, _ := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
-		Height: 2, BlockHashA: hdrA.Hash(), BlockHashB: hdrA.Hash(),
+		GenesisHash: genesisHash, Height: 2, Round: hdrA.Round, VoteType: VoteTypeCommit,
+		BlockHashA: hdrA.Hash(), BlockHashB: hdrA.Hash(),
 		OffenderPubKey: v2.PublicKeyBytes(), VoteA: voteA, VoteB: voteA,
 	}, fee, 0)
 	if err := VerifyTx(sameHashTx); !errors.Is(err, ErrInvalidEvidence) {
@@ -136,7 +141,8 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	forgedVoteB.Signature = append([]byte(nil), voteB.Signature...)
 	forgedVoteB.Signature[0] ^= 0xFF
 	forgedTx, _ := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
-		Height: 2, BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
+		GenesisHash: genesisHash, Height: 2, Round: hdrA.Round, VoteType: VoteTypeCommit,
+		BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
 		OffenderPubKey: v2.PublicKeyBytes(), VoteA: voteA, VoteB: forgedVoteB,
 	}, fee, 0)
 	if err := VerifyTx(forgedTx); !errors.Is(err, ErrInvalidEvidence) {
@@ -187,17 +193,17 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 		t.Fatalf("chainB block 4: %v", err)
 	}
 
-	// Verify 100% of v2's unbonding 100 NOE was slashed: 50 NOE burned + 50 NOE to reporter!
+	// Verify 100% of v2's unbonding 100 NOE was slashed: 90 NOE burned + 10 NOE to reporter!
 	if chainA.Ledger.LockedBonds[v2.Address] != 0 || len(chainA.UnbondingQueue) != 0 {
 		t.Fatalf("v2 unbonding stake must be completely slashed, locked=%d queue=%+v",
 			chainA.Ledger.LockedBonds[v2.Address], chainA.UnbondingQueue)
 	}
-	wantReporterBal := reporterBalBefore - fee + 50*protocol.NoetsPerNOE
+	wantReporterBal := reporterBalBefore - fee + 10*protocol.NoetsPerNOE
 	if chainA.Ledger.Balances[reporter.Address] != wantReporterBal {
-		t.Fatalf("reporter balance = %d, want %d (50 NOE slash reward - fee)",
+		t.Fatalf("reporter balance = %d, want %d (10 NOE slash reward - fee)",
 			chainA.Ledger.Balances[reporter.Address], wantReporterBal)
 	}
-	wantBurnDelta := 50*protocol.NoetsPerNOE + (fee*FeeBurnBps)/protocol.BasisPoints
+	wantBurnDelta := 90*protocol.NoetsPerNOE + (fee*FeeBurnBps)/protocol.BasisPoints
 	if chainA.Ledger.TotalBurned-burnedBefore != wantBurnDelta {
 		t.Fatalf("burned delta = %d, want %d", chainA.Ledger.TotalBurned-burnedBefore, wantBurnDelta)
 	}
@@ -276,10 +282,11 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 
 	// Attack: Stale equivocation evidence (v0 double-signs height 2, reported at height 17: age 15 > 10) MUST be rejected!
-	v0VoteA, _ := SignCommitVote(v0, hdrA)
-	v0VoteB, _ := SignCommitVote(v0, hdrB)
+	v0VoteA, _ := SignCommitVote(v0, genesisHash, hdrA)
+	v0VoteB, _ := SignCommitVote(v0, genesisHash, hdrB)
 	staleEvTx, err := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
-		Height: 2, BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
+		GenesisHash: genesisHash, Height: 2, Round: hdrA.Round, VoteType: VoteTypeCommit,
+		BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
 		OffenderPubKey: v0.PublicKeyBytes(), VoteA: v0VoteA, VoteB: v0VoteB,
 	}, fee, 1)
 	if err != nil {
@@ -304,5 +311,171 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 	if err := chainB.VerifyChain(); err != nil {
 		t.Fatalf("chainB VerifyChain: %v", err)
+	}
+}
+
+// TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport tests all P0 #4
+// hardening requirements on BFT vote payloads & equivocation slashing:
+//  1. Cross-network evidence replay (valid ML-DSA-65 votes signed for a different
+//     GenesisHash) MUST be rejected.
+//  2. Vote payload binds Round and VoteType: claiming a different Round or VoteType
+//     for valid Commit votes MUST fail VerifyTx.
+//  3. Offender self-reporting MUST be rejected with ErrSelfReportForbidden.
+//  4. Non-committee account at ev.Height (e.g. a validator who only joined at a
+//     later height) MUST be rejected with ErrUnknownValidator.
+func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
+	v0 := chainKey(t, "a8p04-v0")
+	v1 := chainKey(t, "a8p04-v1")
+	lateVal := chainKey(t, "a8p04-late") // NOT in committee at height 2; joins at height 3
+	reporter := chainKey(t, "a8p04-reporter")
+	kpByAddr := map[ncrypto.Address]*ncrypto.KeyPair{
+		v0.Address: v0, v1.Address: v1, lateVal.Address: lateVal,
+	}
+
+	schedule := DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy()
+	balances := map[ncrypto.Address]uint64{
+		v0.Address:       300 * protocol.NoetsPerNOE,
+		v1.Address:       300 * protocol.NoetsPerNOE,
+		lateVal.Address:  300 * protocol.NoetsPerNOE,
+		reporter.Address: 10 * protocol.NoetsPerNOE,
+	}
+
+	chain, err := NewChain(schedule, policy, v0, balances, makeA8Brain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain.EnableDynamicStakedBFT()
+	fee := uint64(1_000)
+
+	// Block 1: v0 and v1 stake 100 NOE (committee for height 2 = {v0, v1}).
+	for _, kp := range []*ncrypto.KeyPair{v0, v1} {
+		stx, err := NewValidatorStakeTx(kp, 100*protocol.NoetsPerNOE, fee, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chain.SubmitTx(stx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := chain.ProduceBlock(v0, 1770000001); err != nil {
+		t.Fatalf("block 1: %v", err)
+	}
+
+	// Block 2: committee is {v0, v1}.
+	sched2 := chain.Validators.ProposerForHeight(2, chain.Tip().Hash())
+	blk2, err := chain.ProduceBFTBlock(kpByAddr[sched2.Address], []*ncrypto.KeyPair{v0, v1}, 1770000002)
+	if err != nil {
+		t.Fatalf("block 2: %v", err)
+	}
+
+	// Block 3: lateVal joins the committee AFTER height 2!
+	lateStake, err := NewValidatorStakeTx(lateVal, 100*protocol.NoetsPerNOE, fee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.SubmitTx(lateStake); err != nil {
+		t.Fatal(err)
+	}
+	sched3 := chain.Validators.ProposerForHeight(3, chain.Tip().Hash())
+	if _, err := chain.ProduceBFTBlock(kpByAddr[sched3.Address], []*ncrypto.KeyPair{v0, v1}, 1770000003); err != nil {
+		t.Fatalf("block 3: %v", err)
+	}
+
+	genesisHash := chain.Blocks[0].Hash()
+	hdrA := blk2.Header
+	hdrB := blk2.Header
+	hdrB.TimestampUnix++
+
+	// Attack 1: Cross-network replay (votes signed under a different GenesisHash).
+	foreignGenesis := ncrypto.DomainHash("test/foreign-genesis", []byte("other-testnet-genesis"))
+	foreignVoteA, err := SignCommitVote(v1, foreignGenesis, hdrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignVoteB, err := SignCommitVote(v1, foreignGenesis, hdrB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crossNetTx, err := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
+		GenesisHash:    foreignGenesis,
+		Height:         2,
+		Round:          hdrA.Round,
+		VoteType:       VoteTypeCommit,
+		BlockHashA:     hdrA.Hash(),
+		BlockHashB:     hdrB.Hash(),
+		OffenderPubKey: v1.PublicKeyBytes(),
+		VoteA:          foreignVoteA,
+		VoteB:          foreignVoteB,
+	}, fee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, hCommit, hExam, hReveal, hFinal := chain.Schedule.Bounds(chain.ActiveEpoch.Epoch)
+	dry := chain.CloneForProposal()
+	if err := dry.applyTx(crossNetTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); !errors.Is(err, ErrInvalidEvidence) {
+		t.Fatalf("cross-network equivocation evidence must fail with ErrInvalidEvidence, got %v", err)
+	}
+
+	// Attack 2: Round and VoteType domain binding on vote signature.
+	v1VoteA, err := SignCommitVote(v1, genesisHash, hdrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1VoteB, err := SignCommitVote(v1, genesisHash, hdrB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongRoundTx, _ := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
+		GenesisHash: genesisHash, Height: 2, Round: hdrA.Round + 1, VoteType: VoteTypeCommit,
+		BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
+		OffenderPubKey: v1.PublicKeyBytes(), VoteA: v1VoteA, VoteB: v1VoteB,
+	}, fee, 0)
+	if err := VerifyTx(wrongRoundTx); !errors.Is(err, ErrInvalidEvidence) {
+		t.Fatalf("round-tampered evidence must fail VerifyTx with ErrInvalidEvidence, got %v", err)
+	}
+	wrongTypeTx, _ := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
+		GenesisHash: genesisHash, Height: 2, Round: hdrA.Round, VoteType: VoteTypePrevote,
+		BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
+		OffenderPubKey: v1.PublicKeyBytes(), VoteA: v1VoteA, VoteB: v1VoteB,
+	}, fee, 0)
+	if err := VerifyTx(wrongTypeTx); !errors.Is(err, ErrInvalidEvidence) {
+		t.Fatalf("vote-type-tampered evidence must fail VerifyTx with ErrInvalidEvidence, got %v", err)
+	}
+
+	// Attack 3: Offender self-reporting MUST be rejected with ErrSelfReportForbidden.
+	selfReportTx, err := NewEquivocationEvidenceTx(v1, &EquivocationEvidence{
+		GenesisHash: genesisHash, Height: 2, Round: hdrA.Round, VoteType: VoteTypeCommit,
+		BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
+		OffenderPubKey: v1.PublicKeyBytes(), VoteA: v1VoteA, VoteB: v1VoteB,
+	}, fee, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dry = chain.CloneForProposal()
+	if err := dry.applyTx(selfReportTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); !errors.Is(err, ErrSelfReportForbidden) {
+		t.Fatalf("offender self-report must fail with ErrSelfReportForbidden, got %v", err)
+	}
+
+	// Attack 4: Non-committee member at ev.Height (lateVal was not in committee at height 2).
+	lateVoteA, err := SignCommitVote(lateVal, genesisHash, hdrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateVoteB, err := SignCommitVote(lateVal, genesisHash, hdrB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonCommitteeTx, err := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
+		GenesisHash: genesisHash, Height: 2, Round: hdrA.Round, VoteType: VoteTypeCommit,
+		BlockHashA: hdrA.Hash(), BlockHashB: hdrB.Hash(),
+		OffenderPubKey: lateVal.PublicKeyBytes(), VoteA: lateVoteA, VoteB: lateVoteB,
+	}, fee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dry = chain.CloneForProposal()
+	if err := dry.applyTx(nonCommitteeTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); !errors.Is(err, ErrUnknownValidator) {
+		t.Fatalf("non-committee offender at ev.Height must fail with ErrUnknownValidator, got %v", err)
 	}
 }

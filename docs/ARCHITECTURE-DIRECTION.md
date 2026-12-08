@@ -158,7 +158,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 状态根 | 部分 | 扁平哈希，无 Merkle 证明；epoch 内部状态未入根 |
 | 引导委员会入创世 | 已实现+有测试 | 7ce0abe：委员会排序定长编码进 `GenesisHash`（`SPEC-003 §3.8`），加载时重算比对；仓库未钉死官方 `GenesisHash`，靠握手发现分叉 |
 | 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |
-| 验证者罚没 / 解绑期 | 部分 | Phase A8（E2）：`TxEquivocationEvidence`（`0x08`）双签 100% 罚没（50% 销毁/50% 赏举报者）+ `TxValidatorUnstake` 1 完整纪元解绑期（`SPEC-003 §3.6`）。**缺口**：投票签名 `ledger/bft.go:144` 不含 genesis/round/类型，证据可跨网重放；防双签锁 `votedHeight` 仅内存，重启后诚实节点可被误罚；不校验证据高度时 offender 在委员会；双签者自举报可回收 50% |
+| 验证者罚没 / 解绑期 | 已实现+有测试 | Phase A8（E2）+ P0 #4：`ledger/bft.go` 投票签名绑定完整载荷 `GenesisHash‖Height‖Round‖VoteType‖BlockHash`；`TxEquivocationEvidence`（`0x08`）校验跨网 `GenesisHash`、`ev.Height` 当时委员会成员与公钥、禁止作恶者自举报（`ErrSelfReportForbidden`），100% 罚没质押与解绑中资金（90% 销毁 / 10% 赏非作恶举报者）；`p2p/bft_sign_state.go` 落盘 `fsync` 防双签 WAL（`priv_validator_state.json`），重启后拒绝冲突投票（`SPEC-003 §3.6`） |
 | 评估费 / 防免费席位抢占 | 未实现 | §6 E4 |
 | 纪元时钟受共识约束 | 已实现+有测试 | Phase A3 + A9（E6）：区块头单调递增+步长上限（`≤7200s`）、`H_commit` 截止锚点、四阶段共识最短时长门槛、`EpochSchedule.Validate` 可行性校验（`Min*Sec ≤ 块数×7200`），以及验证者侧 CometBFT PBTS 时间戳窗口检查（`p2p/bft_consensus.go`，不进 `applyBlock`）（`SPEC-003 §3.5`） |
 | 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004；`TxExamData`/信标交易格式已入 `SPEC-003 §3.7` 但缺 5 条校验规则（每发送者上限、最低费、每块字节上限、每纪元单次承诺、PowTicket 绑定 ContentHash），无代码 |

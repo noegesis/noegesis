@@ -178,9 +178,12 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 		t.Fatalf("attacker hello: %v", err)
 	}
 	// Attack A: Outsider sends forged MsgVote -> MUST be rejected!
+	target.chainMu.RLock()
+	genesisHash := target.Chain.Blocks[0].Hash()
+	target.chainMu.RUnlock()
 	fakeHdr := ledger.BlockHeader{Height: 8, PrevHash: blk7.Hash(), Epoch: 1}
-	badVote, _ := ledger.SignCommitVote(outsiderKP, fakeHdr)
-	_ = writeFrame(conn, MsgVote, VoteMsg{Height: 8, BlockHash: fakeHdr.Hash(), Vote: badVote})
+	badVote, _ := ledger.SignCommitVote(outsiderKP, genesisHash, fakeHdr)
+	_ = writeFrame(conn, MsgVote, VoteMsg{Height: 8, Round: fakeHdr.Round, BlockHash: fakeHdr.Hash(), Vote: badVote})
 
 	// Attack B: Outsider sends forged MsgProposal (wrong proposer + bogus StateRoot) -> MUST be rejected!
 	badSig, _ := outsiderKP.SignDeterministic(ledger.ContextBlock, fakeHdr.Encode())

@@ -92,14 +92,21 @@ var (
 	ErrDuplicateEvidence        = errors.New("ledger: equivocation evidence already slashed for validator and height")
 	ErrStaleEvidence            = errors.New("ledger: equivocation evidence outside slashing window")
 	ErrNothingToSlash           = errors.New("ledger: offending validator has zero active or unbonding stake")
+	ErrSelfReportForbidden      = errors.New("ledger: offending validator cannot self-report equivocation")
 	ErrMempoolFull              = errors.New("ledger: mempool capacity exceeded")
 	ErrSenderMempoolFull        = errors.New("ledger: per-sender mempool limit exceeded")
 )
 
-// EquivocationEvidence proves that a validator signed two conflicting BFT commit
-// votes at the same block height (Phase A8 / SPEC-003 §3.6).
+// EquivocationReporterBps caps the equivocation reporter bounty at 10% (90% burned).
+const EquivocationReporterBps uint64 = 1_000
+
+// EquivocationEvidence proves that a validator signed two conflicting BFT votes
+// at the same (GenesisHash, Height, Round, VoteType) (Phase A8 / SPEC-003 §3.6).
 type EquivocationEvidence struct {
+	GenesisHash    ncrypto.Hash
 	Height         uint64
+	Round          uint32
+	VoteType       VoteType
 	BlockHashA     ncrypto.Hash
 	BlockHashB     ncrypto.Hash
 	OffenderPubKey []byte
@@ -198,10 +205,15 @@ func (tx *Tx) payloadHash() ncrypto.Hash {
 			return ncrypto.Hash{}
 		}
 		var hBuf [8]byte
+		var rBuf [4]byte
 		binary.BigEndian.PutUint64(hBuf[:], tx.Evidence.Height)
+		binary.BigEndian.PutUint32(rBuf[:], tx.Evidence.Round)
 		return ncrypto.DomainHash(
 			"noegesis/v0/tx-equivocation-evidence",
+			tx.Evidence.GenesisHash[:],
 			hBuf[:],
+			rBuf[:],
+			[]byte{byte(tx.Evidence.VoteType)},
 			tx.Evidence.VoteA.ValidatorAddr[:],
 			tx.Evidence.BlockHashA[:],
 			tx.Evidence.BlockHashB[:],
@@ -376,8 +388,11 @@ func VerifyTx(tx *Tx) error {
 		}
 	case TxEquivocationEvidence:
 		ev := tx.Evidence
-		if ev == nil || ev.Height == 0 {
-			return fmt.Errorf("%w: nil evidence or zero height", ErrInvalidEvidence)
+		if ev == nil || ev.Height == 0 || ev.GenesisHash.IsZero() {
+			return fmt.Errorf("%w: nil evidence, zero genesis hash, or zero height", ErrInvalidEvidence)
+		}
+		if ev.VoteType != VoteTypePrevote && ev.VoteType != VoteTypeCommit {
+			return fmt.Errorf("%w: invalid vote type %d", ErrInvalidEvidence, ev.VoteType)
 		}
 		if ev.BlockHashA == ev.BlockHashB {
 			return fmt.Errorf("%w: conflicting block hashes must differ", ErrInvalidEvidence)
@@ -388,10 +403,10 @@ func VerifyTx(tx *Tx) error {
 		if ncrypto.AddressFromPublicKey(ev.OffenderPubKey) != ev.VoteA.ValidatorAddr {
 			return fmt.Errorf("%w: offender pubkey does not match vote validator address", ErrInvalidEvidence)
 		}
-		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.Height, ev.BlockHashA), ev.VoteA.Signature); err != nil {
+		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashA), ev.VoteA.Signature); err != nil {
 			return fmt.Errorf("%w: vote A signature invalid: %v", ErrInvalidEvidence, err)
 		}
-		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.Height, ev.BlockHashB), ev.VoteB.Signature); err != nil {
+		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashB), ev.VoteB.Signature); err != nil {
 			return fmt.Errorf("%w: vote B signature invalid: %v", ErrInvalidEvidence, err)
 		}
 	default:

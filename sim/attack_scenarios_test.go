@@ -602,6 +602,7 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 		chains[i] = ch
 
 		n := p2p.NewPeerNode(fmt.Sprintf("bft-v%d", i), ch)
+		n.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		n.SetValidatorKey(kps[i])
 		n.BuildExamPayload = func(epoch uint64, hCommitTs int64, bh ncrypto.Hash) (*ledger.BlockExamPayload, error) {
 			return examPayload, nil

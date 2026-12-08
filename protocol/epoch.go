@@ -139,16 +139,26 @@ func (l *Ledger) PayEscrow(from, to ncrypto.Address, amount uint64) error {
 // SlashBond removes amount from locked escrow, burning 50% permanently and
 // awarding the remaining 50% to beneficiary (or burning 100% if beneficiary is nil).
 func (l *Ledger) SlashBond(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address) (burned uint64, rewarded uint64) {
+	return l.SlashBondWithBountyBps(addr, amount, beneficiary, BasisPoints-SlashBurnBps)
+}
+
+// SlashBondWithBountyBps removes amount from locked escrow, awarding at most
+// bountyBps/10000 to beneficiary and permanently burning the remainder (or
+// burning 100% if beneficiary is nil or bountyBps == 0).
+func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address, bountyBps uint64) (burned uint64, rewarded uint64) {
 	if l.LockedBonds[addr] < amount {
 		amount = l.LockedBonds[addr]
 	}
 	l.LockedBonds[addr] -= amount
-	if beneficiary == nil {
+	if beneficiary == nil || bountyBps == 0 {
 		l.TotalBurned += amount
 		return amount, 0
 	}
-	burned = (amount * SlashBurnBps) / BasisPoints
-	rewarded = amount - burned
+	if bountyBps > BasisPoints {
+		bountyBps = BasisPoints
+	}
+	rewarded = (amount * bountyBps) / BasisPoints
+	burned = amount - rewarded
 	l.TotalBurned += burned
 	l.Balances[*beneficiary] += rewarded
 	return burned, rewarded

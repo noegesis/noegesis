@@ -810,9 +810,10 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		return nil, err
 	}
 
+	genesisHash := c.Blocks[0].Hash()
 	votes := make([]CommitVote, 0, len(signers))
 	for _, s := range signers {
-		vote, err := SignCommitVote(s, blk.Header)
+		vote, err := SignCommitVote(s, genesisHash, blk.Header)
 		if err != nil {
 			return nil, err
 		}
@@ -823,7 +824,7 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		BlockHash: blk.Hash(),
 		Votes:     votes,
 	}
-	if err := VerifyQuorumCertificate(blockVS, blk.Header, qc); err != nil {
+	if err := VerifyQuorumCertificate(blockVS, genesisHash, blk.Header, qc); err != nil {
 		return nil, err
 	}
 	blk.QC = qc
@@ -1029,7 +1030,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 		}
 		if requireQC {
-			if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
+			if err := VerifyQuorumCertificate(c.Validators, c.Blocks[0].Hash(), blk.Header, blk.QC); err != nil {
 				return err
 			}
 		}
@@ -1382,10 +1383,24 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		if ev == nil || ev.Height == 0 || ev.Height > height {
 			return fmt.Errorf("%w: evidence height %d out of bounds for block %d", ErrStaleEvidence, ev.Height, height)
 		}
+		if ev.GenesisHash != c.Blocks[0].Hash() {
+			return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), c.Blocks[0].Hash().Short())
+		}
 		if height-ev.Height > c.Schedule.EpochDuration() {
 			return fmt.Errorf("%w: evidence age %d exceeds 1-epoch slashing window %d", ErrStaleEvidence, height-ev.Height, c.Schedule.EpochDuration())
 		}
 		offender := ev.VoteA.ValidatorAddr
+		if tx.Sender == offender {
+			return fmt.Errorf("%w: %s", ErrSelfReportForbidden, offender.Short())
+		}
+		// Verify offender was an active member of the BFT committee at ev.Height.
+		vsAtH := c.ValidatorSetAtHeight[ev.Height]
+		if ev.Height == height {
+			vsAtH = c.Validators
+		}
+		if vsAtH == nil || !vsAtH.HasValidator(offender) || !bytes.Equal(vsAtH.byAddr[offender].PubKey, ev.OffenderPubKey) {
+			return fmt.Errorf("%w: offender %s was not a committee validator at height %d", ErrUnknownValidator, offender.Short(), ev.Height)
+		}
 		eqKey := EquivocationKey{Offender: offender, Height: ev.Height}
 		if c.SlashedEquivocations[eqKey] {
 			return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
@@ -1401,7 +1416,8 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		}
 		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
 		reporter := tx.Sender
-		c.Ledger.SlashBond(offender, totalSlashable, &reporter)
+		// SPEC-003 §3.6 (P0 #4): 90% permanently burned, 10% bounty to non-offender reporter.
+		c.Ledger.SlashBondWithBountyBps(offender, totalSlashable, &reporter, EquivocationReporterBps)
 		delete(c.ValidatorStakes, offender)
 		delete(c.ValidatorPubKeys, offender)
 		remainingQueue := c.UnbondingQueue[:0]
@@ -1464,7 +1480,7 @@ func (c *Chain) VerifyHeaders() error {
 				if blk.Header.Proposer != expectedProp.Address {
 					return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 				}
-				if err := VerifyQuorumCertificate(vs, blk.Header, blk.QC); err != nil {
+				if err := VerifyQuorumCertificate(vs, c.Blocks[0].Hash(), blk.Header, blk.QC); err != nil {
 					return fmt.Errorf("height %d QC: %w", i, err)
 				}
 			} else if blk.Header.Proposer != genesisProposer {

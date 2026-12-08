@@ -128,6 +128,15 @@ func (vs *ValidatorSet) Hash() ncrypto.Hash {
 	return ncrypto.DomainHash(DomainValSet, buf)
 }
 
+// VoteType distinguishes BFT consensus vote phases in the canonical vote
+// signing payload (SPEC-003 §3.6 & §4.5).
+type VoteType uint8
+
+const (
+	VoteTypePrevote VoteType = 1
+	VoteTypeCommit  VoteType = 2
+)
+
 // CommitVote is a single validator's FIPS 204 ML-DSA-65 finality vote on a block header.
 type CommitVote struct {
 	ValidatorAddr ncrypto.Address
@@ -141,18 +150,22 @@ type QuorumCertificate struct {
 	Votes     []CommitVote
 }
 
-func bftVoteSignBytes(height uint64, blockHash ncrypto.Hash) []byte {
-	buf := make([]byte, 0, len(DomainBFTVote)+1+8+32)
+func bftVoteSignBytes(genesisHash ncrypto.Hash, height uint64, round uint32, voteType VoteType, blockHash ncrypto.Hash) []byte {
+	buf := make([]byte, 0, len(DomainBFTVote)+1+32+8+4+1+32)
 	buf = append(buf, []byte(DomainBFTVote)...)
 	buf = append(buf, 0)
+	buf = append(buf, genesisHash[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, height)
+	buf = binary.BigEndian.AppendUint32(buf, round)
+	buf = append(buf, byte(voteType))
 	buf = append(buf, blockHash[:]...)
 	return buf
 }
 
-// SignCommitVote creates a post-quantum ML-DSA-65 BFT finality vote for header.
-func SignCommitVote(kp *ncrypto.KeyPair, header BlockHeader) (CommitVote, error) {
-	sig, err := kp.SignDeterministic(ContextBFTCommit, bftVoteSignBytes(header.Height, header.Hash()))
+// SignCommitVote creates a post-quantum ML-DSA-65 BFT finality vote for header
+// bound to genesisHash, header.Height, header.Round, VoteTypeCommit, and header.Hash().
+func SignCommitVote(kp *ncrypto.KeyPair, genesisHash ncrypto.Hash, header BlockHeader) (CommitVote, error) {
+	sig, err := kp.SignDeterministic(ContextBFTCommit, bftVoteSignBytes(genesisHash, header.Height, header.Round, VoteTypeCommit, header.Hash()))
 	if err != nil {
 		return CommitVote{}, err
 	}
@@ -164,7 +177,7 @@ func SignCommitVote(kp *ncrypto.KeyPair, header BlockHeader) (CommitVote, error)
 
 // VerifyCommitVote validates a single validator's FIPS 204 ML-DSA-65 commit vote
 // against vs and returns the validator's VotingPower if valid.
-func VerifyCommitVote(vs *ValidatorSet, height uint64, blockHash ncrypto.Hash, vote CommitVote) (uint64, error) {
+func VerifyCommitVote(vs *ValidatorSet, genesisHash ncrypto.Hash, height uint64, round uint32, blockHash ncrypto.Hash, vote CommitVote) (uint64, error) {
 	if vs == nil {
 		return 0, ErrEmptyValidatorSet
 	}
@@ -172,7 +185,7 @@ func VerifyCommitVote(vs *ValidatorSet, height uint64, blockHash ncrypto.Hash, v
 	if !ok {
 		return 0, fmt.Errorf("%w: %s", ErrUnknownValidator, vote.ValidatorAddr.Short())
 	}
-	signBytes := bftVoteSignBytes(height, blockHash)
+	signBytes := bftVoteSignBytes(genesisHash, height, round, VoteTypeCommit, blockHash)
 	if err := ncrypto.Verify(val.PubKey, ContextBFTCommit, signBytes, vote.Signature); err != nil {
 		return 0, fmt.Errorf("%w: validator %s: %v", ErrInvalidBlock, vote.ValidatorAddr.Short(), err)
 	}
@@ -217,8 +230,8 @@ func VerifyViewChange(vs *ValidatorSet, height uint64, newRound uint32, addr ncr
 }
 
 // VerifyQuorumCertificate verifies that qc carries valid, unique ML-DSA-65
-// finality votes totaling >= 2/3+ voting power for header.
-func VerifyQuorumCertificate(vs *ValidatorSet, header BlockHeader, qc *QuorumCertificate) error {
+// finality votes totaling >= 2/3+ voting power for header bound to genesisHash.
+func VerifyQuorumCertificate(vs *ValidatorSet, genesisHash ncrypto.Hash, header BlockHeader, qc *QuorumCertificate) error {
 	if qc == nil {
 		return ErrMissingQC
 	}
@@ -227,7 +240,7 @@ func VerifyQuorumCertificate(vs *ValidatorSet, header BlockHeader, qc *QuorumCer
 		return fmt.Errorf("%w: QC height/hash mismatch", ErrInvalidBlock)
 	}
 
-	signBytes := bftVoteSignBytes(header.Height, blockHash)
+	signBytes := bftVoteSignBytes(genesisHash, header.Height, header.Round, VoteTypeCommit, blockHash)
 	seen := make(map[ncrypto.Address]bool, len(qc.Votes))
 	var signedPower uint64
 

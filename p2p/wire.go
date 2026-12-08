@@ -213,9 +213,10 @@ type ProposalMsg struct {
 }
 
 // VoteMsg broadcasts a single validator's FIPS 204 ML-DSA-65 BFT finality vote
-// for (Height, BlockHash) so peers can independently aggregate a 2/3+ QC.
+// for (Height, Round, BlockHash) so peers can independently aggregate a 2/3+ QC.
 type VoteMsg struct {
 	Height    uint64
+	Round     uint32
 	BlockHash ncrypto.Hash
 	Vote      ledger.CommitVote
 }

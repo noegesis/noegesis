@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -463,6 +464,11 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
 		if node.ValidatorKey != nil {
 			peer.SetValidatorKey(node.ValidatorKey)
+			if cfg.DataDir != "" {
+				if err := peer.SetSignStatePath(filepath.Join(cfg.DataDir, "priv_validator_state.json")); err != nil {
+					return nil, fmt.Errorf("node: init validator sign state WAL: %w", err)
+				}
+			}
 		}
 		peer.OnUpgradeSignal = func(st p2p.UpgradeStatus) {
 			fmt.Fprintf(os.Stderr, "\n[NOEGESIS P2P ADVISORY] %s\n\n", st.Notice)

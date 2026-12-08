@@ -107,13 +107,14 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 	// 5. Adversarial check: non-validator forged QC vote MUST be rejected by VerifyQuorumCertificate
 	outsider := chainKey(t, "outsider-attacker")
 	tip := producerChain.Tip()
-	badVote, _ := SignCommitVote(outsider, tip.Header)
+	genesisHash := producerChain.Blocks[0].Hash()
+	badVote, _ := SignCommitVote(outsider, genesisHash, tip.Header)
 	badQC := &QuorumCertificate{
 		Height:    tip.Header.Height,
 		BlockHash: tip.Hash(),
 		Votes:     append(append([]CommitVote(nil), tip.QC.Votes[:2]...), badVote),
 	}
-	if err := VerifyQuorumCertificate(vs, tip.Header, badQC); !errors.Is(err, ErrUnknownValidator) {
+	if err := VerifyQuorumCertificate(vs, genesisHash, tip.Header, badQC); !errors.Is(err, ErrUnknownValidator) {
 		t.Fatalf("expected ErrUnknownValidator for outsider vote, got %v", err)
 	}
 
