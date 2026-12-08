@@ -295,132 +295,15 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		},
 	}
 
-	examProvider := func(epoch uint64, futureBlockHash ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		fullLen := 1536
-		canaryLen := 192
-
-		// 1. Check persisted historical Layer 1 bundle first so offline cold WAL replay is 100% bit-exact!
-		if cached, ok := node.Disk.LoadExamBundle(epoch, futureBlockHash); ok {
-			node.CanaryExams[epoch] = cached.CanaryExam
-			node.FullExams[epoch] = cached.FullExam
-			node.ExamBundles[epoch] = cached
-			if node.Peer != nil {
-				_, _ = node.Peer.PutExamBundle(cached)
-			}
-			return cached.CanaryExam, cached.FullExam, nil
-		}
-
-		// 2. Check P2P-synced canonical Layer 1 RealityBundle (received via FIFO prefetch,
-		// proactive MsgExamBundle gossip, or on-demand MsgGetExamBundle pull) so all peers
-		// converge on the exact same ExamRoot even if external HTTP feeds drift across pull times.
-		if node.Peer != nil {
-			synced, ok := node.Peer.GetExamBundle(epoch, futureBlockHash)
-			if !ok {
-				synced, ok = node.Peer.FetchExamBundleFromPeers(epoch, futureBlockHash)
-			}
-			if ok && synced != nil {
-				node.CanaryExams[epoch] = synced.CanaryExam
-				node.FullExams[epoch] = synced.FullExam
-				node.ExamBundles[epoch] = synced
-				_ = node.Disk.SaveExamBundle(synced)
-				return synced.CanaryExam, synced.FullExam, nil
-			}
-		}
-
-		// 3. If live Layer 1 public Atom feeds are configured, fetch & assemble a verified multi-source bundle
-		if len(node.RealityFeeds) > 0 {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			var arts []miner.RealityArtifact
-			feedNames := make([]string, 0, len(node.RealityFeeds))
-			for k := range node.RealityFeeds {
-				feedNames = append(feedNames, k)
-			}
-			sort.Strings(feedNames)
-			for _, src := range feedNames {
-				url := strings.TrimSpace(node.RealityFeeds[src])
-				if url == "" {
-					continue
-				}
-				if fetched, ferr := miner.FetchLiveAtomFeed(ctx, src, url); ferr == nil {
-					arts = append(arts, fetched...)
-				}
-			}
-			cancel()
-
-			// Phase A3: Derive Arrow-of-Time cutoff strictly from the on-chain H_commit
-			// block header timestamp (ZERO wall-clock time.Now() fallback, ZERO lookback
-			// before H_commit). Only artifacts strictly posterior to H_commit are accepted.
-			if node.Chain != nil {
-				_, hCommit, _, _, _ := node.Chain.Schedule.Bounds(epoch)
-				if int(hCommit) < len(node.Chain.Blocks) {
-					cutoffUnix := node.Chain.Blocks[hCommit].Header.TimestampUnix
-					if cutoffUnix > 0 {
-						rPolicy := miner.DefaultRealityPolicy(cutoffUnix, 0, canaryLen, fullLen)
-						if len(feedNames) >= 2 {
-							rPolicy.MinDistinctSources = 2
-							if len(feedNames) == 2 {
-								rPolicy.MaxSourceShareBps = 5_500 // 55% cap for 2-feed deployments
-							}
-						} else {
-							rPolicy.MinDistinctSources = 1
-							rPolicy.MaxSourceShareBps = 10_000
-						}
-						if bundle, berr := miner.AssembleLayer1RealityBundle(epoch, futureBlockHash, arts, rPolicy); berr == nil {
-							if miner.VerifyRealityBundle(bundle, rPolicy) == nil {
-								node.CanaryExams[epoch] = bundle.CanaryExam
-								node.FullExams[epoch] = bundle.FullExam
-								node.ExamBundles[epoch] = bundle
-								_ = node.Disk.SaveExamBundle(bundle)
-								if node.Peer != nil {
-									_, _ = node.Peer.PutExamBundle(bundle)
-									go node.Peer.BroadcastExamBundle(bundle, nil)
-								}
-								return bundle.CanaryExam, bundle.FullExam, nil
-							}
-						}
-					}
-				}
-			}
-		}
-
-		// 4. Deterministic canonical fallback corpus
-		if len(node.RealityCorpus) < fullLen {
-			fullLen = len(node.RealityCorpus)
-		}
-		if canaryLen > fullLen {
-			canaryLen = fullLen
-		}
-		canary, full, err := miner.BuildPostCutoffExam(
-			fmt.Sprintf("ep%d-reality", epoch),
-			futureBlockHash,
-			node.RealityCorpus,
-			canaryLen,
-			fullLen,
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-		node.CanaryExams[epoch] = canary
-		node.FullExams[epoch] = full
-		return canary, full, nil
-	}
-
 	chain, err := ledger.NewChain(
 		netSpec.Schedule,
 		policy,
 		proposer,
 		genesisBalances,
 		genesisBrain,
-		examProvider,
 	)
 	if err != nil {
 		return nil, err
-	}
-	chain.ExamRootLookup = func(ep uint64) (ncrypto.Hash, bool) {
-		if b, ok := node.ExamBundles[ep]; ok && b != nil && !b.ExamRoot.IsZero() {
-			return b.ExamRoot, true
-		}
-		return ncrypto.Hash{}, false
 	}
 	if expectedGenesisHex != "" && chain.Blocks[0].Hash().Hex() != expectedGenesisHex {
 		return nil, fmt.Errorf("%w: booted genesis=%s != genesis.json=%s",
@@ -485,7 +368,22 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			if err := node.Chain.ApplyBlock(blk); err != nil {
 				return nil, fmt.Errorf("node: replay persisted block %d: %w", blk.Header.Height, err)
 			}
+			node.recordBlockExamLocked(blk)
 			node.syncLineageLocked()
+		}
+		// Restore optional telemetry provenance bundles for /api/exam/bundle (NOT needed for consensus replay!)
+		if node.Disk != nil {
+			for ep, full := range node.FullExams {
+				if full == nil {
+					continue
+				}
+				_, _, hExam, _, _ := node.Chain.Schedule.Bounds(ep)
+				if int(hExam) < len(node.Chain.Blocks) {
+					if cached, ok := node.Disk.LoadExamBundle(ep, node.Chain.Blocks[hExam].Hash()); ok {
+						node.ExamBundles[ep] = cached
+					}
+				}
+			}
 		}
 	}
 
@@ -511,13 +409,6 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.mu.Lock()
 			if _, exists := node.ExamBundles[b.Epoch]; !exists {
 				node.ExamBundles[b.Epoch] = b
-				node.CanaryExams[b.Epoch] = b.CanaryExam
-				node.FullExams[b.Epoch] = b.FullExam
-				// If this node previously fell back to local RealityCorpus at H_exam while a peer
-				// was still fetching live external feeds, upgrade ActiveEpoch before H_exam+1 commits.
-				if node.Chain != nil && node.Chain.ActiveEpoch.Epoch == b.Epoch {
-					_ = node.Chain.OverrideActiveExam(b.FutureBlockHash, b.CanaryExam, b.FullExam, b.ExamRoot)
-				}
 			}
 			disk := node.Disk
 			node.mu.Unlock()
@@ -525,23 +416,28 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				_ = disk.SaveExamBundle(b)
 			}
 		}
-		peer.OnCanonicalExamAdopted = func(b *miner.RealityBundle) {
-			if b == nil {
-				return
+		peer.BuildExamPayload = func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) {
+			payload, bundle, err := node.assembleExamPayloadOffConsensus(epoch, hCommitTs, futureBlockHash)
+			if err != nil {
+				return nil, err
 			}
-			node.mu.Lock()
-			node.ExamBundles[b.Epoch] = b
-			node.CanaryExams[b.Epoch] = b.CanaryExam
-			node.FullExams[b.Epoch] = b.FullExam
-			disk := node.Disk
-			node.mu.Unlock()
-			if disk != nil {
-				_ = disk.SaveExamBundle(b)
+			if bundle != nil {
+				node.mu.Lock()
+				node.ExamBundles[epoch] = bundle
+				disk := node.Disk
+				node.mu.Unlock()
+				if disk != nil {
+					_ = disk.SaveExamBundle(bundle)
+				}
+				_, _ = peer.PutExamBundle(bundle)
+				go peer.BroadcastExamBundle(bundle, nil)
 			}
+			return payload, nil
 		}
 		peer.OnBlockApplied = func(blk *ledger.Block) {
 			node.mu.Lock()
 			defer node.mu.Unlock()
+			node.recordBlockExamLocked(blk)
 			if node.Disk != nil {
 				_ = node.Disk.AppendBlock(blk)
 			}
@@ -666,6 +562,88 @@ func (n *DevnetNode) syncLineageLocked() {
 	}
 }
 
+func (n *DevnetNode) recordBlockExamLocked(blk *ledger.Block) {
+	if blk == nil || blk.ExamPayload == nil {
+		return
+	}
+	n.CanaryExams[blk.Header.Epoch] = blk.ExamPayload.CanaryExam()
+	n.FullExams[blk.Header.Epoch] = blk.ExamPayload.FullExam()
+}
+
+// assembleExamPayloadOffConsensus runs strictly OUTSIDE consensus (proposer-side
+// before proposing H_exam+1). Fetches live Atom feeds if configured (filtered
+// strictly by PublishedUnix > hCommitTs per Phase A3) or falls back to the local
+// devnet/offline corpus fixture, returning a self-contained BlockExamPayload.
+func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, *miner.RealityBundle, error) {
+	const fullLenDefault = 1536
+	const canaryLenDefault = 192
+
+	n.mu.RLock()
+	feeds := make(map[string]string, len(n.RealityFeeds))
+	for k, v := range n.RealityFeeds {
+		feeds[k] = v
+	}
+	corpus := append([]byte(nil), n.RealityCorpus...)
+	n.mu.RUnlock()
+
+	if len(feeds) > 0 && hCommitTs > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		var arts []miner.RealityArtifact
+		feedNames := make([]string, 0, len(feeds))
+		for k := range feeds {
+			feedNames = append(feedNames, k)
+		}
+		sort.Strings(feedNames)
+		for _, src := range feedNames {
+			url := strings.TrimSpace(feeds[src])
+			if url == "" {
+				continue
+			}
+			if fetched, ferr := miner.FetchLiveAtomFeed(ctx, src, url); ferr == nil {
+				arts = append(arts, fetched...)
+			}
+		}
+		cancel()
+
+		rPolicy := miner.DefaultRealityPolicy(hCommitTs, 0, canaryLenDefault, fullLenDefault)
+		if len(feedNames) >= 2 {
+			rPolicy.MinDistinctSources = 2
+			if len(feedNames) == 2 {
+				rPolicy.MaxSourceShareBps = 5_500
+			}
+		} else {
+			rPolicy.MinDistinctSources = 1
+			rPolicy.MaxSourceShareBps = 10_000
+		}
+		if bundle, berr := miner.AssembleLayer1RealityBundle(epoch, futureBlockHash, arts, rPolicy); berr == nil {
+			if miner.VerifyRealityBundle(bundle, rPolicy) == nil {
+				payload := ledger.ExamPayloadFromExams(fmt.Sprintf("ep%d-layer1-reality", epoch), bundle.CanaryExam, bundle.FullExam)
+				return payload, bundle, nil
+			}
+		}
+	}
+
+	fullLen := fullLenDefault
+	canaryLen := canaryLenDefault
+	if len(corpus) < fullLen {
+		fullLen = len(corpus)
+	}
+	if canaryLen > fullLen {
+		canaryLen = fullLen
+	}
+	canary, full, err := miner.BuildPostCutoffExam(
+		fmt.Sprintf("ep%d-reality", epoch),
+		futureBlockHash,
+		corpus,
+		canaryLen,
+		fullLen,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ledger.ExamPayloadFromExams(fmt.Sprintf("ep%d-reality", epoch), canary, full), nil, nil
+}
+
 // ProduceBlocks seals n consecutive Fast Layer blocks (1 <= n <= 50), persists
 // them to disk if DataDir is set, broadcasts them to connected P2P peers, and
 // records any newly ratcheted winning brain into the open Lineage registry.
@@ -679,6 +657,29 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 
 	produced := make([]*ledger.Block, 0, count)
 	for i := 0; i < count; i++ {
+		// Phase A2: Assemble exam payload strictly OUTSIDE consensus and outside n.mu
+		// lock when the next block to produce is height H_exam+1.
+		n.mu.RLock()
+		nextH := n.Chain.Height() + 1
+		epBefore := n.Chain.ActiveEpoch.Epoch
+		_, hCommit, hExam, _, _ := n.Chain.Schedule.Bounds(epBefore)
+		tipHash := n.Chain.Tip().Hash()
+		var hCommitTs int64
+		if int(hCommit) < len(n.Chain.Blocks) {
+			hCommitTs = n.Chain.Blocks[hCommit].Header.TimestampUnix
+		}
+		n.mu.RUnlock()
+
+		var examPayload *ledger.BlockExamPayload
+		var newBundle *miner.RealityBundle
+		if nextH == hExam+1 {
+			var aerr error
+			examPayload, newBundle, aerr = n.assembleExamPayloadOffConsensus(epBefore, hCommitTs, tipHash)
+			if aerr != nil {
+				return produced, aerr
+			}
+		}
+
 		n.mu.Lock()
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
 		if prevTs := n.Chain.Tip().Header.TimestampUnix; prevTs > 0 {
@@ -688,23 +689,22 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 				ts = prevTs + ledger.MaxBlockTimestampStepSeconds
 			}
 		}
-		epBefore := n.Chain.ActiveEpoch.Epoch
-		_, hadBundleBefore := n.ExamBundles[epBefore]
 		var blk *ledger.Block
 		var err error
 		if n.Chain.Validators != nil {
-			blk, err = n.produceBFTBlockLocked(ts)
+			blk, err = n.produceBFTBlockLocked(ts, examPayload)
 		} else {
-			blk, err = n.Chain.ProduceBlock(n.Proposer, ts)
+			blk, err = n.Chain.ProduceBlockWithExam(n.Proposer, ts, examPayload)
 		}
 		if err != nil {
 			n.mu.Unlock()
 			return produced, err
 		}
-		var newBundle *miner.RealityBundle
-		if !hadBundleBefore {
-			if b, ok := n.ExamBundles[epBefore]; ok && b != nil {
-				newBundle = b
+		n.recordBlockExamLocked(blk)
+		if newBundle != nil {
+			n.ExamBundles[epBefore] = newBundle
+			if n.Disk != nil {
+				_ = n.Disk.SaveExamBundle(newBundle)
 			}
 		}
 		if n.Disk != nil {
@@ -720,8 +720,6 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		if peer != nil {
 			if newBundle != nil {
 				_, _ = peer.PutExamBundle(newBundle)
-				// Broadcast canonical Layer 1 ExamBundle on the same FIFO TCP stream BEFORE
-				// broadcasting the H_exam block so peers hold the exact ExamRoot prior to ApplyBlock.
 				peer.BroadcastExamBundle(newBundle, nil)
 			}
 			peer.MarkSeen(blk.Hash())
@@ -790,7 +788,7 @@ func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPa
 	return nil
 }
 
-func (n *DevnetNode) produceBFTBlockLocked(ts int64) (*ledger.Block, error) {
+func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockExamPayload) (*ledger.Block, error) {
 	vs := n.Chain.Validators
 	nextH := n.Chain.Height() + 1
 	sched := vs.ProposerForHeight(nextH, n.Chain.Tip().Hash())
@@ -804,7 +802,7 @@ func (n *DevnetNode) produceBFTBlockLocked(ts int64) (*ledger.Block, error) {
 			signers = append(signers, kp)
 		}
 	}
-	return n.Chain.ProduceBFTBlock(propKP, signers, ts)
+	return n.Chain.ProduceBFTBlockWithExam(propKP, signers, ts, examPayload)
 }
 
 // StakeValidator submits an authenticated TxValidatorStake for a named local
@@ -1150,11 +1148,11 @@ func (n *DevnetNode) TrainAndRunEpoch(minerName, archPreset, customText string) 
 		return nil, err
 	}
 
-	// Advance to H_exam so post-cutoff reality exam is causally seeded by blockhash(H_exam)
+	// Advance to H_exam+1 so post-cutoff reality exam is locked on-chain inside Block[H_exam+1]
 	n.mu.RLock()
 	curH = n.Chain.Height()
 	n.mu.RUnlock()
-	if _, err := n.ProduceBlocks(int(hExam - curH)); err != nil {
+	if _, err := n.ProduceBlocks(int(hExam + 1 - curH)); err != nil {
 		return nil, err
 	}
 

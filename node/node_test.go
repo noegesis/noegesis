@@ -114,13 +114,13 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		"weight_root": extBrain.WeightRoot().Hex(),
 		"nonce_hex":   nonceHex,
 	})
-	// Advance to H_exam (5 blocks)
-	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 5})
+	// Advance to H_exam+1 (6 blocks) so ExamPayload is sealed inside Block #6
+	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 6})
 
 	// Confirm post-cutoff exam API is now available
 	exam := getJSON[map[string]any](t, srv.URL+"/api/exam/current")
 	if !exam["available"].(bool) {
-		t.Fatalf("expected post-cutoff exam available at H_exam")
+		t.Fatalf("expected post-cutoff exam available at H_exam+1")
 	}
 
 	// Upload .noe binary in Reveal window
@@ -133,8 +133,8 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatalf("expected external bigram < 6.0 bpb, got %v", revRes["bits_per_byte"])
 	}
 
-	// Advance to H_final (5 blocks)
-	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 5})
+	// Advance to H_final (4 remaining blocks: 7..10)
+	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 4})
 
 	// 5. Verify Gen 2 (External-PyTorch-Bigram) took over the global superintelligence & lowered live prompt bpb!
 	st := getJSON[StatusResponse](t, srv.URL+"/api/status")

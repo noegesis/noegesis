@@ -4,7 +4,82 @@ import (
 	"encoding/binary"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/protocol"
 )
+
+// MaxBlockExamBytes caps the combined byte size (4 bytes per uint32 token) of
+// CanaryTokens + FullTokens embedded in the H_exam+1 block body (Phase A2 / SPEC-003 §4.4).
+const MaxBlockExamBytes = 256 * 1024
+
+// BlockExamPayload carries the canonical Canary & Full exam token streams inside
+// the block at height H_exam+1 (Phase A2 interim rule; superseded in Phase B by
+// SPEC-004 on-chain TxExamData derivation). Consensus verifies that
+// CanonicalExamRoot(epoch, blockhash(H_exam)) == Header.ExamRoot with zero I/O.
+type BlockExamPayload struct {
+	Name         string
+	CanaryTokens []uint32
+	FullTokens   []uint32
+}
+
+// Validate enforces structural and size bounds on an embedded block exam payload.
+func (p *BlockExamPayload) Validate() error {
+	if p == nil || len(p.CanaryTokens) < 2 || len(p.FullTokens) < 2 {
+		return ErrExamPayloadInvalid
+	}
+	totalBytes := uint64(len(p.CanaryTokens)+len(p.FullTokens)) * 4
+	if totalBytes > MaxBlockExamBytes {
+		return ErrExamPayloadInvalid
+	}
+	return nil
+}
+
+// CanaryExam constructs the evalvm.Exam for Canary Screening.
+func (p *BlockExamPayload) CanaryExam() *evalvm.Exam {
+	name := p.Name
+	if name == "" {
+		name = "block-exam"
+	}
+	toks := make([]uint32, len(p.CanaryTokens))
+	copy(toks, p.CanaryTokens)
+	return &evalvm.Exam{Name: name + "-canary", Tokens: toks}
+}
+
+// FullExam constructs the evalvm.Exam for full deterministic evaluation.
+func (p *BlockExamPayload) FullExam() *evalvm.Exam {
+	name := p.Name
+	if name == "" {
+		name = "block-exam"
+	}
+	toks := make([]uint32, len(p.FullTokens))
+	copy(toks, p.FullTokens)
+	return &evalvm.Exam{Name: name, Tokens: toks}
+}
+
+// CanonicalExamRoot computes the deterministic 32-byte consensus ExamRoot from
+// (epoch, futureBlockHash = blockhash(H_exam), canary.Hash(), full.Hash()).
+func (p *BlockExamPayload) CanonicalExamRoot(epoch uint64, futureBlockHash ncrypto.Hash) ncrypto.Hash {
+	return protocol.ComputeCanonicalExamRoot(epoch, futureBlockHash, p.CanaryExam().Hash(), p.FullExam().Hash())
+}
+
+// ExamPayloadFromExams packages Canary and Full evalvm.Exams into a BlockExamPayload.
+func ExamPayloadFromExams(name string, canary, full *evalvm.Exam) *BlockExamPayload {
+	if canary == nil || full == nil {
+		return nil
+	}
+	ct := make([]uint32, len(canary.Tokens))
+	copy(ct, canary.Tokens)
+	ft := make([]uint32, len(full.Tokens))
+	copy(ft, full.Tokens)
+	if name == "" {
+		name = full.Name
+	}
+	return &BlockExamPayload{
+		Name:         name,
+		CanaryTokens: ct,
+		FullTokens:   ft,
+	}
+}
 
 // MaxBlockTimestampStepSeconds caps how far a block's TimestampUnix may advance
 // beyond its parent's TimestampUnix (2 hours), preventing single-block clock-jump
@@ -141,6 +216,7 @@ func (h BlockHeader) Hash() ncrypto.Hash {
 type Block struct {
 	Header         BlockHeader
 	Txs            []*Tx
+	ExamPayload    *BlockExamPayload // Non-nil ONLY at height H_exam+1; hashed into Header.ExamRoot
 	ProposerPubKey []byte
 	ProposerSig    []byte
 	QC             *QuorumCertificate

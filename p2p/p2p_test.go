@@ -23,20 +23,21 @@ func p2pKey(t *testing.T, label string) *ncrypto.KeyPair {
 	return kp
 }
 
-func makeDeterministicExamProvider() ledger.ExamProvider {
-	return func(epoch uint64, futureBlockHash ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		start := uint32(futureBlockHash[0] & 3)
-		cToks := make([]uint32, 6)
-		for i := range cToks {
-			cToks[i] = (start + uint32(i)) & 3
-		}
-		fToks := make([]uint32, 17)
-		for i := range fToks {
-			fToks[i] = (start + uint32(i)) & 3
-		}
-		return &evalvm.Exam{Name: "p2p-canary", Tokens: cToks},
-			&evalvm.Exam{Name: "p2p-full", Tokens: fToks}, nil
+func makeDeterministicExamPayload(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) {
+	start := uint32(futureBlockHash[0] & 3)
+	cToks := make([]uint32, 6)
+	for i := range cToks {
+		cToks[i] = (start + uint32(i)) & 3
 	}
+	fToks := make([]uint32, 17)
+	for i := range fToks {
+		fToks[i] = (start + uint32(i)) & 3
+	}
+	return &ledger.BlockExamPayload{
+		Name:         "p2p-exam",
+		CanaryTokens: cToks,
+		FullTokens:   fToks,
+	}, nil
 }
 
 func waitHeight(t *testing.T, node *PeerNode, target uint64) {
@@ -78,7 +79,7 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 	}
 
 	newChain := func() *ledger.Chain {
-		c, err := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain(), makeDeterministicExamProvider())
+		c, err := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,6 +87,7 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 	}
 
 	nodeA := NewPeerNode("node-A", newChain())
+	nodeA.BuildExamPayload = makeDeterministicExamPayload
 	nodeB := NewPeerNode("node-B", newChain())
 	if err := nodeA.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
@@ -139,9 +141,9 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 		}
 	}
 
-	// Seal & broadcast Blocks 1..5 (H_exam = 5)
+	// Seal & broadcast Blocks 1..6 (H_exam = 5, H_exam+1 = 6 embeds ExamPayload!)
 	var examBlockHash ncrypto.Hash
-	for h := int64(1); h <= 5; h++ {
+	for h := int64(1); h <= 6; h++ {
 		blk, err := nodeA.ProduceAndBroadcast(proposer, 2000+h)
 		if err != nil {
 			t.Fatalf("nodeA produce block %d: %v", h, err)
@@ -152,7 +154,8 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 	}
 
 	// Build post-cutoff reveals (travels as canonical .noe binary over TCP!)
-	canary, full, _ := makeDeterministicExamProvider()(1, examBlockHash)
+	epPayload, _ := makeDeterministicExamPayload(1, 0, examBlockHash)
+	canary, full := epPayload.CanaryExam(), epPayload.FullExam()
 	aCan, _ := evalvm.Evaluate(m1, canary, policy.Tier)
 	aFull, _ := evalvm.Evaluate(m1, full, policy.Tier)
 	revAlice, _ := protocol.SignReveal(alice, policy.Tier.TierID, 1, m1, nAlice, aCan.LossInt64, aFull.LossInt64, aFull.TraceRoot, aFull.StepCheckpoints)
@@ -178,8 +181,8 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 		}
 	}
 
-	// Seal & broadcast Blocks 6..8 (H_reveal = 8 -> Canary + Ranking)
-	for h := int64(6); h <= 8; h++ {
+	// Seal & broadcast Blocks 7..8 (H_reveal = 8 -> Canary + Ranking)
+	for h := int64(7); h <= 8; h++ {
 		if _, err := nodeA.ProduceAndBroadcast(proposer, 2000+h); err != nil {
 			t.Fatalf("nodeA produce block %d: %v", h, err)
 		}
@@ -248,8 +251,8 @@ func TestByzantineForgedStateRootRejectedOverTCP(t *testing.T) {
 		alice.Address: 1_000 * protocol.NoetsPerNOE,
 	}
 
-	cA, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain(), makeDeterministicExamProvider())
-	cB, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain(), makeDeterministicExamProvider())
+	cA, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
+	cB, _ := ledger.NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
 
 	nodeA := NewPeerNode("rogue-A", cA)
 	nodeB := NewPeerNode("honest-B", cB)
@@ -331,7 +334,7 @@ func TestCrossGenerationDeltaChunkSyncOverTCP(t *testing.T) {
 	chainA, err := ledger.NewChain(
 		schedule, policy, proposer,
 		map[ncrypto.Address]uint64{alice.Address: 1_000 * protocol.NoetsPerNOE},
-		gen2, makeDeterministicExamProvider(),
+		gen2,
 	)
 	if err != nil {
 		t.Fatal(err)

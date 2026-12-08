@@ -37,16 +37,11 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 		verifierBob.Address: 1_000 * protocol.NoetsPerNOE,
 	}
 
-	var capturedExamHash ncrypto.Hash
-	var examCanary, examFull *evalvm.Exam
-	examProvider := func(epoch uint64, futureBlockHash ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		capturedExamHash = futureBlockHash
-		examCanary = &evalvm.Exam{Name: "post-cutoff-canary", Tokens: []uint32{0, 1, 2, 3, 0, 1}}
-		examFull = &evalvm.Exam{Name: "post-cutoff-full", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
-		return examCanary, examFull, nil
-	}
+	examCanary := &evalvm.Exam{Name: "post-cutoff-canary", Tokens: []uint32{0, 1, 2, 3, 0, 1}}
+	examFull := &evalvm.Exam{Name: "post-cutoff-full", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
+	examPayload := ExamPayloadFromExams("post-cutoff", examCanary, examFull)
 
-	chain, err := NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain(), examProvider)
+	chain, err := NewChain(schedule, policy, proposer, genesisBalances, sim.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,13 +110,14 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	}
 
 	// Block 3 (H_commit), Block 4 (delay 1), Block 5 (H_exam = H_commit + 2)
+	var hExamHash ncrypto.Hash
 	for h := uint64(3); h <= 5; h++ {
 		blk, err := chain.ProduceBlock(proposer, int64(1000+h))
 		if err != nil {
 			t.Fatalf("produce block %d: %v", h, err)
 		}
-		if h == 5 && capturedExamHash != blk.Hash() {
-			t.Fatalf("Arrow of Time violated: ExamProvider did not receive exact blockhash(H_exam)")
+		if h == 5 {
+			hExamHash = blk.Hash()
 		}
 	}
 
@@ -131,7 +127,20 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 		t.Fatalf("expected commit with mismatched sender to fail VerifyTx")
 	}
 
-	// Block 6..8 (Reveal window): Alice, Mallory (forged claim), Spammer reveal
+	// Block 6 (H_exam+1): Proposer embeds ExamPayload into Block 6 body; consensus
+	// locks FutureBlockHash == blockhash(H_exam) with zero callbacks/I/O.
+	blk6, err := chain.ProduceBlockWithExam(proposer, 1006, examPayload)
+	if err != nil {
+		t.Fatalf("produce block 6 (H_exam+1): %v", err)
+	}
+	if chain.ActiveEpoch.FutureBlockHash != hExamHash {
+		t.Fatalf("Arrow of Time violated: FutureBlockHash != blockhash(H_exam)")
+	}
+	if blk6.Header.ExamRoot != examPayload.CanonicalExamRoot(1, hExamHash) {
+		t.Fatalf("Block 6 Header.ExamRoot mismatch")
+	}
+
+	// Block 7..8 (Reveal window): Alice, Mallory (forged claim), Spammer reveal
 	aCan, _ := evalvm.Evaluate(m1, examCanary, policy.Tier)
 	aFull, _ := evalvm.Evaluate(m1, examFull, policy.Tier)
 	revAlice, _ := protocol.SignReveal(alice, policy.Tier.TierID, 1, m1, nonceAlice, aCan.LossInt64, aFull.LossInt64, aFull.TraceRoot, aFull.StepCheckpoints)
@@ -157,8 +166,8 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 		}
 	}
 
-	// Produce blocks 6, 7, 8 (at H_reveal=8, Canary & Ranking execute automatically!)
-	for h := uint64(6); h <= 8; h++ {
+	// Produce blocks 7, 8 (at H_reveal=8, Canary & Ranking execute automatically!)
+	for h := uint64(7); h <= 8; h++ {
 		if _, err := chain.ProduceBlock(proposer, int64(1000+h)); err != nil {
 			t.Fatalf("produce block %d: %v", h, err)
 		}
@@ -207,7 +216,11 @@ func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	for h := uint64(11); h <= 20; h++ {
-		if _, err := chain.ProduceBlock(proposer, int64(1000+h)); err != nil {
+		var epPayload *BlockExamPayload
+		if h == 16 { // Epoch 2 H_exam+1 = 15 + 1 = 16
+			epPayload = examPayload
+		}
+		if _, err := chain.ProduceBlockWithExam(proposer, int64(1000+h), epPayload); err != nil {
 			t.Fatalf("produce block %d: %v", h, err)
 		}
 	}

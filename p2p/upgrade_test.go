@@ -32,7 +32,6 @@ func newUpgradeTestChain(t *testing.T) *ledger.Chain {
 		proposer,
 		map[ncrypto.Address]uint64{},
 		miner.NewByteUniformBrain(),
-		makeDeterministicExamProvider(),
 	)
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)

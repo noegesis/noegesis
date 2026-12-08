@@ -294,17 +294,12 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 	alice := redKey(t, "fl-alice")
 	bob := redKey(t, "fl-bob")
 
-	examProv := func(epoch uint64, bh ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		return &evalvm.Exam{Name: "c", Tokens: []uint32{0, 1, 2, 3}},
-			&evalvm.Exam{Name: "f", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3}}, nil
-	}
 	chain, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
 		protocol.DefaultEdgePolicy(),
 		proposer,
 		map[ncrypto.Address]uint64{alice.Address: 500 * protocol.NoetsPerNOE},
 		NewGenesisUniformBrain(),
-		examProv,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +331,12 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 	lateC, _ := ncrypto.SignCommitment(alice, evalvm.TierEdge.TierID, 1, protocol.DefaultEdgePolicy().MinBondNoets, ncrypto.DomainHash("late", []byte("1")))
 	lateTx, _ := ledger.NewCommitTx(alice, lateC, 1_000, 1)
 	_ = chain.SubmitTx(lateTx)
-	blk6, err := chain.ProduceBlock(proposer, 1006)
+	ep6 := &ledger.BlockExamPayload{
+		Name:         "adversarial-test-exam",
+		CanaryTokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3},
+		FullTokens:   []uint32{0, 1, 2, 3, 1, 2, 3, 0, 2, 3, 0, 1},
+	}
+	blk6, err := chain.ProduceBlockWithExam(proposer, 1006, ep6)
 	if err != nil {
 		t.Fatal(err)
 	}

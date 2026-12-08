@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
-	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/sim"
 )
@@ -29,16 +28,11 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		v2.Address:   1_000 * protocol.NoetsPerNOE,
 		user.Address: 500 * protocol.NoetsPerNOE,
 	}
-	examProvider := func(epoch uint64, bh ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		return &evalvm.Exam{Name: "s-c", Tokens: []uint32{0, 1, 2, 3, 0}},
-			&evalvm.Exam{Name: "s-f", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0}}, nil
-	}
-
-	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, sim.NewGenesisUniformBrain(), examProvider)
+	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, sim.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, sim.NewGenesisUniformBrain(), examProvider)
+	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, sim.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +106,17 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		balBefore := chainA.Ledger.Balances[propKP.Address]
 		seenProposers[propKP.Address]++
 
-		blk, err := chainA.ProduceBFTBlock(propKP, kps, int64(1770000000+h))
+		var blk *Block
+		if _, _, hExam, _, _ := chainA.Schedule.Bounds(chainA.ActiveEpoch.Epoch); h == hExam+1 {
+			ep := &BlockExamPayload{
+				Name:         "staking-test-exam",
+				CanaryTokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3},
+				FullTokens:   []uint32{0, 1, 2, 3, 1, 2, 3, 0, 2, 3, 0, 1},
+			}
+			blk, err = chainA.ProduceBFTBlockWithExam(propKP, kps, int64(1770000000+h), ep)
+		} else {
+			blk, err = chainA.ProduceBFTBlock(propKP, kps, int64(1770000000+h))
+		}
 		if err != nil {
 			t.Fatalf("height %d ProduceBFTBlock: %v", h, err)
 		}

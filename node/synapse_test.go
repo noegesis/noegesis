@@ -39,10 +39,10 @@ func TestSynapsePulseLayer2FormalExamAndAxiom2Lock(t *testing.T) {
 		t.Fatalf("SynapsePulse leaked host DataDir")
 	}
 
-	// 2. Advance past Epoch 1 H_exam: Layer 2 must immediately unlock with 7 sample categories.
+	// 2. Advance past Epoch 1 H_exam+1 (where ExamPayload is published on-chain): Layer 2 must unlock with 7 sample categories.
 	_, _, hExam1, _, hFinal1 := n.Chain.Schedule.Bounds(1)
-	if _, err := n.ProduceBlocks(int(hExam1)); err != nil {
-		t.Fatalf("ProduceBlocks to H_exam: %v", err)
+	if _, err := n.ProduceBlocks(int(hExam1 + 1)); err != nil {
+		t.Fatalf("ProduceBlocks to H_exam+1: %v", err)
 	}
 	p1 := n.BuildSynapsePulse()
 	if avail, _ := p1.FormalExam["available"].(bool); !avail {
@@ -60,8 +60,8 @@ func TestSynapsePulseLayer2FormalExamAndAxiom2Lock(t *testing.T) {
 		t.Fatalf("expected 7 category sample_tasks, got %T len=%d", p1.FormalExam["sample_tasks"], len(samples))
 	}
 
-	// 3. Advance into Epoch 2 before Epoch 2 H_exam: active epoch locked, shows sealed Epoch 1.
-	blocksToEp2 := int(hFinal1 - hExam1 + 1)
+	// 3. Advance into Epoch 2 before Epoch 2 H_exam+1: active epoch locked, shows sealed Epoch 1.
+	blocksToEp2 := int(hFinal1 - (hExam1 + 1) + 1)
 	if _, err := n.ProduceBlocks(blocksToEp2); err != nil {
 		t.Fatalf("ProduceBlocks into Epoch 2: %v", err)
 	}

@@ -42,11 +42,7 @@ func makeSeedChainWithProposer(t *testing.T, salt string) (*ledger.Chain, *ncryp
 			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Values: make([]int32, 4)}},
 		},
 	}
-	examProv := func(epoch uint64, futureBH ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		e := &evalvm.Exam{Name: "ex", Tokens: []uint32{0, 1, 2, 3, 1, 2}}
-		return e, e, nil
-	}
-	ch, err := ledger.NewChain(schedule, policy, proposer, nil, baseline, examProv)
+	ch, err := ledger.NewChain(schedule, policy, proposer, nil, baseline)
 	if err != nil {
 		t.Fatal(err)
 	}

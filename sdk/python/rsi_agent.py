@@ -564,12 +564,12 @@ def run_cli():
         else:
             print(f"    [NOE-Bonded Commit] Admitted (tx={c_res['tx_id'][:16]}...)")
 
-        sdk.maybe_auto_advance(base_url, st, args.auto_advance, st["h_exam"] - st["height"])
+        sdk.maybe_auto_advance(base_url, st, args.auto_advance, st["h_exam"] + 1 - st["height"])
 
-        # Stage 3: Check H_exam availability before Reveal
+        # Stage 3: Check H_exam+1 availability before Reveal
         exam = sdk.http_json("GET", f"{base_url}/api/exam/current")
         if not exam.get("available"):
-            print(f"    [Awaiting H_exam] Commitment queued for Epoch {st['epoch']} (height #{st['h_exam']}). Re-run on devnet with --auto-advance or wait for BFT peers.")
+            print(f"    [Awaiting H_exam+1] Commitment queued for Epoch {st['epoch']} (height #{st['h_exam'] + 1}). Re-run on devnet with --auto-advance or wait for BFT peers.")
             break
 
         rev = sdk.submit_reveal(base_url, identity, noe_bytes, nonce_hex)

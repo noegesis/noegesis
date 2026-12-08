@@ -29,12 +29,7 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Values: make([]int32, 4)}},
 		},
 	}
-	examProv := func(epoch uint64, seed ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		ex := &evalvm.Exam{Name: "a3", Tokens: []uint32{0, 1, 2, 3, 0, 1}}
-		return ex, ex, nil
-	}
-
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain, examProv)
+	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain)
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
@@ -67,7 +62,7 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 	}
 
 	// 4. Forged remote block with clock-jump timestamp MUST be rejected in ApplyBlock.
-	follower, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain, examProv)
+	follower, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain)
 	if err != nil {
 		t.Fatalf("follower NewChain: %v", err)
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -308,9 +310,14 @@ func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
 		nodeC.mu.RUnlock()
 		t.Fatalf("late-joiner nodeC ExamRoot mismatch")
 	}
-	// Verify consensus BlockHeader.ExamRoot anchoring:
+	// Verify consensus BlockHeader.ExamRoot anchoring (Phase A2: canonical hash of Block[H_exam+1].ExamPayload):
 	//  - Heights 0..5 ([0, H_exam]): zero ExamRoot (pre-exam causal boundary)
-	//  - Heights 6..10 ([H_exam+1, H_final]): exact Layer 1 wantBundle.ExamRoot anchored in every header!
+	//  - Heights 6..10 ([H_exam+1, H_final]): exact canonical ExamRoot anchored in every header!
+	wantHeaderExamRoot := nodeA.Chain.Blocks[6].Header.ExamRoot
+	if wantHeaderExamRoot.IsZero() {
+		nodeC.mu.RUnlock()
+		t.Fatalf("expected non-zero canonical Header.ExamRoot at height 6")
+	}
 	for _, blk := range nodeC.Chain.Blocks {
 		if blk.Header.Height <= 5 {
 			if !blk.Header.ExamRoot.IsZero() {
@@ -318,10 +325,10 @@ func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
 				t.Fatalf("expected zero ExamRoot at height %d <= H_exam, got %s", blk.Header.Height, blk.Header.ExamRoot.Short())
 			}
 		} else if blk.Header.Height <= 10 {
-			if blk.Header.ExamRoot != wantBundle.ExamRoot {
+			if blk.Header.ExamRoot != wantHeaderExamRoot {
 				nodeC.mu.RUnlock()
-				t.Fatalf("height %d header ExamRoot=%s != Layer 1 bundle ExamRoot=%s",
-					blk.Header.Height, blk.Header.ExamRoot.Short(), wantBundle.ExamRoot.Short())
+				t.Fatalf("height %d header ExamRoot=%s != canonical ExamRoot=%s",
+					blk.Header.Height, blk.Header.ExamRoot.Short(), wantHeaderExamRoot.Short())
 			}
 		}
 	}
@@ -399,8 +406,8 @@ func TestA3AdversarialArrowOfTimeRejectsPreHCommitArtifactsOnShortEpoch(t *testi
 	}
 	defer nStale.Close()
 	nStale.BaseTime = baseUnix
-	if _, err := nStale.ProduceBlocks(5); err != nil { // reach H_exam = 5
-		t.Fatalf("ProduceBlocks(5): %v", err)
+	if _, err := nStale.ProduceBlocks(6); err != nil { // reach H_exam+1 = 6
+		t.Fatalf("ProduceBlocks(6): %v", err)
 	}
 	if b := nStale.ExamBundles[1]; b != nil {
 		t.Fatalf("Phase A3 violated: pre-H_commit artifacts assembled into live ExamBundle (cutoff=%d, selected=%+v)", b.CutoffUnix, b.Selected)
@@ -457,8 +464,8 @@ func TestA3AdversarialArrowOfTimeRejectsPreHCommitArtifactsOnShortEpoch(t *testi
 	}
 	defer nMixed.Close()
 	nMixed.BaseTime = baseUnix
-	if _, err := nMixed.ProduceBlocks(5); err != nil {
-		t.Fatalf("ProduceBlocks(5): %v", err)
+	if _, err := nMixed.ProduceBlocks(6); err != nil {
+		t.Fatalf("ProduceBlocks(6): %v", err)
 	}
 	b := nMixed.ExamBundles[1]
 	if b == nil {
@@ -472,5 +479,82 @@ func TestA3AdversarialArrowOfTimeRejectsPreHCommitArtifactsOnShortEpoch(t *testi
 		if sel.PublishedUnix <= wantCutoff {
 			t.Fatalf("Phase A3 violated: selected artifact %q has PublishedUnix=%d <= H_commit cutoff %d", sel.ID, sel.PublishedUnix, wantCutoff)
 		}
+	}
+}
+
+// TestA2OfflineReplayFromBlocksLogOnly proves Phase A2: after a node runs a full
+// breakthrough epoch on live external HTTP Atom feeds, shutting down all HTTP
+// servers AND deleting the local exams/ cache directory still replays purely from
+// blocks.log with ZERO network and ZERO external caches to the exact same
+// StateRoot, TipHash, and Header.ExamRoot.
+func TestA2OfflineReplayFromBlocksLogOnly(t *testing.T) {
+	const baseUnix int64 = 1770000000
+	freshTS := time.Unix(baseUnix+30, 0).UTC().Format(time.RFC3339)
+	makeSrv := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry><id>%s:1</id><published>%s</published><title>%s Consensus Hygiene</title><summary>Zero I/O consensus replay requires embedding exam bytes inside block H_exam+1 so offline validators verify CanonicalExamRoot against Header.ExamRoot without touching any network or external cache directory.</summary></entry>
+  <entry><id>%s:2</id><published>%s</published><title>%s Pure Integer VM</title><summary>Deterministic Q16.16 fixed-point arithmetic and block-quantized INT8 inner products guarantee bit-identical cross-entropy loss across arm64, amd64, and riscv64 CPUs with zero floating-point divergence.</summary></entry>
+  <entry><id>%s:3</id><published>%s</published><title>%s Open Source Ratchet</title><summary>Every winning brain publishes its verified architecture bytecode and quantized weight Merkle tree to claim breakthrough-gated NOE issuance and establish the next epoch global public baseline.</summary></entry>
+</feed>`, tag, freshTS, tag, tag, freshTS, tag, tag, freshTS, tag)
+		}))
+	}
+	srv1 := makeSrv("arxiv")
+	srv2 := makeSrv("github")
+
+	dataDir := t.TempDir()
+	n1, err := NewDevnetNodeWithConfig(Config{
+		Network:      NetworkDevnet,
+		NodeID:       "a2-orig",
+		DataDir:      dataDir,
+		RealityFeeds: map[string]string{"arxiv": srv1.URL, "github": srv2.URL},
+	})
+	if err != nil {
+		t.Fatalf("init n1: %v", err)
+	}
+	n1.BaseTime = baseUnix
+	sum, err := n1.TrainAndRunEpoch("Alice", "unigram", "")
+	if err != nil {
+		t.Fatalf("TrainAndRunEpoch: %v", err)
+	}
+	if !sum.Ratcheted || sum.MintedNoets == 0 {
+		t.Fatalf("expected breakthrough mint, got %+v", sum)
+	}
+	wantHeight := n1.Chain.Height()
+	wantTip := n1.Chain.Tip().Hash()
+	wantState := n1.Chain.Tip().Header.StateRoot
+	wantExamRoot := n1.Chain.Blocks[6].Header.ExamRoot
+	if wantExamRoot.IsZero() || n1.Chain.Blocks[6].ExamPayload == nil {
+		t.Fatalf("expected non-zero ExamRoot and embedded ExamPayload in block 6")
+	}
+	n1.Close()
+	srv1.Close()
+	srv2.Close()
+
+	// Wipe ALL external exam caches & corpus snapshots so ONLY blocks.log remains!
+	_ = os.RemoveAll(filepath.Join(dataDir, "exams"))
+	_ = os.Remove(filepath.Join(dataDir, "reality_corpus.bin"))
+
+	n2, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkDevnet,
+		NodeID:  "a2-offline-replay",
+		DataDir: dataDir,
+		// Zero RealityFeeds, zero P2P, zero exams/ cache!
+	})
+	if err != nil {
+		t.Fatalf("offline blocks.log-only replay failed: %v", err)
+	}
+	defer n2.Close()
+
+	if n2.Chain.Height() != wantHeight || n2.Chain.Tip().Hash() != wantTip || n2.Chain.Tip().Header.StateRoot != wantState {
+		t.Fatalf("offline replay diverged: h=%d tip=%s state=%s vs want h=%d tip=%s state=%s",
+			n2.Chain.Height(), n2.Chain.Tip().Hash().Short(), n2.Chain.Tip().Header.StateRoot.Short(),
+			wantHeight, wantTip.Short(), wantState.Short())
+	}
+	if n2.Chain.Blocks[6].Header.ExamRoot != wantExamRoot {
+		t.Fatalf("offline replay ExamRoot mismatch: got %s, want %s",
+			n2.Chain.Blocks[6].Header.ExamRoot.Short(), wantExamRoot.Short())
 	}
 }

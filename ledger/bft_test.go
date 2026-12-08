@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
-	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/sim"
 )
@@ -36,19 +35,15 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 		t.Fatalf("expected quorum 267 for total power 400, got %d", vs.QuorumPower())
 	}
 
-	examProvider := func(epoch uint64, bh ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
-		return &evalvm.Exam{Name: "bft-c", Tokens: []uint32{0, 1, 2, 3, 0}},
-			&evalvm.Exam{Name: "bft-f", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0}}, nil
-	}
 	genBalances := map[ncrypto.Address]uint64{
 		kps[0].Address: 1_000 * protocol.NoetsPerNOE,
 	}
 
-	producerChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, sim.NewGenesisUniformBrain(), examProvider)
+	producerChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, sim.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifierChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, sim.NewGenesisUniformBrain(), examProvider)
+	verifierChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, sim.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}

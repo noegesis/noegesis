@@ -95,7 +95,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 
 ### Phase A — 共识卫生（先做，阻塞一切）
 - [x] 悬赏改为链上交易类型（`TxBountyCreate/Settle`），或暂时从节点移除。（Phase A1：已从节点移除链下改账本端点，`protocol/bounty.go` 保留作库）
-- [ ] `ExamProvider` 移出共识路径：共识只校验"区块中已包含的考卷数据"，抓取/组装放到提议前的外层。
+- [x] `ExamProvider` 移出共识路径：共识只校验"区块中已包含的考卷数据"，抓取/组装放到提议前的外层。（Phase A2：`H_exam+1` 区块体嵌入 `BlockExamPayload`，上限 `256 KiB`，`ledger/` 与 `protocol/` 零回调零 I/O）
 - [x] 去除共识路径中的 `time.Now()`。（Phase A3：已将考卷 cutoff 锚定到 `Block[H_commit].Header.TimestampUnix` 并加入区块头单调+步长上限校验）
 - [ ] 加入 §2 的不变量门禁测试。
 - [ ] 建立 §5 实现状态表，修正白皮书 §9 中对桩能力的表述。
@@ -147,7 +147,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |
 | 交互式二分挑战 | 桩（规范已出：SPEC-006） | 链上 O(T) 重跑 |
-| Layer 1 考卷去中心化一致 | 部分 | proposer 决定，见 §1.4-A |
+| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；仍由 proposer 决定（Phase B `SPEC-004` 根治） |
 | Layer 2 形式化题 | 部分 | 未接共识、难度过低 |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
 | DAS 防扣留 | 桩 | 本地自证 |

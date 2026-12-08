@@ -12,13 +12,9 @@ import (
 	"github.com/noegesis/noegesis/storage"
 )
 
-// ExamProvider is invoked strictly when the chain seals height H_exam = H_commit + k,
-// receiving the unpredictable real blockhash(H_exam) to assemble the post-cutoff
-// Canary and Full exams (Axiom 2: Arrow of Time).
-type ExamProvider func(epoch uint64, futureBlockHash ncrypto.Hash) (canary *evalvm.Exam, full *evalvm.Exam, err error)
-
 // Chain couples Noegesis's Fast Layer post-quantum blockchain with the Slow Layer
-// seven-stage evolutionary EpochEngine.
+// seven-stage evolutionary EpochEngine. All state transitions are pure functions
+// of block data (zero I/O, zero callbacks, zero wall clock).
 type Chain struct {
 	Schedule                EpochSchedule
 	Policy                  protocol.NichePolicy
@@ -32,16 +28,13 @@ type Chain struct {
 	TotalProposerFees       uint64                          // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	Ledger                  *protocol.Ledger
 	Nonces                  map[ncrypto.Address]uint64
-	Blocks       []*Block
-	Mempool      []*Tx
+	Blocks                  []*Block
+	Mempool                 []*Tx
 	ActiveEpoch             *protocol.EpochEngine
 	EpochHistory            []*protocol.EpochSummary
-	ExamProvider            ExamProvider
-	ExamRootLookup          func(epoch uint64) (ncrypto.Hash, bool) // Optional Layer 1 RealityBundle.ExamRoot lookup
 	DAStore                 *storage.CASStore
 	DASSamples              int
 	BootstrapDifficultyBits uint8
-	isDryRun                bool // true on isolated CloneForProposal dry-run clones (skips external ExamProvider side effects)
 }
 
 // NewChain initializes a Genesis chain at height 0 with the initial open-source
@@ -52,13 +45,9 @@ func NewChain(
 	genesisProposer *ncrypto.KeyPair,
 	genesisBalances map[ncrypto.Address]uint64,
 	genesisBaseline *evalvm.Brain,
-	examProvider ExamProvider,
 ) (*Chain, error) {
 	if err := schedule.Validate(); err != nil {
 		return nil, err
-	}
-	if examProvider == nil {
-		return nil, ErrMissingExamProvider
 	}
 
 	led := protocol.NewLedger()
@@ -88,7 +77,6 @@ func NewChain(
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
 		ActiveEpoch:             ep1,
-		ExamProvider:            examProvider,
 		BootstrapDifficultyBits: DefaultBootstrapDifficultyBits,
 	}
 
@@ -279,16 +267,35 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 // eligible transactions in deterministic order, splits fees 50/50, and advances the
 // Slow Layer 7-stage epoch clock when hitting H_exam, H_reveal, or H_final.
 func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*Block, error) {
-	return c.produceBlockForRound(proposer, 0, timestampUnix)
+	return c.produceBlockForRound(proposer, 0, timestampUnix, nil)
 }
 
-func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64) (*Block, error) {
+// ProduceBlockWithExam seals Height+1 (Round 0), attaching examPayload when
+// Height+1 == H_exam+1 (Phase A2: exam bytes live in the block body).
+func (c *Chain) ProduceBlockWithExam(proposer *ncrypto.KeyPair, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
+	return c.produceBlockForRound(proposer, 0, timestampUnix, examPayload)
+}
+
+func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
 	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, timestampUnix); err != nil {
 		return nil, fmt.Errorf("%w: parent=%d proposed=%d", err, c.Tip().Header.TimestampUnix, timestampUnix)
 	}
 	nextHeight := c.Height() + 1
 	epoch := c.ActiveEpoch.Epoch
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
+
+	// Phase A2: At height H_exam+1, the proposer MUST include the canonical
+	// exam payload in the block body; at all other heights it MUST be nil.
+	if nextHeight == hExam+1 {
+		if err := examPayload.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: height %d (H_exam+1) requires valid exam payload", err, nextHeight)
+		}
+		if err := c.ActiveEpoch.FinalizeFutureReality(c.Tip().Hash(), examPayload.CanaryExam(), examPayload.FullExam()); err != nil {
+			return nil, fmt.Errorf("height %d finalize future reality: %w", nextHeight, err)
+		}
+	} else if examPayload != nil {
+		return nil, fmt.Errorf("%w: unexpected exam payload at height %d (only allowed at H_exam+1=%d)", ErrExamPayloadInvalid, nextHeight, hExam+1)
+	}
 
 	pending := c.Mempool
 	c.Mempool = nil
@@ -364,6 +371,7 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 	blk := &Block{
 		Header:         header,
 		Txs:            included,
+		ExamPayload:    examPayload,
 		ProposerPubKey: proposer.PublicKeyBytes(),
 		ProposerSig:    sig,
 	}
@@ -372,25 +380,6 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 	if c.AutoSyncValidators {
 		if eff := c.effectiveValidators(); eff != nil {
 			c.Validators = eff
-		}
-	}
-
-	// At H_exam = H_commit + k: the newly sealed block's unpredictable hash
-	// causally seeds the post-cutoff Future Reality exam (Axiom 2)!
-	// Skipped on isolated dry-run proposal clones so candidate construction never
-	// triggers side-effecting external HTTP feed pulls before H_exam finalizes.
-	if nextHeight == hExam && !c.isDryRun {
-		canary, full, err := c.ExamProvider(epoch, blk.Hash())
-		if err != nil {
-			return nil, fmt.Errorf("height %d exam provider: %w", nextHeight, err)
-		}
-		if err := c.ActiveEpoch.FinalizeFutureReality(blk.Hash(), canary, full); err != nil {
-			return nil, fmt.Errorf("height %d finalize future reality: %w", nextHeight, err)
-		}
-		if c.ExamRootLookup != nil {
-			if l1Root, ok := c.ExamRootLookup(epoch); ok {
-				c.ActiveEpoch.SetExamRoot(l1Root)
-			}
 		}
 	}
 
@@ -429,6 +418,10 @@ func (c *Chain) EnableDAS(store *storage.CASStore, samples int) error {
 // ProduceBFTBlock seals a block by the scheduled rotating proposer and collects
 // ML-DSA-65 BFT finality votes from signers to form a verified 2/3+ QuorumCertificate.
 func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.KeyPair, timestampUnix int64) (*Block, error) {
+	return c.ProduceBFTBlockWithExam(proposer, signers, timestampUnix, nil)
+}
+
+func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*ncrypto.KeyPair, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
 	if c.Validators == nil {
 		return nil, ErrEmptyValidatorSet
 	}
@@ -455,7 +448,7 @@ func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.Ke
 		return nil, fmt.Errorf("%w: signers have %d < quorum %d", ErrInsufficientQuorum, potentialPower, blockVS.QuorumPower())
 	}
 
-	blk, err := c.ProduceBlock(proposer, timestampUnix)
+	blk, err := c.ProduceBlockWithExam(proposer, timestampUnix, examPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -518,25 +511,28 @@ func (c *Chain) CloneForProposal() *Chain {
 		Mempool:                 append([]*Tx(nil), c.Mempool...),
 		ActiveEpoch:             c.ActiveEpoch.CloneForDryRun(clonedLed),
 		EpochHistory:            append([]*protocol.EpochSummary(nil), c.EpochHistory...),
-		ExamProvider:            c.ExamProvider,
-		ExamRootLookup:          c.ExamRootLookup,
 		DAStore:                 c.DAStore,
 		DASSamples:              c.DASSamples,
 		BootstrapDifficultyBits: c.BootstrapDifficultyBits,
-		isDryRun:                true,
 	}
 }
 
 // BuildCandidateBlock constructs and signs a Round-0 candidate BFT block (QC == nil)
 // on an isolated dry-run clone without mutating live chain state.
 func (c *Chain) BuildCandidateBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*Block, error) {
-	return c.BuildCandidateBlockForRound(proposer, 0, timestampUnix)
+	return c.BuildCandidateBlockForRoundWithExam(proposer, 0, timestampUnix, nil)
 }
 
 // BuildCandidateBlockForRound constructs and signs a candidate BFT block for
 // consensus round (0 = primary proposer; >0 = view-change backup proposer) on an
 // isolated dry-run clone without mutating live chain state.
 func (c *Chain) BuildCandidateBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64) (*Block, error) {
+	return c.BuildCandidateBlockForRoundWithExam(proposer, round, timestampUnix, nil)
+}
+
+// BuildCandidateBlockForRoundWithExam constructs and signs a candidate BFT block
+// attaching examPayload when Height+1 == H_exam+1.
+func (c *Chain) BuildCandidateBlockForRoundWithExam(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
 	if c.Validators != nil {
 		nextHeight := c.Height() + 1
 		expected := c.Validators.ProposerForRound(nextHeight, round, c.Tip().Hash())
@@ -545,38 +541,13 @@ func (c *Chain) BuildCandidateBlockForRound(proposer *ncrypto.KeyPair, round uin
 		}
 	}
 	dry := c.CloneForProposal()
-	return dry.produceBlockForRound(proposer, round, timestampUnix)
+	return dry.produceBlockForRound(proposer, round, timestampUnix, examPayload)
 }
 
 // VerifyCandidateBlock independently validates a proposed BFT block (prior to QC
 // attachment) on an isolated dry-run clone without mutating live chain state.
 func (c *Chain) VerifyCandidateBlock(blk *Block) error {
 	dry := c.CloneForProposal()
-	return dry.applyBlock(blk, false)
-}
-
-// OverrideActiveExam updates the un-anchored speculative exam strictly at H_exam
-// (before H_exam+1 commits on-chain) to a verified Layer 1 RealityBundle proposed
-// by the H_exam+1 BFT proposer. Never permitted once height > H_exam.
-func (c *Chain) OverrideActiveExam(futureBlockHash ncrypto.Hash, canary, full *evalvm.Exam, examRoot ncrypto.Hash) error {
-	_, _, hExam, _, _ := c.Schedule.Bounds(c.ActiveEpoch.Epoch)
-	if c.Height() != hExam {
-		return fmt.Errorf("%w: exam override only permitted at H_exam %d (current height %d)", ErrExamRootMismatch, hExam, c.Height())
-	}
-	if c.Tip().Hash() != futureBlockHash {
-		return fmt.Errorf("%w: future block hash mismatch at H_exam %d", ErrExamRootMismatch, hExam)
-	}
-	return c.ActiveEpoch.OverrideFutureReality(futureBlockHash, canary, full, examRoot)
-}
-
-// VerifyCandidateBlockWithExam validates an H_exam+1 candidate BFT block against
-// a cryptographically verified RealityBundle proposed for that epoch without
-// mutating live chain state.
-func (c *Chain) VerifyCandidateBlockWithExam(blk *Block, futureBlockHash ncrypto.Hash, canary, full *evalvm.Exam, examRoot ncrypto.Hash) error {
-	dry := c.CloneForProposal()
-	if err := dry.OverrideActiveExam(futureBlockHash, canary, full, examRoot); err != nil {
-		return err
-	}
 	return dry.applyBlock(blk, false)
 }
 
@@ -629,15 +600,35 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
 
-	// Consensus ExamRoot enforcement (prevents network-partition Layer 1 exam forks):
-	//  - Before/at H_exam: ExamRoot MUST be zero (exam does not exist yet — Axiom 2).
-	//  - In [H_exam+1, H_final]: ExamRoot MUST match the locally locked ExamRoot bit-for-bit!
+	// Phase A2 zero-I/O ExamPayload & ExamRoot enforcement:
+	//  - Heights <= H_exam: ExamPayload MUST be nil and Header.ExamRoot MUST be zero.
+	//  - Height == H_exam+1: ExamPayload MUST be valid, CanonicalExamRoot(epoch, PrevHash)
+	//    MUST equal Header.ExamRoot, and FinalizeFutureReality runs strictly from block bytes.
+	//  - Heights (H_exam+1, H_final]: ExamPayload MUST be nil and Header.ExamRoot MUST match ActiveEpoch.ExamRoot.
 	if expectedHeight <= hExam {
+		if blk.ExamPayload != nil {
+			return fmt.Errorf("%w: premature exam payload at height %d <= H_exam %d", ErrExamPayloadInvalid, expectedHeight, hExam)
+		}
 		if !blk.Header.ExamRoot.IsZero() {
 			return fmt.Errorf("%w: premature non-zero ExamRoot %s at height %d <= H_exam %d",
 				ErrExamRootMismatch, blk.Header.ExamRoot.Short(), expectedHeight, hExam)
 		}
+	} else if expectedHeight == hExam+1 {
+		if err := blk.ExamPayload.Validate(); err != nil {
+			return fmt.Errorf("%w: height %d (H_exam+1) missing or invalid exam payload", err, expectedHeight)
+		}
+		expectedRoot := blk.ExamPayload.CanonicalExamRoot(epoch, c.Tip().Hash())
+		if blk.Header.ExamRoot != expectedRoot {
+			return fmt.Errorf("%w: height %d payload ExamRoot %s != header %s",
+				ErrExamRootMismatch, expectedHeight, expectedRoot.Short(), blk.Header.ExamRoot.Short())
+		}
+		if err := c.ActiveEpoch.FinalizeFutureReality(c.Tip().Hash(), blk.ExamPayload.CanaryExam(), blk.ExamPayload.FullExam()); err != nil {
+			return fmt.Errorf("apply height %d finalize future reality: %w", expectedHeight, err)
+		}
 	} else if expectedHeight <= hFinal {
+		if blk.ExamPayload != nil {
+			return fmt.Errorf("%w: unexpected exam payload at height %d (only allowed at H_exam+1=%d)", ErrExamPayloadInvalid, expectedHeight, hExam+1)
+		}
 		if c.ActiveEpoch.ExamRoot.IsZero() || blk.Header.ExamRoot != c.ActiveEpoch.ExamRoot {
 			return fmt.Errorf("%w: height %d local ExamRoot %s != header %s",
 				ErrExamRootMismatch, expectedHeight, c.ActiveEpoch.ExamRoot.Short(), blk.Header.ExamRoot.Short())
@@ -695,7 +686,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 
 	c.Blocks = append(c.Blocks, blk)
 	// Prune transactions included in blk (or superseded by higher sender nonces) from local mempool
-	if len(c.Mempool) > 0 && !c.isDryRun {
+	if len(c.Mempool) > 0 {
 		includedIDs := make(map[ncrypto.Hash]struct{}, len(blk.Txs))
 		for _, tx := range blk.Txs {
 			includedIDs[tx.ID()] = struct{}{}
@@ -716,21 +707,6 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	if c.AutoSyncValidators {
 		if eff := c.effectiveValidators(); eff != nil {
 			c.Validators = eff
-		}
-	}
-
-	if expectedHeight == hExam && !c.isDryRun {
-		canary, full, err := c.ExamProvider(epoch, blk.Hash())
-		if err != nil {
-			return fmt.Errorf("apply height %d exam provider: %w", expectedHeight, err)
-		}
-		if err := c.ActiveEpoch.FinalizeFutureReality(blk.Hash(), canary, full); err != nil {
-			return fmt.Errorf("apply height %d finalize future reality: %w", expectedHeight, err)
-		}
-		if c.ExamRootLookup != nil {
-			if l1Root, ok := c.ExamRootLookup(epoch); ok {
-				c.ActiveEpoch.SetExamRoot(l1Root)
-			}
 		}
 	}
 

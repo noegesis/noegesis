@@ -268,6 +268,7 @@ type WireReveal struct {
 type WireBlock struct {
 	Header         ledger.BlockHeader
 	Txs            []WireTx
+	ExamPayload    *ledger.BlockExamPayload
 	ProposerPubKey []byte
 	ProposerSig    []byte
 	QC             *ledger.QuorumCertificate
@@ -383,6 +384,7 @@ func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 	wb := &WireBlock{
 		Header:         b.Header,
 		Txs:            make([]WireTx, len(b.Txs)),
+		ExamPayload:    b.ExamPayload,
 		ProposerPubKey: b.ProposerPubKey,
 		ProposerSig:    b.ProposerSig,
 		QC:             b.QC,
@@ -409,6 +411,7 @@ func fromWireBlock(wb *WireBlock) (*ledger.Block, error) {
 	return &ledger.Block{
 		Header:         wb.Header,
 		Txs:            txs,
+		ExamPayload:    wb.ExamPayload,
 		ProposerPubKey: wb.ProposerPubKey,
 		ProposerSig:    wb.ProposerSig,
 		QC:             wb.QC,

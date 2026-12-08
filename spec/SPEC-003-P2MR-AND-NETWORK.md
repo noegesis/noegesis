@@ -189,11 +189,14 @@ Upon receiving `MsgHello`:
 - Caps: `MaxKnownPeers = 256`, `MaxPEXShare = 32`, `MaxAutoDialPeers = 16`, default P2P port `9090`.
 - `ResolveDNSSeeds` queries DNS `A`/`AAAA` records (`seed1.noegesis.com:9090`, `seed2.noegesis.com:9090` by default on `testnet`/`mainnet`; note public TCP seed VPS hosts are not yet deployed as of `v0.9.x`).
 
-### 4.4 Layer 1 Exam Bundle Sync (`v0.9` Interim — **SUPERSEDED BY `SPEC-004`**)
+### 4.4 Layer 1 In-Block Exam Payload (`Phase A2` Interim — **SUPERSEDED BY `SPEC-004`**)
 
 > **TRUST ASSUMPTION & SUPERSESSION WARNING**:
-> In `v0.9`, `MsgExamBundle` allows the `H_exam` block proposer to fetch and choose Atom/GitHub entries, while peers check only internal consistency (`VerifyRealityBundleIntegrity`: `PublishedUnix > CutoffUnix`, `ExamRoot` derivation) and first-seen anti-equivocation (`rejectedExams++`). Peers **cannot prove** that selected items actually existed publicly or were unbiased—a malicious proposer who is also a miner can poison the exam (`docs/ARCHITECTURE-DIRECTION.md §1.4-A`).
-> **Resolution**: `SPEC-004` (Phase B) **deletes `MsgGetExamBundle`/`MsgExamBundle` and `ExamProvider` completely**, replacing them with on-chain `TxExamData`, a slashed validator commit-reveal beacon, proposer-neutral weighted sampling, `10%` trimmed paired comparison, and `25%` Layer 2 formal verification weight.
+> In Phase A2 (`v0.9.x`), external HTTP Atom/GitHub fetching is **strictly removed from consensus (`applyBlock`)**. Before proposing height `H_exam + 1`, the scheduled proposer assembles the exam off-consensus (filtered strictly by `PublishedUnix > Block[H_commit].Header.TimestampUnix` per §3.5) and embeds `Block.ExamPayload{Name, CanaryTokens, FullTokens}` directly in the `H_exam + 1` block body:
+> - **Hard Size Cap**: `4 * (len(CanaryTokens) + len(FullTokens)) <= MaxBlockExamBytes = 256 KiB` (`262,144` bytes, `ledger/block.go`), with `len(CanaryTokens) >= 2` and `len(FullTokens) >= 2`.
+> - **Zero-I/O Consensus Verification**: At `height <= H_exam`, `ExamPayload` MUST be `nil` and `Header.ExamRoot` MUST be zero. At `height == H_exam + 1`, `applyBlock` validates `ExamPayload`, checks `CanonicalExamRoot(epoch, PrevHash, CanaryHash, FullHash) == Header.ExamRoot` (rejecting mismatches with `ErrExamRootMismatch`), and calls `FinalizeFutureReality` strictly from the in-block bytes—enabling 100% offline replay from `blocks.log` alone. At `H_exam + 2 .. H_final`, `ExamPayload` MUST be `nil` and `Header.ExamRoot` MUST match the locked epoch root.
+> - **Remaining Trust Assumption**: The `H_exam + 1` proposer still selects which bytes enter `ExamPayload` (a malicious proposer who is also a miner can bias Layer 1, `docs/ARCHITECTURE-DIRECTION.md §1.4-A`).
+> - **Phase B Resolution**: `SPEC-004` deletes proposer-chosen `ExamPayload` and `MsgExamBundle`, replacing them with on-chain `TxExamData`, a slashed validator commit-reveal beacon, proposer-neutral weighted sampling, `10%` trimmed paired comparison, and `25%` Layer 2 formal verification weight.
 
 ---
 

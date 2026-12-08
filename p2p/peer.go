@@ -85,10 +85,10 @@ type PeerNode struct {
 	rejectedExams          int
 	bftMu                  sync.Mutex
 	bft                    bftState
-	OnBlockApplied         func(*ledger.Block)        // Optional hook invoked after a remote block is verified & applied
-	OnExamBundle           func(*miner.RealityBundle) // Optional hook invoked after a verified Layer 1 RealityBundle arrives
-	OnCanonicalExamAdopted func(*miner.RealityBundle) // Optional hook invoked when H_exam+1 BFT finality locks a proposer's verified RealityBundle
-	OnUpgradeSignal        func(UpgradeStatus)        // Optional hook invoked when peers signal a newer protocol version
+	OnBlockApplied         func(*ledger.Block)                                                                      // Optional hook invoked after a remote block is verified & applied
+	OnExamBundle           func(*miner.RealityBundle)                                                               // Optional hook invoked after a verified Layer 1 RealityBundle arrives
+	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
+	OnUpgradeSignal        func(UpgradeStatus)                                                                      // Optional hook invoked when peers signal a newer protocol version
 	closed          chan struct{}
 	wg              sync.WaitGroup
 }
@@ -624,8 +624,32 @@ func (p *PeerNode) Connect(remoteAddr string) error {
 
 // ProduceAndBroadcast seals a new block on this node and gossips it to all peers.
 func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix int64) (*ledger.Block, error) {
+	p.chainMu.RLock()
+	nextH := p.Chain.Height() + 1
+	curEp := p.Chain.ActiveEpoch.Epoch
+	_, hCommit, hExam, _, _ := p.Chain.Schedule.Bounds(curEp)
+	tipHash := p.Chain.Tip().Hash()
+	var hCommitTs int64
+	if int(hCommit) < len(p.Chain.Blocks) {
+		hCommitTs = p.Chain.Blocks[hCommit].Header.TimestampUnix
+	}
+	builder := p.BuildExamPayload
+	p.chainMu.RUnlock()
+
+	var examPayload *ledger.BlockExamPayload
+	if nextH == hExam+1 {
+		if builder == nil {
+			return nil, ledger.ErrExamPayloadInvalid
+		}
+		var err error
+		examPayload, err = builder(curEp, hCommitTs, tipHash)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	p.chainMu.Lock()
-	blk, err := p.Chain.ProduceBlock(proposer, timestampUnix)
+	blk, err := p.Chain.ProduceBlockWithExam(proposer, timestampUnix, examPayload)
 	p.chainMu.Unlock()
 	if err != nil {
 		return nil, err
@@ -864,23 +888,13 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Unlock()
 				continue
 			}
-			adoptedBundle, rollback := p.prepareCanonicalExamBeforeApplyLocked(blk)
 			applyErr := p.Chain.ApplyBlock(blk)
 			if applyErr != nil {
-				if rollback != nil {
-					rollback()
-				}
 				p.rejected++
 				p.chainMu.Unlock()
 				continue
 			}
 			p.chainMu.Unlock()
-			if adoptedBundle != nil {
-				p.LockCanonicalExamBundle(adoptedBundle)
-				if cb := p.OnCanonicalExamAdopted; cb != nil {
-					cb(adoptedBundle)
-				}
-			}
 
 			p.markSeen(bHash)
 			if cb := p.OnBlockApplied; cb != nil {

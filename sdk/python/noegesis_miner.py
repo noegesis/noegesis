@@ -514,14 +514,14 @@ def run_cli():
     else:
         print(f"[4/6] Blind commitment anchored in Epoch {status['epoch']} (tx={c_res['tx_id'][:16]}...)")
 
-    maybe_auto_advance(base, status, args.auto_advance, status["h_exam"] - status["height"])
+    maybe_auto_advance(base, status, args.auto_advance, status["h_exam"] + 1 - status["height"])
 
-    # 4. Verify post-cutoff exam exists after H_exam
+    # 4. Verify post-cutoff exam exists after H_exam+1
     exam = http_json("GET", f"{base}/api/exam/current")
     if not exam.get("available"):
         print(
             f"[5/6] Commitment queued for Epoch {status['epoch']} (nonce={nonce_hex}). "
-            f"Waiting for H_exam (height #{status['h_exam']}); on local devnet re-run with --auto-advance."
+            f"Waiting for H_exam+1 (height #{status['h_exam'] + 1}); on local devnet re-run with --auto-advance."
         )
         return
     print(f"[5/6] Post-cutoff unseen exam live! FullHash={exam['full_hash'][:16]}...")

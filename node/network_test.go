@@ -236,9 +236,9 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 		t.Fatalf("bootstrap_commit failed: %d %s", recCommit.Code, recCommit.Body.String())
 	}
 
-	// 4. Advance through H_commit (3) and H_exam (5)
-	if _, err := nodeA.ProduceBlocks(5); err != nil {
-		t.Fatalf("produce blocks 1..5: %v", err)
+	// 4. Advance through H_commit (3), H_exam (5), and H_exam+1 (6, which embeds ExamPayload)
+	if _, err := nodeA.ProduceBlocks(6); err != nil {
+		t.Fatalf("produce blocks 1..6: %v", err)
 	}
 
 	// 5. Reveal with 0 NOE via POST /api/miner/reveal
@@ -252,8 +252,8 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	}
 
 	// 6. Finalize Epoch 1 through H_final (10) -> Ratchet & Mint first NOE!
-	if _, err := nodeA.ProduceBlocks(5); err != nil {
-		t.Fatalf("produce blocks 6..10: %v", err)
+	if _, err := nodeA.ProduceBlocks(4); err != nil {
+		t.Fatalf("produce blocks 7..10: %v", err)
 	}
 
 	st1 := getStatus(nodeA)
