@@ -97,7 +97,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 - [x] 悬赏改为链上交易类型（`TxBountyCreate/Settle`），或暂时从节点移除。（Phase A1：已从节点移除链下改账本端点，`protocol/bounty.go` 保留作库）
 - [x] `ExamProvider` 移出共识路径：共识只校验"区块中已包含的考卷数据"，抓取/组装放到提议前的外层。（Phase A2：`H_exam+1` 区块体嵌入 `BlockExamPayload`，上限 `256 KiB`，`ledger/` 与 `protocol/` 零回调零 I/O）
 - [x] 去除共识路径中的 `time.Now()`。（Phase A3：已将考卷 cutoff 锚定到 `Block[H_commit].Header.TimestampUnix` 并加入区块头单调+步长上限校验）
-- [ ] 加入 §2 的不变量门禁测试。
+- [x] 加入 §2 的不变量门禁测试。（Phase A4：`ledger/invariants_test.go` 静态扫描 `ledger/`、`protocol/`、`evalvm/` 全部非测试源码，零白名单拒绝 `net*`/`os*`/`io/ioutil`/`time.Now`/`float32`/`float64`/浮点字面量/随机源）
 - [ ] 建立 §5 实现状态表，修正白皮书 §9 中对桩能力的表述。
 - [ ] 经济安全止血（§6）：E1 所有赢家一律全量复算；E2 双签罚没加解绑期；E6 校验时间戳，阶段推进要求最短时长。
 
@@ -143,6 +143,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 能力 | 状态 | 证据 / 备注 |
 |---|---|---|
 | SPEC-001/002 确定性 VM | 已实现+有测试 | `evalvm/`，golden vectors |
+| 共识不变量 AST 门禁 | 已实现+有测试 | `ledger/invariants_test.go`（零 I/O、零墙钟、零浮点，覆盖 `ledger/`、`protocol/`、`evalvm/`） |
 | HF → .noe 编译 | 已实现+有测试 | `miner/hf_import.go` |
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |
