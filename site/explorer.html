@@ -329,11 +329,11 @@
   </main>
 
   <footer>
-    <div>Noegesis Evolution Explorer · <strong>noegesis.com/explorer</strong> · v0.6.0</div>
+    <div>Noegesis Evolution Explorer · <strong>noegesis.com/explorer</strong> · v0.7.0</div>
     <div style="margin-top:0.4rem;">
       <a href="/">Home &amp; Live Playground</a> ·
       <a href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener">GitHub</a> ·
-      <a href="https://github.com/noegesis/noegesis/releases/tag/v0.6.0" target="_blank" rel="noopener">Release v0.6.0</a>
+      <a href="https://github.com/noegesis/noegesis/releases/tag/v0.7.0" target="_blank" rel="noopener">Release v0.7.0</a>
     </div>
   </footer>
 
@@ -411,8 +411,8 @@
         network: "testnet",
         network_id: "noegesis-testnet-1",
         zero_premine: true,
-        protocol_version: 4,
-        client_version: "noegesis-node/0.6.0",
+        protocol_version: 5,
+        client_version: "noegesis-node/0.7.0",
         bootstrap_open: true,
         bootstrap_difficulty_bits: 14,
         free_slots_used: 0,
@@ -420,8 +420,8 @@
         peer_count: 2,
         known_peers: ["seed-eu:9090", "seed-ap:9090"],
         upgrade: {
-          local_protocol_version: 4,
-          local_client_version: "noegesis-node/0.6.0",
+          local_protocol_version: 5,
+          local_client_version: "noegesis-node/0.7.0",
           connected_peers: 2,
           higher_version_peers: 0,
           upgrade_recommended: false,
@@ -711,7 +711,7 @@
       document.getElementById("telemetry-p2p").innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <span class="niche-badge">${esc(st.network_id || "noegesis-testnet-1")}</span>
-          <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">proto v${st.protocol_version || 4} · ${esc(st.client_version || "noegesis-node/0.6.0")}</span>
+          <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">proto v${st.protocol_version || 5} · ${esc(st.client_version || "noegesis-node/0.7.0")}</span>
         </div>
         <div style="font-family:var(--mono);font-size:0.76rem;margin-top:0.55rem;display:grid;gap:0.3rem;color:var(--ink-muted);">
           <div><strong>${lang === "zh" ? "0-NOE 免费槽" : "0-NOE Free Slots"}:</strong> ${usedSlots} / ${maxSlots} (${freeDiff}-bit ${lang === "zh" ? "递增微 PoW · Stage 7 无押金强制验真" : "adaptive micro-PoW · Stage 7 zero-trust verify"})</div>
