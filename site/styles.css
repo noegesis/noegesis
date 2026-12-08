@@ -159,8 +159,55 @@ main {
 
 /* Hero */
 .hero {
-  padding: 4.5rem 0 3.25rem;
+  padding: 3.2rem 0 2.5rem;
   border-bottom: 1px solid var(--border);
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 1.25rem;
+}
+
+.btn-cta {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.55rem 1rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--ink);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.btn-cta:hover {
+  border-color: var(--accent);
+}
+
+.btn-cta.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.drawer-box {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.9rem 1.2rem;
+}
+
+.drawer-box > summary {
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--accent);
 }
 
 .hero-meta {
@@ -245,7 +292,7 @@ main {
 
 /* Sections */
 section {
-  padding: 3.5rem 0;
+  padding: 2.5rem 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -278,10 +325,10 @@ h3 {
 }
 
 .lead {
-  font-size: 1.03rem;
+  font-size: 0.98rem;
   color: var(--ink-muted);
   max-width: 74ch;
-  margin: 0 0 1.75rem;
+  margin: 0 0 1.25rem;
 }
 
 /* Monetary History Grid */

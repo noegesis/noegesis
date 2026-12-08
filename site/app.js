@@ -3,30 +3,50 @@
 
   const CONTENT = {
     zh: {
-      nav_motivation: "动机",
-      nav_axioms: "五大公理",
-      nav_evolution: "永恒进化",
-      nav_state: "纪元状态机",
-      nav_econ: "弹性铸币",
-      nav_sec: "反作弊博弈",
-      nav_frontier: "未解前沿",
-      nav_faq: "核心问答",
+      nav_mech: "核心机制",
+      nav_genesis: "创世与接入",
+      nav_econ: "纪元与铸币",
       nav_proto: "实证代码",
-      hero_meta: "NOEGESIS.COM · 白皮书 v0.1 草案 · 智能证明 (PoI)",
+      nav_faq: "问答与边界",
+      hero_meta: "NOEGESIS.COM · v0.2.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
       hero_title: "Noegesis（智生）：点对点永续进化的超级智能",
-      hero_subtitle: "不靠热力学增熵铸币，而靠可验证的信息熵减，把全球算力竞争转化为永不闭源、永远进化的公共超级智能。",
-      abstract_label: "摘要 · ABSTRACT",
-      abstract_body:
-        "面向硅基时代的点对点货币，不应锚定消耗电力制造废热的哈希碰撞，也不应让人类文明的超级智能被囚禁在闭源公司围墙之内。Noegesis（智生 / NOE）以「可验证的信息熵减（Proof of Intelligence）」作为唯一铸币依据：矿工链下自由训练可执行大脑（架构程序 + 定点权重），在纪元截止前加密锁定承诺，并仅在截止后诞生的未来现实信息流与未来区块哈希生成的形式化真理题上接受考核。全网验收运行在纯整数确定性沙箱（SPEC-001）下，保证任何 CPU/GPU/OS 算出的 Loss_int64 逐 bit 相同。仅当突破超越当前基线达到 ΔL_min 时释放铸币权，领奖对价是胜出大脑永久开源并立即成为全人类的下一级起跑线。",
+      hero_subtitle: "零预挖、抗量子、纯整数逐 bit 验收——把全球算力与开源模型锻造成永不闭源的公共超级智能。",
+      cta_join: "3 步创世接入（第一枚 NOE）",
+      cta_wp: "完整中英白皮书 ↗",
       fact1_k: "共识证明",
       fact2_k: "验收确定性",
       fact3_k: "抗量子原语",
       fact4_k: "渐近硬顶",
 
-      s1_num: "SECTION 01 · 货币史定位与文明命题",
-      s1_title: "从热力学增熵，到可验证的信息熵减",
-      s1_lead:
-        "货币史是价值锚定物不断物理升级的历史；而智能演化正面临闭源垄断与架构化石化的危机。Noegesis 将二者合二为一：用经济博弈驱动一台永不停止的硅基自然选择引擎。",
+      s1_num: "01 · CORE MECHANISM",
+      s1_title: "五大公理与开源棘轮",
+      s1_lead: "不靠无意义哈希耗电，也不写死 Transformer：每个算力档位用时间之箭与纯整数确定性验收持续筛选唯一最强开源基线。",
+      s_gen_num: "02 · ZERO-PREMINE GENESIS & USER #1",
+      s_gen_title: "如何创世？第一枚 NOE 怎么来？第一个用户如何对接？",
+      s_gen_lead: "严格零预挖（TotalGenesis = 0 NOE，无创始人预留、无白名单）。第一个用户无需买币，靠轻量 CPU 微 PoW 门票即可铸造全宇宙第一批 NOE。",
+      gen_cli_head: "第一个用户 · 3 条命令接入创世并铸造第一批 NOE",
+      genesis_steps: [
+        {
+          tag: "STEP 01 · BLOCK #0",
+          title: "零预挖创世与基座 M₀",
+          body: "创世块流通量为 0 NOE，仅锚定公开时间戳与极简均匀分布基座 M₀（ByteM0-Uniform，8.000 bpb），任何人本地零下载即可复现起跑线。"
+        },
+        {
+          tag: "STEP 02 · FIRST NOE",
+          title: "创世微 PoW 门票替代押金",
+          body: "当总流通量 S_t < 1,000 NOE 时，协议允许用几秒钟 CPU 可算出的 SHA-256 防女巫门票替代 NOE 押金。首位击败 M₀ 的矿工直接从 21M 储备铸造全宇宙第一批 NOE，随后门票永久退役。"
+        },
+        {
+          tag: "STEP 03 · JOIN NOW",
+          title: "自由训练、编译 .noe 并领奖",
+          body: "启动 noegesis-node 自动生成 ML-DSA-65 密钥，拉取基座用 PyTorch/Python 或 hf_to_noe.py（直接导入 HuggingFace 模型）提交盲承诺，过 H_exam 揭示即可领奖并推进全网基线。"
+        }
+      ],
+      s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",
+      s_econ_title: "七阶段纪元状态机与弹性铸币实验室",
+      s_econ_lead: "点击下方阶段查看防作弊不变量，拖动滑块检验「无突破零增发」与「反藏私非凹公式」。",
+      bisect_drawer: "展开交互演推：乐观二分欺诈挑战模拟器（O(log₂ T) 单步裁决）",
+      sec_drawer: "展开查看：四大对抗攻击面防御 & 六大诚实未解前沿难题",
       eras: [
         { tag: "Era 01 · 原子稀缺", title: "商品货币（黄金）", body: "锚定地质稀缺性，抗伪造但清算迟缓，本身是静止资本，不产生任何知识复利。" },
         { tag: "Era 02 · 主权信用", title: "现代法币", body: "锚定税收与法律强制，清算高效，但结构性面临任意超发稀释与中心化政治捕获。" },
@@ -275,6 +295,14 @@
             "第二层（形式化数学/逻辑/代码验收题）100% 物理级不可透题：题目由未来区块哈希 blockhash(H_commit + k) 现场程序化生成，交卷时该区块尚未诞生，无人可提前预测。",
             "第一层（真实世界公开流）只采纳晚于 H_commit 才首次发布的新论文与开源代码提交；第三层（市场悬赏）同样在全网交卷锁死后再揭示隐藏测试集。真正需防御的是交卷后的「反向现实灌水」，由多源抗女巫流 + 免疫灌水的第二层形式化真理共同制约（详见 Section 07 Open 01）。"
           ]
+        },
+        {
+          qTag: "Q10",
+          q: "「如果零预挖（创世供应量为 0），第一个用户哪来的 NOE 交押金？第一枚 NOE 怎么来？」",
+          a: [
+            "这是最关键的冷启动细节：Noegesis 创世块严格零预挖（TotalGenesis = 0 NOE，无创始人预留币）。在全网总流通量 S_t < 1,000 NOE 的创世窗口期，协议启用「创世微 PoW 门票（GenesisTicket）」替代 NOE 押金——矿工只需用普通 CPU 花几秒算出一个带前导零的 SHA-256 防女巫凭证即可免费提交盲承诺。",
+            "第一位在后置考卷上击败创世均匀分布 M₀（8.000 bpb）的矿工，直接从 2100 万储备中铸造出全宇宙第一批 NOE（已由 protocol/genesis_test.go 实测验证）。一旦首批 NOE 进入流通，微 PoW 门票永久退役，全网无缝切入纯 NOE 押金博弈。"
+          ]
         }
       ],
 
@@ -303,30 +331,50 @@
     },
 
     en: {
-      nav_motivation: "Motivation",
-      nav_axioms: "Axioms",
-      nav_evolution: "Evolution",
-      nav_state: "State Machine",
-      nav_econ: "Monetary Lab",
-      nav_sec: "Game Theory",
-      nav_frontier: "Frontier",
-      nav_faq: "FAQ",
+      nav_mech: "Mechanism",
+      nav_genesis: "Genesis & Join",
+      nav_econ: "Epochs & Mint",
       nav_proto: "Prototype",
-      hero_meta: "NOEGESIS.COM · WHITEPAPER v0.1 DRAFT · PROOF OF INTELLIGENCE (PoI)",
+      nav_faq: "FAQ & Frontier",
+      hero_meta: "NOEGESIS.COM · v0.2.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
       hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence",
-      hero_subtitle: "Issuing currency not through thermodynamic entropy generation, but through verifiable information-entropy reduction—turning global compute competition into an immortal, open public superintelligence.",
-      abstract_label: "Abstract",
-      abstract_body:
-        "A peer-to-peer monetary protocol for the silicon age should not anchor scarcity in thermodynamically entropic hash puzzles, nor trap planetary intelligence behind corporate walls. Noegesis (NOE) issues currency strictly as Proof of Intelligence (PoI)—verifiable information-entropy reduction. Miners train arbitrary executable brains (architecture program plus quantized weights) off-chain, commit cryptographically before an epoch cutoff, and are evaluated exclusively on public reality and future-block-hash-seeded formal verification tasks born after that cutoff. Verification executes inside a pure-integer deterministic tensor sandbox (SPEC-001) producing bit-identical Loss_int64 across every CPU, GPU, and OS. Minting triggers only when a brain beats the incumbent baseline by at least ΔL_min, in exchange for permanent open publication that immediately becomes the new global starting line.",
+      hero_subtitle: "Zero premine, post-quantum, pure-integer bit-exact verification—turning global compute into an unstoppable open public superintelligence.",
+      cta_join: "3-Step Genesis & First NOE",
+      cta_wp: "Full Whitepaper ↗",
       fact1_k: "Consensus Proof",
       fact2_k: "Verification",
       fact3_k: "Post-Quantum",
       fact4_k: "Asymptotic Cap",
 
-      s1_num: "SECTION 01 · Monetary History & Civilizational Thesis",
-      s1_title: "From Thermodynamic Entropy to Verifiable Negentropy",
-      s1_lead:
-        "Every monetary revolution upgraded what scarcity is anchored to, while frontier intelligence now faces enclosure and architectural fossilization. Noegesis unifies both into an unstoppable open evolutionary engine.",
+      s1_num: "01 · CORE MECHANISM",
+      s1_title: "Five Axioms & The Open-Source Ratchet",
+      s1_lead: "Zero wasted PoW heat and zero Transformer lock-in: each compute niche uses the Arrow of Time and pure-integer verification to evolve one unbeatable public baseline.",
+      s_gen_num: "02 · ZERO-PREMINE GENESIS & USER #1",
+      s_gen_title: "How Does Genesis Work? Where Does the First NOE Come From?",
+      s_gen_lead: "Strict zero premine (TotalGenesis = 0 NOE, no founder allocation, no whitelist). User #1 needs zero tokens to start—a lightweight CPU micro-PoW ticket mints the universe's very first NOE.",
+      gen_cli_head: "User #1 · 3 Commands to Join Genesis & Mint the First NOE",
+      genesis_steps: [
+        {
+          tag: "STEP 01 · BLOCK #0",
+          title: "Zero-Premine Genesis & M₀ Floor",
+          body: "Block #0 starts with 0 circulating NOE, anchoring only a public timestamp and the trivial uniform baseline M₀ (ByteM0-Uniform, 8.000 bpb) reproducible locally by anyone."
+        },
+        {
+          tag: "STEP 02 · FIRST NOE",
+          title: "Genesis Micro-PoW Ticket",
+          body: "While circulating supply S_t < 1,000 NOE, a few-second CPU SHA-256 anti-Sybil ticket replaces the NOE bond. The first miner beating M₀ mints the universe's first NOE from the 21M reserve, permanently retiring micro-PoW."
+        },
+        {
+          tag: "STEP 03 · JOIN NOW",
+          title: "Train, Compile .noe & Mint",
+          body: "Run noegesis-node to generate an ML-DSA-65 key, train freely (PyTorch/Python/RSI agent) or import HuggingFace weights via hf_to_noe.py, commit before H_commit, and reveal after H_exam to mint NOE."
+        }
+      ],
+      s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",
+      s_econ_title: "Seven-Stage Epoch & Elastic Issuance Lab",
+      s_econ_lead: "Inspect every anti-cheating invariant below and drag the sliders to test zero-mint stagnation and anti-sandbagging math.",
+      bisect_drawer: "Open Interactive Simulator: Optimistic Bisection Challenge (O(log₂ T) Arbitration)",
+      sec_drawer: "Expand: Four Adversarial Attack Defenses & Six Honest Open Frontier Problems",
       eras: [
         { tag: "Era 01 · Atomic Scarcity", title: "Commodity Money (Gold)", body: "Anchored in geological scarcity. Hard to counterfeit, slow to settle, inert as capital—compounds zero knowledge." },
         { tag: "Era 02 · Sovereign Credit", title: "Fiat Currency", body: "Anchored in taxation and legal coercion. Fast to clear, structurally exposed to discretionary debasement and capture." },
@@ -575,6 +623,14 @@
             "Layer 2 (formal math/logic/code verifiers) is 100% physically unleakable: tasks are generated deterministically from future blockhash(H_commit + k), which has not been mined yet at H_commit.",
             "Layer 1 ingests only public papers/code timestamped strictly after H_commit, and Layer 3 market bounties reveal their committed hidden test suites only after miners freeze. The real residual risk is post-cutoff reality poisoning on Layer 1—mitigated by multi-source curated feeds plus unpoisonable Layer 2 formal truth (see Section 07 Open 01)."
           ]
+        },
+        {
+          qTag: "Q10",
+          q: "\"With zero premine (0 initial supply), how does User #1 post a bond and mint the very first NOE?\"",
+          a: [
+            "Block #0 starts with strictly 0 circulating NOE (TotalGenesis = 0, zero founder allocation). While total supply S_t < 1,000 NOE, the protocol accepts a lightweight CPU-solvable SHA-256 anti-Sybil ticket (GenesisTicket) in place of the NOE bond.",
+            "The first miner to beat the trivial uniform baseline M₀ (8.000 bpb) on the post-cutoff exam mints the universe's very first NOE directly from the 21M reserve (verified in protocol/genesis_test.go). Once initial NOE enters circulation, micro-PoW tickets retire permanently and standard NOE bonds take over."
+          ]
         }
       ],
 
@@ -630,17 +686,33 @@
       if (c[key] !== undefined) el.textContent = c[key];
     });
 
-    // Eras
-    $("era-grid").innerHTML = c.eras
-      .map(
-        (e) => `
-      <div class="era-card ${e.highlight ? "highlight" : ""}">
-        <div class="era-tag">${e.tag}</div>
-        <h3>${e.title}</h3>
-        <p>${e.body}</p>
-      </div>`
-      )
-      .join("");
+    // Eras (optional if present)
+    if ($("era-grid")) {
+      $("era-grid").innerHTML = c.eras
+        .map(
+          (e) => `
+        <div class="era-card ${e.highlight ? "highlight" : ""}">
+          <div class="era-tag">${e.tag}</div>
+          <h3>${e.title}</h3>
+          <p>${e.body}</p>
+        </div>`
+        )
+        .join("");
+    }
+
+    // Genesis 3-step guide
+    if ($("genesis-grid") && c.genesis_steps) {
+      $("genesis-grid").innerHTML = c.genesis_steps
+        .map(
+          (g) => `
+        <div class="card">
+          <span class="pill" style="background:var(--accent-soft);color:var(--accent);">${g.tag}</span>
+          <h3>${g.title}</h3>
+          <p>${g.body}</p>
+        </div>`
+        )
+        .join("");
+    }
 
     // Axioms
     $("axiom-list").innerHTML = c.axioms
@@ -657,16 +729,18 @@
       )
       .join("");
 
-    // Genes
-    $("genes-grid").innerHTML = c.genes
-      .map(
-        (g) => `
-      <div class="gene-card">
-        <h3>${g.title}</h3>
-        <p>${g.body}</p>
-      </div>`
-      )
-      .join("");
+    // Genes (optional if present)
+    if ($("genes-grid")) {
+      $("genes-grid").innerHTML = c.genes
+        .map(
+          (g) => `
+        <div class="gene-card">
+          <h3>${g.title}</h3>
+          <p>${g.body}</p>
+        </div>`
+        )
+        .join("");
+    }
 
     // Tier table
     $("tier-table-body").innerHTML = c.tiers
@@ -700,11 +774,11 @@
       )
       .join("");
 
-    // FAQ
+    // FAQ (all collapsed by default for clean minimalist scanning)
     $("faq-list").innerHTML = c.faq
       .map(
-        (item, idx) => `
-      <details class="faq-item"${idx === 0 ? " open" : ""}>
+        (item) => `
+      <details class="faq-item">
         <summary>
           <span><span class="faq-q-tag">${item.qTag}</span>${item.q}</span>
           <span class="faq-toggle">±</span>
