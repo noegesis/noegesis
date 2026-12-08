@@ -9,7 +9,7 @@
       nav_genesis: "创世与接入",
       nav_econ: "纪元与铸币",
       nav_faq: "问答与边界",
-      hero_meta: "NOEGESIS.COM · v0.4.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
+      hero_meta: "NOEGESIS.COM · v0.5.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
       hero_title: "Noegesis（智生）：点对点永续进化的超级智能",
       hero_subtitle: "零预挖、抗量子、纯整数逐 bit 验收——把全球算力与开源模型锻造成永不闭源的公共超级智能。",
       cta_play: "现场运行活体大脑 ↓",
@@ -321,11 +321,11 @@
         }
       ],
 
-      s9_num: "SECTION 09 · 可运行代码与跨平台实证 (v0.4.0)",
+      s9_num: "SECTION 09 · 可运行代码与跨平台实证 (v0.5.0)",
       s9_title: "零外部依赖 Go 1.27 参考实现、P2P PEX 与抗量子钱包",
       s9_lead: "不空谈愿景——10 个零依赖 Go 1.27 核心包（SPEC-001/002/003 纯整数 VM、P2MR 双叶子抗量子账户、TCP 增量分片与 PEX 自动组网、CAS/DAS 防扣留存储、Layer 3 悬赏与只读 check-update）及自主 RSI / HF 工具链均已通过三平台 CI 验证。",
       proto_curve_cap: "实测开源棘轮曲线（未见后置考卷）：创世均匀分布 8.000 bpb → 外部 Python Kneser-Ney Bigram 5.022 bpb → 站在 M1.noe 肩膀上训练的循环状态空间残差模型 4.433 bpb（1.80x 无损压缩，324 KiB，全纯整数逐 bit 验收）。",
-      proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.4.0）",
+      proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.5.0）",
       protos: [
         {
           tag: "SPEC-001 & 002",
@@ -352,7 +352,7 @@
       nav_genesis: "Genesis & Join",
       nav_econ: "Epochs & Mint",
       nav_faq: "FAQ & Frontier",
-      hero_meta: "NOEGESIS.COM · v0.4.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
+      hero_meta: "NOEGESIS.COM · v0.5.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
       hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence",
       hero_subtitle: "Zero premine, post-quantum, pure-integer bit-exact verification—turning global compute into an unstoppable open public superintelligence.",
       cta_play: "Run Live Brain Now ↓",
@@ -664,11 +664,11 @@
         }
       ],
 
-      s9_num: "SECTION 09 · Running Code & Empirical Verification (v0.4.0)",
+      s9_num: "SECTION 09 · Running Code & Empirical Verification (v0.5.0)",
       s9_title: "Zero-Dependency Go 1.27 Implementation, P2P PEX & PQ Wallet",
       s9_lead: "Grounded in running code—not vaporware. Ten zero-dependency Go 1.27 packages (SPEC-001/002/003 VM, P2MR dual-leaf accounts, TCP delta sync & PEX auto-mesh, CAS/DAS storage, Layer 3 bounties, read-only PQ check-update) plus autonomous RSI & HF tooling pass 3-platform CI.",
       proto_curve_cap: "Empirical Open-Source Ratchet curve on unseen post-cutoff bytes: Genesis Uniform 8.000 bpb -> External Python Kneser-Ney Bigram 5.022 bpb -> Recurrent State-Space Residual trained on top of M1.noe at 4.433 bpb (1.80x lossless compression, 324 KiB, zero floating-point).",
-      proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.4.0)",
+      proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.5.0)",
       protos: [
         {
           tag: "SPEC-001 & 002",

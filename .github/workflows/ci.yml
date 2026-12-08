@@ -65,3 +65,31 @@ jobs:
           GOOS=linux GOARCH=arm64 go build ./...
           GOOS=linux GOARCH=riscv64 go build ./...
           GOOS=windows GOARCH=amd64 go build ./...
+
+      - name: Verify Docker scratch image and 3-node zero-premine PEX Compose cluster
+        if: matrix.cross_build
+        run: |
+          docker compose up --build -d
+          trap 'docker compose logs; docker compose down -v' EXIT
+          python3 - <<'PY'
+          import json, time, urllib.request
+          ports = [8090, 8091, 8092]
+          deadline = time.time() + 25
+          while time.time() < deadline:
+              try:
+                  states = []
+                  for p in ports:
+                      with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=2) as r:
+                          states.append(json.loads(r.read()))
+                  if all(s["zero_premine"] and s["network"] == "testnet" and s["peer_count"] >= 2 and s["chain_verified"] for s in states):
+                      assert len({s["genesis_hash"] for s in states}) == 1
+                      print("DOCKER 3-NODE PEX CLUSTER VERIFIED:", [(s["network_id"], s["peer_count"], s["known_peers"]) for s in states])
+                      raise SystemExit(0)
+              except SystemExit:
+                  raise
+              except Exception:
+                  pass
+              time.sleep(0.5)
+          raise SystemExit("Timed out waiting for 3-node Docker PEX mesh")
+          PY
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -n 5

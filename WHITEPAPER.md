@@ -294,7 +294,7 @@ Noegesis solves the zero-premine chicken-and-egg problem cleanly at Genesis (`pr
 
 ---
 
-## 9. Verification Prototype (`v0.4.0`)
+## 9. Verification Prototype (`v0.5.0`)
 
 To ground these axioms in verifiable code rather than prose, this repository ships a zero-external-dependency Go `1.27+` reference implementation (10 core packages + CLI tools + Python SDK + offline browser PWA) comprising:
 
@@ -600,7 +600,7 @@ Noegesis 在创世阶段通过**零预挖创世微 PoW 窗口（`protocol/genesi
 
 ---
 
-## 9. 可验证参考实现（`v0.4.0`）
+## 9. 可验证参考实现（`v0.5.0`）
 
 为避免停留在空谈，本仓库已交付零第三方依赖的 Go `1.27+` 可执行参考实现（10 个核心包 + CLI 节点与钱包 + Python 矿工/HF 工具链 + 离线移动端 PWA）：
 
