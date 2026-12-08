@@ -87,6 +87,11 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /api/storage/stats", n.handleStorageStats)
 	mux.HandleFunc("GET /api/storage/proof", n.handleStorageProof)
 
+	// Layer 3 NOE Market Bounty APIs
+	mux.HandleFunc("GET /api/bounties", n.handleBountiesList)
+	mux.HandleFunc("POST /api/bounties/create", n.handleBountyCreate)
+	mux.HandleFunc("POST /api/bounties/settle", n.handleBountySettle)
+
 	// Open External Miner & Training APIs
 	mux.HandleFunc("POST /api/miner/commit", n.handleMinerCommit)
 	mux.HandleFunc("POST /api/miner/reveal", n.handleMinerReveal)
@@ -236,6 +241,120 @@ func (n *DevnetNode) handleStorageProof(w http.ResponseWriter, r *http.Request) 
 		"merkle_siblings":   siblings,
 		"verified":          verified,
 	})
+}
+
+type bountyDTO struct {
+	ID               uint64  `json:"id"`
+	Title            string  `json:"title"`
+	Sponsor          string  `json:"sponsor"`
+	Mode             string  `json:"mode"`
+	RewardNOE        float64 `json:"reward_noe"`
+	MaxLossMicroNats int64   `json:"max_loss_micro_nats"`
+	Status           string  `json:"status"`
+	SuiteCommitment  string  `json:"suite_commitment"`
+	Winner           string  `json:"winner,omitempty"`
+	WinnerBrain      string  `json:"winner_brain,omitempty"`
+	WinnerLoss       int64   `json:"winner_loss,omitempty"`
+	WinnerGas        uint64  `json:"winner_gas,omitempty"`
+}
+
+func (n *DevnetNode) accountLabelLocked(addr ncrypto.Address) string {
+	for name, kp := range n.Accounts {
+		if kp.Address == addr {
+			return name
+		}
+	}
+	return addr.Short()
+}
+
+func (n *DevnetNode) toBountyDTOLocked(b *protocol.MarketBounty) bountyDTO {
+	mode := "compression"
+	if b.Mode == protocol.BountyModeExactMatch {
+		mode = "exact_match"
+	}
+	dto := bountyDTO{
+		ID:               b.ID,
+		Title:            b.Title,
+		Sponsor:          n.accountLabelLocked(b.Sponsor),
+		Mode:             mode,
+		RewardNOE:        noetsToNOE(b.RewardNoets),
+		MaxLossMicroNats: b.MaxLossMicroNats,
+		Status:           string(b.Status),
+		SuiteCommitment:  b.SuiteCommitment.Short(),
+		WinnerBrain:      b.WinnerBrain,
+		WinnerLoss:       b.WinnerLoss,
+		WinnerGas:        b.WinnerGas,
+	}
+	if b.Winner != nil {
+		dto.Winner = n.accountLabelLocked(*b.Winner)
+	}
+	return dto
+}
+
+func (n *DevnetNode) handleBountiesList(w http.ResponseWriter, _ *http.Request) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	out := make([]bountyDTO, 0, len(n.BountyOrder))
+	for _, id := range n.BountyOrder {
+		if b, ok := n.Bounties.Bounties[id]; ok {
+			out = append(out, n.toBountyDTOLocked(b))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (n *DevnetNode) handleBountyCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Sponsor          string  `json:"sponsor"`
+		Title            string  `json:"title"`
+		Mode             string  `json:"mode"`
+		RewardNOE        float64 `json:"reward_noe"`
+		MaxLossMicroNats int64   `json:"max_loss_micro_nats"`
+		ExamText         string  `json:"exam_text"`
+		Prompt           string  `json:"prompt"`
+		Expected         string  `json:"expected"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Sponsor == "" {
+		req.Sponsor = "VerifierBob"
+	}
+	if req.Title == "" {
+		req.Title = "Layer 3 Frontier Bounty"
+	}
+	if req.Mode == "" {
+		req.Mode = "compression"
+	}
+	b, err := n.CreateBounty(req.Sponsor, req.Title, req.Mode, req.RewardNOE, req.MaxLossMicroNats, req.ExamText, req.Prompt, req.Expected)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n.mu.RLock()
+	dto := n.toBountyDTOLocked(b)
+	n.mu.RUnlock()
+	writeJSON(w, http.StatusOK, dto)
+}
+
+func (n *DevnetNode) handleBountySettle(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID uint64 `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	b, err := n.RevealAndSettleBounty(req.ID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n.mu.RLock()
+	dto := n.toBountyDTOLocked(b)
+	n.mu.RUnlock()
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (n *DevnetNode) handleBrainLineage(w http.ResponseWriter, _ *http.Request) {

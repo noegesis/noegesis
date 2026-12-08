@@ -152,6 +152,27 @@ python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEP
     </table>
   </section>
 
+  <!-- 3B. LAYER 3 NOE MARKET BOUNTIES (BEYOND CROSS-ENTROPY) -->
+  <section class="card">
+    <h2>3. Layer 3 · NOE Market Bounties (Steering Intelligence Beyond Cross-Entropy)</h2>
+    <div class="sub" style="margin-bottom:0.75rem;">Escrow NOE behind a committed hidden test suite (compression target or pure-integer functional ExactMatch), then reveal &amp; settle atomically against all open-source brains in Lineage.</div>
+    <div class="row" style="margin-bottom:0.65rem;">
+      <input id="b-title" type="text" value="Domain Compression Bounty (NOE)" style="max-width:240px;" />
+      <select id="b-mode">
+        <option value="compression">Compression (Loss ≤ Threshold)</option>
+        <option value="exact_match">ExactMatch (Pure-Int Functional)</option>
+      </select>
+      <input id="b-reward" type="text" value="50" style="max-width:72px;" title="Reward NOE" />
+      <input id="b-text" type="text" value="Noegesis: Proof of Intelligence open-source ratchet" style="min-width:220px;" />
+      <button class="primary" onclick="postAndSettleBounty()">Post Escrow &amp; Settle Bounty</button>
+    </div>
+    <div id="bounty-log" class="sub" style="margin-bottom:0.6rem;">Ready — escrowed NOE pays out strictly if an open-source brain passes the hidden verifier.</div>
+    <table>
+      <thead><tr><th>ID</th><th>Title</th><th>Sponsor</th><th>Mode</th><th>Escrow</th><th>Status</th><th>Winner Brain</th></tr></thead>
+      <tbody id="tb-bounties"></tbody>
+    </table>
+  </section>
+
   <!-- 4. COLLAPSIBLE UNDERLYING LEDGER PLUMBING -->
   <details class="plumbing">
     <summary>Underlying Post-Quantum Ledger Plumbing (ML-DSA-65 Accounts, Blocks &amp; Manual Epoch Controls)</summary>
@@ -213,8 +234,8 @@ function renderCurve(lineage) {
 }
 
 async function refresh() {
-  const [st, lin, blks, accs] = await Promise.all([
-    api('GET','/api/status'), api('GET','/api/brain/lineage'), api('GET','/api/blocks'), api('GET','/api/accounts')
+  const [st, lin, blks, accs, bnts] = await Promise.all([
+    api('GET','/api/status'), api('GET','/api/brain/lineage'), api('GET','/api/blocks'), api('GET','/api/accounts'), api('GET','/api/bounties')
   ]);
   document.getElementById('hdr-pill').textContent = 'Ledger: Ep ' + st.epoch + ' · #' + st.height + ' · ' + st.circulating_noe.toFixed(1) + ' NOE';
   document.getElementById('h-gen').textContent = 'Generation #' + st.generation + ' · Active Global Open-Source Brain';
@@ -249,6 +270,9 @@ async function refresh() {
   document.getElementById('tb-blk').innerHTML = blks.slice(0,8).map(b =>
     '<tr><td>#'+b.height+'</td><td>'+b.epoch+'</td><td>'+b.hash+'</td><td>'+b.tx_count+'</td><td>'+b.state_root+'</td></tr>'
   ).join('');
+  document.getElementById('tb-bounties').innerHTML = bnts.length ? bnts.slice().reverse().map(b =>
+    '<tr><td>#'+b.id+'</td><td><strong>'+esc(b.title)+'</strong></td><td>'+esc(b.sponsor)+'</td><td>'+esc(b.mode)+'</td><td>'+b.reward_noe.toFixed(1)+' NOE</td><td>'+esc(b.status)+'</td><td>'+esc(b.winner ? b.winner+' ('+b.winner_brain+')' : '-')+'</td></tr>'
+  ).join('') : '<tr><td colspan="7" class="sub">No Layer 3 bounties posted yet.</td></tr>';
 }
 
 async function runInfer() {
@@ -285,6 +309,30 @@ async function trainEpoch(miner, arch, btn) {
     log.textContent = 'Error: ' + e.message;
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+async function postAndSettleBounty() {
+  const log = document.getElementById('bounty-log');
+  const title = document.getElementById('b-title').value;
+  const mode = document.getElementById('b-mode').value;
+  const reward_noe = Number(document.getElementById('b-reward').value) || 50;
+  const text = document.getElementById('b-text').value;
+  try {
+    const payload = mode === 'compression'
+      ? { sponsor: 'VerifierBob', title, mode, reward_noe, max_loss_micro_nats: 4500000, exam_text: text }
+      : { sponsor: 'VerifierBob', title, mode, reward_noe, prompt: text.slice(0, Math.max(1, text.length - 2)), expected: text.slice(-2) };
+    const created = await api('POST', '/api/bounties/create', payload);
+    log.textContent = 'Escrowed #' + created.id + ' (' + created.reward_noe + ' NOE, commit=' + created.suite_commitment + ') -> Revealing & verifying...';
+    try {
+      const paid = await api('POST', '/api/bounties/settle', { id: created.id });
+      log.textContent = 'BOUNTY #' + paid.id + ' PAID! Winner: ' + paid.winner + ' (' + paid.winner_brain + ') received ' + paid.reward_noe.toFixed(1) + ' NOE from escrow.';
+    } catch (se) {
+      log.textContent = 'Bounty #' + created.id + ' escrowed & revealed, awaiting stronger brain: ' + se.message;
+    }
+    await refresh();
+  } catch (e) {
+    log.textContent = 'Bounty error: ' + e.message;
   }
 }
 

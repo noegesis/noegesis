@@ -13,6 +13,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func postJSON(t *testing.T, url string, body any) map[string]any {
@@ -164,6 +165,30 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatalf("expected live Merkle DAS chunk proof verified=true, got %+v", proof)
 	}
 
-	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f | CAS live=%v chunks, GC reclaimed=%v chunks",
-		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2, stStats["live_chunks"], stStats["cumulative_gc_chunks"])
+	// 7. Verify Layer 3 NOE Market Bounty API (Create Commit-Escrow -> Reveal & Settle -> Payout & Conservation)
+	createdB := postJSON(t, srv.URL+"/api/bounties/create", map[string]any{
+		"sponsor":             "VerifierBob",
+		"title":               "Layer 3 Domain Compression Bounty",
+		"mode":                "compression",
+		"reward_noe":          75.0,
+		"max_loss_micro_nats": 4_500_000,
+		"exam_text":           "Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.",
+	})
+	settledB := postJSON(t, srv.URL+"/api/bounties/settle", map[string]any{
+		"id": createdB["id"],
+	})
+	if settledB["status"].(string) != string(protocol.BountyPaid) || settledB["winner"].(string) == "" {
+		t.Fatalf("expected Layer 3 bounty to settle & pay out, got %+v", settledB)
+	}
+	bList := getJSON[[]map[string]any](t, srv.URL+"/api/bounties")
+	if len(bList) != 1 || bList[0]["status"].(string) != string(protocol.BountyPaid) {
+		t.Fatalf("expected 1 paid bounty in /api/bounties, got %+v", bList)
+	}
+	stFinal := getJSON[StatusResponse](t, srv.URL+"/api/status")
+	if !stFinal.ChainVerified {
+		t.Fatalf("ledger conservation failed after Layer 3 bounty payout")
+	}
+
+	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f | CAS live=%v chunks, GC=%v | L3 Bounty Winner=%s (%s)",
+		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2, stStats["live_chunks"], stStats["cumulative_gc_chunks"], settledB["winner"], settledB["winner_brain"])
 }

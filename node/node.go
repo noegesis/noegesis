@@ -51,6 +51,11 @@ type PendingSubmission struct {
 	Nonce     [ncrypto.NonceSize]byte
 }
 
+type bountySecret struct {
+	Suite *protocol.BountySuite
+	Nonce [ncrypto.NonceSize]byte
+}
+
 // DevnetNode runs a living Noegesis open-superintelligence node.
 type DevnetNode struct {
 	mu       sync.RWMutex
@@ -70,6 +75,12 @@ type DevnetNode struct {
 
 	// Content-addressed tensor store with cross-gen dedup, Merkle DAS & epoch GC
 	Store *storage.CASStore
+
+	// Layer 3 NOE-escrowed market bounties (Compression + Functional ExactMatch)
+	Bounties      *protocol.BountyMarket
+	BountyOrder   []uint64
+	NextBountyID  uint64
+	BountySecrets map[uint64]bountySecret
 
 	// Evolutionary lineage of permanently open-sourced brains
 	Lineage []BrainGeneration
@@ -223,6 +234,8 @@ func NewDevnetNode() (*DevnetNode, error) {
 	}
 	node.Chain = chain
 	node.Store = cas
+	node.Bounties = protocol.NewBountyMarket(chain.Ledger)
+	node.BountySecrets = make(map[uint64]bountySecret)
 	return node, nil
 }
 
@@ -510,4 +523,121 @@ func (n *DevnetNode) nextMempoolNonce(addr ncrypto.Address) uint64 {
 		}
 	}
 	return nonce
+}
+
+func bytesToTokens(s string) []uint32 {
+	b := []byte(s)
+	out := make([]uint32, len(b))
+	for i, ch := range b {
+		out[i] = uint32(ch)
+	}
+	return out
+}
+
+// CreateBounty signs and escrows a Layer 3 NOE Market Bounty with a committed
+// hidden deterministic test suite ("compression" or "exact_match").
+func (n *DevnetNode) CreateBounty(
+	sponsorName, title, mode string,
+	rewardNOE float64,
+	maxLossMicroNats int64,
+	examText, prompt, expected string,
+) (*protocol.MarketBounty, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	sponsorKP, ok := n.Accounts[sponsorName]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownAccount, sponsorName)
+	}
+	if rewardNOE <= 0 {
+		return nil, protocol.ErrInvalidBounty
+	}
+	rewardNoets := uint64(rewardNOE * float64(protocol.NoetsPerNOE))
+	if rewardNoets == 0 {
+		return nil, protocol.ErrInvalidBounty
+	}
+
+	var bMode protocol.BountyMode
+	var suite *protocol.BountySuite
+	switch mode {
+	case "compression":
+		if len(examText) < 4 {
+			return nil, fmt.Errorf("%w: compression exam_text must be >= 4 bytes", protocol.ErrInvalidBounty)
+		}
+		bMode = protocol.BountyModeCompression
+		suite = &protocol.BountySuite{
+			Exam: &evalvm.Exam{Name: title, Tokens: bytesToTokens(examText)},
+		}
+	case "exact_match":
+		if len(prompt) == 0 || len(expected) == 0 {
+			return nil, fmt.Errorf("%w: exact_match requires prompt and expected bytes", protocol.ErrInvalidBounty)
+		}
+		bMode = protocol.BountyModeExactMatch
+		suite = &protocol.BountySuite{
+			ExactMatchCases: []protocol.ExactMatchCase{
+				{Prompt: bytesToTokens(prompt), Expected: bytesToTokens(expected)},
+			},
+		}
+	default:
+		return nil, fmt.Errorf("%w: unknown mode %q", protocol.ErrInvalidBounty, mode)
+	}
+
+	n.NextBountyID++
+	id := n.NextBountyID
+	nonce := ncrypto.DomainHash("studio-bounty-nonce", []byte(fmt.Sprintf("%d:%s:%d", id, title, time.Now().UnixNano())))
+	commit := protocol.ComputeBountySuiteCommitment(sponsorKP.Address, id, suite.Hash(), nonce)
+	expiry := n.Chain.ActiveEpoch.Epoch + 5
+
+	b, err := protocol.SignMarketBounty(
+		sponsorKP, id, title, n.Chain.Policy.Tier, bMode, rewardNoets, maxLossMicroNats, expiry, commit,
+	)
+	if err != nil {
+		n.NextBountyID--
+		return nil, err
+	}
+	if err := n.Bounties.PostBounty(b); err != nil {
+		n.NextBountyID--
+		return nil, err
+	}
+	n.BountyOrder = append(n.BountyOrder, id)
+	n.BountySecrets[id] = bountySecret{Suite: suite, Nonce: nonce}
+	return b, nil
+}
+
+// RevealAndSettleBounty reveals a committed Layer 3 hidden test suite and
+// evaluates all open-source brains in Lineage deterministically, paying the
+// escrowed NOE bounty atomically to the best qualifying contributor.
+func (n *DevnetNode) RevealAndSettleBounty(bountyID uint64) (*protocol.MarketBounty, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	b, ok := n.Bounties.Bounties[bountyID]
+	if !ok {
+		return nil, protocol.ErrBountyNotFound
+	}
+	if b.Status == protocol.BountyOpen {
+		sec, hasSec := n.BountySecrets[bountyID]
+		if !hasSec {
+			return nil, protocol.ErrBountyNotRevealed
+		}
+		if err := n.Bounties.RevealBountySuite(bountyID, sec.Suite, sec.Nonce); err != nil {
+			return nil, err
+		}
+	}
+
+	cands := make([]protocol.BountyCandidate, 0, len(n.Lineage))
+	for _, g := range n.Lineage {
+		if g.Brain == nil {
+			continue
+		}
+		kp, ok := n.Accounts[g.Winner]
+		if !ok {
+			continue // skip Genesis uniform placeholder without contributor wallet
+		}
+		cands = append(cands, protocol.BountyCandidate{
+			Miner: kp.Address,
+			Brain: g.Brain,
+		})
+	}
+	return n.Bounties.SettleBounty(bountyID, cands)
 }
