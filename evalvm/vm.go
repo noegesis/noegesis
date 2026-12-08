@@ -35,17 +35,42 @@ func (e *Exam) Hash() ncrypto.Hash {
 	return ncrypto.DomainHash(DomainExam, buf)
 }
 
+// DefaultBatchBytes is the SPEC-005 §3 consecutive batch size B = 4096 bytes
+// used to aggregate per-batch TotalMicroNats for paired significance testing.
+const DefaultBatchBytes = 4096
+
 // EvalResult holds the consensus-critical deterministic evaluation outputs.
 type EvalResult struct {
-	LossInt64       int64          // Canonical floor mean cross-entropy in micro-nats
-	TotalMicroNats  int64          // Cumulative micro-nats across all T steps
-	Steps           uint64         // Number of evaluated next-token steps T
-	GasPerToken     uint64         // Deterministic gas per token
-	TotalGas        uint64         // GasPerToken * Steps
-	TraceRoot       ncrypto.Hash   // Final checkpoint h_{T-1}
-	StepCheckpoints []ncrypto.Hash // h_0 .. h_{T-1} for O(log T) bisection challenges
-	StepLosses      []int64        // Per-step micro-nat cross-entropy losses
-	FinalLogits     []int32        // Output logits on final step T-1
+	LossInt64            int64          // Canonical floor mean cross-entropy in micro-nats
+	TotalMicroNats       int64          // Cumulative micro-nats across all T steps
+	Steps                uint64         // Number of evaluated next-token steps T
+	GasPerToken          uint64         // Deterministic gas per token
+	TotalGas             uint64         // GasPerToken * Steps
+	TraceRoot            ncrypto.Hash   // Final checkpoint h_{T-1}
+	StepCheckpoints      []ncrypto.Hash // h_0 .. h_{T-1} for O(log T) bisection challenges
+	StepLosses           []int64        // Per-step micro-nat cross-entropy losses
+	BatchBytes           int            // Batch size B used for BatchTotalsMicroNats (DefaultBatchBytes = 4096)
+	BatchTotalsMicroNats []int64        // Consecutive full B-step cumulative micro-nats (SPEC-005 §3)
+	FinalLogits          []int32        // Output logits on final step T-1
+}
+
+// BatchTotals aggregates consecutive full batches of batchSize step losses into
+// per-batch cumulative micro-nats (pure integer, trailing partial batch dropped).
+func BatchTotals(stepLosses []int64, batchSize int) []int64 {
+	if batchSize <= 0 || len(stepLosses) < batchSize {
+		return nil
+	}
+	numBatches := len(stepLosses) / batchSize
+	totals := make([]int64, numBatches)
+	for j := 0; j < numBatches; j++ {
+		var sum int64
+		base := j * batchSize
+		for k := 0; k < batchSize; k++ {
+			sum += stepLosses[base+k]
+		}
+		totals[j] = sum
+	}
+	return totals
 }
 
 // StepSnapshot captures the minimal agreed pre-state required to resolve an
@@ -352,15 +377,17 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 	copy(finalLogits, regs[p.OutputReg])
 
 	return &EvalResult{
-		LossInt64:       runningMicroNats / int64(steps),
-		TotalMicroNats:  runningMicroNats,
-		Steps:           steps,
-		GasPerToken:     gasPerToken,
-		TotalGas:        gasPerToken * steps,
-		TraceRoot:       checkpoints[steps-1],
-		StepCheckpoints: checkpoints,
-		StepLosses:      stepLosses,
-		FinalLogits:     finalLogits,
+		LossInt64:            runningMicroNats / int64(steps),
+		TotalMicroNats:       runningMicroNats,
+		Steps:                steps,
+		GasPerToken:          gasPerToken,
+		TotalGas:             gasPerToken * steps,
+		TraceRoot:            checkpoints[steps-1],
+		StepCheckpoints:      checkpoints,
+		StepLosses:           stepLosses,
+		BatchBytes:           DefaultBatchBytes,
+		BatchTotalsMicroNats: BatchTotals(stepLosses, DefaultBatchBytes),
+		FinalLogits:          finalLogits,
 	}, nil
 }
 

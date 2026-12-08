@@ -89,7 +89,7 @@ noegesis/
 - **Block-Quantized Tensor ISA & HF Bridge**: [spec/SPEC-002-TENSOR-ISA.md](spec/SPEC-002-TENSOR-ISA.md)
 - **P2MR, Free-Entry Slots, P2P Wire v7 & Tendermint POL Design**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
 - **Exam Oracle Redesign (Phase B Design)**: [spec/SPEC-004-EXAM-ORACLE.md](spec/SPEC-004-EXAM-ORACLE.md)
-- **Tokenomics & Significance Gate (Phase B Design)**: [spec/SPEC-005-TOKENOMICS.md](spec/SPEC-005-TOKENOMICS.md)
+- **Tokenomics & Significance Gate**: [spec/SPEC-005-TOKENOMICS.md](spec/SPEC-005-TOKENOMICS.md)
 - **Optimistic Verification & Bisection (Phase C Design)**: [spec/SPEC-006-OPTIMISTIC-VERIFICATION.md](spec/SPEC-006-OPTIMISTIC-VERIFICATION.md)
 - **Public Testnet & Fair-Launch Operator Guide**: [docs/PUBLIC-TESTNET.md](docs/PUBLIC-TESTNET.md)
 

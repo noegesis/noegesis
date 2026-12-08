@@ -153,7 +153,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
 | DAS 防扣留 | 桩 | 本地自证 |
 | 大模型提交/分发 | 未实现 | 16 MiB 帧上限 |
-| ΔL 统计显著性 | 未实现 | 固定 0.02 nat/byte |
+| ΔL 统计显著性 | 已实现+有测试 | SPEC-005 Step 1：`evalvm` 4096 B 分批输出 + `protocol/monetary.go` 128 位批均值检验（`B=4096, n_b≥32, Z=3`）与路径无关对数相对奖励（含跨平台 golden vectors） |
 | BFT | 部分 | 当前 `v7` 单阶段无 POL，活性存疑；Phase A5 已在 `SPEC-003 §4.5` 起草 Tendermint 2018（arXiv:1807.04938 Algorithm 1）两阶段含 POL 与 Wire `v8` 方案，待架构评审后实现 |
 | 状态根 | 部分 | 扁平哈希，无 Merkle 证明；epoch 内部状态未入根 |
 | 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |

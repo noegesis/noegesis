@@ -59,6 +59,8 @@ func makeA7StrongBrain() *evalvm.Brain {
 // receives 0 minted NOE, and yields to the honest runner-up.
 func TestA7AdversarialBondedWinnerLiarSlashedWithoutChallenger(t *testing.T) {
 	policy := DefaultEdgePolicy()
+	policy.SignificanceBatchBytes = 4
+	policy.SignificanceMinBatches = 2
 	canary := &evalvm.Exam{Name: "a7-canary", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1}}
 	full := &evalvm.Exam{Name: "a7-full", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3}}
 

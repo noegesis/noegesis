@@ -315,6 +315,8 @@ type EpochSummary struct {
 	WinnerBrainName    string
 	WinnerFullLoss     int64
 	DeltaLMicroNats    int64
+	WinnerRQ16         int64
+	SignificancePassed bool
 	MintedNoets        uint64
 	TotalBurnedInEpoch uint64
 	Challenges         []BisectionResult
@@ -339,8 +341,10 @@ type EpochEngine struct {
 	ExamRoot           ncrypto.Hash // Canonical 32-byte commitment to this epoch's locked post-cutoff exam
 	CanaryExam         *evalvm.Exam
 	FullExam           *evalvm.Exam
-	BaselineCanaryLoss int64
-	BaselineFullLoss   int64
+	BaselineCanaryLoss      int64
+	BaselineFullLoss        int64
+	BaselineFullStepLosses  []int64
+	BaselineFullBatchTotals []int64
 
 	Candidates        map[ncrypto.Address]*CandidateRecord
 	CandidateOrder    []ncrypto.Address // Deterministic insertion order
@@ -369,6 +373,8 @@ func (e *EpochEngine) CloneForDryRun(clonedLedger *Ledger) *EpochEngine {
 	cp.CandidateOrder = append([]ncrypto.Address(nil), e.CandidateOrder...)
 	cp.RankedSurvivors = append([]ncrypto.Address(nil), e.RankedSurvivors...)
 	cp.Challenges = append([]BisectionResult(nil), e.Challenges...)
+	cp.BaselineFullStepLosses = append([]int64(nil), e.BaselineFullStepLosses...)
+	cp.BaselineFullBatchTotals = append([]int64(nil), e.BaselineFullBatchTotals...)
 	cp.Summary = nil
 	return &cp
 }
@@ -667,6 +673,8 @@ func (e *EpochEngine) RunDeterministicRanking() error {
 		return fmt.Errorf("protocol: baseline full eval failed: %w", err)
 	}
 	e.BaselineFullLoss = baseFull.LossInt64
+	e.BaselineFullStepLosses = baseFull.StepLosses
+	e.BaselineFullBatchTotals = baseFull.BatchTotalsMicroNats
 
 	var survivors []ncrypto.Address
 	for _, addr := range e.CandidateOrder {
@@ -697,8 +705,8 @@ func (e *EpochEngine) selectNextProvisionalWinner(startIdx int) {
 		if rec.Status != StatusPassedCanary {
 			continue
 		}
-		deltaL := e.BaselineFullLoss - rec.Reveal.ClaimedFullLoss
-		if deltaL >= e.Policy.MinBreakthroughMicroNats {
+		rQ16, err := ComputeLogRelativeGainQ16(e.BaselineFullLoss, rec.Reveal.ClaimedFullLoss)
+		if err == nil && rQ16 >= e.Policy.RMinQ16 {
 			e.ProvisionalIndex = i
 			return
 		}
@@ -854,12 +862,13 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 	}
 
 	winner := e.ProvisionalWinner()
-	// Phase A7 (E1): Until real multi-round interactive bisection ships in Phase C,
-	// consensus unconditionally re-verifies EVERY provisional winner's full exam
-	// Loss_int64 and TraceRoot—bonded OR unbonded—before minting or ratcheting.
-	// Self-reported full losses are NEVER trusted for reward math. Any bonded or
-	// unbonded liar is stripped and slashed 100%, promoting the next honest runner-up.
+	// Phase A7 (E1) + SPEC-005 §2–§3: Consensus unconditionally re-verifies EVERY
+	// provisional winner (bonded or unbonded), checks log-relative gain r_q16 >= r_min_q16,
+	// and enforces the paired batch-means statistical significance gate (mean - Z*se >= 0).
+	// Fraudulent claims are slashed 100%; honest candidates that fail r_min or significance
+	// retain their bonds and yield cleanly to the next surviving candidate.
 	var verifiedWinnerEval *evalvm.EvalResult
+	var verifiedWinnerRQ16 int64
 	for winner != nil {
 		trueEval, evalErr := evalvm.Evaluate(winner.Reveal.Brain, e.FullExam, e.Policy.Tier)
 		if evalErr != nil ||
@@ -884,19 +893,51 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 			winner = e.ProvisionalWinner()
 			continue
 		}
+
+		// SPEC-005 §3 Condition 2: log-relative gain r_q16 >= r_min_q16
+		rQ16, rErr := ComputeLogRelativeGainQ16(e.BaselineFullLoss, trueEval.LossInt64)
+		if rErr != nil || rQ16 < e.Policy.RMinQ16 {
+			winner.Reason = fmt.Sprintf("below minimum log-relative gain: r_q16=%d < r_min_q16=%d", rQ16, e.Policy.RMinQ16)
+			e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+			winner = e.ProvisionalWinner()
+			continue
+		}
+
+		// SPEC-005 §3 Condition 3: paired batch-means statistical significance (mean - Z*se >= 0)
+		if e.Policy.SignificanceMinBatches > 0 {
+			batchSize := e.Policy.SignificanceBatchBytes
+			if batchSize <= 0 {
+				batchSize = SignificanceBatchBytes
+			}
+			var baseBatches, candBatches []int64
+			if batchSize == evalvm.DefaultBatchBytes {
+				baseBatches = e.BaselineFullBatchTotals
+				candBatches = trueEval.BatchTotalsMicroNats
+			} else {
+				baseBatches = evalvm.BatchTotals(e.BaselineFullStepLosses, batchSize)
+				candBatches = evalvm.BatchTotals(trueEval.StepLosses, batchSize)
+			}
+			sig := CheckBatchSignificance(baseBatches, candBatches, e.Policy.SignificanceMinBatches, e.Policy.SignificanceZ)
+			if !sig.Passed {
+				winner.Reason = fmt.Sprintf("failed batch-means significance gate: batches=%d mean=%d se=%d z=%d",
+					sig.Batches, sig.Mean, sig.StdErr, e.Policy.SignificanceZ)
+				e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+				winner = e.ProvisionalWinner()
+				continue
+			}
+		}
+
 		verifiedWinnerEval = trueEval
+		verifiedWinnerRQ16 = rQ16
 		break
 	}
 	if winner != nil && verifiedWinnerEval != nil {
-		// Reward math strictly uses consensus-recomputed verifiedWinnerEval.LossInt64.
+		// Reward math strictly uses consensus-recomputed verifiedWinnerEval.LossInt64 -> verifiedWinnerRQ16.
 		deltaL := e.BaselineFullLoss - verifiedWinnerEval.LossInt64
 		reward := ComputeEpochReward(
 			e.Ledger.RemainingReserve(),
-			e.Policy.AlphaDenom,
-			e.Policy.WeightBps,
-			deltaL,
-			e.Policy.MinBreakthroughMicroNats,
-			e.Policy.RefBreakthroughMicroNats,
+			e.Policy.Tier.TierID,
+			verifiedWinnerRQ16,
 		)
 
 		addr := winner.Commitment.MinerAddr
@@ -918,6 +959,8 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		summary.WinnerBrainName = winner.Reveal.Brain.Name
 		summary.WinnerFullLoss = verifiedWinnerEval.LossInt64
 		summary.DeltaLMicroNats = deltaL
+		summary.WinnerRQ16 = verifiedWinnerRQ16
+		summary.SignificancePassed = true
 		summary.MintedNoets = reward
 		summary.BaselineAfterName = e.Baseline.Name
 		summary.Ratcheted = true

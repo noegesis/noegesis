@@ -39,6 +39,8 @@ type ByteEvalResult struct {
 	RawBytes             int
 	EncodedTokens        int
 	LossPerByteMicroNats int64        // Canonical SPEC-002 §4 score: TotalMicroNats / RawBytes
+	BatchBytes           int          // Batch size B used for BatchTotalsMicroNats (4096)
+	BatchTotalsMicroNats []int64      // Consecutive full B-byte cumulative micro-nats (SPEC-005 §3)
 	TokenizerHash        ncrypto.Hash // Zero hash if native 256-byte mode
 }
 
@@ -350,6 +352,8 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 			RawBytes:             len(rawExam),
 			EncodedTokens:        len(tokens),
 			LossPerByteMicroNats: res.LossInt64,
+			BatchBytes:           DefaultBatchBytes,
+			BatchTotalsMicroNats: res.BatchTotalsMicroNats,
 		}, nil
 	}
 
@@ -382,11 +386,28 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 		return nil, err
 	}
 
+	// Aggregate per-token losses into consecutive 4096-byte raw-byte batches
+	// deterministically so baseline and BPE candidate batch vectors align 1:1.
+	var batchTotals []int64
+	if numBatches := len(rawExam) / DefaultBatchBytes; numBatches > 0 {
+		batchTotals = make([]int64, numBatches)
+		byteOff := 0
+		for i, tokID := range encoded {
+			bIdx := byteOff / DefaultBatchBytes
+			if bIdx < numBatches {
+				batchTotals[bIdx] += res.StepLosses[i]
+			}
+			byteOff += len(tok.Vocab[tokID])
+		}
+	}
+
 	return &ByteEvalResult{
 		Eval:                 res,
 		RawBytes:             len(rawExam),
 		EncodedTokens:        len(encoded),
 		LossPerByteMicroNats: res.TotalMicroNats / int64(len(rawExam)),
+		BatchBytes:           DefaultBatchBytes,
+		BatchTotalsMicroNats: batchTotals,
 		TokenizerHash:        tok.Hash(),
 	}, nil
 }

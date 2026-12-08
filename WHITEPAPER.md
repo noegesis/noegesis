@@ -173,17 +173,19 @@ Noegesis rejects time-only inflation schedules that mint coins regardless of mea
 
 Mainnet's epoch clock is `10,080` blocks (`5,760` Commit / `1,440` Future Delay / `1,440` Reveal / `1,440` Challenge, `ledger/block.go:37`, targeting ~7 days at 60s/block), enforced in Phase A/B by consensus block timestamp validation and minimum phase wall-clock durations (`SPEC-004 §2`, closing `E6`).
 
-### 5.2 Breakthrough-Proportional Non-Concave Issuance (`v0.9` Current vs. `SPEC-005` Approved Upgrade)
+### 5.2 Path-Independent Log-Relative Issuance (`SPEC-005 §2` — Implemented in `protocol/monetary.go`)
 
-1. **Current `v0.9` Implemented Formula (`protocol/monetary.go:69-107`)**:
-   Using absolute integer improvement $\Delta L = L_{\text{int64}}(M_{t-1}^{(c)}; E_t) - L_{\text{int64}}(M^{*(c)}; E_t)$ (in micro-nats/byte, $1\text{ nat} = 10^6\ \mu\text{nat}$, $1\text{ bpb} \approx 693{,}147\ \mu\text{nat}$), with $\Delta L_{\min} = 20{,}000\ \mu\text{nat}$ (`0.02 nat/B ≈ 0.029 bpb`) and $\Delta L_{\text{ref}} = 500{,}000\ \mu\text{nat}$ (`0.50 nat/B ≈ 0.721 bpb`):
-   $$R(t, c) = \begin{cases} 0 & \text{if } \Delta L < \Delta L_{\min}^{(c)} \\ \left\lfloor w_c \cdot R_{\max}(t) \cdot \min\!\left(1,\; \dfrac{\Delta L}{\Delta L_{\text{ref}}^{(c)}}\right) \right\rfloor & \text{if } \Delta L \ge \Delta L_{\min}^{(c)} \end{cases}$$
+Audit findings `E5` and `E9` identified two flaws in fixed-cap absolute-$\Delta L$ issuance: (a) an absolute $\Delta L$ scale severely front-loads issuance onto early drops from `8.0 bpb` while starving mature breakthroughs near `1.6 bpb`, and (b) capping each epoch at `min(1, r / r_ref)` rewards hoarding and drip-feeding large breakthroughs across multiple epochs (e.g., splitting a `6·r_unit` leap into 6 epochs earned ~6× as much as revealing it at once). Plain relative ratio $\Delta L / L_{\text{base}}$ would likewise fail split-neutrality because $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$.
 
-2. **Approved Phase B Upgrade — Log-Relative Improvement (`SPEC-005 §2` & `SPEC-004 §6.3`)**:
-   Audit finding `E5` identified that an absolute $\Delta L$ scale severely front-loads issuance (early drops from `8.0 bpb` easily clear `0.50 nat/B` and mint 100%, while mature breakthroughs near `1.6 bpb` earn only a tiny sliver). Plain relative ratio $\Delta L / L_{\text{base}}$ would violate anti-sandbagging because $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$. Therefore `SPEC-005 §2` replaces absolute $\Delta L$ with the **strictly additive log-relative metric** computed in pure integer `ln_q16`:
-   $$r_{\text{L1}} = \ln\!\left(\frac{L_{1,\text{base}}}{L_{1,\text{new}}}\right), \quad r_{\text{L2}} = \ln\!\left(\frac{L_{2,\text{base}}}{L_{2,\text{new}}}\right), \quad r = (1 - w_{\text{L2}}) r_{\text{L1}} + w_{\text{L2}} r_{\text{L2}}$$
-   $$R(t, c) = \left\lfloor w_c \cdot R_{\max}(t) \cdot \min\!\left(1,\; \frac{r}{r_{\text{ref}}}\right) \right\rfloor \quad \text{if } r \ge r_{\min} \text{ and significance + L2 non-regression hold, else } 0$$
-   Because $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$, splitting a breakthrough across epochs yields **zero** mathematical bonus (and strictly less after reserve depletion and competitor preemption), while rewarding mature-stage breakthroughs fairly. Initial *calibrate* parameters: $r_{\min} \approx 0.5\%$ (`328` in `Q16.16`), $r_{\text{ref}} \approx 5\%$ (`3361` in `Q16.16`), `L2WeightBps = 25%`, and `DataShareBps = 5%` of minted `R(t,c)` distributed pro-rata to honest Layer 1 exam-data contributors in the winner's untrimmed scored set (`SPEC-004 §7.2`).
+Therefore `protocol/monetary.go` implements the **strictly additive log-relative metric** and **path-independent exponential reserve drawdown** (`SPEC-005 §2`, pure integer `evalvm.LnQ16` + `Q48` 128-bit arithmetic, zero floats):
+
+$$r = \ln\!\left(\frac{L_{\text{base}}}{L_{\text{new}}}\right), \qquad n = \frac{r}{r_{\text{unit}}}, \qquad \beta_c = 1 - \frac{w_c}{256}$$
+
+$$R(t, c) = \begin{cases} 0 & \text{if } r < r_{\min} \text{ or statistical significance fails} \\ \left\lfloor U_t \cdot \left(1 - \beta_c^{\,n}\right) \right\rfloor & \text{otherwise} \end{cases}$$
+
+- **Exact Path Independence**: Because $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$ and $U(1-\beta^x) + U\beta^x(1-\beta^y) = U(1-\beta^{x+y})$, splitting a breakthrough across epochs earns **identical** total reward (bounded to $\le 100$ noets rounding jitter across 2–20 splits, verified by cross-platform golden vectors), and **strictly less** whenever another tier mints or a competitor overtakes in between. Revealing everything immediately is weakly dominant at every breakthrough size.
+- **Same Normal-Range Calibration & Reserve Safety**: At $n = 1$ ($r = r_{\text{unit}}$), $R = U_t(1-\beta_c) = w_c \cdot U_t / 256$ reproduces one standard epoch envelope, while $R < U_t$ holds unconditionally without any artificial cap.
+- **Centralized `*calibrate*` Parameters (`protocol/params.go`)**: $r_{\min} \approx 0.5\%$ (`RMinQ16 = 328`), $r_{\text{unit}} \approx 5\%$ (`RUnitQ16 = 3361`). In Phase B (`SPEC-004 §6.3, §7.2`), $r$ becomes the weighted blend $(1 - w_{\text{L2}})r_{\text{L1}} + w_{\text{L2}}r_{\text{L2}}$ (`L2WeightBps = 25%`), with `DataShareBps = 5%` of minted `R(t,c)` distributed to honest Layer 1 exam-data contributors.
 
 **Economic Properties & Fee Architecture**:
 - **Zero Breakthrough, Zero Issuance**: Stagnant epochs mint strictly `0 NOE`.
@@ -569,17 +571,19 @@ Noegesis 拒绝「只要时间流逝就无条件印钞」的通胀模型。货�
 
 主网默认纪元时钟为 `10,080` 区块（`5,760` 承诺 / `1,440` 后置等待 / `1,440` 揭示 / `1,440` 挑战，`ledger/block.go:37`，按 60 秒/块约 7 天），并在 Phase A/B 叠加共识区块时间戳校验与各阶段最短时长约束（`SPEC-004 §2`，修复审计项 `E6`）。
 
-### 5.2 按突破幅度计量的非凹铸币公式（`v0.9` 现行实现 vs. `SPEC-005` 已拍板升级）
+### 5.2 路径无关的对数相对发行公式（`SPEC-005 §2` — 已实现于 `protocol/monetary.go`）
 
-1. **当前 `v0.9` 代码实现公式（`protocol/monetary.go:69-107`）**：
-   以绝对整数熵减量 $\Delta L = L_{\text{int64}}(M_{t-1}^{(c)}; E_t) - L_{\text{int64}}(M^{*(c)}; E_t)$（单位：微奈特/字节，$1\text{ nat} = 10^6\ \mu\text{nat}$，$1\text{ bpb} \approx 693{,}147\ \mu\text{nat}$）计量，当前参数 $\Delta L_{\min} = 20{,}000\ \mu\text{nat}$（`0.02 nat/B ≈ 0.029 bpb`）、$\Delta L_{\text{ref}} = 500{,}000\ \mu\text{nat}$（`0.50 nat/B ≈ 0.721 bpb`）：
-   $$R(t, c) = \begin{cases} 0 & \text{if } \Delta L < \Delta L_{\min}^{(c)} \\ \left\lfloor w_c \cdot R_{\max}(t) \cdot \min\!\left(1,\; \dfrac{\Delta L}{\Delta L_{\text{ref}}^{(c)}}\right) \right\rfloor & \text{if } \Delta L \ge \Delta L_{\min}^{(c)} \end{cases}$$
+代币经济审计 `E5` 与 `E9` 指出固定上限 + 绝对 $\Delta L$ 存在两项根本缺陷：（1）绝对 $\Delta L$ 使发行严重前置到早期 `8.0 bpb` 阶段，而成熟期 `1.6 bpb` 附近的真实突破只能拿零头；（2）单纪元封顶 `min(1, r / r_ref)` 会激励矿工**囤积并分批挤牙膏释放**重大突破（例如将 `6·r_unit` 拆成 6 期释放可多拿约 6 倍奖励）。若改用简单比值 $\Delta L / L_{\text{base}}$，又因 $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$ 而破坏拆期中性。
 
-2. **已拍板的 Phase B 升级——对数相对进步公式（`SPEC-005 §2` & `SPEC-004 §6.3`）**：
-   代币经济审计 `E5` 指出：固定绝对值 $\Delta L$ 会导致发行严重前置（早期从 `8.0 bpb` 下降极易拿满 `0.50 nat/B`，而成熟期在 `1.6 bpb` 附近的一次高难度进步只占零头）。若改用简单比值 $\Delta L / L_{\text{base}}$，又会破坏反藏私性（因为 $\delta_1/L + \delta_2/(L-\delta_1) > (\delta_1+\delta_2)/L$）。因此 `SPEC-005 §2` 采用纯整数 `ln_q16` 计算的**严格可加对数相对进步**：
-   $$r_{\text{L1}} = \ln\!\left(\frac{L_{1,\text{base}}}{L_{1,\text{new}}}\right), \quad r_{\text{L2}} = \ln\!\left(\frac{L_{2,\text{base}}}{L_{2,\text{new}}}\right), \quad r = (1 - w_{\text{L2}}) r_{\text{L1}} + w_{\text{L2}} r_{\text{L2}}$$
-   $$R(t, c) = \left\lfloor w_c \cdot R_{\max}(t) \cdot \min\!\left(1,\; \frac{r}{r_{\text{ref}}}\right) \right\rfloor \quad \text{（满足 } r \ge r_{\min} \text{、统计显著且 Layer 2 不退化，否则为 } 0\text{）}$$
-   由于 $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$，刻意拆期藏私在数学上毫无套利空间（叠加储备递减与对手抢先突破后收益严格为负），同时公平激励成熟期进步。初始待校准参数：$r_{\min} \approx 0.5\%$（`Q16.16` 值 `328`）、$r_{\text{ref}} \approx 5\%$（`3361`）、`L2WeightBps = 25%`；成功铸币时拨出 `DataShareBps = 5%` 按计分字节分给进入截尾计分集的诚实考卷数据贡献者（`SPEC-004 §7.2`）。
+因此，`protocol/monetary.go` 现已采用纯整数 `evalvm.LnQ16` 与 `Q48` 128 位中间值（零浮点）实现**严格可加的对数相对进步**与**路径无关的指数储备提取**（`SPEC-005 §2`）：
+
+$$r = \ln\!\left(\frac{L_{\text{base}}}{L_{\text{new}}}\right), \qquad n = \frac{r}{r_{\text{unit}}}, \qquad \beta_c = 1 - \frac{w_c}{256}$$
+
+$$R(t, c) = \begin{cases} 0 & \text{若 } r < r_{\min} \text{ 或未通过批均值统计显著性检验} \\ \left\lfloor U_t \cdot \left(1 - \beta_c^{\,n}\right) \right\rfloor & \text{其他情形} \end{cases}$$
+
+- **严格路径无关**：由于 $\ln(L_0/L_2) = \ln(L_0/L_1) + \ln(L_1/L_2)$ 且 $U(1-\beta^x) + U\beta^x(1-\beta^y) = U(1-\beta^{x+y})$，将任意幅度突破拆成多期释放的总收益与一次性公开**完全等价**（纯整数舍入误差在 2–20 期拆分中严格不超过 `100 noets`，由三平台黄金向量锁定）；一旦期间有其他档位铸币或对手抢先，拆期收益严格更低，立即完整公开在任何突破幅度下均为弱占优策略。
+- **常规区间平滑衔接且无储备溢出风险**：当 $n = 1$（$r = r_{\text{unit}}$）时，$R = U_t(1-\beta_c) = w_c \cdot U_t / 256$ 与原单纪元信封一致，且无需人工封顶即恒有 $R < U_t$。
+- **集中管理的待校准参数（`protocol/params.go`）**：$r_{\min} \approx 0.5\%$（`RMinQ16 = 328`）、$r_{\text{unit}} \approx 5\%$（`RUnitQ16 = 3361`）。在 Phase B（`SPEC-004 §6.3, §7.2`）中，$r$ 将升级为双层混合进步 $(1 - w_{\text{L2}})r_{\text{L1}} + w_{\text{L2}}r_{\text{L2}}$（`L2WeightBps = 25%`），成功铸币时拨出 `DataShareBps = 5%` 分配给进入截尾计分集的诚实考卷数据贡献者。
 
 **核心经济学与手续费规则**：
 - **无突破即零增发**：停滞纪元严格铸造 `0 NOE`。

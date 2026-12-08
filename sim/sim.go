@@ -201,6 +201,10 @@ func commitAndSign(
 // RunFullScenario executes the complete 3-epoch adversarial closed-loop simulation.
 func RunFullScenario() (*SimulationReport, error) {
 	policy := protocol.DefaultEdgePolicy()
+	// Synthetic toy scenario runs on compact 16-step exams; scale batch size
+	// to exercise real Z=3 batch-means significance on the toy exam length.
+	policy.SignificanceBatchBytes = 4
+	policy.SignificanceMinBatches = 4
 	ledger := protocol.NewLedger()
 
 	minerNames := []string{"Alice", "Carol", "Eve", "Spammer", "Mallory", "VerifierBob"}
@@ -439,8 +443,8 @@ func RunFullScenario() (*SimulationReport, error) {
 func (r *SimulationReport) FormatSummary() string {
 	var sb strings.Builder
 	sb.WriteString("=== Noegesis (NOE) Phase 0 Closed-Loop Verification Report ===\n")
-	sb.WriteString(fmt.Sprintf("Tier: %s | DeltaL_min=%d micro-nats | DeltaL_ref=%d micro-nats | Alpha=1/%d\n\n",
-		r.Policy.Tier.Name, r.Policy.MinBreakthroughMicroNats, r.Policy.RefBreakthroughMicroNats, r.Policy.AlphaDenom))
+	sb.WriteString(fmt.Sprintf("Tier: %s | r_min_q16=%d | r_unit_q16=%d | Alpha=1/%d\n\n",
+		r.Policy.Tier.Name, r.Policy.RMinQ16, r.Policy.RUnitQ16, r.Policy.AlphaDenom))
 
 	for _, ep := range r.Epochs {
 		sb.WriteString(fmt.Sprintf("[Epoch %d] Baseline: %s -> %s (Ratcheted=%v)\n",

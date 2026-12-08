@@ -16,6 +16,8 @@ import (
 // retire the bootstrap micro-PoW window for all subsequent epochs.
 func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 	policy := DefaultEdgePolicy()
+	policy.SignificanceBatchBytes = 2
+	policy.SignificanceMinBatches = 2
 	ledger := NewLedger() // Strictly ZERO premine: TotalGenesis == 0, CirculatingSupply == 0!
 	if ledger.TotalGenesis != 0 || ledger.CirculatingSupply() != 0 {
 		t.Fatalf("expected strict 0 premine genesis ledger")
@@ -153,6 +155,8 @@ func makeTestSpamBrain() *evalvm.Brain {
 
 func TestFreeEntryAdversarialActors(t *testing.T) {
 	policy := DefaultEdgePolicy()
+	policy.SignificanceBatchBytes = 2
+	policy.SignificanceMinBatches = 2
 	const baseBits uint8 = 6 // fast deterministic PoW for testing all 8+ escalation steps
 
 	// --- Scenario 1 & 2: Sybil Flood + Replay + Duplicate + Bonded Immunity ---

@@ -12,42 +12,43 @@ import (
 func TestMonetaryPolicyProperties(t *testing.T) {
 	policy := DefaultEdgePolicy()
 
-	// 1. Zero breakthrough => strictly zero issuance
-	if r := ComputeEpochReward(MaxSupplyNoets, policy.AlphaDenom, policy.WeightBps, policy.MinBreakthroughMicroNats-1, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats); r != 0 {
-		t.Fatalf("expected 0 reward below DeltaL_min, got %d", r)
+	// 1. Zero / sub-threshold breakthrough => strictly zero issuance
+	if r := ComputeEpochReward(MaxSupplyNoets, policy.Tier.TierID, RMinQ16-1); r != 0 {
+		t.Fatalf("expected 0 reward below RMinQ16, got %d", r)
 	}
-	if r := ComputeEpochReward(MaxSupplyNoets, policy.AlphaDenom, policy.WeightBps, 0, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats); r != 0 {
-		t.Fatalf("expected 0 reward for deltaL=0, got %d", r)
+	if r := ComputeEpochReward(MaxSupplyNoets, policy.Tier.TierID, 0); r != 0 {
+		t.Fatalf("expected 0 reward for r_q16=0, got %d", r)
 	}
-	if r := ComputeEpochReward(MaxSupplyNoets, policy.AlphaDenom, policy.WeightBps, -100_000, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats); r != 0 {
-		t.Fatalf("expected 0 reward for negative deltaL, got %d", r)
+	if r := ComputeEpochReward(MaxSupplyNoets, policy.Tier.TierID, -100_000); r != 0 {
+		t.Fatalf("expected 0 reward for negative r_q16, got %d", r)
 	}
 
-	// 2. Anti-sandbagging (non-concavity): splitting delta = d1 + d2 <= deltaRef
-	// across two epochs MUST NOT yield more NOE than submitting delta at once.
+	// 2. Path independence (SPEC-005 §2.3): splitting r = r1 + r2 across two epochs
+	// MUST NOT yield more than one-shot reveal + 100 noets rounding bound.
 	u0 := MaxSupplyNoets
-	d1 := int64(150_000)
-	d2 := int64(250_000)
-	rOnce := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, d1+d2, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+	r1 := int64(2_000)
+	r2 := int64(3_500)
+	rOnce := ComputeEpochReward(u0, policy.Tier.TierID, r1+r2)
 
-	rSplit1 := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, d1, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
-	rSplit2 := ComputeEpochReward(u0-rSplit1, policy.AlphaDenom, policy.WeightBps, d2, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
-	if rSplit1+rSplit2 > rOnce {
-		t.Fatalf("anti-sandbagging violated: split(%d + %d = %d) > once(%d)", rSplit1, rSplit2, rSplit1+rSplit2, rOnce)
+	rSplit1 := ComputeEpochReward(u0, policy.Tier.TierID, r1)
+	rSplit2 := ComputeEpochReward(u0-rSplit1, policy.Tier.TierID, r2)
+	if rSplit1+rSplit2 > rOnce+100 {
+		t.Fatalf("path independence violated: split(%d + %d = %d) > once(%d) + 100", rSplit1, rSplit2, rSplit1+rSplit2, rOnce)
 	}
 
-	// 3. Hard anti-hyperinflation envelope cap at DeltaL_ref
-	rAtRef := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, policy.RefBreakthroughMicroNats, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
-	rHuge := ComputeEpochReward(u0, policy.AlphaDenom, policy.WeightBps, policy.RefBreakthroughMicroNats*100, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
-	if rAtRef != rHuge {
-		t.Fatalf("reward above DeltaL_ref must cap cleanly: atRef=%d huge=%d", rAtRef, rHuge)
+	// 3. Monotone & reserve-safe without a cap: larger breakthroughs earn strictly more
+	// while remaining strictly below remainingReserve.
+	rAtUnit := ComputeEpochReward(u0, policy.Tier.TierID, RUnitQ16)
+	rHuge := ComputeEpochReward(u0, policy.Tier.TierID, RUnitQ16*20)
+	if rHuge <= rAtUnit || rHuge >= u0 {
+		t.Fatalf("expected rAtUnit(%d) < rHuge(%d) < u0(%d)", rAtUnit, rHuge, u0)
 	}
 
-	// 4. Asymptotic cap: repeated max-envelope minting can NEVER reach or exceed MaxSupplyNoets
+	// 4. Asymptotic cap: repeated unit-release minting can NEVER reach or exceed MaxSupplyNoets
 	rem := MaxSupplyNoets
 	var totalMinted uint64
 	for epoch := 0; epoch < 5000; epoch++ {
-		minted := ComputeEpochReward(rem, policy.AlphaDenom, BasisPoints, policy.RefBreakthroughMicroNats, policy.MinBreakthroughMicroNats, policy.RefBreakthroughMicroNats)
+		minted := ComputeEpochReward(rem, evalvm.TierFlagship.TierID, RUnitQ16)
 		if minted == 0 {
 			break
 		}
@@ -117,6 +118,8 @@ func makeTestGoodBrain() *evalvm.Brain {
 
 func TestBisectionChallengeCatchesFraudAndPenalizesFalseChallenge(t *testing.T) {
 	policy := DefaultEdgePolicy()
+	policy.SignificanceBatchBytes = 4
+	policy.SignificanceMinBatches = 2
 	ledger := NewLedger()
 	alice := testKey(t, 0x01)
 	mallory := testKey(t, 0x02)
@@ -302,6 +305,8 @@ func TestStageEnforcementAndPlagiarismRejected(t *testing.T) {
 
 func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
 	policy := DefaultEdgePolicy()
+	policy.SignificanceBatchBytes = 2
+	policy.SignificanceMinBatches = 2
 	ledger := NewLedger()
 	alice := testKey(t, 0xA1)
 	withholder := testKey(t, 0xB2)

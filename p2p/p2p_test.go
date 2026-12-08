@@ -64,6 +64,8 @@ func waitHeight(t *testing.T, node *PeerNode, target uint64) {
 func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 	schedule := ledger.DefaultTestnetSchedule()
 	policy := protocol.DefaultEdgePolicy()
+	policy.SignificanceBatchBytes = 4
+	policy.SignificanceMinBatches = 2
 
 	proposer := p2pKey(t, "proposer")
 	alice := p2pKey(t, "alice")

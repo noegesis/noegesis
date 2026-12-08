@@ -174,6 +174,8 @@ func TestRedTeamVMOverflowBoundsAndHostileBytecode(t *testing.T) {
 //   - Reserve exhaustion boundary (minting never exceeds MaxSupplyNoets or underflows).
 func TestRedTeamProtocolGriefingReplayAndReserveEdgeCases(t *testing.T) {
 	policy := protocol.DefaultEdgePolicy()
+	policy.SignificanceBatchBytes = 4
+	policy.SignificanceMinBatches = 2
 	led := protocol.NewLedger()
 	griefer := redKey(t, "griefer")
 	cheater := redKey(t, "cheater-empty-trace")
