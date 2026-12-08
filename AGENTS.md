@@ -91,9 +91,11 @@ Credibility is a core asset of this project.
    - Implement `spec/SPEC-005-TOKENOMICS.md` in the order given in its §7. Its design
      decisions are approved; values marked *calibrate* are tuned on testnet. Any
      economic change outside SPEC-005 needs architect approval first.
-3. **Phase C — scalable verification:**
-   - Real on-chain interactive bisection.
-   - Chunked brain submission and network-level DAS.
+3. **Phase C — scalable verification.** The spec is
+   `spec/SPEC-006-OPTIMISTIC-VERIFICATION.md`. Implement its §9 in order, with every
+   test in its §10.
+   - `WeightRootV2` (row-openable weights) must land before any public genesis.
+   - Desktop and Flagship tiers must not open until SPEC-006 is fully implemented.
 4. **Phase D:** Edge-tier-only public testnet.
 
 Do not start a later phase's features while an earlier phase still has open P0 items,
