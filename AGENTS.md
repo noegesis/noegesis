@@ -1,0 +1,92 @@
+# AGENTS.md — Rules for coding agents working on Noegesis
+
+Read this before every task. The full rationale lives in
+[`docs/ARCHITECTURE-DIRECTION.md`](docs/ARCHITECTURE-DIRECTION.md) (written in Chinese). If a
+request conflicts with that file, **stop and ask** instead of finding a workaround.
+
+## 1. What matters
+
+Noegesis has one moat: **Proof of Intelligence**. That means an exam nobody can game,
+deterministic and re-verifiable scoring, and the open-source ratchet economics.
+Everything else (BFT, P2MR accounts, P2P, explorer, SSE, release signing) is commodity
+infrastructure. It only needs to be correct and boring.
+
+Before starting any task, ask: *does this make the exam harder to game, the scoring
+easier to verify, or the ratchet more incentive-compatible?* If not, it is low priority.
+
+Currently **frozen** (bug fixes only, no new features): `site/`, `worker/`, Synapse Pulse
+SSE, terminology/branding renames, marketing copy, P2MR extensions, release-manifest tooling.
+
+## 2. Consensus invariants (hard rules)
+
+These apply to `ledger/`, `protocol/`, `evalvm/`, `p2p/bft_*`, and any code reachable from
+`applyBlock`, `applyTx`, or `VerifyCandidateBlock*`:
+
+1. **No I/O.** No network, no filesystem. The outside world enters the chain only as
+   signed transactions. Fetching and assembling data happens outside consensus.
+2. **No wall clock.** Never call `time.Now()`. Time comes only from block height or headers.
+3. **No floats.** `float32`/`float64` are forbidden on the consensus path.
+4. **Deterministic iteration.** Never depend on map iteration order. Sort first.
+5. **Single state entry point.** Ledger state changes only through `applyTx`/`applyBlock`.
+   HTTP handlers may build and broadcast transactions, but must **never** mutate
+   `chain.Ledger` or epoch state directly.
+6. **Consensus state is committed.** Any state that affects future blocks must be in the
+   state root or provably derivable from block replay.
+7. **No home-grown consensus.** BFT changes must follow a published algorithm
+   (Tendermint with POL, or HotStuff) step by step. Cite the paper section in the PR.
+
+## 3. Process
+
+- **One PR, one concern.** The PR description must say which invariant-relevant code
+  changed and which row of the status table (§5 of the direction doc) moved.
+- **Spec first.** Do not add a transaction type, change the wire protocol, or change exam
+  or reward rules without first updating the relevant `spec/SPEC-00x` file.
+- **Adversarial tests required.** Changes to `ledger/`, `protocol/`, `evalvm/`, or
+  `p2p/bft_*` need at least one test written from the attacker's side (a malicious
+  proposer, miner, or challenger), not only happy-path tests.
+- **Keep the build green.** `go vet ./...` and `go test -race ./...` must pass. The project
+  keeps zero external Go dependencies (no `go.sum`).
+
+## 4. Honesty rules
+
+Credibility is a core asset of this project.
+
+- Every capability claimed in `README.md`, `WHITEPAPER.md`, or `spec/` must have a row in
+  the status table. Allowed statuses: `implemented+tested` / `partial` / `stub` / `design-only`.
+- Do not describe a stub as implemented. Do not use absolute wording ("100%",
+  "physically impossible", "uncheatable") without a formal argument.
+- **Version numbers stay at `0.x`** until the mainnet gate in the direction doc is met.
+  Bump the minor version only for mechanism-layer milestones, never for UI, docs, or infra.
+- Commit messages describe what the code does, not what it aspires to do.
+
+## 5. Current priority order
+
+1. **Phase A — consensus hygiene:**
+   - Move bounties to on-chain transactions, or remove them.
+   - Take `ExamProvider` off the consensus path.
+   - Remove wall-clock use from consensus.
+   - Add invariant-gate tests.
+   - Correct overstated claims.
+   - Economic-security stopgaps (direction doc §6):
+     - Fully re-verify every winner (E1).
+     - Slash validators for equivocation and add an unbonding period (E2).
+     - Validate block timestamps and require minimum phase durations (E6).
+2. **Phase B — exam oracle redesign.** The spec is `spec/SPEC-004-EXAM-ORACLE.md`.
+   It supersedes the Phase A2 interim design. Implement it in its §10 migration order
+   with every test in its §11.
+   - Exam data enters the chain as `TxExamData`. The exam is derived from chain data
+     only, and the proposer has zero discretion.
+   - The exam is sampled using a validator commit-reveal beacon. Never use a raw block
+     hash as the seed.
+   - Scoring is a trimmed paired comparison. Layer 2 (seeded formal items) carries a
+     fixed share of the score.
+   - Implement `spec/SPEC-005-TOKENOMICS.md` in the order given in its §7. Its design
+     decisions are approved; values marked *calibrate* are tuned on testnet. Any
+     economic change outside SPEC-005 needs architect approval first.
+3. **Phase C — scalable verification:**
+   - Real on-chain interactive bisection.
+   - Chunked brain submission and network-level DAS.
+4. **Phase D:** Edge-tier-only public testnet.
+
+Do not start a later phase's features while an earlier phase still has open P0 items,
+unless the architect explicitly approves.
