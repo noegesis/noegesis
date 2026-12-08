@@ -2,26 +2,48 @@
 
 [![CI — SPEC-001 Cross-Platform Verification](https://github.com/noegesis/noegesis/actions/workflows/ci.yml/badge.svg)](https://github.com/noegesis/noegesis/actions/workflows/ci.yml)
 
-**Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence**  
-Website: https://noegesis.com · Native Currency: `NOE` · Repo: https://github.com/noegesis/noegesis
+**Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence (`v0.9.0`)**  
+Live Observatory (Synapse Pulse SSE): https://noegesis.com/explorer · Website: https://noegesis.com · Native Currency: `NOE`
 
-Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon age. Instead of issuing currency through thermodynamically entropic hash puzzles (Proof of Work), Noegesis issues `NOE` strictly through **verifiable information-entropy reduction (Proof of Intelligence, PoI)**—turning global compute competition among humans and AI agents into a perpetually evolving, permanently open-source public superintelligence.
+Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon age. Instead of issuing currency through thermodynamically entropic hash puzzles (Proof of Work), Noegesis issues `NOE` strictly through **verifiable information-entropy reduction (Proof of Intelligence, PoI)**—turning global compute competition among human researchers and AI agents into a perpetually evolving, permanently open-source public superintelligence.
+
+---
+
+## Living Network Terminology
+
+Noegesis replaces legacy blockchain plumbing jargon with a biological cognitive vocabulary:
+
+| Role | Noegesis Term | Responsibility |
+| :--- | :--- | :--- |
+| Peer Machine | **Neuron（神经元）** | Syncs the post-quantum ledger, stores/verifies open `.noe` brains, serves local OpenAI-compatible inference, and streams live telemetry via **Synapse Pulse SSE** (zero legacy JSON-RPC). |
+| BFT Consensus Validator | **Cortex（皮层神经元）** | Permissionlessly bonds ≥ `100 NOE` (`TxValidatorStake`) to propose blocks, sign `2/3+` FIPS 204 ML-DSA-65 quorum certificates (`MsgProposal`/`MsgVote`/`MsgViewChange`), earn 50% of Fast Layer fees + 50% of fraud-slash bounties. |
+| AI Trainer / Challenger | **Evolver（进化者）** | Trains arbitrary architectures off-chain (PyTorch/JAX/CUDA/HuggingFace), compiles them to pure-integer `SPEC-001/002` `.noe` binaries, submits blind commits before `H_commit`, and mints `NOE` upon beating the active global baseline on post-cutoff reality exams. |
+| Live Telemetry | **Synapse Pulse（突触脉冲）** | Native `GET /synapse/pulse` + `GET /synapse/stream` (SSE) and outbound `-synapse-relay` edge streaming replacing pull-only JSON-RPC. |
 
 ---
 
 ## Five Axioms
 
 1. **Compression Is Intelligence**: Reducing cross-entropy loss on unseen future data is information-theoretically equivalent to approximating the true world model.
-2. **The Arrow of Time**: Miners lock candidate brains before epoch cutoff $H_{\text{commit}}$; evaluation benchmarks are drawn exclusively from post-cutoff public reality and future-block-hash-seeded formal verification tasks. Memorization is physically impossible.
-3. **Deterministic Truth**: Off-chain training is completely unconstrained; on-chain/network verification runs inside a pure-integer deterministic sandbox (`SPEC-001`), producing bit-identical `Loss_int64` across every CPU, GPU, and OS.
-4. **The Open-Source Ratchet**: Commit-Reveal prevents front-running; minting triggers only when a submission beats the global baseline $M_{t-1}$ by at least $\Delta L_{\min}$. The price of minting is permanent open publication of the winning brain, which immediately becomes the new baseline $M_t$.
-5. **Decoupled Ledger & Evolution**: A fast post-quantum ledger (FIPS 204 ML-DSA-65 + SHA-256) handles ordering, timestamping, and micropayments; a slow evolutionary layer (7–14 day epochs) handles canary bond screening, deterministic evaluation, optimistic bisection challenges, and elastic issuance.
+2. **The Arrow of Time**: Evolvers lock candidate brains before epoch cutoff $H_{\text{commit}}$; evaluation benchmarks are drawn exclusively from post-cutoff public reality (`arXiv` + `GitHub` Layer 1 feeds anchored in `BlockHeader.ExamRoot`) and future-block-hash-seeded formal verification tasks. Memorization is physically impossible.
+3. **Deterministic Truth**: Off-chain training is completely unconstrained; consensus verification runs inside a pure-integer deterministic sandbox (`SPEC-001` / `SPEC-002`) with an **incremental 4 KiB-leaf State Merkle Tree** and fixed reduction order, producing bit-identical `Loss/Byte_int64` and `TraceRoot` across every CPU count (`GOMAXPROCS=1` vs `36`) and ISA (`arm64` vs `amd64`).
+4. **The Open-Source Ratchet**: Commit-Reveal prevents front-running; minting triggers only when a submission beats the active global baseline $M_{t-1}$ re-scored on the exact same post-cutoff exam by at least $\Delta L_{\min}$. Zero breakthrough = strictly `0 NOE` minted.
+5. **Decoupled Ledger & Evolution**: A fast post-quantum BFT ledger (FIPS 204 ML-DSA-65 + SHA-256, Wire `v7`) handles ordering, `ExamRoot` anchoring, `MsgTx (0x0F)` mempool gossip, and `MsgViewChange` failover; a slow evolutionary layer handles canary screening, deterministic evaluation, $O(\log T)$ bisection challenges, and elastic issuance.
 
-## Three Perpetual-Evolution Genes
+---
 
-- **Evolvable Architectures**: Miners submit executable brain programs (`architecture bytecode + quantized weights`) under strict gas and memory budgets—never hard-coding today's Transformer forever.
-- **Multi-Scale Compute Niches**: Parallel Pareto-frontier tracks across **Edge**, **Desktop**, and **Flagship** inference budgets prevent megascale monopoly and cultivate sovereign local intelligence.
-- **Three-Layer Evolving Exams**: World compression streams + future-seeded formal math/code verifiers + `NOE`-funded market bounties steering intelligence toward real scientific and engineering frontiers.
+## Empirical SPEC-002 Flagship Benchmarks (Zero Floats, Pure Go 1.27)
+
+Compiled directly from HuggingFace Safetensors (`BF16/F16/F32`) via zero-dependency `noegesis-import` and evaluated on an identical live 1536-byte post-cutoff Layer 1 (`arXiv` + `GitHub`) exam with lossless byte-coverage verification (`Decode(Encode(exam)) == exam`):
+
+| Model (Pure-Integer `SPEC-002`) | Compile Time / `.noe` Size | BPE Tokens (1536 B) | `Loss/Byte_int64` | Compression (Lower Is Better) | Eval Time / Throughput |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`Qwen2.5-0.5B` (Q8, 151K vocab)** | `722 ms` / `1086.9 MiB` | `406` | **`1,167,063`** | **`1.684 bpb` (`4.75×`)** | `8.217 s` (`49.4 tok/s`) |
+| **`Qwen2.5-0.5B` (Q4, 151K vocab)** | `619 ms` / `835.6 MiB` | `406` | **`1,226,628`** | **`1.770 bpb` (`4.52×`)** | `9.683 s` (`41.9 tok/s`) |
+| `SmolLM2-135M` (Q8, 49K vocab) | `194 ms` / `268.9 MiB` | `472` | `1,229,542` | `1.774 bpb` (`4.51×`) | `5.847 s` (`80.7 tok/s`) |
+
+- **Bit-Exact Parallelism**: `GOMAXPROCS=1` vs `GOMAXPROCS=36` verified bit-identical (`Loss/Byte_int64` and 32-byte `TraceRoot`) on both `Qwen2.5-0.5B` and `SmolLM2-135M`.
+- **Zero External Go Dependencies**: `go.mod` uses Go `1.27` standard library only (`test ! -f go.sum`).
 
 ---
 
@@ -29,55 +51,61 @@ Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon ag
 
 ```text
 noegesis/
-├── README.md                           # Project overview and axioms
-├── WHITEPAPER.md                       # Bilingual whitepaper (v0.3/v0.4, English + 中文)
-├── site/                               # Zero-dep offline PWA, live SPEC-001 browser VM & Evolution Explorer (noegesis.com)
+├── README.md                           # Project overview, terminology, axioms & SPEC-002 benchmarks
+├── WHITEPAPER.md                       # Bilingual whitepaper (English + 中文)
+├── site/                               # Zero-dep offline PWA, in-browser SPEC-001 VM & Evolution Explorer (noegesis.com)
+├── worker/synapse.js                   # Cloudflare Worker serving global Synapse Pulse SSE (/synapse/pulse & /synapse/stream)
 ├── spec/
-│   ├── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec (Phase 0)
-│   ├── SPEC-002-TENSOR-ISA.md          # Block-quantized INT8/INT4 ISA & HuggingFace -> .noe bridge (Phase 1)
-│   └── SPEC-003-P2MR-AND-NETWORK.md    # P2MR dual-leaf PQ accounts, bounded 0-NOE free slots, P2P/PEX v4 & PQ check-update
-├── crypto/                             # [Phase 0] Zero-dep FIPS 204 ML-DSA-65 & Commit-Reveal
-├── evalvm/                             # [Phase 0] Pure-integer deterministic inference & Loss VM + golden vectors
-├── protocol/                           # [Phase 0] 7-stage epoch state machine & elastic issuance math
-├── ledger/                             # [Phase 0] Fast-layer post-quantum chain, tx mempool & epoch height clock
-├── p2p/                                # [Phase 0] Zero-dep TCP gossip, delta tensor chunk sync & independent block replay
-├── storage/                            # [Phase 1] Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & Merkle DAS audit
-├── node/                               # [Phase 0] Living Superintelligence Studio, live inference & open miner HTTP APIs
-├── sdk/python/                         # [Phase 0] Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge & HF card exporter)
-├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
-├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
-├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
-├── cmd/noegesis-miner/                 # [Phase 0] Real-corpus byte-level PoI trainer & evolution CLI
-├── cmd/noegesis-eval/                  # [Phase 1] Deterministic SPEC-002 .noe & HuggingFace tokenizer.json evaluator CLI
-├── cmd/noegesis-wallet/                # [Phase 1] Zero-dep post-quantum P2MR CLI wallet (keygen, balance, send, sign/verify)
-└── cmd/noegesis-node/                  # [Phase 0] Interactive local devnet server & dashboard (http://127.0.0.1:8090)
+│   ├── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec
+│   ├── SPEC-002-TENSOR-ISA.md          # Block-quantized INT8/INT4 ISA, incremental State Merkle & HF -> .noe bridge
+│   └── SPEC-003-P2MR-AND-NETWORK.md    # P2MR dual-leaf PQ accounts, bounded 0-NOE free slots, P2P Wire v7 & PQ check-update
+├── crypto/                             # Zero-dep FIPS 204 ML-DSA-65, P2MR & Commit-Reveal
+├── evalvm/                             # Pure-integer SPEC-001/002 VM, incremental State Merkle Tree & ByteLevel tokenizer
+├── protocol/                           # 7-stage epoch state machine, O(log T) bisection & elastic issuance math
+├── ledger/                             # Post-quantum BFT chain, ExamRoot header anchoring, PoS staking & 50/50 fee split
+├── p2p/                                # Wire v7 TCP gossip (PEX, ExamBundle, MsgProposal/Vote/ViewChange, MsgTx 0x0F)
+├── storage/                            # Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & Merkle DAS
+├── node/                               # Living Superintelligence Neuron, BFT runner, Synapse Pulse SSE & release manifest signing
+├── miner/                              # Layer 1 Atom reality exam assembler, .noe codec & zero-dep Go HF Safetensors compiler
+├── sdk/python/                         # Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge)
+├── cmd/noegesis-node/                  # Neuron & Cortex BFT binary (genesis, validator-pubkey, sign-release, check-update)
+├── cmd/noegesis-wallet/                # Zero-dep post-quantum P2MR CLI wallet
+├── cmd/noegesis-import/                # Zero-dep parallel Go HuggingFace Safetensors -> SPEC-002 .noe compiler
+├── cmd/noegesis-eval/                  # Deterministic SPEC-001/002 .noe & HuggingFace tokenizer.json evaluator CLI
+├── docker-compose.yml                  # 3-neuron zero-premine PEX testnet cluster
+└── docker-compose.bft.yml              # 3-cortex autonomous ML-DSA-65 BFT consensus cluster
 ```
 
 ## Documents
 
-- **Whitepaper (v0.3/v0.4, Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
-- **Deterministic VM Specification (Phase 0)**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
-- **Block-Quantized Tensor ISA & HF Bridge (Phase 1)**: [spec/SPEC-002-TENSOR-ISA.md](spec/SPEC-002-TENSOR-ISA.md)
-- **P2MR Post-Quantum Accounts, Free-Entry Slots & P2P/PEX v4**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
+- **Whitepaper (Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
+- **Deterministic VM Specification**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
+- **Block-Quantized Tensor ISA & HF Bridge**: [spec/SPEC-002-TENSOR-ISA.md](spec/SPEC-002-TENSOR-ISA.md)
+- **P2MR Post-Quantum Accounts, Free-Entry Slots & P2P Wire v7**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
 - **Public Testnet & Fair-Launch Operator Guide**: [docs/PUBLIC-TESTNET.md](docs/PUBLIC-TESTNET.md)
 
-## Quick Start (Phase 0 Prototype)
+## Quick Start
 
-- **Go 1.27+** (zero external dependencies; uses standard library `crypto/mldsa` and `crypto/sha256`).
+- **Go 1.27+** (strictly zero external dependencies; standard library `crypto/mldsa` and `crypto/sha256`).
 
 ```bash
+# Run full cross-package race test suite
 go test -v -race ./...
-go run ./cmd/noegesis-sim
-go run ./cmd/noegesis-miner -train WHITEPAPER.md -eval spec/SPEC-001-DETERMINISTIC-VM.md
-go run ./cmd/noegesis-node -network testnet -addr 127.0.0.1:8090 -data-dir ./data-node1 -p2p-addr 127.0.0.1:9090
-go run ./cmd/noegesis-node -network testnet -addr 127.0.0.1:8091 -data-dir ./data-node2 -p2p-addr 127.0.0.1:9091 -peers 127.0.0.1:9090
-go run ./cmd/noegesis-node check-update -manifest release.json -trusted-signer <64-hex-addr>
-docker compose up --build -d   # 1-command 3-node zero-premine testnet PEX cluster (~14 MB scratch image)
-python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --auto-advance
-python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
-go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/wallet.json
-go run ./cmd/noegesis-wallet balance -node http://127.0.0.1:8090 -name PyTorchMiner
-python3 sdk/python/export_hf_card.py --brain site/brains/gen3.noe --out ./hf-bundle --gen 3 --bpb 4.497
+
+# Compile a HuggingFace Llama/SmolLM2/Qwen2.5 checkpoint directly to pure-integer SPEC-002 .noe
+go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
+
+# Evaluate deterministically on raw bytes with lossless tokenizer round-trip proof
+go run ./cmd/noegesis-eval -tier spec002 -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
+
+# Launch a 3-Cortex autonomous ML-DSA-65 BFT cluster in Docker
+docker compose -f docker-compose.bft.yml up --build -d
+
+# Verify an official release binary offline/online with FIPS 204 ML-DSA-65 (never auto-executes remote code)
+./noegesis-node check-update \
+  -manifest https://github.com/noegesis/noegesis/releases/download/v0.9.0/release-manifest-v0.9.0.json \
+  -trusted-signer f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
+  -verify-file ./noegesis-node
 ```
 
 ## License
