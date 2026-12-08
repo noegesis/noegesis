@@ -191,6 +191,55 @@
       gap: 0.8rem;
       margin-top: 1.1rem;
     }
+    .role-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin: 1rem 0 0.9rem;
+    }
+    .role-tab {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      padding: 0.45rem 0.85rem;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--ink-muted);
+      cursor: pointer;
+    }
+    .role-tab.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .join-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 1.15rem 1.25rem;
+    }
+    .join-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.65rem;
+    }
+    .join-pre {
+      margin: 0.7rem 0 0;
+      padding: 0.9rem 1rem;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      line-height: 1.6;
+      overflow-x: auto;
+      white-space: pre;
+      color: var(--ink);
+    }
     @media (max-width: 860px) {
       .vitals-grid, .niche-grid, .arena-grid { grid-template-columns: 1fr; }
       .fossil-card { grid-template-columns: 1fr; gap: 0.5rem; }
@@ -210,6 +259,7 @@
         <a href="#champions" data-i18n="nav_champ">当前冠军</a>
         <a href="#lineage" data-i18n="nav_lin">进化谱系</a>
         <a href="#arena" data-i18n="nav_arena">纪元战报与悬赏</a>
+        <a href="#join" data-i18n="nav_join">加入网络</a>
         <a href="#plumbing" data-i18n="nav_plumb">底层账本</a>
       </nav>
       <div class="controls">
@@ -303,7 +353,20 @@
       </div>
     </section>
 
-    <!-- 4. COLLAPSIBLE LEGACY LEDGER PLUMBING -->
+    <!-- 4. INTERACTIVE 3-ROLE ONBOARDING GUIDE -->
+    <section id="join">
+      <div class="sec-num" data-i18n="j_num">04 · PERMISSIONLESS PARTICIPATION</div>
+      <h2 data-i18n="j_title">如何加入智生网络：三种无许可角色一键上手</h2>
+      <p class="lead" data-i18n="j_lead">零外部 Go 依赖、零白名单、零强制自动更新。按你的目标选择角色，下载并经 FIPS 204 ML-DSA-65 验签后即可接入。</p>
+      <div class="role-tabs" id="role-tabs">
+        <button class="role-tab active" type="button" data-role="neuron" data-i18n="r_neuron">① 神经元 · Neuron（同步 / 推理）</button>
+        <button class="role-tab" type="button" data-role="evolver" data-i18n="r_evolver">② 进化者 · Evolver（0 币挑擂铸币）</button>
+        <button class="role-tab" type="button" data-role="cortex" data-i18n="r_cortex">③ 皮层 · Cortex（BFT 出块赚分成）</button>
+      </div>
+      <div class="join-box" id="join-box"></div>
+    </section>
+
+    <!-- 5. COLLAPSIBLE LEGACY LEDGER PLUMBING -->
     <section id="plumbing">
       <details class="drawer-box">
         <summary data-i18n="p_summary">底层抗量子账本审计视图（区块高度、ML-DSA-65 账户余额与 StateRoot，退居幕后）</summary>
@@ -353,6 +416,7 @@
         nav_champ: "当前冠军",
         nav_lin: "进化谱系",
         nav_arena: "纪元战报与悬赏",
+        nav_join: "加入网络",
         nav_plumb: "底层账本",
         top_kicker: "SUPERINTELLIGENCE EVOLUTION OBSERVATORY · 不是老式转账浏览器",
         top_title: "超级智能进化观测台",
@@ -375,6 +439,12 @@
         t_l1_title: "Layer 1 多源后置现实考卷溯源（防单源灌水）",
         t_p2p_title: "0-NOE 永久免费槽（SPEC-003）与突触网络（Synapse）",
         t_bft_title: "快层抗量子皮层委员会（Cortex BFT）、50/50 手续费分成与超时切主",
+        j_num: "04 · PERMISSIONLESS PARTICIPATION",
+        j_title: "如何加入智生网络：三种无许可角色一键上手",
+        j_lead: "零外部 Go 依赖、零白名单、零强制自动更新。按你的目标选择角色，下载并经 FIPS 204 ML-DSA-65 验签后即可接入。",
+        r_neuron: "① 神经元 · Neuron（同步 / 本地推理）",
+        r_evolver: "② 进化者 · Evolver（0 币挑擂铸币）",
+        r_cortex: "③ 皮层 · Cortex（BFT 出块赚分成）",
         p_summary: "展开底层抗量子账本审计视图（区块高度、ML-DSA-65 账户余额与 StateRoot）",
         p_acc: "账户与 NOE 余额（本地亦可用 noegesis-wallet balance 查询）",
         p_blk: "最新快层区块（ML-DSA-65 + SHA-256）"
@@ -384,6 +454,7 @@
         nav_champ: "Champions",
         nav_lin: "Lineage",
         nav_arena: "Arena & Bounties",
+        nav_join: "Join Network",
         nav_plumb: "Ledger",
         top_kicker: "SUPERINTELLIGENCE EVOLUTION OBSERVATORY · NOT A LEGACY BLOCK EXPLORER",
         top_title: "Superintelligence Evolution Observatory",
@@ -406,6 +477,12 @@
         t_l1_title: "Layer 1 Multi-Source Reality Exam Provenance",
         t_p2p_title: "0-NOE Free Slots (SPEC-003) & Synapse Network",
         t_bft_title: "Fast-Layer Post-Quantum Cortex Committee (BFT), 50/50 Fee Split & View-Change",
+        j_num: "04 · PERMISSIONLESS PARTICIPATION",
+        j_title: "Join Noegesis: Three Permissionless Roles",
+        j_lead: "Zero external Go dependencies, zero whitelists, and read-only FIPS 204 ML-DSA-65 binary verification. Pick your role to start.",
+        r_neuron: "① Neuron (Sync & Local Inference)",
+        r_evolver: "② Evolver (0-NOE Challenge & Mint)",
+        r_cortex: "③ Cortex (BFT Block Proposer & Fees)",
         p_summary: "Expand Underlying Post-Quantum Ledger Plumbing (Blocks, ML-DSA-65 Accounts & StateRoots)",
         p_acc: "Accounts & NOE Balances (or run noegesis-wallet balance)",
         p_blk: "Recent Fast-Layer Blocks (ML-DSA-65 + SHA-256)"
@@ -773,7 +850,147 @@
       document.getElementById("tb-exp-blk").innerHTML = currentData.blocks.slice(0, 8).map((b) => `
         <tr><td>#${b.height}${b.round ? " (r" + b.round + ")" : ""}</td><td>Ep ${b.epoch}</td><td><code>${esc(String(b.hash).slice(0, 16))}</code></td><td><code>${esc(String(b.state_root || b.exam_root || b.proposer || "verified").slice(0, 16))}</code></td></tr>
       `).join("");
+
+      renderJoinGuide();
     }
+
+    let activeRole = "neuron";
+    const ROLE_GUIDES = {
+      neuron: {
+        zh: {
+          title: "运行一颗神经元（Neuron）— 同步开源大脑 + 本地 OpenAI 推理 + 突触 SSE",
+          badge: "0 持币 · 笔记本/服务器均可",
+          desc: "下载官方 v0.9.0 零依赖静态二进制，先用受信任签发者公钥完成 ML-DSA-65 抗量子验签，再启动本地神经元并暴露 OpenAI 兼容 /v1/chat/completions 与本地 Synapse SSE 流（支持断线自动重连自愈）。",
+          cmd: `# 1. 下载 v0.9.0 静态二进制（macOS ARM64 示例；Linux 请换 linux-amd64 / linux-arm64）
+curl -fSLO https://github.com/noegesis/noegesis/releases/download/v0.9.0/noegesis-node-v0.9.0-darwin-arm64
+chmod +x noegesis-node-v0.9.0-darwin-arm64
+
+# 2. 抗量子 ML-DSA-65 验签 + SHA-256 校验（只读校验，绝不自动执行远端代码）
+./noegesis-node-v0.9.0-darwin-arm64 check-update \\
+  -manifest https://github.com/noegesis/noegesis/releases/download/v0.9.0/release-manifest-v0.9.0.json \\
+  -trusted-signer f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \\
+  -verify-file ./noegesis-node-v0.9.0-darwin-arm64
+
+# 3. 启动神经元（开启本地 OpenAI API、Synapse SSE 脉冲流与自愈突触连接）
+./noegesis-node-v0.9.0-darwin-arm64 -network testnet -addr 127.0.0.1:8090 -p2p-addr 0.0.0.0:9090 -data-dir ./data-neuron`
+        },
+        en: {
+          title: "Run a Neuron — Sync Open Brains + Local OpenAI API + Synapse SSE",
+          badge: "0 NOE Required · Any Laptop or Server",
+          desc: "Download the zero-dependency v0.9.0 static binary, verify its FIPS 204 ML-DSA-65 signature and SHA-256 hash with check-update, then launch your Neuron with self-healing P2P reconnect and local /v1/chat/completions.",
+          cmd: `# 1. Download v0.9.0 static binary (macOS ARM64 shown; use linux-amd64 / linux-arm64 on Linux)
+curl -fSLO https://github.com/noegesis/noegesis/releases/download/v0.9.0/noegesis-node-v0.9.0-darwin-arm64
+chmod +x noegesis-node-v0.9.0-darwin-arm64
+
+# 2. Verify FIPS 204 ML-DSA-65 manifest + binary SHA-256 (read-only, zero auto-exec)
+./noegesis-node-v0.9.0-darwin-arm64 check-update \\
+  -manifest https://github.com/noegesis/noegesis/releases/download/v0.9.0/release-manifest-v0.9.0.json \\
+  -trusted-signer f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \\
+  -verify-file ./noegesis-node-v0.9.0-darwin-arm64
+
+# 3. Launch your Neuron (local OpenAI API, Synapse SSE & auto-reconnecting P2P mesh)
+./noegesis-node-v0.9.0-darwin-arm64 -network testnet -addr 127.0.0.1:8090 -p2p-addr 0.0.0.0:9090 -data-dir ./data-neuron`
+        }
+      },
+      evolver: {
+        zh: {
+          title: "成为进化者（Evolver）— 0 币微 PoW 免费槽挑擂，击败冠军即铸币 NOE",
+          badge: "每纪元永久保留 8 个 0-NOE 免费槽",
+          desc: "无需先买币！免费拉取当前冠军 .noe 基座，用任意 PyTorch/JAX/Python 算法训练，或直接用零依赖 noegesis-import 把 HuggingFace 模型（如 Qwen2.5 / SmolLM2）编译为纯整数 SPEC-002 .noe 参与挑擂，击败即获一次性破局铸币。",
+          cmd: `# 方式 A：基于当前开源冠军做神经 SSM 开源棘轮挑战（零依赖 Python 3 / PyTorch 自动加速）
+git clone https://github.com/noegesis/noegesis.git && cd noegesis
+python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md
+
+# 方式 B：直接编译任意 HuggingFace Llama/Qwen2.5 Safetensors 为纯整数 SPEC-002 .noe 并本地验真
+go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
+go run ./cmd/noegesis-eval -tier spec002 -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
+        },
+        en: {
+          title: "Become an Evolver — Zero-NOE Free Slots, Beat the Frontier & Mint NOE",
+          badge: "8 Permanent 0-NOE Free Slots / Epoch",
+          desc: "No upfront tokens needed. Download the active champion .noe floor, train freely off-chain (PyTorch/JAX/Python) or compile any HuggingFace Qwen2.5/Llama Safetensors checkpoint via noegesis-import into pure-integer SPEC-002 .noe, and mint NOE on verified breakthroughs.",
+          cmd: `# Option A: Open-Source Ratchet Neural SSM trainer on top of active champion .noe
+git clone https://github.com/noegesis/noegesis.git && cd noegesis
+python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md
+
+# Option B: Compile any HuggingFace Llama/Qwen2.5 Safetensors -> pure-integer SPEC-002 .noe & eval
+go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
+go run ./cmd/noegesis-eval -tier spec002 -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
+        }
+      },
+      cortex: {
+        zh: {
+          title: "成为皮层神经元（Cortex）— 质押 ≥100 NOE 参与 2/3+ ML-DSA-65 BFT 共识",
+          badge: "50% 快层手续费分润 + 50% 欺诈罚没赏金",
+          desc: "生成本地抗量子 P2MR 钱包并导出零私钥公钥条目，通过 TxValidatorStake（≥100 NOE）无许可加入快层 BFT 委员会，或在 Docker 一键拉起 3 节点自主切主 BFT 集群。",
+          cmd: `# 1. 生成抗量子 ML-DSA-65 / P2MR 钱包并导出公开皮层描述符（不含任何私钥）
+go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/cortex-wallet.json
+go run ./cmd/noegesis-node validator-pubkey -validator-key ~/.noegesis/cortex-wallet.json -power-noe 100
+
+# 2. 一键启动 3 节点自主 ML-DSA-65 BFT 集群（含 MsgViewChange 宕机自动切主）
+docker compose -f docker-compose.bft.yml up --build -d
+
+# 3. 或在运行中网络发起无许可质押（≥100 NOE）动态加入皮层委员会
+curl -X POST http://127.0.0.1:8090/api/validator/stake -H "Content-Type: application/json" \\
+  -d '{"account":"EvolverAccount","amount_noe":100}'`
+        },
+        en: {
+          title: "Operate a Cortex Neuron — Bond >=100 NOE for 2/3+ ML-DSA-65 BFT Consensus",
+          badge: "50% Fast-Layer Fee Share + 50% Fraud-Slash Bounty",
+          desc: "Generate a local post-quantum P2MR wallet, export your secret-free public descriptor, and join the Fast Layer BFT committee permissionlessly via TxValidatorStake (>=100 NOE) or spin up a 3-Cortex autonomous BFT cluster in Docker.",
+          cmd: `# 1. Generate a post-quantum P2MR wallet & export your public-only Cortex descriptor
+go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/cortex-wallet.json
+go run ./cmd/noegesis-node validator-pubkey -validator-key ~/.noegesis/cortex-wallet.json -power-noe 100
+
+# 2. Launch a 3-Cortex autonomous ML-DSA-65 BFT cluster with View-Change failover
+docker compose -f docker-compose.bft.yml up --build -d
+
+# 3. Or bond >=100 NOE on a live network to join the Cortex committee permissionlessly
+curl -X POST http://127.0.0.1:8090/api/validator/stake -H "Content-Type: application/json" \\
+  -d '{"account":"EvolverAccount","amount_noe":100}'`
+        }
+      }
+    };
+
+    function renderJoinGuide() {
+      const box = document.getElementById("join-box");
+      if (!box) return;
+      const g = ROLE_GUIDES[activeRole][lang];
+      document.querySelectorAll("#role-tabs .role-tab").forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-role") === activeRole);
+      });
+      box.innerHTML = `
+        <div class="join-head">
+          <div>
+            <strong style="font-family:var(--serif);font-size:1.05rem;">${esc(g.title)}</strong>
+          </div>
+          <div style="display:flex;gap:0.45rem;align-items:center;">
+            <span class="niche-badge">${esc(g.badge)}</span>
+            <button id="btn-copy-join" class="btn-ctrl active" type="button">${lang === "zh" ? "复制命令" : "Copy"}</button>
+          </div>
+        </div>
+        <div style="font-size:0.86rem;color:var(--ink-muted);line-height:1.55;">${esc(g.desc)}</div>
+        <pre class="join-pre" id="join-cmd-pre">${esc(g.cmd)}</pre>
+      `;
+      const copyBtn = document.getElementById("btn-copy-join");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", () => {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(g.cmd).then(() => {
+              copyBtn.textContent = lang === "zh" ? "✓ 已复制" : "✓ Copied";
+              setTimeout(() => { copyBtn.textContent = lang === "zh" ? "复制命令" : "Copy"; }, 1800);
+            }).catch(() => {});
+          }
+        });
+      }
+    }
+
+    document.querySelectorAll("#role-tabs .role-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeRole = btn.getAttribute("data-role") || "neuron";
+        renderJoinGuide();
+      });
+    });
 
     let activeEventSource = null;
 

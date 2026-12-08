@@ -1,4 +1,4 @@
-const CACHE_NAME = "noegesis-pwa-v13";
+const CACHE_NAME = "noegesis-pwa-v14";
 const CORE_ASSETS = [
   "/",
   "/index.html",
