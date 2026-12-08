@@ -48,6 +48,7 @@ noegesis/
 ├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
 ├── cmd/noegesis-miner/                 # [Phase 0] Real-corpus byte-level PoI trainer & evolution CLI
 ├── cmd/noegesis-eval/                  # [Phase 1] Deterministic SPEC-002 .noe & HuggingFace tokenizer.json evaluator CLI
+├── cmd/noegesis-wallet/                # [Phase 1] Zero-dep post-quantum P2MR CLI wallet (keygen, balance, send, sign/verify)
 └── cmd/noegesis-node/                  # [Phase 0] Interactive local devnet server & dashboard (http://127.0.0.1:8090)
 ```
 
@@ -69,6 +70,8 @@ go run ./cmd/noegesis-node -addr 127.0.0.1:8090 -data-dir ./data-node1 -p2p-addr
 go run ./cmd/noegesis-node -addr 127.0.0.1:8091 -data-dir ./data-node2 -p2p-addr 127.0.0.1:9091 -peers 127.0.0.1:9090
 python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --auto-advance
 python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
+go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/wallet.json
+go run ./cmd/noegesis-wallet balance -node http://127.0.0.1:8090 -name PyTorchMiner
 ```
 
 ## License
