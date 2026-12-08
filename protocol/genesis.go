@@ -12,14 +12,25 @@ const (
 	DomainGenesisTicket = "noegesis/v0/genesis-pow-ticket"
 
 	// GenesisBootstrapThresholdNoets is the circulating supply threshold below
-	// which the protocol allows zero-premine micro-PoW tickets in place of NOE
-	// bonds. Once initial NOE has been minted into circulation, micro-PoW
-	// tickets permanently retire and standard NOE staking takes over.
+	// which the protocol uses base genesis PoW difficulty. Once circulation
+	// reaches this threshold, free-entry micro-PoW slots remain permanently open
+	// (so 0-NOE researchers are never locked out) under a strictly bounded
+	// per-epoch cap and an elevated exponential difficulty ramp.
 	GenesisBootstrapThresholdNoets uint64 = 1_000 * NoetsPerNOE
+
+	// MaxFreeEntrySlotsPerEpoch hard-caps zero-NOE-bond admissions per epoch
+	// so Sybil spammers can never DoS validators, while guaranteeing every
+	// 0-NOE outsider permanent censorship-resistant entry with zero L1 sponsors.
+	MaxFreeEntrySlotsPerEpoch = 8
+
+	// PostGenesisFreeDifficultyStep adds extra leading-zero PoW bits once
+	// circulating NOE exists, encouraging NOE bonds while keeping 0-NOE entry open.
+	PostGenesisFreeDifficultyStep uint8 = 2
 )
 
 var (
 	ErrBootstrapClosed       = errors.New("protocol: genesis bootstrap window closed (use NOE bond)")
+	ErrFreeSlotsExhausted    = errors.New("protocol: epoch free-entry slots exhausted (wait for next epoch or post NOE bond)")
 	ErrInvalidGenesisTicket  = errors.New("protocol: invalid genesis micro-PoW anti-spam ticket")
 	ErrGenesisTicketMismatch = errors.New("protocol: genesis ticket does not match commitment payload")
 )
@@ -88,15 +99,38 @@ func VerifyGenesisTicket(t GenesisTicket, difficultyBits uint8) bool {
 	return HasLeadingZeroBits(t.Hash(), difficultyBits)
 }
 
-// SubmitBootstrapCommitment admits a zero-NOE-bond commitment during the
-// zero-premine Genesis bootstrap phase (CirculatingSupply < GenesisBootstrapThresholdNoets)
-// gated by a verified CPU micro-PoW anti-Sybil ticket.
-func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ticket GenesisTicket, difficultyBits uint8) error {
+// RequiredFreeEntryDifficulty returns the exact SHA-256 leading-zero bit
+// target and remaining zero-NOE-bond slots for the next free-entry admission
+// in this epoch. Difficulty scales exponentially (+1 bit = 2x work per slot
+// consumed in the same epoch) and hard-caps at MaxFreeEntrySlotsPerEpoch.
+func (e *EpochEngine) RequiredFreeEntryDifficulty(baseBits uint8) (reqBits uint8, remaining int, err error) {
+	if e.FreeSlotsUsed >= MaxFreeEntrySlotsPerEpoch {
+		return 0, 0, ErrFreeSlotsExhausted
+	}
+	if baseBits == 0 {
+		return 0, 0, ErrInvalidGenesisTicket
+	}
+	total := uint16(baseBits) + uint16(e.FreeSlotsUsed)
+	if e.Ledger.CirculatingSupply() >= GenesisBootstrapThresholdNoets {
+		total += uint16(PostGenesisFreeDifficultyStep)
+	}
+	if total > 255 {
+		total = 255
+	}
+	return uint8(total), MaxFreeEntrySlotsPerEpoch - e.FreeSlotsUsed, nil
+}
+
+// SubmitBootstrapCommitment admits a zero-NOE-bond commitment gated by a
+// verified CPU micro-PoW anti-Sybil ticket under the per-epoch bounded
+// adaptive-difficulty free-entry quota (max MaxFreeEntrySlotsPerEpoch slots,
+// exponentially doubling work per slot used in the same epoch).
+func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ticket GenesisTicket, baseDifficultyBits uint8) error {
 	if e.Stage != StageCommit {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.Stage, StageCommit)
 	}
-	if e.Ledger.CirculatingSupply() >= GenesisBootstrapThresholdNoets {
-		return ErrBootstrapClosed
+	reqBits, _, err := e.RequiredFreeEntryDifficulty(baseDifficultyBits)
+	if err != nil {
+		return err
 	}
 	if err := ncrypto.VerifySignedCommitment(sc); err != nil {
 		return err
@@ -113,7 +147,7 @@ func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ti
 	if ticket.MinerAddr != sc.MinerAddr || ticket.Epoch != sc.Epoch || ticket.Tier != sc.Tier || ticket.CommitHash != sc.Commitment {
 		return ErrGenesisTicketMismatch
 	}
-	if !VerifyGenesisTicket(ticket, difficultyBits) {
+	if !VerifyGenesisTicket(ticket, reqBits) {
 		return ErrInvalidGenesisTicket
 	}
 	if sc.Bond > 0 {
@@ -126,5 +160,6 @@ func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ti
 		Status:     StatusCommitted,
 	}
 	e.CandidateOrder = append(e.CandidateOrder, sc.MinerAddr)
+	e.FreeSlotsUsed++
 	return nil
 }

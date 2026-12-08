@@ -343,6 +343,7 @@ type EpochEngine struct {
 
 	Candidates        map[ncrypto.Address]*CandidateRecord
 	CandidateOrder    []ncrypto.Address // Deterministic insertion order
+	FreeSlotsUsed     int               // Zero-NOE adaptive micro-PoW slots consumed in this epoch (capped at MaxFreeEntrySlotsPerEpoch)
 	RankedSurvivors   []ncrypto.Address
 	ProvisionalIndex  int // Index into RankedSurvivors, or -1 if none
 	Challenges        []BisectionResult
@@ -774,6 +775,23 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 	}
 
 	winner := e.ProvisionalWinner()
+	// Zero-Trust Anti-Free-Rider Guard: unbonded (Bond == 0) free-entry winners
+	// have no slashable bond to incentivize third-party challengers, so consensus
+	// ALWAYS verifies their full Loss_int64 and TraceRoot unconditionally before
+	// minting or ratcheting. Any liar is stripped immediately and the honest
+	// runner-up is promoted!
+	for winner != nil && winner.Commitment.Bond == 0 {
+		trueEval, evalErr := evalvm.Evaluate(winner.Reveal.Brain, e.FullExam, e.Policy.Tier)
+		if evalErr != nil ||
+			trueEval.LossInt64 != winner.Reveal.ClaimedFullLoss ||
+			trueEval.TraceRoot != winner.Reveal.ClaimedTraceRoot {
+			winner.Status = StatusFraudSlash
+			e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
+			winner = e.ProvisionalWinner()
+			continue
+		}
+		break
+	}
 	if winner != nil {
 		// Final deterministic verification safety check
 		deltaL := e.BaselineFullLoss - winner.Reveal.ClaimedFullLoss

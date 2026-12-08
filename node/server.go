@@ -24,6 +24,8 @@ type StatusResponse struct {
 	ZeroPremine         bool               `json:"zero_premine"`
 	BootstrapOpen       bool               `json:"bootstrap_open"`
 	BootstrapDifficulty uint8              `json:"bootstrap_difficulty_bits"`
+	FreeSlotsUsed       int                `json:"free_slots_used"`
+	FreeSlotsMax        int                `json:"free_slots_max"`
 	GenesisHash         string             `json:"genesis_hash"`
 	CorpusRoot          string             `json:"corpus_root"`
 	ProtocolVersion     uint32             `json:"protocol_version"`
@@ -180,12 +182,15 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		clientVer = st.LocalClient
 	}
 
+	reqBits, remSlots, _ := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(n.Chain.BootstrapDifficultyBits)
 	writeJSON(w, http.StatusOK, StatusResponse{
 		Network:             n.Network.Mode,
 		NetworkID:           n.Network.NetworkID,
 		ZeroPremine:         n.Network.ZeroPremine,
-		BootstrapOpen:       n.Chain.Ledger.CirculatingSupply() < protocol.GenesisBootstrapThresholdNoets,
-		BootstrapDifficulty: n.Chain.BootstrapDifficultyBits,
+		BootstrapOpen:       remSlots > 0,
+		BootstrapDifficulty: reqBits,
+		FreeSlotsUsed:       n.Chain.ActiveEpoch.FreeSlotsUsed,
+		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
 		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,

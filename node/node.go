@@ -499,10 +499,10 @@ func (n *DevnetNode) submitCommitLocked(kp *ncrypto.KeyPair, archHash, weightRoo
 	return tx.ID(), nil
 }
 
-// SubmitBootstrapCommitWithKey admits a zero-NOE-bond, zero-fee Genesis micro-PoW
-// commitment for an arbitrary miner during the zero-premine bootstrap window
-// (CirculatingSupply < 1,000 NOE). If powNonce is nil, a valid anti-Sybil ticket
-// is mined automatically; otherwise powNonce is verified strictly.
+// SubmitBootstrapCommitWithKey admits a zero-NOE-bond, zero-fee adaptive micro-PoW
+// commitment for an arbitrary miner under the permanent per-epoch bounded free-entry
+// quota (max 8 slots/epoch, +1 bit exponential ramp per slot). If powNonce is nil,
+// a valid anti-Sybil ticket is mined automatically; otherwise powNonce is verified strictly.
 func (n *DevnetNode) SubmitBootstrapCommitWithKey(
 	kp *ncrypto.KeyPair,
 	archHash, weightRoot ncrypto.Hash,
@@ -512,16 +512,32 @@ func (n *DevnetNode) SubmitBootstrapCommitWithKey(
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if n.Chain.Ledger.CirculatingSupply() >= protocol.GenesisBootstrapThresholdNoets {
-		return ncrypto.Hash{}, protocol.GenesisTicket{}, 0, protocol.ErrBootstrapClosed
+	baseBits := n.Chain.BootstrapDifficultyBits
+	if baseBits == 0 {
+		baseBits = ledger.DefaultBootstrapDifficultyBits
+	}
+	// Account for any free-slot commits already queued in mempool for this epoch
+	pendingFree := 0
+	for _, tx := range n.Chain.Mempool {
+		if tx.Type == ledger.TxBootstrapCommit {
+			pendingFree++
+		}
+	}
+	if n.Chain.ActiveEpoch.FreeSlotsUsed+pendingFree >= protocol.MaxFreeEntrySlotsPerEpoch {
+		return ncrypto.Hash{}, protocol.GenesisTicket{}, 0, protocol.ErrFreeSlotsExhausted
+	}
+	reqBits, _, err := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(baseBits)
+	if err != nil {
+		return ncrypto.Hash{}, protocol.GenesisTicket{}, 0, err
+	}
+	if int(reqBits)+pendingFree > 255 {
+		diffBits = 255
+	} else {
+		diffBits = reqBits + uint8(pendingFree)
 	}
 
 	ep := n.Chain.ActiveEpoch.Epoch
 	tier := n.Chain.Policy.Tier.TierID
-	diffBits = n.Chain.BootstrapDifficultyBits
-	if diffBits == 0 {
-		diffBits = ledger.DefaultBootstrapDifficultyBits
-	}
 
 	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
 		MinerAddr:  kp.Address,
@@ -617,8 +633,8 @@ func (n *DevnetNode) submitExternalRevealLocked(kp *ncrypto.KeyPair, brain *eval
 		return ncrypto.Hash{}, 0, 0, err
 	}
 	fee := DefaultBaseFee
-	if n.Chain.Ledger.CirculatingSupply() < protocol.GenesisBootstrapThresholdNoets && n.Chain.Ledger.Balances[kp.Address] < fee {
-		fee = 0 // Zero-premine Genesis bootstrap allows User #1 to reveal before first NOE is minted
+	if rec, ok := n.Chain.ActiveEpoch.Candidates[kp.Address]; ok && rec.Commitment.Bond == 0 && n.Chain.Ledger.Balances[kp.Address] < fee {
+		fee = 0 // Free-entry 0-NOE miners may reveal with 0 fee so they never need to buy NOE first
 	}
 	tx, err := ledger.NewRevealTx(kp, rev, fee, n.nextMempoolNonce(kp.Address))
 	if err != nil {

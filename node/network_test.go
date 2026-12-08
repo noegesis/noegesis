@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -259,32 +258,36 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	if st1.Generation != 1 || st1.CirculatingNOE < 1000 {
 		t.Fatalf("expected Gen #1 & >=1000 NOE minted, got gen=%d supply=%.4f", st1.Generation, st1.CirculatingNOE)
 	}
-	if st1.BootstrapOpen {
-		t.Fatalf("expected bootstrap window to permanently auto-retire once supply >= 1000 NOE")
+	// Epoch 2: free-entry slots remain permanently open for 0-NOE newcomers under
+	// elevated difficulty (+2 bits) and hard per-epoch cap (8 slots).
+	if !st1.BootstrapOpen || st1.BootstrapDifficulty != st0.BootstrapDifficulty+2 || st1.FreeSlotsMax != 8 {
+		t.Fatalf("expected Epoch 2 adaptive free-entry difficulty=%d max=8, got %+v", st0.BootstrapDifficulty+2, st1)
 	}
 	user1Bal := nodeA.Chain.Ledger.Balances[user1KP.Address]
 	if user1Bal == 0 {
 		t.Fatalf("expected User #1 to receive minted NOE, got 0")
 	}
 
-	// 7. Verify bootstrap_commit is now permanently rejected in Epoch 2 (ErrBootstrapClosed)
-	nonce2 := ncrypto.DomainHash("test-nonce", []byte("epoch2-user1"))
-	recClosed := postJSON(nodeA, "/api/miner/bootstrap_commit", map[string]any{
-		"miner_seed_hex": user1Seed.Hex(),
+	// 7. Verify a brand-new 0-NOE User #2 can STILL enter Epoch 2 via adaptive free-entry slot!
+	user2Seed := ncrypto.DomainHash("test-zero-premine-user2", []byte("epoch2-newcomer"))
+	nonce2 := ncrypto.DomainHash("test-nonce", []byte("epoch2-user2"))
+	recFreeEp2 := postJSON(nodeA, "/api/miner/bootstrap_commit", map[string]any{
+		"miner_seed_hex": user2Seed.Hex(),
 		"arch_hash":      brain.ArchHash().Hex(),
 		"weight_root":    brain.WeightRoot().Hex(),
 		"nonce_hex":      nonce2.Hex(),
 	})
-	if recClosed.Code != http.StatusBadRequest || !strings.Contains(recClosed.Body.String(), "bootstrap window closed") {
-		t.Fatalf("expected ErrBootstrapClosed in Epoch 2, got %d %s", recClosed.Code, recClosed.Body.String())
+	if recFreeEp2.Code != http.StatusOK {
+		t.Fatalf("expected 0-NOE User #2 to enter Epoch 2 free slot, got %d %s", recFreeEp2.Code, recFreeEp2.Body.String())
 	}
 
-	// 8. Verify User #1 can now commit in Epoch 2 using standard NOE bond!
+	// 8. Verify User #1 can also commit in Epoch 2 using standard NOE bond (zero PoW)!
+	nonce1Ep2 := ncrypto.DomainHash("test-nonce", []byte("epoch2-user1"))
 	recStdCommit := postJSON(nodeA, "/api/miner/commit", map[string]any{
 		"miner_seed_hex": user1Seed.Hex(),
 		"arch_hash":      brain.ArchHash().Hex(),
 		"weight_root":    brain.WeightRoot().Hex(),
-		"nonce_hex":      nonce2.Hex(),
+		"nonce_hex":      nonce1Ep2.Hex(),
 	})
 	if recStdCommit.Code != http.StatusOK {
 		t.Fatalf("standard NOE-bonded commit in Epoch 2 failed: %d %s", recStdCommit.Code, recStdCommit.Body.String())

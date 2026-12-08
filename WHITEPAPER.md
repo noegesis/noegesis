@@ -290,7 +290,7 @@ Noegesis solves the zero-premine chicken-and-egg problem cleanly at Genesis (`pr
 
 1. **Zero-Supply Bootstrap Window ($S_t < 1{,}000\text{ NOE}$)**: While circulating supply is below `1,000 NOE`, any miner may substitute an anti-Sybil CPU micro-PoW **`GenesisTicket`** (`SubmitBootstrapCommitment`, leading-zero `SHA-256` nonce bound to miner address, tier, epoch, and commitment) in place of an `NOE` bond.
 2. **First `NOE` Minted Strictly via PoI**: The `GenesisTicket` itself mints **zero** coins—it only prevents commit spam. The very first `NOE` enters existence solely when a miner submits a real `.noe` brain that beats the `Gen #0` uniform baseline (`8.000 bpb`) by at least $\Delta L_{\min}$ and reveals its verified weights.
-3. **Irreversible Auto-Retirement**: The instant circulating supply reaches `1,000 NOE`, the micro-PoW bootstrap window permanently closes (`ErrBootstrapClosed`). Every subsequent epoch transitions strictly to `NOE`-bonded Proof of Intelligence—with zero founder premine, zero foundation treasury, and zero privileged Genesis accounts.
+3. **Permanent Bounded Free-Entry Slots (Zero Gatekeeping, Zero L1 Sponsors)**: Once circulating supply reaches `1,000 NOE`, standard miners lock `NOE` bonds for unlimited zero-PoW entry—while the micro-PoW channel transitions seamlessly into a **permanent bounded free-entry quota** (`MaxFreeEntrySlotsPerEpoch = 8`, elevated `+2` base bits, and exponential `+1` bit = `2x` work escalation per slot taken in the same epoch). Unbonded winners are verified **unconditionally** in Stage 7 (eliminating zero-bond optimistic fraud), so any `0 NOE` researcher on Earth can always compete without buying coins or adding complex L1 sponsor co-signers.
 
 ---
 
@@ -596,7 +596,7 @@ Noegesis 在创世阶段通过**零预挖创世微 PoW 窗口（`protocol/genesi
 
 1. **零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）**：当全网流通量尚不足 `1,000 NOE` 时，任何矿工都无需持有 `NOE` 押金，只需附带一枚绑定自身地址、赛道、纪元与承诺哈希的 CPU 轻量级反女巫微 PoW 门票 **`GenesisTicket`**（`SubmitBootstrapCommitment`）即可提交盲承诺。
 2. **第一枚 `NOE` 严格源于智能证明**：`GenesisTicket` 本身**绝不铸造一枚币**，仅用于拦截垃圾承诺攻击。全宇宙第一枚 `NOE`，只在首个提交真实 `.noe` 大脑、在纯整数虚拟机下击败 `Gen #0` 均匀基线（`8.000 bpb`）达到 $\Delta L_{\min}$ 并公开可验证权重的矿工揭晓时才会诞生。
-3. **永久不可逆自动退役**：一旦全网流通量跨过 `1,000 NOE`，微 PoW 创世窗口即永久自动关闭（`ErrBootstrapClosed`），此后所有纪元彻底切入纯 `NOE` 押金驱动的智能证明——全程零创始人预挖、零基金会金库、零创世特权账户。
+3. **永久有界递增难度免费槽（零买币门槛、零 L1 担保方复杂度）**：全网流通量跨过 `1,000 NOE` 后，持币矿工通过 `NOE` 押金享受无上限、零哈希消耗的快速通道；同时微 PoW 通道并不一刀切封死，而是平滑切换为**每纪元最多 8 席的永久免费槽**（基础难度抬升 `+2 bit`，同纪元每多占 1 席难度再翻倍 `+1 bit`）。且任何零押金胜出者在 Stage 7 都会被协议**强制全量确定性验真**（杜绝无押金谎报 Loss 免费搭便车），确保全宇宙任何 `0 NOE` 研究者永远能无许可入场，且 L1 零新增担保方复杂度。
 
 ---
 
