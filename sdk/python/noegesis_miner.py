@@ -74,9 +74,17 @@ def quantize_q16(x: float) -> int:
     return v
 
 
+TENSOR_FORMAT_DENSE_Q16 = 0x01
+TENSOR_FORMAT_Q8_B32 = 0x02
+TENSOR_FORMAT_Q4_B32 = 0x03
+VALID_TENSOR_FORMATS = (TENSOR_FORMAT_DENSE_Q16, TENSOR_FORMAT_Q8_B32, TENSOR_FORMAT_Q4_B32)
+NOE_FORMAT_VERSION = 2
+WEIGHT_CHUNK_BYTES = 4096
+
+
 def compute_merkle_root(leaves: List[bytes]) -> bytes:
     if not leaves:
-        return domain_hash("noegesis/v0/merkle-empty")
+        return domain_hash("noegesis/v0/merkle-null")
     level = list(leaves)
     while len(level) > 1:
         nxt = []
@@ -86,6 +94,48 @@ def compute_merkle_root(leaves: List[bytes]) -> bytes:
             nxt.append(domain_hash("noegesis/v0/merkle-node", left, right))
         level = nxt
     return level[0]
+
+
+def compute_tensor_chunk_root_v2(values: List[int]) -> bytes:
+    if not values:
+        raise ValueError("empty weight tensor is illegal under WeightRootV2")
+    payload = struct.pack(f"<{len(values)}i", *values)
+    chunk_leaves = []
+    c = 0
+    for off in range(0, len(payload), WEIGHT_CHUNK_BYTES):
+        chunk = payload[off : off + WEIGHT_CHUNK_BYTES]
+        chunk_leaves.append(domain_hash("noegesis/v1/wchunk", struct.pack(">Q", c), chunk))
+        c += 1
+    return compute_merkle_root(chunk_leaves)
+
+
+def compute_tensor_leaf_v2(idx: int, rows: int, cols: int, values: List[int], fmt: int) -> Tuple[bytes, bytes]:
+    if fmt not in VALID_TENSOR_FORMATS:
+        raise ValueError(f"invalid tensor format 0x{fmt:02x}")
+    if rows <= 0 or cols <= 0 or len(values) == 0 or len(values) != rows * cols:
+        raise ValueError(f"invalid or empty tensor {idx} shape {rows}x{cols} (len={len(values)})")
+    chunk_root = compute_tensor_chunk_root_v2(values)
+    byte_len = len(values) * 4
+    hdr = struct.pack(">IIIBQ", idx, rows, cols, fmt, byte_len)
+    leaf = domain_hash("noegesis/v1/tensor", hdr, chunk_root)
+    return chunk_root, leaf
+
+
+def compute_weight_root_v2(tensors: List[Tuple[int, int, List[int], int]]) -> bytes:
+    leaves = []
+    for idx, t in enumerate(tensors):
+        if len(t) != 4:
+            raise ValueError(f"tensor {idx} must be a 4-tuple (rows, cols, values, format)")
+        rows, cols, values, fmt = t
+        _, leaf = compute_tensor_leaf_v2(idx, rows, cols, values, fmt)
+        leaves.append(leaf)
+    return compute_merkle_root(leaves)
+
+
+def compute_brain_hashes(prog_bytes: bytes, tensors: List[Tuple[int, int, List[int], int]]) -> Tuple[str, str]:
+    arch_hash = domain_hash("noegesis/v0/arch", prog_bytes).hex()
+    weight_root = compute_weight_root_v2(tensors).hex()
+    return arch_hash, weight_root
 
 
 def encode_program(
@@ -114,47 +164,42 @@ def encode_program(
 def encode_brain_noe(
     name: str,
     prog_bytes: bytes,
-    tensors: List[Tuple[int, int, List[int]]],
+    tensors: List[Tuple[int, int, List[int], int]],
 ) -> Tuple[bytes, str, str]:
     """
-    Encodes a SPEC-001 Brain into canonical .noe binary format and returns
-    (noe_bytes, arch_hash_hex, weight_root_hex) matching Go evalvm bit-for-bit.
+    Encodes a SPEC-001/002 Brain into canonical v2 .noe binary format and returns
+    (noe_bytes, arch_hash_hex, weight_root_v2_hex) matching Go evalvm bit-for-bit.
     """
-    arch_hash = domain_hash("noegesis/v0/arch", prog_bytes)
+    arch_hash_hex, weight_root_hex = compute_brain_hashes(prog_bytes, tensors)
 
-    leaves = []
-    for idx, (rows, cols, values) in enumerate(tensors):
-        buf = bytearray(struct.pack(">III", idx, rows, cols))
-        buf += struct.pack(f"<{len(values)}i", *values)
-        leaves.append(domain_hash("noegesis/v0/weight", bytes(buf)))
-    weight_root = compute_merkle_root(leaves)
-
-    # Canonical .noe file format matching miner.EncodeBrain()
+    # Canonical v2 .noe file format matching miner.EncodeBrain()
     noe = bytearray()
     noe += b"NOEBRAIN"
-    noe += struct.pack(">I", 1)  # format version 1
+    noe += struct.pack(">I", NOE_FORMAT_VERSION)  # format version 2
     name_b = name.encode("utf-8")
     noe += struct.pack(">I", len(name_b))
     noe += name_b
     noe += struct.pack(">I", len(prog_bytes))
     noe += prog_bytes
     noe += struct.pack(">I", len(tensors))
-    for rows, cols, values in tensors:
-        noe += struct.pack(">III", rows, cols, len(values))
+    for rows, cols, values, fmt in tensors:
+        noe += struct.pack(">IIBI", rows, cols, fmt, len(values))
         noe += struct.pack(f"<{len(values)}i", *values)
 
-    return bytes(noe), arch_hash.hex(), weight_root.hex()
+    return bytes(noe), arch_hash_hex, weight_root_hex
 
 
 def decode_brain_noe(data: bytes):
-    """Decodes a canonical .noe binary into (name, prog_bytes, tensors)."""
+    """Decodes a canonical v2 .noe binary into (name, prog_bytes, tensors)."""
     off = 0
     if data[off:off + 8] != b"NOEBRAIN":
         raise ValueError("invalid .noe magic header")
     off += 8
     ver, = struct.unpack_from(">I", data, off)
     off += 4
-    if ver != 1:
+    if ver == 1:
+        raise ValueError("v0 .noe 需要用 noegesis-import 重新编译 (legacy version 1)")
+    if ver != NOE_FORMAT_VERSION:
         raise ValueError(f"unsupported .noe version {ver}")
     name_len, = struct.unpack_from(">I", data, off)
     off += 4
@@ -167,12 +212,16 @@ def decode_brain_noe(data: bytes):
     num_tensors, = struct.unpack_from(">I", data, off)
     off += 4
     tensors = []
-    for _ in range(num_tensors):
-        rows, cols, val_len = struct.unpack_from(">III", data, off)
-        off += 12
+    for i in range(num_tensors):
+        rows, cols, fmt, val_len = struct.unpack_from(">IIBI", data, off)
+        off += 13
+        if fmt not in VALID_TENSOR_FORMATS:
+            raise ValueError(f"tensor {i} has invalid format 0x{fmt:02x}")
+        if val_len == 0 or val_len != rows * cols:
+            raise ValueError(f"tensor {i} shape mismatch or empty")
         vals = list(struct.unpack_from(f"<{val_len}i", data, off))
         off += val_len * 4
-        tensors.append((rows, cols, vals))
+        tensors.append((rows, cols, vals, fmt))
     return name, prog_bytes, tensors
 
 
@@ -224,8 +273,8 @@ def train_python_kn_bigram(train_bytes: bytes, discount: float = 0.75) -> Tuple[
         ],
     )
     tensors = [
-        (256, 256, table),
-        (1, 256, [0] * 256),
+        (256, 256, table, TENSOR_FORMAT_DENSE_Q16),
+        (1, 256, [0] * 256, TENSOR_FORMAT_DENSE_Q16),
     ]
     return prog, tensors
 

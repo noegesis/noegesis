@@ -37,41 +37,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import noegesis_miner as sdk
 
 
-def compute_merkle_root(leaves: List[bytes]) -> bytes:
-    if not leaves:
-        return sdk.domain_hash("noegesis/v0/merkle-null")
-    level = list(leaves)
-    while len(level) > 1:
-        nxt = []
-        for i in range(0, len(level), 2):
-            left = level[i]
-            right = level[i + 1] if i + 1 < len(level) else left
-            nxt.append(sdk.domain_hash("noegesis/v0/merkle-node", left, right))
-        level = nxt
-    return level[0]
-
-
-def compute_brain_hashes(prog_bytes: bytes, tensors: List[Tuple[int, int, List[int]]]) -> Tuple[str, str]:
-    arch_hash = sdk.domain_hash("noegesis/v0/arch", prog_bytes).hex()
-    leaves = []
-    for idx, (rows, cols, vals) in enumerate(tensors):
-        header = struct.pack(">III", idx, rows, cols)
-        payload = struct.pack(f"<{len(vals)}i", *vals)
-        leaves.append(sdk.domain_hash("noegesis/v0/weight", header + payload))
-    weight_root = compute_merkle_root(leaves).hex()
-    return arch_hash, weight_root
+def compute_brain_hashes(prog_bytes: bytes, tensors: List[Tuple[int, int, List[int], int]]) -> Tuple[str, str]:
+    return sdk.compute_brain_hashes(prog_bytes, tensors)
 
 
 def write_safetensors_i32(
     path: str,
-    tensors: List[Tuple[int, int, List[int]]],
+    tensors: List[Tuple[int, int, List[int], int]],
     metadata: Dict[str, str],
 ) -> int:
     """Writes a standard HuggingFace .safetensors binary file (dtype=I32) with zero deps."""
     header: Dict[str, object] = {"__metadata__": metadata}
     blobs = []
     offset = 0
-    for idx, (rows, cols, vals) in enumerate(tensors):
+    for idx, (rows, cols, vals, _fmt) in enumerate(tensors):
         raw = struct.pack(f"<{len(vals)}i", *vals)
         end = offset + len(raw)
         header[f"tensor_{idx}"] = {
@@ -374,7 +353,7 @@ def main():
     name, prog_bytes, tensors = sdk.decode_brain_noe(noe_bytes)
     arch_hash, weight_root = compute_brain_hashes(prog_bytes, tensors)
     file_sha256 = hashlib.sha256(noe_bytes).hexdigest()
-    total_params = sum(len(vals) for _, _, vals in tensors)
+    total_params = sum(len(vals) for _, _, vals, _ in tensors)
 
     if args.node:
         if prov.get("arch_hash") and prov["arch_hash"] != arch_hash:

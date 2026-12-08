@@ -379,12 +379,12 @@ def compile_dual_timescale_noe(
         ],
     )
     tensors = [
-        (256, 256, w0),
-        (256, d_fast, ef),
-        (256, d_fast, wf),
-        (256, d_slow, es),
-        (256, d_slow, ws),
-        (1, 256, b),
+        (256, 256, w0, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (256, d_fast, ef, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (256, d_fast, wf, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (256, d_slow, es, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (256, d_slow, ws, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (1, 256, b, sdk.TENSOR_FORMAT_DENSE_Q16),
     ]
     return sdk.encode_brain_noe(name, prog, tensors)
 

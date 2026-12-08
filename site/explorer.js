@@ -168,7 +168,7 @@
       baseline_gas_per_token: 9088,
       baseline_memory_kib: 324.25,
       baseline_arch_hash: "323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c",
-      baseline_weight_root: "5509a19d7654dc5ce78d937897e882a1db39e32c5a9d7f44b5140fb9b671b098",
+      baseline_weight_root: "52a6f680094ec37fed454e2f5136344632ee170e6efbb2b94fb7a697f2b11e6d",
       total_minted_noe: 37331.14,
       total_burned_noe: 0.0001,
       remaining_reserve_noe: 20962668.86,
@@ -211,21 +211,21 @@
         generation: 0, epoch: 0, name: "ByteM0-Genesis-Uniform", winner: "Genesis",
         incumbent_bits_per_byte: 8.000, loss_micro_nats: 5545166, bits_per_byte: 8.000, delta_l_micro_nats: 0,
         gas_per_token: 256, memory_kib: 2.0, minted_noe: 0,
-        arch_hash: "c09861a2c22e138b", weight_root: "30b009091219b757",
+        arch_hash: "c09861a2c22e138b", weight_root: "f00d96f5b51edbbc",
         file: "brains/gen0.noe"
       },
       {
         generation: 1, epoch: 6, name: "GenesisChallenger-KN-Bigram", winner: "noe1_4e37846a8ea9",
         incumbent_bits_per_byte: 8.000, loss_micro_nats: 3193418, bits_per_byte: 4.607, delta_l_micro_nats: 2351748,
         gas_per_token: 512, memory_kib: 258.0, minted_noe: 28710.94,
-        arch_hash: "cc809684964dfcda", weight_root: "7fc187f986b82c06",
+        arch_hash: "cc809684964dfcda", weight_root: "83c4a925961127ff",
         file: "brains/gen1.noe"
       },
       {
         generation: 2, epoch: 12, name: "NeuralSSM-RecurrentResidual-d32", winner: "noe1_b024d850a78e",
         incumbent_bits_per_byte: 5.017, loss_micro_nats: 3327534, bits_per_byte: 4.801, delta_l_micro_nats: 150326,
         gas_per_token: 9088, memory_kib: 324.25, minted_noe: 8620.20,
-        arch_hash: "323ce1dc6b97c422", weight_root: "5509a19d7654dc5c",
+        arch_hash: "323ce1dc6b97c422", weight_root: "52a6f680094ec37f",
         file: "brains/gen2.noe"
       }
     ],

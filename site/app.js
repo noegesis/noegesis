@@ -1249,7 +1249,7 @@ function initPlayground() {
       label: "Gen #0 · Uniform",
       sub: "8.000 bpb · 1.1 KiB · +0 NOE",
       expectedArch: "c09861a2c22e138b",
-      expectedWRoot: "30b009091219b757"
+      expectedWRoot: "f00d96f5b51edbbc"
     },
     {
       id: 1,
@@ -1257,7 +1257,7 @@ function initPlayground() {
       label: "Gen #1 · KN-Bigram",
       sub: "Ep 6: 8.000→4.607 (-3.393 bpb) · +28.7k NOE",
       expectedArch: "cc809684964dfcda",
-      expectedWRoot: "7fc187f986b82c06"
+      expectedWRoot: "83c4a925961127ff"
     },
     {
       id: 2,
@@ -1265,7 +1265,7 @@ function initPlayground() {
       label: "Gen #2 · NeuralSSM-d32",
       sub: "Ep 12: 5.017→4.801 (-0.217 bpb) · +8.6k NOE",
       expectedArch: "323ce1dc6b97c422",
-      expectedWRoot: "5509a19d7654dc5c"
+      expectedWRoot: "52a6f680094ec37f"
     }
   ];
 

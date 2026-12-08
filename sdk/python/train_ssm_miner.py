@@ -370,10 +370,10 @@ def run_cli():
         ],
     )
     tensors = [
-        (256, 256, w0),
-        (256, D, w1),
-        (256, D, w2),
-        (1, 256, w3),
+        (256, 256, w0, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (256, D, w1, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (256, D, w2, sdk.TENSOR_FORMAT_DENSE_Q16),
+        (1, 256, w3, sdk.TENSOR_FORMAT_DENSE_Q16),
     ]
     noe_bytes, arch_hash, weight_root = sdk.encode_brain_noe(args.name, prog, tensors)
     print(f"      Compiled {args.name}.noe ({len(noe_bytes)/1024:.1f} KiB) in {time.time()-t0:.2f}s | ArchHash={arch_hash[:16]}...")

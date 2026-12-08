@@ -79,7 +79,8 @@
     off += 8;
 
     const version = dv.getUint32(off, false); off += 4;
-    if (version !== 1) throw new Error("Unsupported .noe version " + version);
+    if (version === 1) throw new Error("v0 .noe 需要用 noegesis-import 重新编译 (legacy version 1)");
+    if (version !== 2) throw new Error("Unsupported .noe version " + version);
 
     const nameLen = dv.getUint32(off, false); off += 4;
     const name = new TextDecoder().decode(bytes.subarray(off, off + nameLen));
@@ -118,21 +119,28 @@
       instructions.push({ op, dst, srcA, srcB, weightID, minQ16, maxQ16, shift });
     }
 
-    // Decode WeightTensors
+    // Decode V2 WeightTensors (with explicit 1-byte SPEC-006 §6.1 TensorFormat)
     const numTensors = dv.getUint32(off, false); off += 4;
     const tensors = [];
     let totalWeightBytes = 0;
     for (let i = 0; i < numTensors; i++) {
       const rows = dv.getUint32(off, false); off += 4;
       const cols = dv.getUint32(off, false); off += 4;
+      const format = dv.getUint8(off); off += 1;
+      if (format !== 1 && format !== 2 && format !== 3) {
+        throw new Error("Tensor " + i + " has invalid format " + format);
+      }
       const valLen = dv.getUint32(off, false); off += 4;
+      if (valLen === 0 || valLen !== rows * cols) {
+        throw new Error("Tensor " + i + " shape mismatch or empty");
+      }
       const values = new Int32Array(valLen);
       for (let j = 0; j < valLen; j++) {
         values[j] = dv.getInt32(off, true);
         off += 4;
       }
       totalWeightBytes += valLen * 4;
-      tensors.push({ rows, cols, values });
+      tensors.push({ rows, cols, format, values });
     }
 
     // Compute exact SPEC-001 Gas/Token
@@ -159,22 +167,63 @@
     };
   }
 
+  const WEIGHT_CHUNK_BYTES = 4096;
+
+  async function computeTensorChunkRootV2(values) {
+    if (!values || values.length === 0) {
+      throw new Error("Empty weight tensor is illegal under WeightRootV2");
+    }
+    const payload = new Uint8Array(values.length * 4);
+    const dv = new DataView(payload.buffer);
+    for (let j = 0; j < values.length; j++) {
+      dv.setInt32(j * 4, values[j], true);
+    }
+    const chunkLeaves = [];
+    let c = 0;
+    for (let off = 0; off < payload.length; off += WEIGHT_CHUNK_BYTES) {
+      const end = Math.min(off + WEIGHT_CHUNK_BYTES, payload.length);
+      const chunk = payload.subarray(off, end);
+      const idxBuf = new Uint8Array(8);
+      new DataView(idxBuf.buffer).setBigUint64(0, BigInt(c), false);
+      chunkLeaves.push(await domainHash("noegesis/v1/wchunk", idxBuf, chunk));
+      c++;
+    }
+    return computeMerkleRoot(chunkLeaves);
+  }
+
+  async function computeTensorLeafV2(idx, t) {
+    const fmt = t.format;
+    if (fmt !== 1 && fmt !== 2 && fmt !== 3) {
+      throw new Error("Invalid tensor format " + fmt);
+    }
+    if (!t.rows || !t.cols || !t.values || t.values.length === 0 || t.values.length !== t.rows * t.cols) {
+      throw new Error("Empty or mismatched tensor " + idx);
+    }
+    const chunkRoot = await computeTensorChunkRootV2(t.values);
+    const byteLen = BigInt(t.values.length) * 4n;
+    const hdr = new Uint8Array(21);
+    const dv = new DataView(hdr.buffer);
+    dv.setUint32(0, idx, false);
+    dv.setUint32(4, t.rows, false);
+    dv.setUint32(8, t.cols, false);
+    dv.setUint8(12, fmt);
+    dv.setBigUint64(13, byteLen, false);
+    const tensorLeaf = await domainHash("noegesis/v1/tensor", hdr, chunkRoot);
+    return { chunkRoot, tensorLeaf };
+  }
+
+  async function computeWeightRootV2(tensors) {
+    const leaves = [];
+    for (let i = 0; i < tensors.length; i++) {
+      const { tensorLeaf } = await computeTensorLeafV2(i, tensors[i]);
+      leaves.push(tensorLeaf);
+    }
+    return computeMerkleRoot(leaves);
+  }
+
   async function verifyBrainHashes(brain) {
     const archHash = await domainHash("noegesis/v0/arch", brain.progBytes);
-    const leaves = [];
-    for (let i = 0; i < brain.tensors.length; i++) {
-      const t = brain.tensors[i];
-      const buf = new Uint8Array(12 + t.values.length * 4);
-      const dv = new DataView(buf.buffer);
-      dv.setUint32(0, i, false);
-      dv.setUint32(4, t.rows, false);
-      dv.setUint32(8, t.cols, false);
-      for (let j = 0; j < t.values.length; j++) {
-        dv.setInt32(12 + j * 4, t.values[j], true);
-      }
-      leaves.push(await domainHash("noegesis/v0/weight", buf));
-    }
-    const weightRoot = await computeMerkleRoot(leaves);
+    const weightRoot = await computeWeightRootV2(brain.tensors);
     return {
       archHashHex: toHex(archHash),
       weightRootHex: toHex(weightRoot)
@@ -327,7 +376,7 @@
     };
   }
 
-  const api = { decodeBrainNOE, verifyBrainHashes, analyzePrompt };
+  const api = { decodeBrainNOE, verifyBrainHashes, analyzePrompt, computeTensorLeafV2, computeWeightRootV2, toHex };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
   } else {

@@ -127,10 +127,10 @@ def quantize_matrix_q8_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int
                 b3 = qs[4 * w + 3] & 0xFF
                 u = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
                 packed.append(struct.unpack("<i", struct.pack("<I", u))[0])
-    return rows, blocks_per_row * 9, packed
+    return rows, blocks_per_row * 9, packed, sdk.TENSOR_FORMAT_Q8_B32
 
 
-def quantize_matrix_q4_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int, int, List[int]]:
+def quantize_matrix_q4_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int, int, List[int], int]:
     """
     Packs a (rows x cols) float matrix into SPEC-002 Q4_B32 WeightTensor words
     matching evalvm.PackQ4Matrix bit-for-bit (5 int32 words per 32-weight block),
@@ -156,7 +156,7 @@ def quantize_matrix_q4_b32(rows: int, cols: int, vals: List[float]) -> Tuple[int
             for w in range(4):
                 u = nibs[4 * w] | (nibs[4 * w + 1] << 8) | (nibs[4 * w + 2] << 16) | (nibs[4 * w + 3] << 24)
                 packed.append(struct.unpack("<i", struct.pack("<I", u))[0])
-    return rows, blocks_per_row * 5, packed
+    return rows, blocks_per_row * 5, packed, sdk.TENSOR_FORMAT_Q4_B32
 
 
 def compile_hf_safetensors_to_noe(sf_path: str, name: str) -> Tuple[bytes, str, str]:
@@ -177,10 +177,10 @@ def compile_hf_safetensors_to_noe(sf_path: str, name: str) -> Tuple[bytes, str, 
     _, decay_vals = st["model.ssm.decay"]
     _, head_vals = st["lm_head.weight"]
 
-    t_embed = (V, D, [sdk.quantize_q16(v) for v in emb_vals])
-    t_norm = (1, D, [sdk.quantize_q16(v) for v in norm_vals])
+    t_embed = (V, D, [sdk.quantize_q16(v) for v in emb_vals], sdk.TENSOR_FORMAT_DENSE_Q16)
+    t_norm = (1, D, [sdk.quantize_q16(v) for v in norm_vals], sdk.TENSOR_FORMAT_DENSE_Q16)
     t_gate_q8 = quantize_matrix_q8_b32(D, D, gate_vals)
-    t_decay = (1, D, [sdk.quantize_q16(v) for v in decay_vals])
+    t_decay = (1, D, [sdk.quantize_q16(v) for v in decay_vals], sdk.TENSOR_FORMAT_DENSE_Q16)
     t_head_q4 = quantize_matrix_q4_b32(V, D, head_vals)
 
     # Register layout: r0=embed(D), r1=normed(D), r2=gate(D), r3=ssm_state(D), r4=logits(V)
@@ -238,7 +238,7 @@ def build_rope_table_q16(
         for j in range(num_heads * head_dim, dim - 1, 2):
             vals[row_off + j] = sdk.SCALE
             vals[row_off + j + 1] = 0
-    return max_seq, dim, vals
+    return max_seq, dim, vals, sdk.TENSOR_FORMAT_DENSE_Q16
 
 
 def permute_llama_half_split_rope_rows(
@@ -346,14 +346,14 @@ def compile_hf_llama_safetensors_to_noe(
     raw_I = gate0_shape[0]
     I_dim = pad32(raw_I)
 
-    tensors: List[Tuple[int, int, List[int]]] = []
-    def add_tensor(t: Tuple[int, int, List[int]]) -> int:
+    tensors: List[Tuple[int, int, List[int], int]] = []
+    def add_tensor(t: Tuple[int, int, List[int], int]) -> int:
         idx = len(tensors)
         tensors.append(t)
         return idx
 
     emb_padded = pad_matrix_rows_cols(emb_vals[: V * raw_D], V, raw_D, V, D)
-    w_embed = add_tensor((V, D, [sdk.quantize_q16(v) for v in emb_padded]))
+    w_embed = add_tensor((V, D, [sdk.quantize_q16(v) for v in emb_padded], sdk.TENSOR_FORMAT_DENSE_Q16))
     w_rope = add_tensor(build_rope_table_q16(max_seq, D, theta=rope_theta, num_heads=num_heads, head_dim=head_dim))
 
     # Fixed working registers:
@@ -382,7 +382,7 @@ def compile_hf_llama_safetensors_to_noe(
         v_ring_reg = 10 + 2 * l
 
         in_norm = pad_vec(st[f"{pfx}.input_layernorm.weight"][1], D, fill=1.0)
-        w_in_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in in_norm]))
+        w_in_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in in_norm], sdk.TENSOR_FORMAT_DENSE_Q16))
 
         q_sh, q_v = st[f"{pfx}.self_attn.q_proj.weight"]
         k_sh, k_v = st[f"{pfx}.self_attn.k_proj.weight"]
@@ -400,7 +400,7 @@ def compile_hf_llama_safetensors_to_noe(
         w_o = add_tensor(quantize_matrix_q8_b32(D, D, pad_matrix_rows_cols(o_v, o_sh[0], o_sh[1], D, D)))
 
         post_norm = pad_vec(st[f"{pfx}.post_attention_layernorm.weight"][1], D, fill=1.0)
-        w_post_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in post_norm]))
+        w_post_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in post_norm], sdk.TENSOR_FORMAT_DENSE_Q16))
 
         g_sh, g_v = st[f"{pfx}.mlp.gate_proj.weight"]
         u_sh, u_v = st[f"{pfx}.mlp.up_proj.weight"]
@@ -431,7 +431,7 @@ def compile_hf_llama_safetensors_to_noe(
         ])
 
     final_norm = pad_vec(st["model.norm.weight"][1], D, fill=1.0)
-    w_final_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in final_norm]))
+    w_final_norm = add_tensor((1, D, [sdk.quantize_q16(v) for v in final_norm], sdk.TENSOR_FORMAT_DENSE_Q16))
 
     if "lm_head.weight" in st:
         h_sh, h_v = st["lm_head.weight"]

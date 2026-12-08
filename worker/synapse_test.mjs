@@ -275,3 +275,50 @@ test("P1-2 & Preserved invariants: SW bumped to v17 network-first and gen0..2 pr
   }
   assert.ok(!fs.existsSync(path.join(repoRoot, "site", "brains", "gen3.noe")), "gen3.noe must not exist");
 });
+
+test("SPEC-006 §6.1: site/vm.js WeightRootV2 matches Go/Python golden vectors and decodes V2 site/brains/*.noe", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const vm = require(path.join(repoRoot, "site", "vm.js"));
+
+  const gf = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "evalvm", "testdata", "weight_root_v2_golden_vectors.json"), "utf8")
+  );
+  const detVals = (seed, count) => {
+    const out = new Int32Array(count);
+    for (let i = 0; i < count; i++) {
+      const u = (Math.imul(seed >>> 0, 2654435761) + Math.imul(i >>> 0, 2246822519)) >>> 0;
+      out[i] = u | 0;
+    }
+    return out;
+  };
+
+  const tensors = [];
+  for (const spec of gf.tensors) {
+    const t = { rows: spec.rows, cols: spec.cols, format: spec.format, values: detVals(spec.seed, spec.rows * spec.cols) };
+    const { chunkRoot, tensorLeaf } = await vm.computeTensorLeafV2(spec.index, t);
+    assert.equal(vm.toHex(chunkRoot), spec.chunk_root, `${spec.id} ChunkRoot mismatch`);
+    assert.equal(vm.toHex(tensorLeaf), spec.tensor_leaf, `${spec.id} TensorLeaf mismatch`);
+    tensors.push(t);
+  }
+  const gotRoot = vm.toHex(await vm.computeWeightRootV2(tensors));
+  assert.equal(gotRoot, gf.weight_root_v2, "JS WeightRootV2 mismatch against golden vector");
+
+  // Legacy v1 .noe MUST be rejected with explicit recompile error
+  const legacyV1 = new Uint8Array([0x4e, 0x4f, 0x45, 0x42, 0x52, 0x41, 0x49, 0x4e, 0, 0, 0, 1, 0, 0, 0, 1, 0x78]);
+  assert.throws(() => vm.decodeBrainNOE(legacyV1.buffer), /v0 \.noe 需要用 noegesis-import 重新编译/);
+
+  // All 3 V2 site/brains/*.noe decode cleanly and match exact expected WeightRootV2
+  const expected = {
+    "gen0.noe": "f00d96f5b51edbbcb8910860007137c2473e05ae2888cf0957348a9843db88e6",
+    "gen1.noe": "83c4a925961127ff14df86bc600db14ce630d8a9057a7be40607ad26b5ba052c",
+    "gen2.noe": "52a6f680094ec37fed454e2f5136344632ee170e6efbb2b94fb7a697f2b11e6d",
+  };
+  for (const [fn, wantWRoot] of Object.entries(expected)) {
+    const raw = fs.readFileSync(path.join(repoRoot, "site", "brains", fn));
+    const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+    const brain = vm.decodeBrainNOE(ab);
+    const hashes = await vm.verifyBrainHashes(brain);
+    assert.equal(hashes.weightRootHex, wantWRoot, `${fn} JS WeightRootV2 mismatch`);
+  }
+});
