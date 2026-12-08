@@ -10,11 +10,13 @@ import (
 func TestDiskPersistenceCrashRestartRecovery(t *testing.T) {
 	dir := t.TempDir()
 
-	// 1. Boot Node 1 with DataDir, evolve Gen 0 -> Gen 1 (unigram) -> Gen 2 (bigram)
+	// 1. Boot Node 1 with DataDir and a fixed deterministic BaseTime so the
+	// post-cutoff exam slice is 100% reproducible across every CI run and OS.
 	n1, err := NewDevnetNodeWithConfig(Config{NodeID: "persist-1", DataDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
+	n1.BaseTime = 1770000000
 	if _, err := n1.TrainAndRunEpoch("Alice", "unigram", ""); err != nil {
 		t.Fatal(err)
 	}
