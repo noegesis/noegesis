@@ -28,8 +28,9 @@ import (
 const DefaultBaseFee uint64 = 1_000 // 1,000 noets burned per fast-layer tx
 
 var (
-	ErrUnknownAccount = errors.New("node: unknown miner account")
-	ErrUnknownBrain   = errors.New("node: unknown trainer preset")
+	ErrUnknownAccount       = errors.New("node: unknown miner account")
+	ErrUnknownBrain         = errors.New("node: unknown trainer preset")
+	ErrRealityFeedsRequired = errors.New("node: testnet/mainnet proposer requires configured -reality-feeds to assemble an exam")
 )
 
 // BrainGeneration records a permanently open-sourced winning brain in the lineage.
@@ -332,10 +333,11 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			return nil, err
 		}
 	} else {
-		// Testnet & Mainnet NEVER depend on process working directory (CWD):
-		// canonical corpus is compiled into the binary and content-addressed.
+		// P0 #3: Testnet & Mainnet NEVER use a compiled-in static corpus as an
+		// exam source. Live -reality-feeds are required for proposing exams;
+		// TrainCorpus stays deterministic for local baseline tooling only.
 		trainCorpus = CanonicalTrainCorpus()
-		realityCorpus = CanonicalRealityCorpus()
+		realityCorpus = nil
 	}
 
 	policy := netSpec.Policy
@@ -659,12 +661,19 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 	const canaryLenDefault = 192
 
 	n.mu.RLock()
+	netMode := n.Network.Mode
 	feeds := make(map[string]string, len(n.RealityFeeds))
 	for k, v := range n.RealityFeeds {
 		feeds[k] = v
 	}
 	corpus := append([]byte(nil), n.RealityCorpus...)
 	n.mu.RUnlock()
+
+	if netMode != NetworkDevnet && len(feeds) == 0 {
+		// P0 #3: On testnet/mainnet, a node without configured -reality-feeds
+		// MUST NOT propose an exam (and must never fall back to static text).
+		return nil, nil, ErrRealityFeedsRequired
+	}
 
 	if len(feeds) > 0 && hCommitTs > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -707,9 +716,9 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 		return nil, nil, nil
 	}
 
-	// Only offline local devnet/test fixtures without RealityFeeds use RealityCorpus;
-	// if RealityCorpus is empty, likewise stagnate with 0 NOE minted.
-	if len(corpus) == 0 {
+	// Only offline local devnet fixtures without RealityFeeds use RealityCorpus;
+	// testnet/mainnet already returned ErrRealityFeedsRequired above.
+	if netMode != NetworkDevnet || len(corpus) == 0 {
 		return nil, nil, nil
 	}
 	fullLen := fullLenDefault

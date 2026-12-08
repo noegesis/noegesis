@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -114,7 +115,29 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 		t.Fatal(err)
 	}
 
-	// 2. Boot 3 independent zero-premine testnet nodes from the SAME genesis.json (autonomous BFT ticker 120ms)
+	// 2. Spin up two local post-cutoff Atom feeds (P0 #3: testnet proposers require configured feeds)
+	//    and boot 3 independent zero-premine testnet nodes from the SAME genesis.json.
+	pubTime := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	mkFeedSrv := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">`)
+			for i := 0; i < 8; i++ {
+				fmt.Fprintf(w, `<entry><id>%s-bft-%02d</id><published>%s</published><title>Autonomous BFT %s Article %02d</title><summary>Post-cutoff deterministic reality article #%02d from %s testing three-node ML-DSA-65 quorum finality without any compiled-in static exam corpus.</summary></entry>`,
+					tag, i, pubTime, tag, i, i, tag)
+			}
+			fmt.Fprintf(w, `</feed>`)
+		}))
+	}
+	feedArxiv := mkFeedSrv("arxiv")
+	defer feedArxiv.Close()
+	feedGH := mkFeedSrv("github")
+	defer feedGH.Close()
+	feeds := map[string]string{
+		"arxiv":  feedArxiv.URL,
+		"github": feedGH.URL,
+	}
+
 	dataDirs := []string{filepath.Join(tmp, "d1"), filepath.Join(tmp, "d2"), filepath.Join(tmp, "d3")}
 	n1, err := NewDevnetNodeWithConfig(Config{
 		GenesisFile:      genesisPath,
@@ -122,6 +145,7 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 		DataDir:          dataDirs[0],
 		P2PAddr:          "127.0.0.1:0",
 		ValidatorKeyFile: keyFiles[0],
+		RealityFeeds:     feeds,
 		BFTInterval:      120 * time.Millisecond,
 	})
 	if err != nil {
@@ -136,6 +160,7 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 		P2PAddr:          "127.0.0.1:0",
 		Peers:            []string{n1.P2PAddr()},
 		ValidatorKeyFile: keyFiles[1],
+		RealityFeeds:     feeds,
 		BFTInterval:      120 * time.Millisecond,
 	})
 	if err != nil {
@@ -150,6 +175,7 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 		P2PAddr:          "127.0.0.1:0",
 		Peers:            []string{n1.P2PAddr(), n2.P2PAddr()},
 		ValidatorKeyFile: keyFiles[2],
+		RealityFeeds:     feeds,
 		BFTInterval:      120 * time.Millisecond,
 	})
 	if err != nil {

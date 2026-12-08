@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -163,12 +164,34 @@ func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
 func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	dataDir := t.TempDir()
 
+	// P0 #3: Testnet proposers require configured live feeds (no static CanonicalRealityCorpus).
+	pubTime := time.Unix(1770003600, 0).UTC().Format(time.RFC3339)
+	mkFeed := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">`)
+			for i := 0; i < 8; i++ {
+				fmt.Fprintf(w, `<entry><id>%s-zp-%02d</id><published>%s</published><title>Zero Premine %s Entry %02d</title><summary>Deterministic pure-integer compression of unfolding scientific text and open-source software commits proves information-entropy reduction on testnet epoch %d.</summary></entry>`,
+					tag, i, pubTime, tag, i, i+1)
+			}
+			fmt.Fprintf(w, `</feed>`)
+		}))
+	}
+	feedArxiv := mkFeed("arxiv")
+	defer feedArxiv.Close()
+	feedGH := mkFeed("github")
+	defer feedGH.Close()
+
 	// 1. Launch two zero-premine testnet nodes connected over real TCP P2P
 	nodeA, err := NewDevnetNodeWithConfig(Config{
 		Network: NetworkTestnet,
 		NodeID:  "testnet-genesis-a",
 		DataDir: dataDir,
 		P2PAddr: "127.0.0.1:0",
+		RealityFeeds: map[string]string{
+			"arxiv":  feedArxiv.URL,
+			"github": feedGH.URL,
+		},
 	})
 	if err != nil {
 		t.Fatalf("init nodeA: %v", err)

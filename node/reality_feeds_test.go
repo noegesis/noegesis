@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -618,5 +619,38 @@ func TestP0_3InsufficientRealityFeedsStagnatesZeroMintAndRefundsBonds(t *testing
 	}
 	if err := dn.Chain.VerifyChain(); err != nil {
 		t.Fatalf("VerifyChain after stagnant epoch failed: %v", err)
+	}
+}
+
+// TestP0_3TestnetAndMainnetProposerWithoutFeedsRefusesToProposeExam verifies P0 #3:
+// CanonicalRealityCorpus was deleted as an exam source; testnet and mainnet nodes
+// without configured -reality-feeds have nil RealityCorpus and MUST refuse to
+// assemble/propose an exam at H_exam+1 (ErrRealityFeedsRequired).
+func TestP0_3TestnetAndMainnetProposerWithoutFeedsRefusesToProposeExam(t *testing.T) {
+	for _, mode := range []string{NetworkTestnet, NetworkMainnet} {
+		t.Run(mode, func(t *testing.T) {
+			nd, err := NewDevnetNodeWithConfig(Config{
+				Network: mode,
+				NodeID:  "no-feeds-" + mode,
+				DataDir: t.TempDir(),
+			})
+			if err != nil {
+				t.Fatalf("boot %s node: %v", mode, err)
+			}
+			defer nd.Close()
+
+			if len(nd.RealityCorpus) != 0 {
+				t.Fatalf("%s node must not load any compiled-in static RealityCorpus, got %d bytes", mode, len(nd.RealityCorpus))
+			}
+
+			payload, bundle, aerr := nd.assembleExamPayloadOffConsensus(1, 1770000100, nd.Chain.Tip().Hash())
+			if !errors.Is(aerr, ErrRealityFeedsRequired) {
+				t.Fatalf("%s assembleExamPayloadOffConsensus without feeds = (%v, %v, %v), want ErrRealityFeedsRequired",
+					mode, payload != nil, bundle != nil, aerr)
+			}
+			if payload != nil || bundle != nil {
+				t.Fatalf("%s node without feeds must not emit any exam payload or bundle", mode)
+			}
+		})
 	}
 }

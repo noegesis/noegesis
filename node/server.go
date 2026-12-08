@@ -611,10 +611,9 @@ func (n *DevnetNode) handleBrainLineage(w http.ResponseWriter, _ *http.Request) 
 	writeJSON(w, http.StatusOK, n.Lineage)
 }
 
-// handleBrainProvenance returns verifiable, node-attested on-chain provenance
-// metadata for the latest (or ?gen=N) open-sourced brain generation, including
-// network/genesis/height/reveal-tx/exam facts and a read-only ML-DSA-65 node
-// attestation over those committed facts (never signs user input or txs).
+// handleBrainProvenance returns raw client-verifiable on-chain consensus
+// artifacts (header, commit/reveal txs, and BFT QC) for the latest (or ?gen=N)
+// open-sourced brain generation with zero node signing (SPEC-003 §5.3).
 func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()

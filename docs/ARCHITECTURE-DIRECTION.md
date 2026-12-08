@@ -148,7 +148,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |
 | 交互式二分挑战 | 桩（规范已出：SPEC-006） | 链上 O(T) 重跑 |
-| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；P0 #3 已删除 `node/node.go` 实时素材不足时向内置固定语料的静默回退（改为停滞纪元：零考卷、零铸币、退还诚实押金）。仍由 proposer 决定、素材时间戳不入块（Phase B `SPEC-004` 根治）。**验收 `1559724` 缺口**：testnet/mainnet 未配 `--reality-feeds` 时仍以编入二进制的 `CanonicalRealityCorpus` 出卷（`node/node.go:322,694`）；"素材不足"由 proposer 本地判定，单个 proposer 可用 nil 考卷否决整个纪元铸币 |
+| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；P0 #3 已删除 `CanonicalRealityCorpus` 作为出卷来源（`testnet`/`mainnet` 未配 `-reality-feeds` 时节点拒绝以 proposer 身份出卷，返回 `ErrRealityFeedsRequired`；配置了 feed 但后置素材不足时进入零铸币停滞纪元并退还押金）。**已知缺口（Phase B `SPEC-004` 根治）**：仍由 proposer 本地拉取与判定，单个 proposer 仍可用空考卷（nil `ExamPayload`）否决整个纪元铸币，且素材时间戳与来源真实性未入共识 |
 | Layer 2 形式化题 | 部分 | 未接共识、难度过低 |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
 | DAS 防扣留 | 桩 | 本地自证（84b5d95 改为按需 4 KiB 块证明，仍只对本地 store 抽样）；`storage/das.go:100 VerifyChunkProof` 不绑定被请求的块号，拿块 0 可应答块 5 |
