@@ -161,6 +161,33 @@ To eliminate zero-risk Byzantine double-signing followed by immediate stake exit
   4. `(Offender, Height)` has not already been slashed (`SlashedEquivocations`), and `totalSlashable = activeStake + pendingUnbonding > 0`.
 - **Slash Split & State Commitment**: 100% of `totalSlashable` (both active stake and all pending unbonding entries) is slashed (**50% permanently burned**, **50% awarded to the evidence submitter**). Both `UnbondingQueue` and `SlashedEquivocations` are committed deterministically inside `BlockHeader.StateRoot`.
 
+### 3.7 Exam Oracle Transactions, State Root & Wire `v8` Upgrade (`SPEC-004` Phase B)
+
+Per `SPEC-004 §3–§5 & §10`, replacing proposer-mediated `Block.ExamPayload` and `MsgGetExamBundle`/`MsgExamBundle` requires three new client-signed transaction types, four new state-root commitments, and bumping `ProtocolVersion` from `7` to `8`:
+
+#### 3.7.1 New Transaction Types (`ledger/tx.go`)
+
+| `TxType` | Name | Inclusion Window | Payload & Canonical Signing Domain |
+| :---: | :--- | :--- | :--- |
+| `0x09` | `TxExamData` | `(H_commit, H_data]` | `{Epoch uint64, Content []byte (MinDocBytes..MaxDocBytes), ContentHash [32]byte, SourceMeta []byte (<=256 B, ignored by consensus), DataFee uint64, PowTicket *GenesisTicket (bootstrap only)}`. `ContentHash = SHA256("noegesis/v1/examdoc" \|\| Content)`. Payload hash domain: `"noegesis/v1/tx-exam-data"` over `be64(Epoch) \|\| ContentHash \|\| be32(len(SourceMeta)) \|\| SourceMeta \|\| be64(DataFee) \|\| optionalTicketHash`. `DataFee` is burned **100%**. |
+| `0x0A` | `TxBeaconCommit` | `[H_start, H_commit]` | `{Epoch uint64, CommitHash [32]byte}` where `CommitHash = SHA256("noegesis/v1/beacon-commit" \|\| be64(Epoch) \|\| ValidatorAddr \|\| Secret32)`. Sender MUST be an active committee validator. Payload hash domain: `"noegesis/v1/tx-beacon-commit"`. |
+| `0x0B` | `TxBeaconReveal` | `(H_data, H_exam]` | `{Epoch uint64, Secret [32]byte}`. Must match sender's `TxBeaconCommit.CommitHash` for `Epoch`. Non-revealing committed validators are slashed `BeaconSlashNoets` at `H_exam`. Payload hash domain: `"noegesis/v1/tx-beacon-reveal"`. |
+
+#### 3.7.2 State Root Commitments (`BlockHeader.StateRoot`)
+
+All four SPEC-004 consensus state structures MUST be serialized deterministically (sorted keys, big-endian) into `ComputeStateRoot()` (Invariants #4 & #6):
+1. **Active Exam Data Pool (`EpochExamPool`)**: entries `(ContentHash, Sender, ByteLen)` sorted by `ContentHash` ascending.
+2. **Rolling Deduplication Set (`DedupHashes`)**: accepted `ContentHash` values across the current epoch and previous `DedupEpochs = 8` epochs, sorted ascending.
+3. **Validator Beacon State (`BeaconCommits` / `BeaconReveals`)**: active epoch validator commit hashes and revealed secrets sorted by `ValidatorAddr` ascending.
+4. **Layer 2 Adaptive Difficulty Levels (`L2Levels`)**: `(FamilyID uint16, Level uint32)` sorted by `FamilyID` ascending.
+
+#### 3.7.3 Wire Protocol `v8` Cleanup
+
+When `SPEC-004` activates in Wire `v8`:
+- `MsgGetExamBundle (0x0A)` and `MsgExamBundle (0x0B)` are **deleted from consensus use** (and removed from `p2p/wire.go` dispatch).
+- `WireTx` adds `ExamData`, `BeaconCommit`, and `BeaconReveal` fields so `TxExamData` / `TxBeaconCommit` / `TxBeaconReveal` gossip natively over `MsgTx (0x0F)`.
+- `Block.ExamPayload` (Phase A2 interim) is removed; `BlockHeader.ExamRoot` at `H_exam+1` becomes a pure consensus checksum derived independently by every node via `DeriveExam(chain)`.
+
 ---
 
 ## 4. P2P Wire Protocol (`v7`), PEX & Exam Sync (`p2p/wire.go`)

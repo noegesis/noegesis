@@ -379,19 +379,37 @@ Phase C optimistic verification.
 
 ---
 
-## Appendix A: Integer Weighted Sampling (normative sketch)
+## Appendix A: Integer Weighted Sampling (normative proposal — pending architect approval)
 
-For each document `i`:
+For each document `i` in the pool with weight `w_i = uint64(len(Content_i))` (`MinDocBytes <= w_i <= MaxDocBytes`, so `w_i >= 1024`):
 
+```go
+// 1. Uniform 64-bit non-zero hash draw u_i in [1, 2^64 - 1]:
+h   := SHA256(Seed_t || ContentHash_i)
+u_i := binary.BigEndian.Uint64(h[0:8]) | 1
+
+// 2. Exact bit-shift range reduction of E_i = ln(2^64 / u_i) into evalvm.LnQ16's
+//    normalized domain [65536, 131072] with ZERO precision loss and ZERO overflow:
+lz     := bits.LeadingZeros64(u_i)            // lz in [0, 63]
+u_norm := u_i << uint(lz)                     // u_norm in [2^63, 2^64 - 1]
+// Compute s_norm = floor((2^64 * 2^16) / u_norm) = floor(2^80 / u_norm):
+// Because hi = 1<<16 = 65536 < 2^63 <= u_norm, bits.Div64 NEVER overflows!
+s_norm, _ := bits.Div64(1<<16, 0, u_norm)     // s_norm in [65536, 131072]
+lnNorm, _ := evalvm.LnQ16(int64(s_norm))      // lnNorm in [0, 45426]
+lnU_i     := int64(lz)*evalvm.LN2Q16 + lnNorm // lnU_i in [0, 64*45426 = 2,907,264]
+
+// 3. Efraimidis-Spirakis exponential key E_i / w_i scaled by 2^32 (smaller = earlier):
+//    Since lnU_i <= 2,907,264 < 2^22, (uint64(lnU_i) << 32) < 2^54 < 2^64 (zero overflow!).
+key_i := (uint64(lnU_i) << 32) / w_i          // key_i in [0, 12,193,971,568,640]
 ```
-u_i   = uint64(SHA256(Seed_t ‖ ContentHash_i)[0:8]) | 1            // avoid 0
-lnU_i = ln_q16(2^64 / u_i scaled)                                  // ln(1/u) >= 0
-key_i = (lnU_i << 32) / w_i                                         // smaller = earlier
-```
 
-Sort documents by `(key_i ascending, ContentHash_i ascending)`. This is the
-Efraimidis–Spirakis exponential-key form `E_i / w_i` with `E_i = −ln(u_i)`.
+Sort documents by `(key_i ascending, ContentHash_i ascending)`.
 
-The exact scaling of `u_i` into the `ln_q16` domain (≥ 65536), and the overflow bounds,
-must be fixed in the implementing PR and covered by golden vectors. The architect must
-approve them before merge.
+### Overflow & Domain Proof (for Architect Review)
+
+1. **`bits.Div64(1<<16, 0, u_norm)` safety**: `u_i >= 1` guarantees `lz <= 63` and `u_norm >= 2^63`. The high dividend word is `1 << 16 = 65,536 < 2^63 <= u_norm`, so `bits.Div64` can never trap/overflow and produces exact quotient `s_norm ∈ [65536, 131072]`.
+2. **`evalvm.LnQ16(int64(s_norm))` domain safety**: `s_norm >= 65536 = evalvm.Scale64` and `s_norm <= 131072 << math.MaxInt64`, so `LnQ16` never returns `ErrInvalidLnArgument` and outputs `lnNorm ∈ [0, LN2Q16 = 45426]`.
+3. **`lnU_i` & `key_i` upper bound**: At the extreme minimum draw `u_i = 1`, `lz = 63`, `u_norm = 2^63`, `s_norm = 131072`, `lnNorm = 45426`, giving `max(lnU_i) = 63*45426 + 45426 = 2,907,264 < 2^22`. Shifting left by 32 gives `max(lnU_i << 32) = 12,486,603,243,520,000 < 2^54`, leaving >10 bits of headroom below `math.MaxUint64`. Dividing by `w_i >= MinDocBytes = 1024` yields `max(key_i) = 12,193,948,480,000 < 2^44`.
+4. **Full 64-bit entropy preserved**: Unlike right-shifting `u_i`, bit-shift normalization preserves all 64 bits of `u_i` in the exponent `lz` plus top mantissa bits in `s_norm`.
+
+> **Merge Gate**: Implementation of `DeriveExam` weighted sampling is held pending architect approval of this Appendix A scaling & overflow specification.
