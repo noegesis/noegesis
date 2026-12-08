@@ -138,33 +138,36 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 
 ---
 
-## 5. 实现状态表（每次 PR 更新；最近一次架构验收：`cd4aaa5`，2026-12-08）
+## 5. 实现状态表（每次 PR 更新；最近一次架构验收：`1559724`，2026-12-09）
 
 | 能力 | 状态 | 证据 / 备注 |
 |---|---|---|
 | SPEC-001/002 确定性 VM | 已实现+有测试 | `evalvm/`，golden vectors |
-| 共识不变量 AST 门禁 | 已实现+有测试 | P0 #5：`ledger/invariants_test.go` 升级为 `go/types` 类型检查 + `filepath.WalkDir` 递归遍历 `ledger/`、`protocol/`、`evalvm/`（零豁免）并覆盖 `p2p/bft_*.go`；禁全部浮点/复数类型（含别名与 `math/big.Float`、`math/cmplx`）、`strconv.{Parse,Format,Append}Float`、`encoding/json` 解码入 `any`/`map[string]any`/`[]any`、`//go:linkname`、`fmt.{Print,Fprint}*` 与内置 `print`/`println`、`unsafe`、不变量 #4（map 遍历内早退或直接序列化/哈希，顺手修复 `evalvm/tokenizer.go` map 遍历定序）与不变量 #5；附 30 项对抗用例。`p2p/bft_*` 仅两处显式豁免：`bft_sign_state.go`（`os`/`path/filepath` 写 `priv_validator_state.json` WAL）与 `bft_consensus.go`（`time` 用于 PBTS 窗口与轮次超时，不入 `applyBlock`） |
+| 共识不变量 AST 门禁 | 部分 | P0 #5：`ledger/invariants_test.go` 升级为 `go/types` 类型检查 + `filepath.WalkDir` 递归遍历 `ledger/`、`protocol/`、`evalvm/`（零豁免）并覆盖 `p2p/bft_*.go`；禁全部浮点/复数类型（含别名与 `math/big.Float`、`math/cmplx`）、`strconv.{Parse,Format,Append}Float`、`encoding/json` 解码入 `any`/`map[string]any`/`[]any`、`//go:linkname`、`fmt.{Print,Fprint}*` 与内置 `print`/`println`、`unsafe`、不变量 #4（map 遍历内早退或直接序列化/哈希，顺手修复 `evalvm/tokenizer.go` map 遍历定序）与不变量 #5；附 30 项对抗用例。`p2p/bft_*` 仅两处显式豁免：`bft_sign_state.go`（`os`/`path/filepath` 写 `priv_validator_state.json` WAL）与 `bft_consensus.go`（`time` 用于 PBTS 窗口与轮次超时，不入 `applyBlock`）。**验收 `1559724` 实测仍有 9 类绕过**：经未扫描包间接调用、`reflect`+`expvar.Float`、arm64 `.s` 读硬件时钟、方法值形式的 `json.Decode`、`log.Printf`、`hash/maphash`、map 遍历内 append/拼接、改名绕过不变量 #5 黑名单、`context.WithTimeout`；只看直接 import；`bft_consensus.go` 整文件豁免 `time`。根治方向：传递闭包导入白名单（默认拒绝）+ 禁 `.s`/cgo + 共识状态字段不导出（由编译器保证 #5） |
 | HF → .noe 编译 | 已实现+有测试 | `miner/hf_import.go` |
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |
 | 交互式二分挑战 | 桩（规范已出：SPEC-006） | 链上 O(T) 重跑 |
-| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；P0 #3 已删除 `node/node.go` 实时素材不足时向内置固定语料的静默回退（改为停滞纪元：零考卷、零铸币、退还诚实押金）。仍由 proposer 决定、素材时间戳不入块（Phase B `SPEC-004` 根治） |
+| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；P0 #3 已删除 `node/node.go` 实时素材不足时向内置固定语料的静默回退（改为停滞纪元：零考卷、零铸币、退还诚实押金）。仍由 proposer 决定、素材时间戳不入块（Phase B `SPEC-004` 根治）。**验收 `1559724` 缺口**：testnet/mainnet 未配 `--reality-feeds` 时仍以编入二进制的 `CanonicalRealityCorpus` 出卷（`node/node.go:322,694`）；"素材不足"由 proposer 本地判定，单个 proposer 可用 nil 考卷否决整个纪元铸币 |
 | Layer 2 形式化题 | 部分 | 未接共识、难度过低 |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
 | DAS 防扣留 | 桩 | 本地自证（84b5d95 改为按需 4 KiB 块证明，仍只对本地 store 抽样）；`storage/das.go:100 VerifyChunkProof` 不绑定被请求的块号，拿块 0 可应答块 5 |
 | 大模型提交/分发 | 未实现 | 16 MiB 帧上限 |
-| ΔL 统计显著性 | 部分 | SPEC-005 Step 1：`evalvm` 4096 B 分批输出 + `protocol/monetary.go` 128 位批均值检验与路径无关对数相对奖励（含跨平台 golden vectors）；`protocol.PolicyForNetwork` 已统一单一策略来源，`NichePolicy.PolicyHash()` 已进入 `GenesisHash`、`genesis.json` 与 `MsgHello` 握手比对（`SPEC-003 §3.8 & §4.2`）。**缺口**：`devnet`/`testnet` 过渡期仍跑 `InterimDevnetDesktopPolicy`（`B=64, n_b≥16`），`SignificanceMinBatches=0` 仍可关闭门禁；计分集仍为未截尾全卷、按 token 步分批（SPEC-004 §6 未接入）；L 域拆分误差超出 §2.4 的 100 noets 界（相对误差约 1e-6） |
+| ΔL 统计显著性 | 部分 | SPEC-005 Step 1：`evalvm` 4096 B 分批输出 + `protocol/monetary.go` 128 位批均值检验与路径无关对数相对奖励（含跨平台 golden vectors）；`protocol.PolicyForNetwork` 已统一单一策略来源，`NichePolicy.PolicyHash()` 已进入 `GenesisHash`、`genesis.json` 与 `MsgHello` 握手比对（`SPEC-003 §3.8 & §4.2`）。**缺口**：`devnet`/`testnet` 过渡期仍跑 `InterimDevnetDesktopPolicy`（`B=64, n_b≥16`），`SignificanceMinBatches=0` 仍可关闭门禁；计分集仍为未截尾全卷、按 token 步分批（SPEC-004 §6 未接入）；L 域拆分误差超出 §2.4 的 100 noets 界（相对误差约 1e-6）；`ComputeEpochReward` 仍读全局 `RMinQ16/RUnitQ16`、λ 按 TierID 写死，`WeightBps`/`AlphaDenom` 入哈希但无人读取（PolicyHash 承诺的参数 ≠ 实际执行的参数）；λ、`MaxFreeEntrySlots`、`SlashBurnBps`、冷却期、阶段时长、`ParamSetHash` 未入 PolicyHash；无 golden；改 HelloMsg/StateRoot 未升协议版本 |
 | BFT | 部分 | 当前 `v7` 单阶段无 POL，活性存疑；Phase A5 已在 `SPEC-003 §4.5` 起草 Tendermint 2018（arXiv:1807.04938 Algorithm 1）两阶段含 POL 与 Wire `v8` 方案，**架构评审（2026-12-08）：有条件通过**，实现前须补齐 POL 传输、QC 不入 BlockHash、提议者选择算法、高度→验证者集合映射、投票签名载荷全字段、WAL/超时的不变量豁免范围 |
 | 状态根 | 部分 | 扁平哈希，无 Merkle 证明；epoch 内部状态未入根 |
+| mempool / p2p 抗 DoS | 部分 | 0c90430/44f41bb：原子 ApplyBlock（克隆+交换，实测中途失败状态不变）、Hello 前门禁、GetBlocks 128 块上限、wire 模糊测试。**缺口**：64 个地址发未来 nonce 零费交易即永久占满 4096 容量（转账不过期、满即拒、无按费驱逐、无最低费）；任何 `SubmitTx` 失败都扣转发者分，诚实节点 5 次即被封；交易验签前即入 seen；GetBlocks 在范围检查前无条件推送最多 64 个考卷包；块无笔数/字节上限；每 IP 限制不按 IPv6 /64 聚合 |
 | 引导委员会入创世 | 已实现+有测试 | 7ce0abe：委员会排序定长编码进 `GenesisHash`（`SPEC-003 §3.8`），加载时重算比对；仓库未钉死官方 `GenesisHash`，靠握手发现分叉 |
 | 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |
-| 验证者罚没 / 解绑期 | 已实现+有测试 | Phase A8（E2）+ P0 #4：`ledger/bft.go` 投票签名绑定完整载荷 `GenesisHash‖Height‖Round‖VoteType‖BlockHash`；`TxEquivocationEvidence`（`0x08`）校验跨网 `GenesisHash`、`ev.Height` 当时委员会成员与公钥、禁止作恶者自举报（`ErrSelfReportForbidden`），100% 罚没质押与解绑中资金（90% 销毁 / 10% 赏非作恶举报者）；`p2p/bft_sign_state.go` 落盘 `fsync` 防双签 WAL（`priv_validator_state.json`），重启后拒绝冲突投票（`SPEC-003 §3.6`） |
+| 验证者罚没 / 解绑期 | 部分 | Phase A8（E2）+ P0 #4：`ledger/bft.go` 投票签名绑定完整载荷 `GenesisHash‖Height‖Round‖VoteType‖BlockHash`；`TxEquivocationEvidence`（`0x08`）校验跨网 `GenesisHash`、`ev.Height` 当时委员会成员与公钥、禁止作恶者自举报（`ErrSelfReportForbidden`），100% 罚没质押与解绑中资金（90% 销毁 / 10% 赏非作恶举报者）；`p2p/bft_sign_state.go` 落盘 `fsync` 防双签 WAL（`priv_validator_state.json`），重启后拒绝冲突投票（`SPEC-003 §3.6`）。**验收 `1559724` 缺口**：WAL 允许同一高度更高轮次签不同块、证据只认同轮冲突——v7 无 POL，跨轮双签可分叉且不可罚；WAL 文件缺失时从零开始、`DataDir` 为空时无 WAL；view-change 签名不含 genesis；`ValidatorSetAtHeight` 不裁剪 |
 | 评估费 / 防免费席位抢占 | 未实现 | §6 E4 |
-| 纪元时钟受共识约束 | 已实现+有测试 | Phase A3 + A9（E6）：区块头单调递增+步长上限（`≤7200s`）、`H_commit` 截止锚点、四阶段共识最短时长门槛、`EpochSchedule.Validate` 可行性校验（`Min*Sec ≤ 块数×7200`），以及验证者侧 CometBFT PBTS 时间戳窗口检查（`p2p/bft_consensus.go`，不进 `applyBlock`）（`SPEC-003 §3.5`） |
+| 免费席位作弊冷却 | 已实现（架构事后批准，2026-12-09） | 1559724：作弊地址 8 纪元禁用零押金席位，`FreeSlotBanUntilEpoch` 入状态根；仅为辅助摩擦（可换地址），主防线仍是 E4/E5 未实现项；流程违规：实现者自行写入 SPEC-005 |
+| Epoch 0 基线锦标赛（E5-a） | 未实现 | SPEC-005 §1.1 已批设计；WHITEPAPER/README 的 Epoch 0 表不得写 "Proof" / "windfall eliminated" |
+| 纪元时钟受共识约束 | 部分 | Phase A3 + A9（E6）：区块头单调递增+步长上限（`≤7200s`）、`H_commit` 截止锚点、四阶段共识最短时长门槛、`EpochSchedule.Validate` 可行性校验（`Min*Sec ≤ 块数×7200`），以及验证者侧 CometBFT PBTS 时间戳窗口检查（`p2p/bft_consensus.go`，不进 `applyBlock`）（`SPEC-003 §3.5`）。**验收 `1559724` 缺口**：PBTS 窗口方向与 CometBFT 相反（应为 `[now−P−D, now+P]`，架构验收标准原文亦写反，已更正）；v7 无 POL，重提议旧块被 PBTS 拒绝，锁定权重 ≥1/3 时永久停链；与 7200s 步长上限冲突，停机 >2h 后永久停链 |
 | 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004；`TxExamData`/信标交易格式已入 `SPEC-003 §3.7` 但缺 5 条校验规则（每发送者上限、最低费、每块字节上限、每纪元单次承诺、PowTicket 绑定 ContentHash），无代码 |
 | 逐文档评估 `EvaluateDocuments` | 部分 | SPEC-004 §10 Step 5：新鲜状态、ScoreMask、T10 并行一致已有测试；**按 token 步而非原始字节分批**（BPE 大脑无法配对比较），文档 TraceRoot 未绑定叶子数 |
 | `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go` 覆盖 §9 全部参数；漏子窗口/L2 生成器版本/采样常量/引导门槛，无 golden 值，无调用方 |
-| HTTP 无托管签名（不变量 #8） | 部分 | b246d45 + P0 #5：全局中间件（跨域 POST 403、非 JSON 415、无通配 CORS、DNS rebinding 防护）+ **零 devnet 例外**：已删除全部 8 个节点代签/操控路由（`transfer`/`stake`/`unstake`/`miner commit|bootstrap_commit|reveal|train_epoch`/`block produce`）与 `n.Accounts` 私钥，所有交易统一客户端 `noegesis-wallet`（含 `devnet-key` 演示密钥文件）签名后经 `POST /api/tx/submit` 广播；`Dockerfile` 默认仅绑 `127.0.0.1`。**剩余 P0 #6**：`/api/brain/provenance` 仍用节点密钥签名，SDK 尚有 `node_attested_*` 标签 |
+| HTTP 无托管签名（不变量 #8） | 部分 | b246d45 + P0 #5：全局中间件（跨域 POST 403、非 JSON 415、无通配 CORS、DNS rebinding 防护）+ **零 devnet 例外**：已删除全部 8 个节点代签/操控路由（`transfer`/`stake`/`unstake`/`miner commit|bootstrap_commit|reveal|train_epoch`/`block produce`）与 `n.Accounts` 私钥，所有交易统一客户端 `noegesis-wallet`（含 `devnet-key` 演示密钥文件）签名后经 `POST /api/tx/submit` 广播；`Dockerfile` 默认仅绑 `127.0.0.1`。**剩余 P0 #6**：`/api/brain/provenance` 仍用节点密钥签名，SDK 尚有 `node_attested_*` 标签（P0 #5 部分在 `7531013`，尚未验收） |
 | WeightRootV2（SPEC-006 §6.1） | 部分 | da18bd2/b5d8799：Go/Python/JS 三语言 golden 一致、行开证明对抗测试齐，已进入承诺/揭示与 `BaselineWeightRoot`；**空 Merkle 根 Go 用 `merkle-empty`、SPEC-003/Python/JS 用 `merkle-null`（b5d8799 回归）**；`.noe` v2 解码接受尾部多余字节；`.noe` v2 容器格式未入规范；`sim/adversarial_test.go` 解析炸弹仍写 v1，未覆盖 v2；行开证明尚无链上调用方。**阶段纪律**：Phase A 未关即实现 Phase C，未经批准 |
 | 考卷加权采样（SPEC-004 附录 A） | 驳回待修 | Q16 量化随池规模放大权重偏差，约 2⁻¹⁶ 概率 key=0；平局按可研磨的 ContentHash 打破；改为 Q62 log2 + 128 位交叉乘比较 + 种子相关平局键 |
 
