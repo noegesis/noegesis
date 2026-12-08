@@ -346,3 +346,131 @@ func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
 	t.Logf("3-NODE P2P EXAM BUNDLE CONVERGENCE + LATE-JOINER FIFO PREFETCH VERIFIED: ExamRoot=%s | Height=#%d | StateRoot=%s",
 		wantBundle.ExamRoot.Short(), wantHeight, wantState.Short())
 }
+
+// TestA3AdversarialArrowOfTimeRejectsPreHCommitArtifactsOnShortEpoch verifies
+// Phase A3: even when an epoch is much shorter than 168 hours, artifacts whose
+// publication timestamp is <= Block[H_commit].Header.TimestampUnix MUST be
+// rejected (never admitted via an H_exam - 168h lookback or time.Now() fallback).
+func TestA3AdversarialArrowOfTimeRejectsPreHCommitArtifactsOnShortEpoch(t *testing.T) {
+	const baseUnix int64 = 1770000000
+	// H_commit for Epoch 1 on DefaultTestnetSchedule is height 3 -> ts = baseUnix + 3.
+	hCommitTs := time.Unix(baseUnix+3, 0).UTC()
+	// Pre-cutoff articles published 1 hour BEFORE H_commit (previously admitted by 168h lookback!).
+	staleTS := hCommitTs.Add(-1 * time.Hour).Format(time.RFC3339)
+	equalTS := hCommitTs.Format(time.RFC3339)
+	// Post-cutoff articles published strictly AFTER H_commit.
+	freshTS := hCommitTs.Add(30 * time.Second).Format(time.RFC3339)
+
+	makeStaleFeed := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>%s:stale:1</id>
+    <published>%s</published>
+    <title>Pre-commit leaked paper %s</title>
+    <summary>This text existed one hour before H_commit and could have been memorized by a miner before locking its commitment hash. Accepting it violates Axiom 2 Arrow of Time.</summary>
+  </entry>
+  <entry>
+    <id>%s:equal:2</id>
+    <published>%s</published>
+    <title>Exact H_commit boundary paper %s</title>
+    <summary>Boundary timestamp equal to H_commit must also be rejected because strict inequality PublishedUnix > CutoffUnix is required.</summary>
+  </entry>
+</feed>`, tag, staleTS, tag, tag, equalTS, tag)
+		}))
+	}
+
+	staleSrv1 := makeStaleFeed("arxiv")
+	defer staleSrv1.Close()
+	staleSrv2 := makeStaleFeed("github")
+	defer staleSrv2.Close()
+
+	// Case 1: Only pre-H_commit artifacts exist -> live Layer 1 bundle MUST NOT assemble!
+	nStale, err := NewDevnetNodeWithConfig(Config{
+		Network:      NetworkDevnet,
+		NodeID:       "a3-stale-node",
+		DataDir:      t.TempDir(),
+		RealityFeeds: map[string]string{"arxiv": staleSrv1.URL, "github": staleSrv2.URL},
+	})
+	if err != nil {
+		t.Fatalf("init nStale: %v", err)
+	}
+	defer nStale.Close()
+	nStale.BaseTime = baseUnix
+	if _, err := nStale.ProduceBlocks(5); err != nil { // reach H_exam = 5
+		t.Fatalf("ProduceBlocks(5): %v", err)
+	}
+	if b := nStale.ExamBundles[1]; b != nil {
+		t.Fatalf("Phase A3 violated: pre-H_commit artifacts assembled into live ExamBundle (cutoff=%d, selected=%+v)", b.CutoffUnix, b.Selected)
+	}
+
+	// Case 2: Mix of pre-H_commit and post-H_commit artifacts -> ONLY post-H_commit accepted,
+	// and bundle.CutoffUnix MUST equal Block[H_commit].Header.TimestampUnix exactly!
+	makeMixedFeed := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>%s:stale</id>
+    <published>%s</published>
+    <title>Stale pre-commit article %s</title>
+    <summary>Pre-commit text that must never be included when H_commit cutoff is enforced strictly on short epochs.</summary>
+  </entry>
+  <entry>
+    <id>%s:fresh:1</id>
+    <published>%s</published>
+    <title>Post-commit %s deterministic research note</title>
+    <summary>Published strictly after H_commit block timestamp so miners could not observe this content before committing their model hash to the fast-layer ledger. Fixed-point Q16.16 and block-quantized INT8 inner products eliminate cross-architecture floating-point consensus splits across arm64, amd64, and riscv64 nodes.</summary>
+  </entry>
+  <entry>
+    <id>%s:fresh:2</id>
+    <published>%s</published>
+    <title>Post-commit %s verification log</title>
+    <summary>Second strictly posterior artifact ensuring sufficient post-cutoff bytes for multi-source assembly without any wall-clock fallback or 168-hour lookback. Non-concave elastic issuance and deterministic integer cross-entropy evaluation prevent sandbagging and enforce bit-exact consensus verification.</summary>
+  </entry>
+  <entry>
+    <id>%s:fresh:3</id>
+    <published>%s</published>
+    <title>Post-commit %s consensus audit report</title>
+    <summary>Third strictly posterior artifact supplying enough fresh bytes across independent sources to exceed the 1536-byte full exam threshold while every stale pre-commit entry remains completely excluded by the on-chain H_commit block header timestamp cutoff.</summary>
+  </entry>
+</feed>`, tag, staleTS, tag, tag, freshTS, tag, tag, freshTS, tag, tag, freshTS, tag)
+		}))
+	}
+
+	mixSrv1 := makeMixedFeed("arxiv")
+	defer mixSrv1.Close()
+	mixSrv2 := makeMixedFeed("github")
+	defer mixSrv2.Close()
+
+	nMixed, err := NewDevnetNodeWithConfig(Config{
+		Network:      NetworkDevnet,
+		NodeID:       "a3-mixed-node",
+		DataDir:      t.TempDir(),
+		RealityFeeds: map[string]string{"arxiv": mixSrv1.URL, "github": mixSrv2.URL},
+	})
+	if err != nil {
+		t.Fatalf("init nMixed: %v", err)
+	}
+	defer nMixed.Close()
+	nMixed.BaseTime = baseUnix
+	if _, err := nMixed.ProduceBlocks(5); err != nil {
+		t.Fatalf("ProduceBlocks(5): %v", err)
+	}
+	b := nMixed.ExamBundles[1]
+	if b == nil {
+		t.Fatalf("expected live ExamBundle from strictly post-H_commit artifacts")
+	}
+	wantCutoff := nMixed.Chain.Blocks[3].Header.TimestampUnix
+	if b.CutoffUnix != wantCutoff {
+		t.Fatalf("bundle.CutoffUnix = %d, want Block[H_commit].TimestampUnix = %d", b.CutoffUnix, wantCutoff)
+	}
+	for _, sel := range b.Selected {
+		if sel.PublishedUnix <= wantCutoff {
+			t.Fatalf("Phase A3 violated: selected artifact %q has PublishedUnix=%d <= H_commit cutoff %d", sel.ID, sel.PublishedUnix, wantCutoff)
+		}
+	}
+}

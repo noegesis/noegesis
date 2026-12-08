@@ -133,7 +133,16 @@ reqBits    = 12 + used + (2 if CirculatingSupply >= 1,000 NOE else 0)   // range
 
 - `TxValidatorStake = 0x06` (`Amount >= 100 NOE`) and `TxValidatorUnstake = 0x07` are client-signed ML-DSA-65 transactions submitted via `noegesis-wallet stake|unstake` → `POST /api/tx/submit` (and gossiped via `MsgTx = 0x0F`).
 - Fast-layer fees split **50% to block proposer / 50% burned**.
-- *Known Phase A/B Gaps*: Equivocation slashing and ≥1-epoch unbonding (`E2`), bootstrap validator sunset (`SPEC-005 §5.2`), and consensus timestamp bounds (`E6`) are specified but not yet implemented in `v0.9`.
+- *Known Phase A/B Gaps*: Equivocation slashing and ≥1-epoch unbonding (`E2`), bootstrap validator sunset (`SPEC-005 §5.2`), and minimum phase wall-clock durations (`E6`) are specified but not yet implemented in `v0.9`.
+
+### 3.5 Consensus Block Header Timestamp Validation & Arrow-of-Time Cutoff (`ledger/block.go`, Phase A3)
+
+Consensus MUST NOT read wall-clock `time.Now()`. Instead, `BlockHeader.TimestampUnix` is validated strictly against the parent block header:
+- **Height 1** (`parent.TimestampUnix == 0`): MUST satisfy `TimestampUnix > 0`.
+- **Height ≥ 2** (`parent.TimestampUnix > 0`): MUST satisfy strict monotonicity and bounded forward step:
+  $$\text{parent.TimestampUnix} < \text{block.TimestampUnix} \le \text{parent.TimestampUnix} + 7{,}200\text{ s}$$
+  (`MaxBlockTimestampStepSeconds = 7200`, rejecting backdated or clock-jump headers with `ErrInvalidTimestamp`).
+- **Arrow-of-Time Exam Cutoff**: For epoch $t$, Layer 1 artifact filtering MUST use `cutoffUnix = Block[H_commit].Header.TimestampUnix` directly from chain state (never `time.Now()` and never `H_exam - 168h`). Every Layer 1 artifact MUST satisfy `PublishedUnix > cutoffUnix`.
 
 ---
 

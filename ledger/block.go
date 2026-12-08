@@ -6,6 +6,27 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
+// MaxBlockTimestampStepSeconds caps how far a block's TimestampUnix may advance
+// beyond its parent's TimestampUnix (2 hours), preventing single-block clock-jump
+// attacks without using wall-clock time.Now() inside consensus (Phase A3 / SPEC-003 §3.5).
+const MaxBlockTimestampStepSeconds int64 = 7_200
+
+// ValidateBlockTimestamp enforces consensus timestamp rules without wall clock:
+//   - When parentTs == 0 (block #1 after genesis): blockTs MUST be > 0.
+//   - When parentTs > 0 (height >= 2): parentTs < blockTs <= parentTs + MaxBlockTimestampStepSeconds.
+func ValidateBlockTimestamp(parentTs, blockTs int64) error {
+	if parentTs == 0 {
+		if blockTs <= 0 {
+			return ErrInvalidTimestamp
+		}
+		return nil
+	}
+	if blockTs <= parentTs || blockTs > parentTs+MaxBlockTimestampStepSeconds {
+		return ErrInvalidTimestamp
+	}
+	return nil
+}
+
 // EpochSchedule maps Fast Layer block heights onto the seven Slow Layer epoch
 // stages (WHITEPAPER.md section 4).
 //

@@ -295,10 +295,6 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		},
 	}
 
-	cutoffHours := cfg.RealityCutoffHours
-	if cutoffHours <= 0 {
-		cutoffHours = 168
-	}
 	examProvider := func(epoch uint64, futureBlockHash ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
 		fullLen := 1536
 		canaryLen := 192
@@ -351,35 +347,38 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			}
 			cancel()
 
-			// Derive Arrow-of-Time cutoff deterministically from the H_exam block timestamp
-			// (never wall-clock time.Now()) so validators fetching feeds at slightly different
-			// instants compute identical CutoffUnix.
-			anchorUnix := time.Now().Unix()
-			if node.Chain != nil && len(node.Chain.Blocks) > 0 && node.Chain.Tip().Hash() == futureBlockHash {
-				anchorUnix = node.Chain.Tip().Header.TimestampUnix
-			}
-			cutoffUnix := anchorUnix - int64(cutoffHours)*3600
-			rPolicy := miner.DefaultRealityPolicy(cutoffUnix, 0, canaryLen, fullLen)
-			if len(feedNames) >= 2 {
-				rPolicy.MinDistinctSources = 2
-				if len(feedNames) == 2 {
-					rPolicy.MaxSourceShareBps = 5_500 // 55% cap for 2-feed deployments
-				}
-			} else {
-				rPolicy.MinDistinctSources = 1
-				rPolicy.MaxSourceShareBps = 10_000
-			}
-			if bundle, berr := miner.AssembleLayer1RealityBundle(epoch, futureBlockHash, arts, rPolicy); berr == nil {
-				if miner.VerifyRealityBundle(bundle, rPolicy) == nil {
-					node.CanaryExams[epoch] = bundle.CanaryExam
-					node.FullExams[epoch] = bundle.FullExam
-					node.ExamBundles[epoch] = bundle
-					_ = node.Disk.SaveExamBundle(bundle)
-					if node.Peer != nil {
-						_, _ = node.Peer.PutExamBundle(bundle)
-						go node.Peer.BroadcastExamBundle(bundle, nil)
+			// Phase A3: Derive Arrow-of-Time cutoff strictly from the on-chain H_commit
+			// block header timestamp (ZERO wall-clock time.Now() fallback, ZERO lookback
+			// before H_commit). Only artifacts strictly posterior to H_commit are accepted.
+			if node.Chain != nil {
+				_, hCommit, _, _, _ := node.Chain.Schedule.Bounds(epoch)
+				if int(hCommit) < len(node.Chain.Blocks) {
+					cutoffUnix := node.Chain.Blocks[hCommit].Header.TimestampUnix
+					if cutoffUnix > 0 {
+						rPolicy := miner.DefaultRealityPolicy(cutoffUnix, 0, canaryLen, fullLen)
+						if len(feedNames) >= 2 {
+							rPolicy.MinDistinctSources = 2
+							if len(feedNames) == 2 {
+								rPolicy.MaxSourceShareBps = 5_500 // 55% cap for 2-feed deployments
+							}
+						} else {
+							rPolicy.MinDistinctSources = 1
+							rPolicy.MaxSourceShareBps = 10_000
+						}
+						if bundle, berr := miner.AssembleLayer1RealityBundle(epoch, futureBlockHash, arts, rPolicy); berr == nil {
+							if miner.VerifyRealityBundle(bundle, rPolicy) == nil {
+								node.CanaryExams[epoch] = bundle.CanaryExam
+								node.FullExams[epoch] = bundle.FullExam
+								node.ExamBundles[epoch] = bundle
+								_ = node.Disk.SaveExamBundle(bundle)
+								if node.Peer != nil {
+									_, _ = node.Peer.PutExamBundle(bundle)
+									go node.Peer.BroadcastExamBundle(bundle, nil)
+								}
+								return bundle.CanaryExam, bundle.FullExam, nil
+							}
+						}
 					}
-					return bundle.CanaryExam, bundle.FullExam, nil
 				}
 			}
 		}
@@ -682,6 +681,13 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 	for i := 0; i < count; i++ {
 		n.mu.Lock()
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
+		if prevTs := n.Chain.Tip().Header.TimestampUnix; prevTs > 0 {
+			if ts <= prevTs {
+				ts = prevTs + 1
+			} else if ts > prevTs+ledger.MaxBlockTimestampStepSeconds {
+				ts = prevTs + ledger.MaxBlockTimestampStepSeconds
+			}
+		}
 		epBefore := n.Chain.ActiveEpoch.Epoch
 		_, hadBundleBefore := n.ExamBundles[epBefore]
 		var blk *ledger.Block

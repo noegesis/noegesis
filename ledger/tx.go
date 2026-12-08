@@ -75,6 +75,7 @@ var (
 	ErrInsufficientFunds    = errors.New("ledger: insufficient balance for transfer + fee")
 	ErrTxWindowClosed       = errors.New("ledger: transaction outside valid epoch height window")
 	ErrInvalidBlock         = errors.New("ledger: invalid block header or signature")
+	ErrInvalidTimestamp     = errors.New("ledger: block timestamp violates monotonicity or max forward step")
 	ErrChainLinkBroken      = errors.New("ledger: block prev hash or height mismatch")
 	ErrStateRootMismatch    = errors.New("ledger: independently replayed state/baseline root disagrees with block header")
 	ErrExamRootMismatch     = errors.New("ledger: consensus block header ExamRoot disagrees with local post-cutoff exam")

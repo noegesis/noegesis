@@ -283,6 +283,9 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 }
 
 func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64) (*Block, error) {
+	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, timestampUnix); err != nil {
+		return nil, fmt.Errorf("%w: parent=%d proposed=%d", err, c.Tip().Header.TimestampUnix, timestampUnix)
+	}
 	nextHeight := c.Height() + 1
 	epoch := c.ActiveEpoch.Epoch
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
@@ -595,6 +598,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 	if blk.Header.PrevHash != c.Tip().Hash() {
 		return fmt.Errorf("%w: prev hash mismatch at height %d", ErrChainLinkBroken, expectedHeight)
+	}
+	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
+		return fmt.Errorf("%w: height %d parent=%d got=%d", err, expectedHeight, c.Tip().Header.TimestampUnix, blk.Header.TimestampUnix)
 	}
 	if ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
 		return fmt.Errorf("%w: proposer address mismatch", ErrInvalidBlock)

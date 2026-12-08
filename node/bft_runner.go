@@ -240,6 +240,16 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 					continue
 				}
 				ts := time.Now().Unix()
+				n.mu.RLock()
+				prevTs := n.Chain.Tip().Header.TimestampUnix
+				n.mu.RUnlock()
+				if prevTs > 0 {
+					if ts <= prevTs {
+						ts = prevTs + 1
+					} else if ts > prevTs+ledger.MaxBlockTimestampStepSeconds {
+						ts = prevTs + ledger.MaxBlockTimestampStepSeconds
+					}
+				}
 				blk, err := n.Peer.ProposeBFTBlockOverP2PForRound(curRound, ts, proposeTimeout)
 				if err == nil && blk != nil && blk.QC != nil {
 					fmt.Fprintf(os.Stderr, "[BFT] Finalized height #%d (round=%d) | proposer=%s | votes=%d/%d | tip=%s\n",
