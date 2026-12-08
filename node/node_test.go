@@ -55,6 +55,17 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	dn.BaseTime = 1770000000
+	// Use deterministic, immutable, disjoint train/reality corpora so unrelated edits
+	// to repo markdown docs never shift the devnet 192-byte canary window.
+	var trainBuf, realityBuf strings.Builder
+	for i := 0; i < 12; i++ {
+		trainBuf.WriteString("Noegesis deterministic integer evaluation virtual machine proves intelligence through verifiable compression of unseen reality streams. ")
+		trainBuf.WriteString("Miners commit cryptographic hashes before cutoff height and reveal open weights after post-cutoff exam derivation. ")
+		realityBuf.WriteString("Noegesis deterministic consensus verification scores open weights on unseen reality streams using pure integer arithmetic. ")
+		realityBuf.WriteString("Miners commit cryptographic digests before cutoff height and reveal open weights after exam derivation without floating point drift. ")
+	}
+	dn.TrainCorpus = []byte(trainBuf.String())
+	dn.RealityCorpus = []byte(realityBuf.String())
 	srv := httptest.NewServer(dn.Handler())
 	defer srv.Close()
 
@@ -139,7 +150,7 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	// 5. Verify Gen 2 (External-PyTorch-Bigram) took over the global superintelligence & lowered live prompt bpb!
 	st := getJSON[StatusResponse](t, srv.URL+"/api/status")
 	if st.Generation != 2 || st.BaselineName != "External-PyTorch-Bigram" || !st.ChainVerified {
-		t.Fatalf("unexpected final status: %+v", st)
+		t.Fatalf("unexpected final status: %+v | ep2=%+v | revRes=%+v", st, *dn.Chain.EpochHistory[1], revRes)
 	}
 	inf2 := postJSON(t, srv.URL+"/api/brain/infer", map[string]any{
 		"prompt":     "Noegesis: Proof of Intelligence ",
