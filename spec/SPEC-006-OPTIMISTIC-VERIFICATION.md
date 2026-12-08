@@ -291,14 +291,24 @@ The v0.9 `WeightRoot` hashes each tensor as **one** leaf (`evalvm/brain.go:170`)
 single row cannot be opened. It is replaced:
 
 ```
-ChunkRoot(tensor)  = Merkle over 4 KiB chunks of the tensor's canonical serialization
-                     (header: idx, rows, cols, format; then row-major packed blocks)
+Payload(tensor)    = row-major Values as LE int32 words, no header (byte_len = 4·len(Values))
+Chunk_c            = Payload[c·4096 : min((c+1)·4096, byte_len)]   // final chunk may be short, never padded
+ChunkLeaf(c)       = SHA256("noegesis/v1/wchunk" ‖ be64(c) ‖ Chunk_c)
+ChunkRoot(tensor)  = Merkle over ChunkLeaf(0..⌈byte_len/4096⌉-1)          (SPEC-003 §1.2 tree rules)
 TensorLeaf(idx)    = SHA256("noegesis/v1/tensor" ‖ be32(idx) ‖ be32(rows) ‖ be32(cols)
                             ‖ be8(format) ‖ be64(byte_len) ‖ ChunkRoot)
 WeightRootV2       = Merkle over TensorLeaf(0..n-1)
+format             ∈ {0x01 DENSE_Q16, 0x02 Q8_B32, 0x03 Q4_B32}
 ```
 
-A row opening is the chunks covering that row's byte range, plus their proofs.
+- The header lives only in `TensorLeaf`. The chunk stream is pure payload, so row `r`
+  occupies exactly `[r·RowBytes, (r+1)·RowBytes)`, where `RowBytes = 4·(Values per row)`.
+- A row opening is the chunks covering that byte range, plus their Merkle paths. That is
+  `⌈RowBytes/4096⌉ + 1` chunks at most.
+- Empty tensors (`byte_len = 0`) are invalid.
+- `format` is now explicit. `Brain.Validate` must reject any instruction whose opcode
+  does not match the format of the tensor it reads. For example, `QMATVEC_Q8` may only
+  read `Q8_B32` tensors.
 `WeightRootV2` changes every commitment hash, and it also changes the SPEC-005 Epoch 0
 baseline hashing. **It must land before any public genesis.**
 
