@@ -21,7 +21,9 @@ import (
 	"strings"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
 )
@@ -98,6 +100,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdStake(args[1:], stdout, false)
 	case "unstake":
 		return cmdStake(args[1:], stdout, true)
+	case "bootstrap-commit":
+		return cmdBootstrapCommit(args[1:], stdout)
+	case "commit":
+		return cmdCommit(args[1:], stdout)
+	case "reveal":
+		return cmdReveal(args[1:], stdout)
 	case "sign-p2mr":
 		return cmdSignP2MR(args[1:], stdout)
 	case "verify-p2mr":
@@ -120,10 +128,13 @@ Usage:
   noegesis-wallet balance     [-node http://127.0.0.1:8090] [-wallet wallet.json | -address noe1_<64-hex> | -name Alice]
   noegesis-wallet send        [-node http://127.0.0.1:8090] -wallet wallet.json -to noe1_<64-hex> -amount 10
                               (devnet shortcut: -from Alice -to VerifierBob -amount 10)
-  noegesis-wallet stake       [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
-  noegesis-wallet unstake     [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
-  noegesis-wallet sign-p2mr   [-wallet wallet.json] [-leaf lattice|hash|hybrid] -msg "text" [-out sig.json]
-  noegesis-wallet verify-p2mr -address <noe1_64hex|64-hex> -msg "text" -sig sig.json [-tripwire]`)
+  noegesis-wallet stake            [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
+  noegesis-wallet unstake          [-node http://127.0.0.1:8090] -wallet wallet.json -amount 100
+  noegesis-wallet bootstrap-commit [-node http://127.0.0.1:8090] -wallet wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
+  noegesis-wallet commit           [-node http://127.0.0.1:8090] -wallet wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
+  noegesis-wallet reveal           [-node http://127.0.0.1:8090] -wallet wallet.json -brain model.noe -nonce <64hex> [-json]
+  noegesis-wallet sign-p2mr        [-wallet wallet.json] [-leaf lattice|hash|hybrid] -msg "text" [-out sig.json]
+  noegesis-wallet verify-p2mr      -address <noe1_64hex|64-hex> -msg "text" -sig sig.json [-tripwire]`)
 }
 
 func cmdKeygen(args []string, stdout io.Writer) error {
@@ -264,14 +275,19 @@ func queryAccountState(nodeURL, address string) (liquidNoets, lockedNoets, nonce
 		return 0, 0, 0, fmt.Errorf("balance query failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var res struct {
-		LiquidNoets uint64 `json:"liquid_noets"`
-		LockedNoets uint64 `json:"locked_noets"`
-		Nonce       uint64 `json:"nonce"`
+		LiquidNoets  uint64  `json:"liquid_noets"`
+		LockedNoets  uint64  `json:"locked_noets"`
+		Nonce        uint64  `json:"nonce"`
+		PendingNonce *uint64 `json:"pending_nonce"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil {
 		return 0, 0, 0, err
 	}
-	return res.LiquidNoets, res.LockedNoets, res.Nonce, nil
+	nextNonce := res.Nonce
+	if res.PendingNonce != nil && *res.PendingNonce > nextNonce {
+		nextNonce = *res.PendingNonce
+	}
+	return res.LiquidNoets, res.LockedNoets, nextNonce, nil
 }
 
 func submitSignedTx(nodeURL string, tx *ledger.Tx) (string, error) {
@@ -429,6 +445,333 @@ func cmdStake(args []string, stdout io.Writer, isUnstake bool) error {
 	if !isUnstake {
 		fmt.Fprintf(stdout, "  Next Step : Once included in a finalized block on a -dynamic-bft network, run `noegesis-node -validator-key %s -dynamic-bft ...` to participate in 2/3+ BFT consensus.\n", *walletPath)
 	}
+	return nil
+}
+
+type nodeStatusInfo struct {
+	Epoch               uint64 `json:"epoch"`
+	BootstrapOpen       bool   `json:"bootstrap_open"`
+	BootstrapDifficulty uint8  `json:"bootstrap_difficulty_bits"`
+	TierID              uint32 `json:"tier_id"`
+	MinBondNoets        uint64 `json:"min_bond_noets"`
+}
+
+func queryNodeStatus(nodeURL string) (*nodeStatusInfo, error) {
+	resp, err := http.Get(strings.TrimRight(nodeURL, "/") + "/api/status")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status query failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var st nodeStatusInfo
+	if err := json.Unmarshal(body, &st); err != nil {
+		return nil, err
+	}
+	if st.TierID == 0 {
+		st.TierID = evalvm.TierDesktop.TierID
+	}
+	if st.MinBondNoets == 0 {
+		st.MinBondNoets = protocol.BondFloorNoets
+	}
+	return &st, nil
+}
+
+func tierLimitsForID(tierID uint32) evalvm.TierLimits {
+	switch tierID {
+	case evalvm.TierEdge.TierID:
+		return evalvm.TierEdge
+	case evalvm.TierFlagship.TierID:
+		return evalvm.TierFlagship
+	default:
+		return evalvm.TierDesktop
+	}
+}
+
+func decodeHash32Flag(name, hexStr string) (ncrypto.Hash, error) {
+	var h ncrypto.Hash
+	b, err := hex.DecodeString(strings.TrimSpace(hexStr))
+	if err != nil || len(b) != 32 {
+		return h, fmt.Errorf("%s must be a 64-char hex 32-byte value", name)
+	}
+	copy(h[:], b)
+	return h, nil
+}
+
+func cmdBootstrapCommit(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("bootstrap-commit", flag.ContinueOnError)
+	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
+	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file (mode 0600)")
+	archHex := fs.String("arch-hash", "", "64-hex SHA-256 architecture hash")
+	weightHex := fs.String("weight-root", "", "64-hex SHA-256 weight Merkle root")
+	nonceHex := fs.String("nonce", "", "64-hex blind commitment nonce")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	archHash, err := decodeHash32Flag("-arch-hash", *archHex)
+	if err != nil {
+		return err
+	}
+	weightRoot, err := decodeHash32Flag("-weight-root", *weightHex)
+	if err != nil {
+		return err
+	}
+	nonceHash, err := decodeHash32Flag("-nonce", *nonceHex)
+	if err != nil {
+		return err
+	}
+	_, acc, err := loadWallet(*walletPath)
+	if err != nil {
+		return err
+	}
+	kp := acc.LatticeKey
+	st, err := queryNodeStatus(*nodeURL)
+	if err != nil {
+		return err
+	}
+	if !st.BootstrapOpen {
+		return protocol.ErrFreeSlotsExhausted
+	}
+	_, _, txNonce, err := queryAccountState(*nodeURL, kp.Address.String())
+	if err != nil {
+		return err
+	}
+
+	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  kp.Address,
+		Tier:       st.TierID,
+		Epoch:      st.Epoch,
+		ArchHash:   archHash,
+		WeightRoot: weightRoot,
+		Nonce:      nonceHash,
+	})
+	ticket := protocol.MineGenesisTicket(kp.Address, st.Epoch, st.TierID, commitHash, st.BootstrapDifficulty)
+	sc, err := ncrypto.SignCommitment(kp, st.TierID, st.Epoch, 0, commitHash)
+	if err != nil {
+		return err
+	}
+	tx, err := ledger.NewBootstrapCommitTx(kp, sc, &ticket, 0, txNonce)
+	if err != nil {
+		return err
+	}
+	txID, err := submitSignedTx(*nodeURL, tx)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return json.NewEncoder(stdout).Encode(map[string]any{
+			"tx_id":           txID,
+			"miner_address":   kp.Address.Hex(),
+			"miner_short":     kp.Address.Short(),
+			"commit_hash":     ticket.CommitHash.Hex(),
+			"ticket_hash":     ticket.Hash().Hex(),
+			"pow_nonce":       ticket.PowNonce,
+			"difficulty_bits": st.BootstrapDifficulty,
+		})
+	}
+	fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 TxBootstrapCommit (Epoch %d, 0-NOE Free Slot)\n", st.Epoch)
+	fmt.Fprintf(stdout, "  Miner      : %s\n", kp.Address.String())
+	fmt.Fprintf(stdout, "  Micro-PoW  : %d bits (PowNonce=%d)\n", st.BootstrapDifficulty, ticket.PowNonce)
+	fmt.Fprintf(stdout, "  TxID       : %s\n", txID)
+	return nil
+}
+
+func cmdCommit(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("commit", flag.ContinueOnError)
+	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
+	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file (mode 0600)")
+	archHex := fs.String("arch-hash", "", "64-hex SHA-256 architecture hash")
+	weightHex := fs.String("weight-root", "", "64-hex SHA-256 weight Merkle root")
+	nonceHex := fs.String("nonce", "", "64-hex blind commitment nonce")
+	fee := fs.Uint64("fee", 1000, "Transaction fee in noets")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	archHash, err := decodeHash32Flag("-arch-hash", *archHex)
+	if err != nil {
+		return err
+	}
+	weightRoot, err := decodeHash32Flag("-weight-root", *weightHex)
+	if err != nil {
+		return err
+	}
+	nonceHash, err := decodeHash32Flag("-nonce", *nonceHex)
+	if err != nil {
+		return err
+	}
+	_, acc, err := loadWallet(*walletPath)
+	if err != nil {
+		return err
+	}
+	kp := acc.LatticeKey
+	st, err := queryNodeStatus(*nodeURL)
+	if err != nil {
+		return err
+	}
+	_, _, txNonce, err := queryAccountState(*nodeURL, kp.Address.String())
+	if err != nil {
+		return err
+	}
+
+	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  kp.Address,
+		Tier:       st.TierID,
+		Epoch:      st.Epoch,
+		ArchHash:   archHash,
+		WeightRoot: weightRoot,
+		Nonce:      nonceHash,
+	})
+	sc, err := ncrypto.SignCommitment(kp, st.TierID, st.Epoch, st.MinBondNoets, commitHash)
+	if err != nil {
+		return err
+	}
+	tx, err := ledger.NewCommitTx(kp, sc, *fee, txNonce)
+	if err != nil {
+		return err
+	}
+	txID, err := submitSignedTx(*nodeURL, tx)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return json.NewEncoder(stdout).Encode(map[string]any{
+			"tx_id":         txID,
+			"miner_address": kp.Address.Hex(),
+			"miner_short":   kp.Address.Short(),
+			"commit_hash":   commitHash.Hex(),
+		})
+	}
+	fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 TxCommit (Epoch %d)\n", st.Epoch)
+	fmt.Fprintf(stdout, "  Miner : %s\n", kp.Address.String())
+	fmt.Fprintf(stdout, "  TxID  : %s\n", txID)
+	return nil
+}
+
+func cmdReveal(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("reveal", flag.ContinueOnError)
+	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
+	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file (mode 0600)")
+	brainPath := fs.String("brain", "", "Path to compiled .noe brain file")
+	nonceHex := fs.String("nonce", "", "64-hex blind commitment nonce")
+	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (auto-0 for 0-NOE free-slot reveals)")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*brainPath) == "" {
+		return errors.New("specify -brain <model.noe>")
+	}
+	nonceHash, err := decodeHash32Flag("-nonce", *nonceHex)
+	if err != nil {
+		return err
+	}
+	brainRaw, err := os.ReadFile(*brainPath)
+	if err != nil {
+		return err
+	}
+	brain, err := miner.DecodeBrain(brainRaw)
+	if err != nil {
+		return fmt.Errorf("decode .noe brain: %w", err)
+	}
+	_, acc, err := loadWallet(*walletPath)
+	if err != nil {
+		return err
+	}
+	kp := acc.LatticeKey
+	st, err := queryNodeStatus(*nodeURL)
+	if err != nil {
+		return err
+	}
+
+	examResp, err := http.Get(strings.TrimRight(*nodeURL, "/") + "/api/exam/current")
+	if err != nil {
+		return err
+	}
+	defer examResp.Body.Close()
+	examBody, _ := io.ReadAll(examResp.Body)
+	if examResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("exam query failed (%d): %s", examResp.StatusCode, strings.TrimSpace(string(examBody)))
+	}
+	var examDTO struct {
+		Epoch        uint64 `json:"epoch"`
+		Available    bool   `json:"available"`
+		CanaryBase64 string `json:"canary_base64"`
+		FullBase64   string `json:"full_base64"`
+	}
+	if err := json.Unmarshal(examBody, &examDTO); err != nil {
+		return err
+	}
+	if !examDTO.Available {
+		return fmt.Errorf("epoch %d post-cutoff exam is not available yet (awaiting H_exam+1)", st.Epoch)
+	}
+	canaryRaw, err := base64.StdEncoding.DecodeString(examDTO.CanaryBase64)
+	if err != nil {
+		return fmt.Errorf("decode canary exam: %w", err)
+	}
+	fullRaw, err := base64.StdEncoding.DecodeString(examDTO.FullBase64)
+	if err != nil {
+		return fmt.Errorf("decode full exam: %w", err)
+	}
+	bytesToTokens := func(raw []byte) []uint32 {
+		toks := make([]uint32, len(raw))
+		for i, b := range raw {
+			toks[i] = uint32(b)
+		}
+		return toks
+	}
+	canaryExam := &evalvm.Exam{Name: fmt.Sprintf("epoch-%d-canary", examDTO.Epoch), Tokens: bytesToTokens(canaryRaw)}
+	fullExam := &evalvm.Exam{Name: fmt.Sprintf("epoch-%d-full", examDTO.Epoch), Tokens: bytesToTokens(fullRaw)}
+
+	limits := tierLimitsForID(st.TierID)
+	cRes, err := evalvm.Evaluate(brain, canaryExam, limits)
+	if err != nil {
+		return fmt.Errorf("local SPEC-001 canary evaluation failed: %w", err)
+	}
+	fRes, err := evalvm.Evaluate(brain, fullExam, limits)
+	if err != nil {
+		return fmt.Errorf("local SPEC-001 full evaluation failed: %w", err)
+	}
+
+	liquidNoets, _, txNonce, err := queryAccountState(*nodeURL, kp.Address.String())
+	if err != nil {
+		return err
+	}
+	txFee := *fee
+	if liquidNoets < txFee {
+		txFee = 0
+	}
+
+	rev, err := protocol.SignReveal(kp, st.TierID, st.Epoch, brain, nonceHash, cRes.LossInt64, fRes.LossInt64, fRes.TraceRoot, fRes.StepCheckpoints)
+	if err != nil {
+		return err
+	}
+	tx, err := ledger.NewRevealTx(kp, rev, txFee, txNonce)
+	if err != nil {
+		return err
+	}
+	txID, err := submitSignedTx(*nodeURL, tx)
+	if err != nil {
+		return err
+	}
+	bpb := miner.MicroNatsToBitsPerByte(fRes.LossInt64)
+	if *jsonOut {
+		return json.NewEncoder(stdout).Encode(map[string]any{
+			"tx_id":             txID,
+			"miner_address":     kp.Address.Hex(),
+			"miner_short":       kp.Address.Short(),
+			"canary_loss_int64": cRes.LossInt64,
+			"full_loss_int64":   fRes.LossInt64,
+			"bits_per_byte":     bpb,
+		})
+	}
+	fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 TxReveal (Epoch %d)\n", st.Epoch)
+	fmt.Fprintf(stdout, "  Miner : %s\n", kp.Address.String())
+	fmt.Fprintf(stdout, "  Loss  : %d micro-nats (%.3f bpb)\n", fRes.LossInt64, bpb)
+	fmt.Fprintf(stdout, "  TxID  : %s\n", txID)
 	return nil
 }
 

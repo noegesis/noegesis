@@ -103,24 +103,66 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		}
 	}
 
-	// 3b. P0-1: bootstrap_commit without miner_seed_hex signs directly with local node persisted ML-DSA-65 identity.
+	// 3b. AGENTS.md §2.8: custodial HTTP signing endpoints MUST return 403 on testnet;
+	// client-signed TxBootstrapCommit via POST /api/tx/submit succeeds with zero keys over HTTP.
 	bcBody, _ := json.Marshal(map[string]any{
-		"arch_hash":   strings.Repeat("11", 32),
-		"weight_root": strings.Repeat("22", 32),
-		"nonce_hex":   strings.Repeat("33", 32),
+		"use_node_identity": true,
+		"arch_hash":         strings.Repeat("11", 32),
+		"weight_root":       strings.Repeat("22", 32),
+		"nonce_hex":         strings.Repeat("33", 32),
 	})
 	bcResp, err := http.Post(srv.URL+"/api/miner/bootstrap_commit", "application/json", bytes.NewReader(bcBody))
 	if err != nil {
 		t.Fatalf("POST /api/miner/bootstrap_commit: %v", err)
 	}
-	var bcOut map[string]any
-	_ = json.NewDecoder(bcResp.Body).Decode(&bcOut)
 	bcResp.Body.Close()
-	if bcResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on node-identity bootstrap_commit, got %d (%+v)", bcResp.StatusCode, bcOut)
+	if bcResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 rejecting custodial POST /api/miner/bootstrap_commit, got %d", bcResp.StatusCode)
 	}
-	if bcOut["miner_address"] != firstHex || bcOut["miner_short"] != n1.Identity.LatticeKey.Address.Short() {
-		t.Fatalf("expected bootstrap_commit to sign with node identity %s (%s), got %+v", firstAddr, firstHex, bcOut)
+	// Now sign TxBootstrapCommit locally with the persisted identity key and submit via POST /api/tx/submit.
+	var archH, weightR, nonceH ncrypto.Hash
+	for i := range archH {
+		archH[i] = 0x11
+		weightR[i] = 0x22
+		nonceH[i] = 0x33
+	}
+	kp := n1.Identity.LatticeKey
+	commitH := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  kp.Address,
+		Tier:       st.TierID,
+		Epoch:      st.Epoch,
+		ArchHash:   archH,
+		WeightRoot: weightR,
+		Nonce:      nonceH,
+	})
+	ticket := protocol.MineGenesisTicket(kp.Address, st.Epoch, st.TierID, commitH, st.BootstrapDifficulty)
+	sc, err := ncrypto.SignCommitment(kp, st.TierID, st.Epoch, 0, commitH)
+	if err != nil {
+		t.Fatalf("sign commitment: %v", err)
+	}
+	bootTx, err := ledger.NewBootstrapCommitTx(kp, sc, &ticket, 0, 0)
+	if err != nil {
+		t.Fatalf("new bootstrap tx: %v", err)
+	}
+	rawBootTx, err := p2p.EncodeTx(bootTx)
+	if err != nil {
+		t.Fatalf("encode bootstrap tx: %v", err)
+	}
+	subBootBody, _ := json.Marshal(map[string]string{
+		"tx_base64": base64.StdEncoding.EncodeToString(rawBootTx),
+	})
+	subBootResp, err := http.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(subBootBody))
+	if err != nil {
+		t.Fatalf("POST /api/tx/submit (bootstrap): %v", err)
+	}
+	var subBootOut map[string]any
+	_ = json.NewDecoder(subBootResp.Body).Decode(&subBootOut)
+	subBootResp.Body.Close()
+	if subBootResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on client-signed TxBootstrapCommit via /api/tx/submit, got %d (%+v)", subBootResp.StatusCode, subBootOut)
+	}
+	if subBootOut["sender"] != firstAddr {
+		t.Fatalf("expected sender %s, got %+v", firstAddr, subBootOut)
 	}
 	if len(firstAddr) != 69 || !strings.HasPrefix(firstAddr, "noe1_") {
 		t.Fatalf("expected canonical full noe1_<64-hex> address (len=69), got %q (len=%d)", firstAddr, len(firstAddr))

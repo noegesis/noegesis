@@ -493,18 +493,20 @@ def run_cli():
     ap = argparse.ArgumentParser(description="Noegesis Autonomous Multi-Generation RSI Miner Agent")
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Live Noegesis node URL")
     ap.add_argument("--miner", default="", help="Devnet named account (default PyTorchMiner on devnet; ignored on testnet/mainnet)")
-    ap.add_argument("--miner-seed-hex", default="", help="Optional 64-char hex ML-DSA-65 miner seed (defaults to local node persisted identity on testnet/mainnet)")
+    ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on testnet/mainnet)")
+    ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
     ap.add_argument("--bootstrap", action="store_true", help="Enable 0-NOE free-entry micro-PoW commit (auto-enabled on testnet/mainnet)")
     ap.add_argument("--train", default="WHITEPAPER.md,README.md", help="Comma-separated off-chain corpora")
     ap.add_argument("--rounds", type=int, default=3, help="Number of autonomous RSI epochs to run")
     ap.add_argument("--max-train-bytes", type=int, default=14000, help="Max off-chain bytes per SGD round for fast pure-Python runs")
     ap.add_argument("--min-val-gain", type=float, default=0.02, help="Minimum held-out bpb gain before risking NOE bond")
+    ap.add_argument("--wait-timeout", type=float, default=20.0, help="Seconds to wait for BFT blocks to advance before failing")
     ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
     args = ap.parse_args()
 
     base_url = args.node.rstrip("/")
     init_st = sdk.http_json("GET", f"{base_url}/api/status")
-    identity = sdk.resolve_miner_identity(base_url, init_st, args.miner, args.miner_seed_hex, args.bootstrap)
+    identity = sdk.resolve_miner_identity(base_url, init_st, args.miner, args.wallet, args.wallet_bin, args.bootstrap)
 
     corpus = bytearray()
     for path in [p.strip() for p in args.train.split(",") if p.strip()]:
@@ -525,8 +527,8 @@ def run_cli():
         account_name=identity.get("miner_name", ""),
     )
     print(f"=== Noegesis Autonomous RSI Agent [{identity['label']}] | Network: {init_st.get('network','devnet')} ({init_st.get('network_id','')}) | Starting Balance: {start_bal:.4f} NOE ===")
-    if identity["kind"] in ("node_identity", "seed"):
-        print("    Mode: Zero-Premine / Persisted Identity (0-NOE free-entry micro-PoW -> auto-switch to NOE bond once minted)")
+    if identity["kind"] == "wallet":
+        print("    Mode: Client-Signed ML-DSA-65 Wallet (0-NOE free-entry micro-PoW -> auto-switch to NOE bond once minted; zero keys over HTTP)")
     if init_st.get("isolated"):
         print(f"[WARNING] {init_st.get('sync_warning')}", file=sys.stderr)
     print(f"    Local split: train={len(train_bytes)} B | local-val={len(val_bytes)} B (post-cutoff exam remains unseen!)")
@@ -566,17 +568,16 @@ def run_cli():
 
         sdk.maybe_auto_advance(base_url, st, args.auto_advance, st["h_exam"] + 1 - st["height"])
 
-        # Stage 3: Check H_exam+1 availability before Reveal
-        exam = sdk.http_json("GET", f"{base_url}/api/exam/current")
-        if not exam.get("available"):
-            print(f"    [Awaiting H_exam+1] Commitment queued for Epoch {st['epoch']} (height #{st['h_exam'] + 1}). Re-run on devnet with --auto-advance or wait for BFT peers.")
-            break
+        # Stage 3: Wait for H_exam+1 availability before Reveal (fails non-zero if chain is stalled)
+        sdk.wait_for_exam_available(base_url, st["epoch"], st["h_exam"] + 1, wait_seconds=args.wait_timeout)
 
         rev = sdk.submit_reveal(base_url, identity, noe_bytes, nonce_hex)
 
-        if args.auto_advance:
+        if args.auto_advance and st.get("network") == "devnet":
             st2 = sdk.http_json("GET", f"{base_url}/api/status")
             sdk.maybe_auto_advance(base_url, st2, args.auto_advance, st2["h_final"] - st2["height"])
+        elif st.get("network") != "devnet":
+            sdk.wait_for_epoch_finalize(base_url, st["epoch"], st["h_final"], wait_seconds=args.wait_timeout)
 
         st_after = sdk.http_json("GET", f"{base_url}/api/status")
         stor = sdk.http_json("GET", f"{base_url}/api/storage/stats")

@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/node"
 	"github.com/noegesis/noegesis/protocol"
 )
@@ -120,5 +124,113 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	}
 	if dn.Chain.Validators == nil || len(dn.Chain.Validators.Validators) != 1 || dn.Chain.Validators.Validators[0].Address != acc.LatticeKey.Address {
 		t.Fatalf("expected local wallet to activate in dynamic BFT committee after stake")
+	}
+}
+
+func TestWalletCLIZeroPremineMiningEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	wPath := filepath.Join(dir, "miner-wallet.json")
+	brainPath := filepath.Join(dir, "gen1.noe")
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"keygen", "-out", wPath, "-hash-height", "2"}, &out, &errBuf); err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	_, acc, err := loadWallet(wPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tn, err := node.NewDevnetNodeWithConfig(node.Config{
+		Network: node.NetworkTestnet,
+		DataDir: filepath.Join(dir, "node-data"),
+	})
+	if err != nil {
+		t.Fatalf("init testnet: %v", err)
+	}
+	defer tn.Close()
+	tn.BaseTime = 1770000000
+
+	srv := httptest.NewServer(tn.Handler())
+	defer srv.Close()
+
+	brain := miner.TrainByteUnigram("WalletCLI-Gen1", tn.TrainCorpus, 1.0)
+	brainNOE, err := miner.EncodeBrain(brain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brainPath, brainNOE, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonce := ncrypto.DomainHash("wallet-cli-nonce", []byte("ep1"))
+
+	// 1. Client-signed 0-NOE bootstrap-commit via POST /api/tx/submit
+	out.Reset()
+	if err := run([]string{
+		"bootstrap-commit",
+		"-node", srv.URL,
+		"-wallet", wPath,
+		"-arch-hash", brain.ArchHash().Hex(),
+		"-weight-root", brain.WeightRoot().Hex(),
+		"-nonce", nonce.Hex(),
+		"-json",
+	}, &out, &errBuf); err != nil {
+		t.Fatalf("bootstrap-commit failed: %v", err)
+	}
+	var bootRes map[string]any
+	if err := json.Unmarshal(out.Bytes(), &bootRes); err != nil {
+		t.Fatalf("unmarshal bootstrap-commit JSON: %v (%s)", err, out.String())
+	}
+	if bootRes["miner_address"] != acc.LatticeKey.Address.Hex() {
+		t.Fatalf("unexpected miner_address: %+v", bootRes)
+	}
+
+	// 2. Advance to H_exam+1 (6 blocks)
+	if _, err := tn.ProduceBlocks(6); err != nil {
+		t.Fatalf("produce blocks 1..6: %v", err)
+	}
+
+	// 3. Client-signed local SPEC-001 eval + reveal via POST /api/tx/submit
+	out.Reset()
+	if err := run([]string{
+		"reveal",
+		"-node", srv.URL,
+		"-wallet", wPath,
+		"-brain", brainPath,
+		"-nonce", nonce.Hex(),
+		"-json",
+	}, &out, &errBuf); err != nil {
+		t.Fatalf("reveal failed: %v", err)
+	}
+	var revRes map[string]any
+	if err := json.Unmarshal(out.Bytes(), &revRes); err != nil {
+		t.Fatalf("unmarshal reveal JSON: %v (%s)", err, out.String())
+	}
+	if revRes["bits_per_byte"].(float64) >= 8.0 {
+		t.Fatalf("expected improved bpb < 8.0, got %+v", revRes)
+	}
+
+	// 4. Finalize Epoch 1 (blocks 7..10) -> NOE minted to local client wallet!
+	if _, err := tn.ProduceBlocks(4); err != nil {
+		t.Fatalf("produce blocks 7..10: %v", err)
+	}
+	bal := tn.Chain.Ledger.Balances[acc.LatticeKey.Address]
+	if bal == 0 {
+		t.Fatalf("expected wallet to receive minted NOE after Epoch 1, got 0")
+	}
+
+	// 5. Epoch 2: Client-signed NOE-bonded `commit` via POST /api/tx/submit
+	nonce2 := ncrypto.DomainHash("wallet-cli-nonce", []byte("ep2"))
+	out.Reset()
+	if err := run([]string{
+		"commit",
+		"-node", srv.URL,
+		"-wallet", wPath,
+		"-arch-hash", brain.ArchHash().Hex(),
+		"-weight-root", brain.WeightRoot().Hex(),
+		"-nonce", nonce2.Hex(),
+		"-json",
+	}, &out, &errBuf); err != nil {
+		t.Fatalf("epoch 2 commit failed: %v", err)
 	}
 }

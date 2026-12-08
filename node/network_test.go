@@ -11,7 +11,11 @@ import (
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func TestZeroPremineTestnetAndMainnet(t *testing.T) {
@@ -135,7 +139,7 @@ func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/status", nil)
 		follower.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /api/status returned %d", rec.Code)
@@ -189,14 +193,23 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	postJSON := func(n *DevnetNode, path string, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090"+path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		n.Handler().ServeHTTP(rec, req)
 		return rec
 	}
+	submitClientSigned := func(n *DevnetNode, tx *ledger.Tx) *httptest.ResponseRecorder {
+		raw, err := p2p.EncodeTx(tx)
+		if err != nil {
+			t.Fatalf("encode tx: %v", err)
+		}
+		return postJSON(n, "/api/tx/submit", map[string]string{
+			"tx_base64": base64.StdEncoding.EncodeToString(raw),
+		})
+	}
 	getStatus := func(n *DevnetNode) StatusResponse {
 		rec := httptest.NewRecorder()
-		n.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+		n.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/status", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /api/status failed: %d %s", rec.Code, rec.Body.String())
 		}
@@ -225,15 +238,27 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	}
 	nonce := ncrypto.DomainHash("test-nonce", []byte("epoch1-user1"))
 
-	// 3. Submit blind commit with 0 NOE via POST /api/miner/bootstrap_commit
-	recCommit := postJSON(nodeA, "/api/miner/bootstrap_commit", map[string]any{
-		"miner_seed_hex": user1Seed.Hex(),
-		"arch_hash":      brain.ArchHash().Hex(),
-		"weight_root":    brain.WeightRoot().Hex(),
-		"nonce_hex":      nonce.Hex(),
+	// 3. Sign blind TxBootstrapCommit locally (0 NOE, zero keys over HTTP) and submit via POST /api/tx/submit
+	commitHash1 := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  user1KP.Address,
+		Tier:       st0.TierID,
+		Epoch:      st0.Epoch,
+		ArchHash:   brain.ArchHash(),
+		WeightRoot: brain.WeightRoot(),
+		Nonce:      nonce,
 	})
+	ticket1 := protocol.MineGenesisTicket(user1KP.Address, st0.Epoch, st0.TierID, commitHash1, st0.BootstrapDifficulty)
+	sc1, err := ncrypto.SignCommitment(user1KP, st0.TierID, st0.Epoch, 0, commitHash1)
+	if err != nil {
+		t.Fatalf("sign bootstrap commit: %v", err)
+	}
+	txBoot1, err := ledger.NewBootstrapCommitTx(user1KP, sc1, &ticket1, 0, 0)
+	if err != nil {
+		t.Fatalf("new bootstrap commit tx: %v", err)
+	}
+	recCommit := submitClientSigned(nodeA, txBoot1)
 	if recCommit.Code != http.StatusOK {
-		t.Fatalf("bootstrap_commit failed: %d %s", recCommit.Code, recCommit.Body.String())
+		t.Fatalf("client-signed bootstrap commit failed: %d %s", recCommit.Code, recCommit.Body.String())
 	}
 
 	// 4. Advance through H_commit (3), H_exam (5), and H_exam+1 (6, which embeds ExamPayload)
@@ -241,15 +266,28 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 		t.Fatalf("produce blocks 1..6: %v", err)
 	}
 
-	// 5. Reveal with 0 NOE via POST /api/miner/reveal
-	recReveal := postJSON(nodeA, "/api/miner/reveal", map[string]any{
-		"miner_seed_hex": user1Seed.Hex(),
-		"brain_base64":   base64.StdEncoding.EncodeToString(brainNOE),
-		"nonce_hex":      nonce.Hex(),
-	})
-	if recReveal.Code != http.StatusOK {
-		t.Fatalf("reveal failed: %d %s", recReveal.Code, recReveal.Body.String())
+	// 5. Evaluate post-cutoff exam locally & submit client-signed TxReveal via POST /api/tx/submit
+	cRes, err := evalvm.Evaluate(brain, nodeA.CanaryExams[st0.Epoch], nodeA.Chain.Policy.Tier)
+	if err != nil {
+		t.Fatalf("local canary eval: %v", err)
 	}
+	fRes, err := evalvm.Evaluate(brain, nodeA.FullExams[st0.Epoch], nodeA.Chain.Policy.Tier)
+	if err != nil {
+		t.Fatalf("local full eval: %v", err)
+	}
+	rev1, err := protocol.SignReveal(user1KP, st0.TierID, st0.Epoch, brain, nonce, cRes.LossInt64, fRes.LossInt64, fRes.TraceRoot, fRes.StepCheckpoints)
+	if err != nil {
+		t.Fatalf("sign reveal: %v", err)
+	}
+	txRev1, err := ledger.NewRevealTx(user1KP, rev1, 0, 1)
+	if err != nil {
+		t.Fatalf("new reveal tx: %v", err)
+	}
+	recReveal := submitClientSigned(nodeA, txRev1)
+	if recReveal.Code != http.StatusOK {
+		t.Fatalf("client-signed reveal failed: %d %s", recReveal.Code, recReveal.Body.String())
+	}
+	_ = brainNOE
 
 	// 6. Finalize Epoch 1 through H_final (10) -> Ratchet & Mint first NOE!
 	if _, err := nodeA.ProduceBlocks(4); err != nil {
@@ -270,27 +308,54 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 		t.Fatalf("expected User #1 to receive minted NOE, got 0")
 	}
 
-	// 7. Verify a brand-new 0-NOE User #2 can STILL enter Epoch 2 via adaptive free-entry slot!
+	// 7. Verify a brand-new 0-NOE User #2 can STILL enter Epoch 2 via client-signed adaptive free-entry slot!
 	user2Seed := ncrypto.DomainHash("test-zero-premine-user2", []byte("epoch2-newcomer"))
+	user2KP, err := ncrypto.KeyPairFromSeed(user2Seed)
+	if err != nil {
+		t.Fatalf("keygen user2: %v", err)
+	}
 	nonce2 := ncrypto.DomainHash("test-nonce", []byte("epoch2-user2"))
-	recFreeEp2 := postJSON(nodeA, "/api/miner/bootstrap_commit", map[string]any{
-		"miner_seed_hex": user2Seed.Hex(),
-		"arch_hash":      brain.ArchHash().Hex(),
-		"weight_root":    brain.WeightRoot().Hex(),
-		"nonce_hex":      nonce2.Hex(),
+	commitHash2 := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  user2KP.Address,
+		Tier:       st1.TierID,
+		Epoch:      st1.Epoch,
+		ArchHash:   brain.ArchHash(),
+		WeightRoot: brain.WeightRoot(),
+		Nonce:      nonce2,
 	})
+	ticket2 := protocol.MineGenesisTicket(user2KP.Address, st1.Epoch, st1.TierID, commitHash2, st1.BootstrapDifficulty)
+	sc2, err := ncrypto.SignCommitment(user2KP, st1.TierID, st1.Epoch, 0, commitHash2)
+	if err != nil {
+		t.Fatalf("sign user2 bootstrap commit: %v", err)
+	}
+	txBoot2, err := ledger.NewBootstrapCommitTx(user2KP, sc2, &ticket2, 0, 0)
+	if err != nil {
+		t.Fatalf("new user2 bootstrap tx: %v", err)
+	}
+	recFreeEp2 := submitClientSigned(nodeA, txBoot2)
 	if recFreeEp2.Code != http.StatusOK {
 		t.Fatalf("expected 0-NOE User #2 to enter Epoch 2 free slot, got %d %s", recFreeEp2.Code, recFreeEp2.Body.String())
 	}
 
-	// 8. Verify User #1 can also commit in Epoch 2 using standard NOE bond (zero PoW)!
+	// 8. Verify User #1 can also commit in Epoch 2 using standard NOE bond (client-signed TxCommit, zero PoW)!
 	nonce1Ep2 := ncrypto.DomainHash("test-nonce", []byte("epoch2-user1"))
-	recStdCommit := postJSON(nodeA, "/api/miner/commit", map[string]any{
-		"miner_seed_hex": user1Seed.Hex(),
-		"arch_hash":      brain.ArchHash().Hex(),
-		"weight_root":    brain.WeightRoot().Hex(),
-		"nonce_hex":      nonce1Ep2.Hex(),
+	commitHash1Ep2 := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  user1KP.Address,
+		Tier:       st1.TierID,
+		Epoch:      st1.Epoch,
+		ArchHash:   brain.ArchHash(),
+		WeightRoot: brain.WeightRoot(),
+		Nonce:      nonce1Ep2,
 	})
+	sc1Ep2, err := ncrypto.SignCommitment(user1KP, st1.TierID, st1.Epoch, st1.MinBondNoets, commitHash1Ep2)
+	if err != nil {
+		t.Fatalf("sign user1 std commit: %v", err)
+	}
+	txStd1, err := ledger.NewCommitTx(user1KP, sc1Ep2, DefaultBaseFee, 2)
+	if err != nil {
+		t.Fatalf("new user1 std commit tx: %v", err)
+	}
+	recStdCommit := submitClientSigned(nodeA, txStd1)
 	if recStdCommit.Code != http.StatusOK {
 		t.Fatalf("standard NOE-bonded commit in Epoch 2 failed: %d %s", recStdCommit.Code, recStdCommit.Body.String())
 	}

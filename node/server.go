@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
@@ -26,7 +30,10 @@ type StatusResponse struct {
 	BootstrapOpen       bool               `json:"bootstrap_open"`
 	BootstrapDifficulty uint8              `json:"bootstrap_difficulty_bits"`
 	FreeSlotsUsed       int                `json:"free_slots_used"`
+	PendingFreeSlots    int                `json:"pending_free_slots"`
 	FreeSlotsMax        int                `json:"free_slots_max"`
+	TierID              uint32             `json:"tier_id"`
+	MinBondNoets        uint64             `json:"min_bond_noets"`
 	GenesisHash         string             `json:"genesis_hash"`
 	GenesisAnchor       string             `json:"genesis_anchor,omitempty"`
 	CorpusRoot          string             `json:"corpus_root"`
@@ -143,21 +150,114 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /synapse/pulse", n.handleSynapsePulse)
 	mux.HandleFunc("GET /synapse/stream", n.handleSynapseStream)
 
-	// Guard all HTTP request bodies against unbounded OOM streaming attacks (8 MiB cap)
-	// and enable clean CORS for browser/mobile clients connecting to their own local node.
+	// HTTP security middleware (AGENTS.md §2.8):
+	// 1. Validate Host header against loopback / configured allowlist (stops DNS rebinding).
+	// 2. Disable wildcard CORS (*) by default; reject disallowed cross-origin OPTIONS/POST.
+	// 3. Require Content-Type: application/json on ALL state-changing POST requests
+	//    (blocks HTML <form> / text/plain simple-request CSRF).
+	// 4. Cap request body size at 8 MiB against OOM streaming attacks.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
+		if !n.isAllowedHost(r.Host) {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("disallowed Host header %q (DNS rebinding guard; pass -allowed-hosts to permit additional hostnames)", r.Host))
 			return
 		}
+
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		sameOrigin := origin != "" && isSameOrigin(origin, r.Host)
+		allowedCORS := origin != "" && n.isAllowedCORSOrigin(origin)
+
+		if r.Method == http.MethodOptions {
+			if origin != "" && (sameOrigin || allowedCORS) {
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			writeErr(w, http.StatusForbidden, errors.New("cross-origin preflight rejected (CORS disabled by default; pass explicit -cors-origin allowlist if needed)"))
+			return
+		}
+
+		if origin != "" {
+			if allowedCORS {
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+			} else if !sameOrigin {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					writeErr(w, http.StatusForbidden, fmt.Errorf("cross-origin %s from Origin %q rejected (CORS disabled by default; pass explicit -cors-origin allowlist if needed)", r.Method, origin))
+					return
+				}
+			}
+		}
+
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
+			ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+			mediaType, _, err := mime.ParseMediaType(ct)
+			if err != nil || !strings.EqualFold(mediaType, "application/json") {
+				writeErr(w, http.StatusUnsupportedMediaType, errors.New("state-changing requests require Content-Type: application/json"))
+				return
+			}
+		}
+
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func extractHostName(hostport string) string {
+	h := strings.TrimSpace(hostport)
+	if h == "" {
+		return ""
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	} else {
+		h = strings.TrimPrefix(h, "[")
+		h = strings.TrimSuffix(h, "]")
+	}
+	return strings.TrimSuffix(strings.ToLower(h), ".")
+}
+
+func (n *DevnetNode) isAllowedHost(reqHost string) bool {
+	h := extractHostName(reqHost)
+	if h == "" {
+		return false
+	}
+	switch h {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	for _, entry := range n.AllowedHosts {
+		if ah := extractHostName(entry); ah != "" && ah != "0.0.0.0" && ah != "::" && h == ah {
+			return true
+		}
+	}
+	return false
+}
+
+func isSameOrigin(origin, reqHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, reqHost)
+}
+
+func (n *DevnetNode) isAllowedCORSOrigin(origin string) bool {
+	for _, allowed := range n.CORSOrigins {
+		a := strings.TrimRight(strings.TrimSpace(allowed), "/")
+		// AGENTS.md §2.8: wildcard CORS is strictly forbidden.
+		if a == "" || a == "*" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimRight(origin, "/"), a) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -172,7 +272,7 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 
 func (n *DevnetNode) requireDevnetOnly(w http.ResponseWriter, endpoint string) bool {
 	if n.Network.Mode != NetworkDevnet {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("%s is restricted to -network devnet (current network: %s); on zero-premine networks blocks finalize strictly via BFT consensus and transactions require real ML-DSA-65 keys", endpoint, n.Network.Mode))
+		writeErr(w, http.StatusForbidden, fmt.Errorf("%s is restricted to -network devnet (current network: %s); sign transactions locally with noegesis-wallet and broadcast via POST /api/tx/submit", endpoint, n.Network.Mode))
 		return false
 	}
 	return true
@@ -213,6 +313,24 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	reqBits, remSlots, _ := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(n.Chain.BootstrapDifficultyBits)
+	pendingFree := 0
+	for _, tx := range n.Chain.Mempool {
+		if tx.Type == ledger.TxBootstrapCommit {
+			pendingFree++
+		}
+	}
+	if pendingFree > 0 && remSlots > 0 {
+		if pendingFree >= remSlots {
+			remSlots = 0
+		} else {
+			remSlots -= pendingFree
+			if int(reqBits)+pendingFree > 255 {
+				reqBits = 255
+			} else {
+				reqBits += uint8(pendingFree)
+			}
+		}
+	}
 	peers := n.PeerCount()
 	isolated, syncWarn := n.isolationStatusLocked(peers)
 	var nodeAddr, nodeAddrHex string
@@ -227,7 +345,10 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		BootstrapOpen:       remSlots > 0,
 		BootstrapDifficulty: reqBits,
 		FreeSlotsUsed:       n.Chain.ActiveEpoch.FreeSlotsUsed,
+		PendingFreeSlots:    pendingFree,
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
+		TierID:              n.Chain.Policy.Tier.TierID,
+		MinBondNoets:        n.Chain.Policy.MinBondNoets,
 		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
 		GenesisAnchor:       n.GenesisAnchor,
 		CorpusRoot:          n.CorpusRoot.Hex(),
@@ -443,6 +564,7 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 		"liquid_noets":   liquid,
 		"locked_noets":   locked,
 		"nonce":          n.Chain.NextNonce(addr),
+		"pending_nonce":  n.nextMempoolNonce(addr),
 		"height":         n.Chain.Height(),
 		"tip_hash":       n.Chain.Tip().Hash().Hex(),
 		"chain_verified": n.Chain.VerifyChain() == nil,
@@ -702,18 +824,24 @@ func decodeHash32(hexStr string) (ncrypto.Hash, error) {
 	return h, nil
 }
 
-// handleMinerCommit accepts a blind commitment from any external miner (Python/PyTorch/Go/Rust).
+// handleMinerCommit accepts a devnet-only named-account blind commitment.
+// Per AGENTS.md §2.8, private keys (miner_seed_hex) and custodial node-identity
+// signing (use_node_identity) are strictly rejected over HTTP; on testnet/mainnet
+// miners sign locally with `noegesis-wallet commit` and broadcast via POST /api/tx/submit.
 func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Miner           string `json:"miner"`
-		MinerSeedHex    string `json:"miner_seed_hex"`
-		UseNodeIdentity bool   `json:"use_node_identity"`
-		ArchHash        string `json:"arch_hash"`
-		WeightRoot      string `json:"weight_root"`
-		NonceHex        string `json:"nonce_hex"`
+	if !n.requireDevnetOnly(w, "POST /api/miner/commit") {
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	var req struct {
+		Miner      string `json:"miner"`
+		ArchHash   string `json:"arch_hash"`
+		WeightRoot string `json:"weight_root"`
+		NonceHex   string `json:"nonce_hex"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid commit payload (note: miner_seed_hex and use_node_identity are forbidden over HTTP; use noegesis-wallet + POST /api/tx/submit): %w", err))
 		return
 	}
 	archHash, err := decodeHash32(req.ArchHash)
@@ -732,58 +860,18 @@ func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var (
-		txID       ncrypto.Hash
-		minerAddr  string
-		minerShort string
-	)
-	if req.MinerSeedHex != "" {
-		seed, err := decodeHash32(req.MinerSeedHex)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
-			return
-		}
-		kp, err := ncrypto.KeyPairFromSeed(seed)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		txID, err = n.SubmitExternalCommitWithKey(kp, archHash, weightRoot, nonceHash)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		minerAddr = kp.Address.Hex()
-		minerShort = kp.Address.Short()
-	} else if req.UseNodeIdentity || (req.Miner == "" && n.Network.ZeroPremine) {
-		if n.Identity == nil || n.Identity.LatticeKey == nil {
-			writeErr(w, http.StatusBadRequest, errors.New("local node ML-DSA-65 identity unavailable"))
-			return
-		}
-		kp := n.Identity.LatticeKey
-		txID, err = n.SubmitExternalCommitWithKey(kp, archHash, weightRoot, nonceHash)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		minerAddr = kp.Address.Hex()
-		minerShort = kp.Address.Short()
-	} else if n.Network.ZeroPremine {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("devnet named account %q does not exist on zero-premine %s; omit miner (or set use_node_identity=true) to sign with this node's ML-DSA-65 identity, or use POST /api/miner/bootstrap_commit for 0-NOE free slots", req.Miner, n.Network.Mode))
+	if req.Miner == "" {
+		req.Miner = "PyTorchMiner"
+	}
+	txID, err := n.SubmitExternalCommit(req.Miner, archHash, weightRoot, nonceHash)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
 		return
-	} else {
-		if req.Miner == "" {
-			req.Miner = "PyTorchMiner"
-		}
-		txID, err = n.SubmitExternalCommit(req.Miner, archHash, weightRoot, nonceHash)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if kp, ok := n.Accounts[req.Miner]; ok {
-			minerAddr = kp.Address.Hex()
-			minerShort = kp.Address.Short()
-		}
+	}
+	var minerAddr, minerShort string
+	if kp, ok := n.Accounts[req.Miner]; ok {
+		minerAddr = kp.Address.Hex()
+		minerShort = kp.Address.Short()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"tx_id":         txID.Hex(),
@@ -792,85 +880,32 @@ func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleMinerBootstrapCommit admits a zero-NOE-bond CPU micro-PoW commitment
-// (SPEC-003 permanent 8 free slots per epoch). When miner_seed_hex is omitted,
-// it signs directly with this node's persisted ML-DSA-65 identity so minted NOE
-// accrues to <data-dir>/node-identity.json without exposing private keys over HTTP.
-func (n *DevnetNode) handleMinerBootstrapCommit(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		MinerSeedHex    string  `json:"miner_seed_hex"`
-		UseNodeIdentity bool    `json:"use_node_identity"`
-		ArchHash        string  `json:"arch_hash"`
-		WeightRoot      string  `json:"weight_root"`
-		NonceHex        string  `json:"nonce_hex"`
-		PowNonce        *uint64 `json:"pow_nonce"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	var kp *ncrypto.KeyPair
-	if req.MinerSeedHex != "" {
-		seed, err := decodeHash32(req.MinerSeedHex)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
-			return
-		}
-		kp, err = ncrypto.KeyPairFromSeed(seed)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-	} else {
-		if n.Identity == nil || n.Identity.LatticeKey == nil {
-			writeErr(w, http.StatusBadRequest, errors.New("miner_seed_hex omitted and local node identity unavailable"))
-			return
-		}
-		kp = n.Identity.LatticeKey
-	}
-	archHash, err := decodeHash32(req.ArchHash)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("arch_hash: %w", err))
-		return
-	}
-	weightRoot, err := decodeHash32(req.WeightRoot)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("weight_root: %w", err))
-		return
-	}
-	nonceHash, err := decodeHash32(req.NonceHex)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("nonce_hex: %w", err))
-		return
-	}
-
-	txID, ticket, diffBits, err := n.SubmitBootstrapCommitWithKey(kp, archHash, weightRoot, nonceHash, req.PowNonce)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tx_id":           txID.Hex(),
-		"miner_address":   kp.Address.Hex(),
-		"miner_short":     kp.Address.Short(),
-		"commit_hash":     ticket.CommitHash.Hex(),
-		"ticket_hash":     ticket.Hash().Hex(),
-		"pow_nonce":       ticket.PowNonce,
-		"difficulty_bits": diffBits,
-	})
+// handleMinerBootstrapCommit rejects all custodial HTTP bootstrap signing requests.
+// Per AGENTS.md §2.8, the node never signs user transactions with its own key
+// or accepts private keys over HTTP. Clients mine the micro-PoW ticket and sign
+// TxBootstrapCommit locally via `noegesis-wallet bootstrap-commit` and submit
+// via POST /api/tx/submit.
+func (n *DevnetNode) handleMinerBootstrapCommit(w http.ResponseWriter, _ *http.Request) {
+	writeErr(w, http.StatusForbidden, errors.New("POST /api/miner/bootstrap_commit custodial HTTP signing has been removed (no private keys or node-identity signing over HTTP); sign TxBootstrapCommit locally with `noegesis-wallet bootstrap-commit` and broadcast via POST /api/tx/submit"))
 }
 
-// handleMinerReveal accepts an externally trained .noe brain binary (base64) + nonce.
+// handleMinerReveal accepts a devnet-only named-account .noe reveal.
+// Per AGENTS.md §2.8, private keys (miner_seed_hex) and custodial node-identity
+// signing (use_node_identity) are strictly rejected over HTTP; on testnet/mainnet
+// miners sign locally with `noegesis-wallet reveal` and broadcast via POST /api/tx/submit.
 func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Miner           string `json:"miner"`
-		MinerSeedHex    string `json:"miner_seed_hex"`
-		UseNodeIdentity bool   `json:"use_node_identity"`
-		BrainBase64     string `json:"brain_base64"`
-		NonceHex        string `json:"nonce_hex"`
+	if !n.requireDevnetOnly(w, "POST /api/miner/reveal") {
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	var req struct {
+		Miner       string `json:"miner"`
+		BrainBase64 string `json:"brain_base64"`
+		NonceHex    string `json:"nonce_hex"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid reveal payload (note: miner_seed_hex and use_node_identity are forbidden over HTTP; use noegesis-wallet + POST /api/tx/submit): %w", err))
 		return
 	}
 	brainBytes, err := base64.StdEncoding.DecodeString(req.BrainBase64)
@@ -884,59 +919,18 @@ func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var (
-		txID         ncrypto.Hash
-		cLoss, fLoss int64
-		minerAddr    string
-		minerShort   string
-	)
-	if req.MinerSeedHex != "" {
-		seed, err := decodeHash32(req.MinerSeedHex)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
-			return
-		}
-		kp, err := ncrypto.KeyPairFromSeed(seed)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		txID, cLoss, fLoss, err = n.SubmitExternalRevealWithKey(kp, brainBytes, nonceHash)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		minerAddr = kp.Address.Hex()
-		minerShort = kp.Address.Short()
-	} else if req.UseNodeIdentity || (req.Miner == "" && n.Network.ZeroPremine) {
-		if n.Identity == nil || n.Identity.LatticeKey == nil {
-			writeErr(w, http.StatusBadRequest, errors.New("local node ML-DSA-65 identity unavailable"))
-			return
-		}
-		kp := n.Identity.LatticeKey
-		txID, cLoss, fLoss, err = n.SubmitExternalRevealWithKey(kp, brainBytes, nonceHash)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		minerAddr = kp.Address.Hex()
-		minerShort = kp.Address.Short()
-	} else if n.Network.ZeroPremine {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("devnet named account %q does not exist on zero-premine %s; omit miner (or set use_node_identity=true) to reveal with this node's ML-DSA-65 identity", req.Miner, n.Network.Mode))
+	if req.Miner == "" {
+		req.Miner = "PyTorchMiner"
+	}
+	txID, cLoss, fLoss, err := n.SubmitExternalReveal(req.Miner, brainBytes, nonceHash)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
 		return
-	} else {
-		if req.Miner == "" {
-			req.Miner = "PyTorchMiner"
-		}
-		txID, cLoss, fLoss, err = n.SubmitExternalReveal(req.Miner, brainBytes, nonceHash)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if kp, ok := n.Accounts[req.Miner]; ok {
-			minerAddr = kp.Address.Hex()
-			minerShort = kp.Address.Short()
-		}
+	}
+	var minerAddr, minerShort string
+	if kp, ok := n.Accounts[req.Miner]; ok {
+		minerAddr = kp.Address.Hex()
+		minerShort = kp.Address.Short()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tx_id":             txID.Hex(),

@@ -256,7 +256,7 @@ async function refresh() {
     testTrain.innerHTML =
       '<strong>Zero-Premine ' + esc(st.network) + ' mode:</strong> One-click devnet demo accounts (Alice/Carol/Spammer) are disabled by design.<br/>' +
       'Your node identity: <code>' + esc(st.node_address || '-') + '</code>' + (st.identity_file ? (' (saved to <code>' + esc(st.identity_file) + '</code>, 0600)') : '') + '<br/>' +
-      'To challenge the active brain with 0 NOE (SPEC-003 free micro-PoW slot), run an off-chain miner against <code>/api/miner/bootstrap_commit</code> + <code>/api/miner/reveal</code>, or restart with <code>-network devnet</code> for one-click local demos.';
+      'To challenge the active brain with 0 NOE (SPEC-003 free micro-PoW slot), sign locally with <code>noegesis-wallet</code> (<code>bootstrap-commit</code> / <code>reveal</code>) and broadcast via <code>POST /api/tx/submit</code>, or restart with <code>-network devnet</code> for one-click local demos.';
   } else {
     devTrain.style.display = 'block';
     devPlumb.style.display = 'flex';

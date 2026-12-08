@@ -83,6 +83,8 @@ type Config struct {
 	DynamicStakedBFT       bool          // Optional permissionless TxValidatorStake BFT activation
 	SynapseRelayURL    string            // Optional outbound Synapse Pulse relay URL (e.g. https://noegesis.com/synapse/ingest)
 	SynapseToken       string            // Optional Bearer token for Synapse Pulse relay publishing
+	CORSOrigins        []string          // Optional explicit CORS origin allowlist (default empty = cross-origin blocked; '*' is forbidden)
+	AllowedHosts       []string          // Optional extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)
 }
 
 // DevnetNode runs a living Noegesis open-superintelligence node.
@@ -127,6 +129,10 @@ type DevnetNode struct {
 
 	// Off-chain miner secret store for one-click studio trainers
 	Pending map[string]*PendingSubmission
+
+	// HTTP security policy (AGENTS.md §2.8: no wildcard CORS, DNS rebinding guard)
+	CORSOrigins  []string
+	AllowedHosts []string
 
 	BaseTime int64
 }
@@ -282,6 +288,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		ExamBundles:   make(map[uint64]*miner.RealityBundle),
 		RealityFeeds:  cfg.RealityFeeds,
 		Pending:       make(map[string]*PendingSubmission),
+		CORSOrigins:   append([]string(nil), cfg.CORSOrigins...),
+		AllowedHosts:  append([]string(nil), cfg.AllowedHosts...),
 		BaseTime:      time.Now().Unix(),
 		Lineage: []BrainGeneration{
 			{
@@ -356,6 +364,12 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			return nil, err
 		}
 		chain.EnableBFT(vs)
+	}
+	if cfg.P2PAdvertise != "" {
+		node.AllowedHosts = append(node.AllowedHosts, cfg.P2PAdvertise)
+	}
+	if cfg.NodeID != "" {
+		node.AllowedHosts = append(node.AllowedHosts, cfg.NodeID)
 	}
 	if cfg.DynamicStakedBFT {
 		chain.EnableDynamicStakedBFT()

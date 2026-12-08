@@ -285,6 +285,8 @@ func main() {
 	bftInterval := flag.Duration("bft-interval", 0, "Optional autonomous cross-process BFT proposer interval (e.g. 2s, 10s, 60s)")
 	dynamicBFT := flag.Bool("dynamic-bft", false, "Enable permissionless TxValidatorStake dynamic BFT committee activation")
 	synapseRelay := flag.String("synapse-relay", "", "Optional outbound Synapse Pulse edge relay URL (e.g. https://noegesis.com/synapse/ingest)")
+	corsOriginsCSV := flag.String("cors-origin", "", "Optional comma-separated explicit allowed CORS origins (default disabled; wildcard '*' is rejected)")
+	allowedHostsCSV := flag.String("allowed-hosts", "", "Optional comma-separated extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)")
 	nodeID := flag.String("node-id", "noegesis-node", "Human-readable P2P peer identifier")
 	flag.Parse()
 
@@ -323,6 +325,11 @@ func main() {
 		}
 	}
 
+	allowedHosts := splitCSV(*allowedHostsCSV)
+	if *addr != "" {
+		allowedHosts = append(allowedHosts, *addr)
+	}
+
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
 		Network:            *network,
 		GenesisAnchor:      *genesisAnchor,
@@ -344,6 +351,8 @@ func main() {
 		DynamicStakedBFT:       *dynamicBFT,
 		SynapseRelayURL:    strings.TrimSpace(*synapseRelay),
 		SynapseToken:       strings.TrimSpace(os.Getenv("NOEGESIS_SYNAPSE_TOKEN")),
+		CORSOrigins:        splitCSV(*corsOriginsCSV),
+		AllowedHosts:       allowedHosts,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "noegesis-node init error: %v\n", err)
@@ -384,12 +393,15 @@ func main() {
 		}
 		fmt.Printf("BFT Node  : validator=%s | committee=%d | auto_interval=%s | dynamic_bft=%v\n",
 			dn.ValidatorKey.Address.String(), valCount, bftInterval.String(), *dynamicBFT)
+	} else if dn.Network.Mode != node.NetworkDevnet {
+		fmt.Fprintf(os.Stderr, "[WARNING] No BFT committee configured on %s — plain full nodes do NOT produce blocks; height stays at #%d until syncing with active BFT validators.\n",
+			dn.Network.Mode, dn.ChainHeight())
 	}
 	fmt.Println("Studio UI : http://" + *addr + "/")
 	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")
 	fmt.Println("Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
-	fmt.Println("Miner API : GET /api/exam/current  | GET /api/exam/bundle | POST /api/miner/commit | POST /api/miner/bootstrap_commit | POST /api/miner/reveal")
-	fmt.Println("Bounty API: GET /api/bounties      | POST /api/bounties/create | POST /api/bounties/settle")
+	fmt.Println("Signed TX : POST /api/tx/submit    (all user transactions client-signed via noegesis-wallet)")
+	fmt.Println("Exam API  : GET /api/exam/current  | GET /api/exam/bundle | GET /api/exam/formal")
 	fmt.Println("Next Steps:")
 	fmt.Println("  1. Check sync/peers : curl -s http://" + *addr + "/api/status")
 	if dn.IdentityPath != "" {
@@ -400,7 +412,11 @@ func main() {
 	if dn.Network.Mode == node.NetworkDevnet {
 		fmt.Println("  3. Local sandbox    : open http://" + *addr + "/ and click Train Gen 1, or run: python3 sdk/python/rsi_agent.py --node http://" + *addr + " --rounds 3 --auto-advance")
 	} else {
-		fmt.Println("  3. Challenge & mint : python3 sdk/python/train_ssm_miner.py --node http://" + *addr + " --train WHITEPAPER.md,README.md")
+		walletHint := "~/.noegesis/wallet.json"
+		if dn.IdentityPath != "" {
+			walletHint = dn.IdentityPath
+		}
+		fmt.Println("  3. Challenge & mint : python3 sdk/python/train_ssm_miner.py --node http://" + *addr + " --wallet " + walletHint + " --train WHITEPAPER.md,README.md")
 	}
 
 	// Startup isolated-node watchdog on testnet/mainnet: warn clearly if 0 peers connect within 10s.

@@ -96,7 +96,7 @@ func TestNodeLiveRealityFeedsExamAndOfflineColdWALReplay(t *testing.T) {
 
 	// 2. Inspect GET /api/exam/bundle?epoch=1 provenance
 	rec := httptest.NewRecorder()
-	n1.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/exam/bundle?epoch=1", nil))
+	n1.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/exam/bundle?epoch=1", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/exam/bundle returned %d: %s", rec.Code, rec.Body.String())
 	}
@@ -336,7 +336,7 @@ func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
 
 	// 4. Verify GET /api/exam/bundle?epoch=1 on late-joiner Node C returns the exact canonical ExamRoot
 	rec := httptest.NewRecorder()
-	nodeC.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/exam/bundle?epoch=1", nil))
+	nodeC.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/api/exam/bundle?epoch=1", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("nodeC GET /api/exam/bundle returned %d: %s", rec.Code, rec.Body.String())
 	}

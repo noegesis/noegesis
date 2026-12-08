@@ -1,18 +1,46 @@
-# One-command 3-node Zero-Premine Public Testnet PEX cluster (TotalGenesis = 0 NOE)
+# LOCAL SINGLE-MACHINE DEMO ONLY — 3-Node Zero-Premine Autonomous BFT + PEX Cluster
+#
+# SECURITY WARNING:
+#   This Compose file is strictly a LOCAL SINGLE-MACHINE DEMO (NOT a public testnet).
+#   It enables deterministic demo validator seeds (-allow-insecure-demo-seeds) so the
+#   3 local containers autonomously finalize BFT blocks every 2s out of the box.
+#   Anyone can derive the validator keys from these public labels — NEVER use this
+#   Compose file or -allow-insecure-demo-seeds on a public testnet or mainnet!
+#   For real multi-machine deployments, see docs/PUBLIC-TESTNET.md.
+#
+# Notes:
+#   - First run with `--build` pulls golang:1.27-alpine and compiles Go binaries
+#     from source (typically takes 1-3 minutes depending on network/CPU).
+#   - All host port bindings are restricted to 127.0.0.1 (loopback only).
+#   - Stop without losing state/keys : `docker compose down`
+#   - Wipe volumes (DELETES /data/node-identity.json private keys!):
+#       `docker compose down -v`
+#   - Back up a node's 0600 identity before running `down -v`:
+#       `docker cp noegesis-seed:/data/node-identity.json ./backup-seed-identity.json`
+#
 # Usage:
-#   docker compose up --build -d
-#   curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
-#   python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --bootstrap --rounds 2 --auto-advance
+#   1. Start 3-node local cluster (PEX + 2s BFT blocks):
+#        docker compose up --build -d
+#   2. Verify peers connected and blocks advancing (height > 0):
+#        curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
+#   3. Create a local client wallet (never sends private keys over HTTP):
+#        go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/wallet.json
+#   4. Mine & evolve against the live local BFT cluster:
+#        python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --wallet ~/.noegesis/wallet.json --rounds 2
 
 services:
   seed:
     build: .
     container_name: noegesis-seed
+    environment:
+      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-seed-1
     command:
       - "-network"
       - "testnet"
       - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-testnet-fair-launch-v0.4}"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
+      - "-allow-insecure-demo-seeds"
+      - "-dynamic-bft"
       - "-node-id"
       - "seed-1"
       - "-addr"
@@ -21,25 +49,32 @@ services:
       - "0.0.0.0:9090"
       - "-p2p-advertise"
       - "seed:9090"
+      - "-bft-committee-seeds"
+      - "noegesis-local-demo-seed-1,noegesis-local-demo-peer-b,noegesis-local-demo-peer-c"
+      - "-bft-interval"
+      - "2s"
       - "-data-dir"
       - "/data"
     ports:
       - "127.0.0.1:8090:8090"
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - seed-data:/data
-    restart: unless-stopped
 
   peer-b:
     build: .
     container_name: noegesis-peer-b
     depends_on:
       - seed
+    environment:
+      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-peer-b
     command:
       - "-network"
       - "testnet"
       - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-testnet-fair-launch-v0.4}"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
+      - "-allow-insecure-demo-seeds"
+      - "-dynamic-bft"
       - "-node-id"
       - "peer-b"
       - "-addr"
@@ -50,13 +85,16 @@ services:
       - "peer-b:9090"
       - "-peers"
       - "seed:9090"
+      - "-bft-committee-seeds"
+      - "noegesis-local-demo-seed-1,noegesis-local-demo-peer-b,noegesis-local-demo-peer-c"
+      - "-bft-interval"
+      - "2s"
       - "-data-dir"
       - "/data"
     ports:
       - "127.0.0.1:8091:8090"
     volumes:
       - peer-b-data:/data
-    restart: unless-stopped
 
   peer-c:
     build: .
@@ -64,11 +102,15 @@ services:
     depends_on:
       - seed
       - peer-b
+    environment:
+      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-peer-c
     command:
       - "-network"
       - "testnet"
       - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-testnet-fair-launch-v0.4}"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
+      - "-allow-insecure-demo-seeds"
+      - "-dynamic-bft"
       - "-node-id"
       - "peer-c"
       - "-addr"
@@ -81,11 +123,14 @@ services:
       - "seed:9090"
       - "-data-dir"
       - "/data"
+      - "-bft-committee-seeds"
+      - "noegesis-local-demo-seed-1,noegesis-local-demo-peer-b,noegesis-local-demo-peer-c"
+      - "-bft-interval"
+      - "2s"
     ports:
       - "127.0.0.1:8092:8090"
     volumes:
       - peer-c-data:/data
-    restart: unless-stopped
 
 volumes:
   seed-data:

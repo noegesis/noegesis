@@ -23,8 +23,12 @@ import json
 import math
 import os
 import secrets
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.request
 from typing import Dict, List, Optional, Tuple
@@ -315,47 +319,86 @@ def get_balance(base_url: str, address_hex: str = "", account_name: str = "") ->
     return 0.0
 
 
+def _resolve_wallet_cmd(wallet_bin: str = "") -> List[str]:
+    """Resolves a local `noegesis-wallet` executable (or `go run ./cmd/noegesis-wallet`) for client-side ML-DSA-65 signing."""
+    if wallet_bin:
+        return [wallet_bin]
+    for candidate in (
+        shutil.which("noegesis-wallet"),
+        os.path.join(os.getcwd(), "noegesis-wallet"),
+        os.path.join(os.getcwd(), "bin", "noegesis-wallet"),
+    ):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return [candidate]
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    if shutil.which("go") and os.path.isfile(os.path.join(repo_root, "cmd", "noegesis-wallet", "main.go")):
+        return ["go", "run", os.path.join(repo_root, "cmd", "noegesis-wallet")]
+    raise ValueError(
+        "noegesis-wallet binary not found (required for client-side ML-DSA-65 signing; private keys are never sent over HTTP). "
+        "Build with `go build -o noegesis-wallet ./cmd/noegesis-wallet` or pass --wallet-bin /path/to/noegesis-wallet."
+    )
+
+
+def _run_wallet_json(wallet_cmd: List[str], subcmd: str, args: List[str]) -> Dict:
+    cmd = wallet_cmd + [subcmd] + args + ["-json"]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise NoegesisAPIError(f"noegesis-wallet {subcmd} failed (exit {proc.returncode}): {detail}")
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise NoegesisAPIError(f"noegesis-wallet {subcmd} returned invalid JSON: {proc.stdout!r}") from exc
+
+
 def resolve_miner_identity(
     base_url: str,
     status: Dict,
     miner_name: str = "",
-    miner_seed_hex: str = "",
+    wallet_path: str = "",
+    wallet_bin: str = "",
     force_bootstrap: bool = False,
 ) -> Dict:
     """
     Determines the canonical signing & commit mode strictly from the node's live
-    network spec (/api/status):
-      - devnet (zero_premine=False): uses named devnet account unless --bootstrap / --miner-seed-hex is set.
-      - testnet / mainnet (zero_premine=True): NEVER uses devnet demo accounts (Alice/PyTorchMiner);
-        signs with explicit --miner-seed-hex or the node's own persisted 0600 ML-DSA-65 identity
-        (node-identity.json), automatically selecting /api/miner/bootstrap_commit (0-NOE free slot)
-        when balance < 101 NOE and /api/miner/commit (100 NOE bond) once funded.
+    network spec (/api/status) without EVER sending private keys or requesting
+    custodial node-identity signing over HTTP (AGENTS.md §2.8):
+      - testnet / mainnet (zero_premine=True), or whenever --wallet / --bootstrap is set:
+        signs locally via `noegesis-wallet` using the local 0600 wallet JSON file and
+        broadcasts client-signed transactions via POST /api/tx/submit.
+      - devnet (zero_premine=False) without --wallet / --bootstrap:
+        uses named devnet demo account (default PyTorchMiner).
     """
     zero_premine = bool(status.get("zero_premine"))
-    seed_hex = (miner_seed_hex or "").strip()
+    wp = os.path.expanduser((wallet_path or "").strip())
 
-    if seed_hex:
+    if zero_premine or force_bootstrap or wp:
+        if not wp:
+            default_wp = os.path.expanduser("~/.noegesis/wallet.json")
+            if os.path.isfile(default_wp):
+                wp = default_wp
+            else:
+                raise ValueError(
+                    f"A local ML-DSA-65 wallet file is required on {status.get('network', 'testnet')} "
+                    "(custodial HTTP signing is disabled by design). "
+                    "Create one with `noegesis-wallet keygen -out ~/.noegesis/wallet.json` and pass `--wallet ~/.noegesis/wallet.json`."
+                )
+        if not os.path.isfile(wp):
+            raise FileNotFoundError(f"Wallet file not found: {wp}")
+        with open(wp, "r", encoding="utf-8") as f:
+            wf = json.load(f)
+        addr_hex = (wf.get("mldsa_address_hex") or "").strip()
+        addr_str = (wf.get("mldsa_address") or addr_hex[:16] or os.path.basename(wp)).strip()
+        if not addr_hex:
+            raise ValueError(f"Wallet file {wp} is missing mldsa_address_hex")
+        wallet_cmd = _resolve_wallet_cmd(wallet_bin)
         return {
-            "kind": "seed",
-            "miner_seed_hex": seed_hex,
-            "use_node_identity": False,
-            "miner_name": "",
-            "address_hex": "",
-            "label": f"sovereign:{seed_hex[:10]}...",
-            "force_bootstrap": bool(force_bootstrap),
-            "zero_premine": zero_premine,
-        }
-
-    if zero_premine or force_bootstrap:
-        addr_short = status.get("node_address") or "local-node"
-        addr_hex = status.get("node_address_hex") or ""
-        return {
-            "kind": "node_identity",
-            "miner_seed_hex": "",
-            "use_node_identity": True,
+            "kind": "wallet",
+            "wallet_path": wp,
+            "wallet_cmd": wallet_cmd,
             "miner_name": "",
             "address_hex": addr_hex,
-            "label": f"node:{addr_short}",
+            "label": f"wallet:{addr_str[:18]}...",
             "force_bootstrap": bool(force_bootstrap or zero_premine),
             "zero_premine": zero_premine,
         }
@@ -363,8 +406,8 @@ def resolve_miner_identity(
     name = (miner_name or "PyTorchMiner").strip()
     return {
         "kind": "devnet_account",
-        "miner_seed_hex": "",
-        "use_node_identity": False,
+        "wallet_path": "",
+        "wallet_cmd": [],
         "miner_name": name,
         "address_hex": "",
         "label": name,
@@ -381,30 +424,23 @@ def submit_commit(
     weight_root: str,
     nonce_hex: str,
 ) -> Tuple[Dict, str]:
-    """Submits a blind commitment via /api/miner/bootstrap_commit or /api/miner/commit."""
-    kind = identity["kind"]
-    if kind in ("node_identity", "seed"):
+    """Submits a blind commitment via client-signed `noegesis-wallet` (POST /api/tx/submit) or devnet shortcut."""
+    if identity["kind"] == "wallet":
         bal = get_balance(base_url, address_hex=identity.get("address_hex", "")) if identity.get("address_hex") else 0.0
         use_bootstrap = identity.get("force_bootstrap") or bal < 101.0
-        payload = {
-            "arch_hash": arch_hash,
-            "weight_root": weight_root,
-            "nonce_hex": nonce_hex,
-        }
-        if kind == "seed":
-            payload["miner_seed_hex"] = identity["miner_seed_hex"]
-        else:
-            payload["use_node_identity"] = True
-
-        if use_bootstrap:
-            res = http_json("POST", f"{base_url}/api/miner/bootstrap_commit", payload)
-            if res.get("miner_address"):
-                identity["address_hex"] = res["miner_address"]
-            return res, "bootstrap_commit"
-        res = http_json("POST", f"{base_url}/api/miner/commit", payload)
-        if res.get("miner_address"):
-            identity["address_hex"] = res["miner_address"]
-        return res, "commit"
+        subcmd = "bootstrap-commit" if use_bootstrap else "commit"
+        res = _run_wallet_json(
+            identity["wallet_cmd"],
+            subcmd,
+            [
+                "-node", base_url,
+                "-wallet", identity["wallet_path"],
+                "-arch-hash", arch_hash,
+                "-weight-root", weight_root,
+                "-nonce", nonce_hex,
+            ],
+        )
+        return res, ("bootstrap_commit" if use_bootstrap else "commit")
 
     res = http_json("POST", f"{base_url}/api/miner/commit", {
         "miner": identity["miner_name"],
@@ -421,17 +457,104 @@ def submit_reveal(
     noe_bytes: bytes,
     nonce_hex: str,
 ) -> Dict:
-    payload = {
+    if identity["kind"] == "wallet":
+        tmp_path = ""
+        try:
+            with tempfile.NamedTemporaryFile(prefix="noegesis-brain-", suffix=".noe", delete=False) as tf:
+                tf.write(noe_bytes)
+                tmp_path = tf.name
+            return _run_wallet_json(
+                identity["wallet_cmd"],
+                "reveal",
+                [
+                    "-node", base_url,
+                    "-wallet", identity["wallet_path"],
+                    "-brain", tmp_path,
+                    "-nonce", nonce_hex,
+                ],
+            )
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    return http_json("POST", f"{base_url}/api/miner/reveal", {
+        "miner": identity["miner_name"],
         "brain_base64": base64.b64encode(noe_bytes).decode("ascii"),
         "nonce_hex": nonce_hex,
-    }
-    if identity["kind"] == "seed":
-        payload["miner_seed_hex"] = identity["miner_seed_hex"]
-    elif identity["kind"] == "node_identity":
-        payload["use_node_identity"] = True
-    else:
-        payload["miner"] = identity["miner_name"]
-    return http_json("POST", f"{base_url}/api/miner/reveal", payload)
+    })
+
+
+def wait_for_exam_available(
+    base_url: str,
+    epoch: int,
+    target_height: int,
+    wait_seconds: float = 20.0,
+) -> Dict:
+    """
+    Waits for H_exam+1 to finalize and expose /api/exam/current.
+    If the chain is stalled (height does not advance), raises NoegesisAPIError
+    so CLI tools exit non-zero instead of silently reporting success.
+    """
+    exam = http_json("GET", f"{base_url}/api/exam/current")
+    if exam.get("available"):
+        return exam
+
+    st0 = http_json("GET", f"{base_url}/api/status")
+    start_height = int(st0.get("height", 0))
+    deadline = time.time() + max(0.0, wait_seconds)
+    last_height = start_height
+
+    while time.time() < deadline:
+        time.sleep(1.0)
+        exam = http_json("GET", f"{base_url}/api/exam/current")
+        if exam.get("available"):
+            return exam
+        st = http_json("GET", f"{base_url}/api/status")
+        cur_height = int(st.get("height", 0))
+        if cur_height > last_height:
+            last_height = cur_height
+            # Reset a short grace window while blocks are actively advancing
+            if cur_height < target_height:
+                deadline = max(deadline, time.time() + 10.0)
+        if int(st.get("epoch", epoch)) > epoch:
+            raise NoegesisAPIError(
+                f"Epoch {epoch} already closed before reveal (chain is now at Epoch {st.get('epoch')}, height #{cur_height})."
+            )
+
+    if last_height == start_height:
+        raise NoegesisAPIError(
+            f"Chain stalled at height #{last_height} (0 blocks produced while waiting for H_exam+1 = #{target_height} in Epoch {epoch}). "
+            "No active BFT validator committee is producing blocks on this node; on local devnet pass --auto-advance, "
+            "or start a BFT validator cluster (e.g. `docker compose up --build -d`)."
+        )
+    raise NoegesisAPIError(
+        f"Timed out waiting for Epoch {epoch} exam at H_exam+1 = #{target_height} (current height #{last_height})."
+    )
+
+
+def wait_for_epoch_finalize(
+    base_url: str,
+    epoch: int,
+    h_final: int,
+    wait_seconds: float = 20.0,
+) -> Dict:
+    """Polls until Epoch `epoch` finalizes (height >= h_final or epoch > `epoch`) on live BFT chains."""
+    deadline = time.time() + max(0.0, wait_seconds)
+    st = http_json("GET", f"{base_url}/api/status")
+    last_height = int(st.get("height", 0))
+    while time.time() < deadline:
+        if int(st.get("epoch", epoch)) > epoch or int(st.get("height", 0)) >= h_final:
+            return st
+        time.sleep(1.0)
+        st = http_json("GET", f"{base_url}/api/status")
+        cur_height = int(st.get("height", 0))
+        if cur_height > last_height:
+            last_height = cur_height
+            deadline = max(deadline, time.time() + 10.0)
+    return st
 
 
 def maybe_auto_advance(base_url: str, status: Dict, auto_advance: bool, count: int) -> bool:
@@ -461,12 +584,14 @@ def inspect_noe_file(path: str) -> Tuple[str, bytes, str, str]:
 def run_cli():
     ap = argparse.ArgumentParser(description="Noegesis External Python Miner SDK")
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Noegesis node HTTP URL")
-    ap.add_argument("--miner", default="", help="Devnet account name (default PyTorchMiner on devnet; ignored on testnet/mainnet where local node identity is used)")
-    ap.add_argument("--miner-seed-hex", default="", help="Optional 64-hex ML-DSA-65 seed (defaults to local node persisted identity on testnet/mainnet)")
+    ap.add_argument("--miner", default="", help="Devnet account name (default PyTorchMiner on devnet; ignored on testnet/mainnet)")
+    ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on testnet/mainnet)")
+    ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
     ap.add_argument("--bootstrap", action="store_true", help="Use SPEC-003 0-NOE micro-PoW free slot (auto-enabled on testnet/mainnet when balance < 101 NOE)")
     ap.add_argument("--train", default="WHITEPAPER.md", help="Local off-chain training corpus file (ignored when --submit-brain is set)")
     ap.add_argument("--submit-brain", default="", help="Optional path to an already compiled .noe binary to submit directly (skip built-in training)")
     ap.add_argument("--name", default="PythonSDK-KneserNey-Bigram", help="Submitted brain name")
+    ap.add_argument("--wait-timeout", type=float, default=20.0, help="Seconds to wait for BFT blocks to reach H_exam+1 before failing")
     ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
     args = ap.parse_args()
 
@@ -474,7 +599,7 @@ def run_cli():
 
     # 1. Inspect live network & resolve network-appropriate identity/commit mode
     status = http_json("GET", f"{base}/api/status")
-    identity = resolve_miner_identity(base, status, args.miner, args.miner_seed_hex, args.bootstrap)
+    identity = resolve_miner_identity(base, status, args.miner, args.wallet, args.wallet_bin, args.bootstrap)
     print(
         f"[1/6] Connected to {base} | Network: {status.get('network','devnet')} | Epoch {status['epoch']} "
         f"| Identity: {identity['label']} | Active Baseline: {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)"
@@ -516,25 +641,22 @@ def run_cli():
 
     maybe_auto_advance(base, status, args.auto_advance, status["h_exam"] + 1 - status["height"])
 
-    # 4. Verify post-cutoff exam exists after H_exam+1
-    exam = http_json("GET", f"{base}/api/exam/current")
-    if not exam.get("available"):
-        print(
-            f"[5/6] Commitment queued for Epoch {status['epoch']} (nonce={nonce_hex}). "
-            f"Waiting for H_exam+1 (height #{status['h_exam'] + 1}); on local devnet re-run with --auto-advance."
-        )
-        return
+    # 4. Wait for post-cutoff exam after H_exam+1 (fails non-zero if chain is stalled)
+    exam = wait_for_exam_available(base, status["epoch"], status["h_exam"] + 1, wait_seconds=args.wait_timeout)
     print(f"[5/6] Post-cutoff unseen exam live! FullHash={exam['full_hash'][:16]}...")
 
     # 5. Upload compiled .noe binary to Reveal window
     r_res = submit_reveal(base, identity, noe_bytes, nonce_hex)
     print(f"[6/6] Revealed .noe binary! Verified SPEC-001 Loss_int64={r_res['full_loss_int64']} ({r_res['bits_per_byte']:.3f} bpb)")
 
-    if args.auto_advance:
+    if args.auto_advance and status.get("network") == "devnet":
         st2 = http_json("GET", f"{base}/api/status")
         if maybe_auto_advance(base, st2, args.auto_advance, st2["h_final"] - st2["height"]):
             st_final = http_json("GET", f"{base}/api/status")
             print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+    elif status.get("network") != "devnet":
+        st_final = wait_for_epoch_finalize(base, status["epoch"], status["h_final"], wait_seconds=args.wait_timeout)
+        print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
 
 
 def main():
