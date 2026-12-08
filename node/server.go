@@ -103,7 +103,14 @@ func (n *DevnetNode) Handler() http.Handler {
 	// Fast-layer controls
 	mux.HandleFunc("POST /api/block/produce", n.handleProduceBlock)
 	mux.HandleFunc("POST /api/tx/transfer", n.handleTransfer)
-	return mux
+
+	// Guard all HTTP request bodies against unbounded OOM streaming attacks (8 MiB cap)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

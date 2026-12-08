@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/noegesis/noegesis/evalvm"
@@ -15,7 +16,12 @@ var (
 	ErrBadBrainBin = errors.New("miner: invalid or corrupted .noe brain binary")
 )
 
-const brainFormatVersion uint32 = 1
+const (
+	brainFormatVersion uint32 = 1
+	MaxBrainFileBytes         = 64 * 1024 * 1024 // 64 MiB hard cap against OOM bombs
+	MaxProgramBytes           = 4 * 1024 * 1024  // 4 MiB max bytecode size
+	MaxBrainTensors           = 65536
+)
 
 // EncodeBrain serializes a complete SPEC-001 Brain (name, architecture bytecode,
 // and quantized Q16.16 weight tensors) into a deterministic binary blob.
@@ -50,10 +56,15 @@ func EncodeBrain(b *evalvm.Brain) ([]byte, error) {
 }
 
 // DecodeBrain reconstructs a SPEC-001 Brain from its canonical binary blob.
+// All length prefixes are bounds-checked against remaining bytes BEFORE any
+// slice allocation to defeat crafted OOM / memory-bomb .noe payloads.
 func DecodeBrain(data []byte) (*evalvm.Brain, error) {
+	if len(data) > MaxBrainFileBytes {
+		return nil, fmt.Errorf("%w: file size %d exceeds max %d", ErrBadBrainBin, len(data), MaxBrainFileBytes)
+	}
 	r := bytes.NewReader(data)
 	magic := make([]byte, len(brainFileMagic))
-	if _, err := r.Read(magic); err != nil || !bytes.Equal(magic, brainFileMagic) {
+	if _, err := io.ReadFull(r, magic); err != nil || !bytes.Equal(magic, brainFileMagic) {
 		return nil, fmt.Errorf("%w: bad magic", ErrBadBrainBin)
 	}
 	var ver uint32
@@ -62,20 +73,20 @@ func DecodeBrain(data []byte) (*evalvm.Brain, error) {
 	}
 
 	var nameLen uint32
-	if err := binary.Read(r, binary.BigEndian, &nameLen); err != nil || nameLen > 1024 {
+	if err := binary.Read(r, binary.BigEndian, &nameLen); err != nil || nameLen > 1024 || int(nameLen) > r.Len() {
 		return nil, fmt.Errorf("%w: invalid name len", ErrBadBrainBin)
 	}
 	nameBytes := make([]byte, nameLen)
-	if _, err := r.Read(nameBytes); err != nil {
+	if _, err := io.ReadFull(r, nameBytes); err != nil {
 		return nil, fmt.Errorf("%w: truncated name", ErrBadBrainBin)
 	}
 
 	var progLen uint32
-	if err := binary.Read(r, binary.BigEndian, &progLen); err != nil || progLen == 0 {
+	if err := binary.Read(r, binary.BigEndian, &progLen); err != nil || progLen == 0 || progLen > MaxProgramBytes || int(progLen) > r.Len() {
 		return nil, fmt.Errorf("%w: invalid program len", ErrBadBrainBin)
 	}
 	progBytes := make([]byte, progLen)
-	if n, err := r.Read(progBytes); err != nil || uint32(n) != progLen {
+	if _, err := io.ReadFull(r, progBytes); err != nil {
 		return nil, fmt.Errorf("%w: truncated program", ErrBadBrainBin)
 	}
 	prog, err := decodeProgram(progBytes)
@@ -84,8 +95,8 @@ func DecodeBrain(data []byte) (*evalvm.Brain, error) {
 	}
 
 	var numTensors uint32
-	if err := binary.Read(r, binary.BigEndian, &numTensors); err != nil {
-		return nil, fmt.Errorf("%w: truncated tensor count", ErrBadBrainBin)
+	if err := binary.Read(r, binary.BigEndian, &numTensors); err != nil || numTensors > MaxBrainTensors || uint64(numTensors)*12 > uint64(r.Len()) {
+		return nil, fmt.Errorf("%w: invalid tensor count", ErrBadBrainBin)
 	}
 	tensors := make([]evalvm.WeightTensor, numTensors)
 	for i := uint32(0); i < numTensors; i++ {
@@ -101,6 +112,9 @@ func DecodeBrain(data []byte) (*evalvm.Brain, error) {
 		}
 		if uint64(valLen) != uint64(rows)*uint64(cols) {
 			return nil, fmt.Errorf("%w: tensor %d shape mismatch", ErrBadBrainBin, i)
+		}
+		if uint64(valLen)*4 > uint64(r.Len()) {
+			return nil, fmt.Errorf("%w: tensor %d payload truncated", ErrBadBrainBin, i)
 		}
 		vals := make([]int32, valLen)
 		if err := binary.Read(r, binary.LittleEndian, vals); err != nil {
@@ -127,7 +141,7 @@ func decodeProgram(b []byte) (*evalvm.Program, error) {
 		return nil, fmt.Errorf("%w: vocab", ErrBadBrainBin)
 	}
 	var regCount uint32
-	if err := binary.Read(r, binary.BigEndian, &regCount); err != nil {
+	if err := binary.Read(r, binary.BigEndian, &regCount); err != nil || uint64(regCount)*4 > uint64(r.Len()) {
 		return nil, fmt.Errorf("%w: reg count", ErrBadBrainBin)
 	}
 	p.RegisterDims = make([]uint32, regCount)
@@ -135,7 +149,7 @@ func decodeProgram(b []byte) (*evalvm.Program, error) {
 		return nil, fmt.Errorf("%w: reg dims", ErrBadBrainBin)
 	}
 	var stateCount uint32
-	if err := binary.Read(r, binary.BigEndian, &stateCount); err != nil {
+	if err := binary.Read(r, binary.BigEndian, &stateCount); err != nil || uint64(stateCount)*2 > uint64(r.Len()) {
 		return nil, fmt.Errorf("%w: state count", ErrBadBrainBin)
 	}
 	p.StateRegs = make([]uint16, stateCount)
@@ -146,7 +160,7 @@ func decodeProgram(b []byte) (*evalvm.Program, error) {
 		return nil, fmt.Errorf("%w: output reg", ErrBadBrainBin)
 	}
 	var instCount uint32
-	if err := binary.Read(r, binary.BigEndian, &instCount); err != nil {
+	if err := binary.Read(r, binary.BigEndian, &instCount); err != nil || uint64(instCount)*18 > uint64(r.Len()) {
 		return nil, fmt.Errorf("%w: inst count", ErrBadBrainBin)
 	}
 	p.Instructions = make([]evalvm.Instruction, instCount)
