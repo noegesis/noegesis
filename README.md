@@ -2,7 +2,7 @@
 
 [![CI — SPEC-001 Cross-Platform Verification](https://github.com/noegesis/noegesis/actions/workflows/ci.yml/badge.svg)](https://github.com/noegesis/noegesis/actions/workflows/ci.yml)
 
-**Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence (`v0.9.0`)**  
+**Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence (`v0.9.0` Engineering Prototype — Mainnet Not Launched)**  
 Live Observatory (Synapse Pulse SSE): https://noegesis.com/explorer · Website: https://noegesis.com · Native Currency: `NOE`
 
 Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon age. Instead of issuing currency through thermodynamically entropic hash puzzles (Proof of Work), Noegesis issues `NOE` strictly through **verifiable information-entropy reduction (Proof of Intelligence, PoI)**—turning global compute competition among human researchers and AI agents into a perpetually evolving, permanently open-source public superintelligence.
@@ -25,10 +25,12 @@ Noegesis replaces legacy blockchain plumbing jargon with a biological cognitive 
 ## Five Axioms
 
 1. **Compression Is Intelligence**: Reducing cross-entropy loss on unseen future data is information-theoretically equivalent to approximating the true world model.
-2. **The Arrow of Time**: Evolvers lock candidate brains before epoch cutoff $H_{\text{commit}}$; evaluation benchmarks are drawn exclusively from post-cutoff public reality (`arXiv` + `GitHub` Layer 1 feeds anchored in `BlockHeader.ExamRoot`) and future-block-hash-seeded formal verification tasks. Memorization is physically impossible.
-3. **Deterministic Truth**: Off-chain training is completely unconstrained; consensus verification runs inside a pure-integer deterministic sandbox (`SPEC-001` / `SPEC-002`) with an **incremental 4 KiB-leaf State Merkle Tree** and fixed reduction order, producing bit-identical `Loss/Byte_int64` and `TraceRoot` across every CPU count (`GOMAXPROCS=1` vs `36`) and ISA (`arm64` vs `amd64`).
+2. **The Arrow of Time**: Evolvers lock candidate brains before epoch cutoff $H_{\text{commit}}$; evaluation benchmarks are drawn from post-cutoff data anchored in `BlockHeader.ExamRoot` (in Phase A2, proposer-assembled `Block.ExamPayload` verified offline with zero consensus I/O; moving to proposer-neutral `TxExamData` + slashed commit-reveal beacon + Layer 2 formal items in Phase B `SPEC-004`). Consensus proves post-commit inclusion rather than authorship; contamination is bounded economically rather than claimed as physically impossible.
+3. **Deterministic Truth**: Off-chain training is completely unconstrained; consensus verification runs inside a pure-integer deterministic sandbox (`SPEC-001` / `SPEC-002`) with an **incremental 4 KiB-leaf State Merkle Tree** and fixed reduction order, producing bit-identical `Loss/Byte_int64` and `TraceRoot` across every CPU count (`GOMAXPROCS=1` vs `36`) and ISA (`arm64` vs `amd64`), enforced by a static AST consensus gate (`ledger/invariants_test.go`).
 4. **The Open-Source Ratchet**: Commit-Reveal prevents front-running; minting triggers only when a submission beats the active global baseline $M_{t-1}$ re-scored on the exact same post-cutoff exam by at least $\Delta L_{\min}$. Zero breakthrough = strictly `0 NOE` minted.
-5. **Decoupled Ledger & Evolution**: A fast post-quantum BFT ledger (FIPS 204 ML-DSA-65 + SHA-256, Wire `v7`) handles ordering, `ExamRoot` anchoring, `MsgTx (0x0F)` mempool gossip, and `MsgViewChange` failover; a slow evolutionary layer handles canary screening, deterministic evaluation, $O(\log T)$ bisection challenges, and elastic issuance.
+5. **Decoupled Ledger & Evolution**: A fast post-quantum BFT ledger (FIPS 204 ML-DSA-65 + SHA-256, Wire `v7`; Tendermint 2018 two-phase POL upgrade drafted in `SPEC-003 §4.5`) handles ordering, `ExamRoot` anchoring, and `MsgTx (0x0F)` mempool gossip; a slow evolutionary layer handles canary screening, deterministic evaluation, and elastic issuance *(note: multi-round $O(\log T)$ interactive bisection and P2P Merkle DAS are currently stubs in `v0.9`; full Phase C design is specified in `SPEC-006`)*.
+
+> **Honest Implementation Status (`v0.x` Gate)**: For a module-by-module classification (`Implemented + Tested` / `Partial` / `Stub` / `Design-Only`), see [`docs/ARCHITECTURE-DIRECTION.md §5`](docs/ARCHITECTURE-DIRECTION.md#5-实现状态表每次-pr-更新) and [`WHITEPAPER.md §9`](WHITEPAPER.md#9-reference-implementation-status-v09x-vs-roadmap). Version numbers stay at `0.x` until all mainnet gates pass; Desktop and Flagship tiers will not open until Phase C (`SPEC-006`) optimistic verification ships.
 
 ---
 
@@ -58,13 +60,16 @@ noegesis/
 ├── spec/
 │   ├── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec
 │   ├── SPEC-002-TENSOR-ISA.md          # Block-quantized INT8/INT4 ISA, incremental State Merkle & HF -> .noe bridge
-│   └── SPEC-003-P2MR-AND-NETWORK.md    # P2MR dual-leaf PQ accounts, bounded 0-NOE free slots, P2P Wire v7 & PQ check-update
-├── crypto/                             # Zero-dep FIPS 204 ML-DSA-65, P2MR & Commit-Reveal
+│   ├── SPEC-003-P2MR-AND-NETWORK.md    # P2MR (crypto-only), bounded 0-NOE free slots, P2P Wire v7, Tendermint POL design (§4.5)
+│   ├── SPEC-004-EXAM-ORACLE.md         # Phase B design: proposer-neutral TxExamData, commit-reveal beacon & trimmed scoring
+│   ├── SPEC-005-TOKENOMICS.md          # Phase B design: log-relative reward, Z=3 significance gate, EvalFee & bootstrap sunset
+│   └── SPEC-006-OPTIMISTIC-VERIFICATION.md # Phase C design: 4-level interactive bisection, WeightRootV2 & P2P DA audits
+├── crypto/                             # Zero-dep FIPS 204 ML-DSA-65, P2MR (crypto-only) & Commit-Reveal
 ├── evalvm/                             # Pure-integer SPEC-001/002 VM, incremental State Merkle Tree & ByteLevel tokenizer
-├── protocol/                           # 7-stage epoch state machine, O(log T) bisection & elastic issuance math
-├── ledger/                             # Post-quantum BFT chain, ExamRoot header anchoring, PoS staking & 50/50 fee split
-├── p2p/                                # Wire v7 TCP gossip (PEX, ExamBundle, MsgProposal/Vote/ViewChange, MsgTx 0x0F)
-├── storage/                            # Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & Merkle DAS
+├── protocol/                           # 7-stage epoch state machine, elastic issuance math & bisection stub (SPEC-006 target)
+├── ledger/                             # Zero-I/O PQ BFT chain, in-block ExamPayload, AST invariant gate, PoS staking & fee split
+├── p2p/                                # Wire v7 TCP gossip (PEX, MsgProposal/Vote/ViewChange, MsgTx 0x0F)
+├── storage/                            # Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & local DAS stub
 ├── node/                               # Living Superintelligence Neuron, BFT runner, Synapse Pulse SSE & release manifest signing
 ├── miner/                              # Layer 1 Atom reality exam assembler, .noe codec & zero-dep Go HF Safetensors compiler
 ├── sdk/python/                         # Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge)
@@ -78,10 +83,14 @@ noegesis/
 
 ## Documents
 
+- **Architecture Direction & Honest Status Table**: [docs/ARCHITECTURE-DIRECTION.md](docs/ARCHITECTURE-DIRECTION.md)
 - **Whitepaper (Bilingual)**: [WHITEPAPER.md](WHITEPAPER.md)
 - **Deterministic VM Specification**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
 - **Block-Quantized Tensor ISA & HF Bridge**: [spec/SPEC-002-TENSOR-ISA.md](spec/SPEC-002-TENSOR-ISA.md)
-- **P2MR Post-Quantum Accounts, Free-Entry Slots & P2P Wire v7**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
+- **P2MR, Free-Entry Slots, P2P Wire v7 & Tendermint POL Design**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
+- **Exam Oracle Redesign (Phase B Design)**: [spec/SPEC-004-EXAM-ORACLE.md](spec/SPEC-004-EXAM-ORACLE.md)
+- **Tokenomics & Significance Gate (Phase B Design)**: [spec/SPEC-005-TOKENOMICS.md](spec/SPEC-005-TOKENOMICS.md)
+- **Optimistic Verification & Bisection (Phase C Design)**: [spec/SPEC-006-OPTIMISTIC-VERIFICATION.md](spec/SPEC-006-OPTIMISTIC-VERIFICATION.md)
 - **Public Testnet & Fair-Launch Operator Guide**: [docs/PUBLIC-TESTNET.md](docs/PUBLIC-TESTNET.md)
 
 ## Quick Start (Prebuilt Binaries — Zero Dependencies)
@@ -143,8 +152,8 @@ hf download Qwen/Qwen2.5-0.5B --local-dir ./qwen2.5-0.5b
 go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
 go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
 
-# Submit any pre-compiled .noe file fitting the active niche cap (live testnet currently scores Tier 1 Desktop <= 16 MiB;
-# Tier 2 Flagship on-chain track upcoming):
+# Submit any pre-compiled .noe file fitting the current v0.9 16 MiB TxReveal frame cap
+# (Edge tier only prior to Phase C SPEC-006 chunked reveal and interactive bisection):
 # python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --submit-brain ./my-model.noe
 
 # LOCAL SINGLE-MACHINE DEMO ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public testnet/mainnet!):

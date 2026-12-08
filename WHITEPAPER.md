@@ -123,7 +123,7 @@ To prevent models from optimizing narrowly for passive text statistics, the prot
 
 1. **Layer 1 — World Compression Stream**: Deterministic cross-entropy over post-commit on-chain data contributions (`TxExamData` in `SPEC-004`, fed off-chain from newly emerged public code, scientific preprints, technical artifacts, and structured byte streams), evaluated with per-document state reset and `10%` trimmed paired comparison.
 2. **Layer 2 — Future-Seeded Objective Truth**: Procedurally generated formal math, symbolic algebra, program-trace prediction, and constraint-solving items generated from the post-commit randomness beacon (`SPEC-004 §4 & §6.5`), scoring **answer bytes only**, with adaptive difficulty levels $\ell_k$ that ratchet upward whenever the baseline gets too strong. Carries a fixed weight (`L2WeightBps = 25%` initial) and a non-regression guard so models cannot sacrifice reasoning to game Layer 1.
-3. **Layer 3 — Market Bounty Stream**: Humans, laboratories, and AI agents fund `NOE` bounties attached to open verifiable problem suites with deterministic ground-truth evaluators, economically steering public intelligence toward high-value scientific and engineering tasks. *(Status: currently off-consensus devnet stub only; on-chain `TxBounty*` planned in Phase A.)*
+3. **Layer 3 — Market Bounty Stream**: Humans, laboratories, and AI agents fund `NOE` bounties attached to open verifiable problem suites with deterministic ground-truth evaluators, economically steering public intelligence toward high-value scientific and engineering tasks. *(Status: `Design-Only` — off-consensus HTTP bounty mutation endpoints were removed in Phase A1 to preserve the single-state-entry invariant; `protocol/bounty.go` remains as a library pending an on-chain `TxBounty*` SPEC.)*
 
 ---
 
@@ -355,18 +355,19 @@ This repository ships a zero-external-dependency Go `1.27+` reference implementa
 | Module / Capability | Status | Code Evidence & Honest Caveats (as of `main`) |
 | :--- | :---: | :--- |
 | **Pure-Integer Deterministic VM (`SPEC-001/002`)** | `Implemented + Tested` | `evalvm/` — zero-float AST gate, cross-platform golden vectors, row-parallel `QMATVEC_Q8/Q4`, multi-head attention, lossless byte scoring. |
+| **Consensus Invariant AST Gate** | `Implemented + Tested` | `ledger/invariants_test.go` — Phase A4 static AST gate enforcing zero I/O, zero wall clock (`time.Now`), zero floats, and zero RNG imports across all non-test Go files in `ledger/`, `protocol/`, and `evalvm/`. |
 | **HuggingFace → `.noe` Compiler** | `Implemented + Tested` | `miner/hf_import.go`, `cmd/noegesis-import` — zero-dep Go compiler verified on `SmolLM2-135M` and `Qwen2.5-0.5B` (`Q8_B32`/`Q4_B32`). |
 | **Post-Quantum Accounts (ML-DSA-65 & P2MR)** | `Partial` (ML-DSA-65 live; P2MR crypto-only) | `crypto/p2mr.go`, `ledger/tx.go`, `node/update.go` — FIPS 204 ML-DSA-65 ledger signatures, canonical `noe1_<64-hex>` addresses, and signed release manifests are `Implemented + Tested`. P2MR dual-leaf WOTS+ & Lattice Tripwire are implemented in `crypto/` + `noegesis-wallet` only, **not yet wired into `ledger/` consensus** (`SPEC-003 §2`). |
 | **Seven-Stage Epoch State Machine** | `Implemented + Tested` | `ledger/chain.go`, `protocol/epoch.go` — height-driven stages, canary re-verification, unconditional Stage 7 re-verify for unbonded winners. *(Phase A `E1` extends full re-verify to bonded winners too.)* |
 | **Permissionless Staking & Client-Signed Txs** | `Implemented + Tested` | `ledger/tx.go`, `cmd/noegesis-wallet` (`stake`/`unstake`/`send`), `POST /api/tx/submit`, `-dynamic-bft` bootstrap+staker merge. *(Validator equivocation slashing & unbonding period `E2` are still `Design-Only`.)* |
 | **Python Miner SDK (`train_ssm_miner.py`, `rsi_agent.py`)** | `Implemented + Tested` | `sdk/python/` — auto-detects `testnet`/`mainnet` to use local node identity + `bootstrap_commit`; `--auto-advance` restricted to `devnet`; `rsi_agent.py --bootstrap` functional. |
-| **BFT Consensus & View-Change** | `Partial` | `p2p/bft_consensus.go`, `ledger/bft.go` — cross-process ML-DSA-65 QC voting & view-change; lacks Tendermint POL lock-release proof, slashing, unbonding (`E2`), and consensus timestamp bounds (`E6`). Deterministic label seeds are rejected on `testnet`/`mainnet`; `docker-compose.bft.yml` is local demo only. |
+| **BFT Consensus & View-Change** | `Partial` | `p2p/bft_consensus.go`, `ledger/bft.go` — cross-process ML-DSA-65 QC voting & view-change, plus Phase A3 block header timestamp monotonicity & `≤ 7200 s` max-step validation (`SPEC-003 §3.5`). Tendermint 2018 two-phase BFT with POL (`arXiv:1807.04938`) is drafted in `SPEC-003 §4.5` (Phase A5 design, pending architect review); equivocation slashing/unbonding (`E2`) and minimum phase durations (`E6`) remain open. Deterministic label seeds are rejected on `testnet`/`mainnet`; `docker-compose.bft.yml` is local demo only. |
 | **P2P Sync, PEX & DNS Seeds** | `Partial` | `p2p/`, `cmd/noegesis-node` — TCP sync, PEX, and default `seed1/seed2.noegesis.com:9090` DNS lookup implemented, **but public TCP seed VPS hosts are NOT yet deployed** (DNS currently unresolvable). |
-| **Layer 1 Reality Exam Assembly** | `Partial` | `miner/reality_feed.go`, `node/node.go` — currently **proposer-mediated** (`1,536 B` exam) with HTTP/wall-clock still on consensus path. Proposer-neutral `TxExamData` + commit-reveal beacon + trimmed comparison is **`Design-Only`** (`SPEC-004`, Phase B). |
+| **Layer 1 Reality Exam Assembly** | `Partial` | `miner/reality_feed.go`, `node/node.go`, `ledger/block.go` — Phase A2 removed `ExamProvider` and HTTP/wall-clock from consensus: `H_exam+1` embeds `Block.ExamPayload` (`≤ 256 KiB`) verified purely offline from `blocks.log`, with cutoff strictly anchored to `Block[H_commit].Header.TimestampUnix` (Phase A3). Still **proposer-mediated** until Phase B `SPEC-004` (`TxExamData` + commit-reveal beacon + trimmed comparison, **`Design-Only`**). |
 | **Layer 2 Formal Verification Exam** | `Partial` | `miner/formal_exam.go` — Level-0 arithmetic/logic generator exists for CLI/telemetry only; **not yet wired into consensus**. Adaptive multi-family Layer 2 is **`Design-Only`** (`SPEC-004 §6.5`). |
-| **Interactive $O(\log T)$ Bisection Challenge** | `Stub` | `protocol/epoch.go` — currently replays full $O(T)$ on-chain rather than multi-round `TxBisect` over step checkpoints. Real interactive bisection is **Phase C**. |
-| **Network Merkle DAS & Multi-GB Chunked Reveal** | `Stub` | `storage/`, `protocol/epoch.go`, `p2p/wire.go` — DAS currently self-samples local store; `TxReveal` capped at `16 MiB` wire frame. Chunked reveal + P2P DAS are **Phase C**. |
-| **Layer 3 Market Bounties** | `Stub` | `protocol/bounty.go` — devnet-only HTTP state mutation (returns `403` on `testnet`/`mainnet`); on-chain `TxBounty*` planned in Phase A. |
+| **Interactive $O(\log T)$ Bisection Challenge** | `Stub` | `protocol/epoch.go` — currently replays full $O(T)$ on-chain rather than multi-round `TxBisect` over step checkpoints. Full 4-level bisection is **`Design-Only`** (`SPEC-006`, Phase C). |
+| **Network Merkle DAS & Multi-GB Chunked Reveal** | `Stub` | `storage/`, `protocol/epoch.go`, `p2p/wire.go` — DAS currently self-samples local store; `TxReveal` capped at `16 MiB` wire frame. Chunked reveal, `WeightRootV2`, and P2P DAS audits are **`Design-Only`** (`SPEC-006`, Phase C). |
+| **Layer 3 Market Bounties** | `Design-Only` | `protocol/bounty.go` — Phase A1 removed off-consensus HTTP bounty mutation endpoints (`POST /api/bounties/create\|settle`) from the node; library retained pending an on-chain `TxBounty*` SPEC. |
 | **Log-Relative Reward, Significance Gate & Epoch 0 Tournament** | `Design-Only` | `spec/SPEC-005-TOKENOMICS.md` (architecture-approved 2026-12-08) — replaces `v0.9` fixed `ΔL_min = 20,000 μnat` & uniform `M_0` with `128–512 KiB` `Z=3` batch-means LCB, `r = ln(L_base/L_new)`, non-refundable `EvalFee`, best-work free slots, and bootstrap sunset (Phase B). |
 
 ---
@@ -518,7 +519,7 @@ Noegesis 将协议解耦为两层：
 
 1. **第一层：世界压缩流（Layer 1）**：对截止后上链的数据贡献（`SPEC-004` `TxExamData`，链下工具可从公开代码、学术预印本、技术文档等采集提交）做逐文档状态重置的确定性交叉熵评测，并以双侧 `10%` 截尾配对比较计分；
 2. **第二层：未来随机种子的客观真理题（Layer 2）**：由后置随机信标（`SPEC-004 §4 & §6.5`）现场程序化生成多步模算术、程序轨迹预测、符号代数化简、小规模 SAT 等题目，**仅对答案字节计分**，且各题族难度等级 $\ell_k$ 随基线水平自适应攀升；设定固定权重（初始 `25%`）与不退化约束，防止模型牺牲推理能力去迎合 Layer 1；
-3. **第三层：市场悬赏流（Layer 3）**：人类、实验室与 AI Agent 用 `NOE` 发布带确定性验收器的公开悬赏题库，用真实需求引导公共智能进化。*（现状：当前仅为 devnet 链下桩实现，主/测试网已禁用，待 Phase A 改为链上交易 `TxBounty*`。）*
+3. **第三层：市场悬赏流（Layer 3）**：人类、实验室与 AI Agent 用 `NOE` 发布带确定性验收器的公开悬赏题库，用真实需求引导公共智能进化。*（现状：`仅设计` — Phase A1 已从节点移除绕过区块改账本的链下悬赏端点，`protocol/bounty.go` 仅保留作库，待上链交易 `TxBounty*` 规范落定后实现。）*
 
 ---
 
@@ -750,18 +751,19 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
 | 模块 / 能力 | 当前状态 | 代码位置与诚实说明（基于当前 `main`） |
 | :--- | :---: | :--- |
 | **纯整数确定性 VM（`SPEC-001/002`）** | `已实现+有测试` | `evalvm/` — AST 零浮点门禁、跨平台黄金向量、多核确定性 `QMATVEC_Q8/Q4`、多头注意力、无分词器锁死字节计分。 |
+| **共识不变量 AST 门禁** | `已实现+有测试` | `ledger/invariants_test.go` — Phase A4 静态 AST 门禁，扫描 `ledger/`、`protocol/`、`evalvm/` 全部非测试 Go 源码，零白名单强制零 I/O、零墙钟（`time.Now`）、零浮点与零随机源。 |
 | **HuggingFace → `.noe` 编译器** | `已实现+有测试` | `miner/hf_import.go`、`cmd/noegesis-import` — 零依赖 Go 编译器，已实跑 `SmolLM2-135M` 与 `Qwen2.5-0.5B`（`Q8_B32`/`Q4_B32`）。 |
 | **抗量子账户（ML-DSA-65 与 P2MR）** | `部分`（ML-DSA-65 已接入；P2MR 仅密码库） | `crypto/p2mr.go`、`ledger/tx.go`、`node/update.go` — FIPS 204 ML-DSA-65 链上验签、69 字符规范地址与发布清单验签已实现并测试；P2MR 双叶子 WOTS+ 与熔断绊线仅在 `crypto/` 与 `noegesis-wallet` 实现，**尚未接入 `ledger/` 共识**（`SPEC-003 §2`）。 |
 | **七阶段纪元状态机** | `已实现+有测试` | `ledger/chain.go`、`protocol/epoch.go` — 区块高度驱动、全节点复算金丝雀、无押金赢家 Stage 7 强制全量复算。*（Phase A `E1` 将全量复算扩展至所有带押金赢家。）* |
 | **无许可质押与客户端本地签名交易** | `已实现+有测试` | `ledger/tx.go`、`cmd/noegesis-wallet`（`stake`/`unstake`/`send`）、`POST /api/tx/submit`、`-dynamic-bft` 创世+质押合并。*（验证者双签罚没与解绑期 `E2` 仍属 `仅设计`。）* |
 | **Python 矿工 SDK（`train_ssm_miner.py` / `rsi_agent.py`）** | `已实现+有测试` | `sdk/python/` — 自动识别 `testnet`/`mainnet` 走本节点身份与 `bootstrap_commit`；`--auto-advance` 仅限 `devnet`；`rsi_agent.py --bootstrap` 可用。 |
-| **BFT 共识与切轮（View-Change）** | `部分` | `p2p/bft_consensus.go`、`ledger/bft.go` — 支持跨进程 ML-DSA-65 QC 投票与切轮；缺少 Tendermint POL 锁证明、双签罚没/解绑期（`E2`）及时间戳共识校验（`E6`）。非 devnet 下已硬拒绝 label 派生私钥，`docker-compose.bft.yml` 仅作本地单机演示。 |
+| **BFT 共识与切轮（View-Change）** | `部分` | `p2p/bft_consensus.go`、`ledger/bft.go` — 支持跨进程 ML-DSA-65 QC 投票与切轮，Phase A3 已上线区块头时间戳单调递增与 `≤ 7200 s` 步长上限校验（`SPEC-003 §3.5`）。Tendermint 2018 两阶段含 POL 方案（`arXiv:1807.04938`）已在 `SPEC-003 §4.5` 起草（Phase A5 设计，待架构评审）；双签罚没/解绑期（`E2`）与阶段最短时长（`E6`）待实现。非 devnet 下已硬拒绝 label 派生私钥，`docker-compose.bft.yml` 仅作本地单机演示。 |
 | **P2P 同步、PEX 与 DNS Seeds** | `部分` | `p2p/`、`cmd/noegesis-node` — 已实现 TCP 同步、PEX 与默认 `seed1/seed2.noegesis.com:9090` DNS 解析，**但公网 TCP 种子 VPS 主机尚未部署**（DNS 目前无法解析）。 |
-| **Layer 1 现实考卷去中心化组装** | `部分` | `miner/reality_feed.go`、`node/node.go` — 当前仍为**出块者决定**（`1,536 B` 考卷），且共识路径含外层 HTTP/墙钟。出块者零裁量 `TxExamData` + 随机信标 + 截尾比较为 **`仅设计`**（`SPEC-004`，Phase B）。 |
+| **Layer 1 现实考卷去中心化组装** | `部分` | `miner/reality_feed.go`、`node/node.go`、`ledger/block.go` — Phase A2 已将 `ExamProvider` 与 HTTP/墙钟彻底移出共识：`H_exam+1` 区块体嵌入 `Block.ExamPayload`（`≤ 256 KiB`），支持纯离线重放 `blocks.log`，截止时间严格锚定 `Block[H_commit].Header.TimestampUnix`（Phase A3）。仍为**出块者决定**，出块者零裁量 `TxExamData` + 随机信标 + 截尾比较为 **`仅设计`**（`SPEC-004`，Phase B）。 |
 | **Layer 2 形式化真理题** | `部分` | `miner/formal_exam.go` — 目前仅含 0 级算术/逻辑题用于 CLI 与观测台展示，**尚未接入共识**。多题族自适应难度为 **`仅设计`**（`SPEC-004 §6.5`）。 |
-| **交互式 $O(\log T)$ 二分欺诈挑战** | `桩` | `protocol/epoch.go` — 当前为链上 $O(T)$ 全量重跑再二分，尚无多轮 `TxBisect` 检查点交互。真正二分属 **Phase C**。 |
-| **网络侧 Merkle DAS 与多 GB 分块揭示** | `桩` | `storage/`、`protocol/epoch.go`、`p2p/wire.go` — DAS 仅本地自抽样，`TxReveal` 帧上限为 `16 MiB`。分块提交与 P2P 抽样属 **Phase C**。 |
-| **Layer 3 市场悬赏** | `桩` | `protocol/bounty.go` — 目前仅为 devnet 本地 HTTP 改账本（`testnet`/`mainnet` 返回 `403`）；链上交易化 `TxBounty*` 属 Phase A。 |
+| **交互式 $O(\log T)$ 二分欺诈挑战** | `桩` | `protocol/epoch.go` — 当前为链上 $O(T)$ 全量重跑再二分，尚无多轮 `TxBisect` 检查点交互。四级交互式二分为 **`仅设计`**（`SPEC-006`，Phase C）。 |
+| **网络侧 Merkle DAS 与多 GB 分块揭示** | `桩` | `storage/`、`protocol/epoch.go`、`p2p/wire.go` — DAS 仅本地自抽样，`TxReveal` 帧上限为 `16 MiB`。分块提交、`WeightRootV2` 与 P2P 抽样为 **`仅设计`**（`SPEC-006`，Phase C）。 |
+| **Layer 3 市场悬赏** | `仅设计` | `protocol/bounty.go` — Phase A1 已从节点移除链下改账本端点（`POST /api/bounties/create\|settle`），仅保留库代码，待链上交易 `TxBounty*` 规范后实现。 |
 | **对数相对奖励、显著性门禁与纪元 0 锦标赛** | `仅设计` | `spec/SPEC-005-TOKENOMICS.md`（2026-12-08 架构拍板）— 替换 `v0.9` 固定 `ΔL_min = 20,000 μnat` 与均匀 `M_0`，升级为 `128–512 KiB` `Z=3` 批均值检验、`r = ln(L_base/L_new)`、不可退还 `EvalFee`、最佳工作量免费槽与创世委员会日落（Phase B）。 |
 
 ---

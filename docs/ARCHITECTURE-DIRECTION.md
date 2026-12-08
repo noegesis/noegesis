@@ -98,7 +98,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 - [x] `ExamProvider` 移出共识路径：共识只校验"区块中已包含的考卷数据"，抓取/组装放到提议前的外层。（Phase A2：`H_exam+1` 区块体嵌入 `BlockExamPayload`，上限 `256 KiB`，`ledger/` 与 `protocol/` 零回调零 I/O）
 - [x] 去除共识路径中的 `time.Now()`。（Phase A3：已将考卷 cutoff 锚定到 `Block[H_commit].Header.TimestampUnix` 并加入区块头单调+步长上限校验）
 - [x] 加入 §2 的不变量门禁测试。（Phase A4：`ledger/invariants_test.go` 静态扫描 `ledger/`、`protocol/`、`evalvm/` 全部非测试源码，零白名单拒绝 `net*`/`os*`/`io/ioutil`/`time.Now`/`float32`/`float64`/浮点字面量/随机源）
-- [ ] 建立 §5 实现状态表，修正白皮书 §9 中对桩能力的表述。
+- [x] 建立 §5 实现状态表，修正白皮书 §9 中对桩能力的表述。（Phase A6：已同步 `README.md`、`WHITEPAPER.md` 中英 §9 与 §5 实现状态表，移除“物理不可背诵”等无论证绝对表述）
 - [ ] 经济安全止血（§6）：E1 所有赢家一律全量复算；E2 双签罚没加解绑期；E6 校验时间戳，阶段推进要求最短时长。
 
 ### Phase B — 考卷预言机重新设计（项目成败所在）
