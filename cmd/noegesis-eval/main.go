@@ -1,23 +1,32 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
+	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/miner"
 )
 
 func main() {
-	brainPath := flag.String("brain", "", "Path to compiled .noe brain binary (SPEC-001 / SPEC-002)")
+	brainPath := flag.String("brain", "", "Path(s) to compiled .noe brain binary (comma-separated for multi-brain comparison)")
 	tokPath := flag.String("tokenizer", "", "Optional path to HuggingFace tokenizer.json for universal byte scoring")
-	text := flag.String("text", "Noegesis: Proof of Intelligence deterministic evaluation.", "Evaluation UTF-8 byte sequence")
+	text := flag.String("text", "Noegesis: Proof of Intelligence deterministic evaluation.", "Evaluation UTF-8 byte sequence (ignored when -live-feeds is set)")
+	liveFeeds := flag.String("live-feeds", "", "Optional comma-separated Layer 1 Atom feeds: source=https://...,source=https://...")
+	cutoffHours := flag.Int("cutoff-hours", 168, "Arrow-of-Time cutoff window in hours before now for -live-feeds")
+	examBytes := flag.Int("exam-bytes", 1536, "Target full Layer 1 exam size in bytes when using -live-feeds")
+	maxSourceBps := flag.Int("max-source-bps", 5500, "Max single-source byte share in bps (e.g. 4000=40%, 5500=55%)")
+	seedStr := flag.String("seed", "noegesis-live-layer1", "Deterministic future-block-hash seed label for -live-feeds")
 	tierFlag := flag.String("tier", "desktop", "Resource tier: edge | desktop | flagship | spec002")
 	flag.Parse()
 
 	if *brainPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: noegesis-eval -brain <model.noe> [-tokenizer tokenizer.json] [-text \"...\"] [-tier desktop|flagship|spec002]")
+		fmt.Fprintln(os.Stderr, "usage: noegesis-eval -brain <model.noe[,m2.noe]> [-tokenizer tokenizer.json] [-text \"...\" | -live-feeds \"src=url,src=url\"] [-tier edge|desktop|flagship|spec002]")
 		os.Exit(1)
 	}
 
@@ -37,12 +46,6 @@ func main() {
 		}
 	}
 
-	brain, err := miner.LoadBrain(*brainPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "load .noe error: %v\n", err)
-		os.Exit(1)
-	}
-
 	var tok *evalvm.ByteTokenizer
 	if *tokPath != "" {
 		rawTok, err := os.ReadFile(*tokPath)
@@ -57,23 +60,102 @@ func main() {
 		}
 	}
 
-	byteRes, err := evalvm.EvaluateRawBytes(brain, tok, []byte(*text), limits)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "SPEC-001/002 eval error: %v\n", err)
-		os.Exit(1)
-	}
-	res := byteRes.Eval
+	evalData := []byte(*text)
+	if strings.TrimSpace(*liveFeeds) != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
 
-	fmt.Printf("Brain          : %s\n", brain.Name)
-	fmt.Printf("ArchHash       : %s\n", brain.ArchHash().Hex())
-	fmt.Printf("WeightRoot     : %s\n", brain.WeightRoot().Hex())
-	if tok != nil {
-		fmt.Printf("TokenizerHash  : %s (%d raw bytes -> %d BPE tokens)\n",
-			byteRes.TokenizerHash.Short(), byteRes.RawBytes, byteRes.EncodedTokens)
+		var allArts []miner.RealityArtifact
+		feedSpecs := strings.Split(*liveFeeds, ",")
+		distinctFeeds := 0
+		for _, spec := range feedSpecs {
+			spec = strings.TrimSpace(spec)
+			if spec == "" {
+				continue
+			}
+			eq := strings.IndexByte(spec, '=')
+			if eq <= 0 || eq >= len(spec)-1 {
+				fmt.Fprintf(os.Stderr, "invalid -live-feeds entry %q (expected source=https://...)\n", spec)
+				os.Exit(1)
+			}
+			srcName := strings.TrimSpace(spec[:eq])
+			feedURL := strings.TrimSpace(spec[eq+1:])
+			arts, err := miner.FetchLiveAtomFeed(ctx, srcName, feedURL)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "fetch feed %s (%s) error: %v\n", srcName, feedURL, err)
+				os.Exit(1)
+			}
+			fmt.Printf("[Layer 1 Feed] %-12s : fetched %d public Atom entries\n", srcName, len(arts))
+			allArts = append(allArts, arts...)
+			distinctFeeds++
+		}
+
+		cutoffUnix := time.Now().Add(-time.Duration(*cutoffHours) * time.Hour).Unix()
+		canaryBytes := *examBytes / 8
+		if canaryBytes < 64 {
+			canaryBytes = 64
+		}
+		policy := miner.DefaultRealityPolicy(cutoffUnix, 0, canaryBytes, *examBytes)
+		if distinctFeeds >= 2 {
+			policy.MinDistinctSources = 2
+		} else {
+			policy.MinDistinctSources = 1
+		}
+		policy.MaxSourceShareBps = *maxSourceBps
+
+		futureBH := ncrypto.DomainHash("noegesis/v0/live-eval-seed", []byte(*seedStr))
+		bundle, err := miner.AssembleLayer1RealityBundle(1, futureBH, allArts, policy)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "assemble Layer 1 reality bundle error: %v\n", err)
+			os.Exit(1)
+		}
+		if err := miner.VerifyRealityBundle(bundle, policy); err != nil {
+			fmt.Fprintf(os.Stderr, "verify Layer 1 reality bundle error: %v\n", err)
+			os.Exit(1)
+		}
+
+		fmt.Printf("\n=== Verified Layer 1 Live Post-Cutoff Exam Bundle ===\n")
+		fmt.Printf("ExamRoot       : %s\n", bundle.ExamRoot.Hex())
+		fmt.Printf("CanaryRoot     : %s\n", bundle.CanaryRoot.Hex())
+		fmt.Printf("ExamBytes      : %d bytes (%d selected artifacts, cutoff=%s)\n",
+			len(bundle.RawBytes), len(bundle.Selected), time.Unix(cutoffUnix, 0).UTC().Format(time.RFC3339))
+		fmt.Printf("SourceShares   : %v (cap=%d bps)\n\n", bundle.SourceBytes, policy.MaxSourceShareBps)
+		evalData = bundle.RawBytes
 	}
-	fmt.Printf("Loss/Byte_int64: %d micro-nats/byte (%.3f bits/byte)\n",
-		byteRes.LossPerByteMicroNats, miner.MicroNatsToBitsPerByte(byteRes.LossPerByteMicroNats))
-	fmt.Printf("Gas/Token      : %d | EvalSteps: %d | Mem: %.1f KiB\n",
-		res.GasPerToken, res.Steps, float64(brain.Program.RegisterBytes()+brain.Weights.TotalBytes())/1024.0)
-	fmt.Printf("TraceRoot      : %s\n", res.TraceRoot.Hex())
+
+	paths := strings.Split(*brainPath, ",")
+	for idx, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		brain, err := miner.LoadBrain(p)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "load .noe (%s) error: %v\n", p, err)
+			os.Exit(1)
+		}
+		byteRes, err := evalvm.EvaluateRawBytes(brain, tok, evalData, limits)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "SPEC-001/002 eval (%s) error: %v\n", p, err)
+			os.Exit(1)
+		}
+		res := byteRes.Eval
+		bpb := miner.MicroNatsToBitsPerByte(byteRes.LossPerByteMicroNats)
+
+		if idx > 0 {
+			fmt.Println("---")
+		}
+		fmt.Printf("Brain          : %s (%s)\n", brain.Name, p)
+		fmt.Printf("ArchHash       : %s\n", brain.ArchHash().Hex())
+		fmt.Printf("WeightRoot     : %s\n", brain.WeightRoot().Hex())
+		if tok != nil {
+			fmt.Printf("TokenizerHash  : %s (%d raw bytes -> %d BPE tokens)\n",
+				byteRes.TokenizerHash.Short(), byteRes.RawBytes, byteRes.EncodedTokens)
+		}
+		fmt.Printf("Loss/Byte_int64: %d micro-nats/byte (%.3f bits/byte | %.2fx lossless compression)\n",
+			byteRes.LossPerByteMicroNats, bpb, 8.0/bpb)
+		fmt.Printf("Gas/Token      : %d | EvalSteps: %d | Mem: %.1f KiB\n",
+			res.GasPerToken, res.Steps, float64(brain.Program.RegisterBytes()+brain.Weights.TotalBytes())/1024.0)
+		fmt.Printf("TraceRoot      : %s\n", res.TraceRoot.Hex())
+	}
 }
