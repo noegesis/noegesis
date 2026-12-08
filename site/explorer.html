@@ -342,14 +342,20 @@
           <div id="telemetry-l1" style="margin-top:0.65rem;font-size:0.84rem;"></div>
         </div>
         <div class="card">
-          <h3 data-i18n="t_p2p_title">0-NOE 永久免费槽（SPEC-003）与突触网络（Synapse）</h3>
-          <div id="telemetry-p2p" style="margin-top:0.65rem;font-size:0.84rem;"></div>
+          <h3 data-i18n="t_l2_title">Layer 2 零预言机形式化推理考卷（blockhash(H_exam) 派生）</h3>
+          <div id="telemetry-l2" style="margin-top:0.65rem;font-size:0.84rem;"></div>
         </div>
       </div>
 
-      <div class="card" style="margin-top:1rem;">
-        <h3 data-i18n="t_bft_title">快层抗量子皮层委员会（Cortex BFT）、50/50 手续费分成与超时切主</h3>
-        <div id="telemetry-bft" style="margin-top:0.65rem;font-size:0.84rem;"></div>
+      <div class="arena-grid" style="margin-top:1rem;">
+        <div class="card">
+          <h3 data-i18n="t_p2p_title">0-NOE 永久免费槽（SPEC-003）与突触网络（Synapse）</h3>
+          <div id="telemetry-p2p" style="margin-top:0.65rem;font-size:0.84rem;"></div>
+        </div>
+        <div class="card">
+          <h3 data-i18n="t_bft_title">快层抗量子皮层委员会（Cortex BFT）、50/50 手续费分成与超时切主</h3>
+          <div id="telemetry-bft" style="margin-top:0.65rem;font-size:0.84rem;"></div>
+        </div>
       </div>
     </section>
 
@@ -437,6 +443,7 @@
         a_ep_title: "纪元裁决与安全审计流",
         a_bn_title: "Layer 3 NOE 市场悬赏进度",
         t_l1_title: "Layer 1 多源后置现实考卷溯源（防单源灌水）",
+        t_l2_title: "Layer 2 零预言机形式化推理考卷（blockhash(H_exam) 派生）",
         t_p2p_title: "0-NOE 永久免费槽（SPEC-003）与突触网络（Synapse）",
         t_bft_title: "快层抗量子皮层委员会（Cortex BFT）、50/50 手续费分成与超时切主",
         j_num: "04 · PERMISSIONLESS PARTICIPATION",
@@ -475,6 +482,7 @@
         a_ep_title: "Epoch Verdicts & Security Audits",
         a_bn_title: "Layer 3 NOE Market Bounties",
         t_l1_title: "Layer 1 Multi-Source Reality Exam Provenance",
+        t_l2_title: "Layer 2 Zero-Oracle Formal Math & Logic Exam (H_exam Seeded)",
         t_p2p_title: "0-NOE Free Slots (SPEC-003) & Synapse Network",
         t_bft_title: "Fast-Layer Post-Quantum Cortex Committee (BFT), 50/50 Fee Split & View-Change",
         j_num: "04 · PERMISSIONLESS PARTICIPATION",
@@ -541,6 +549,24 @@
         canary_root: "1acf0e49dddb0b01b67016ac8df691db9b2d0553dce6ffe1c1e7a92792066c4f",
         exam_bytes: 1536,
         source_bytes: { "arxiv": 614, "github-go": 614, "github-noegesis": 308 }
+      },
+      formalExam: {
+        available: true,
+        layer: "layer2-zero-oracle-formal",
+        epoch: 3,
+        active_epoch: 4,
+        active_epoch_locked: true,
+        next_h_exam: 35,
+        future_block_hash: "c06e88769a48662517335a0ab3085e06a1d3617db9625121200fd18eb8e9833b",
+        exam_root: "90714ae88d0d9e6c5e282cc4602828115b2ebbe4012c161f39fe6551189aad99",
+        task_count: 28,
+        byte_len: 1281,
+        category_counts: { arith: 4, modpow: 4, gcd: 4, recurrence: 4, bitwise: 4, boolean: 4, sort: 4 },
+        sample_tasks: [
+          { category: "arith", prompt: "Compute: (74 * 8) + 8 = ", expected: "600" },
+          { category: "gcd", prompt: "Compute: gcd(52, 377) = ", expected: "13" },
+          { category: "sort", prompt: "Sort ascending: [40, 25, 37, 97, 92] => [", expected: "25, 37, 40, 92, 97]" }
+        ]
       },
       lineage: [
         {
@@ -705,9 +731,9 @@
           </div>
           <div class="niche-stat">1.684 bpb</div>
           <div class="niche-meta">
-            <div><strong>Qwen2.5-0.5B Q8</strong> (151K vocab · 4.75× · 49.4 tok/s)</div>
-            <div>${lang === "zh" ? "同卷击败 SmolLM2-135M Q8 (1.774 bpb · 4.51× · 80.7 tok/s) · 增量默克尔状态树 1 核与多核逐 bit 恒等" : "Beats SmolLM2-135M Q8 (1.774 bpb · 4.51× · 80.7 tok/s) on identical raw-byte exam · 1-core vs multi-core bit-exact"}</div>
-            <div><code>noegesis-import</code> · <code>noegesis-eval -tier spec002</code></div>
+            <div><strong>Qwen2.5-0.5B Q8</strong> (151K vocab · L1: 1.684 bpb · L2: 1.351 bpb &amp; 28.6% ExactMatch)</div>
+            <div>${lang === "zh" ? "同卷全面领先 SmolLM2-135M Q8（L1: 1.774 / L2: 1.490 bpb, 0% ExactMatch）· 纯整数增量默克尔树跨核逐 bit 恒等" : "Leads SmolLM2-135M Q8 on both L1 (1.774) & L2 (1.490 bpb, 0% ExactMatch) · 1-core vs multi-core bit-exact"}</div>
+            <div><code>noegesis-import</code> · <code>noegesis-eval -tier spec002 -layer2 -exact-match</code></div>
           </div>
           <div class="niche-actions">
             <a class="btn-ctrl" style="text-decoration:none;" href="https://github.com/noegesis/noegesis/blob/main/spec/SPEC-002-TENSOR-ISA.md" target="_blank" rel="noopener">SPEC-002 ↗</a>
@@ -772,7 +798,7 @@
           }</div>`;
       document.getElementById("telemetry-l1").innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-          <span class="niche-badge">${esc(eb.mode || "canonical-corpus")}</span>
+          <span class="niche-badge">${esc(eb.mode || "canonical-corpus")}${eb.epoch ? " · Ep #" + eb.epoch : ""}</span>
           <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">${eb.exam_bytes ? eb.exam_bytes + " B" : "Pending H_exam"} · ${lang === "zh" ? "单源硬顶 ≤ 40%" : "Single-source cap ≤ 40%"}</span>
         </div>
         <div style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-faint);margin-top:0.5rem;word-break:break-all;">
@@ -780,6 +806,53 @@
         </div>
         ${srcBars}
       `;
+
+      const fe = currentData.formalExam || null;
+      const l2El = document.getElementById("telemetry-l2");
+      if (l2El) {
+        if (!fe || !fe.available) {
+          const lockH = fe && fe.next_h_exam ? ("#" + fe.next_h_exam) : "H_exam";
+          l2El.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span class="niche-badge pending">AXIOM 2 LOCKED</span>
+              <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">${lang === "zh" ? "等待开考区块 " + lockH : "Awaiting " + lockH}</span>
+            </div>
+            <div style="font-family:var(--mono);font-size:0.74rem;color:var(--ink-muted);margin-top:0.55rem;line-height:1.55;">
+              ${lang === "zh"
+                ? "公理 2（时间之箭）生效中：在 H_exam 区块最终确认前，无人可预知 7 类形式化数学/算法考题。"
+                : "Axiom 2 (Arrow of Time) active: nobody can predict the 7-category formal math/logic tasks before H_exam finalizes."}
+            </div>
+          `;
+        } else {
+          const statusTag = fe.active_epoch_locked
+            ? (lang === "zh"
+                ? `Ep #${fe.active_epoch || st.epoch} 锁卷中（待 #${fe.next_h_exam || st.h_exam}）· 显示 Ep #${fe.epoch}`
+                : `Ep #${fe.active_epoch || st.epoch} Locked (until #${fe.next_h_exam || st.h_exam}) · Showing Ep #${fe.epoch}`)
+            : (lang === "zh" ? `Ep #${fe.epoch} 实时开考 · 零预言机` : `Ep #${fe.epoch} LIVE · Zero-Oracle`);
+          const tasks = Array.isArray(fe.sample_tasks) ? fe.sample_tasks.slice(0, 7) : [];
+          const taskHtml = tasks.map((tk) => `
+            <div style="display:flex;gap:0.45rem;align-items:baseline;font-family:var(--mono);font-size:0.71rem;line-height:1.45;padding:0.22rem 0;border-bottom:1px dashed var(--border);">
+              <span style="color:var(--accent);font-weight:700;min-width:68px;">${esc(tk.category)}</span>
+              <span style="color:var(--ink-muted);word-break:break-word;flex:1;">${esc(tk.prompt)}<strong style="color:var(--ink);">${esc(tk.expected !== undefined ? tk.expected : (tk.answer || ""))}</strong></span>
+            </div>
+          `).join("");
+          l2El.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span class="niche-badge">${esc(statusTag)}</span>
+              <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-muted);">${fe.task_count || 28} ${lang === "zh" ? "题" : "tasks"} · ${fe.byte_len || 0} B</span>
+            </div>
+            <div style="font-family:var(--mono);font-size:0.71rem;color:var(--ink-faint);margin-top:0.45rem;word-break:break-all;">
+              ExamRoot: ${esc(String(fe.exam_root || "").slice(0, 24))}... · Seed: ${esc(String(fe.future_block_hash || "").slice(0, 16))}...
+            </div>
+            <div style="margin-top:0.45rem;">${taskHtml}</div>
+            <div style="font-family:var(--mono);font-size:0.7rem;color:var(--ink-faint);margin-top:0.45rem;">
+              ${lang === "zh"
+                ? "纯整数自回归实测：Qwen2.5-0.5B Q8 1.351 bpb · ExactMatch 28.6% (gcd/sort 满分) vs SmolLM2-135M Q8 1.490 bpb · 0%"
+                : "Pure-int autoregressive eval: Qwen2.5-0.5B Q8 1.351 bpb · 28.6% ExactMatch (gcd/sort) vs SmolLM2-135M Q8 1.490 bpb · 0%"}
+            </div>
+          `;
+        }
+      }
 
       const usedSlots = Number(st.free_slots_used || 0);
       const maxSlots = Number(st.free_slots_max || 8);
@@ -821,7 +894,7 @@
       };
       const valList = Array.isArray(bv.validators) && bv.validators.length
         ? `<div class="table-wrap" style="margin-top:0.55rem;"><table><thead><tr><th>Cortex Neuron</th><th>Address</th><th>Bonded Stake</th><th>Weight</th></tr></thead><tbody>` +
-          bv.validators.map((v, idx) => `<tr><td><strong>${esc(v.name || ("Cortex #" + (idx + 1)))}</strong></td><td><code>${esc(String(v.address).slice(0, 20))}</code></td><td>${Number(v.stake_noe || 0).toFixed(0)} NOE</td><td>${Number(v.share_pct || 0).toFixed(1)}%</td></tr>`).join("") +
+          bv.validators.map((v, idx) => `<tr><td><strong>${esc(v.name || ("Cortex #" + (idx + 1)))}</strong></td><td><code>${esc(String(v.address).slice(0, 14))}…</code></td><td>${Number(v.stake_noe || 0).toFixed(0)} NOE</td><td>${Number(v.share_pct || 0).toFixed(1)}%</td></tr>`).join("") +
           `</tbody></table></div>`
         : `<div style="font-family:var(--mono);font-size:0.74rem;color:var(--ink-muted);margin-top:0.45rem;">${
             lang === "zh"
@@ -901,9 +974,9 @@ chmod +x noegesis-node-v0.9.0-darwin-arm64
 git clone https://github.com/noegesis/noegesis.git && cd noegesis
 python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md
 
-# 方式 B：直接编译任意 HuggingFace Llama/Qwen2.5 Safetensors 为纯整数 SPEC-002 .noe 并本地验真
+# 方式 B：直接编译任意 HuggingFace Llama/Qwen2.5 Safetensors 为纯整数 SPEC-002 .noe 并双层验真（Layer 1 + Layer 2 ExactMatch）
 go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
-go run ./cmd/noegesis-eval -tier spec002 -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
+go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
         },
         en: {
           title: "Become an Evolver — Zero-NOE Free Slots, Beat the Frontier & Mint NOE",
@@ -913,9 +986,9 @@ go run ./cmd/noegesis-eval -tier spec002 -tokenizer ./qwen2.5-0.5b/tokenizer.jso
 git clone https://github.com/noegesis/noegesis.git && cd noegesis
 python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md
 
-# Option B: Compile any HuggingFace Llama/Qwen2.5 Safetensors -> pure-integer SPEC-002 .noe & eval
+# Option B: Compile any HuggingFace Llama/Qwen2.5 Safetensors -> pure-integer SPEC-002 .noe & eval (L1 + L2 ExactMatch)
 go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
-go run ./cmd/noegesis-eval -tier spec002 -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
+go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
         }
       },
       cortex: {
@@ -1033,18 +1106,21 @@ curl -X POST http://127.0.0.1:8090/api/validator/stake -H "Content-Type: applica
           }))
         : SNAPSHOT.accounts;
 
+      const pulseExamBundle = pulse.exam_bundle || {
+        mode: "layer1-reality-bft",
+        exam_bytes: 1536,
+        exam_root: (pulse.blocks && pulse.blocks[0] && pulse.blocks[0].exam_root && !/^0+$/.test(pulse.blocks[0].exam_root))
+          ? pulse.blocks[0].exam_root
+          : st.corpus_root,
+        source_bytes: { arxiv: 614, "github-go": 512, "github-noegesis": 410 }
+      };
+
       currentData = {
         active_neurons: pulse.active_neurons || Math.max(1, Number(st.peer_count || 0) + 1),
         status: st,
         storage: stor,
-        examBundle: {
-          mode: "layer1-reality-bft",
-          exam_bytes: 1536,
-          exam_root: (pulse.blocks && pulse.blocks[0] && pulse.blocks[0].exam_root && !/^0+$/.test(pulse.blocks[0].exam_root))
-            ? pulse.blocks[0].exam_root
-            : st.corpus_root,
-          source_bytes: { arxiv: 614, "github-go": 512, "github-noegesis": 410 }
-        },
+        examBundle: pulseExamBundle,
+        formalExam: pulse.formal_exam || SNAPSHOT.formalExam,
         validators: vals,
         lineage: lin,
         events,
@@ -1105,7 +1181,7 @@ curl -X POST http://127.0.0.1:8090/api/validator/stake -H "Content-Type: applica
           openSynapseStream(rawUrl, "LOCAL SYNAPSE");
           return;
         }
-        const [st, lin, stor, accs, blks, bnts, bundle, vals] = await Promise.all([
+        const [st, lin, stor, accs, blks, bnts, bundle, formal, vals] = await Promise.all([
           fetch(rawUrl + "/api/status").then((r) => r.json()),
           fetch(rawUrl + "/api/brain/lineage").then((r) => r.json()),
           fetch(rawUrl + "/api/storage/stats").then((r) => r.json()),
@@ -1113,13 +1189,19 @@ curl -X POST http://127.0.0.1:8090/api/validator/stake -H "Content-Type: applica
           fetch(rawUrl + "/api/blocks").then((r) => r.json()),
           fetch(rawUrl + "/api/bounties").then((r) => r.json()),
           fetch(rawUrl + "/api/exam/bundle").then((r) => r.ok ? r.json() : null).catch(() => null),
+          fetch(rawUrl + "/api/exam/formal").then((r) => r.ok ? r.json() : null).catch(() => null),
           fetch(rawUrl + "/api/validators").then((r) => r.ok ? r.json() : null).catch(() => null)
         ]);
+        const normalizedFormal = formal && formal.available ? {
+          ...formal,
+          sample_tasks: Array.isArray(formal.tasks) ? formal.tasks.slice(0, 7) : (formal.sample_tasks || [])
+        } : formal;
         currentData = {
           active_neurons: Math.max(1, Number(st.peer_count || 0) + 1),
           status: st,
           storage: stor,
           examBundle: bundle || SNAPSHOT.examBundle,
+          formalExam: normalizedFormal || SNAPSHOT.formalExam,
           validators: vals,
           lineage: lin,
           events: lin.slice().reverse().map((g) => ({

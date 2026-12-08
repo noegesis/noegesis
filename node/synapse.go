@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
 )
@@ -27,13 +29,14 @@ type SynapsePulse struct {
 	Blocks        []map[string]any         `json:"blocks"`
 	Bounties      []bountyDTO              `json:"bounties"`
 	Storage       map[string]any           `json:"storage"`
+	ExamBundle    map[string]any           `json:"exam_bundle,omitempty"`
+	FormalExam    map[string]any           `json:"formal_exam,omitempty"`
 }
 
 // BuildSynapsePulse constructs a sanitized Neural Pulse containing zero host
 // filesystem paths or private LAN addresses.
 func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	n.mu.RLock()
-	defer n.mu.RUnlock()
 
 	ep := n.Chain.ActiveEpoch.Epoch
 	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule.Bounds(ep)
@@ -196,6 +199,45 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		activeNeurons = len(vals)
 	}
 
+	// Layer 1 multi-source RealityBundle provenance (latest sealed epoch, honoring Axiom 2).
+	var examBundleObj map[string]any
+	activeExamLocked := n.Chain.ActiveEpoch.FutureBlockHash.IsZero()
+	if b, ok := n.ExamBundles[ep]; ok && b != nil {
+		examBundleObj = buildExamBundlePulseDTO(b, false, hExam)
+	} else {
+		var latestEp uint64
+		var latestBundle *miner.RealityBundle
+		for bep, b := range n.ExamBundles {
+			if b != nil && bep <= ep && bep >= latestEp {
+				latestEp = bep
+				latestBundle = b
+			}
+		}
+		if latestBundle != nil {
+			examBundleObj = buildExamBundlePulseDTO(latestBundle, activeExamLocked, hExam)
+		}
+	}
+
+	// Capture deterministic Layer 2 seed (active epoch once H_exam is sealed, else latest finalized H_exam).
+	formalEp := ep
+	formalHExam := hExam
+	formalSeed := n.Chain.ActiveEpoch.FutureBlockHash
+	if formalSeed.IsZero() && ep > 1 {
+		for prevEp := ep - 1; prevEp >= 1; prevEp-- {
+			_, _, prevHExam, _, _ := n.Chain.Schedule.Bounds(prevEp)
+			if int(prevHExam) < len(n.Chain.Blocks) {
+				formalEp = prevEp
+				formalHExam = prevHExam
+				formalSeed = n.Chain.Blocks[prevHExam].Hash()
+				break
+			}
+		}
+	}
+
+	n.mu.RUnlock()
+
+	formalExamObj := buildFormalExamPulseDTO(formalEp, formalHExam, formalSeed, activeExamLocked, ep, hExam)
+
 	return SynapsePulse{
 		Schema:        "noegesis/synapse-pulse/v1",
 		PushedAtUnix:  time.Now().Unix(),
@@ -207,6 +249,69 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		Blocks:        blocks,
 		Bounties:      bounties,
 		Storage:       storageObj,
+		ExamBundle:    examBundleObj,
+		FormalExam:    formalExamObj,
+	}
+}
+
+func buildExamBundlePulseDTO(b *miner.RealityBundle, activeLocked bool, nextHExam uint64) map[string]any {
+	srcCopy := make(map[string]int, len(b.SourceBytes))
+	for k, v := range b.SourceBytes {
+		srcCopy[k] = v
+	}
+	return map[string]any{
+		"epoch":               b.Epoch,
+		"mode":                "layer1-live-feeds",
+		"active_epoch_locked": activeLocked,
+		"next_h_exam":         nextHExam,
+		"cutoff_unix":         b.CutoffUnix,
+		"future_block_hash":   b.FutureBlockHash.Hex(),
+		"exam_root":           b.ExamRoot.Hex(),
+		"canary_root":         b.CanaryRoot.Hex(),
+		"exam_bytes":          len(b.RawBytes),
+		"source_bytes":        srcCopy,
+	}
+}
+
+func buildFormalExamPulseDTO(ep, hExam uint64, seed crypto.Hash, activeLocked bool, activeEp, nextHExam uint64) map[string]any {
+	if seed.IsZero() {
+		return map[string]any{
+			"available":           false,
+			"layer":               "layer2-zero-oracle-formal",
+			"epoch":               activeEp,
+			"active_epoch":        activeEp,
+			"active_epoch_locked": true,
+			"next_h_exam":         nextHExam,
+			"reason":              "awaiting H_exam (Axiom 2 Arrow of Time)",
+		}
+	}
+	suite, err := miner.GenerateLayer2FormalExam(ep, seed, 28)
+	if err != nil {
+		return nil
+	}
+	// Include 1 representative task per category (7 tasks total) to keep SynapsePulse compact.
+	seenCat := make(map[string]bool, len(suite.CategoryCounts))
+	samples := make([]miner.FormalTask, 0, len(suite.CategoryCounts))
+	for _, task := range suite.Tasks {
+		if !seenCat[task.Category] {
+			seenCat[task.Category] = true
+			samples = append(samples, task)
+		}
+	}
+	return map[string]any{
+		"available":           true,
+		"layer":               "layer2-zero-oracle-formal",
+		"epoch":               suite.Epoch,
+		"active_epoch":        activeEp,
+		"h_exam_height":       hExam,
+		"active_epoch_locked": activeLocked,
+		"next_h_exam":         nextHExam,
+		"future_block_hash":   suite.FutureBlockHash.Hex(),
+		"exam_root":           suite.ExamRoot.Hex(),
+		"task_count":          suite.TaskCount,
+		"byte_len":            suite.ByteLen,
+		"category_counts":     suite.CategoryCounts,
+		"sample_tasks":        samples,
 	}
 }
 

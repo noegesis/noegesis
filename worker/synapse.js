@@ -57,6 +57,16 @@ function sanitizePulse(raw) {
   const peerCount = Number(st.peer_count || 0);
   const activeNeurons = Math.max(1, Number(raw.active_neurons || (peerCount + 1)));
 
+  let formalExam = null;
+  if (raw.formal_exam && typeof raw.formal_exam === "object") {
+    formalExam = {
+      ...raw.formal_exam,
+      sample_tasks: Array.isArray(raw.formal_exam.sample_tasks)
+        ? raw.formal_exam.sample_tasks.slice(0, 14)
+        : [],
+    };
+  }
+
   return {
     schema: "noegesis/synapse-pulse/v1",
     pushed_at_unix: nowUnix,
@@ -68,6 +78,8 @@ function sanitizePulse(raw) {
     blocks: Array.isArray(raw.blocks) ? raw.blocks.slice(-16) : [],
     bounties: Array.isArray(raw.bounties) ? raw.bounties.slice(-20) : [],
     storage: raw.storage || null,
+    exam_bundle: raw.exam_bundle && typeof raw.exam_bundle === "object" ? raw.exam_bundle : null,
+    formal_exam: formalExam,
   };
 }
 
