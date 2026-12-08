@@ -155,12 +155,31 @@ func DefaultMainnetSchedule() EpochSchedule {
 	}
 }
 
-// Validate checks that every epoch phase has positive block duration and non-negative time minimums.
+// Validate checks that every epoch phase has positive block duration,
+// non-negative time minimums, and feasible minimums reachable within
+// MaxBlockTimestampStepSeconds per block.
 func (s EpochSchedule) Validate() error {
 	if s.CommitBlocks == 0 || s.FutureDelayBlocks == 0 || s.RevealBlocks == 0 || s.ChallengeBlocks == 0 {
 		return ErrInvalidEpochSchedule
 	}
 	if s.MinCommitDurationSec < 0 || s.MinExamDurationSec < 0 || s.MinRevealDurationSec < 0 || s.MinChallengeDurationSec < 0 {
+		return ErrInvalidEpochSchedule
+	}
+	maxStep := uint64(MaxBlockTimestampStepSeconds)
+	checkFeasible := func(minSec int64, steps uint64) bool {
+		if minSec == 0 {
+			return true
+		}
+		if steps == 0 {
+			return false
+		}
+		// Compare minSec <= steps * maxStep without uint64 multiplication overflow.
+		return uint64(minSec)/maxStep < steps || (uint64(minSec)/maxStep == steps && uint64(minSec)%maxStep == 0)
+	}
+	if !checkFeasible(s.MinCommitDurationSec, s.CommitBlocks-1) ||
+		!checkFeasible(s.MinExamDurationSec, s.FutureDelayBlocks) ||
+		!checkFeasible(s.MinRevealDurationSec, s.RevealBlocks) ||
+		!checkFeasible(s.MinChallengeDurationSec, s.ChallengeBlocks) {
 		return ErrInvalidEpochSchedule
 	}
 	return nil

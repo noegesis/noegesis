@@ -148,6 +148,14 @@ Consensus MUST NOT read wall-clock `time.Now()`. Instead, `BlockHeader.Timestamp
   - At `H_exam`: `ts[H_exam] - ts[H_commit] >= MinExamDurationSec` (mainnet default: `43,200 s` = 12 hours for 1-day post-cutoff window; testnet default: `2 s`).
   - At `H_reveal`: `ts[H_reveal] - ts[H_exam] >= MinRevealDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `3 s`).
   - At `H_final`: `ts[H_final] - ts[H_reveal] >= MinChallengeDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `2 s`).
+- **Schedule Feasibility (`EpochSchedule.Validate`)**: Consensus rejects impossible schedules where any phase minimum exceeds its maximum reachable block-step span:
+  - `MinCommitDurationSec <= (CommitBlocks - 1) * MaxBlockTimestampStepSeconds`
+  - `MinExamDurationSec <= FutureDelayBlocks * MaxBlockTimestampStepSeconds`
+  - `MinRevealDurationSec <= RevealBlocks * MaxBlockTimestampStepSeconds`
+  - `MinChallengeDurationSec <= ChallengeBlocks * MaxBlockTimestampStepSeconds`
+- **Validator-Side Timestamp Upper Bound — CometBFT PBTS (`p2p/bft_consensus.go`, Phase A9 / E6)**: Following [CometBFT Proposer-Based Timestamps (PBTS)](https://github.com/cometbft/cometbft/blob/main/spec/consensus/proposer-based-timestamp/README.md), honest validators enforce local clock timeliness strictly **inside the `p2p/` voting decision** (NEVER inside `ledger.applyBlock`, preserving zero-wall-clock replay determinism):
+  $$\text{localNow} - \text{PRECISION} \le \text{proposal.TimestampUnix} \le \text{localNow} + \text{PRECISION} + \text{MSGDELAY}$$
+  with defaults `PRECISION = 5 s`, `MSGDELAY = 10 s`. Proposals outside this window receive a `nil` vote (vote withheld), preventing a Byzantine proposer from jumping `+7200 s` per block to compress `H_exam` into seconds.
 
 ### 3.6 Validator Unbonding & Equivocation Slashing (`ledger/tx.go`, `ledger/chain.go`, Phase A8 / E2)
 

@@ -198,6 +198,13 @@ type PeerNode struct {
 	BanThreshold     int
 	BanDuration      time.Duration
 
+	// CometBFT PBTS validator-side proposal timestamp bounds (strictly in p2p/
+	// voting decisions, never inside ledger.applyBlock).
+	PBTSPrecision    time.Duration
+	PBTSMsgDelay     time.Duration
+	NowFunc          func() time.Time // Optional clock hook for deterministic tests (defaults to time.Now)
+	DisablePBTSClock bool             // Test-only opt-out for historical fixed-timestamp fixtures
+
 	seenMu   sync.Mutex
 	seen     *boundedHashSet
 	seenTxMu sync.Mutex

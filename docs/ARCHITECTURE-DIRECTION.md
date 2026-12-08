@@ -160,7 +160,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |
 | 验证者罚没 / 解绑期 | 部分 | Phase A8（E2）：`TxEquivocationEvidence`（`0x08`）双签 100% 罚没（50% 销毁/50% 赏举报者）+ `TxValidatorUnstake` 1 完整纪元解绑期（`SPEC-003 §3.6`）。**缺口**：投票签名 `ledger/bft.go:144` 不含 genesis/round/类型，证据可跨网重放；防双签锁 `votedHeight` 仅内存，重启后诚实节点可被误罚；不校验证据高度时 offender 在委员会；双签者自举报可回收 50% |
 | 评估费 / 防免费席位抢占 | 未实现 | §6 E4 |
-| 纪元时钟受共识约束 | 部分 | Phase A3 + A9（E6）：区块头单调递增+步长上限（`≤7200s`）、`H_commit` 截止锚点、以及四阶段共识最短时长门槛（`SPEC-003 §3.5`）。**缺口**：无验证者侧时间戳上界（应采用 CometBFT PBTS），proposer 每块可 +7200s，约 6 块即可跨过 `H_exam` 12h 门槛；`EpochSchedule.Validate` 不查 `Min*Sec ≤ 块数×7200` 可行性 |
+| 纪元时钟受共识约束 | 已实现+有测试 | Phase A3 + A9（E6）：区块头单调递增+步长上限（`≤7200s`）、`H_commit` 截止锚点、四阶段共识最短时长门槛、`EpochSchedule.Validate` 可行性校验（`Min*Sec ≤ 块数×7200`），以及验证者侧 CometBFT PBTS 时间戳窗口检查（`p2p/bft_consensus.go`，不进 `applyBlock`）（`SPEC-003 §3.5`） |
 | 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004；`TxExamData`/信标交易格式已入 `SPEC-003 §3.7` 但缺 5 条校验规则（每发送者上限、最低费、每块字节上限、每纪元单次承诺、PowTicket 绑定 ContentHash），无代码 |
 | 逐文档评估 `EvaluateDocuments` | 部分 | SPEC-004 §10 Step 5：新鲜状态、ScoreMask、T10 并行一致已有测试；**按 token 步而非原始字节分批**（BPE 大脑无法配对比较），文档 TraceRoot 未绑定叶子数 |
 | `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go` 覆盖 §9 全部参数；漏子窗口/L2 生成器版本/采样常量/引导门槛，无 golden 值，无调用方 |

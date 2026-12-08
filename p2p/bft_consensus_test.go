@@ -62,6 +62,7 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 		ch.EnableBFT(vs)
 		n := NewPeerNode(fmt.Sprintf("bft-val-%d", i), ch)
 		n.BuildExamPayload = examBuilder
+		n.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		n.SetValidatorKey(kps[i]) // Strictly isolated single validator key per node!
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatalf("start node %d: %v", i, err)
@@ -257,6 +258,7 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 		ch.EnableBFT(vs)
 		n := NewPeerNode(fmt.Sprintf("vc-val-%d", i), ch)
 		n.BuildExamPayload = vcExamBuilder
+		n.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		n.SetValidatorKey(kps[i])
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatal(err)
@@ -426,6 +428,7 @@ func TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds(t *testing.T) {
 		ch := newUpgradeTestChain(t) // DefaultTestnetSchedule: H_exam=5, H_final=10
 		ch.EnableBFT(vs)
 		pn := NewPeerNode("l1-val-"+string(rune('A'+i)), ch)
+		pn.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		pn.SetValidatorKey(vals[i])
 		pn.BuildExamPayload = func(epoch uint64, hCommitTs int64, futureBH ncrypto.Hash) (*ledger.BlockExamPayload, error) {
 			b := makeTestRealityBundle(t, epoch, futureBH, salts[idx])

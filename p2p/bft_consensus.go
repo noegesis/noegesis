@@ -12,6 +12,47 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 )
 
+// CometBFT Proposer-Based Timestamps (PBTS) validator-side timeliness bounds.
+// Enforced strictly in p2p/ voting decisions (never inside ledger.applyBlock).
+const (
+	DefaultPBTSPrecision = 5 * time.Second
+	DefaultPBTSMsgDelay  = 10 * time.Second
+)
+
+// IsProposalTimestampTimely evaluates the CometBFT PBTS timeliness predicate:
+//
+//	localNowUnix - precisionSec <= proposalTs <= localNowUnix + precisionSec + msgDelaySec
+func IsProposalTimestampTimely(proposalTs, localNowUnix, precisionSec, msgDelaySec int64) bool {
+	return proposalTs >= localNowUnix-precisionSec && proposalTs <= localNowUnix+precisionSec+msgDelaySec
+}
+
+func (p *PeerNode) pbtsPrecisionSec() int64 {
+	d := p.PBTSPrecision
+	if d <= 0 {
+		d = DefaultPBTSPrecision
+	}
+	return int64(d / time.Second)
+}
+
+func (p *PeerNode) pbtsMsgDelaySec() int64 {
+	d := p.PBTSMsgDelay
+	if d <= 0 {
+		d = DefaultPBTSMsgDelay
+	}
+	return int64(d / time.Second)
+}
+
+func (p *PeerNode) isProposalTimestampTimely(proposalTs int64) bool {
+	if p.DisablePBTSClock {
+		return true
+	}
+	nowFn := p.NowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return IsProposalTimestampTimely(proposalTs, nowFn().Unix(), p.pbtsPrecisionSec(), p.pbtsMsgDelaySec())
+}
+
 var (
 	ErrNoValidatorKey = errors.New("p2p: node has no local BFT validator key configured")
 	ErrQuorumTimeout  = errors.New("p2p: timed out waiting for 2/3+ BFT commit votes over P2P")
@@ -481,6 +522,17 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 	p.chainMu.RUnlock()
 
 	if verifyErr != nil {
+		p.bftMu.Lock()
+		p.bft.rejectedProposals++
+		p.bftMu.Unlock()
+		return
+	}
+
+	// CometBFT PBTS validator-side timeliness check (SPEC-003 §3.5 / E6):
+	// Strictly inside p2p/ voting decision (never in ledger.applyBlock). If the
+	// proposal timestamp falls outside [localNow - PRECISION, localNow + PRECISION + MSGDELAY],
+	// honest validators cast nil (withhold commit vote) so proposers cannot fast-forward time.
+	if !p.isProposalTimestampTimely(blk.Header.TimestampUnix) {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()

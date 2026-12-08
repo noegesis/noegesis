@@ -227,3 +227,62 @@ func TestA9AdversarialRushedEpochPhasesRejected(t *testing.T) {
 		t.Fatalf("state root mismatch after Epoch 1")
 	}
 }
+
+// TestEpochScheduleValidateFeasibility verifies that EpochSchedule.Validate
+// rejects impossible schedules where Min*DurationSec exceeds the maximum time
+// reachable under MaxBlockTimestampStepSeconds per block.
+func TestEpochScheduleValidateFeasibility(t *testing.T) {
+	if err := DefaultTestnetSchedule().Validate(); err != nil {
+		t.Fatalf("DefaultTestnetSchedule should be feasible: %v", err)
+	}
+	if err := DefaultMainnetSchedule().Validate(); err != nil {
+		t.Fatalf("DefaultMainnetSchedule should be feasible: %v", err)
+	}
+
+	infeasibleCases := []struct {
+		name  string
+		sched EpochSchedule
+	}{
+		{
+			name: "commit_single_block_nonzero_min",
+			sched: EpochSchedule{
+				CommitBlocks: 1, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
+				MinCommitDurationSec: 1, // H_commit == H_start -> 0 steps -> impossible!
+			},
+		},
+		{
+			name: "commit_exceeds_steps_times_maxstep",
+			sched: EpochSchedule{
+				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
+				MinCommitDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
+			},
+		},
+		{
+			name: "exam_exceeds_steps_times_maxstep",
+			sched: EpochSchedule{
+				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
+				MinExamDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
+			},
+		},
+		{
+			name: "reveal_exceeds_steps_times_maxstep",
+			sched: EpochSchedule{
+				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
+				MinRevealDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
+			},
+		},
+		{
+			name: "challenge_exceeds_steps_times_maxstep",
+			sched: EpochSchedule{
+				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
+				MinChallengeDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
+			},
+		},
+	}
+
+	for _, tc := range infeasibleCases {
+		if err := tc.sched.Validate(); !errors.Is(err, ErrInvalidEpochSchedule) {
+			t.Fatalf("case %s: expected ErrInvalidEpochSchedule, got %v", tc.name, err)
+		}
+	}
+}
