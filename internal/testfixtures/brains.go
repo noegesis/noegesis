@@ -22,7 +22,7 @@ func NewGenesisUniformBrain() *evalvm.Brain {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 1, Cols: 4, Values: []int32{0, 0, 0, 0}},
+				{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{0, 0, 0, 0}},
 			},
 		},
 	}
@@ -45,13 +45,13 @@ func NewBigramBrain() *evalvm.Brain {
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
 				// Row t predicts logits for next token after seeing token t.
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{
 					-32768, 98304, -32768, 0, // 0 -> strongly favors 1
 					0, -32768, 98304, 16384, // 1 -> favors 2 (sometimes 3)
 					-32768, 0, -32768, 98304, // 2 -> favors 3
 					98304, 16384, -32768, 0, // 3 -> favors 0 (sometimes 1)
 				}},
-				{Rows: 1, Cols: 4, Values: []int32{0, 0, 0, 0}},
+				{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{0, 0, 0, 0}},
 			},
 		},
 	}
@@ -83,26 +83,26 @@ func NewRecurrentGatedBrain() *evalvm.Brain {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{
 					65536, 0, 0, 0,
 					0, 65536, 0, 0,
 					0, 0, 65536, 0,
 					0, 0, 0, 65536,
 				}},
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{
 					65536, 0, 0, 0,
 					0, 65536, 0, 0,
 					0, 0, 65536, 0,
 					0, 0, 0, 65536,
 				}},
-				{Rows: 1, Cols: 4, Values: []int32{32768, 32768, 32768, 32768}},
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{32768, 32768, 32768, 32768}},
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{
 					-65536, -32768, -65536, 229376,
 					229376, -65536, -32768, -65536,
 					-65536, 229376, -65536, -32768,
 					-32768, -65536, 229376, -65536,
 				}},
-				{Rows: 1, Cols: 4, Values: []int32{0, 0, 0, 0}},
+				{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{0, 0, 0, 0}},
 			},
 		},
 	}
@@ -123,7 +123,7 @@ func NewSpamGarbageBrain() *evalvm.Brain {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{
 					196608, -196608, 0, 0,
 					0, 196608, -196608, 0,
 					0, 0, 196608, -196608,

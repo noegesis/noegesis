@@ -26,7 +26,7 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 			Instructions: []evalvm.Instruction{{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0}},
 		},
 		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Values: make([]int32, 4)}},
+			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 4)}},
 		},
 	}
 	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain)
@@ -118,7 +118,7 @@ func TestA9AdversarialRushedEpochPhasesRejected(t *testing.T) {
 			Instructions: []evalvm.Instruction{{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0}},
 		},
 		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Values: make([]int32, 4)}},
+			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 4)}},
 		},
 	}
 

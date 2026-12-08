@@ -63,8 +63,8 @@ func makeLargeKVRingBrain(layers, dim, kvCap int) *Brain {
 		},
 		Weights: &Weights{
 			Tensors: []WeightTensor{
-				{Rows: uint32(vocab), Cols: uint32(dim), Values: embedVals},
-				{Rows: uint32(vocab), Cols: uint32(dim), Values: outMat},
+				{Rows: uint32(vocab), Cols: uint32(dim), Format: TensorFormatDenseQ16, Values: embedVals},
+				{Rows: uint32(vocab), Cols: uint32(dim), Format: TensorFormatDenseQ16, Values: outMat},
 			},
 		},
 	}

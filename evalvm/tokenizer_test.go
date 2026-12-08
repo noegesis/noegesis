@@ -56,7 +56,7 @@ func TestByteTokenizerLosslessAndAppleToApplesScoring(t *testing.T) {
 			Instructions: []Instruction{{Op: OpAddBias, Dst: 0, WeightID: 0}},
 		},
 		Weights: &Weights{
-			Tensors: []WeightTensor{{Rows: 1, Cols: 256, Values: make([]int32, 256)}},
+			Tensors: []WeightTensor{{Rows: 1, Cols: 256, Format: TensorFormatDenseQ16, Values: make([]int32, 256)}},
 		},
 	}
 
@@ -74,7 +74,7 @@ func TestByteTokenizerLosslessAndAppleToApplesScoring(t *testing.T) {
 			Instructions: []Instruction{{Op: OpAddBias, Dst: 0, WeightID: 0}},
 		},
 		Weights: &Weights{
-			Tensors: []WeightTensor{{Rows: 1, Cols: 262, Values: bpeBias}},
+			Tensors: []WeightTensor{{Rows: 1, Cols: 262, Format: TensorFormatDenseQ16, Values: bpeBias}},
 		},
 	}
 

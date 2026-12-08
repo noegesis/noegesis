@@ -85,7 +85,7 @@ func makeTestBaseline(vocab uint32) *evalvm.Brain {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 1, Cols: vocab, Values: make([]int32, vocab)},
+				{Rows: 1, Cols: vocab, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, vocab)},
 			},
 		},
 	}
@@ -105,7 +105,7 @@ func makeTestGoodBrain() *evalvm.Brain {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{
 					0, 196608, 0, 0,
 					0, 0, 196608, 0,
 					0, 0, 0, 196608,

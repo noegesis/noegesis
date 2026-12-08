@@ -1,7 +1,9 @@
 package miner
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -64,6 +66,14 @@ func TestBrainCodecRoundTripPreservesBitExactEval(t *testing.T) {
 	}
 	if loaded.ArchHash() != brain.ArchHash() || loaded.WeightRoot() != brain.WeightRoot() {
 		t.Fatalf("SaveBrain/LoadBrain hash mismatch")
+	}
+
+	// Legacy v1 .noe binary MUST be rejected explicitly with migration guidance (no silent fallback)
+	legacyV1 := append([]byte("NOEBRAIN"), 0, 0, 0, 1, 0, 0, 0, 1, 'x')
+	if _, err := DecodeBrain(legacyV1); err == nil || !errors.Is(err, ErrBadBrainBin) {
+		t.Fatalf("expected ErrBadBrainBin for legacy v1 .noe, got %v", err)
+	} else if !strings.Contains(err.Error(), "v0 .noe 需要用 noegesis-import 重新编译") {
+		t.Fatalf("expected explicit recompile message for legacy v1 .noe, got %q", err.Error())
 	}
 }
 

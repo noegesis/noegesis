@@ -130,7 +130,7 @@ func makeUniformBaselineBrain(vocab uint32) *Brain {
 		},
 		Weights: &Weights{
 			Tensors: []WeightTensor{
-				{Rows: 1, Cols: vocab, Values: make([]int32, vocab)},
+				{Rows: 1, Cols: vocab, Format: TensorFormatDenseQ16, Values: make([]int32, vocab)},
 			},
 		},
 	}
@@ -167,30 +167,30 @@ func makeRecurrentGatedGoldenBrain() *Brain {
 		Weights: &Weights{
 			Tensors: []WeightTensor{
 				// W0: 4x4 Embedding matrix
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: TensorFormatDenseQ16, Values: []int32{
 					65536, 16384, -8192, 0,
 					0, 65536, 16384, -8192,
 					-8192, 0, 65536, 16384,
 					16384, -8192, 0, 65536,
 				}},
 				// W1: 4x4 Gate projection
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: TensorFormatDenseQ16, Values: []int32{
 					32768, 8192, 0, -4096,
 					-4096, 32768, 8192, 0,
 					0, -4096, 32768, 8192,
 					8192, 0, -4096, 32768,
 				}},
 				// W2: Gate bias (4)
-				{Rows: 1, Cols: 4, Values: []int32{16384, 16384, 16384, 16384}},
+				{Rows: 1, Cols: 4, Format: TensorFormatDenseQ16, Values: []int32{16384, 16384, 16384, 16384}},
 				// W3: 4x4 Output head predicting cyclic next token (0->1->2->3->0)
-				{Rows: 4, Cols: 4, Values: []int32{
+				{Rows: 4, Cols: 4, Format: TensorFormatDenseQ16, Values: []int32{
 					-32768, 0, 0, 131072,
 					131072, -32768, 0, 0,
 					0, 131072, -32768, 0,
 					0, 0, 131072, -32768,
 				}},
 				// W4: Output bias (4)
-				{Rows: 1, Cols: 4, Values: []int32{4096, -2048, 1024, -1024}},
+				{Rows: 1, Cols: 4, Format: TensorFormatDenseQ16, Values: []int32{4096, -2048, 1024, -1024}},
 			},
 		},
 	}

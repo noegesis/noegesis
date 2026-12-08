@@ -178,10 +178,10 @@ func TestSPEC002BytecodeBrainExecutionAndBisection(t *testing.T) {
 		},
 		Weights: &Weights{
 			Tensors: []WeightTensor{
-				{Rows: V, Cols: D, Values: embedVals},
-				{Rows: 1, Cols: D, Values: rmsGain},
+				{Rows: V, Cols: D, Format: TensorFormatDenseQ16, Values: embedVals},
+				{Rows: 1, Cols: D, Format: TensorFormatDenseQ16, Values: rmsGain},
 				wGateQ8,
-				{Rows: 1, Cols: D, Values: decay},
+				{Rows: 1, Cols: D, Format: TensorFormatDenseQ16, Values: decay},
 				wOutQ4,
 			},
 		},
@@ -210,7 +210,7 @@ func TestSPEC002BytecodeBrainExecutionAndBisection(t *testing.T) {
 		wantLoss      int64  = 1386235
 		wantGas       uint64 = 597
 		wantArchHash         = "1a3fbea7b46a3b3cb6844ebb7939dd72dd411b312fbcdead16cc7d56c6f0de4e"
-		wantTraceRoot        = "7a1d4823a0d82875537d1926e01b15d264a3efac317e643ca4e8fcdd86825059"
+		wantTraceRoot        = "da654ebaf81953a25cd8c994869073b3f06b4943010f568ff1f22850ee92418c"
 	)
 	if res.LossInt64 != wantLoss || res.GasPerToken != wantGas {
 		t.Fatalf("SPEC-002 full brain golden mismatch: got (loss=%d, gas=%d), want (%d, %d)",
@@ -345,10 +345,10 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 		},
 		Weights: &Weights{
 			Tensors: []WeightTensor{
-				{Rows: V, Cols: D, Values: embedVals}, // W0
-				{Rows: 1, Cols: D, Values: rmsGain},   // W1
+				{Rows: V, Cols: D, Format: TensorFormatDenseQ16, Values: embedVals}, // W0
+				{Rows: 1, Cols: D, Format: TensorFormatDenseQ16, Values: rmsGain},   // W1
 				makeQ8(D, D, 1),                       // W2: Wq
-				{Rows: 16, Cols: D, Values: ropeTable}, // W3: RoPE
+				{Rows: 16, Cols: D, Format: TensorFormatDenseQ16, Values: ropeTable}, // W3: RoPE
 				makeQ8(D, D, 2),                       // W4: Wk
 				makeQ8(D, D, 3),                       // W5: Wv
 				makeQ8(4, D, 4),                       // W6: MoE router
@@ -380,7 +380,7 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 	const (
 		wantLoss      int64  = 1288196
 		wantGas       uint64 = 1937
-		wantTraceRoot        = "f99b0111e5ea988fe44401b5d3fc495d2ffe2494706bc901489a517172a8f9e3"
+		wantTraceRoot        = "be189d33b3fbe8b7b5add0c398676368d76cddc9ef0bb41d776dae430ac111ce"
 	)
 	if res.LossInt64 != wantLoss || res.GasPerToken != wantGas || res.TraceRoot.Hex() != wantTraceRoot {
 		t.Fatalf("SPEC-002 Llama+KV+RoPE+MoE golden mismatch: got (loss=%d gas=%d trace=%s)",

@@ -356,6 +356,7 @@ func buildMultiHeadRoPETableQ16(maxSeq, dim, numHeads, headDim int, theta float6
 	return evalvm.WeightTensor{
 		Rows:   uint32(maxSeq),
 		Cols:   uint32(dim),
+		Format: evalvm.TensorFormatDenseQ16,
 		Values: vals,
 	}
 }
@@ -435,6 +436,7 @@ func quantizeMatrixQ8Calibrated(rows, cols int, vals []float32) evalvm.WeightTen
 	return evalvm.WeightTensor{
 		Rows:   uint32(rows),
 		Cols:   uint32(wordsPerRow),
+		Format: evalvm.TensorFormatQ8B32,
 		Values: out,
 	}
 }
@@ -520,6 +522,7 @@ func quantizeMatrixQ4Calibrated(rows, cols int, vals []float32) evalvm.WeightTen
 	return evalvm.WeightTensor{
 		Rows:   uint32(rows),
 		Cols:   uint32(wordsPerRow),
+		Format: evalvm.TensorFormatQ4B32,
 		Values: out,
 	}
 }
@@ -631,7 +634,7 @@ func CompileHFLlamaToNOE(opts HFLlamaImportOptions) (*evalvm.Brain, error) {
 	for i, v := range embPadded {
 		embQ16[i] = quantizeQ16Float64(float64(v))
 	}
-	wEmbed := addTensor(evalvm.WeightTensor{Rows: uint32(V), Cols: uint32(D), Values: embQ16})
+	wEmbed := addTensor(evalvm.WeightTensor{Rows: uint32(V), Cols: uint32(D), Format: evalvm.TensorFormatDenseQ16, Values: embQ16})
 	wRoPE := addTensor(buildMultiHeadRoPETableQ16(opts.MaxSeq, D, numHeads, headDim, ropeTheta))
 
 	// Register layout:
@@ -676,7 +679,7 @@ func CompileHFLlamaToNOE(opts HFLlamaImportOptions) (*evalvm.Brain, error) {
 		for i, v := range inNorm {
 			inNormQ16[i] = quantizeQ16Float64(float64(v))
 		}
-		wInNorm := addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Values: inNormQ16})
+		wInNorm := addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Format: evalvm.TensorFormatDenseQ16, Values: inNormQ16})
 
 		qSh, qV, err := store.ReadFloat32(pfx + ".self_attn.q_proj.weight")
 		if err != nil {
@@ -726,7 +729,7 @@ func CompileHFLlamaToNOE(opts HFLlamaImportOptions) (*evalvm.Brain, error) {
 			for i, v := range padded {
 				q16[i] = quantizeQ16Float64(float64(v))
 			}
-			return addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Values: q16})
+			return addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Format: evalvm.TensorFormatDenseQ16, Values: q16})
 		}
 		var hasQB, hasKB, hasVB, hasOB bool
 		var wQB, wKB, wVB, wOB uint16
@@ -770,7 +773,7 @@ func CompileHFLlamaToNOE(opts HFLlamaImportOptions) (*evalvm.Brain, error) {
 		for i, v := range postNorm {
 			postNormQ16[i] = quantizeQ16Float64(float64(v))
 		}
-		wPostNorm := addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Values: postNormQ16})
+		wPostNorm := addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Format: evalvm.TensorFormatDenseQ16, Values: postNormQ16})
 
 		gSh, gV, err := store.ReadFloat32(pfx + ".mlp.gate_proj.weight")
 		if err != nil {
@@ -848,7 +851,7 @@ func CompileHFLlamaToNOE(opts HFLlamaImportOptions) (*evalvm.Brain, error) {
 	for i, v := range finalNorm {
 		finalNormQ16[i] = quantizeQ16Float64(float64(v))
 	}
-	wFinalNorm := addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Values: finalNormQ16})
+	wFinalNorm := addTensor(evalvm.WeightTensor{Rows: 1, Cols: uint32(D), Format: evalvm.TensorFormatDenseQ16, Values: finalNormQ16})
 
 	var headPadded []float32
 	if store.Has("lm_head.weight") {

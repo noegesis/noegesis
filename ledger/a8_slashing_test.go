@@ -19,7 +19,7 @@ func makeA8Brain() *evalvm.Brain {
 			Instructions: []evalvm.Instruction{{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0}},
 		},
 		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Values: make([]int32, 4)}},
+			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 4)}},
 		},
 	}
 }
@@ -235,12 +235,16 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 		t.Fatal(err)
 	}
 	v1BalBeforeUnlock := chainA.Ledger.Balances[v1.Address]
+	var v1FeeEarned uint64
 	for h := uint64(6); h <= 16; h++ {
 		signers := []*ncrypto.KeyPair{v0}
 		if h == 6 {
 			signers = activeSigners // v1 is still in committee until after block 6
 		}
 		sched := chainA.Validators.ProposerForHeight(h, chainA.Tip().Hash())
+		if h == 6 && sched.Address == v1.Address {
+			v1FeeEarned += fee - (fee*FeeBurnBps)/protocol.BasisPoints
+		}
 		var blk *Block
 		ep := chainA.ActiveEpoch.Epoch
 		_, _, hExam, _, _ := chainA.Schedule.Bounds(ep)
@@ -263,8 +267,10 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 			if chainA.Ledger.LockedBonds[v1.Address] != 0 {
 				t.Fatalf("height 16: v1 unbonding stake should have matured and unlocked")
 			}
-			if chainA.Ledger.Balances[v1.Address] != v1BalBeforeUnlock-fee+100*protocol.NoetsPerNOE {
-				t.Fatalf("height 16: v1 liquid balance mismatch after unlock")
+			wantV1Bal := v1BalBeforeUnlock - fee + v1FeeEarned + 100*protocol.NoetsPerNOE
+			if chainA.Ledger.Balances[v1.Address] != wantV1Bal {
+				t.Fatalf("height 16: v1 liquid balance mismatch after unlock: got %d, want %d",
+					chainA.Ledger.Balances[v1.Address], wantV1Bal)
 			}
 		}
 	}

@@ -48,6 +48,7 @@ func PackQ8Matrix(rows, innerCols int, blocks []Q8Block32) (WeightTensor, error)
 	return WeightTensor{
 		Rows:   uint32(rows),
 		Cols:   uint32(wordsPerRow),
+		Format: TensorFormatQ8B32,
 		Values: vals,
 	}, nil
 }
@@ -80,6 +81,7 @@ func PackQ4Matrix(rows, innerCols int, blocks []Q4Block32) (WeightTensor, error)
 	return WeightTensor{
 		Rows:   uint32(rows),
 		Cols:   uint32(wordsPerRow),
+		Format: TensorFormatQ4B32,
 		Values: vals,
 	}, nil
 }

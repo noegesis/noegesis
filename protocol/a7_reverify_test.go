@@ -26,7 +26,7 @@ func makeA7UniformBrain() *evalvm.Brain {
 			Instructions: []evalvm.Instruction{{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0}},
 		},
 		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Values: make([]int32, 4)}},
+			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 4)}},
 		},
 	}
 }
@@ -47,7 +47,7 @@ func makeA7StrongBrain() *evalvm.Brain {
 			Instructions: []evalvm.Instruction{{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0}},
 		},
 		Weights: &evalvm.Weights{
-			Tensors: []evalvm.WeightTensor{{Rows: 4, Cols: 4, Values: vals}},
+			Tensors: []evalvm.WeightTensor{{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: vals}},
 		},
 	}
 }

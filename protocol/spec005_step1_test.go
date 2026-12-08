@@ -303,7 +303,7 @@ func TestSpec005Step1AdversarialNoiseOnlyRequantizedFailsSignificanceGate(t *tes
 				Instructions: []evalvm.Instruction{{Op: evalvm.OpEmbedLookup, Dst: 0, WeightID: 0}},
 			},
 			Weights: &evalvm.Weights{
-				Tensors: []evalvm.WeightTensor{{Rows: 4, Cols: 4, Values: vals}},
+				Tensors: []evalvm.WeightTensor{{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: vals}},
 			},
 		}
 	}

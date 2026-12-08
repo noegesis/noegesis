@@ -10,7 +10,6 @@ import (
 
 const (
 	DomainArch       = "noegesis/v0/arch"
-	DomainWeight     = "noegesis/v0/weight"
 	DomainExam       = "noegesis/v0/exam"
 	DomainInit       = "noegesis/v0/init"
 	DomainStep       = "noegesis/v0/step"
@@ -154,30 +153,18 @@ func (p *Program) RegisterBytes() uint64 {
 	return total
 }
 
-// WeightTensor is an immutable row-major Q16.16 weight vector or matrix.
+// WeightTensor is an immutable row-major weight vector or matrix with an
+// explicit SPEC-006 §6.1 storage format (DENSE_Q16, Q8_B32, or Q4_B32).
 type WeightTensor struct {
 	Rows   uint32
 	Cols   uint32
+	Format TensorFormat
 	Values []int32
 }
 
-// ByteSize returns the byte footprint of this tensor's Q16.16 values.
+// ByteSize returns the byte footprint of this tensor's LE int32 payload words.
 func (w WeightTensor) ByteSize() uint64 {
 	return uint64(len(w.Values)) * 4
-}
-
-// LeafHash computes SHA256("noegesis/v0/weight" || 0x00 || be32(idx) || be32(rows) || be32(cols) || le32_values...).
-func (w WeightTensor) LeafHash(idx uint32) ncrypto.Hash {
-	buf := make([]byte, 12+len(w.Values)*4)
-	binary.BigEndian.PutUint32(buf[0:4], idx)
-	binary.BigEndian.PutUint32(buf[4:8], w.Rows)
-	binary.BigEndian.PutUint32(buf[8:12], w.Cols)
-	off := 12
-	for _, v := range w.Values {
-		binary.LittleEndian.PutUint32(buf[off:off+4], uint32(v))
-		off += 4
-	}
-	return ncrypto.DomainHash(DomainWeight, buf)
 }
 
 // Weights is the ordered collection of quantized tensors belonging to a brain.
@@ -262,8 +249,11 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 	}
 
 	for i, t := range ws.Tensors {
+		if !t.Format.Valid() {
+			return 0, fmt.Errorf("%w: tensor %d has invalid format %s", ErrInvalidTensorFormat, i, t.Format)
+		}
 		expected := uint64(t.Rows) * uint64(t.Cols)
-		if t.Rows == 0 || t.Cols == 0 || uint64(len(t.Values)) != expected {
+		if t.Rows == 0 || t.Cols == 0 || len(t.Values) == 0 || uint64(len(t.Values)) != expected {
 			return 0, fmt.Errorf("%w: tensor %d shape %dx%d does not match len %d", ErrInvalidWeights, i, t.Rows, t.Cols, len(t.Values))
 		}
 	}
@@ -289,6 +279,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d weight %d out of range", ErrInvalidProgram, idx, inst.WeightID)
 			}
 			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatDenseQ16 {
+				return 0, fmt.Errorf("%w: op %d EMBED_LOOKUP requires DENSE_Q16, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
 			if w.Rows != p.VocabSize || w.Cols != dstDim {
 				return 0, fmt.Errorf("%w: op %d EMBED_LOOKUP weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, p.VocabSize, dstDim)
 			}
@@ -300,6 +293,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			}
 			srcDim := p.RegisterDims[inst.SrcA]
 			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatDenseQ16 {
+				return 0, fmt.Errorf("%w: op %d MATVEC requires DENSE_Q16, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
 			if w.Rows != dstDim || w.Cols != srcDim {
 				return 0, fmt.Errorf("%w: op %d MATVEC weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, srcDim)
 			}
@@ -310,6 +306,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d ADD_BIAS weight out of range", ErrInvalidProgram, idx)
 			}
 			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatDenseQ16 {
+				return 0, fmt.Errorf("%w: op %d ADD_BIAS requires DENSE_Q16, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
 			if uint64(len(w.Values)) != uint64(dstDim) {
 				return 0, fmt.Errorf("%w: op %d ADD_BIAS len %d != dst dim %d", ErrInvalidProgram, idx, len(w.Values), dstDim)
 			}
@@ -363,6 +362,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d QMATVEC_Q8 srcDim %d not multiple of 32", ErrBadBlockDim, idx, srcDim)
 			}
 			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatQ8B32 {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q8 requires Q8_B32, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
 			wantCols := (srcDim / BlockSize32) * Q8BlockWords
 			if w.Rows != dstDim || w.Cols != wantCols {
 				return 0, fmt.Errorf("%w: op %d QMATVEC_Q8 weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, wantCols)
@@ -378,6 +380,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d QMATVEC_Q4 srcDim %d not multiple of 32", ErrBadBlockDim, idx, srcDim)
 			}
 			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatQ4B32 {
+				return 0, fmt.Errorf("%w: op %d QMATVEC_Q4 requires Q4_B32, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
 			wantCols := (srcDim / BlockSize32) * Q4BlockWords
 			if w.Rows != dstDim || w.Cols != wantCols {
 				return 0, fmt.Errorf("%w: op %d QMATVEC_Q4 weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, wantCols)
@@ -388,7 +393,11 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
 				return 0, fmt.Errorf("%w: op %d RMS_NORM_Q16 reg/weight out of range", ErrInvalidProgram, idx)
 			}
-			if p.RegisterDims[inst.SrcA] != dstDim || uint64(len(ws.Tensors[inst.WeightID].Values)) != uint64(dstDim) {
+			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatDenseQ16 {
+				return 0, fmt.Errorf("%w: op %d RMS_NORM_Q16 requires DENSE_Q16, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
+			if p.RegisterDims[inst.SrcA] != dstDim || uint64(len(w.Values)) != uint64(dstDim) {
 				return 0, fmt.Errorf("%w: op %d RMS_NORM_Q16 dim mismatch", ErrInvalidProgram, idx)
 			}
 			gasPerToken += 4 * uint64(dstDim)
@@ -397,7 +406,11 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs || int(inst.WeightID) >= numWeights {
 				return 0, fmt.Errorf("%w: op %d SSM_SCAN_STEP reg/weight out of range", ErrInvalidProgram, idx)
 			}
-			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim || uint64(len(ws.Tensors[inst.WeightID].Values)) != uint64(dstDim) {
+			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatDenseQ16 {
+				return 0, fmt.Errorf("%w: op %d SSM_SCAN_STEP requires DENSE_Q16, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
+			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim || uint64(len(w.Values)) != uint64(dstDim) {
 				return 0, fmt.Errorf("%w: op %d SSM_SCAN_STEP dim mismatch", ErrInvalidProgram, idx)
 			}
 			gasPerToken += 4 * uint64(dstDim)
@@ -413,6 +426,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d ROPE_Q16 requires even matching dim", ErrInvalidProgram, idx)
 			}
 			w := ws.Tensors[inst.WeightID]
+			if w.Format != TensorFormatDenseQ16 {
+				return 0, fmt.Errorf("%w: op %d ROPE_Q16 requires DENSE_Q16, got %s", ErrInvalidTensorFormat, idx, w.Format)
+			}
 			if w.Rows == 0 || w.Cols != dstDim {
 				return 0, fmt.Errorf("%w: op %d ROPE_Q16 table cols %d != %d", ErrInvalidProgram, idx, w.Cols, dstDim)
 			}

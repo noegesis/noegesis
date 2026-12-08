@@ -40,7 +40,7 @@ func NewByteUniformBrain() *evalvm.Brain {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 1, Cols: ByteVocabSize, Values: make([]int32, ByteVocabSize)},
+				{Rows: 1, Cols: ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, ByteVocabSize)},
 			},
 		},
 	}
@@ -80,7 +80,7 @@ func TrainByteUnigram(name string, trainData []byte, smoothing float64) *evalvm.
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 1, Cols: ByteVocabSize, Values: bias},
+				{Rows: 1, Cols: ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: bias},
 			},
 		},
 	}
@@ -140,8 +140,8 @@ func TrainByteBigram(name string, trainData []byte, alpha float64) *evalvm.Brain
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: ByteVocabSize, Cols: ByteVocabSize, Values: table},
-				{Rows: 1, Cols: ByteVocabSize, Values: make([]int32, ByteVocabSize)},
+				{Rows: ByteVocabSize, Cols: ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: table},
+				{Rows: 1, Cols: ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, ByteVocabSize)},
 			},
 		},
 	}
@@ -357,10 +357,10 @@ func TrainByteRecurrentResidual(name string, trainData []byte, cfg RecurrentTrai
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: ByteVocabSize, Cols: ByteVocabSize, Values: bigramQ16},
-				{Rows: ByteVocabSize, Cols: cfg.StateDim, Values: eQ16},
-				{Rows: ByteVocabSize, Cols: cfg.StateDim, Values: wOutQ16},
-				{Rows: 1, Cols: ByteVocabSize, Values: bOutQ16},
+				{Rows: ByteVocabSize, Cols: ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: bigramQ16},
+				{Rows: ByteVocabSize, Cols: cfg.StateDim, Format: evalvm.TensorFormatDenseQ16, Values: eQ16},
+				{Rows: ByteVocabSize, Cols: cfg.StateDim, Format: evalvm.TensorFormatDenseQ16, Values: wOutQ16},
+				{Rows: 1, Cols: ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: bOutQ16},
 			},
 		},
 	}

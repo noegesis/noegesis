@@ -18,10 +18,10 @@ var (
 )
 
 const (
-	brainFormatVersion        uint32 = 1
-	MaxBrainFileBytes                = 64 * 1024 * 1024        // 64 MiB hard cap for untrusted P2P/HTTP payloads
-	MaxFlagshipBrainFileBytes int64  = 2 * 1024 * 1024 * 1024  // 2 GiB cap for local flagship SPEC-002 models
-	MaxProgramBytes                  = 4 * 1024 * 1024         // 4 MiB max bytecode size
+	brainFormatVersion        uint32 = 2 // V2: adds explicit 1-byte TensorFormat per tensor (SPEC-006 §6.1 WeightRootV2)
+	MaxBrainFileBytes                = 64 * 1024 * 1024       // 64 MiB hard cap for untrusted P2P/HTTP payloads
+	MaxFlagshipBrainFileBytes int64  = 2 * 1024 * 1024 * 1024 // 2 GiB cap for local flagship SPEC-002 models
+	MaxProgramBytes                  = 4 * 1024 * 1024        // 4 MiB max bytecode size
 	MaxBrainTensors                  = 65536
 )
 
@@ -61,11 +61,20 @@ func WriteBrain(w io.Writer, b *evalvm.Brain) error {
 		return err
 	}
 	var chunk [16384]byte
-	for _, t := range b.Weights.Tensors {
+	for i, t := range b.Weights.Tensors {
+		if !t.Format.Valid() {
+			return fmt.Errorf("%w: tensor %d has invalid format %s", evalvm.ErrInvalidTensorFormat, i, t.Format)
+		}
+		if len(t.Values) == 0 {
+			return fmt.Errorf("%w: tensor %d", evalvm.ErrEmptyTensor, i)
+		}
 		if err := writeU32(t.Rows); err != nil {
 			return err
 		}
 		if err := writeU32(t.Cols); err != nil {
+			return err
+		}
+		if err := bw.WriteByte(byte(t.Format)); err != nil {
 			return err
 		}
 		if err := writeU32(uint32(len(t.Values))); err != nil {
@@ -145,7 +154,13 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 		return nil, fmt.Errorf("%w: bad magic", ErrBadBrainBin)
 	}
 	ver, err := readU32()
-	if err != nil || ver != brainFormatVersion {
+	if err != nil {
+		return nil, fmt.Errorf("%w: truncated version", ErrBadBrainBin)
+	}
+	if ver == 1 {
+		return nil, fmt.Errorf("%w: v0 .noe 需要用 noegesis-import 重新编译 (legacy version %d)", ErrBadBrainBin, ver)
+	}
+	if ver != brainFormatVersion {
 		return nil, fmt.Errorf("%w: unsupported version %d", ErrBadBrainBin, ver)
 	}
 
@@ -172,11 +187,12 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 	}
 
 	numTensors, err := readU32()
-	if err != nil || numTensors > MaxBrainTensors || int64(numTensors)*12 > rem {
+	if err != nil || numTensors > MaxBrainTensors || int64(numTensors)*13 > rem {
 		return nil, fmt.Errorf("%w: invalid tensor count", ErrBadBrainBin)
 	}
 	tensors := make([]evalvm.WeightTensor, numTensors)
 	var chunk [16384]byte
+	var fmtBuf [1]byte
 	for i := uint32(0); i < numTensors; i++ {
 		rows, err := readU32()
 		if err != nil {
@@ -186,12 +202,19 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 		if err != nil {
 			return nil, fmt.Errorf("%w: tensor %d cols", ErrBadBrainBin, i)
 		}
+		if err := readFull(fmtBuf[:]); err != nil {
+			return nil, fmt.Errorf("%w: tensor %d format", ErrBadBrainBin, i)
+		}
+		format := evalvm.TensorFormat(fmtBuf[0])
+		if !format.Valid() {
+			return nil, fmt.Errorf("%w: tensor %d invalid format 0x%02x", ErrBadBrainBin, i, fmtBuf[0])
+		}
 		valLen, err := readU32()
 		if err != nil {
 			return nil, fmt.Errorf("%w: tensor %d len", ErrBadBrainBin, i)
 		}
-		if uint64(valLen) != uint64(rows)*uint64(cols) {
-			return nil, fmt.Errorf("%w: tensor %d shape mismatch", ErrBadBrainBin, i)
+		if valLen == 0 || uint64(valLen) != uint64(rows)*uint64(cols) {
+			return nil, fmt.Errorf("%w: tensor %d shape mismatch or empty", ErrBadBrainBin, i)
 		}
 		if int64(valLen)*4 > rem {
 			return nil, fmt.Errorf("%w: tensor %d payload truncated", ErrBadBrainBin, i)
@@ -214,6 +237,7 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 		tensors[i] = evalvm.WeightTensor{
 			Rows:   rows,
 			Cols:   cols,
+			Format: format,
 			Values: vals,
 		}
 	}

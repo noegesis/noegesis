@@ -45,9 +45,9 @@ func makeStatefulRecurrentTestBrain() *Brain {
 		},
 		Weights: &Weights{
 			Tensors: []WeightTensor{
-				{Rows: 4, Cols: 4, Values: embed},
-				{Rows: 1, Cols: 4, Values: decay},
-				{Rows: 4, Cols: 4, Values: head},
+				{Rows: 4, Cols: 4, Format: TensorFormatDenseQ16, Values: embed},
+				{Rows: 1, Cols: 4, Format: TensorFormatDenseQ16, Values: decay},
+				{Rows: 4, Cols: 4, Format: TensorFormatDenseQ16, Values: head},
 			},
 		},
 	}

@@ -111,6 +111,7 @@ func (s *CASStore) PutBrain(brain *evalvm.Brain) (*BrainManifest, PutStats, erro
 			s.chunks[h] = evalvm.WeightTensor{
 				Rows:   t.Rows,
 				Cols:   t.Cols,
+				Format: t.Format,
 				Values: cpVals,
 			}
 			stats.NewChunksStored++
@@ -153,6 +154,7 @@ func (s *CASStore) GetBrain(m *BrainManifest) (*evalvm.Brain, error) {
 		tensors[i] = evalvm.WeightTensor{
 			Rows:   t.Rows,
 			Cols:   t.Cols,
+			Format: t.Format,
 			Values: cpVals,
 		}
 	}
@@ -186,7 +188,7 @@ func (s *CASStore) PutChunk(h ncrypto.Hash, t evalvm.WeightTensor) error {
 	copy(cpVals, t.Values)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.chunks[h] = evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Values: cpVals}
+	s.chunks[h] = evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Format: t.Format, Values: cpVals}
 	return nil
 }
 
@@ -200,7 +202,7 @@ func (s *CASStore) GetChunk(h ncrypto.Hash) (evalvm.WeightTensor, bool) {
 	}
 	cpVals := make([]int32, len(t.Values))
 	copy(cpVals, t.Values)
-	return evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Values: cpVals}, true
+	return evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Format: t.Format, Values: cpVals}, true
 }
 
 // DeleteChunk removes a single chunk (used in tests to simulate a Data Withholding attack).

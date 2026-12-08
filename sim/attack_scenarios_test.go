@@ -235,7 +235,7 @@ func TestAttackProposerExamCherryPickingAndForgery(t *testing.T) {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{
-				{Rows: 1, Cols: 4, Values: []int32{-196608, -196608, 196608, -196608}},
+				{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{-196608, -196608, 196608, -196608}},
 			},
 		},
 	}

@@ -114,7 +114,7 @@ func TestRedTeamVMOverflowBoundsAndHostileBytecode(t *testing.T) {
 		},
 		Weights: &evalvm.Weights{
 			Tensors: []evalvm.WeightTensor{{
-				Rows: 4, Cols: 4,
+				Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16,
 				Values: []int32{
 					math.MaxInt32, math.MinInt32, math.MaxInt32, math.MinInt32,
 					math.MinInt32, math.MaxInt32, math.MinInt32, math.MaxInt32,
@@ -154,7 +154,7 @@ func TestRedTeamVMOverflowBoundsAndHostileBytecode(t *testing.T) {
 			VocabSize: 4, RegisterDims: []uint32{4}, OutputReg: 0,
 			Instructions: []evalvm.Instruction{{Op: evalvm.OpCopy, Dst: 0, SrcA: 0}},
 		},
-		Weights: &evalvm.Weights{Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 20_000, Values: hugeVals}}},
+		Weights: &evalvm.Weights{Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 20_000, Format: evalvm.TensorFormatDenseQ16, Values: hugeVals}}},
 	}
 	if _, err := evalvm.Evaluate(memBomb, exam, evalvm.TierEdge); !errors.Is(err, evalvm.ErrMemoryLimitExceed) {
 		t.Fatalf("expected ErrMemoryLimitExceed, got %v", err)
@@ -350,7 +350,7 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 	cas := storage.NewCASStore()
 	orig := NewBigramBrain().Weights.Tensors[0]
 	trueHash := storage.HashTensorContent(orig)
-	poisoned := evalvm.WeightTensor{Rows: orig.Rows, Cols: orig.Cols, Values: append([]int32(nil), orig.Values...)}
+	poisoned := evalvm.WeightTensor{Rows: orig.Rows, Cols: orig.Cols, Format: orig.Format, Values: append([]int32(nil), orig.Values...)}
 	poisoned.Values[len(poisoned.Values)/2] ^= 1 // flip 1 single bit!
 	if err := cas.PutChunk(trueHash, poisoned); !errors.Is(err, storage.ErrCorruptedChunk) {
 		t.Fatalf("1-bit poisoned tensor MUST fail with ErrCorruptedChunk, got %v", err)

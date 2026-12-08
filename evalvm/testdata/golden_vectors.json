@@ -14,8 +14,8 @@
       "gas_per_token": 4,
       "loss_int64": 1386291,
       "arch_hash": "5bedee479b88b0560548cfae630c1eb129cafa4edcf8934e8baba0255e209dc0",
-      "weight_root": "9a01dccb249704c8f6148fc6771790d1ad026a21121920877cc4387c84d836f7",
-      "trace_root": "4eab5755e8d2d81627ae2ee4786e1d85c6d0a6796abdced1841fadcc7308a883"
+      "weight_root": "90cd805807bbf03d4ddeb11437c728ca52d039394756d7346a06d24dfa0bb824",
+      "trace_root": "dafc4312b49740660f44ba51442917a8a347a30cb5c9b85a2abaed33da559c9a"
     },
     {
       "id": "recurrent-gated-golden-v1",
@@ -24,8 +24,8 @@
       "gas_per_token": 72,
       "loss_int64": 498420,
       "arch_hash": "1df78daab15bc19840684dd4dd9607c267afd0f43b115c7e1861735239d82b30",
-      "weight_root": "16343cb8938700eeb4f5a712198facd411fedd42f92c7f82d18a8458fb6fb1a6",
-      "trace_root": "877e7f0b525d95feceff1dbac644c809f1d22e0b4d78226e8f148a96e61982ac"
+      "weight_root": "25de97fc71ccf52edf6a4cce6469203c6a5823c0a3f44cc38b4310f8cb3e00a1",
+      "trace_root": "56ca4453909fe8c9234469e450dda81cdff6950de42fafa8c92f1011519cc730"
     }
   ],
   "exp_q16": [

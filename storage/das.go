@@ -67,7 +67,7 @@ func (s *CASStore) ProveChunk(m *BrainManifest, idx int) (*ChunkAvailabilityProo
 	copy(cpVals, t.Values)
 	return &ChunkAvailabilityProof{
 		Index:  idx,
-		Tensor: evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Values: cpVals},
+		Tensor: evalvm.WeightTensor{Rows: t.Rows, Cols: t.Cols, Format: t.Format, Values: cpVals},
 		Proof:  proof,
 	}, nil
 }

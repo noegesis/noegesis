@@ -1267,7 +1267,7 @@ func (n *DevnetNode) TrainAndRunEpoch(minerName, archPreset, customText string) 
 				Instructions: []evalvm.Instruction{{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0}},
 			},
 			Weights: &evalvm.Weights{
-				Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: miner.ByteVocabSize, Values: badBias}},
+				Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: miner.ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: badBias}},
 			},
 		}
 	default:
