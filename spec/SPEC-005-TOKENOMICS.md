@@ -24,8 +24,11 @@
    by block validation.
 
 Unchanged from the current protocol: the 21,000,000 NOE asymptotic cap, `1 NOE = 10^8 noets`,
-the reserve release `R_max(t) = floor(U_t / 256)`, the niche weights `w_c`, and the
-50% burn on slashes.
+the base release rate `α = 1/256`, the niche weights `w_c`, and the 50% burn on slashes.
+
+*Amended 2026-12-08 (E9):* the per-epoch cap `min(1, r/r_ref)` is replaced by the
+exponential reserve drawdown in §2.3. That rule is path-independent, so revealing a
+large breakthrough in one epoch earns exactly what splitting it would.
 
 ---
 
@@ -73,9 +76,8 @@ rewards **splitting** one breakthrough across two epochs, because
 
 $$r = \ln\frac{L_{base}}{L_{new}}, \qquad \ln\frac{L_0}{L_2} = \ln\frac{L_0}{L_1} + \ln\frac{L_1}{L_2}$$
 
-So splitting a breakthrough is reward-neutral before any cap is applied, and
-reward-negative after it, because the reserve shrinks and a competitor may get there
-first. This keeps the whitepaper's anti-hoarding property.
+The metric itself is therefore split-neutral. §2.3 makes the **payout** split-neutral
+as well.
 
 ### 2.2 Integer definition
 
@@ -91,17 +93,86 @@ r_q16     = ln_q16(ratio_q16)                         // SPEC-001 §5.2
 `ln_q16` is the existing `evalvm.LnQ16`. Only integer arithmetic is used, and the result
 is bit-identical on every platform.
 
-### 2.3 Reward
+### 2.3 Reward: Path-Independent Reserve Drawdown (amended for E9)
 
-$$R(t,c) = \left\lfloor w_c \cdot R_{max}(t) \cdot \min\!\left(1, \frac{r}{r_{ref}}\right)\right\rfloor \quad \text{if the mint conditions in §3 hold, else } 0$$
+**Problem with a capped envelope (E9).** The v0.9 rule
+`floor(w_c · U_t/256 · min(1, r/r_ref))` caps the reward at one envelope. Take a
+breakthrough of `6·r_ref`:
+
+| Strategy | Reward (Edge tier, U = 21M NOE) |
+|---|---|
+| Reveal in one epoch | 1 envelope ≈ 20,508 NOE |
+| Drip-feed over 6 epochs at `r_ref` each | ≈ 122,747 NOE (about 6×) |
+
+A capped rule therefore **rewards hoarding and drip-feeding** large breakthroughs,
+which is exactly the behaviour the open-source ratchet exists to prevent.
+
+**Rule.** Treat `n = r / r_unit` as the number of *standard releases* the gain is
+worth, and pay all of them at once as an exponential drawdown of the reserve:
+
+$$R(t,c) = \left\lfloor U_t \cdot \left(1 - \beta_c^{\,n}\right) \right\rfloor,\qquad \beta_c = 1 - \frac{w_c}{256},\qquad n = \frac{r}{r_{unit}}$$
+
+This applies only if the mint conditions in §3 hold. Otherwise the reward is 0.
+
+**Properties** (verified numerically, and to be locked by golden vectors):
+
+1. **Path independence.** Mint `x` and then `y`, with no other tier minting in between:
+   `U(1−β^x) + Uβ^x(1−β^y) = U(1−β^{x+y})`. Splitting earns **exactly** what revealing
+   in one epoch earns. If other tiers mint in between, or a competitor overtakes,
+   splitting earns **strictly less**. Revealing everything at once is the weakly
+   dominant strategy, at every size of breakthrough.
+2. **Same calibration in the normal range.** At `n = 1`,
+   `R = U·(1−β) = w_c·U/256`, which equals one v0.9 envelope. For `n < 1` the reward is
+   within 0.05% of the old linear rule.
+3. **Reserve-safe without a cap.** `R < U_t` always holds. Even an implausible
+   breakthrough draws only a small share of the reserve in the Edge tier:
+
+   | Gain | Share of `U_t` drawn |
+   |---|---|
+   | `n = 19.5` (loss reduced by 63%) | 1.9% |
+   | `n = 97` | 9.0% |
 
 | Parameter | Meaning | Initial value (*calibrate*) |
 |---|---|---|
 | `r_min_q16` | smallest relative gain that can mint (~0.5%) | `328` |
-| `r_ref_q16` | relative gain that earns the full niche envelope (~5%) | `3361` |
+| `r_unit_q16` | relative gain worth one standard release (~5%); replaces `r_ref` | `3361` |
 
-Compute it with 128-bit intermediates (`bits.Mul64` / `bits.Div64`), as
-`ComputeEpochReward` does today.
+### 2.4 Integer computation of `1 − β^n` (normative)
+
+Everything is fixed-point Q48 (`2^48` = 1.0) with 128-bit intermediates
+(`bits.Mul64` / `bits.Div64`). There are no floats.
+
+```
+// Per-tier constants: LAMBDA_q48[c] = floor(-ln(1 - w_bps/(256*10000)) * 2^48)
+LAMBDA_q48 = { 2500: 275012212117, 3500: 385092376488, 4000: 440148606827 }
+G_HALF_q48 = 110751773393743           // floor((1 - e^-0.5) * 2^48)
+
+n_q16 = (uint64(r_q16) << 16) / uint64(r_unit_q16)      // floor
+x_q48 = (n_q16 * LAMBDA_q48[c]) >> 16                    // x = n*lambda, 128-bit product
+
+// g(x) = 1 - e^-x, computed by range reduction over halves:
+k   = x_q48 >> 47                  // number of whole 0.5 steps; clamp k <= 64
+rem = x_q48 - (k << 47)            // rem in [0, 0.5)
+g   = taylor_1mexp_q48(rem)        // sum_{i=1..14} (-1)^(i+1) rem^i / i!, truncating each term
+repeat k times: g = G_HALF_q48 + ((2^48 - G_HALF_q48) * g >> 48)
+                                   // identity: g(a+b) = g(a) + (1-g(a))*g(b)
+
+R = (U_t * g) >> 48                // 128-bit product, floor
+```
+
+- The degree-14 Taylor truncation error on `[0, 0.5)` is below `3·10^-17`, which is
+  under one Q48 ULP.
+- Output resolution is `U_t / 2^48`, under 8 noets at `U = 21M NOE`.
+- Rounding: flooring of `n_q16` and of each term can move a split's total in either
+  direction. In a prototype of this exact algorithm (3,000 random splits into 2–20
+  parts, all tiers, gains up to 30 units), **splitting gained at most 9 noets**
+  (`9·10^-8` NOE). It typically lost a few NOE to `n` flooring. Both effects are
+  economically negligible. The tests must assert a bound of 100 noets.
+- The constants above were derived with 60-digit decimal arithmetic. The implementing PR
+  must regenerate them independently and assert equality in a test.
+
+The existing `ComputeEpochReward` signature changes. It takes `(U_t, tier, r_q16)`
+instead of `(remainingReserve, alphaDenom, weightBps, deltaL, deltaLMin, deltaLRef)`.
 
 ---
 
@@ -233,7 +304,7 @@ custodial pool. It is implemented after §1–§5.
 
 | Step | Scope | Required adversarial tests |
 |---|---|---|
-| 1 | §2 log-relative reward + §3 significance gate | Splitting one gain across two epochs never pays more than one-shot; a noise-only "improvement" (same model, re-quantized) fails the significance gate; integer results identical on amd64/arm64 golden vectors |
+| 1 | §2 log-relative reward with path-independent drawdown + §3 significance gate | Splitting a gain of `n ∈ {0.3, 1, 6, 20}` units into up to 20 epochs never pays more than a one-shot reveal + 100 noets; `r_unit` multiples reproduce the v0.9 envelope at `n = 1`; the Q48 constants are regenerated and match; a noise-only "improvement" (same model, re-quantized) fails the significance gate; integer results identical on amd64/arm64 golden vectors |
 | 2 | §4.1–4.3 fees, pool, bonds | Copy-the-baseline spam has strictly negative expected value; a fraudulent bonded winner loses 100% of the bond and the runner-up is promoted; pool distribution is deterministic and sums exactly |
 | 3 | §4.4 free slots | A squatter submitting 1000 cheap tickets cannot take the slots without out-working honest miners; the difficulty floor is enforced |
 | 4 | §5 bootstrap sunset | Bootstrap power drops to 0 at the trigger, and the chain keeps running on staked validators only |
