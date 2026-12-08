@@ -1,0 +1,189 @@
+package p2p
+
+import (
+	"net"
+	"sort"
+	"time"
+)
+
+// AddPersistentPeers registers static or DNS-resolved seed addresses that the
+// Synapse self-healing reconnect loop will continuously maintain connections to.
+func (p *PeerNode) AddPersistentPeers(addrs []string) {
+	selfAddr := p.advertiseAddr()
+	p.peersMu.Lock()
+	defer p.peersMu.Unlock()
+	if p.persistentPeers == nil {
+		p.persistentPeers = make(map[string]struct{})
+	}
+	for _, raw := range addrs {
+		norm, ok := ValidatePeerAddr(raw)
+		if !ok || norm == selfAddr {
+			continue
+		}
+		p.persistentPeers[norm] = struct{}{}
+		if len(p.knownAddrs) < MaxKnownPeers {
+			p.knownAddrs[norm] = struct{}{}
+		}
+	}
+}
+
+func (p *PeerNode) isConnectedToLocked(addr string) bool {
+	for pc := range p.peers {
+		if pc.remoteListen == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// StartReconnectLoop launches a background Synapse self-healing loop that dials
+// any disconnected persistent peers (and falls back to PEX knownAddrs if this
+// neuron becomes completely isolated) with per-peer exponential backoff.
+// Stops cleanly when Close() closes p.closed.
+func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
+	if baseInterval <= 0 {
+		baseInterval = 1 * time.Second
+	}
+	if maxBackoff < baseInterval {
+		maxBackoff = 30 * time.Second
+	}
+
+	p.peersMu.Lock()
+	if p.reconnectStarted {
+		p.peersMu.Unlock()
+		return
+	}
+	p.reconnectStarted = true
+	p.peersMu.Unlock()
+
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+
+		type retryState struct {
+			backoff time.Duration
+			nextTry time.Time
+		}
+		retries := make(map[string]*retryState)
+
+		tickDur := baseInterval / 2
+		if tickDur < 50*time.Millisecond {
+			tickDur = 50 * time.Millisecond
+		}
+		if tickDur > 1*time.Second {
+			tickDur = 1 * time.Second
+		}
+		ticker := time.NewTicker(tickDur)
+		defer ticker.Stop()
+
+		dialOnce := func(addr string) bool {
+			select {
+			case <-p.closed:
+				return false
+			default:
+			}
+			dialTimeout := 2 * time.Second
+			if baseInterval < 500*time.Millisecond {
+				dialTimeout = 500 * time.Millisecond
+			}
+			conn, err := net.DialTimeout("tcp", addr, dialTimeout)
+			if err != nil {
+				return false
+			}
+			select {
+			case <-p.closed:
+				_ = conn.Close()
+				return false
+			default:
+			}
+			p.attachConn(conn, addr)
+			return true
+		}
+
+		sweep := func() {
+			now := time.Now()
+			selfAddr := p.advertiseAddr()
+			p.peersMu.Lock()
+			var candidates []string
+			seen := make(map[string]bool)
+			for addr := range p.persistentPeers {
+				if addr == selfAddr {
+					continue
+				}
+				if _, bad := p.incompatiblePeers[addr]; bad {
+					continue
+				}
+				if p.isConnectedToLocked(addr) {
+					delete(retries, addr)
+					continue
+				}
+				if p.dialingAddrs[addr] {
+					continue
+				}
+				seen[addr] = true
+				candidates = append(candidates, addr)
+			}
+			// If completely isolated (0 active peers), also heal from PEX knownAddrs
+			if len(p.peers) == 0 {
+				for addr := range p.knownAddrs {
+					if addr == selfAddr || seen[addr] {
+						continue
+					}
+					if _, bad := p.incompatiblePeers[addr]; bad {
+						continue
+					}
+					if p.dialingAddrs[addr] {
+						continue
+					}
+					seen[addr] = true
+					candidates = append(candidates, addr)
+				}
+			}
+			sort.Strings(candidates)
+
+			var toDial []string
+			for _, addr := range candidates {
+				st := retries[addr]
+				if st != nil && now.Before(st.nextTry) {
+					continue
+				}
+				p.dialingAddrs[addr] = true
+				toDial = append(toDial, addr)
+			}
+			p.peersMu.Unlock()
+
+			for _, addr := range toDial {
+				ok := dialOnce(addr)
+				p.peersMu.Lock()
+				delete(p.dialingAddrs, addr)
+				if ok {
+					delete(retries, addr)
+				} else {
+					st := retries[addr]
+					if st == nil {
+						st = &retryState{backoff: baseInterval}
+						retries[addr] = st
+					} else {
+						st.backoff *= 2
+						if st.backoff > maxBackoff {
+							st.backoff = maxBackoff
+						}
+					}
+					st.nextTry = time.Now().Add(st.backoff)
+				}
+				p.peersMu.Unlock()
+			}
+		}
+
+		// Run an immediate sweep right after startup for out-of-order boot resilience
+		sweep()
+		for {
+			select {
+			case <-p.closed:
+				return
+			case <-ticker.C:
+				sweep()
+			}
+		}
+	}()
+}

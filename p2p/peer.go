@@ -65,11 +65,14 @@ type PeerNode struct {
 	Chain           *ledger.Chain
 	chainMu         *sync.RWMutex
 	ln              net.Listener
-	peersMu         sync.RWMutex
-	peers           map[*peerConn]struct{}
-	knownAddrs      map[string]struct{}
-	dialingAddrs    map[string]bool
-	rejectedPeers   int
+	peersMu                sync.RWMutex
+	peers                  map[*peerConn]struct{}
+	knownAddrs             map[string]struct{}
+	persistentPeers        map[string]struct{}
+	incompatiblePeers      map[string]struct{}
+	dialingAddrs           map[string]bool
+	reconnectStarted       bool
+	rejectedPeers          int
 	lastAlertProto  uint32
 	seenMu          sync.Mutex
 	seen            map[ncrypto.Hash]bool
@@ -113,9 +116,11 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		ClientVersion:   CurrentClientVersion,
 		Chain:           chain,
 		chainMu:         mu,
-		peers:           make(map[*peerConn]struct{}),
-		knownAddrs:      make(map[string]struct{}),
-		dialingAddrs:    make(map[string]bool),
+		peers:             make(map[*peerConn]struct{}),
+		knownAddrs:        make(map[string]struct{}),
+		persistentPeers:   make(map[string]struct{}),
+		incompatiblePeers: make(map[string]struct{}),
+		dialingAddrs:      make(map[string]bool),
 		seen:            seen,
 		seenTx:          make(map[ncrypto.Hash]bool),
 		examBundles:     make(map[uint64]*miner.RealityBundle),
@@ -740,6 +745,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if h.NetworkID != "" && myNetID != "" && h.NetworkID != myNetID {
 				p.peersMu.Lock()
 				p.rejectedPeers++
+				if pc.remoteListen != "" {
+					p.incompatiblePeers[pc.remoteListen] = struct{}{}
+				}
 				p.peersMu.Unlock()
 				return
 			}
@@ -747,12 +755,18 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if h.ProtocolVersion > 0 && h.ProtocolVersion < myMinVer {
 				p.peersMu.Lock()
 				p.rejectedPeers++
+				if pc.remoteListen != "" {
+					p.incompatiblePeers[pc.remoteListen] = struct{}{}
+				}
 				p.peersMu.Unlock()
 				return
 			}
 			if h.GenesisHash != myGenesis {
 				p.peersMu.Lock()
 				p.rejectedPeers++
+				if pc.remoteListen != "" {
+					p.incompatiblePeers[pc.remoteListen] = struct{}{}
+				}
 				p.peersMu.Unlock()
 				return // incompatible chain
 			}

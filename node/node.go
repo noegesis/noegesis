@@ -551,20 +551,25 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			return nil, err
 		}
 		node.Peer = peer
+		peer.AddPersistentPeers(cfg.Peers)
 		for _, remote := range cfg.Peers {
+			// Best-effort immediate connect: never abort startup if a seed neuron is still booting;
+			// the Synapse self-healing reconnect loop automatically connects once reachable.
 			if err := peer.Connect(remote); err != nil {
-				_ = peer.Close()
-				return nil, err
+				fmt.Fprintf(os.Stderr, "[SYNAPSE] Peer %s not yet reachable (%v); background auto-reconnect active\n", remote, err)
 			}
 		}
 		if len(cfg.DNSSeeds) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			resolved := p2p.ResolveDNSSeeds(ctx, nil, cfg.DNSSeeds, p2p.DefaultP2PPort)
 			cancel()
+			peer.AddPersistentPeers(resolved)
 			for _, remote := range resolved {
-				// Best-effort connect to DNS seed peers (some resolved IPs may be temporarily offline)
 				_ = peer.Connect(remote)
 			}
+		}
+		if len(cfg.Peers) > 0 || len(cfg.DNSSeeds) > 0 || cfg.P2PAddr != "" {
+			peer.StartReconnectLoop(1*time.Second, 30*time.Second)
 		}
 		if node.ValidatorKey != nil && cfg.BFTInterval > 0 {
 			node.StartBFTLoop(cfg.BFTInterval)
