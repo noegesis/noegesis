@@ -854,26 +854,42 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 	}
 
 	winner := e.ProvisionalWinner()
-	// Zero-Trust Anti-Free-Rider Guard: unbonded (Bond == 0) free-entry winners
-	// have no slashable bond to incentivize third-party challengers, so consensus
-	// ALWAYS verifies their full Loss_int64 and TraceRoot unconditionally before
-	// minting or ratcheting. Any liar is stripped immediately and the honest
-	// runner-up is promoted!
-	for winner != nil && winner.Commitment.Bond == 0 {
+	// Phase A7 (E1): Until real multi-round interactive bisection ships in Phase C,
+	// consensus unconditionally re-verifies EVERY provisional winner's full exam
+	// Loss_int64 and TraceRoot—bonded OR unbonded—before minting or ratcheting.
+	// Self-reported full losses are NEVER trusted for reward math. Any bonded or
+	// unbonded liar is stripped and slashed 100%, promoting the next honest runner-up.
+	var verifiedWinnerEval *evalvm.EvalResult
+	for winner != nil {
 		trueEval, evalErr := evalvm.Evaluate(winner.Reveal.Brain, e.FullExam, e.Policy.Tier)
 		if evalErr != nil ||
 			trueEval.LossInt64 != winner.Reveal.ClaimedFullLoss ||
 			trueEval.TraceRoot != winner.Reveal.ClaimedTraceRoot {
+			addr := winner.Commitment.MinerAddr
+			if winner.Commitment.Bond > 0 {
+				burned, _ := e.Ledger.SlashBond(addr, winner.Commitment.Bond, nil)
+				winner.BondSlashed = winner.Commitment.Bond
+				winner.BondBurned = burned
+				e.TotalBurnedEpoch += burned
+			}
 			winner.Status = StatusFraudSlash
+			if evalErr != nil {
+				winner.Reason = fmt.Sprintf("stage 7 unconditional re-verification failed: %v", evalErr)
+			} else {
+				winner.Reason = fmt.Sprintf("stage 7 unconditional re-verification fraud: claimed loss=%d trace=%s, actual loss=%d trace=%s",
+					winner.Reveal.ClaimedFullLoss, winner.Reveal.ClaimedTraceRoot.Short(),
+					trueEval.LossInt64, trueEval.TraceRoot.Short())
+			}
 			e.selectNextProvisionalWinner(e.ProvisionalIndex + 1)
 			winner = e.ProvisionalWinner()
 			continue
 		}
+		verifiedWinnerEval = trueEval
 		break
 	}
-	if winner != nil {
-		// Final deterministic verification safety check
-		deltaL := e.BaselineFullLoss - winner.Reveal.ClaimedFullLoss
+	if winner != nil && verifiedWinnerEval != nil {
+		// Reward math strictly uses consensus-recomputed verifiedWinnerEval.LossInt64.
+		deltaL := e.BaselineFullLoss - verifiedWinnerEval.LossInt64
 		reward := ComputeEpochReward(
 			e.Ledger.RemainingReserve(),
 			e.Policy.AlphaDenom,
@@ -900,7 +916,7 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		summary.Breakthrough = true
 		summary.WinnerAddr = &addr
 		summary.WinnerBrainName = winner.Reveal.Brain.Name
-		summary.WinnerFullLoss = winner.Reveal.ClaimedFullLoss
+		summary.WinnerFullLoss = verifiedWinnerEval.LossInt64
 		summary.DeltaLMicroNats = deltaL
 		summary.MintedNoets = reward
 		summary.BaselineAfterName = e.Baseline.Name

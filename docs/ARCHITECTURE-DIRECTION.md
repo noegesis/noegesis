@@ -99,7 +99,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 - [x] 去除共识路径中的 `time.Now()`。（Phase A3：已将考卷 cutoff 锚定到 `Block[H_commit].Header.TimestampUnix` 并加入区块头单调+步长上限校验）
 - [x] 加入 §2 的不变量门禁测试。（Phase A4：`ledger/invariants_test.go` 静态扫描 `ledger/`、`protocol/`、`evalvm/` 全部非测试源码，零白名单拒绝 `net*`/`os*`/`io/ioutil`/`time.Now`/`float32`/`float64`/浮点字面量/随机源）
 - [x] 建立 §5 实现状态表，修正白皮书 §9 中对桩能力的表述。（Phase A6：已同步 `README.md`、`WHITEPAPER.md` 中英 §9 与 §5 实现状态表，移除“物理不可背诵”等无论证绝对表述）
-- [ ] 经济安全止血（§6）：E1 所有赢家一律全量复算；E2 双签罚没加解绑期；E6 校验时间戳，阶段推进要求最短时长。
+- [ ] 经济安全止血（§6）：`[x]` E1 所有赢家一律全量复算（Phase A7）；`[ ]` E2 双签罚没加解绑期（Phase A8）；`[ ]` E6 校验时间戳（Phase A3 已完成），阶段推进要求最短时长（Phase A9）。
 
 ### Phase B — 考卷预言机重新设计（项目成败所在）
 **规范已起草：`spec/SPEC-004-EXAM-ORACLE.md`（2026-12-08）。** 相对下列原始方向，有三处修正：
@@ -156,7 +156,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | ΔL 统计显著性 | 未实现 | 固定 0.02 nat/byte |
 | BFT | 部分 | 当前 `v7` 单阶段无 POL，活性存疑；Phase A5 已在 `SPEC-003 §4.5` 起草 Tendermint 2018（arXiv:1807.04938 Algorithm 1）两阶段含 POL 与 Wire `v8` 方案，待架构评审后实现 |
 | 状态根 | 部分 | 扁平哈希，无 Merkle 证明；epoch 内部状态未入根 |
-| 赢家 Loss 验真 | 部分 | 只有零押金赢家全量复算（§6 E1） |
+| 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |
 | 验证者罚没 / 解绑期 | 未实现 | §6 E2 |
 | 评估费 / 防免费席位抢占 | 未实现 | §6 E4 |
 | 纪元时钟受共识约束 | 部分 | Phase A3 已上线区块头单调递增+步长上限（`≤7200s`）及 `H_commit` 截止锚点；阶段最短时长待 Phase A9/SPEC-004 |
