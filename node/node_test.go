@@ -189,6 +189,26 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatalf("ledger conservation failed after Layer 3 bounty payout")
 	}
 
-	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f | CAS live=%v chunks, GC=%v | L3 Bounty Winner=%s (%s)",
+	// 8. Verify OpenAI-compatible /v1/models and /v1/chat/completions endpoints
+	modelsRes := getJSON[map[string]any](t, srv.URL+"/v1/models")
+	if modelsRes["object"].(string) != "list" || len(modelsRes["data"].([]any)) < 3 {
+		t.Fatalf("unexpected /v1/models payload: %+v", modelsRes)
+	}
+	chatRes := postJSON(t, srv.URL+"/v1/chat/completions", map[string]any{
+		"model":      "noegesis-latest",
+		"max_tokens": 16,
+		"messages": []map[string]string{
+			{"role": "user", "content": "Noegesis: Proof of Intelligence "},
+		},
+	})
+	if chatRes["object"].(string) != "chat.completion" {
+		t.Fatalf("unexpected /v1/chat/completions response: %+v", chatRes)
+	}
+	noeMeta := chatRes["noegesis"].(map[string]any)
+	if int(noeMeta["generation"].(float64)) != 2 || !noeMeta["pure_integer"].(bool) {
+		t.Fatalf("expected OpenAI response backed by Gen 2 pure-integer brain, got %+v", noeMeta)
+	}
+
+	t.Logf("LIVE SUPERINTELLIGENCE VERIFIED: Gen0(%.3f bpb) -> Gen1(%.3f bpb) -> Gen2 %s (%.3f bpb) | Live prompt bpb: %.3f -> %.3f | CAS live=%v chunks, GC=%v | L3 Bounty Winner=%s (%s) | OpenAI /v1/chat/completions OK",
 		lineage[0].BitsPerByte, lineage[1].BitsPerByte, lineage[2].Name, lineage[2].BitsPerByte, bpb0, bpb2, stStats["live_chunks"], stStats["cumulative_gc_chunks"], settledB["winner"], settledB["winner_brain"])
 }

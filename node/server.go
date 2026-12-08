@@ -101,12 +101,24 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("POST /api/miner/reveal", n.handleMinerReveal)
 	mux.HandleFunc("POST /api/miner/train_epoch", n.handleMinerTrainEpoch)
 
+	// OpenAI-compatible local inference APIs (drop-in for AI Agents & IDEs)
+	mux.HandleFunc("GET /v1/models", n.handleOpenAIModels)
+	mux.HandleFunc("POST /v1/chat/completions", n.handleOpenAIChatCompletions)
+
 	// Fast-layer controls
 	mux.HandleFunc("POST /api/block/produce", n.handleProduceBlock)
 	mux.HandleFunc("POST /api/tx/transfer", n.handleTransfer)
 
 	// Guard all HTTP request bodies against unbounded OOM streaming attacks (8 MiB cap)
+	// and enable clean CORS for browser/mobile clients connecting to their own local node.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
 		}
