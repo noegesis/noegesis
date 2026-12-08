@@ -114,19 +114,50 @@ func (p *PeerNode) ProposeBFTBlockOverP2P(timestampUnix int64, timeout time.Dura
 		p.chainMu.RUnlock()
 		return nil, ledger.ErrEmptyValidatorSet
 	}
-	cand, err := p.Chain.BuildCandidateBlock(kp, timestampUnix)
+	nextH := p.Chain.Height() + 1
 	p.chainMu.RUnlock()
-	if err != nil {
-		return nil, err
-	}
 
-	blkHash := cand.Hash()
-	vote, err := ledger.SignCommitVote(kp, cand.Header)
-	if err != nil {
-		return nil, err
-	}
-
+	// Tendermint/HotStuff Locked-Proposal Liveness: if this validator already locked
+	// and voted for a candidate proposal at nextH (e.g. a peer joined slightly late on
+	// the previous tick), re-broadcast that EXACT locked proposal & vote (zero equivocation!)
+	// instead of generating a conflicting timestamp hash.
+	var cand *ledger.Block
+	var blkHash ncrypto.Hash
+	var vote ledger.CommitVote
 	qcCh := make(chan *ledger.QuorumCertificate, 1)
+
+	p.bftMu.Lock()
+	if prevH, already := p.bft.votedHeight[nextH]; already {
+		if prevProp, ok := p.bft.proposals[prevH]; ok && prevProp != nil {
+			cand = prevProp
+			blkHash = prevH
+			if prevVote, vok := p.bft.votes[prevH][kp.Address]; vok {
+				vote = prevVote
+			}
+		}
+	}
+	p.bftMu.Unlock()
+
+	if cand == nil {
+		p.chainMu.RLock()
+		var err error
+		cand, err = p.Chain.BuildCandidateBlock(kp, timestampUnix)
+		p.chainMu.RUnlock()
+		if err != nil {
+			return nil, err
+		}
+		blkHash = cand.Hash()
+		vote, err = ledger.SignCommitVote(kp, cand.Header)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(vote.Signature) == 0 {
+		var err error
+		vote, err = ledger.SignCommitVote(kp, cand.Header)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	p.bftMu.Lock()
 	if prevH, already := p.bft.votedHeight[cand.Header.Height]; already && prevH != blkHash {
@@ -196,7 +227,19 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 
 	p.bftMu.Lock()
 	if _, seen := p.bft.proposals[blkHash]; seen {
+		// Recovery re-send: if we already verified and voted for this locked proposal,
+		// re-send our existing CommitVote to the requester so late peers can complete QC!
+		var resendVote *VoteMsg
+		if kp := p.bft.validatorKey; kp != nil {
+			if existingVote, ok := p.bft.votes[blkHash][kp.Address]; ok {
+				vm := VoteMsg{Height: blk.Header.Height, BlockHash: blkHash, Vote: existingVote}
+				resendVote = &vm
+			}
+		}
 		p.bftMu.Unlock()
+		if resendVote != nil && pc != nil {
+			_ = pc.send(MsgVote, *resendVote)
+		}
 		return
 	}
 	p.bftMu.Unlock()

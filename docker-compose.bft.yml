@@ -1,0 +1,113 @@
+# One-command 3-node Autonomous Post-Quantum BFT Validator Cluster (Zero-Premine Testnet)
+# Each container holds ONLY its own ML-DSA-65 private key (NOEGESIS_VALIDATOR_SEED) and
+# rotates block proposals automatically over TCP MsgProposal/MsgVote (2/3+ ML-DSA-65 QCs).
+#
+# Usage:
+#   docker compose -f docker-compose.bft.yml up --build -d
+#   curl -s http://127.0.0.1:8090/api/validators | python3 -m json.tool
+#   curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
+
+services:
+  val-1:
+    build: .
+    container_name: noegesis-bft-val-1
+    environment:
+      - NOEGESIS_VALIDATOR_SEED=noegesis-bft-val-1
+    command:
+      - "-network"
+      - "testnet"
+      - "-genesis-anchor"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-bft-testnet-v0.8}"
+      - "-node-id"
+      - "val-1"
+      - "-addr"
+      - "0.0.0.0:8090"
+      - "-p2p-addr"
+      - "0.0.0.0:9090"
+      - "-p2p-advertise"
+      - "val-1:9090"
+      - "-bft-committee-seeds"
+      - "noegesis-bft-val-1,noegesis-bft-val-2,noegesis-bft-val-3"
+      - "-bft-interval"
+      - "2s"
+      - "-data-dir"
+      - "/data"
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - val1-data:/data
+    restart: unless-stopped
+
+  val-2:
+    build: .
+    container_name: noegesis-bft-val-2
+    depends_on:
+      - val-1
+    environment:
+      - NOEGESIS_VALIDATOR_SEED=noegesis-bft-val-2
+    command:
+      - "-network"
+      - "testnet"
+      - "-genesis-anchor"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-bft-testnet-v0.8}"
+      - "-node-id"
+      - "val-2"
+      - "-addr"
+      - "0.0.0.0:8090"
+      - "-p2p-addr"
+      - "0.0.0.0:9090"
+      - "-p2p-advertise"
+      - "val-2:9090"
+      - "-peers"
+      - "val-1:9090"
+      - "-bft-committee-seeds"
+      - "noegesis-bft-val-1,noegesis-bft-val-2,noegesis-bft-val-3"
+      - "-bft-interval"
+      - "2s"
+      - "-data-dir"
+      - "/data"
+    ports:
+      - "127.0.0.1:8091:8090"
+    volumes:
+      - val2-data:/data
+    restart: unless-stopped
+
+  val-3:
+    build: .
+    container_name: noegesis-bft-val-3
+    depends_on:
+      - val-1
+      - val-2
+    environment:
+      - NOEGESIS_VALIDATOR_SEED=noegesis-bft-val-3
+    command:
+      - "-network"
+      - "testnet"
+      - "-genesis-anchor"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-bft-testnet-v0.8}"
+      - "-node-id"
+      - "val-3"
+      - "-addr"
+      - "0.0.0.0:8090"
+      - "-p2p-addr"
+      - "0.0.0.0:9090"
+      - "-p2p-advertise"
+      - "val-3:9090"
+      - "-peers"
+      - "val-1:9090,val-2:9090"
+      - "-bft-committee-seeds"
+      - "noegesis-bft-val-1,noegesis-bft-val-2,noegesis-bft-val-3"
+      - "-bft-interval"
+      - "2s"
+      - "-data-dir"
+      - "/data"
+    ports:
+      - "127.0.0.1:8092:8090"
+    volumes:
+      - val3-data:/data
+    restart: unless-stopped
+
+volumes:
+  val1-data:
+  val2-data:
+  val3-data:

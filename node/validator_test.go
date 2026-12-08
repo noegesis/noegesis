@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
@@ -67,4 +70,144 @@ func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
 	}
 	t.Logf("NODE HTTP BFT VALIDATOR STAKING & ROTATION VERIFIED: vals=%d stake=%.0f NOE proposer_fees=%.6f NOE",
 		vDTO.ValidatorCount, vDTO.TotalStakeNOE, vDTO.TotalPropFees)
+}
+
+func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Create 3 isolated secret key files (each node reads ONLY its own file!)
+	//    and 1 shared secret-free public committee.json file.
+	seeds := []string{"auto-bft-1", "auto-bft-2", "auto-bft-3"}
+	keyFiles := make([]string, 3)
+	pubEntries := make([]ValidatorPubEntry, 3)
+	for i, s := range seeds {
+		kp, err := ValidatorKeyFromSeed(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubEntries[i] = FormatValidatorPubEntry(kp, 0)
+		kf := filepath.Join(tmp, s+".json")
+		rawKey, _ := json.Marshal(map[string]string{"seed_hex": s})
+		if err := os.WriteFile(kf, rawKey, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		keyFiles[i] = kf
+	}
+	committeePath := filepath.Join(tmp, "committee.json")
+	rawComm, _ := json.MarshalIndent(pubEntries, "", "  ")
+	if err := os.WriteFile(committeePath, rawComm, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Boot 3 independent zero-premine testnet nodes with autonomous BFT ticker (120ms)
+	dataDirs := []string{filepath.Join(tmp, "d1"), filepath.Join(tmp, "d2"), filepath.Join(tmp, "d3")}
+	n1, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkTestnet,
+		GenesisAnchor:    "auto-bft-cluster-test",
+		NodeID:           "auto-val-1",
+		DataDir:          dataDirs[0],
+		P2PAddr:          "127.0.0.1:0",
+		ValidatorKeyFile: keyFiles[0],
+		BFTCommitteeFile: committeePath,
+		BFTInterval:      120 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("boot n1: %v", err)
+	}
+	defer n1.Close()
+
+	n2, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkTestnet,
+		GenesisAnchor:    "auto-bft-cluster-test",
+		NodeID:           "auto-val-2",
+		DataDir:          dataDirs[1],
+		P2PAddr:          "127.0.0.1:0",
+		Peers:            []string{n1.P2PAddr()},
+		ValidatorKeyFile: keyFiles[1],
+		BFTCommitteeFile: committeePath,
+		BFTInterval:      120 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("boot n2: %v", err)
+	}
+	defer n2.Close()
+
+	n3, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkTestnet,
+		GenesisAnchor:    "auto-bft-cluster-test",
+		NodeID:           "auto-val-3",
+		DataDir:          dataDirs[2],
+		P2PAddr:          "127.0.0.1:0",
+		Peers:            []string{n1.P2PAddr(), n2.P2PAddr()},
+		ValidatorKeyFile: keyFiles[2],
+		BFTCommitteeFile: committeePath,
+		BFTInterval:      120 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("boot n3: %v", err)
+	}
+	defer n3.Close()
+
+	// 3. Wait WITHOUT ANY manual ProduceBlocks call until all 3 nodes autonomously
+	//    rotate proposals, collect 2/3+ ML-DSA-65 QCs, and finalize Height >= 6!
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		n1.mu.RLock()
+		h1 := n1.Chain.Height()
+		n1.mu.RUnlock()
+		n2.mu.RLock()
+		h2 := n2.Chain.Height()
+		n2.mu.RUnlock()
+		n3.mu.RLock()
+		h3 := n3.Chain.Height()
+		n3.mu.RUnlock()
+		if h1 >= 6 && h2 >= 6 && h3 >= 6 {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	// Stop autonomous ticks cleanly before inspecting converged height 6
+	n1.stopBFTLoop()
+	n2.stopBFTLoop()
+	n3.stopBFTLoop()
+
+	n1.mu.RLock()
+	h1 := n1.Chain.Height()
+	if h1 < 6 {
+		n1.mu.RUnlock()
+		t.Fatalf("expected autonomous BFT cluster to reach height >= 6, got %d", h1)
+	}
+	blk6 := n1.Chain.Blocks[6]
+	if blk6.QC == nil || len(blk6.QC.Votes) < 3 {
+		n1.mu.RUnlock()
+		t.Fatalf("expected >= 3 ML-DSA-65 votes in autonomous BFT QC at height 6, got %+v", blk6.QC)
+	}
+	if blk6.Header.ExamRoot.IsZero() {
+		n1.mu.RUnlock()
+		t.Fatalf("expected non-zero consensus ExamRoot anchored at height 6")
+	}
+	if err := n1.Chain.VerifyChain(); err != nil {
+		n1.mu.RUnlock()
+		t.Fatalf("n1 VerifyChain failed: %v", err)
+	}
+	wantBlk6Hash := blk6.Hash()
+	n1.mu.RUnlock()
+
+	for idx, nd := range []*DevnetNode{n2, n3} {
+		nd.mu.RLock()
+		if nd.Chain.Height() < 6 || nd.Chain.Blocks[6].Hash() != wantBlk6Hash {
+			gotH := nd.Chain.Height()
+			nd.mu.RUnlock()
+			t.Fatalf("node %d diverged at height 6 (h=%d)", idx+2, gotH)
+		}
+		if err := nd.Chain.VerifyChain(); err != nil {
+			nd.mu.RUnlock()
+			t.Fatalf("node %d VerifyChain failed: %v", idx+2, err)
+		}
+		nd.mu.RUnlock()
+	}
+
+	t.Logf("3-NODE AUTONOMOUS BFT CLUSTER VERIFIED: Height=#%d | Blk#6=%s | ExamRoot=%s | QC Votes=%d/3",
+		h1, wantBlk6Hash.Short(), blk6.Header.ExamRoot.Short(), len(blk6.QC.Votes))
 }

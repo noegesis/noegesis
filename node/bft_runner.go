@@ -1,0 +1,229 @@
+package node
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/protocol"
+)
+
+// ValidatorPubEntry is the public, secret-free JSON descriptor exchanged by
+// independent node operators to assemble a BFT committee file (-bft-committee).
+type ValidatorPubEntry struct {
+	Address     string `json:"address"`
+	PubKeyHex   string `json:"pubkey_hex"`
+	VotingPower uint64 `json:"voting_power"`
+}
+
+// ValidatorKeyFromSeed deterministically derives a validator ML-DSA-65 KeyPair
+// from either a 64-char hex 32-byte seed or an arbitrary seed label.
+func ValidatorKeyFromSeed(seedStr string) (*ncrypto.KeyPair, error) {
+	seedStr = strings.TrimSpace(seedStr)
+	if seedStr == "" {
+		return nil, errors.New("node: empty validator seed")
+	}
+	if len(seedStr) == 64 {
+		if raw, err := hex.DecodeString(seedStr); err == nil && len(raw) == 32 {
+			var seed [32]byte
+			copy(seed[:], raw)
+			return ncrypto.KeyPairFromSeed(seed)
+		}
+	}
+	return ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis/v0/validator-key", []byte(seedStr)))
+}
+
+// ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from either a
+// noegesis-wallet JSON file (master_seed_hex), a generic {"seed_hex":"..."} JSON
+// file, or a plain-text 64-char hex seed file.
+func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("node: read validator key %s: %w", path, err)
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "{") {
+		var wf struct {
+			MasterSeedHex string `json:"master_seed_hex"`
+			SeedHex       string `json:"seed_hex"`
+		}
+		if err := json.Unmarshal(raw, &wf); err != nil {
+			return nil, fmt.Errorf("node: parse validator key json %s: %w", path, err)
+		}
+		seedHex := strings.TrimSpace(wf.MasterSeedHex)
+		if seedHex == "" {
+			seedHex = strings.TrimSpace(wf.SeedHex)
+		}
+		if seedHex == "" {
+			return nil, fmt.Errorf("node: validator key json %s missing master_seed_hex/seed_hex", path)
+		}
+		// Match noegesis-wallet P2MRAccount ML-DSA leaf derivation when master_seed_hex is used
+		if wf.MasterSeedHex != "" {
+			b, err := hex.DecodeString(seedHex)
+			if err != nil || len(b) != 32 {
+				return nil, fmt.Errorf("node: invalid 32-byte master_seed_hex in %s", path)
+			}
+			var seed [32]byte
+			copy(seed[:], b)
+			acc, err := ncrypto.NewP2MRAccount(seed, 4)
+			if err != nil {
+				return nil, err
+			}
+			return acc.LatticeKey, nil
+		}
+		return ValidatorKeyFromSeed(seedHex)
+	}
+	return ValidatorKeyFromSeed(trimmed)
+}
+
+// FormatValidatorPubEntry constructs the public, secret-free JSON entry for kp.
+func FormatValidatorPubEntry(kp *ncrypto.KeyPair, votingPower uint64) ValidatorPubEntry {
+	if votingPower == 0 {
+		votingPower = 100 * protocol.NoetsPerNOE
+	}
+	return ValidatorPubEntry{
+		Address:     kp.Address.Hex(),
+		PubKeyHex:   hex.EncodeToString(kp.PublicKeyBytes()),
+		VotingPower: votingPower,
+	}
+}
+
+// LoadBFTCommitteeFile reads a JSON array of ValidatorPubEntry descriptors and
+// builds a verified ledger.ValidatorSet (containing zero private keys).
+func LoadBFTCommitteeFile(path string) (*ledger.ValidatorSet, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("node: read bft committee %s: %w", path, err)
+	}
+	var entries []ValidatorPubEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, fmt.Errorf("node: parse bft committee json %s: %w", path, err)
+	}
+	if len(entries) == 0 {
+		return nil, ledger.ErrEmptyValidatorSet
+	}
+	vals := make([]ledger.Validator, 0, len(entries))
+	for i, e := range entries {
+		pub, err := hex.DecodeString(strings.TrimSpace(e.PubKeyHex))
+		if err != nil || len(pub) == 0 {
+			return nil, fmt.Errorf("node: committee entry %d invalid pubkey_hex", i)
+		}
+		addr := ncrypto.AddressFromPublicKey(pub)
+		if e.Address != "" && !strings.EqualFold(strings.TrimSpace(e.Address), addr.Hex()) {
+			return nil, fmt.Errorf("node: committee entry %d address %s != derived %s", i, e.Address, addr.Hex())
+		}
+		power := e.VotingPower
+		if power == 0 {
+			power = 100 * protocol.NoetsPerNOE
+		}
+		vals = append(vals, ledger.Validator{
+			Address:     addr,
+			PubKey:      pub,
+			VotingPower: power,
+		})
+	}
+	return ledger.NewValidatorSet(vals)
+}
+
+// BuildBFTCommitteeFromSeeds derives ONLY the public keys for a list of seed
+// labels to form a deterministic dev/testnet BFT committee.
+func BuildBFTCommitteeFromSeeds(seeds []string, powerEach uint64) (*ledger.ValidatorSet, error) {
+	if powerEach == 0 {
+		powerEach = 100 * protocol.NoetsPerNOE
+	}
+	vals := make([]ledger.Validator, 0, len(seeds))
+	for _, s := range seeds {
+		kp, err := ValidatorKeyFromSeed(s)
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, ledger.Validator{
+			Address:     kp.Address,
+			PubKey:      kp.PublicKeyBytes(),
+			VotingPower: powerEach,
+		})
+	}
+	return ledger.NewValidatorSet(vals)
+}
+
+// StartBFTLoop starts a background autonomous BFT proposer loop. On every tick,
+// if this node holds the local validator key scheduled as proposer for Height+1,
+// it proposes a candidate block over TCP, collects 2/3+ remote ML-DSA-65 votes,
+// commits the QC-finalized block, and gossips it across the P2P mesh.
+func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
+	if interval <= 0 || n.Peer == nil || n.ValidatorKey == nil {
+		return
+	}
+	n.bftMu.Lock()
+	if n.bftStop != nil {
+		n.bftMu.Unlock()
+		return
+	}
+	stopCh := make(chan struct{})
+	n.bftStop = stopCh
+	n.bftWG.Add(1)
+	n.bftMu.Unlock()
+
+	go func() {
+		defer n.bftWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		proposeTimeout := interval * 2
+		if proposeTimeout < 2*time.Second {
+			proposeTimeout = 2 * time.Second
+		}
+		if proposeTimeout > 10*time.Second {
+			proposeTimeout = 10 * time.Second
+		}
+
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				n.mu.RLock()
+				vs := n.Chain.Validators
+				nextH := n.Chain.Height() + 1
+				tipHash := n.Chain.Tip().Hash()
+				valKey := n.ValidatorKey
+				n.mu.RUnlock()
+
+				if vs == nil || valKey == nil {
+					continue
+				}
+				sched := vs.ProposerForHeight(nextH, tipHash)
+				if sched.Address != valKey.Address {
+					continue
+				}
+				// Wait until at least one peer is connected when committee has > 1 validator
+				if len(vs.Validators) > 1 && n.Peer.PeerCount() == 0 {
+					continue
+				}
+				ts := time.Now().Unix()
+				blk, err := n.Peer.ProposeBFTBlockOverP2P(ts, proposeTimeout)
+				if err == nil && blk != nil && blk.QC != nil {
+					fmt.Fprintf(os.Stderr, "[BFT] Finalized height #%d | proposer=%s | votes=%d/%d | tip=%s\n",
+						blk.Header.Height, blk.Header.Proposer.Short(), len(blk.QC.Votes), len(vs.Validators), blk.Hash().Short())
+				}
+			}
+		}
+	}()
+}
+
+func (n *DevnetNode) stopBFTLoop() {
+	n.bftMu.Lock()
+	stopCh := n.bftStop
+	n.bftStop = nil
+	n.bftMu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+		n.bftWG.Wait()
+	}
+}

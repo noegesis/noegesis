@@ -74,8 +74,14 @@ type Config struct {
 	RealityFeeds       map[string]string // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
 	RealityCutoffHours int               // Optional Arrow-of-Time lookback window in hours for RealityFeeds (default 168)
 	ProtocolVersion    uint32            // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
-	MinPeerVersion  uint32   // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
-	ClientVersion   string   // Optional client version string ("" = p2p.CurrentClientVersion)
+	MinPeerVersion     uint32            // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
+	ClientVersion      string            // Optional client version string ("" = p2p.CurrentClientVersion)
+	ValidatorKeyFile   string            // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
+	ValidatorSeed      string            // Optional deterministic validator seed label / 64-hex seed
+	BFTCommitteeFile   string            // Optional public-key-only BFT committee JSON path
+	BFTCommitteeSeeds  []string          // Optional deterministic dev/testnet committee seed labels (pubkeys only)
+	BFTInterval        time.Duration     // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
+	DynamicStakedBFT   bool              // Optional permissionless TxValidatorStake BFT activation
 }
 
 // DevnetNode runs a living Noegesis open-superintelligence node.
@@ -105,6 +111,10 @@ type DevnetNode struct {
 	// Optional crash-safe disk WAL (<DataDir>/blocks.log + brains/*.noe) and P2P peer
 	Disk           *DiskStore
 	Peer           *p2p.PeerNode
+	ValidatorKey   *ncrypto.KeyPair
+	bftMu          sync.Mutex
+	bftStop        chan struct{}
+	bftWG          sync.WaitGroup
 	recordedEpochs int
 
 	// Layer 3 NOE-escrowed market bounties (Compression + Functional ExactMatch)
@@ -413,6 +423,37 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	node.Bounties = protocol.NewBountyMarket(chain.Ledger)
 	node.BountySecrets = make(map[uint64]bountySecret)
 
+	// Load optional local BFT validator signing key and public BFT committee BEFORE WAL replay
+	if cfg.ValidatorKeyFile != "" {
+		vk, err := ValidatorKeyFromFile(cfg.ValidatorKeyFile)
+		if err != nil {
+			return nil, err
+		}
+		node.ValidatorKey = vk
+	} else if cfg.ValidatorSeed != "" {
+		vk, err := ValidatorKeyFromSeed(cfg.ValidatorSeed)
+		if err != nil {
+			return nil, err
+		}
+		node.ValidatorKey = vk
+	}
+	if cfg.BFTCommitteeFile != "" {
+		vs, err := LoadBFTCommitteeFile(cfg.BFTCommitteeFile)
+		if err != nil {
+			return nil, err
+		}
+		chain.EnableBFT(vs)
+	} else if len(cfg.BFTCommitteeSeeds) > 0 {
+		vs, err := BuildBFTCommitteeFromSeeds(cfg.BFTCommitteeSeeds, 100*protocol.NoetsPerNOE)
+		if err != nil {
+			return nil, err
+		}
+		chain.EnableBFT(vs)
+	}
+	if cfg.DynamicStakedBFT {
+		chain.EnableDynamicStakedBFT()
+	}
+
 	// Deterministically replay any prior persisted blocks from Genesis
 	if ds != nil {
 		_, _ = ds.SaveBrainNOE(0, genesisBrain)
@@ -438,6 +479,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
 		peer.AdvertiseAddr = cfg.P2PAdvertise
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
+		if node.ValidatorKey != nil {
+			peer.SetValidatorKey(node.ValidatorKey)
+		}
 		peer.OnUpgradeSignal = func(st p2p.UpgradeStatus) {
 			fmt.Fprintf(os.Stderr, "\n[NOEGESIS P2P ADVISORY] %s\n\n", st.Notice)
 		}
@@ -492,13 +536,17 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				_ = peer.Connect(remote)
 			}
 		}
+		if node.ValidatorKey != nil && cfg.BFTInterval > 0 {
+			node.StartBFTLoop(cfg.BFTInterval)
+		}
 	}
 
 	return node, nil
 }
 
-// Close shuts down the optional P2P TCP listener and peer connections cleanly.
+// Close shuts down the autonomous BFT loop and optional P2P TCP listener cleanly.
 func (n *DevnetNode) Close() error {
+	n.stopBFTLoop()
 	if n.Peer != nil {
 		return n.Peer.Close()
 	}

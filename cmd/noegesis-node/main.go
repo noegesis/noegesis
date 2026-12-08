@@ -14,6 +14,7 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/node"
 	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func runCheckUpdate(args []string) int {
@@ -149,6 +150,35 @@ func runVerifyGenesis(args []string) int {
 	return 0
 }
 
+func runValidatorPubKey(args []string) int {
+	fs := flag.NewFlagSet("validator-pubkey", flag.ContinueOnError)
+	keyFile := fs.String("validator-key", "", "Path to local validator key JSON (noegesis-wallet wallet.json or seed file)")
+	seed := fs.String("validator-seed", "", "Deterministic validator seed label or 64-char hex seed")
+	powerNOE := fs.Uint64("power-noe", 100, "Validator voting power in whole NOE (default 100)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	var kp *ncrypto.KeyPair
+	var err error
+	if *keyFile != "" {
+		kp, err = node.ValidatorKeyFromFile(*keyFile)
+	} else if *seed != "" {
+		kp, err = node.ValidatorKeyFromSeed(*seed)
+	} else {
+		fmt.Fprintln(os.Stderr, "usage: noegesis-node validator-pubkey (-validator-key <wallet.json> | -validator-seed <seed>) [-power-noe 100]")
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "validator-pubkey error: %v\n", err)
+		return 1
+	}
+	entry := node.FormatValidatorPubEntry(kp, (*powerNOE)*protocol.NoetsPerNOE)
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(entry)
+	return 0
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -158,6 +188,8 @@ func main() {
 			os.Exit(runGenesisCeremony(os.Args[2:]))
 		case "verify-genesis":
 			os.Exit(runVerifyGenesis(os.Args[2:]))
+		case "validator-pubkey":
+			os.Exit(runValidatorPubKey(os.Args[2:]))
 		}
 	}
 
@@ -172,6 +204,12 @@ func main() {
 	dnsSeedsCSV := flag.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames for automatic peer discovery (e.g. seed1.noegesis.com)")
 	realityFeedsCSV := flag.String("reality-feeds", "", "Optional comma-separated Layer 1 Atom feeds for H_exam assembly (source=https://...,source=https://...)")
 	realityCutoffHours := flag.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds")
+	validatorKeyFile := flag.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json or 64-hex seed)")
+	validatorSeed := flag.String("validator-seed", "", "Optional deterministic validator seed (or set NOEGESIS_VALIDATOR_SEED env var)")
+	bftCommitteeFile := flag.String("bft-committee", "", "Optional path to public-key-only BFT committee JSON file")
+	bftCommitteeSeedsCSV := flag.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (pubkeys only, for local/Compose clusters)")
+	bftInterval := flag.Duration("bft-interval", 0, "Optional autonomous cross-process BFT proposer interval (e.g. 2s, 10s, 60s)")
+	dynamicBFT := flag.Bool("dynamic-bft", false, "Enable permissionless TxValidatorStake dynamic BFT committee activation")
 	nodeID := flag.String("node-id", "noegesis-node", "Human-readable P2P peer identifier")
 	flag.Parse()
 
@@ -195,6 +233,11 @@ func main() {
 		}
 	}
 
+	valSeed := strings.TrimSpace(*validatorSeed)
+	if valSeed == "" && *validatorKeyFile == "" {
+		valSeed = strings.TrimSpace(os.Getenv("NOEGESIS_VALIDATOR_SEED"))
+	}
+
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
 		Network:            *network,
 		GenesisAnchor:      *genesisAnchor,
@@ -207,6 +250,12 @@ func main() {
 		DNSSeeds:           splitCSV(*dnsSeedsCSV),
 		RealityFeeds:       realityFeeds,
 		RealityCutoffHours: *realityCutoffHours,
+		ValidatorKeyFile:   *validatorKeyFile,
+		ValidatorSeed:      valSeed,
+		BFTCommitteeFile:   *bftCommitteeFile,
+		BFTCommitteeSeeds:  splitCSV(*bftCommitteeSeedsCSV),
+		BFTInterval:        *bftInterval,
+		DynamicStakedBFT:   *dynamicBFT,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "noegesis-node init error: %v\n", err)
@@ -223,6 +272,14 @@ func main() {
 	}
 	if dn.P2PAddr() != "" {
 		fmt.Printf("P2P TCP   : %s (peers connected: %d)\n", dn.P2PAddr(), dn.PeerCount())
+	}
+	if dn.ValidatorKey != nil {
+		valCount := 0
+		if dn.Chain.Validators != nil {
+			valCount = len(dn.Chain.Validators.Validators)
+		}
+		fmt.Printf("BFT Node  : validator=%s | committee=%d | auto_interval=%s | dynamic=%v\n",
+			dn.ValidatorKey.Address.Short(), valCount, bftInterval.String(), *dynamicBFT)
 	}
 	fmt.Println("Studio UI : GET /")
 	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")
