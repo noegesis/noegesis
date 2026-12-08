@@ -31,7 +31,7 @@ Noegesis is a peer-to-peer monetary and evolutionary protocol for the silicon ag
 noegesis/
 ├── README.md                           # Project overview and axioms
 ├── WHITEPAPER.md                       # Bilingual whitepaper draft (v0.1, English + 中文)
-├── site/                               # Zero-dependency interactive bilingual web whitepaper (noegesis.com)
+├── site/                               # Zero-dep offline PWA, live SPEC-001 browser VM & Evolution Explorer (noegesis.com)
 ├── spec/
 │   ├── SPEC-001-DETERMINISTIC-VM.md    # Pure-integer deterministic tensor VM & Loss_int64 spec (Phase 0)
 │   └── SPEC-002-TENSOR-ISA.md          # Block-quantized INT8/INT4 ISA & HuggingFace -> .noe bridge (Phase 1)
@@ -42,7 +42,7 @@ noegesis/
 ├── p2p/                                # [Phase 0] Zero-dep TCP gossip, delta tensor chunk sync & independent block replay
 ├── storage/                            # [Phase 1] Content-addressed tensor chunk store, cross-gen delta dedup, Epoch GC & Merkle DAS audit
 ├── node/                               # [Phase 0] Living Superintelligence Studio, live inference & open miner HTTP APIs
-├── sdk/python/                         # [Phase 0] Zero-dep Python external miner SDK (autonomous RSI agent, SSM ratchet & HF .safetensors compiler)
+├── sdk/python/                         # [Phase 0] Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge & HF card exporter)
 ├── sim/                                # [Phase 0] Multi-miner game-theoretic evolution simulator & tests
 ├── miner/                              # [Phase 0] Byte-level post-cutoff exam assembler, .noe codec & Q16.16 trainers
 ├── cmd/noegesis-sim/                   # [Phase 0] CLI verification & epoch audit runner
@@ -72,6 +72,7 @@ python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEP
 python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
 go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/wallet.json
 go run ./cmd/noegesis-wallet balance -node http://127.0.0.1:8090 -name PyTorchMiner
+python3 sdk/python/export_hf_card.py --brain site/brains/gen3.noe --out ./hf-bundle --gen 3 --bpb 4.497
 ```
 
 ## License
