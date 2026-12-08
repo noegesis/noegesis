@@ -52,8 +52,13 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
-      - name: Run full race test suite and SPEC-001 golden vectors
+      - name: Run full race test suite and SPEC-001/SPEC-006 golden vectors
         run: go test -v -race -count=1 ./...
+
+      - name: Verify cross-language WeightRootV2 golden vectors (Python & JS)
+        run: |
+          python3 sdk/python/test_weight_root_v2.py
+          node --test worker/synapse_test.mjs
 
       - name: Run Phase 0 closed-loop simulator CLI
         run: go run ./cmd/noegesis-sim

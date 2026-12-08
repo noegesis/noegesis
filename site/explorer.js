@@ -377,8 +377,13 @@
         ? `<div style="margin-top:0.45rem;color:var(--amber);font-family:var(--mono);font-size:0.74rem;">${esc(lastConnectHint)}</div>`
         : "";
 
+      const resetNotice = lang === "zh"
+        ? `<div style="margin-top:0.45rem;color:var(--amber);font-size:0.82rem;"><strong>⚠ WeightRootV2 测试网重置说明：</strong><code>SPEC-006 §6.1</code> 引入 4 KiB 分块 <code>WeightRootV2</code> 后改变了所有承诺、检查点与 <code>TraceRoot</code>，旧 <code>noegesis-testnet-1</code> 数据作废，新测试网（候选 <code>noegesis-testnet-2</code>）待架构评审后另行重置发布；<strong>所有测试网 NOE 均无任何经济价值且绝不映射至主网</strong>。</div>`
+        : `<div style="margin-top:0.45rem;color:var(--amber);font-size:0.82rem;"><strong>⚠ WeightRootV2 Testnet Reset Notice:</strong> Upgrading to 4 KiB chunked <code>WeightRootV2</code> (<code>SPEC-006 §6.1</code>) changes all commitments, checkpoints, and <code>TraceRoot</code> values. Legacy <code>noegesis-testnet-1</code> data is void, and candidate <code>noegesis-testnet-2</code> awaits architect review before launch; <strong>all testnet NOE have zero monetary value and will never carry over to mainnet</strong>.</div>`;
+
       dsBanner.innerHTML =
         `<div>${modeHtml}</div>` +
+        resetNotice +
         `<div style="margin-top:0.45rem;font-family:var(--mono);font-size:0.73rem;color:var(--ink-muted);word-break:break-all;">${provParts.join(" · ")}</div>` +
         hintHtml;
     }

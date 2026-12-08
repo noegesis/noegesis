@@ -1,9 +1,15 @@
 # Noegesis Public Testnet & Fair-Launch Operator Guide
 
-> **Honest Status Disclosure (`v0.9.x` — Phase D Public Testnet Not Yet Open)**:
-> 1. **Observatory Network (`noegesis.com/explorer`)**: The running telemetry network (`genesis_hash = a5f802f71b2e50dac82f1dc0cd77178106eed7ed89f282796af137595befabdc`, `noegesis-testnet-1`, 4 operator bootstrap validators, 10-block epochs) is a **maintainer-hosted internal engineering/demo network**, NOT a publicly announced fair-launch testnet. Its anchor was not published via a fair-launch ceremony, its inbound TCP seeds are not open, and its testnet `NOE` have **zero monetary value** and will **never carry over to mainnet**.
-> 2. **Public TCP Seeds**: `seed1.noegesis.com` and `seed2.noegesis.com` are **not yet deployed** (DNS currently does not resolve; `main` / `v0.9.1+` logs `[WARN] [P2P]` when DNS seed resolution returns 0 peers). Once the Phase D Edge-only public testnet launches, real seed addresses, operator identities, node counts, and the signed fair-launch `genesis.json` will be published here.
-> 3. **Audit & Wipe Risk**: No independent third-party security or cryptographic audit has been completed yet. All pre-mainnet testnet balances will be wiped before mainnet launch.
+> **Honest Status Disclosure (`v0.9.x` — Phase D Public Testnet Not Yet Open & `WeightRootV2` Testnet Reset Pending Architect Review)**:
+> 1. **Legacy `noegesis-testnet-1` Voided by `WeightRootV2` (`SPEC-006 §6.1`)**: Switching to 4 KiB chunked `WeightRootV2` and `.noe` v2 changes every commitment, initial checkpoint `h_{-1}`, `TraceRoot`, and Genesis `WeightRoot`. **`noegesis-testnet-1` cannot be migrated in place — all legacy `noegesis-testnet-1` chain data, balances, and v0/v1 `.noe` artifacts are void.** Testnet `NOE` have **zero monetary value** and will **never carry over to any subsequent testnet or mainnet**.
+> 2. **Candidate Reset Genesis (`noegesis-testnet-2` — Pending Architect Review, NOT Yet Published/Launched)**:
+>    - Target `NetworkID`: `noegesis-testnet-2` (superseding `noegesis-testnet-1`)
+>    - Candidate `GenesisAnchor`: *TBD — awaits architect approval of a pre-announced future Bitcoin mainnet block height (`btc:<H_btc>:<blockhash> | <UTC> | Noegesis Testnet-2 WeightRootV2 Reset`)*
+>    - Epoch 0 Uniform Baseline `WeightRootV2`: `f00d96f5b51edbbcb8910860007137c2473e05ae2888cf0957348a9843db88e6` (`ByteM0-Genesis-Uniform`, `.noe` v2, `DENSE_Q16`)
+>    - `TotalGenesis`: strictly `0 NOE`; committee public keys embedded in `genesis.json` (`SPEC-003 §3.8`)
+>    - **Status**: Parameters are staged for architect review ONLY — no new public testnet has been launched or announced yet.
+> 3. **Public TCP Seeds**: `seed1.noegesis.com` and `seed2.noegesis.com` are **not yet deployed** (DNS currently does not resolve; `main` / `v0.9.1+` logs `[WARN] [P2P]` when DNS seed resolution returns 0 peers). Once the Phase D Edge-only public testnet launches, real seed addresses, operator identities, node counts, and the signed fair-launch `genesis.json` will be published here.
+> 4. **Audit & Wipe Risk**: No independent third-party security or cryptographic audit has been completed yet. All pre-mainnet testnet balances will be wiped before mainnet launch.
 
 This guide documents how independent operators, validators, and miners verify official binaries, organize and independently verify a **Fair-Launch Genesis Ceremony** (`TotalGenesis = 0 NOE`), run a self-hosted P2P/BFT testnet cluster, and interact with local wallet, mining, and OpenAI-compatible inference endpoints.
 
