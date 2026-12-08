@@ -124,28 +124,14 @@ const dashboardHTML = `<!DOCTYPE html>
       </div>
     </section>
 
-    <!-- 2. EVOLVE THE BRAIN (BUILT-IN OR EXTERNAL PYTHON/PYTORCH MINER) -->
+    <!-- 2. EVOLVE THE BRAIN (CLIENT-SIGNED WORKFLOW — ZERO CUSTODIAL NODE SIGNING) -->
     <section class="card">
       <div class="eyebrow">Unconstrained Off-Chain Training → SPEC-001 Ratchet</div>
       <h2>Evolve the Global Brain</h2>
-      <div id="devnet-train-controls">
-        <div class="sub" style="margin-bottom:0.55rem;">Train a real 256-byte model off-chain, commit before H_commit, evaluate on unseen post-cutoff SPEC-001 reality bytes, and ratchet the global brain if ΔL ≥ 20,000 μnat:</div>
-        <div class="row">
-          <button class="primary" onclick="trainEpoch('Alice','unigram',this)">Train Gen 1: Unigram</button>
-          <button class="primary" onclick="trainEpoch('Alice','bigram',this)">Train Gen 2: Bigram (258 KiB)</button>
-          <button class="primary" onclick="trainEpoch('Carol','recurrent',this)">Train Gen 3: Recurrent State-Space</button>
-          <button onclick="trainEpoch('Spammer','spam',this)">Submit Garbage (Watch Canary Slash)</button>
-        </div>
-        <div style="margin-top:0.65rem;">
-          <div class="k" style="margin-bottom:0.25rem;">Optional extra off-chain training corpus text:</div>
-          <input id="custom-train" type="text" placeholder="Paste extra text/code for off-chain training (never leaks into unseen exam)..." />
-        </div>
-      </div>
-      <div id="testnet-train-notice" class="info-banner" style="display:none;"></div>
-      <div class="status-log" id="train-log">Ready. Watch bits/byte drop across generations as the open brain learns real language &amp; code structure.</div>
-
-      <div class="code-box"># Plug ANY external Python / PyTorch / GPU miner directly into this node:
-python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md</div>
+      <div id="testnet-train-notice" class="info-banner"></div>
+      <div class="code-box"># All transactions are client-signed locally with noegesis-wallet (zero custodial HTTP signing):
+noegesis-wallet devnet-key -name Alice -out /tmp/alice.json   # local devnet demo wallet (or: noegesis-wallet keygen)
+python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md</div>
     </section>
   </div>
 
@@ -172,12 +158,7 @@ python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEP
 
   <!-- 4. COLLAPSIBLE UNDERLYING LEDGER PLUMBING -->
   <details class="plumbing">
-    <summary>Underlying Post-Quantum Ledger Plumbing (ML-DSA-65 Accounts, Blocks &amp; Manual Epoch Controls)</summary>
-    <div id="devnet-plumbing-controls" class="row" style="margin:0.85rem 0;">
-      <button onclick="produce(1)">+1 Fast Block</button>
-      <button onclick="produce(5)">+5 Blocks</button>
-      <button onclick="transfer()">Fast Transfer (Alice → Bob 10 NOE)</button>
-    </div>
+    <summary>Underlying Post-Quantum Ledger Plumbing (ML-DSA-65 Accounts &amp; Blocks)</summary>
     <div class="grid-2" style="margin-top:0.8rem;">
       <div>
         <div class="k" style="margin-bottom:0.4rem;">ML-DSA-65 Accounts</div>
@@ -246,22 +227,11 @@ async function refresh() {
   } else {
     isoBanner.style.display = 'none';
   }
-  const devTrain = document.getElementById('devnet-train-controls');
   const testTrain = document.getElementById('testnet-train-notice');
-  const devPlumb = document.getElementById('devnet-plumbing-controls');
-  if (st.zero_premine) {
-    devTrain.style.display = 'none';
-    devPlumb.style.display = 'none';
-    testTrain.style.display = 'block';
-    testTrain.innerHTML =
-      '<strong>Zero-Premine ' + esc(st.network) + ' mode:</strong> One-click devnet demo accounts (Alice/Carol/Spammer) are disabled by design.<br/>' +
-      'Your node identity: <code>' + esc(st.node_address || '-') + '</code>' + (st.identity_file ? (' (saved to <code>' + esc(st.identity_file) + '</code>, 0600)') : '') + '<br/>' +
-      'To challenge the active brain with 0 NOE (SPEC-003 free micro-PoW slot), sign locally with <code>noegesis-wallet</code> (<code>bootstrap-commit</code> / <code>reveal</code>) and broadcast via <code>POST /api/tx/submit</code>, or restart with <code>-network devnet</code> for one-click local demos.';
-  } else {
-    devTrain.style.display = 'block';
-    devPlumb.style.display = 'flex';
-    testTrain.style.display = 'none';
-  }
+  testTrain.style.display = 'block';
+  testTrain.innerHTML =
+    '<strong>Client-Signed ' + esc(st.network) + ' Mode (Invariant #8):</strong> Custodial node-side HTTP signing is disabled across all networks (including devnet).<br/>' +
+    'Sign transactions locally via <code>noegesis-wallet</code> (<code>send</code> / <code>stake</code> / <code>commit</code> / <code>bootstrap-commit</code> / <code>reveal</code>) and broadcast via <code>POST /api/tx/submit</code>.';
   document.getElementById('h-bpb').textContent = st.baseline_bits_per_byte.toFixed(3) + ' bpb';
   document.getElementById('h-ratio').textContent = (8.0 / Math.max(st.baseline_bits_per_byte, 0.01)).toFixed(2) + 'x lossless compression';
   document.getElementById('h-mem').textContent = st.baseline_memory_kib.toFixed(1) + ' KiB';
@@ -314,30 +284,6 @@ async function runInfer() {
     box.textContent = 'Inference error: ' + e.message;
   }
 }
-
-async function trainEpoch(miner, arch, btn) {
-  const log = document.getElementById('train-log');
-  if (btn) btn.disabled = true;
-  log.textContent = 'Training ' + arch + ' off-chain -> Commit -> H_exam (unseen reality bytes) -> Reveal .noe -> SPEC-001 Ratchet...';
-  try {
-    const customText = document.getElementById('custom-train').value;
-    const sum = await api('POST', '/api/miner/train_epoch', { miner, arch, custom_text: customText });
-    if (sum.Breakthrough) {
-      log.textContent = 'BREAKTHROUGH (Ep ' + sum.Epoch + ')! ' + sum.BaselineBeforeName + ' -> ' + sum.BaselineAfterName + ' | ΔL=+' + sum.DeltaLMicroNats + ' μnat | Minted ' + (sum.MintedNoets/1e8).toFixed(2) + ' NOE & permanently open-sourced!';
-    } else {
-      log.textContent = 'NO BREAKTHROUGH (Ep ' + sum.Epoch + '): Minted 0 NOE | Burned ' + (sum.TotalBurnedInEpoch/1e8).toFixed(2) + ' NOE | Baseline remains ' + sum.BaselineAfterName;
-    }
-    await refresh();
-    await runInfer();
-  } catch (e) {
-    log.textContent = 'Error: ' + e.message;
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function produce(c) { await api('POST','/api/block/produce',{count:c}); await refresh(); }
-async function transfer() { await api('POST','/api/tx/transfer',{from:'Alice',to:'VerifierBob',amount_noe:10}); await produce(1); }
 
 refresh().then(runInfer);
 </script>

@@ -111,10 +111,10 @@ type DevnetNode struct {
 	Network       NetworkSpec
 	GenesisAnchor string // Public external anchor (if configured via -genesis-anchor or -genesis-file)
 	CorpusRoot    ncrypto.Hash
-	Chain      *ledger.Chain
-	Proposer   *ncrypto.KeyPair
-	Accounts   map[string]*ncrypto.KeyPair
-	AccOrder   []string
+	Chain        *ledger.Chain
+	Proposer     *ncrypto.KeyPair
+	AccountAddrs map[string]ncrypto.Address // Public-only devnet genesis address labels (ZERO user private keys held by node)
+	AccOrder     []string
 
 	// Real-world byte corpora: TrainCorpus for built-in miners, RealityCorpus for
 	// post-cutoff exams (strictly held-out and sliced by blockhash(H_exam)).
@@ -159,6 +159,22 @@ type DevnetNode struct {
 	txStatusOrder []ncrypto.Hash
 
 	BaseTime int64
+}
+
+// DevnetDemoWalletSeed returns the deterministic 32-byte P2MR master seed for a
+// named devnet demo account (Alice, Carol, PyTorchMiner, Spammer, VerifierBob).
+// Used client-side by `noegesis-wallet devnet-key` and tests; the node NEVER
+// stores these private keys in memory (Consensus Invariant #8).
+func DevnetDemoWalletSeed(label string) [32]byte {
+	return ncrypto.DomainHash("noegesis/v0/devnet-demo-wallet", []byte(label))
+}
+
+// DevnetDemoKeyPair derives the ML-DSA-65 signing keypair matching
+// `noegesis-wallet devnet-key -name <label>` for client-side devnet signing.
+func DevnetDemoKeyPair(label string) (*ncrypto.KeyPair, error) {
+	masterSeed := DevnetDemoWalletSeed(label)
+	latSeed := ncrypto.DomainHash("noegesis/v0/p2mr-seed-lattice", masterSeed[:])
+	return ncrypto.KeyPairFromSeed(latSeed)
 }
 
 func devnetKey(label string) (*ncrypto.KeyPair, error) {
@@ -272,18 +288,19 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	}
 
 	var names []string
-	accounts := make(map[string]*ncrypto.KeyPair)
+	accountAddrs := make(map[string]ncrypto.Address)
 	genesisBalances := make(map[ncrypto.Address]uint64)
 	if !netSpec.ZeroPremine {
-		// Devnet-only ergonomic test accounts. Testnet & Mainnet strictly enforce
-		// TotalGenesis = 0 NOE (zero premine, zero team/founder allocation).
+		// Devnet-only ergonomic genesis balances. Per AGENTS.md §2.8, ONLY the
+		// public addresses are stored on the node (zero user private keys in node
+		// memory); clients sign locally via `noegesis-wallet devnet-key -name <Name>`.
 		names = []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
 		for _, n := range names {
-			kp, err := devnetKey(n)
+			kp, err := DevnetDemoKeyPair(n)
 			if err != nil {
 				return nil, err
 			}
-			accounts[n] = kp
+			accountAddrs[n] = kp.Address
 			genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
 		}
 	}
@@ -330,7 +347,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		GenesisAnchor: cfg.GenesisAnchor,
 		CorpusRoot:    CorpusHash(realityCorpus),
 		Proposer:      proposer,
-		Accounts:      accounts,
+		AccountAddrs:  accountAddrs,
 		AccOrder:      names,
 		TrainCorpus:   trainCorpus,
 		RealityCorpus: realityCorpus,
@@ -592,8 +609,8 @@ func (n *DevnetNode) syncLineageLocked() {
 		newBrain := n.Chain.ActiveEpoch.Baseline
 		gas, _ := newBrain.Validate(n.Chain.Policy.Tier)
 		winnerName := sum.WinnerAddr.Short()
-		for name, kp := range n.Accounts {
-			if kp.Address == *sum.WinnerAddr {
+		for name, a := range n.AccountAddrs {
+			if a == *sum.WinnerAddr {
 				winnerName = name
 				break
 			}
@@ -931,13 +948,11 @@ func (n *DevnetNode) recordDroppedTxsLocked(tag string, dropped []ledger.TxRejec
 }
 
 func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPair {
+	if n.ValidatorKey != nil && n.ValidatorKey.Address == addr {
+		return n.ValidatorKey
+	}
 	if n.Proposer != nil && n.Proposer.Address == addr {
 		return n.Proposer
-	}
-	for _, name := range n.AccOrder {
-		if kp := n.Accounts[name]; kp != nil && kp.Address == addr {
-			return kp
-		}
 	}
 	return nil
 }
@@ -957,410 +972,6 @@ func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockEx
 		}
 	}
 	return n.Chain.ProduceBFTBlockWithExam(propKP, signers, ts, examPayload)
-}
-
-// StakeValidator submits an authenticated TxValidatorStake for a named local
-// account and seals 1 block so the bonded validator enters the live BFT committee.
-func (n *DevnetNode) StakeValidator(accountName string, amountNoets uint64) (*ledger.Tx, error) {
-	n.mu.Lock()
-	kp, ok := n.Accounts[accountName]
-	if !ok {
-		n.mu.Unlock()
-		return nil, fmt.Errorf("%w: %s", ErrUnknownAccount, accountName)
-	}
-	nonce := n.Chain.NextNonce(kp.Address)
-	tx, err := ledger.NewValidatorStakeTx(kp, amountNoets, DefaultBaseFee, nonce)
-	if err != nil {
-		n.mu.Unlock()
-		return nil, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		n.mu.Unlock()
-		return nil, err
-	}
-	peer := n.Peer
-	n.mu.Unlock()
-	if peer != nil {
-		go peer.BroadcastTx(tx, nil)
-	}
-	if _, err := n.ProduceBlocks(1); err != nil {
-		return nil, err
-	}
-	return tx, nil
-}
-
-// UnstakeValidator submits an authenticated TxValidatorUnstake for a named local
-// account and seals 1 block to release bonded validator stake back to liquid balance.
-func (n *DevnetNode) UnstakeValidator(accountName string, amountNoets uint64) (*ledger.Tx, error) {
-	n.mu.Lock()
-	kp, ok := n.Accounts[accountName]
-	if !ok {
-		n.mu.Unlock()
-		return nil, fmt.Errorf("%w: %s", ErrUnknownAccount, accountName)
-	}
-	nonce := n.Chain.NextNonce(kp.Address)
-	tx, err := ledger.NewValidatorUnstakeTx(kp, amountNoets, DefaultBaseFee, nonce)
-	if err != nil {
-		n.mu.Unlock()
-		return nil, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		n.mu.Unlock()
-		return nil, err
-	}
-	peer := n.Peer
-	n.mu.Unlock()
-	if peer != nil {
-		go peer.BroadcastTx(tx, nil)
-	}
-	if _, err := n.ProduceBlocks(1); err != nil {
-		return nil, err
-	}
-	return tx, nil
-}
-
-// SubmitExternalCommit allows ANY external miner (Python/PyTorch/Rust/Go/Agent)
-// to anchor a blind commitment hash before H_commit without revealing weights.
-func (n *DevnetNode) SubmitExternalCommit(minerName string, archHash, weightRoot ncrypto.Hash, nonce [ncrypto.NonceSize]byte) (ncrypto.Hash, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	kp, ok := n.Accounts[minerName]
-	if !ok {
-		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
-	}
-	return n.submitCommitLocked(kp, archHash, weightRoot, nonce)
-}
-
-// SubmitExternalCommitWithKey anchors a standard NOE-bonded blind commitment
-// using an arbitrary external ML-DSA-65 miner keypair (e.g. after minting NOE on testnet/mainnet).
-func (n *DevnetNode) SubmitExternalCommitWithKey(kp *ncrypto.KeyPair, archHash, weightRoot ncrypto.Hash, nonce [ncrypto.NonceSize]byte) (ncrypto.Hash, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.submitCommitLocked(kp, archHash, weightRoot, nonce)
-}
-
-func (n *DevnetNode) submitCommitLocked(kp *ncrypto.KeyPair, archHash, weightRoot ncrypto.Hash, nonce [ncrypto.NonceSize]byte) (ncrypto.Hash, error) {
-	ep := n.Chain.ActiveEpoch.Epoch
-	tier := n.Chain.Policy.Tier.TierID
-
-	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
-		MinerAddr:  kp.Address,
-		Tier:       tier,
-		Epoch:      ep,
-		ArchHash:   archHash,
-		WeightRoot: weightRoot,
-		Nonce:      nonce,
-	})
-	sc, err := ncrypto.SignCommitment(kp, tier, ep, n.Chain.Policy.MinBondNoets, commitHash)
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	tx, err := ledger.NewCommitTx(kp, sc, DefaultBaseFee, n.nextMempoolNonce(kp.Address))
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		return ncrypto.Hash{}, err
-	}
-	if n.Peer != nil {
-		go n.Peer.BroadcastTx(tx, nil)
-	}
-	return tx.ID(), nil
-}
-
-// SubmitBootstrapCommitWithKey admits a zero-NOE-bond, zero-fee adaptive micro-PoW
-// commitment for an arbitrary miner under the permanent per-epoch bounded free-entry
-// quota (max 8 slots/epoch, +1 bit exponential ramp per slot). If powNonce is nil,
-// a valid anti-Sybil ticket is mined automatically; otherwise powNonce is verified strictly.
-func (n *DevnetNode) SubmitBootstrapCommitWithKey(
-	kp *ncrypto.KeyPair,
-	archHash, weightRoot ncrypto.Hash,
-	nonce [ncrypto.NonceSize]byte,
-	powNonce *uint64,
-) (txID ncrypto.Hash, ticket protocol.GenesisTicket, diffBits uint8, err error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	baseBits := n.Chain.BootstrapDifficultyBits
-	if baseBits == 0 {
-		baseBits = ledger.DefaultBootstrapDifficultyBits
-	}
-	// Account for any free-slot commits already queued in mempool for this epoch
-	pendingFree := 0
-	for _, tx := range n.Chain.Mempool {
-		if tx.Type == ledger.TxBootstrapCommit {
-			pendingFree++
-		}
-	}
-	if n.Chain.ActiveEpoch.FreeSlotsUsed+pendingFree >= protocol.MaxFreeEntrySlotsPerEpoch {
-		return ncrypto.Hash{}, protocol.GenesisTicket{}, 0, protocol.ErrFreeSlotsExhausted
-	}
-	reqBits, _, err := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(baseBits)
-	if err != nil {
-		return ncrypto.Hash{}, protocol.GenesisTicket{}, 0, err
-	}
-	if int(reqBits)+pendingFree > 255 {
-		diffBits = 255
-	} else {
-		diffBits = reqBits + uint8(pendingFree)
-	}
-
-	ep := n.Chain.ActiveEpoch.Epoch
-	tier := n.Chain.Policy.Tier.TierID
-
-	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
-		MinerAddr:  kp.Address,
-		Tier:       tier,
-		Epoch:      ep,
-		ArchHash:   archHash,
-		WeightRoot: weightRoot,
-		Nonce:      nonce,
-	})
-
-	if powNonce != nil {
-		ticket = protocol.GenesisTicket{
-			MinerAddr:  kp.Address,
-			Epoch:      ep,
-			Tier:       tier,
-			CommitHash: commitHash,
-			PowNonce:   *powNonce,
-		}
-		if !protocol.VerifyGenesisTicket(ticket, diffBits) {
-			return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, protocol.ErrInvalidGenesisTicket
-		}
-	} else {
-		ticket = protocol.MineGenesisTicket(kp.Address, ep, tier, commitHash, diffBits)
-	}
-
-	sc, err := ncrypto.SignCommitment(kp, tier, ep, 0, commitHash)
-	if err != nil {
-		return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, err
-	}
-	tx, err := ledger.NewBootstrapCommitTx(kp, sc, &ticket, 0, n.nextMempoolNonce(kp.Address))
-	if err != nil {
-		return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		return ncrypto.Hash{}, protocol.GenesisTicket{}, diffBits, err
-	}
-	if n.Peer != nil {
-		go n.Peer.BroadcastTx(tx, nil)
-	}
-	return tx.ID(), ticket, diffBits, nil
-}
-
-// SubmitExternalReveal accepts a compiled .noe brain binary trained off-chain
-// (e.g. from PyTorch/Python/CUDA), decodes it, computes its exact SPEC-001
-// Loss_int64 & TraceRoot on the current post-cutoff exam, signs the reveal, and
-// queues it into the active epoch Reveal window!
-func (n *DevnetNode) SubmitExternalReveal(minerName string, brainNOE []byte, nonce [ncrypto.NonceSize]byte) (txID ncrypto.Hash, canaryLoss, fullLoss int64, err error) {
-	brain, err := miner.DecodeBrain(brainNOE)
-	if err != nil {
-		return ncrypto.Hash{}, 0, 0, err
-	}
-
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	kp, ok := n.Accounts[minerName]
-	if !ok {
-		return ncrypto.Hash{}, 0, 0, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
-	}
-	return n.submitExternalRevealLocked(kp, brain, nonce)
-}
-
-// SubmitExternalRevealWithKey reveals a compiled .noe brain using an arbitrary
-// external ML-DSA-65 miner keypair (works with 0 NOE during the zero-premine
-// Genesis bootstrap window).
-func (n *DevnetNode) SubmitExternalRevealWithKey(kp *ncrypto.KeyPair, brainNOE []byte, nonce [ncrypto.NonceSize]byte) (txID ncrypto.Hash, canaryLoss, fullLoss int64, err error) {
-	brain, err := miner.DecodeBrain(brainNOE)
-	if err != nil {
-		return ncrypto.Hash{}, 0, 0, err
-	}
-
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.submitExternalRevealLocked(kp, brain, nonce)
-}
-
-func (n *DevnetNode) submitExternalRevealLocked(kp *ncrypto.KeyPair, brain *evalvm.Brain, nonce [ncrypto.NonceSize]byte) (txID ncrypto.Hash, canaryLoss, fullLoss int64, err error) {
-	ep := n.Chain.ActiveEpoch.Epoch
-	canary, ok1 := n.CanaryExams[ep]
-	full, ok2 := n.FullExams[ep]
-	if !ok1 || !ok2 {
-		return ncrypto.Hash{}, 0, 0, fmt.Errorf("node: epoch %d post-cutoff exam not finalized yet (advance to H_exam)", ep)
-	}
-
-	cRes, err := evalvm.Evaluate(brain, canary, n.Chain.Policy.Tier)
-	if err != nil {
-		return ncrypto.Hash{}, 0, 0, fmt.Errorf("node: SPEC-001 canary eval rejected brain: %w", err)
-	}
-	fRes, err := evalvm.Evaluate(brain, full, n.Chain.Policy.Tier)
-	if err != nil {
-		return ncrypto.Hash{}, 0, 0, fmt.Errorf("node: SPEC-001 full eval rejected brain: %w", err)
-	}
-
-	rev, err := protocol.SignReveal(kp, n.Chain.Policy.Tier.TierID, ep, brain, nonce, cRes.LossInt64, fRes.LossInt64, fRes.TraceRoot, fRes.StepCheckpoints)
-	if err != nil {
-		return ncrypto.Hash{}, 0, 0, err
-	}
-	fee := DefaultBaseFee
-	if rec, ok := n.Chain.ActiveEpoch.Candidates[kp.Address]; ok && rec.Commitment.Bond == 0 && n.Chain.Ledger.Balances[kp.Address] < fee {
-		fee = 0 // Free-entry 0-NOE miners may reveal with 0 fee so they never need to buy NOE first
-	}
-	tx, err := ledger.NewRevealTx(kp, rev, fee, n.nextMempoolNonce(kp.Address))
-	if err != nil {
-		return ncrypto.Hash{}, 0, 0, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		return ncrypto.Hash{}, 0, 0, err
-	}
-	if n.Peer != nil {
-		go n.Peer.BroadcastTx(tx, nil)
-	}
-	return tx.ID(), cRes.LossInt64, fRes.LossInt64, nil
-}
-
-// TrainAndRunEpoch trains a real byte-level SPEC-001 brain off-chain ("unigram",
-// "bigram", "recurrent", or "spam") on TrainCorpus (optionally appended with
-// customText), then runs a COMPLETE 10-block epoch (Commit -> H_exam -> Reveal
-// -> Canary -> Deterministic Eval -> Ratchet & Mint) so users can immediately
-// watch the open superintelligence evolve live!
-func (n *DevnetNode) TrainAndRunEpoch(minerName, archPreset, customText string) (*protocol.EpochSummary, error) {
-	n.mu.RLock()
-	kp, ok := n.Accounts[minerName]
-	if !ok {
-		n.mu.RUnlock()
-		return nil, fmt.Errorf("%w: %s", ErrUnknownAccount, minerName)
-	}
-	corpus := append([]byte(nil), n.TrainCorpus...)
-	if len(customText) > 0 {
-		corpus = append(corpus, '\n')
-		corpus = append(corpus, []byte(customText)...)
-	}
-	ep := n.Chain.ActiveEpoch.Epoch
-	n.mu.RUnlock()
-
-	// Off-chain unconstrained float64 training -> Q16.16 quantization (outside lock!)
-	var brain *evalvm.Brain
-	switch archPreset {
-	case "unigram":
-		brain = miner.TrainByteUnigram(fmt.Sprintf("ByteM%d-Unigram", ep), corpus, 0.5)
-	case "bigram":
-		brain = miner.TrainByteBigram(fmt.Sprintf("ByteM%d-Bigram", ep), corpus, 1.5)
-	case "recurrent":
-		cfg := miner.DefaultRecurrentConfig()
-		cfg.StateDim = 16
-		cfg.Epochs = 4
-		cfg.LearningRate = 0.4
-		cfg.MaxTrainPos = 24_000
-		brain = miner.TrainByteRecurrentResidual(fmt.Sprintf("ByteM%d-RecurrentStateSpace", ep), corpus, cfg)
-	case "spam":
-		// Anti-correlated garbage byte model (will be slashed at Canary Screening!)
-		badBias := make([]int32, miner.ByteVocabSize)
-		for i := range badBias {
-			badBias[i] = -6 * evalvm.Scale
-		}
-		badBias[255] = 8 * evalvm.Scale // predicts rare byte 0xFF with huge confidence
-		brain = &evalvm.Brain{
-			Name: fmt.Sprintf("Spam-Garbage-Ep%d", ep),
-			Program: &evalvm.Program{
-				VocabSize:    miner.ByteVocabSize,
-				RegisterDims: []uint32{miner.ByteVocabSize},
-				OutputReg:    0,
-				Instructions: []evalvm.Instruction{{Op: evalvm.OpAddBias, Dst: 0, WeightID: 0}},
-			},
-			Weights: &evalvm.Weights{
-				Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: miner.ByteVocabSize, Format: evalvm.TensorFormatDenseQ16, Values: badBias}},
-			},
-		}
-	default:
-		return nil, fmt.Errorf("%w: %s", ErrUnknownBrain, archPreset)
-	}
-
-	// Ensure we are at the start of a commit window; if currently mid-epoch, finish remaining blocks first
-	n.mu.RLock()
-	curH := n.Chain.Height()
-	_, hCommit, _, _, hFinal := n.Chain.Schedule.Bounds(n.Chain.ActiveEpoch.Epoch)
-	n.mu.RUnlock()
-	if curH >= hCommit {
-		if _, err := n.ProduceBlocks(int(hFinal - curH)); err != nil {
-			return nil, err
-		}
-	}
-
-	// Stage 1: Blind commit before H_commit
-	n.mu.RLock()
-	activeEp := n.Chain.ActiveEpoch.Epoch
-	var hExam, hReveal uint64
-	_, _, hExam, hReveal, hFinal = n.Chain.Schedule.Bounds(activeEp)
-	n.mu.RUnlock()
-
-	nonce := ncrypto.DomainHash("studio-nonce", []byte(fmt.Sprintf("%d:%s:%s:%d:%d", activeEp, minerName, archPreset, n.BaseTime, n.Chain.Height())))
-	if _, err := n.SubmitExternalCommit(minerName, brain.ArchHash(), brain.WeightRoot(), nonce); err != nil {
-		return nil, err
-	}
-
-	// Advance to H_exam+1 so post-cutoff reality exam is locked on-chain inside Block[H_exam+1]
-	n.mu.RLock()
-	curH = n.Chain.Height()
-	n.mu.RUnlock()
-	if _, err := n.ProduceBlocks(int(hExam + 1 - curH)); err != nil {
-		return nil, err
-	}
-
-	// Stage 3: Encode as canonical .noe binary and submit reveal
-	noeBytes, err := miner.EncodeBrain(brain)
-	if err != nil {
-		return nil, err
-	}
-	if _, _, _, err := n.SubmitExternalReveal(minerName, noeBytes, nonce); err != nil {
-		return nil, err
-	}
-
-	// Advance through H_reveal (Canary + Ranking) to H_final (Ratchet + Mint)
-	_ = hReveal
-	_ = kp
-	n.mu.RLock()
-	curH = n.Chain.Height()
-	n.mu.RUnlock()
-	if _, err := n.ProduceBlocks(int(hFinal - curH)); err != nil {
-		return nil, err
-	}
-
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-	if len(n.Chain.EpochHistory) == 0 {
-		return nil, errors.New("node: epoch did not finalize")
-	}
-	return n.Chain.EpochHistory[len(n.Chain.EpochHistory)-1], nil
-}
-
-// SubmitTransfer creates, signs (ML-DSA-65), and queues a fast-layer transfer.
-func (n *DevnetNode) SubmitTransfer(fromName, toName string, amountNoets uint64) (ncrypto.Hash, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	fromKP, ok := n.Accounts[fromName]
-	if !ok {
-		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, fromName)
-	}
-	toKP, ok := n.Accounts[toName]
-	if !ok {
-		return ncrypto.Hash{}, fmt.Errorf("%w: %s", ErrUnknownAccount, toName)
-	}
-	tx, err := ledger.NewTransferTx(fromKP, toKP.Address, amountNoets, DefaultBaseFee, n.nextMempoolNonce(fromKP.Address))
-	if err != nil {
-		return ncrypto.Hash{}, err
-	}
-	if err := n.Chain.SubmitTx(tx); err != nil {
-		return ncrypto.Hash{}, err
-	}
-	if n.Peer != nil {
-		go n.Peer.BroadcastTx(tx, nil)
-	}
-	return tx.ID(), nil
 }
 
 // ContextBrainProvenance is a strictly separated ML-DSA-65 signing context for

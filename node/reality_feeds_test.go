@@ -89,10 +89,7 @@ func TestNodeLiveRealityFeedsExamAndOfflineColdWALReplay(t *testing.T) {
 	}
 	n1.BaseTime = 1770000000
 
-	sum, err := n1.TrainAndRunEpoch("Alice", "unigram", "")
-	if err != nil {
-		t.Fatalf("TrainAndRunEpoch on live feeds: %v", err)
-	}
+	sum := clientTrainAndRunEpoch(t, n1, "Alice", "unigram")
 	if !sum.Ratcheted || sum.MintedNoets == 0 {
 		t.Fatalf("expected breakthrough and minting on live Layer 1 feeds, got %+v", sum)
 	}
@@ -229,10 +226,7 @@ func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
 	}
 
 	// 1. Node A executes a full Epoch 1 breakthrough using Live Feed Set #1
-	sum, err := nodeA.TrainAndRunEpoch("Alice", "unigram", "")
-	if err != nil {
-		t.Fatalf("nodeA TrainAndRunEpoch: %v", err)
-	}
+	sum := clientTrainAndRunEpoch(t, nodeA, "Alice", "unigram")
 	if !sum.Ratcheted || sum.MintedNoets == 0 {
 		t.Fatalf("expected Epoch 1 breakthrough on nodeA, got %+v", sum)
 	}
@@ -519,10 +513,7 @@ func TestA2OfflineReplayFromBlocksLogOnly(t *testing.T) {
 		t.Fatalf("init n1: %v", err)
 	}
 	n1.BaseTime = baseUnix
-	sum, err := n1.TrainAndRunEpoch("Alice", "unigram", "")
-	if err != nil {
-		t.Fatalf("TrainAndRunEpoch: %v", err)
-	}
+	sum := clientTrainAndRunEpoch(t, n1, "Alice", "unigram")
 	if !sum.Ratcheted || sum.MintedNoets == 0 {
 		t.Fatalf("expected breakthrough mint, got %+v", sum)
 	}
@@ -592,13 +583,12 @@ func TestP0_3InsufficientRealityFeedsStagnatesZeroMintAndRefundsBonds(t *testing
 	}
 	defer dn.Close()
 
-	aliceAddr := dn.Accounts["Alice"].Address
+	aliceKP := clientMustDemoKey(t, "Alice")
+	aliceAddr := aliceKP.Address
 	aliceBefore := dn.Chain.Ledger.Balances[aliceAddr]
 	brain := miner.TrainByteUnigram("StagnantCand", dn.TrainCorpus, 1.0)
 	nonce := ncrypto.DomainHash("p0-3-nonce", []byte("ep1"))
-	if _, err := dn.SubmitExternalCommit("Alice", brain.ArchHash(), brain.WeightRoot(), nonce); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
+	clientSubmitCommit(t, dn, aliceKP, brain, nonce)
 
 	// Advance through entire Epoch 1 (heights 1..10): H_exam+1 = 6 has insufficient feeds.
 	if _, err := dn.ProduceBlocks(10); err != nil {

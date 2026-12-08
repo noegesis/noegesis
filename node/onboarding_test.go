@@ -76,50 +76,34 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		t.Fatalf("SynapsePulse leaked local host paths: identity=%q dataDir=%q", pulse.Status.IdentityFile, pulse.Status.DataDir)
 	}
 
-	// 3. P0-2: testnet MUST forbid ALL devnet-only endpoints with HTTP 403 Forbidden.
-	devnetOnlyChecks := []struct {
+	// 3. P0 #5 (Consensus Invariant #8): ALL custodial HTTP signing/control endpoints
+	//    MUST be completely removed (404/405) on BOTH testnet AND devnet (zero devnet exception).
+	removedCustodialEndpoints := []struct {
 		path string
 		body string
 	}{
 		{"/api/block/produce", `{"count":1}`},
 		{"/api/miner/train_epoch", `{"miner":"Alice","arch":"unigram"}`},
+		{"/api/miner/commit", `{"miner":"Alice"}`},
+		{"/api/miner/reveal", `{"miner":"Alice"}`},
+		{"/api/miner/bootstrap_commit", `{"use_node_identity":true}`},
 		{"/api/tx/transfer", `{"from":"Alice","to":"VerifierBob","amount_noe":1}`},
 		{"/api/validator/stake", `{"account":"Alice","amount_noe":100}`},
 		{"/api/validator/unstake", `{"account":"Alice","amount_noe":100}`},
 	}
-	for _, tc := range devnetOnlyChecks {
+	for _, tc := range removedCustodialEndpoints {
 		resp, err := http.Post(srv.URL+tc.path, "application/json", bytes.NewBufferString(tc.body))
 		if err != nil {
 			t.Fatalf("POST %s: %v", tc.path, err)
 		}
-		var errBody map[string]string
-		_ = json.NewDecoder(resp.Body).Decode(&errBody)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("expected HTTP 403 on testnet POST %s, got %d (%v)", tc.path, resp.StatusCode, errBody)
-		}
-		if !strings.Contains(errBody["error"], "devnet") {
-			t.Fatalf("expected clear devnet-only reason on %s, got %q", tc.path, errBody["error"])
+		if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("expected HTTP 404/405 for removed custodial POST %s on testnet, got %d", tc.path, resp.StatusCode)
 		}
 	}
 
-	// 3b. AGENTS.md §2.8: custodial HTTP signing endpoints MUST return 403 on testnet;
-	// client-signed TxBootstrapCommit via POST /api/tx/submit succeeds with zero keys over HTTP.
-	bcBody, _ := json.Marshal(map[string]any{
-		"use_node_identity": true,
-		"arch_hash":         strings.Repeat("11", 32),
-		"weight_root":       strings.Repeat("22", 32),
-		"nonce_hex":         strings.Repeat("33", 32),
-	})
-	bcResp, err := http.Post(srv.URL+"/api/miner/bootstrap_commit", "application/json", bytes.NewReader(bcBody))
-	if err != nil {
-		t.Fatalf("POST /api/miner/bootstrap_commit: %v", err)
-	}
-	bcResp.Body.Close()
-	if bcResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 rejecting custodial POST /api/miner/bootstrap_commit, got %d", bcResp.StatusCode)
-	}
-	// Now sign TxBootstrapCommit locally with the persisted identity key and submit via POST /api/tx/submit.
+	// 3b. Client-signed TxBootstrapCommit via POST /api/tx/submit succeeds with zero keys over HTTP.
+	// Sign TxBootstrapCommit locally with the persisted identity key and submit via POST /api/tx/submit.
 	var archH, weightR, nonceH ncrypto.Hash
 	for i := range archH {
 		archH[i] = 0x11
@@ -168,9 +152,9 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		t.Fatalf("expected canonical full noe1_<64-hex> address (len=69), got %q (len=%d)", firstAddr, len(firstAddr))
 	}
 
-	// /api/accounts displays LocalNode ML-DSA-65 identity while n1.Accounts remains strictly empty.
-	if len(n1.Accounts) != 0 {
-		t.Fatalf("testnet must keep n.Accounts empty, got %d", len(n1.Accounts))
+	// /api/accounts displays LocalNode ML-DSA-65 identity while n1.AccountAddrs remains strictly empty.
+	if len(n1.AccountAddrs) != 0 {
+		t.Fatalf("testnet must keep n.AccountAddrs empty, got %d", len(n1.AccountAddrs))
 	}
 	accResp, err := http.Get(srv.URL + "/api/accounts")
 	if err != nil {
@@ -298,8 +282,8 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		t.Fatalf("expected 3 genesis bootstrap validators with dynamic_bft_enabled=true, got %+v", vData0)
 	}
 
-	// Alice signs TxValidatorStake locally and broadcasts via POST /api/tx/submit (zero node-hosted account shortcut).
-	aliceKP := dynNode.Accounts["Alice"]
+	// Alice signs TxValidatorStake locally and broadcasts via POST /api/tx/submit (zero node-hosted account keys).
+	aliceKP := clientMustDemoKey(t, "Alice")
 	stakeTx, err := ledger.NewValidatorStakeTx(aliceKP, 100*protocol.NoetsPerNOE, DefaultBaseFee, 0)
 	if err != nil {
 		t.Fatal(err)

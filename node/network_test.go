@@ -35,8 +35,8 @@ func TestZeroPremineTestnetAndMainnet(t *testing.T) {
 		if !n.Network.ZeroPremine {
 			t.Fatalf("%s must have ZeroPremine=true", name)
 		}
-		if len(n.Accounts) != 0 {
-			t.Fatalf("%s must not seed demo accounts, got %d", name, len(n.Accounts))
+		if len(n.AccountAddrs) != 0 {
+			t.Fatalf("%s must not seed demo accounts, got %d", name, len(n.AccountAddrs))
 		}
 		if got := n.Chain.Ledger.TotalGenesis; got != 0 {
 			t.Fatalf("%s TotalGenesis must be 0, got %d", name, got)
@@ -72,9 +72,7 @@ func TestCWDIndependentReplayWithRealityCorpusSnapshot(t *testing.T) {
 		t.Fatalf("init n1: %v", err)
 	}
 	n1.BaseTime = 1770000000
-	if _, err := n1.TrainAndRunEpoch("Alice", "unigram", ""); err != nil {
-		t.Fatalf("TrainAndRunEpoch: %v", err)
-	}
+	clientTrainAndRunEpoch(t, n1, "Alice", "unigram")
 	wantHeight := n1.Chain.Height()
 	wantTip := n1.Chain.Tip().Hash()
 	wantRoot := n1.CorpusRoot

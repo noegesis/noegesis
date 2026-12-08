@@ -164,7 +164,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004；`TxExamData`/信标交易格式已入 `SPEC-003 §3.7` 但缺 5 条校验规则（每发送者上限、最低费、每块字节上限、每纪元单次承诺、PowTicket 绑定 ContentHash），无代码 |
 | 逐文档评估 `EvaluateDocuments` | 部分 | SPEC-004 §10 Step 5：新鲜状态、ScoreMask、T10 并行一致已有测试；**按 token 步而非原始字节分批**（BPE 大脑无法配对比较），文档 TraceRoot 未绑定叶子数 |
 | `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go` 覆盖 §9 全部参数；漏子窗口/L2 生成器版本/采样常量/引导门槛，无 golden 值，无调用方 |
-| HTTP 无托管签名（不变量 #8） | 部分 | b246d45：全局中间件，跨域 POST 403、非 JSON 415、无通配 CORS、DNS rebinding 防护，对抗测试齐；**devnet 下 transfer/stake/commit/reveal/train_epoch/block/produce 仍由节点用演示账户代签**（`node/node.go:1019`），不设 devnet 例外，须删除；`/api/brain/provenance` 用验证者共识密钥响应未认证 GET，SDK 的 `node_attested_mainnet` 标签不验签 |
+| HTTP 无托管签名（不变量 #8） | 部分 | b246d45 + P0 #5：全局中间件（跨域 POST 403、非 JSON 415、无通配 CORS、DNS rebinding 防护）+ **零 devnet 例外**：已删除全部 8 个节点代签/操控路由（`transfer`/`stake`/`unstake`/`miner commit|bootstrap_commit|reveal|train_epoch`/`block produce`）与 `n.Accounts` 私钥，所有交易统一客户端 `noegesis-wallet`（含 `devnet-key` 演示密钥文件）签名后经 `POST /api/tx/submit` 广播；`Dockerfile` 默认仅绑 `127.0.0.1`。**剩余 P0 #6**：`/api/brain/provenance` 仍用节点密钥签名，SDK 尚有 `node_attested_*` 标签 |
 | WeightRootV2（SPEC-006 §6.1） | 部分 | da18bd2/b5d8799：Go/Python/JS 三语言 golden 一致、行开证明对抗测试齐，已进入承诺/揭示与 `BaselineWeightRoot`；**空 Merkle 根 Go 用 `merkle-empty`、SPEC-003/Python/JS 用 `merkle-null`（b5d8799 回归）**；`.noe` v2 解码接受尾部多余字节；`.noe` v2 容器格式未入规范；`sim/adversarial_test.go` 解析炸弹仍写 v1，未覆盖 v2；行开证明尚无链上调用方。**阶段纪律**：Phase A 未关即实现 Phase C，未经批准 |
 | 考卷加权采样（SPEC-004 附录 A） | 驳回待修 | Q16 量化随池规模放大权重偏差，约 2⁻¹⁶ 概率 key=0；平局按可研磨的 ContentHash 打破；改为 Q62 log2 + 128 位交叉乘比较 + 种子相关平局键 |
 

@@ -67,44 +67,39 @@ func TestP0SecurityCrossOriginCSRFAndCustodialSigningBlocked(t *testing.T) {
 		t.Fatalf("ACAO leaked on cross-origin POST: %q", acao)
 	}
 
-	// 3. Even same-origin / non-browser POST /api/miner/bootstrap_commit MUST reject custodial signing.
-	reqLocalBoot := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090/api/miner/bootstrap_commit", bytes.NewBufferString(evilPayload))
-	reqLocalBoot.Header.Set("Content-Type", "application/json")
-	recLocalBoot := httptest.NewRecorder()
-	h.ServeHTTP(recLocalBoot, reqLocalBoot)
-	if recLocalBoot.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 on local custodial POST /api/miner/bootstrap_commit, got %d (%s)", recLocalBoot.Code, recLocalBoot.Body.String())
-	}
-	if len(tn.Chain.Mempool) != 0 || tn.Chain.ActiveEpoch.FreeSlotsUsed != 0 {
-		t.Fatalf("blocked custodial requests mutated mempool=%d or free_slots=%d", len(tn.Chain.Mempool), tn.Chain.ActiveEpoch.FreeSlotsUsed)
-	}
-
-	// 4. Testnet rejects /api/miner/commit and /api/miner/reveal; devnet rejects miner_seed_hex & use_node_identity.
-	for _, ep := range []string{"/api/miner/commit", "/api/miner/reveal"} {
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090"+ep, bytes.NewBufferString(`{"miner_seed_hex":"`+strings.Repeat("11", 32)+`"}`))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 on testnet POST %s, got %d (%s)", ep, rec.Code, rec.Body.String())
-		}
-	}
+	// 3. Even same-origin / non-browser requests to ALL removed custodial endpoints MUST return 404/405
+	//    on BOTH testnet AND devnet (Consensus Invariant #8: zero devnet exception!).
 	dn, err := NewDevnetNode()
 	if err != nil {
 		t.Fatalf("init devnet: %v", err)
 	}
 	defer dn.Close()
-	for _, badBody := range []string{
-		`{"miner_seed_hex":"` + strings.Repeat("11", 32) + `","arch_hash":"` + strings.Repeat("aa", 32) + `","weight_root":"` + strings.Repeat("bb", 32) + `","nonce_hex":"` + strings.Repeat("cc", 32) + `"}`,
-		`{"use_node_identity":true,"arch_hash":"` + strings.Repeat("aa", 32) + `","weight_root":"` + strings.Repeat("bb", 32) + `","nonce_hex":"` + strings.Repeat("cc", 32) + `"}`,
-	} {
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090/api/miner/commit", bytes.NewBufferString(badBody))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		dn.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 rejecting forbidden fields on devnet /api/miner/commit, got %d (%s)", rec.Code, rec.Body.String())
+	removedCustodial := []string{
+		"/api/miner/bootstrap_commit",
+		"/api/miner/commit",
+		"/api/miner/reveal",
+		"/api/miner/train_epoch",
+		"/api/block/produce",
+		"/api/tx/transfer",
+		"/api/validator/stake",
+		"/api/validator/unstake",
+	}
+	for _, target := range []struct {
+		name string
+		h    http.Handler
+	}{{"testnet", h}, {"devnet", dn.Handler()}} {
+		for _, ep := range removedCustodial {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090"+ep, bytes.NewBufferString(evilPayload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			target.h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("expected 404/405 for removed custodial %s POST %s, got %d (%s)", target.name, ep, rec.Code, rec.Body.String())
+			}
 		}
+	}
+	if len(tn.Chain.Mempool) != 0 || tn.Chain.ActiveEpoch.FreeSlotsUsed != 0 {
+		t.Fatalf("blocked custodial requests mutated mempool=%d or free_slots=%d", len(tn.Chain.Mempool), tn.Chain.ActiveEpoch.FreeSlotsUsed)
 	}
 
 	// 5. Simple-request CSRF (text/plain and form-urlencoded) rejected with 415 Unsupported Media Type.

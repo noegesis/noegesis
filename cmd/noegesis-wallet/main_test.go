@@ -77,8 +77,21 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dn.Close()
-	// Fund our newly generated local wallet with 250 NOE via a real signed transfer from devnet Alice (preserving strict conservation).
-	fundTx, err := ledger.NewTransferTx(dn.Accounts["Alice"], acc.LatticeKey.Address, 250*protocol.NoetsPerNOE, node.DefaultBaseFee, 0)
+	// Export client-side devnet demo wallet for Alice via `noegesis-wallet devnet-key` and sign locally!
+	aliceWallet := filepath.Join(dir, "alice-devnet.json")
+	out.Reset()
+	if err := run([]string{"devnet-key", "-name", "Alice", "-out", aliceWallet}, &out, &errBuf); err != nil {
+		t.Fatalf("devnet-key Alice failed: %v", err)
+	}
+	_, aliceAcc, err := loadWallet(aliceWallet)
+	if err != nil {
+		t.Fatalf("loadWallet alice: %v", err)
+	}
+	if aliceAcc.LatticeKey.Address != dn.AccountAddrs["Alice"] {
+		t.Fatalf("devnet-key Alice address %s != devnet genesis Alice %s", aliceAcc.LatticeKey.Address, dn.AccountAddrs["Alice"])
+	}
+	// Fund our newly generated local wallet with 250 NOE via a real client-signed transfer from Alice (preserving strict conservation).
+	fundTx, err := ledger.NewTransferTx(aliceAcc.LatticeKey, acc.LatticeKey.Address, 250*protocol.NoetsPerNOE, node.DefaultBaseFee, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +114,7 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 
 	// Client-signed transfer (-wallet) to Alice
 	out.Reset()
-	if err := run([]string{"send", "-node", srv.URL, "-wallet", wPath, "-to", dn.Accounts["Alice"].Address.String(), "-amount", "10"}, &out, &errBuf); err != nil {
+	if err := run([]string{"send", "-node", srv.URL, "-wallet", wPath, "-to", aliceAcc.LatticeKey.Address.String(), "-amount", "10"}, &out, &errBuf); err != nil {
 		t.Fatalf("client-signed send -wallet failed: %v", err)
 	}
 	if !strings.Contains(out.String(), "Client-Signed ML-DSA-65 Transfer") {

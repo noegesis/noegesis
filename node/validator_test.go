@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
@@ -16,22 +19,24 @@ func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer dn.Close()
 	dn.BaseTime = 1770000000
 	dn.Chain.EnableDynamicStakedBFT()
 	srv := httptest.NewServer(dn.Handler())
 	defer srv.Close()
 
-	// 1. Stake Alice (200 NOE) and VerifierBob (200 NOE) via HTTP API
-	for _, acc := range []string{"Alice", "VerifierBob"} {
-		body, _ := json.Marshal(map[string]any{"account": acc, "amount_noe": 200.0})
-		resp, err := http.Post(srv.URL+"/api/validator/stake", "application/json", bytes.NewReader(body))
+	// 1. Client-signed TxValidatorStake for Alice (200 NOE) and VerifierBob (200 NOE) via POST /api/tx/submit!
+	aliceKP := clientMustDemoKey(t, "Alice")
+	bobKP := clientMustDemoKey(t, "VerifierBob")
+	for _, kp := range []*ncrypto.KeyPair{aliceKP, bobKP} {
+		tx, err := ledger.NewValidatorStakeTx(kp, 200*protocol.NoetsPerNOE, DefaultBaseFee, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("stake %s returned %d", acc, resp.StatusCode)
-		}
-		resp.Body.Close()
+		clientSubmitTxOverHTTP(t, srv.URL, tx)
+	}
+	if _, err := dn.ProduceBlocks(1); err != nil {
+		t.Fatalf("seal stake block: %v", err)
 	}
 
 	// 2. Inspect GET /api/validators -> BFT active with 2 validators (400 NOE total stake)
@@ -55,20 +60,24 @@ func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
 		t.Fatalf("unexpected /api/validators payload: %+v", vDTO)
 	}
 
-	// 3. Produce 4 rotating BFT blocks (each carrying 2/3+ ML-DSA-65 QC)
-	blks, err := dn.ProduceBlocks(4)
-	if err != nil {
-		t.Fatalf("ProduceBlocks under dynamic BFT failed: %v", err)
-	}
-	for _, blk := range blks {
+	// 3. Produce 4 rotating BFT blocks signed directly by the client validator keys (node never holds user private keys!)
+	signers := []*ncrypto.KeyPair{aliceKP, bobKP}
+	kpByAddr := map[ncrypto.Address]*ncrypto.KeyPair{aliceKP.Address: aliceKP, bobKP.Address: bobKP}
+	for i := 0; i < 4; i++ {
+		nextH := dn.Chain.Height() + 1
+		sched := dn.Chain.Validators.ProposerForHeight(nextH, dn.Chain.Tip().Hash())
+		blk, err := dn.Chain.ProduceBFTBlock(kpByAddr[sched.Address], signers, dn.BaseTime+int64(nextH))
+		if err != nil {
+			t.Fatalf("ProduceBFTBlock height %d: %v", nextH, err)
+		}
 		if blk.QC == nil || len(blk.QC.Votes) < 2 {
 			t.Fatalf("expected 2-validator BFT QC on height %d, got %+v", blk.Header.Height, blk.QC)
 		}
 	}
 	if err := dn.Chain.VerifyChain(); err != nil {
-		t.Fatalf("VerifyChain after HTTP BFT staking & rotation failed: %v", err)
+		t.Fatalf("VerifyChain after client-signed BFT staking & rotation failed: %v", err)
 	}
-	t.Logf("NODE HTTP BFT VALIDATOR STAKING & ROTATION VERIFIED: vals=%d stake=%.0f NOE proposer_fees=%.6f NOE",
+	t.Logf("NODE CLIENT-SIGNED BFT VALIDATOR STAKING & ROTATION VERIFIED: vals=%d stake=%.0f NOE proposer_fees=%.6f NOE",
 		vDTO.ValidatorCount, vDTO.TotalStakeNOE, vDTO.TotalPropFees)
 }
 

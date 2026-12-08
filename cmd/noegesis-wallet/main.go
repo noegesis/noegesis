@@ -105,6 +105,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch args[0] {
 	case "keygen":
 		err = cmdKeygen(args[1:], stdout)
+	case "devnet-key":
+		err = cmdDevnetKey(args[1:], stdout)
 	case "address":
 		err = cmdAddress(args[1:], stdout)
 	case "balance":
@@ -152,6 +154,7 @@ Usage:
   noegesis-wallet send             [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -to noe1_<64-hex> -amount 10
   noegesis-wallet stake            [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -amount 100
   noegesis-wallet unstake          [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -amount 100
+  noegesis-wallet devnet-key       -name <label> -out <demo-wallet.json>
   noegesis-wallet bootstrap-commit [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
   noegesis-wallet commit           [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -arch-hash <64hex> -weight-root <64hex> -nonce <64hex> [-json]
   noegesis-wallet reveal           [-node http://127.0.0.1:8090] -wallet ~/.noegesis/wallet.json -brain model.noe -nonce <64hex> [-json]
@@ -160,8 +163,8 @@ Usage:
   noegesis-wallet version
 
 Notes:
-  - All transfers, stakes, commits, and reveals are signed locally with your ML-DSA-65 wallet and submitted to POST /api/tx/submit.
-  - Testnet and mainnet use canonical noe1_<64-hex> addresses only (devnet-only named shortcuts are rejected on testnet/mainnet).`)
+  - All transfers, stakes, commits, and reveals are signed locally with your ML-DSA-65 wallet and submitted to POST /api/tx/submit (zero custodial node signing on devnet, testnet, or mainnet).
+  - Testnet and mainnet use canonical noe1_<64-hex> addresses only; use 'devnet-key' to export deterministic demo wallets for local -network devnet.`)
 }
 
 func cmdKeygen(args []string, stdout io.Writer) error {
@@ -203,6 +206,40 @@ func cmdKeygen(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "    -> NOTE: On-chain ledger transactions currently authenticate bare ML-DSA-65 addresses ONLY (P2MR spend paths are not yet wired into ledger consensus).\n")
 	fmt.Fprintf(stdout, "  STATEFUL WOTS+ WARNING: Default height H=%d provides ONLY %d one-time hash signatures. Restoring an older wallet backup after using `sign-p2mr -leaf hash|hybrid` rolls back `hash_next_index` and catastrophically reuses a one-time WOTS+ key!\n", wf.HashTreeHeight, 1<<wf.HashTreeHeight)
 	fmt.Fprintf(stdout, "  BACKUP WARNING: Back up %s offline securely (and re-back up immediately after any hash/hybrid P2MR signature). Losing this file permanently loses access to your NOE; NEVER share master_seed_hex.\n", *out)
+	return nil
+}
+
+func cmdDevnetKey(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("devnet-key", flag.ContinueOnError)
+	name := fs.String("name", "Alice", "Deterministic devnet demo account name (Alice, Carol, PyTorchMiner, Spammer, VerifierBob)")
+	out := fs.String("out", "", "Output demo wallet JSON file path (mode 0600)")
+	if err := parseSubcommandFlags(fs, args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*name) == "" || strings.TrimSpace(*out) == "" {
+		return fmt.Errorf("%w: specify -name <Alice|Carol|PyTorchMiner|Spammer|VerifierBob> and -out <path>", errUsage)
+	}
+	seed := ncrypto.DomainHash("noegesis/v0/devnet-demo-wallet", []byte(*name))
+	acc, err := ncrypto.NewP2MRAccount(seed, 4)
+	if err != nil {
+		return err
+	}
+	wf := &walletFile{
+		Version:         1,
+		MasterSeedHex:   hex.EncodeToString(seed[:]),
+		HashTreeHeight:  4,
+		HashNextIndex:   0,
+		P2MRAddress:     acc.Address.String(),
+		P2MRAddressHex:  acc.Address.Hex(),
+		MLDSAAddress:    acc.LatticeKey.Address.String(),
+		MLDSAAddressHex: acc.LatticeKey.Address.Hex(),
+	}
+	if err := saveWallet(*out, wf); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Exported DEVNET-ONLY demo wallet %q -> %s (mode 0600)\n", *name, *out)
+	fmt.Fprintf(stdout, "  ML-DSA-65 Address: %s\n", wf.MLDSAAddress)
+	fmt.Fprintf(stdout, "  WARNING: Deterministic public demo key for local -network devnet ONLY. NEVER send real funds to this key!\n")
 	return nil
 }
 
@@ -344,71 +381,45 @@ func submitSignedTx(nodeURL string, tx *ledger.Tx) (string, error) {
 func cmdSend(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
-	walletPath := fs.String("wallet", "", "Local ML-DSA-65 wallet JSON file for client-side signing (works on devnet/testnet/mainnet)")
-	from := fs.String("from", "", "Devnet-only named demo sender (invalid on testnet/mainnet; use -wallet instead)")
-	to := fs.String("to", "", "Recipient address (noe1_<64-hex> or 64-hex; or devnet account name when using -from)")
+	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file for client-side signing (works on devnet/testnet/mainnet)")
+	to := fs.String("to", "", "Recipient address (noe1_<64-hex> or 64-hex)")
 	amount := fs.Float64("amount", 0, "Amount in NOE")
 	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (default 1000 = 0.00001 NOE)")
 	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
 	}
 	if *to == "" || *amount <= 0 {
-		return errors.New("specify -wallet <wallet.json> (or devnet -from <name>), -to <address>, and positive -amount")
+		return errors.New("specify -wallet <wallet.json>, -to <noe1_...|64-hex>, and positive -amount")
 	}
-
-	if *walletPath != "" {
-		_, acc, err := loadWallet(*walletPath)
-		if err != nil {
-			return err
-		}
-		toAddr, err := ncrypto.ParseAddress(*to)
-		if err != nil {
-			return fmt.Errorf("-to must be a canonical noe1_<64-hex> or 64-hex address when signing with -wallet: %w", err)
-		}
-		_, _, nonce, err := queryAccountState(*nodeURL, acc.LatticeKey.Address.String())
-		if err != nil {
-			return err
-		}
-		amtNoets := uint64(*amount * float64(protocol.NoetsPerNOE))
-		tx, err := ledger.NewTransferTx(acc.LatticeKey, toAddr, amtNoets, *fee, nonce)
-		if err != nil {
-			return err
-		}
-		txID, err := submitSignedTx(*nodeURL, tx)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 Transfer: %.4f NOE\n", *amount)
-		fmt.Fprintf(stdout, "  From : %s\n", acc.LatticeKey.Address.String())
-		fmt.Fprintf(stdout, "  To   : %s\n", toAddr.String())
-		fmt.Fprintf(stdout, "  Nonce: %d | Fee: %d noets\n", nonce, *fee)
-		fmt.Fprintf(stdout, "  TxID : %s\n", txID)
-		return nil
+	if *walletPath == "" {
+		return errors.New("specify -wallet <wallet.json> for client-side signing (custodial /api/tx/transfer was removed per Consensus Invariant #8; use `noegesis-wallet devnet-key -name Alice -out /tmp/alice.json` on devnet)")
 	}
-
-	if *from == "" {
-		return errors.New("specify -wallet <wallet.json> for client-side signing (or -from <name> on local devnet)")
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"from":       *from,
-		"to":         *to,
-		"amount_noe": *amount,
-	})
-	resp, err := http.Post(strings.TrimRight(*nodeURL, "/")+"/api/tx/transfer", "application/json", bytes.NewReader(payload))
+	_, acc, err := loadWallet(*walletPath)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("transfer failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	toAddr, err := ncrypto.ParseAddress(*to)
+	if err != nil {
+		return fmt.Errorf("-to must be a canonical noe1_<64-hex> or 64-hex address: %w", err)
 	}
-	var out struct {
-		TxID string `json:"tx_id"`
+	_, _, nonce, err := queryAccountState(*nodeURL, acc.LatticeKey.Address.String())
+	if err != nil {
+		return err
 	}
-	_ = json.Unmarshal(body, &out)
-	fmt.Fprintf(stdout, "Broadcast ML-DSA-65 Transfer: %.4f NOE (%s -> %s)\n", *amount, *from, *to)
-	fmt.Fprintf(stdout, "TxID: %s\n", out.TxID)
+	amtNoets := uint64(*amount * float64(protocol.NoetsPerNOE))
+	tx, err := ledger.NewTransferTx(acc.LatticeKey, toAddr, amtNoets, *fee, nonce)
+	if err != nil {
+		return err
+	}
+	txID, err := submitSignedTx(*nodeURL, tx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Broadcast Client-Signed ML-DSA-65 Transfer: %.4f NOE\n", *amount)
+	fmt.Fprintf(stdout, "  From : %s\n", acc.LatticeKey.Address.String())
+	fmt.Fprintf(stdout, "  To   : %s\n", toAddr.String())
+	fmt.Fprintf(stdout, "  Nonce: %d | Fee: %d noets\n", nonce, *fee)
+	fmt.Fprintf(stdout, "  TxID : %s\n", txID)
 	return nil
 }
 

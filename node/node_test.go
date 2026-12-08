@@ -2,8 +2,6 @@ package node
 
 import (
 	"bytes"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,7 +10,10 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func postJSON(t *testing.T, url string, body any) map[string]any {
@@ -90,17 +91,14 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatalf("expected ~8.000 bpb for uniform Gen 0, got %.3f", bpb0)
 	}
 
-	// 3. One-click Epoch 1: Unigram beats Gen 0 uniform
-	sum1 := postJSON(t, srv.URL+"/api/miner/train_epoch", map[string]any{
-		"miner": "Alice",
-		"arch":  "unigram",
-	})
-	if !sum1["Breakthrough"].(bool) || !sum1["Ratcheted"].(bool) {
+	// 3. Client-signed Epoch 1: Unigram beats Gen 0 uniform via POST /api/tx/submit (zero custodial HTTP signing).
+	sum1 := clientTrainAndRunEpoch(t, dn, "Alice", "unigram")
+	if !sum1.Breakthrough || !sum1.Ratcheted {
 		t.Fatalf("expected Unigram breakthrough in Epoch 1, got %+v", sum1)
 	}
 
-	// 4. External Miner API (exact flow used by sdk/python/noegesis_miner.py):
-	// Download active .noe baseline, train an external Bigram brain, Commit -> H_exam -> Reveal .noe -> H_final!
+	// 4. External Miner API: download active .noe baseline, train external Bigram brain,
+	//    sign TxCommit + TxReveal locally on the client side, broadcast via POST /api/tx/submit!
 	dlResp, err := http.Get(srv.URL + "/api/brain/download")
 	if err != nil {
 		t.Fatal(err)
@@ -112,21 +110,40 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	}
 
 	extBrain := miner.TrainByteBigram("External-PyTorch-Bigram", dn.TrainCorpus, 1.5)
-	extNOE, err := miner.EncodeBrain(extBrain)
-	if err != nil {
+	if _, err := miner.EncodeBrain(extBrain); err != nil {
 		t.Fatal(err)
 	}
 	nonce := ncrypto.DomainHash("ext-nonce", []byte("pytorch-miner-ep2"))
-	nonceHex := hex.EncodeToString(nonce[:])
+	minerKP := clientMustDemoKey(t, "PyTorchMiner")
 
-	postJSON(t, srv.URL+"/api/miner/commit", map[string]any{
-		"miner":       "PyTorchMiner",
-		"arch_hash":   extBrain.ArchHash().Hex(),
-		"weight_root": extBrain.WeightRoot().Hex(),
-		"nonce_hex":   nonceHex,
+	dn.mu.RLock()
+	ep2 := dn.Chain.ActiveEpoch.Epoch
+	tier2 := dn.Chain.Policy.Tier
+	minBond2 := dn.Chain.Policy.MinBondNoets
+	dn.mu.RUnlock()
+
+	cHash2 := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  minerKP.Address,
+		Tier:       tier2.TierID,
+		Epoch:      ep2,
+		ArchHash:   extBrain.ArchHash(),
+		WeightRoot: extBrain.WeightRoot(),
+		Nonce:      nonce,
 	})
-	// Advance to H_exam+1 (6 blocks) so ExamPayload is sealed inside Block #6
-	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 6})
+	sc2, err := ncrypto.SignCommitment(minerKP, tier2.TierID, ep2, minBond2, cHash2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitTx2, err := ledger.NewCommitTx(minerKP, sc2, DefaultBaseFee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSubmitTxOverHTTP(t, srv.URL, commitTx2)
+
+	// Advance to H_exam+1 (6 blocks) so ExamPayload is sealed inside Block #16
+	if _, err := dn.ProduceBlocks(6); err != nil {
+		t.Fatalf("ProduceBlocks(6): %v", err)
+	}
 
 	// Confirm post-cutoff exam API is now available
 	exam := getJSON[map[string]any](t, srv.URL+"/api/exam/current")
@@ -134,23 +151,40 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 		t.Fatalf("expected post-cutoff exam available at H_exam+1")
 	}
 
-	// Upload .noe binary in Reveal window
-	revRes := postJSON(t, srv.URL+"/api/miner/reveal", map[string]any{
-		"miner":        "PyTorchMiner",
-		"brain_base64": base64.StdEncoding.EncodeToString(extNOE),
-		"nonce_hex":    nonceHex,
-	})
-	if revRes["bits_per_byte"].(float64) >= 6.0 {
-		t.Fatalf("expected external bigram < 6.0 bpb, got %v", revRes["bits_per_byte"])
+	// Client-signed TxReveal submitted via POST /api/tx/submit
+	dn.mu.RLock()
+	cRes2, err := evalvm.Evaluate(extBrain, dn.CanaryExams[ep2], tier2)
+	if err != nil {
+		dn.mu.RUnlock()
+		t.Fatal(err)
+	}
+	fRes2, err := evalvm.Evaluate(extBrain, dn.FullExams[ep2], tier2)
+	dn.mu.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev2, err := protocol.SignReveal(minerKP, tier2.TierID, ep2, extBrain, nonce, cRes2.LossInt64, fRes2.LossInt64, fRes2.TraceRoot, fRes2.StepCheckpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revTx2, err := ledger.NewRevealTx(minerKP, rev2, DefaultBaseFee, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSubmitTxOverHTTP(t, srv.URL, revTx2)
+	if bpb := miner.MicroNatsToBitsPerByte(fRes2.LossInt64); bpb >= 6.0 {
+		t.Fatalf("expected external bigram < 6.0 bpb, got %.3f", bpb)
 	}
 
-	// Advance to H_final (4 remaining blocks: 7..10)
-	postJSON(t, srv.URL+"/api/block/produce", map[string]any{"count": 4})
+	// Advance to H_final (4 remaining blocks)
+	if _, err := dn.ProduceBlocks(4); err != nil {
+		t.Fatalf("ProduceBlocks(4): %v", err)
+	}
 
 	// 5. Verify Gen 2 (External-PyTorch-Bigram) took over the global superintelligence & lowered live prompt bpb!
 	st := getJSON[StatusResponse](t, srv.URL+"/api/status")
 	if st.Generation != 2 || st.BaselineName != "External-PyTorch-Bigram" || !st.ChainVerified {
-		t.Fatalf("unexpected final status: %+v | ep2=%+v | revRes=%+v", st, *dn.Chain.EpochHistory[1], revRes)
+		t.Fatalf("unexpected final status: %+v | ep2=%+v", st, *dn.Chain.EpochHistory[1])
 	}
 	inf2 := postJSON(t, srv.URL+"/api/brain/infer", map[string]any{
 		"prompt":     "Noegesis: Proof of Intelligence ",
@@ -238,7 +272,7 @@ func TestA1AdversarialBountyEndpointsCannotMutateLedger(t *testing.T) {
 	defer srv.Close()
 
 	beforeRoot := n.Chain.ComputeStateRoot()
-	beforeBal := n.Chain.Ledger.Balances[n.Accounts["VerifierBob"].Address]
+	beforeBal := n.Chain.Ledger.Balances[n.AccountAddrs["VerifierBob"]]
 
 	attacks := []struct {
 		path string
@@ -260,7 +294,7 @@ func TestA1AdversarialBountyEndpointsCannotMutateLedger(t *testing.T) {
 	if got := n.Chain.ComputeStateRoot(); got != beforeRoot {
 		t.Fatalf("state root mutated by off-consensus HTTP call: %s != %s", got.Short(), beforeRoot.Short())
 	}
-	if got := n.Chain.Ledger.Balances[n.Accounts["VerifierBob"].Address]; got != beforeBal {
+	if got := n.Chain.Ledger.Balances[n.AccountAddrs["VerifierBob"]]; got != beforeBal {
 		t.Fatalf("VerifierBob balance mutated outside applyTx/applyBlock: %d != %d", got, beforeBal)
 	}
 }

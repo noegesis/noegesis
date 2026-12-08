@@ -17,12 +17,8 @@ func TestDiskPersistenceCrashRestartRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	n1.BaseTime = 1770000000
-	if _, err := n1.TrainAndRunEpoch("Alice", "unigram", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := n1.TrainAndRunEpoch("Carol", "bigram", ""); err != nil {
-		t.Fatal(err)
-	}
+	clientTrainAndRunEpoch(t, n1, "Alice", "unigram")
+	clientTrainAndRunEpoch(t, n1, "Carol", "bigram")
 
 	wantHeight := n1.Chain.Height()
 	wantTip := n1.Chain.Tip().Hash()
@@ -101,9 +97,7 @@ func TestTwoNodePersistentP2PCluster(t *testing.T) {
 	defer nodeB.Close()
 
 	// Evolve a full 10-block epoch on Node A -> must gossip & persist on Node B!
-	if _, err := nodeA.TrainAndRunEpoch("Alice", "unigram", ""); err != nil {
-		t.Fatal(err)
-	}
+	clientTrainAndRunEpoch(t, nodeA, "Alice", "unigram")
 
 	targetH := nodeA.Chain.Height()
 	deadline := time.Now().Add(8 * time.Second)

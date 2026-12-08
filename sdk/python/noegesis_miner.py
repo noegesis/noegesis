@@ -499,13 +499,10 @@ def submit_commit(
         )
         return res, ("bootstrap_commit" if use_bootstrap else "commit")
 
-    res = http_json("POST", f"{base_url}/api/miner/commit", {
-        "miner": identity["miner_name"],
-        "arch_hash": arch_hash,
-        "weight_root": weight_root,
-        "nonce_hex": nonce_hex,
-    })
-    return res, "commit"
+    raise RuntimeError(
+        "Custodial HTTP /api/miner/commit was removed per Consensus Invariant #8; "
+        "pass --wallet <wallet.json> (on devnet: `noegesis-wallet devnet-key -name Alice -out /tmp/alice.json`)."
+    )
 
 
 def submit_reveal(
@@ -537,11 +534,10 @@ def submit_reveal(
                 except OSError:
                     pass
 
-    return http_json("POST", f"{base_url}/api/miner/reveal", {
-        "miner": identity["miner_name"],
-        "brain_base64": base64.b64encode(noe_bytes).decode("ascii"),
-        "nonce_hex": nonce_hex,
-    })
+    raise RuntimeError(
+        "Custodial HTTP /api/miner/reveal was removed per Consensus Invariant #8; "
+        "pass --wallet <wallet.json> (on devnet: `noegesis-wallet devnet-key -name Alice -out /tmp/alice.json`)."
+    )
 
 
 def default_pending_state_path() -> str:
@@ -764,18 +760,14 @@ def wait_for_epoch_finalize(
 
 
 def maybe_auto_advance(base_url: str, status: Dict, auto_advance: bool, count: int) -> bool:
-    """Advances blocks ONLY on -network devnet; refuses cleanly on testnet/mainnet."""
-    if not auto_advance or count <= 0:
-        return False
-    if status.get("network") != "devnet":
+    """Block production via HTTP (/api/block/produce) was removed per Consensus Invariant #8."""
+    if auto_advance and count > 0:
         print(
-            f"[INFO] --auto-advance is devnet-only and ignored on {status.get('network')} "
-            "(blocks advance strictly via BFT consensus).",
+            "[INFO] --auto-advance ignored: HTTP /api/block/produce was removed "
+            "(blocks advance strictly via consensus/BFT proposer intervals).",
             file=sys.stderr,
         )
-        return False
-    http_json("POST", f"{base_url}/api/block/produce", {"count": count})
-    return True
+    return False
 
 
 def inspect_noe_file(path: str) -> Tuple[str, bytes, str, str]:

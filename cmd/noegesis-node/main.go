@@ -652,7 +652,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "  2. Create wallet    : noegesis-wallet keygen -out ~/.noegesis/wallet.json")
 	}
 	if dn.Network.Mode == node.NetworkDevnet {
-		fmt.Fprintln(stdout, "  3. Local sandbox    : open http://"+*nf.addr+"/ and click Train Gen 1, or run: python3 sdk/python/rsi_agent.py --node http://"+*nf.addr+" --rounds 3 --auto-advance")
+		fmt.Fprintln(stdout, "  3. Local devnet demo: noegesis-wallet devnet-key -name Alice -out /tmp/alice.json && noegesis-wallet balance -node http://"+*nf.addr+" -wallet /tmp/alice.json")
 	} else {
 		walletHint := "~/.noegesis/wallet.json"
 		if dn.IdentityPath != "" {

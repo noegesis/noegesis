@@ -1,22 +1,25 @@
 // HTTP API Endpoint & Side-Effect Matrix (split across node/server.go,
-// node/server_miner.go, node/server_devnet.go, node/openai.go, node/synapse.go):
+// node/server_miner.go, node/openai.go, node/synapse.go):
 //
 // Security middleware (enforced uniformly on ALL routes in Handler()):
 //   - Host header allowlist (loopback localhost/127.0.0.1/::1 + explicit -addr/-allowed-hosts)
 //   - No wildcard CORS; cross-origin OPTIONS/POST rejected (403) unless in -cors-origin
 //   - Content-Type: application/json required on all POST/PUT/PATCH/DELETE (415)
 //   - Request body capped at 8 MiB (http.MaxBytesReader)
+//   - Consensus Invariant #8 (zero devnet exception): the node NEVER holds user
+//     private keys or signs user transactions over HTTP; all mutations enter
+//     exclusively via client-signed transactions on POST /api/tx/submit.
 //
 // Read-Only Endpoints (node/server.go, node/openai.go, node/synapse.go — zero ledger/state side effects):
 //   GET  /                      Embedded Studio dashboard HTML
 //   GET  /api/status            Node sync, network, epoch, genesis, mempool, and upgrade status
 //   GET  /api/blocks            Recent finalized blocks (up to 15)
 //   GET  /api/epochs            Historical epoch summaries
-//   GET  /api/accounts          Tracked accounts & balances
+//   GET  /api/accounts          Tracked public account addresses & balances (zero private keys)
 //   GET  /api/balance           Single account liquid/locked balance & nonce
 //   GET  /api/brain/lineage     Evolutionary lineage of open-sourced champion brains
 //   GET  /api/brain/download    Download compiled .noe brain binary
-//   GET  /api/brain/provenance  Signed ML-DSA-65 provenance attestation for a brain generation
+//   GET  /api/brain/provenance  On-chain provenance metadata for a brain generation
 //   GET  /api/exam/current      Post-cutoff exam bytes (available only after H_exam)
 //   GET  /api/exam/bundle       Layer 1 RealityBundle provenance metadata
 //   GET  /api/exam/formal       Layer 2 formal math/logic exam tasks (after H_exam)
@@ -33,20 +36,8 @@
 //   POST /api/brain/infer       Pure-integer greedy inference (max_tokens capped at 160)
 //   POST /v1/chat/completions   OpenAI-compatible chat inference (max_tokens capped at 256)
 //
-// Client-Signed State-Changing Endpoint (node/server_miner.go — works on devnet/testnet/mainnet):
+// Client-Signed State-Changing Endpoint (node/server_miner.go — uniform across devnet/testnet/mainnet):
 //   POST /api/tx/submit         Admits client-signed ML-DSA-65 tx (p2p.EncodeTx) to mempool & gossips via P2P
-//
-// Disabled Custodial Endpoint (node/server_miner.go — always returns 403):
-//   POST /api/miner/bootstrap_commit  Removed per AGENTS.md §2.8; use noegesis-wallet + POST /api/tx/submit
-//
-// Devnet-Only Convenience Endpoints (node/server_miner.go, node/server_devnet.go — 403 on testnet/mainnet):
-//   POST /api/miner/commit      Named-account devnet blind commit (rejects miner_seed_hex / use_node_identity)
-//   POST /api/miner/reveal      Named-account devnet .noe reveal (rejects miner_seed_hex / use_node_identity)
-//   POST /api/miner/train_epoch One-click devnet studio training epoch
-//   POST /api/block/produce     Advance devnet blocks manually
-//   POST /api/tx/transfer       Named-account devnet transfer shortcut
-//   POST /api/validator/stake   Named-account devnet validator stake shortcut
-//   POST /api/validator/unstake Named-account devnet validator unstake shortcut
 package node
 
 import (
@@ -178,26 +169,14 @@ func (n *DevnetNode) Handler() http.Handler {
 	// mutations removed in Phase A1 — on-chain TxBounty* awaits SPEC).
 	mux.HandleFunc("GET /api/bounties", n.handleBountiesList)
 
-	// Open External Miner & Training APIs
-	mux.HandleFunc("POST /api/miner/commit", n.handleMinerCommit)
-	mux.HandleFunc("POST /api/miner/bootstrap_commit", n.handleMinerBootstrapCommit)
-	mux.HandleFunc("POST /api/miner/reveal", n.handleMinerReveal)
-	mux.HandleFunc("POST /api/miner/train_epoch", n.handleMinerTrainEpoch)
-
 	// OpenAI-compatible local inference APIs (drop-in for AI Agents & IDEs)
 	mux.HandleFunc("GET /v1/models", n.handleOpenAIModels)
 	mux.HandleFunc("POST /v1/chat/completions", n.handleOpenAIChatCompletions)
 
-	// Client-signed post-quantum transaction broadcast & status lookup (works on ALL networks: devnet/testnet/mainnet; zero node-hosted user accounts)
+	// Client-signed post-quantum transaction broadcast & status lookup (uniform across devnet/testnet/mainnet; zero custodial signing)
 	mux.HandleFunc("POST /api/tx/submit", n.handleSubmitSignedTx)
 	mux.HandleFunc("GET /api/tx", n.handleTxStatus)
-
-	// Fast-layer controls & devnet-only shortcut endpoints
-	mux.HandleFunc("POST /api/block/produce", n.handleProduceBlock)
-	mux.HandleFunc("POST /api/tx/transfer", n.handleTransfer)
 	mux.HandleFunc("GET /api/validators", n.handleValidators)
-	mux.HandleFunc("POST /api/validator/stake", n.handleValidatorStake)
-	mux.HandleFunc("POST /api/validator/unstake", n.handleValidatorUnstake)
 
 	// Native Synapse Pulse & SSE real-time neural stream (replaces pull-only JSON-RPC)
 	mux.HandleFunc("GET /synapse/pulse", n.handleSynapsePulse)
@@ -557,8 +536,8 @@ type bountyDTO struct {
 }
 
 func (n *DevnetNode) accountLabelLocked(addr ncrypto.Address) string {
-	for name, kp := range n.Accounts {
-		if kp.Address == addr {
+	for name, a := range n.AccountAddrs {
+		if a == addr {
 			return name
 		}
 	}
@@ -581,25 +560,25 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 	found := false
 
 	if qName != "" {
-		if kp, ok := n.Accounts[qName]; ok {
-			addr = kp.Address
+		if a, ok := n.AccountAddrs[qName]; ok {
+			addr = a
 			found = true
 		}
 	} else if qAddr != "" {
 		if parsed, err := ncrypto.ParseAddress(qAddr); err == nil {
 			addr = parsed
 			label = addr.String()
-			for name, kp := range n.Accounts {
-				if kp.Address == parsed {
+			for name, a := range n.AccountAddrs {
+				if a == parsed {
 					label = name
 					break
 				}
 			}
 			found = true
 		} else {
-			for name, kp := range n.Accounts {
-				if kp.Address.Short() == qAddr {
-					addr = kp.Address
+			for name, a := range n.AccountAddrs {
+				if a.Short() == qAddr {
+					addr = a
 					label = name
 					found = true
 					break
@@ -934,13 +913,13 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 
 	out := make([]AccountDTO, 0, len(n.AccOrder)+1)
 	for _, name := range n.AccOrder {
-		kp := n.Accounts[name]
+		addr := n.AccountAddrs[name]
 		out = append(out, AccountDTO{
 			Name:       name,
-			Address:    kp.Address.String(),
-			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[kp.Address]),
-			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[kp.Address]),
-			Nonce:      n.Chain.NextNonce(kp.Address),
+			Address:    addr.String(),
+			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[addr]),
+			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[addr]),
+			Nonce:      n.Chain.NextNonce(addr),
 		})
 	}
 	if len(out) == 0 && n.Identity != nil && n.Identity.LatticeKey != nil {
@@ -1053,9 +1032,9 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 		VotingPower        uint64  `json:"voting_power"`
 		SharePct           float64 `json:"share_pct"`
 	}
-	nameByAddr := make(map[ncrypto.Address]string, len(n.Accounts))
-	for name, kp := range n.Accounts {
-		nameByAddr[kp.Address] = name
+	nameByAddr := make(map[ncrypto.Address]string, len(n.AccountAddrs))
+	for name, a := range n.AccountAddrs {
+		nameByAddr[a] = name
 	}
 
 	var rows []valDTO

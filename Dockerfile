@@ -8,14 +8,14 @@
 #     --build-arg COMMIT=$(git rev-parse --short=12 HEAD) \
 #     -t noegesis:local .
 #
-# SECURITY WARNING — ALWAYS BIND HTTP TO LOOPBACK ONLY:
-#   Container CMD listens on 0.0.0.0:8090 so Docker port-forwarding can reach it.
-#   NEVER run `-p 8090:8090` (exposes HTTP API to your entire LAN/WAN)!
-#   Always bind loopback only:
+# SECURITY DEFAULT — LOOPBACK BIND ONLY:
+#   Default CMD binds HTTP and P2P strictly to 127.0.0.1 so standalone containers
+#   never expose local APIs to LAN/WAN by accident. Override `-addr` / `-p2p-addr`
+#   explicitly only when intentionally publishing behind a firewall or loopback port-forward:
 #     docker run -d --name noegesis-devnet \
 #       -p 127.0.0.1:8090:8090 \
 #       -v noegesis-data:/data \
-#       noegesis:local
+#       noegesis:local -network devnet -addr 0.0.0.0:8090 -p2p-addr 127.0.0.1:9090 -data-dir /data
 #
 # Default Network Note:
 #   Default CMD runs `-network devnet` so a standalone container immediately works
@@ -86,4 +86,4 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD ["/usr/local/bin/noegesis-node", "healthcheck", "-url", "http://127.0.0.1:8090/api/status"]
 
 ENTRYPOINT ["/usr/local/bin/noegesis-node"]
-CMD ["-network", "devnet", "-addr", "0.0.0.0:8090", "-p2p-addr", "0.0.0.0:9090", "-data-dir", "/data"]
+CMD ["-network", "devnet", "-addr", "127.0.0.1:8090", "-p2p-addr", "127.0.0.1:9090", "-data-dir", "/data"]
