@@ -313,19 +313,19 @@
         },
         {
           qTag: "Q10",
-          q: "「如果零预挖（创世供应量为 0），第一个用户哪来的 NOE 交押金？第一枚 NOE 怎么来？」",
+          q: "「零预挖且没有 NOE 的用户怎么参与？第一枚 NOE 从哪来？」",
           a: [
-            "这是最关键的冷启动细节：Noegesis 创世块严格零预挖（TotalGenesis = 0 NOE，无创始人预留币）。在全网总流通量 S_t < 1,000 NOE 的创世窗口期，协议启用「创世微 PoW 门票（GenesisTicket）」替代 NOE 押金——矿工只需用普通 CPU 花几秒算出一个带前导零的 SHA-256 防女巫凭证即可免费提交盲承诺。",
-            "第一位在后置考卷上击败创世均匀分布 M₀（8.000 bpb）的矿工，直接从 2100 万储备中铸造出全宇宙第一批 NOE（已由 protocol/genesis_test.go 实测验证）。一旦首批 NOE 进入流通，微 PoW 门票永久退役，全网无缝切入纯 NOE 押金博弈。"
+            "Noegesis 创世块严格零预挖（TotalGenesis = 0 NOE，0% 团队/基金会份额）。矿工无需先买币：每纪元保留上限 8 席的永久「递增难度免费微 PoW 槽」（GenesisTicket，见 SPEC-003），零余额用户只需用 CPU 算出一个防女巫前导零凭证即可免费提交盲承诺并直接铸出自己的第一笔 NOE。",
+            "流通量跨过 1,000 NOE 后，持币矿工走零算力消耗、无上限的 NOE 押金通道；而 8 席免费槽永久保留（基础难度 +2 bit、同纪元每占 1 席难度翻倍 +1 bit，且零押金胜出者在 Stage 7 强制全量确定性验真，已通过 7 类作恶者红队测试），既防垃圾洪泛、零 L1 担保方复杂度，又确保任何 0 NOE 研究者永远不被挡在门外。"
           ]
         }
       ],
 
-      s9_num: "SECTION 09 · 可运行代码与跨平台实证 (v0.2.0)",
-      s9_title: "零外部依赖 Go 1.27 原型、自主 RSI 与市场悬赏",
-      s9_lead: "不空谈愿景——9 个零依赖 Go 1.27 核心包（SPEC-001/002 纯整数 VM、抗量子 BFT、TCP 增量分片同步、CAS/DAS 防扣留存储、Layer 3 NOE 市场悬赏）与自主 RSI / HF 编译器均已通过三平台 CI 实跑验证。",
+      s9_num: "SECTION 09 · 可运行代码与跨平台实证 (v0.4.0)",
+      s9_title: "零外部依赖 Go 1.27 参考实现、P2P PEX 与抗量子钱包",
+      s9_lead: "不空谈愿景——10 个零依赖 Go 1.27 核心包（SPEC-001/002/003 纯整数 VM、P2MR 双叶子抗量子账户、TCP 增量分片与 PEX 自动组网、CAS/DAS 防扣留存储、Layer 3 悬赏与只读 check-update）及自主 RSI / HF 工具链均已通过三平台 CI 验证。",
       proto_curve_cap: "实测开源棘轮曲线（未见后置考卷）：创世均匀分布 8.000 bpb → 外部 Python Kneser-Ney Bigram 5.022 bpb → 站在 M1.noe 肩膀上训练的循环状态空间残差模型 4.433 bpb（1.80x 无损压缩，324 KiB，全纯整数逐 bit 验收）。",
-      proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.2.0）",
+      proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.4.0）",
       protos: [
         {
           tag: "SPEC-001 & 002",
@@ -656,19 +656,19 @@
         },
         {
           qTag: "Q10",
-          q: "\"With zero premine (0 initial supply), how does User #1 post a bond and mint the very first NOE?\"",
+          q: "\"With zero premine—and if a newcomer owns 0 NOE—how can they participate and mint their first NOE?\"",
           a: [
-            "Block #0 starts with strictly 0 circulating NOE (TotalGenesis = 0, zero founder allocation). While total supply S_t < 1,000 NOE, the protocol accepts a lightweight CPU-solvable SHA-256 anti-Sybil ticket (GenesisTicket) in place of the NOE bond.",
-            "The first miner to beat the trivial uniform baseline M₀ (8.000 bpb) on the post-cutoff exam mints the universe's very first NOE directly from the 21M reserve (verified in protocol/genesis_test.go). Once initial NOE enters circulation, micro-PoW tickets retire permanently and standard NOE bonds take over."
+            "Block #0 starts with strictly 0 circulating NOE (TotalGenesis = 0, zero founder or foundation allocation). Nobody ever needs to buy coins first: every epoch reserves a permanent bounded quota of 8 adaptive-difficulty micro-PoW free-entry slots (GenesisTicket, SPEC-003), letting any 0-NOE researcher commit via a lightweight CPU SHA-256 anti-Sybil ticket and mint their first NOE directly via Proof of Intelligence.",
+            "Once supply passes 1,000 NOE, bonded miners enjoy unlimited zero-PoW commits, while the 8 free slots stay permanently open (+2 post-genesis bits, doubling +1 bit per slot used, plus unconditional Stage 7 full-eval verification for any unbonded winner—red-teamed against 7 adversarial actors). Zero L1 sponsor bloat, zero gatekeeping."
           ]
         }
       ],
 
-      s9_num: "SECTION 09 · Running Code & Empirical Verification (v0.2.0)",
-      s9_title: "Zero-Dependency Go 1.27 Prototype, Autonomous RSI & Bounties",
-      s9_lead: "Grounded in running code—not vaporware. Nine zero-dependency Go 1.27 packages (SPEC-001/002 VM, ML-DSA-65 BFT, TCP delta sync, CAS/DAS storage, Layer 3 NOE bounties) plus autonomous RSI & HF tooling pass 3-platform CI.",
+      s9_num: "SECTION 09 · Running Code & Empirical Verification (v0.4.0)",
+      s9_title: "Zero-Dependency Go 1.27 Implementation, P2P PEX & PQ Wallet",
+      s9_lead: "Grounded in running code—not vaporware. Ten zero-dependency Go 1.27 packages (SPEC-001/002/003 VM, P2MR dual-leaf accounts, TCP delta sync & PEX auto-mesh, CAS/DAS storage, Layer 3 bounties, read-only PQ check-update) plus autonomous RSI & HF tooling pass 3-platform CI.",
       proto_curve_cap: "Empirical Open-Source Ratchet curve on unseen post-cutoff bytes: Genesis Uniform 8.000 bpb -> External Python Kneser-Ney Bigram 5.022 bpb -> Recurrent State-Space Residual trained on top of M1.noe at 4.433 bpb (1.80x lossless compression, 324 KiB, zero floating-point).",
-      proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.2.0)",
+      proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.4.0)",
       protos: [
         {
           tag: "SPEC-001 & 002",
