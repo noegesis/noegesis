@@ -13,3 +13,5 @@
 *.log
 *.prof
 .wrangler/
+.dev.vars
+.dev.vars.*

@@ -11,15 +11,20 @@ const repoRoot = path.resolve(__dirname, "..");
 
 function makeMemoryKV() {
   const store = new Map();
-  return {
+  const kv = {
     store,
+    getCount: 0,
+    putCount: 0,
     async get(k) {
+      kv.getCount++;
       return store.has(k) ? store.get(k) : null;
     },
     async put(k, v) {
+      kv.putCount++;
       store.set(k, v);
     },
   };
+  return kv;
 }
 
 function makeMockAssets() {
@@ -316,5 +321,439 @@ test("SPEC-006 §6.1: site/vm.js WeightRootV2 matches Go/Python golden vectors a
     const brain = vm.decodeBrainNOE(ab);
     const hashes = await vm.verifyBrainHashes(brain);
     assert.equal(hashes.weightRootHex, wantWRoot, `${fn} JS WeightRootV2 mismatch`);
+  }
+});
+
+test("Worker review #1: wrangler.toml, worker/README.md, and deploy commit / genesis traceability", async () => {
+  const tomlPath = path.join(repoRoot, "worker", "wrangler.toml");
+  const readmePath = path.join(repoRoot, "worker", "README.md");
+  assert.ok(fs.existsSync(tomlPath), "worker/wrangler.toml must exist");
+  assert.ok(fs.existsSync(readmePath), "worker/README.md must exist");
+
+  const toml = fs.readFileSync(tomlPath, "utf8");
+  assert.match(toml, /main\s*=\s*"synapse\.js"/);
+  assert.match(toml, /binding\s*=\s*"SYNAPSE_KV"/);
+  assert.match(toml, /binding\s*=\s*"ASSETS"/);
+  assert.match(toml, /WORKER_COMMIT\s*=/);
+  assert.match(toml, /\[observability\]/);
+  assert.match(toml, /\[observability\.traces\]/);
+  // Secrets MUST NOT be committed in wrangler.toml
+  assert.doesNotMatch(toml, /^\s*SYNAPSE_INGEST_TOKEN\s*=/m);
+
+  const readme = fs.readFileSync(readmePath, "utf8");
+  for (const needle of [
+    "SYNAPSE_INGEST_TOKEN",
+    "EXPECTED_GENESIS_HASH",
+    "SYNAPSE_KV",
+    "WORKER_COMMIT",
+    "wrangler secret put",
+    "wrangler rollback",
+    "Rate limiting",
+  ]) {
+    assert.ok(readme.includes(needle), `worker/README.md missing section/term: ${needle}`);
+  }
+
+  const env = {
+    SYNAPSE_KV: makeMemoryKV(),
+    ASSETS: makeMockAssets(),
+    WORKER_COMMIT: "6b978c2dead",
+    EXPECTED_GENESIS_HASH: "a1b2c3d4e5f60708",
+  };
+  const signerRes = await worker.fetch(new Request("https://noegesis.com/.well-known/noegesis-signer.txt"), env, {});
+  assert.equal(signerRes.status, 200);
+  assert.equal(signerRes.headers.get("X-Worker-Commit"), "6b978c2dead");
+  const signerBody = await signerRes.text();
+  assert.match(signerBody, /worker_commit=6b978c2dead/);
+  assert.match(signerBody, /expected_genesis_hash=a1b2c3d4e5f60708/);
+
+  const homeRes = await worker.fetch(new Request("https://noegesis.com/"), env, {});
+  assert.equal(homeRes.headers.get("X-Worker-Commit"), "6b978c2dead");
+
+  // Malformed WORKER_COMMIT must not be reflected in headers
+  const badCommitEnv = { ...env, WORKER_COMMIT: "bad\r\nX-Injected: 1" };
+  const badRes = await worker.fetch(new Request("https://noegesis.com/"), badCommitEnv, {});
+  assert.equal(badRes.headers.get("X-Worker-Commit"), null);
+});
+
+test("Worker review #2 & #5: strict schema allowlists strip unknown/XSS keys and bound string lengths", async () => {
+  const kv = makeMemoryKV();
+  const env = {
+    SYNAPSE_KV: kv,
+    ASSETS: makeMockAssets(),
+    SYNAPSE_INGEST_TOKEN: "test-secret-token",
+  };
+
+  const addr32 = Array.from({ length: 32 }, (_, i) => i);
+  const payload = {
+    active_neurons: 5,
+    extra_top_level: "must_be_dropped",
+    status: {
+      network: "testnet",
+      network_id: "noegesis-testnet-1",
+      genesis_hash: "aaaa1111bbbb2222",
+      height: 42,
+      tip_hash: "tip42",
+      epoch: 3,
+      generation: 2,
+      peer_count: 4,
+      baseline_name: "G".repeat(300) + "\x00\x07",
+      chain_verified: true,
+      // Sensitive / unknown fields that blacklist sanitization previously leaked
+      private_key_hex: "deadbeef_secret_key",
+      wallet_path: "/home/alice/.noegesis/wallet.json",
+      peer_ips: ["10.0.0.1:9090"],
+      data_dir: "/var/lib/noegesis",
+      identity_file: "/etc/noegesis/id.json",
+      p2p_addr: "0.0.0.0:19090",
+      known_peers: ["1.2.3.4:19090"],
+      upgrade: {
+        network_id: "noegesis-testnet-1",
+        local_protocol_version: 8,
+        upgrade_recommended: false,
+        evil_upgrade_key: "<script>alert(1)</script>",
+      },
+    },
+    validators: {
+      bft_active: true,
+      validator_count: 1,
+      "<img onerror=alert(1)>": "xss",
+      validators: [
+        {
+          address: "noe1_val1",
+          voting_power: 1000,
+          stake_noe: 100,
+          share_pct: 100,
+          "<script>": "injected",
+        },
+      ],
+    },
+    storage: {
+      live_chunks: 12,
+      live_bytes: 4096,
+      total_dedup_saved: 512,
+      total_gc_chunks: 2,
+      total_gc_bytes: 1024,
+      das_samples_per_ep: 16,
+      "<script>alert(1)</script>": "xss",
+    },
+    exam_bundle: {
+      epoch: 3,
+      mode: "layer1-live-feeds",
+      exam_bytes: 1536,
+      exam_root: "root123",
+      "<svg onload=1>": "xss",
+      source_bytes: {
+        arxiv: 600,
+        "github-go": 936,
+        "<img src=x>": 999,
+      },
+    },
+    formal_exam: {
+      available: true,
+      layer: "layer2-zero-oracle-formal",
+      epoch: 3,
+      task_count: 1,
+      evil_formal_key: "drop_me",
+      category_counts: {
+        arithmetic: 1,
+        "<script>": 99,
+      },
+      sample_tasks: [
+        {
+          index: 0,
+          category: "arithmetic",
+          prompt: "P".repeat(2000),
+          expected: "42",
+          canonical_line: "2+2=4",
+          evil_html: "<img onerror=alert(1)>",
+        },
+      ],
+    },
+    epochs: [
+      {
+        Epoch: 2,
+        TierName: "Edge",
+        Breakthrough: true,
+        WinnerAddr: addr32,
+        WinnerBrainName: "Gen #2",
+        MintedNoets: 12345,
+        evil_epoch_key: "<script>",
+      },
+    ],
+    blocks: [
+      {
+        height: 42,
+        round: 0,
+        epoch: 3,
+        hash: "tip42",
+        prev_hash: "tip41",
+        tx_count: 2,
+        evil_block_key: "<script>",
+      },
+    ],
+    bounties: [
+      {
+        id: 1,
+        title: "ARC mini",
+        mode: "exact_match",
+        reward_noe: 50,
+        status: "open",
+        evil_bounty_key: "<script>",
+      },
+    ],
+  };
+
+  const ingestRes = await worker.fetch(
+    new Request("https://noegesis.com/synapse/ingest", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-secret-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    }),
+    env,
+    {}
+  );
+  assert.equal(ingestRes.status, 200);
+
+  const pulseRes = await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {});
+  assert.equal(pulseRes.status, 200);
+  const rawText = await pulseRes.text();
+  for (const forbidden of [
+    "private_key_hex",
+    "wallet_path",
+    "peer_ips",
+    "data_dir",
+    "identity_file",
+    "p2p_addr",
+    "known_peers",
+    "extra_top_level",
+    "<img",
+    "<script",
+    "<svg",
+    "evil_upgrade_key",
+    "evil_formal_key",
+    "evil_html",
+    "evil_epoch_key",
+    "evil_block_key",
+    "evil_bounty_key",
+  ]) {
+    assert.ok(!rawText.includes(forbidden), `sanitized pulse must not contain ${forbidden}`);
+  }
+
+  const pulse = JSON.parse(rawText);
+  assert.equal(pulse.status.network, "testnet");
+  assert.equal(pulse.status.baseline_name.length, 128);
+  assert.equal(pulse.status.upgrade.local_protocol_version, 8);
+  assert.equal(pulse.validators.bft_active, true);
+  assert.equal(pulse.validators.validators[0].address, "noe1_val1");
+  assert.equal(pulse.storage.live_chunks, 12);
+  assert.deepEqual(pulse.exam_bundle.source_bytes, { arxiv: 600, "github-go": 936 });
+  assert.deepEqual(pulse.formal_exam.category_counts, { arithmetic: 1 });
+  assert.equal(pulse.formal_exam.sample_tasks[0].prompt.length, 1024);
+  assert.deepEqual(pulse.epochs[0].WinnerAddr, addr32);
+  assert.equal(pulse.blocks[0].hash, "tip42");
+  assert.equal(pulse.bounties[0].title, "ARC mini");
+});
+
+test("Worker review #3: active_neurons enforces integer type and upper bound, rejecting invalid values with 400", async () => {
+  const kv = makeMemoryKV();
+  const env = {
+    SYNAPSE_KV: kv,
+    ASSETS: makeMockAssets(),
+    SYNAPSE_INGEST_TOKEN: "test-secret-token",
+  };
+
+  const post = (payload) =>
+    worker.fetch(
+      new Request("https://noegesis.com/synapse/ingest", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-secret-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      }),
+      env,
+      {}
+    );
+
+  for (const bad of [1e9, 1_000_001, "lots", 0, -5, 2.5, true, {}]) {
+    const res = await post({
+      active_neurons: bad,
+      status: { genesis_hash: "gen1", height: 10, tip_hash: "tip10" },
+    });
+    assert.equal(res.status, 400, `active_neurons=${JSON.stringify(bad)} must return 400`);
+    const body = await res.json();
+    assert.equal(body.error, "invalid_active_neurons");
+  }
+  assert.equal(kv.putCount, 0, "invalid active_neurons must never write to KV");
+
+  const badHeight = await post({
+    active_neurons: 3,
+    status: { genesis_hash: "gen1", height: "not-a-number", tip_hash: "tip10" },
+  });
+  assert.equal(badHeight.status, 400);
+  assert.equal((await badHeight.json()).error, "invalid_height");
+
+  const okRes = await post({
+    active_neurons: 42,
+    status: { genesis_hash: "gen1", height: 10, tip_hash: "tip10" },
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal((await okRes.json()).active_neurons, 42);
+});
+
+test("Worker review #4: same-height conflicting tip_hash is rejected with 409 while identical tip refreshes cleanly", async () => {
+  const kv = makeMemoryKV();
+  const env = {
+    SYNAPSE_KV: kv,
+    ASSETS: makeMockAssets(),
+    SYNAPSE_INGEST_TOKEN: "test-secret-token",
+  };
+
+  const post = (height, tipHash) =>
+    worker.fetch(
+      new Request("https://noegesis.com/synapse/ingest", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-secret-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          active_neurons: 3,
+          status: { genesis_hash: "gen_replay_test", height, tip_hash: tipHash },
+        }),
+      }),
+      env,
+      {}
+    );
+
+  assert.equal((await post(100, "aaaa1111")).status, 200);
+
+  // Replaying an old/conflicting tip_hash at the same height MUST be rejected with 409
+  const conflict = await post(100, "bbbb2222");
+  assert.equal(conflict.status, 409);
+  const conflictBody = await conflict.json();
+  assert.equal(conflictBody.error, "conflicting_tip_at_same_height");
+  assert.equal(conflictBody.expected_tip_hash, "aaaa1111");
+  assert.equal(conflictBody.received_tip_hash, "bbbb2222");
+
+  // Stored pulse must still hold original tip_hash
+  const stored = await (await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {})).json();
+  assert.equal(stored.status.tip_hash, "aaaa1111");
+
+  // Same height + identical tip_hash (heartbeat refresh) succeeds
+  assert.equal((await post(100, "aaaa1111")).status, 200);
+
+  // Lower height is still ignored as stale_height
+  const stale = await post(99, "cccc3333");
+  assert.equal(stale.status, 200);
+  assert.equal((await stale.json()).ignored, "stale_height");
+
+  // Higher height advances cleanly
+  assert.equal((await post(101, "dddd4444")).status, 200);
+  const advanced = await (await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {})).json();
+  assert.equal(advanced.status.height, 101);
+  assert.equal(advanced.status.tip_hash, "dddd4444");
+});
+
+test("Worker review #6: short-TTL read cache collapses KV reads across pulse & SSE and invalidates on ingest", async () => {
+  const kv = makeMemoryKV();
+  // Seed cold KV directly (simulating cold isolate with existing KV record)
+  await kv.put(
+    "synapse:latest",
+    JSON.stringify({
+      schema: "noegesis/synapse-pulse/v1",
+      pushed_at_unix: Math.floor(Date.now() / 1000),
+      active_neurons: 2,
+      status: { genesis_hash: "gen_cache", height: 10, tip_hash: "tip10" },
+    })
+  );
+  kv.getCount = 0;
+
+  // Mock Cloudflare caches.default to verify Cache API integration as well
+  const edgeStore = new Map();
+  let edgePutCount = 0;
+  let edgeDeleteCount = 0;
+  const origCaches = globalThis.caches;
+  globalThis.caches = {
+    default: {
+      async match(key) {
+        const hit = edgeStore.get(String(key));
+        return hit ? hit.clone() : undefined;
+      },
+      async put(key, resp) {
+        edgePutCount++;
+        edgeStore.set(String(key), resp.clone());
+      },
+      async delete(key) {
+        edgeDeleteCount++;
+        return edgeStore.delete(String(key));
+      },
+    },
+  };
+
+  try {
+    const env = {
+      SYNAPSE_KV: kv,
+      ASSETS: makeMockAssets(),
+      SYNAPSE_INGEST_TOKEN: "test-secret-token",
+    };
+
+    // 10 pulse requests + 2 SSE initial reads within 3s TTL should collapse to 1 KV read total
+    for (let i = 0; i < 10; i++) {
+      const r = await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {});
+      assert.equal(r.status, 200);
+      assert.equal((await r.json()).status.height, 10);
+    }
+
+    for (let s = 0; s < 2; s++) {
+      const ac = new AbortController();
+      const sseRes = await worker.fetch(
+        new Request("https://noegesis.com/synapse/stream", { signal: ac.signal }),
+        env,
+        {}
+      );
+      assert.equal(sseRes.status, 200);
+      const reader = sseRes.body.getReader();
+      const { value } = await reader.read();
+      ac.abort();
+      reader.releaseLock();
+      const chunk = new TextDecoder().decode(value);
+      assert.match(chunk, /event: pulse/);
+      assert.match(chunk, /"height":10/);
+    }
+
+    assert.equal(kv.getCount, 1, `expected 1 KV.get across 12 public reads within TTL, got ${kv.getCount}`);
+    assert.equal(edgePutCount, 1, "caches.default.put should be populated on KV miss");
+
+    // Ingesting height 11 must immediately invalidate/refresh cache so reads see height 11 right away
+    const ingestRes = await worker.fetch(
+      new Request("https://noegesis.com/synapse/ingest", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-secret-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          active_neurons: 3,
+          status: { genesis_hash: "gen_cache", height: 11, tip_hash: "tip11" },
+        }),
+      }),
+      env,
+      {}
+    );
+    assert.equal(ingestRes.status, 200);
+    assert.ok(edgeDeleteCount >= 1, "handleIngest must invalidate caches.default");
+
+    const kvGetsBeforeFreshRead = kv.getCount;
+    const fresh = await (await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {})).json();
+    assert.equal(fresh.status.height, 11);
+    assert.equal(fresh.status.tip_hash, "tip11");
+    assert.equal(kv.getCount, kvGetsBeforeFreshRead, "primed cache serves fresh height 11 without extra KV read");
+  } finally {
+    globalThis.caches = origCaches;
   }
 });
