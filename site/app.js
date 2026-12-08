@@ -278,26 +278,26 @@
         }
       ],
 
-      s9_num: "SECTION 09 · 可运行代码与跨平台实证",
-      s9_title: "零外部依赖 Go 1.27 原型与外部矿工接入",
-      s9_lead: "不空谈愿景——9 个零依赖 Go 1.27 核心包（密码学、纯整数 VM、抗量子 BFT、TCP 同步、去重存储与 Merkle DAS 防扣留审计）与 Python/HF 编译器均已开源并通过三平台实跑验证。",
+      s9_num: "SECTION 09 · 可运行代码与跨平台实证 (v0.2.0)",
+      s9_title: "零外部依赖 Go 1.27 原型、自主 RSI 与市场悬赏",
+      s9_lead: "不空谈愿景——9 个零依赖 Go 1.27 核心包（SPEC-001/002 纯整数 VM、抗量子 BFT、TCP 增量分片同步、CAS/DAS 防扣留存储、Layer 3 NOE 市场悬赏）与自主 RSI / HF 编译器均已通过三平台 CI 实跑验证。",
       proto_curve_cap: "实测开源棘轮曲线（未见后置考卷）：创世均匀分布 8.000 bpb → 外部 Python Kneser-Ney Bigram 5.022 bpb → 站在 M1.noe 肩膀上训练的循环状态空间残差模型 4.433 bpb（1.80x 无损压缩，324 KiB，全纯整数逐 bit 验收）。",
-      proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令",
+      proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.2.0）",
       protos: [
         {
           tag: "SPEC-001 & 002",
-          title: "纯整数张量 VM 与 Q8/Q4 分块加速",
-          body: "AST 静态门禁强制零浮点；支持 Q16.16、Q8_B32/Q4_B32 分块点积 BDOT32、精确整数 RMSNorm 与 SSM 扫描，以及无预言机 Layer 2 形式化考卷生成器，三平台 CI 黄金向量逐 bit 一致。"
+          title: "纯整数张量 VM 与零分词器 HF 桥接",
+          body: "AST 强制零浮点；完整实现 Q8_B32/Q4_B32、RoPE、KV-Ring 注意力、MoE 路由、SSM 与无预言机 Layer 2 形式化考卷，支持直接编译真实 HuggingFace Llama/Qwen Safetensors 与 tokenizer.json 按原始字节计分。"
         },
         {
           tag: "BFT, P2P & DAS",
-          title: "抗量子 BFT、TCP 同步与 Merkle DAS 存储",
-          body: "原生 ML-DSA-65 2/3+ BFT 最终性与三节点 TCP 同步；内置内容寻址跨代张量去重、Epoch 末 GC 与随机抽样防数据扣留审计（扣留单块即刻罚没），附带实时存储证明 API。"
+          title: "抗量子 BFT、TCP 增量同步与 Merkle DAS",
+          body: "原生 ML-DSA-65 2/3+ BFT 最终性；TCP 内容寻址增量分片同步实测省 88.6% 带宽；内置跨代张量去重、Epoch 末 GC 与随机抽样防扣留审计（扣留单块即刻罚没）。"
         },
         {
-          tag: "PYTHON & HF SDK",
-          title: "活体 Studio 与 HuggingFace 编译器",
-          body: "noegesis-node 提供纯整数实时推理与 .noe 权重下载；零依赖 Python SDK 支持 PyTorch/纯 Python 接力训练并可将标准 F32/F16/BF16 .safetensors 直接量化编译为 SPEC-002 .noe。"
+          tag: "RSI & LAYER 3 BOUNTY",
+          title: "自主多代 RSI Agent 与 NOE 市场悬赏",
+          body: "rsi_agent.py 实跑多代自主架构变异、本地验证门禁与跨代铸币；Studio 集成第三层 NOE 托管市场悬赏（支持隐藏测试集延迟揭题与脱离交叉熵的纯整数 ExactMatch 功能验收）。"
         }
       ]
     },
@@ -578,26 +578,26 @@
         }
       ],
 
-      s9_num: "SECTION 09 · Running Code & Empirical Verification",
-      s9_title: "Zero-Dependency Go 1.27 Prototype & External Miner SDK",
-      s9_lead: "Grounded in running code—not vaporware. Nine zero-dependency Go 1.27 packages (crypto, pure-int VM, BFT, TCP gossip, CAS/DAS storage) plus Python/HuggingFace tooling pass continuous bit-exact verification across linux/amd64, linux/arm64, and darwin/arm64.",
+      s9_num: "SECTION 09 · Running Code & Empirical Verification (v0.2.0)",
+      s9_title: "Zero-Dependency Go 1.27 Prototype, Autonomous RSI & Bounties",
+      s9_lead: "Grounded in running code—not vaporware. Nine zero-dependency Go 1.27 packages (SPEC-001/002 VM, ML-DSA-65 BFT, TCP delta sync, CAS/DAS storage, Layer 3 NOE bounties) plus autonomous RSI & HF tooling pass 3-platform CI.",
       proto_curve_cap: "Empirical Open-Source Ratchet curve on unseen post-cutoff bytes: Genesis Uniform 8.000 bpb -> External Python Kneser-Ney Bigram 5.022 bpb -> Recurrent State-Space Residual trained on top of M1.noe at 4.433 bpb (1.80x lossless compression, 324 KiB, zero floating-point).",
-      proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start",
+      proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.2.0)",
       protos: [
         {
           tag: "SPEC-001 & 002",
-          title: "Pure-Integer Tensor VM & Q8/Q4 BDOT32",
-          body: "AST-enforced zero floating-point consensus path supporting Q16.16, block-quantized Q8_B32/Q4_B32 matvec, exact integer RMSNorm, SSM scan, and oracle-free Layer 2 formal exams with locked golden vectors."
+          title: "Pure-Int Tensor VM & Zero-Tokenizer HF Bridge",
+          body: "AST-enforced zero floats; supports Q8_B32/Q4_B32, RoPE, KV-ring CausalAttn, MoE TopKRoute, SSM, oracle-free Layer 2 formal exams, and real HuggingFace Llama/Qwen Safetensors + tokenizer.json raw-byte scoring."
         },
         {
           tag: "BFT, P2P & DAS",
-          title: "Post-Quantum BFT, TCP Sync & Merkle DAS",
-          body: "Native ML-DSA-65 2/3+ BFT finality and 3-node TCP gossip; content-addressed cross-gen tensor dedup, epoch-end GC, and randomized Merkle DAS anti-withholding audits with live proof APIs."
+          title: "Post-Quantum BFT, Delta Sync & Merkle DAS",
+          body: "Native ML-DSA-65 2/3+ BFT finality; zero-trust TCP content-addressed delta chunk sync saving 88.6% bandwidth; cross-gen dedup, epoch-end GC, and randomized Merkle DAS anti-withholding slashing."
         },
         {
-          tag: "PYTHON & HF SDK",
-          title: "Superintelligence Studio & Safetensors Bridge",
-          body: "Interactive Studio for live pure-int inference and open .noe downloads; zero-dep Python SDK supports PyTorch/pure-Python ratchet training and compiles F32/F16/BF16 .safetensors directly to SPEC-002 .noe."
+          tag: "RSI & LAYER 3 BOUNTY",
+          title: "Autonomous RSI Agent & NOE Market Bounties",
+          body: "rsi_agent.py runs multi-generation autonomous architecture mutation, held-out gating & minting; Studio adds Layer 3 NOE-escrowed Commit-Reveal bounties with ExactMatch functional verification beyond cross-entropy."
         }
       ]
     }

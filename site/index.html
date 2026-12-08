@@ -311,9 +311,9 @@
       <div class="cli-box">
         <div class="cli-head" data-i18n="proto_cli_head">Zero-Dependency Go 1.27 + Python 3 Quick Start</div>
         <pre><code>git clone https://github.com/noegesis/noegesis.git &amp;&amp; cd noegesis
-go test -v -race ./...                                  # 9 Go packages + SPEC-001/002 golden vectors + BFT &amp; Merkle DAS
-go run ./cmd/noegesis-node -addr 127.0.0.1:8090         # Launch Living Open Superintelligence Studio
-python3 sdk/python/train_ssm_miner.py --auto-advance    # Download M_{t-1}.noe -&gt; train SSM -&gt; beat baseline &amp; mint NOE
+go test -v -race ./...                                  # 9 Go packages + SPEC-001/002 + BFT, DAS &amp; Layer 3 Bounties
+go run ./cmd/noegesis-node -addr 127.0.0.1:8090         # Launch Living Open Superintelligence Studio &amp; Bounty UI
+python3 sdk/python/rsi_agent.py --rounds 3 --auto-advance # Autonomous multi-gen RSI loop: mutate -&gt; beat -&gt; mint NOE
 python3 sdk/python/hf_to_noe.py --demo-export demo.noe  # Compile HuggingFace Safetensors -&gt; SPEC-002 Q8/Q4 .noe</code></pre>
       </div>
     </section>
