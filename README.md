@@ -121,22 +121,32 @@ curl -s http://127.0.0.1:8090/api/status
 "./${WALLET}" balance -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json
 ```
 
-### Build From Source / Local 3-Node BFT Cluster
+### Build From Source, Challenge Champions & Local 3-Node BFT Cluster
 
 - **Go 1.27+** (strictly zero external dependencies; standard library `crypto/mldsa` and `crypto/sha256`).
+- **Prerequisite for Python mining scripts**: start a local node listening on `http://127.0.0.1:8090` first (Quick Start Step 4A for `-network devnet`, or Step 4B for `-network testnet`).
 
 ```bash
 # Run full cross-package race test suite
 go test -v -race ./...
 
+# Option A: Train & submit a Neural SSM challenger (pure Python 3 ~30-50s; optional `pip3 install torch` gives ~10-20x speedup)
+# On devnet use --auto-advance; on testnet omit --auto-advance (SDK auto-uses node's 0600 ML-DSA-65 wallet + 0-NOE bootstrap_commit)
+python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md --auto-advance
+
+# Option B: Download a HuggingFace model (requires Go 1.27+; Qwen2.5-0.5B ~1.0 GB download -> ~1.09 GB q8.noe),
+# compile to pure-integer SPEC-002 .noe, and verify locally on Layer 1 + Layer 2 ExactMatch
+pip3 install -U huggingface_hub
+hf download Qwen/Qwen2.5-0.5B --local-dir ./qwen2.5-0.5b
+go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
+go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
+
+# Submit any pre-compiled .noe file fitting the active niche cap (live testnet currently scores Tier 1 Desktop <= 16 MiB;
+# Tier 2 Flagship on-chain track upcoming):
+# python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --submit-brain ./my-model.noe
+
 # Launch a local 3-Validator autonomous ML-DSA-65 BFT testnet cluster in Docker (zero external seeds needed)
 docker compose -f docker-compose.bft.yml up --build -d
-
-# Compile a HuggingFace Llama/SmolLM2/Qwen2.5 checkpoint directly to pure-integer SPEC-002 .noe
-go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
-
-# Evaluate deterministically on Layer 1 + Layer 2 formal math/logic with ExactMatch
-go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
 ```
 
 ## License

@@ -149,7 +149,10 @@ def train_ssm_pure_python(
     Trains only over active observed target bytes for speed (~2-4 seconds total)
     while producing genuine multi-byte recurrent compression gains on unseen text.
     """
-    print("    [Backend] Pure Python 3 zero-dependency mini-batch SGD")
+    print(
+        "    [Backend] PyTorch not installed — using Pure Python 3 zero-dependency mini-batch SGD (~30-50s on CPU).\n"
+        "              Tip: install PyTorch (`pip3 install torch`) for ~10-20x faster CUDA/Apple-MPS/CPU training (~2-4s)."
+    )
     V = 256
     D = state_dim
     base = [q / float(sdk.SCALE) for q in base_bigram_q16]
@@ -265,25 +268,32 @@ def train_ssm_pure_python(
     return base_bigram_q16, e_q16, w_full, b_full
 
 
-def main():
+def run_cli():
     ap = argparse.ArgumentParser(description="Noegesis Open-Source Ratchet Recurrent SSM Miner")
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Live Noegesis node URL")
-    ap.add_argument("--miner", default="PyTorchMiner", help="Miner account name")
+    ap.add_argument("--miner", default="", help="Devnet account name (default PyTorchMiner on devnet; ignored on testnet/mainnet where local node identity is used)")
+    ap.add_argument("--miner-seed-hex", default="", help="Optional 64-hex ML-DSA-65 seed (defaults to local node persisted identity on testnet/mainnet)")
+    ap.add_argument("--bootstrap", action="store_true", help="Use SPEC-003 0-NOE micro-PoW free slot (auto-enabled on testnet/mainnet when balance < 101 NOE)")
     ap.add_argument("--train", default="WHITEPAPER.md,README.md", help="Comma-separated off-chain training files")
     ap.add_argument("--name", default="PythonSSM-RecurrentResidual-v2", help="New evolved brain name")
     ap.add_argument("--state-dim", type=int, default=32, help="Recurrent state vector dimension")
-    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically")
+    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
     args = ap.parse_args()
 
     t0 = time.time()
     base_url = args.node.rstrip("/")
 
-    # 1. Connect & download active open-source baseline M_{t-1}.noe
+    # 1. Connect & resolve network-appropriate identity/commit mode BEFORE training
     status = sdk.http_json("GET", f"{base_url}/api/status")
-    print(f"[1/6] Live Node: Epoch {status['epoch']} | Incumbent Gen #{status['generation']} {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)")
+    identity = sdk.resolve_miner_identity(base_url, status, args.miner, args.miner_seed_hex, args.bootstrap)
+    print(
+        f"[1/6] Live Node ({status.get('network','devnet')}): Epoch {status['epoch']} | Identity: {identity['label']} "
+        f"| Incumbent Gen #{status['generation']} {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)"
+    )
+    if status.get("isolated"):
+        print(f"[WARNING] {status.get('sync_warning')}", file=sys.stderr)
 
-    with urllib.request.urlopen(f"{base_url}/api/brain/download", timeout=15) as resp:
-        incumbent_noe = resp.read()
+    incumbent_noe = sdk.http_bytes(f"{base_url}/api/brain/download")
     inc_name, _, inc_tensors = sdk.decode_brain_noe(incumbent_noe)
     print(f"[2/6] Downloaded open-source baseline {inc_name}.noe ({len(incumbent_noe)/1024:.1f} KiB) — Open-Source Ratchet starting floor!")
 
@@ -337,50 +347,52 @@ def main():
     noe_bytes, arch_hash, weight_root = sdk.encode_brain_noe(args.name, prog, tensors)
     print(f"      Compiled {args.name}.noe ({len(noe_bytes)/1024:.1f} KiB) in {time.time()-t0:.2f}s | ArchHash={arch_hash[:16]}...")
 
-    # Ensure we are in Commit window if --auto-advance
+    # Ensure we are in Commit window if --auto-advance (devnet-only)
     if args.auto_advance and status["height"] >= status["h_commit"]:
         rem = status["h_final"] - status["height"]
-        if rem > 0:
-            sdk.http_json("POST", f"{base_url}/api/block/produce", {"count": rem})
+        if sdk.maybe_auto_advance(base_url, status, args.auto_advance, rem):
             status = sdk.http_json("GET", f"{base_url}/api/status")
 
-    # 3. Blind Commitment before H_commit
+    # 3. Blind Commitment before H_commit (auto-selects bootstrap_commit on zero-premine testnet/mainnet)
     nonce_hex = secrets.token_bytes(32).hex()
-    c_res = sdk.http_json("POST", f"{base_url}/api/miner/commit", {
-        "miner": args.miner,
-        "arch_hash": arch_hash,
-        "weight_root": weight_root,
-        "nonce_hex": nonce_hex,
-    })
-    print(f"[4/6] Blind commitment anchored in Epoch {status['epoch']} (tx={c_res['tx_id'][:16]}...)")
+    c_res, mode_used = sdk.submit_commit(base_url, status, identity, arch_hash, weight_root, nonce_hex)
+    if mode_used == "bootstrap_commit":
+        print(
+            f"[4/6] Zero-NOE Free-Slot Commitment anchored in Epoch {status['epoch']} "
+            f"(miner={c_res.get('miner_short')}, {c_res.get('difficulty_bits')}-bit micro-PoW, tx={c_res['tx_id'][:16]}...)"
+        )
+    else:
+        print(f"[4/6] Blind commitment anchored in Epoch {status['epoch']} (tx={c_res['tx_id'][:16]}...)")
 
-    if args.auto_advance:
-        to_exam = status["h_exam"] - status["height"]
-        if to_exam > 0:
-            sdk.http_json("POST", f"{base_url}/api/block/produce", {"count": to_exam})
+    sdk.maybe_auto_advance(base_url, status, args.auto_advance, status["h_exam"] - status["height"])
 
     # 4. Post-cutoff unseen exam
     exam = sdk.http_json("GET", f"{base_url}/api/exam/current")
     if not exam.get("available"):
-        print("Waiting for H_exam (re-run with --auto-advance on local devnet).")
+        print(
+            f"[5/6] Commitment queued for Epoch {status['epoch']} (nonce={nonce_hex}). "
+            f"Waiting for H_exam (height #{status['h_exam']}); on local devnet re-run with --auto-advance."
+        )
         return
     print(f"[5/6] Post-cutoff unseen exam live! FullHash={exam['full_hash'][:16]}...")
 
     # 5. Upload compiled .noe binary to Reveal window
-    r_res = sdk.http_json("POST", f"{base_url}/api/miner/reveal", {
-        "miner": args.miner,
-        "brain_base64": base64.b64encode(noe_bytes).decode("ascii"),
-        "nonce_hex": nonce_hex,
-    })
+    r_res = sdk.submit_reveal(base_url, identity, noe_bytes, nonce_hex)
     print(f"[6/6] Revealed .noe binary! Verified SPEC-001 Loss_int64={r_res['full_loss_int64']} ({r_res['bits_per_byte']:.3f} bpb)")
 
     if args.auto_advance:
         st2 = sdk.http_json("GET", f"{base_url}/api/status")
-        to_final = st2["h_final"] - st2["height"]
-        if to_final > 0:
-            sdk.http_json("POST", f"{base_url}/api/block/produce", {"count": to_final})
-        st_final = sdk.http_json("GET", f"{base_url}/api/status")
-        print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+        if sdk.maybe_auto_advance(base_url, st2, args.auto_advance, st2["h_final"] - st2["height"]):
+            st_final = sdk.http_json("GET", f"{base_url}/api/status")
+            print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+
+
+def main():
+    try:
+        run_cli()
+    except (sdk.NoegesisAPIError, FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

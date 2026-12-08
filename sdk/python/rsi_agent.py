@@ -489,20 +489,23 @@ def propose_and_evolve_once(
     )
 
 
-def main():
+def run_cli():
     ap = argparse.ArgumentParser(description="Noegesis Autonomous Multi-Generation RSI Miner Agent")
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Live Noegesis node URL")
-    ap.add_argument("--miner", default="PyTorchMiner", help="Devnet named account (ignored when --bootstrap or --miner-seed-hex is set)")
-    ap.add_argument("--miner-seed-hex", default="", help="64-char hex ML-DSA-65 miner seed for sovereign testnet/mainnet mining")
-    ap.add_argument("--bootstrap", action="store_true", help="Enable 0-NOE free-entry micro-PoW commit (auto-switches to NOE bond after minting)")
+    ap.add_argument("--miner", default="", help="Devnet named account (default PyTorchMiner on devnet; ignored on testnet/mainnet)")
+    ap.add_argument("--miner-seed-hex", default="", help="Optional 64-char hex ML-DSA-65 miner seed (defaults to local node persisted identity on testnet/mainnet)")
+    ap.add_argument("--bootstrap", action="store_true", help="Enable 0-NOE free-entry micro-PoW commit (auto-enabled on testnet/mainnet)")
     ap.add_argument("--train", default="WHITEPAPER.md,README.md", help="Comma-separated off-chain corpora")
     ap.add_argument("--rounds", type=int, default=3, help="Number of autonomous RSI epochs to run")
     ap.add_argument("--max-train-bytes", type=int, default=14000, help="Max off-chain bytes per SGD round for fast pure-Python runs")
     ap.add_argument("--min-val-gain", type=float, default=0.02, help="Minimum held-out bpb gain before risking NOE bond")
-    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet/testnet blocks automatically")
+    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
     args = ap.parse_args()
 
     base_url = args.node.rstrip("/")
+    init_st = sdk.http_json("GET", f"{base_url}/api/status")
+    identity = sdk.resolve_miner_identity(base_url, init_st, args.miner, args.miner_seed_hex, args.bootstrap)
+
     corpus = bytearray()
     for path in [p.strip() for p in args.train.split(",") if p.strip()]:
         with open(path, "rb") as f:
@@ -516,18 +519,16 @@ def main():
     train_bytes = window[:-val_len]
     val_bytes = window[-val_len:]
 
-    init_st = sdk.http_json("GET", f"{base_url}/api/status")
-    use_sovereign_seed = bool(args.bootstrap or args.miner_seed_hex or init_st.get("zero_premine"))
-    miner_seed_hex = args.miner_seed_hex.strip()
-    if use_sovereign_seed and not miner_seed_hex:
-        miner_seed_hex = secrets.token_bytes(32).hex()
-    miner_address = ""
-    agent_label = args.miner if not use_sovereign_seed else f"sovereign:{miner_seed_hex[:10]}..."
-
-    start_bal = 0.0 if use_sovereign_seed else get_account_balance(base_url, args.miner)
-    print(f"=== Noegesis Autonomous RSI Agent [{agent_label}] | Network: {init_st.get('network','devnet')} ({init_st.get('network_id','')}) | Starting Balance: {start_bal:.4f} NOE ===")
-    if use_sovereign_seed:
-        print(f"    Mode: Zero-Premine / Sovereign Seed (0-NOE free-entry micro-PoW -> auto-switch to NOE bond once minted)")
+    start_bal = sdk.get_balance(
+        base_url,
+        address_hex=identity.get("address_hex", ""),
+        account_name=identity.get("miner_name", ""),
+    )
+    print(f"=== Noegesis Autonomous RSI Agent [{identity['label']}] | Network: {init_st.get('network','devnet')} ({init_st.get('network_id','')}) | Starting Balance: {start_bal:.4f} NOE ===")
+    if identity["kind"] in ("node_identity", "seed"):
+        print("    Mode: Zero-Premine / Persisted Identity (0-NOE free-entry micro-PoW -> auto-switch to NOE bond once minted)")
+    if init_st.get("isolated"):
+        print(f"[WARNING] {init_st.get('sync_warning')}", file=sys.stderr)
     print(f"    Local split: train={len(train_bytes)} B | local-val={len(val_bytes)} B (post-cutoff exam remains unseen!)")
 
     for r in range(1, args.rounds + 1):
@@ -535,12 +536,10 @@ def main():
         st = sdk.http_json("GET", f"{base_url}/api/status")
         if args.auto_advance and st["height"] >= st["h_commit"]:
             rem = st["h_final"] - st["height"]
-            if rem > 0:
-                sdk.http_json("POST", f"{base_url}/api/block/produce", {"count": rem})
+            if sdk.maybe_auto_advance(base_url, st, args.auto_advance, rem):
                 st = sdk.http_json("GET", f"{base_url}/api/status")
 
-        with urllib.request.urlopen(f"{base_url}/api/brain/download", timeout=15) as resp:
-            inc_noe = resp.read()
+        inc_noe = sdk.http_bytes(f"{base_url}/api/brain/download")
         inc_name, _, inc_tensors = sdk.decode_brain_noe(inc_noe)
         print(f"\n[RSI Round {r}/{args.rounds}] Epoch {st['epoch']} | Inspected Incumbent Gen #{st['generation']} {inc_name} ({st['baseline_bits_per_byte']:.3f} bpb, {len(inc_tensors)} tensors)")
 
@@ -559,54 +558,33 @@ def main():
 
         # Stage 1: Blind commit before H_commit (auto-select 0-NOE free slot vs standard NOE bond)
         nonce_hex = secrets.token_bytes(32).hex()
-        if use_sovereign_seed:
-            bal_before = get_account_balance(base_url, args.miner, miner_address) if miner_address else 0.0
-            if bal_before < 101.0:
-                bc = sdk.http_json("POST", f"{base_url}/api/miner/bootstrap_commit", {
-                    "miner_seed_hex": miner_seed_hex,
-                    "arch_hash": arch_hash,
-                    "weight_root": weight_root,
-                    "nonce_hex": nonce_hex,
-                })
-                miner_address = bc["miner_address"]
-                print(f"    [Free-Entry Micro-PoW] Admitted {bc['miner_short']} with 0 NOE ({bc['difficulty_bits']}-bit ticket, PowNonce={bc['pow_nonce']})")
-            else:
-                sdk.http_json("POST", f"{base_url}/api/miner/commit", {
-                    "miner_seed_hex": miner_seed_hex,
-                    "arch_hash": arch_hash,
-                    "weight_root": weight_root,
-                    "nonce_hex": nonce_hex,
-                })
-                print(f"    [NOE-Bonded Commit] Auto-switched to standard 100 NOE bond (balance={bal_before:.2f} NOE, zero PoW!)")
+        c_res, mode_used = sdk.submit_commit(base_url, st, identity, arch_hash, weight_root, nonce_hex)
+        if mode_used == "bootstrap_commit":
+            print(f"    [Free-Entry Micro-PoW] Admitted {c_res.get('miner_short')} with 0 NOE ({c_res.get('difficulty_bits')}-bit ticket, PowNonce={c_res.get('pow_nonce')})")
         else:
-            sdk.http_json("POST", f"{base_url}/api/miner/commit", {
-                "miner": args.miner,
-                "arch_hash": arch_hash,
-                "weight_root": weight_root,
-                "nonce_hex": nonce_hex,
-            })
+            print(f"    [NOE-Bonded Commit] Admitted (tx={c_res['tx_id'][:16]}...)")
 
-        if args.auto_advance:
-            sdk.http_json("POST", f"{base_url}/api/block/produce", {"count": st["h_exam"] - st["height"]})
+        sdk.maybe_auto_advance(base_url, st, args.auto_advance, st["h_exam"] - st["height"])
 
-        # Stage 3: Reveal on unseen post-cutoff reality exam
-        reveal_payload = {
-            "brain_base64": base64.b64encode(noe_bytes).decode("ascii"),
-            "nonce_hex": nonce_hex,
-        }
-        if use_sovereign_seed:
-            reveal_payload["miner_seed_hex"] = miner_seed_hex
-        else:
-            reveal_payload["miner"] = args.miner
-        rev = sdk.http_json("POST", f"{base_url}/api/miner/reveal", reveal_payload)
+        # Stage 3: Check H_exam availability before Reveal
+        exam = sdk.http_json("GET", f"{base_url}/api/exam/current")
+        if not exam.get("available"):
+            print(f"    [Awaiting H_exam] Commitment queued for Epoch {st['epoch']} (height #{st['h_exam']}). Re-run on devnet with --auto-advance or wait for BFT peers.")
+            break
+
+        rev = sdk.submit_reveal(base_url, identity, noe_bytes, nonce_hex)
 
         if args.auto_advance:
             st2 = sdk.http_json("GET", f"{base_url}/api/status")
-            sdk.http_json("POST", f"{base_url}/api/block/produce", {"count": st2["h_final"] - st2["height"]})
+            sdk.maybe_auto_advance(base_url, st2, args.auto_advance, st2["h_final"] - st2["height"])
 
         st_after = sdk.http_json("GET", f"{base_url}/api/status")
         stor = sdk.http_json("GET", f"{base_url}/api/storage/stats")
-        bal_now = get_account_balance(base_url, args.miner, miner_address)
+        bal_now = sdk.get_balance(
+            base_url,
+            address_hex=identity.get("address_hex", ""),
+            account_name=identity.get("miner_name", ""),
+        )
         print(f"    [On-Chain Verdict] Unseen Exam={rev['bits_per_byte']:.3f} bpb | Active Gen #{st_after['generation']} {st_after['baseline_name']} ({st_after['baseline_bits_per_byte']:.3f} bpb)")
         print(f"    [Economics & Storage] Agent Balance={bal_now:.4f} NOE (+{bal_now - start_bal:.4f}) | Circulating={st_after['circulating_noe']:.2f} NOE | CAS DedupSaved={stor['cumulative_dedup_bytes']/1024:.0f} KiB | GC Reclaimed={stor['cumulative_gc_chunks']} chunks")
 
@@ -614,6 +592,14 @@ def main():
     lineage = sdk.http_json("GET", f"{base_url}/api/brain/lineage")
     for g in lineage:
         print(f"  Gen #{g['generation']} (Ep {g['epoch']}): {g['name']:<36} | {g['bits_per_byte']:.3f} bpb | {g['memory_kib']:5.1f} KiB | +{g['minted_noe']:.2f} NOE")
+
+
+def main():
+    try:
+        run_cli()
+    except (sdk.NoegesisAPIError, FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

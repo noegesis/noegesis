@@ -72,22 +72,53 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		t.Fatalf("SynapsePulse leaked local host paths: identity=%q dataDir=%q", pulse.Status.IdentityFile, pulse.Status.DataDir)
 	}
 
-	// 3. P0-2: testnet rejects devnet-only /api/miner/train_epoch cleanly (never "unknown miner account: Alice").
-	trainReq, err := http.Post(srv.URL+"/api/miner/train_epoch", "application/json", bytes.NewBufferString(`{"miner":"Alice","arch":"unigram"}`))
+	// 3. P0-2: testnet MUST forbid ALL devnet-only endpoints with HTTP 403 Forbidden.
+	devnetOnlyChecks := []struct {
+		path string
+		body string
+	}{
+		{"/api/block/produce", `{"count":1}`},
+		{"/api/miner/train_epoch", `{"miner":"Alice","arch":"unigram"}`},
+		{"/api/tx/transfer", `{"from":"Alice","to":"VerifierBob","amount_noe":1}`},
+		{"/api/bounties/create", `{"sponsor":"VerifierBob","title":"x","mode":"compression","reward_noe":10,"exam_text":"hello"}`},
+		{"/api/bounties/settle", `{"id":1}`},
+		{"/api/validator/stake", `{"account":"Alice","amount_noe":100}`},
+		{"/api/validator/unstake", `{"account":"Alice","amount_noe":100}`},
+	}
+	for _, tc := range devnetOnlyChecks {
+		resp, err := http.Post(srv.URL+tc.path, "application/json", bytes.NewBufferString(tc.body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", tc.path, err)
+		}
+		var errBody map[string]string
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected HTTP 403 on testnet POST %s, got %d (%v)", tc.path, resp.StatusCode, errBody)
+		}
+		if !strings.Contains(errBody["error"], "devnet") {
+			t.Fatalf("expected clear devnet-only reason on %s, got %q", tc.path, errBody["error"])
+		}
+	}
+
+	// 3b. P0-1: bootstrap_commit without miner_seed_hex signs directly with local node persisted ML-DSA-65 identity.
+	bcBody, _ := json.Marshal(map[string]any{
+		"arch_hash":   strings.Repeat("11", 32),
+		"weight_root": strings.Repeat("22", 32),
+		"nonce_hex":   strings.Repeat("33", 32),
+	})
+	bcResp, err := http.Post(srv.URL+"/api/miner/bootstrap_commit", "application/json", bytes.NewReader(bcBody))
 	if err != nil {
-		t.Fatalf("POST /api/miner/train_epoch: %v", err)
+		t.Fatalf("POST /api/miner/bootstrap_commit: %v", err)
 	}
-	defer trainReq.Body.Close()
-	if trainReq.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 on testnet train_epoch, got %d", trainReq.StatusCode)
+	var bcOut map[string]any
+	_ = json.NewDecoder(bcResp.Body).Decode(&bcOut)
+	bcResp.Body.Close()
+	if bcResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on node-identity bootstrap_commit, got %d (%+v)", bcResp.StatusCode, bcOut)
 	}
-	var trainErr map[string]string
-	_ = json.NewDecoder(trainReq.Body).Decode(&trainErr)
-	if strings.Contains(trainErr["error"], "unknown miner account") {
-		t.Fatalf("expected clear devnet-only guidance, got %q", trainErr["error"])
-	}
-	if !strings.Contains(trainErr["error"], "devnet-only") {
-		t.Fatalf("expected devnet-only explanation, got %q", trainErr["error"])
+	if bcOut["miner_address"] != firstHex || bcOut["miner_short"] != firstAddr {
+		t.Fatalf("expected bootstrap_commit to sign with node identity %s (%s), got %+v", firstAddr, firstHex, bcOut)
 	}
 
 	// /api/accounts displays LocalNode ML-DSA-65 identity while n1.Accounts remains strictly empty.

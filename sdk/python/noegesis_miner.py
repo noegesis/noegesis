@@ -24,8 +24,10 @@ import math
 import os
 import secrets
 import struct
+import sys
+import urllib.error
 import urllib.request
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 SCALE = 65536
 MIN_I32 = -(1 << 31)
@@ -216,85 +218,331 @@ def train_python_kn_bigram(train_bytes: bytes, discount: float = 0.75) -> Tuple[
     return prog, tensors
 
 
+class NoegesisAPIError(RuntimeError):
+    """Readable error surfaced when a Noegesis node is unreachable or returns HTTP 4xx/5xx."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None, url: str = ""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.url = url
+
+
+def _format_connection_hint(url: str, reason) -> str:
+    return (
+        f"Cannot connect to Noegesis node at {url} ({reason}).\n"
+        "Please start a Noegesis node first, for example:\n"
+        "  # Local interactive sandbox (single-node, works immediately with 0 peers):\n"
+        "  ./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet\n"
+        "  # Or zero-premine testnet (syncs from peers):\n"
+        "  ./noegesis-node -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers <seed_host:9090>"
+    )
+
+
+def _extract_http_error_detail(raw_body: str) -> str:
+    raw_body = raw_body.strip()
+    if not raw_body:
+        return "(empty response body)"
+    try:
+        parsed = json.loads(raw_body)
+        if isinstance(parsed, dict):
+            err_val = parsed.get("error")
+            if isinstance(err_val, str) and err_val:
+                return err_val
+            if isinstance(err_val, dict) and err_val.get("message"):
+                return str(err_val["message"])
+    except Exception:
+        pass
+    return raw_body[:400]
+
+
 def http_json(method: str, url: str, payload=None):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(
         url, data=data, method=method, headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = ""
+        try:
+            raw = e.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        detail = _extract_http_error_detail(raw)
+        raise NoegesisAPIError(
+            f"HTTP {e.code} on {method} {url}: {detail}",
+            status_code=e.code,
+            url=url,
+        ) from None
+    except urllib.error.URLError as e:
+        raise NoegesisAPIError(_format_connection_hint(url, e.reason), url=url) from None
+    except OSError as e:
+        raise NoegesisAPIError(_format_connection_hint(url, e), url=url) from None
 
 
-def main():
-    ap = argparse.ArgumentParser(description="Noegesis External Python Miner SDK")
-    ap.add_argument("--node", default="http://127.0.0.1:8090", help="Noegesis node HTTP URL")
-    ap.add_argument("--miner", default="PyTorchMiner", help="Miner account name")
-    ap.add_argument("--train", default="WHITEPAPER.md", help="Local off-chain training corpus file")
-    ap.add_argument("--name", default="PythonSDK-KneserNey-Bigram", help="Submitted brain name")
-    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically")
-    args = ap.parse_args()
+def http_bytes(url: str, timeout: int = 15) -> bytes:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        raw = ""
+        try:
+            raw = e.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        detail = _extract_http_error_detail(raw)
+        raise NoegesisAPIError(
+            f"HTTP {e.code} on GET {url}: {detail}",
+            status_code=e.code,
+            url=url,
+        ) from None
+    except urllib.error.URLError as e:
+        raise NoegesisAPIError(_format_connection_hint(url, e.reason), url=url) from None
+    except OSError as e:
+        raise NoegesisAPIError(_format_connection_hint(url, e), url=url) from None
 
-    base = args.node.rstrip("/")
 
-    # 1. Inspect live network & download current global open-source baseline .noe
-    status = http_json("GET", f"{base}/api/status")
-    print(f"[1/6] Connected to {base} | Epoch {status['epoch']} | Active Baseline: {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)")
+def get_balance(base_url: str, address_hex: str = "", account_name: str = "") -> float:
+    if address_hex:
+        res = http_json("GET", f"{base_url}/api/balance?address={address_hex}")
+        return float(res.get("liquid_noe", res.get("balance_noe", 0.0)))
+    if account_name:
+        accs = http_json("GET", f"{base_url}/api/accounts")
+        for a in accs:
+            if a.get("name") == account_name:
+                return float(a.get("balance_noe", 0.0))
+    return 0.0
 
-    with urllib.request.urlopen(f"{base}/api/brain/download", timeout=15) as resp:
-        incumbent_noe = resp.read()
-    print(f"[2/6] Downloaded current open-source baseline weights ({len(incumbent_noe)} bytes .noe)")
 
-    # 2. Train off-chain in Python (any PyTorch/JAX/CUDA code plugs in right here!)
-    with open(args.train, "rb") as f:
-        corpus = f.read()
-    prog, tensors = train_python_kn_bigram(corpus)
-    noe_bytes, arch_hash, weight_root = encode_brain_noe(args.name, prog, tensors)
-    print(f"[3/6] Trained & quantized {args.name} ({len(noe_bytes)/1024:.1f} KiB .noe) | ArchHash={arch_hash[:16]}... WeightRoot={weight_root[:16]}...")
+def resolve_miner_identity(
+    base_url: str,
+    status: Dict,
+    miner_name: str = "",
+    miner_seed_hex: str = "",
+    force_bootstrap: bool = False,
+) -> Dict:
+    """
+    Determines the canonical signing & commit mode strictly from the node's live
+    network spec (/api/status):
+      - devnet (zero_premine=False): uses named devnet account unless --bootstrap / --miner-seed-hex is set.
+      - testnet / mainnet (zero_premine=True): NEVER uses devnet demo accounts (Alice/PyTorchMiner);
+        signs with explicit --miner-seed-hex or the node's own persisted 0600 ML-DSA-65 identity
+        (node-identity.json), automatically selecting /api/miner/bootstrap_commit (0-NOE free slot)
+        when balance < 101 NOE and /api/miner/commit (100 NOE bond) once funded.
+    """
+    zero_premine = bool(status.get("zero_premine"))
+    seed_hex = (miner_seed_hex or "").strip()
 
-    # Ensure we are in Commit window if --auto-advance
-    if args.auto_advance and status["height"] >= status["h_commit"]:
-        rem = status["h_final"] - status["height"]
-        if rem > 0:
-            http_json("POST", f"{base}/api/block/produce", {"count": rem})
-            status = http_json("GET", f"{base}/api/status")
+    if seed_hex:
+        return {
+            "kind": "seed",
+            "miner_seed_hex": seed_hex,
+            "use_node_identity": False,
+            "miner_name": "",
+            "address_hex": "",
+            "label": f"sovereign:{seed_hex[:10]}...",
+            "force_bootstrap": bool(force_bootstrap),
+            "zero_premine": zero_premine,
+        }
 
-    # 3. Anchor blind commitment BEFORE H_commit (zero weights exposed!)
-    nonce_hex = secrets.token_bytes(32).hex()
-    c_res = http_json("POST", f"{base}/api/miner/commit", {
-        "miner": args.miner,
+    if zero_premine or force_bootstrap:
+        addr_short = status.get("node_address") or "local-node"
+        addr_hex = status.get("node_address_hex") or ""
+        return {
+            "kind": "node_identity",
+            "miner_seed_hex": "",
+            "use_node_identity": True,
+            "miner_name": "",
+            "address_hex": addr_hex,
+            "label": f"node:{addr_short}",
+            "force_bootstrap": bool(force_bootstrap or zero_premine),
+            "zero_premine": zero_premine,
+        }
+
+    name = (miner_name or "PyTorchMiner").strip()
+    return {
+        "kind": "devnet_account",
+        "miner_seed_hex": "",
+        "use_node_identity": False,
+        "miner_name": name,
+        "address_hex": "",
+        "label": name,
+        "force_bootstrap": False,
+        "zero_premine": False,
+    }
+
+
+def submit_commit(
+    base_url: str,
+    status: Dict,
+    identity: Dict,
+    arch_hash: str,
+    weight_root: str,
+    nonce_hex: str,
+) -> Tuple[Dict, str]:
+    """Submits a blind commitment via /api/miner/bootstrap_commit or /api/miner/commit."""
+    kind = identity["kind"]
+    if kind in ("node_identity", "seed"):
+        bal = get_balance(base_url, address_hex=identity.get("address_hex", "")) if identity.get("address_hex") else 0.0
+        use_bootstrap = identity.get("force_bootstrap") or bal < 101.0
+        payload = {
+            "arch_hash": arch_hash,
+            "weight_root": weight_root,
+            "nonce_hex": nonce_hex,
+        }
+        if kind == "seed":
+            payload["miner_seed_hex"] = identity["miner_seed_hex"]
+        else:
+            payload["use_node_identity"] = True
+
+        if use_bootstrap:
+            res = http_json("POST", f"{base_url}/api/miner/bootstrap_commit", payload)
+            if res.get("miner_address"):
+                identity["address_hex"] = res["miner_address"]
+            return res, "bootstrap_commit"
+        res = http_json("POST", f"{base_url}/api/miner/commit", payload)
+        if res.get("miner_address"):
+            identity["address_hex"] = res["miner_address"]
+        return res, "commit"
+
+    res = http_json("POST", f"{base_url}/api/miner/commit", {
+        "miner": identity["miner_name"],
         "arch_hash": arch_hash,
         "weight_root": weight_root,
         "nonce_hex": nonce_hex,
     })
-    print(f"[4/6] Blind commitment anchored in Epoch {status['epoch']} (tx={c_res['tx_id'][:16]}...)")
+    return res, "commit"
 
-    if args.auto_advance:
-        to_exam = status["h_exam"] - status["height"]
-        if to_exam > 0:
-            http_json("POST", f"{base}/api/block/produce", {"count": to_exam})
+
+def submit_reveal(
+    base_url: str,
+    identity: Dict,
+    noe_bytes: bytes,
+    nonce_hex: str,
+) -> Dict:
+    payload = {
+        "brain_base64": base64.b64encode(noe_bytes).decode("ascii"),
+        "nonce_hex": nonce_hex,
+    }
+    if identity["kind"] == "seed":
+        payload["miner_seed_hex"] = identity["miner_seed_hex"]
+    elif identity["kind"] == "node_identity":
+        payload["use_node_identity"] = True
+    else:
+        payload["miner"] = identity["miner_name"]
+    return http_json("POST", f"{base_url}/api/miner/reveal", payload)
+
+
+def maybe_auto_advance(base_url: str, status: Dict, auto_advance: bool, count: int) -> bool:
+    """Advances blocks ONLY on -network devnet; refuses cleanly on testnet/mainnet."""
+    if not auto_advance or count <= 0:
+        return False
+    if status.get("network") != "devnet":
+        print(
+            f"[INFO] --auto-advance is devnet-only and ignored on {status.get('network')} "
+            "(blocks advance strictly via BFT consensus).",
+            file=sys.stderr,
+        )
+        return False
+    http_json("POST", f"{base_url}/api/block/produce", {"count": count})
+    return True
+
+
+def inspect_noe_file(path: str) -> Tuple[str, bytes, str, str]:
+    """Reads any canonical .noe file (SPEC-001 or SPEC-002) and computes (name, raw, arch_hash, weight_root)."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    name, prog_bytes, tensors = decode_brain_noe(raw)
+    _, arch_hash, weight_root = encode_brain_noe(name, prog_bytes, tensors)
+    return name, raw, arch_hash, weight_root
+
+
+def run_cli():
+    ap = argparse.ArgumentParser(description="Noegesis External Python Miner SDK")
+    ap.add_argument("--node", default="http://127.0.0.1:8090", help="Noegesis node HTTP URL")
+    ap.add_argument("--miner", default="", help="Devnet account name (default PyTorchMiner on devnet; ignored on testnet/mainnet where local node identity is used)")
+    ap.add_argument("--miner-seed-hex", default="", help="Optional 64-hex ML-DSA-65 seed (defaults to local node persisted identity on testnet/mainnet)")
+    ap.add_argument("--bootstrap", action="store_true", help="Use SPEC-003 0-NOE micro-PoW free slot (auto-enabled on testnet/mainnet when balance < 101 NOE)")
+    ap.add_argument("--train", default="WHITEPAPER.md", help="Local off-chain training corpus file (ignored when --submit-brain is set)")
+    ap.add_argument("--submit-brain", default="", help="Optional path to an already compiled .noe binary to submit directly (skip built-in training)")
+    ap.add_argument("--name", default="PythonSDK-KneserNey-Bigram", help="Submitted brain name")
+    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
+    args = ap.parse_args()
+
+    base = args.node.rstrip("/")
+
+    # 1. Inspect live network & resolve network-appropriate identity/commit mode
+    status = http_json("GET", f"{base}/api/status")
+    identity = resolve_miner_identity(base, status, args.miner, args.miner_seed_hex, args.bootstrap)
+    print(
+        f"[1/6] Connected to {base} | Network: {status.get('network','devnet')} | Epoch {status['epoch']} "
+        f"| Identity: {identity['label']} | Active Baseline: {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)"
+    )
+    if status.get("isolated"):
+        print(f"[WARNING] {status.get('sync_warning')}", file=sys.stderr)
+
+    # 2. Download baseline or inspect pre-compiled .noe
+    if args.submit_brain:
+        brain_name, noe_bytes, arch_hash, weight_root = inspect_noe_file(args.submit_brain)
+        print(f"[2/6] Loaded pre-compiled .noe binary: {args.submit_brain} ({brain_name}, {len(noe_bytes)/1024:.1f} KiB)")
+        print(f"[3/6] Verified hashes | ArchHash={arch_hash[:16]}... WeightRoot={weight_root[:16]}...")
+    else:
+        incumbent_noe = http_bytes(f"{base}/api/brain/download")
+        print(f"[2/6] Downloaded current open-source baseline weights ({len(incumbent_noe)} bytes .noe)")
+
+        with open(args.train, "rb") as f:
+            corpus = f.read()
+        prog, tensors = train_python_kn_bigram(corpus)
+        noe_bytes, arch_hash, weight_root = encode_brain_noe(args.name, prog, tensors)
+        print(f"[3/6] Trained & quantized {args.name} ({len(noe_bytes)/1024:.1f} KiB .noe) | ArchHash={arch_hash[:16]}... WeightRoot={weight_root[:16]}...")
+
+    # Ensure we are in Commit window if --auto-advance (devnet-only)
+    if args.auto_advance and status["height"] >= status["h_commit"]:
+        rem = status["h_final"] - status["height"]
+        if maybe_auto_advance(base, status, args.auto_advance, rem):
+            status = http_json("GET", f"{base}/api/status")
+
+    # 3. Anchor blind commitment BEFORE H_commit (auto-uses bootstrap_commit on zero-premine testnet/mainnet)
+    nonce_hex = secrets.token_bytes(32).hex()
+    c_res, mode_used = submit_commit(base, status, identity, arch_hash, weight_root, nonce_hex)
+    if mode_used == "bootstrap_commit":
+        print(
+            f"[4/6] Zero-NOE Free-Slot Commitment anchored in Epoch {status['epoch']} "
+            f"(miner={c_res.get('miner_short')}, {c_res.get('difficulty_bits')}-bit micro-PoW, tx={c_res['tx_id'][:16]}...)"
+        )
+    else:
+        print(f"[4/6] Blind commitment anchored in Epoch {status['epoch']} (tx={c_res['tx_id'][:16]}...)")
+
+    maybe_auto_advance(base, status, args.auto_advance, status["h_exam"] - status["height"])
 
     # 4. Verify post-cutoff exam exists after H_exam
     exam = http_json("GET", f"{base}/api/exam/current")
     if not exam.get("available"):
-        print("Waiting for H_exam (re-run with --auto-advance on local devnet).")
+        print(
+            f"[5/6] Commitment queued for Epoch {status['epoch']} (nonce={nonce_hex}). "
+            f"Waiting for H_exam (height #{status['h_exam']}); on local devnet re-run with --auto-advance."
+        )
         return
     print(f"[5/6] Post-cutoff unseen exam live! FullHash={exam['full_hash'][:16]}...")
 
     # 5. Upload compiled .noe binary to Reveal window
-    r_res = http_json("POST", f"{base}/api/miner/reveal", {
-        "miner": args.miner,
-        "brain_base64": base64.b64encode(noe_bytes).decode("ascii"),
-        "nonce_hex": nonce_hex,
-    })
+    r_res = submit_reveal(base, identity, noe_bytes, nonce_hex)
     print(f"[6/6] Revealed .noe binary! Verified SPEC-001 Loss_int64={r_res['full_loss_int64']} ({r_res['bits_per_byte']:.3f} bpb)")
 
     if args.auto_advance:
         st2 = http_json("GET", f"{base}/api/status")
-        to_final = st2["h_final"] - st2["height"]
-        if to_final > 0:
-            http_json("POST", f"{base}/api/block/produce", {"count": to_final})
-        st_final = http_json("GET", f"{base}/api/status")
-        print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+        if maybe_auto_advance(base, st2, args.auto_advance, st2["h_final"] - st2["height"]):
+            st_final = http_json("GET", f"{base}/api/status")
+            print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+
+
+def main():
+    try:
+        run_cli()
+    except (NoegesisAPIError, FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

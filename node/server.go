@@ -167,6 +167,14 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]string{"error": err.Error()})
 }
 
+func (n *DevnetNode) requireDevnetOnly(w http.ResponseWriter, endpoint string) bool {
+	if n.Network.Mode != NetworkDevnet {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("%s is restricted to -network devnet (current network: %s); on zero-premine networks blocks finalize strictly via BFT consensus and transactions require real ML-DSA-65 keys", endpoint, n.Network.Mode))
+		return false
+	}
+	return true
+}
+
 func noetsToNOE(noets uint64) float64 {
 	return float64(noets) / float64(protocol.NoetsPerNOE)
 }
@@ -409,6 +417,9 @@ func (n *DevnetNode) handleBountiesList(w http.ResponseWriter, _ *http.Request) 
 }
 
 func (n *DevnetNode) handleBountyCreate(w http.ResponseWriter, r *http.Request) {
+	if !n.requireDevnetOnly(w, "POST /api/bounties/create") {
+		return
+	}
 	var req struct {
 		Sponsor          string  `json:"sponsor"`
 		Title            string  `json:"title"`
@@ -444,6 +455,9 @@ func (n *DevnetNode) handleBountyCreate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (n *DevnetNode) handleBountySettle(w http.ResponseWriter, r *http.Request) {
+	if !n.requireDevnetOnly(w, "POST /api/bounties/settle") {
+		return
+	}
 	var req struct {
 		ID uint64 `json:"id"`
 	}
@@ -774,11 +788,12 @@ func decodeHash32(hexStr string) (ncrypto.Hash, error) {
 // handleMinerCommit accepts a blind commitment from any external miner (Python/PyTorch/Go/Rust).
 func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Miner        string `json:"miner"`
-		MinerSeedHex string `json:"miner_seed_hex"`
-		ArchHash     string `json:"arch_hash"`
-		WeightRoot   string `json:"weight_root"`
-		NonceHex     string `json:"nonce_hex"`
+		Miner           string `json:"miner"`
+		MinerSeedHex    string `json:"miner_seed_hex"`
+		UseNodeIdentity bool   `json:"use_node_identity"`
+		ArchHash        string `json:"arch_hash"`
+		WeightRoot      string `json:"weight_root"`
+		NonceHex        string `json:"nonce_hex"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -800,7 +815,11 @@ func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var txID ncrypto.Hash
+	var (
+		txID       ncrypto.Hash
+		minerAddr  string
+		minerShort string
+	)
 	if req.MinerSeedHex != "" {
 		seed, err := decodeHash32(req.MinerSeedHex)
 		if err != nil {
@@ -817,6 +836,24 @@ func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		minerAddr = kp.Address.Hex()
+		minerShort = kp.Address.Short()
+	} else if req.UseNodeIdentity || (req.Miner == "" && n.Network.ZeroPremine) {
+		if n.Identity == nil || n.Identity.LatticeKey == nil {
+			writeErr(w, http.StatusBadRequest, errors.New("local node ML-DSA-65 identity unavailable"))
+			return
+		}
+		kp := n.Identity.LatticeKey
+		txID, err = n.SubmitExternalCommitWithKey(kp, archHash, weightRoot, nonceHash)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		minerAddr = kp.Address.Hex()
+		minerShort = kp.Address.Short()
+	} else if n.Network.ZeroPremine {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("devnet named account %q does not exist on zero-premine %s; omit miner (or set use_node_identity=true) to sign with this node's ML-DSA-65 identity, or use POST /api/miner/bootstrap_commit for 0-NOE free slots", req.Miner, n.Network.Mode))
+		return
 	} else {
 		if req.Miner == "" {
 			req.Miner = "PyTorchMiner"
@@ -826,33 +863,53 @@ func (n *DevnetNode) handleMinerCommit(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if kp, ok := n.Accounts[req.Miner]; ok {
+			minerAddr = kp.Address.Hex()
+			minerShort = kp.Address.Short()
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"tx_id":         txID.Hex(),
+		"miner_address": minerAddr,
+		"miner_short":   minerShort,
+	})
 }
 
 // handleMinerBootstrapCommit admits a zero-NOE-bond CPU micro-PoW commitment
-// during the zero-premine Genesis bootstrap window (CirculatingSupply < 1,000 NOE).
+// (SPEC-003 permanent 8 free slots per epoch). When miner_seed_hex is omitted,
+// it signs directly with this node's persisted ML-DSA-65 identity so minted NOE
+// accrues to <data-dir>/node-identity.json without exposing private keys over HTTP.
 func (n *DevnetNode) handleMinerBootstrapCommit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		MinerSeedHex string  `json:"miner_seed_hex"`
-		ArchHash     string  `json:"arch_hash"`
-		WeightRoot   string  `json:"weight_root"`
-		NonceHex     string  `json:"nonce_hex"`
-		PowNonce     *uint64 `json:"pow_nonce"`
+		MinerSeedHex    string  `json:"miner_seed_hex"`
+		UseNodeIdentity bool    `json:"use_node_identity"`
+		ArchHash        string  `json:"arch_hash"`
+		WeightRoot      string  `json:"weight_root"`
+		NonceHex        string  `json:"nonce_hex"`
+		PowNonce        *uint64 `json:"pow_nonce"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	seed, err := decodeHash32(req.MinerSeedHex)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
-		return
-	}
-	kp, err := ncrypto.KeyPairFromSeed(seed)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+	var kp *ncrypto.KeyPair
+	if req.MinerSeedHex != "" {
+		seed, err := decodeHash32(req.MinerSeedHex)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("miner_seed_hex: %w", err))
+			return
+		}
+		kp, err = ncrypto.KeyPairFromSeed(seed)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	} else {
+		if n.Identity == nil || n.Identity.LatticeKey == nil {
+			writeErr(w, http.StatusBadRequest, errors.New("miner_seed_hex omitted and local node identity unavailable"))
+			return
+		}
+		kp = n.Identity.LatticeKey
 	}
 	archHash, err := decodeHash32(req.ArchHash)
 	if err != nil {
@@ -889,10 +946,11 @@ func (n *DevnetNode) handleMinerBootstrapCommit(w http.ResponseWriter, r *http.R
 // handleMinerReveal accepts an externally trained .noe brain binary (base64) + nonce.
 func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Miner        string `json:"miner"`
-		MinerSeedHex string `json:"miner_seed_hex"`
-		BrainBase64  string `json:"brain_base64"`
-		NonceHex     string `json:"nonce_hex"`
+		Miner           string `json:"miner"`
+		MinerSeedHex    string `json:"miner_seed_hex"`
+		UseNodeIdentity bool   `json:"use_node_identity"`
+		BrainBase64     string `json:"brain_base64"`
+		NonceHex        string `json:"nonce_hex"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -912,6 +970,8 @@ func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 	var (
 		txID         ncrypto.Hash
 		cLoss, fLoss int64
+		minerAddr    string
+		minerShort   string
 	)
 	if req.MinerSeedHex != "" {
 		seed, err := decodeHash32(req.MinerSeedHex)
@@ -929,6 +989,24 @@ func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		minerAddr = kp.Address.Hex()
+		minerShort = kp.Address.Short()
+	} else if req.UseNodeIdentity || (req.Miner == "" && n.Network.ZeroPremine) {
+		if n.Identity == nil || n.Identity.LatticeKey == nil {
+			writeErr(w, http.StatusBadRequest, errors.New("local node ML-DSA-65 identity unavailable"))
+			return
+		}
+		kp := n.Identity.LatticeKey
+		txID, cLoss, fLoss, err = n.SubmitExternalRevealWithKey(kp, brainBytes, nonceHash)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		minerAddr = kp.Address.Hex()
+		minerShort = kp.Address.Short()
+	} else if n.Network.ZeroPremine {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("devnet named account %q does not exist on zero-premine %s; omit miner (or set use_node_identity=true) to reveal with this node's ML-DSA-65 identity", req.Miner, n.Network.Mode))
+		return
 	} else {
 		if req.Miner == "" {
 			req.Miner = "PyTorchMiner"
@@ -938,9 +1016,15 @@ func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if kp, ok := n.Accounts[req.Miner]; ok {
+			minerAddr = kp.Address.Hex()
+			minerShort = kp.Address.Short()
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tx_id":             txID.Hex(),
+		"miner_address":     minerAddr,
+		"miner_short":       minerShort,
 		"canary_loss_int64": cLoss,
 		"full_loss_int64":   fLoss,
 		"bits_per_byte":     miner.MicroNatsToBitsPerByte(fLoss),
@@ -949,8 +1033,7 @@ func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 
 // handleMinerTrainEpoch runs a live off-chain training + full 7-stage epoch evolution.
 func (n *DevnetNode) handleMinerTrainEpoch(w http.ResponseWriter, r *http.Request) {
-	if n.Network.ZeroPremine {
-		writeErr(w, http.StatusBadRequest, errors.New("one-click demo training is devnet-only (zero-premine testnet/mainnet has no Alice/Carol demo accounts); submit real challenges via POST /api/miner/bootstrap_commit + /api/miner/reveal or restart with -network devnet for local sandbox demos"))
+	if !n.requireDevnetOnly(w, "POST /api/miner/train_epoch") {
 		return
 	}
 	var req struct {
@@ -1043,6 +1126,9 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (n *DevnetNode) handleProduceBlock(w http.ResponseWriter, r *http.Request) {
+	if !n.requireDevnetOnly(w, "POST /api/block/produce") {
+		return
+	}
 	var req struct {
 		Count int `json:"count"`
 	}
@@ -1064,6 +1150,9 @@ func (n *DevnetNode) handleProduceBlock(w http.ResponseWriter, r *http.Request) 
 }
 
 func (n *DevnetNode) handleTransfer(w http.ResponseWriter, r *http.Request) {
+	if !n.requireDevnetOnly(w, "POST /api/tx/transfer") {
+		return
+	}
 	var req struct {
 		From      string  `json:"from"`
 		To        string  `json:"to"`
@@ -1140,6 +1229,9 @@ func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (n *DevnetNode) handleValidatorStake(w http.ResponseWriter, r *http.Request) {
+	if !n.requireDevnetOnly(w, "POST /api/validator/stake") {
+		return
+	}
 	var req struct {
 		Account   string  `json:"account"`
 		AmountNOE float64 `json:"amount_noe"`
@@ -1170,6 +1262,9 @@ func (n *DevnetNode) handleValidatorStake(w http.ResponseWriter, r *http.Request
 }
 
 func (n *DevnetNode) handleValidatorUnstake(w http.ResponseWriter, r *http.Request) {
+	if !n.requireDevnetOnly(w, "POST /api/validator/unstake") {
+		return
+	}
 	var req struct {
 		Account   string  `json:"account"`
 		AmountNOE float64 `json:"amount_noe"`

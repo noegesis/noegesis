@@ -989,28 +989,48 @@ chmod +x "./\${BIN}" "./\${WALLET}"
       },
       evolver: {
         zh: {
-          title: "成为进化者（Evolver）— 0 币微 PoW 免费槽挑擂，击败冠军即铸币 NOE",
+          title: "成为矿工 / 进化者（Miner / Evolver）— 0 币微 PoW 免费槽挑擂，击败冠军即铸币 NOE",
           badge: "每纪元永久保留 8 个 0-NOE 免费槽",
-          desc: "无需先买币！免费拉取当前冠军 .noe 基座，用任意 PyTorch/JAX/Python 算法训练，或直接用零依赖 noegesis-import 把 HuggingFace 模型（如 Qwen2.5 / SmolLM2）编译为纯整数 SPEC-002 .noe 参与挑擂，击败即获一次性破局铸币。",
-          cmd: `# 方式 A：基于当前开源冠军做神经 SSM 开源棘轮挑战（零依赖 Python 3 / PyTorch 自动加速）
+          desc: "前置条件：先按标签 ① 启动一个本地节点（devnet 单机体验或 testnet 联机）。SDK 会按 /api/status 自动切换 devnet/testnet 路径，在 testnet 下自动使用节点本地 0600 钱包发起 0 币微 PoW 承诺（bootstrap_commit），绝不需要先买币。",
+          cmd: `# 前置：先按「① 节点」启动本地节点监听 http://127.0.0.1:8090（推荐新手先跑 -network devnet；testnet 需连上 peer 才会推进出块）
 git clone https://github.com/noegesis/noegesis.git && cd noegesis
+
+# 方式 A：基于当前开源冠军做神经 SSM 开源棘轮挑战（纯 Python 3 零依赖约 30-50s；安装 pip3 install torch 可提速 ~10-20x 至 2-4s）
+# - 在 devnet 本地体验（自动推进块并当场看到铸币）：
+python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md --auto-advance
+# - 在零预挖 testnet 上提交（自动使用节点 0600 ML-DSA-65 身份 + 0-NOE bootstrap_commit；--auto-advance 在 testnet 禁用）：
 python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md
 
-# 方式 B：直接编译任意 HuggingFace Llama/Qwen2.5 Safetensors 为纯整数 SPEC-002 .noe 并双层验真（Layer 1 + Layer 2 ExactMatch）
+# 方式 B：导入 HuggingFace 模型编译为纯整数 SPEC-002 .noe 并双层本地验真（需 Go 1.27+；Qwen2.5-0.5B 下载约 1.0 GB，编译 q8.noe 约 1.09 GB）
+pip3 install -U huggingface_hub
+hf download Qwen/Qwen2.5-0.5B --local-dir ./qwen2.5-0.5b
 go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
-go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
+go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
+
+# 方式 B 后续参赛提交：任意已编译且满足当前赛道内存上限的 .noe 文件（当前主线为 Tier 1 Desktop <= 16 MiB；Tier 2 Flagship 链上赛道待开启）
+# python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --submit-brain ./my-model.noe`
         },
         en: {
-          title: "Become an Evolver — Zero-NOE Free Slots, Beat the Frontier & Mint NOE",
+          title: "Become a Miner / Evolver — Zero-NOE Free Slots, Beat the Frontier & Mint NOE",
           badge: "8 Permanent 0-NOE Free Slots / Epoch",
-          desc: "No upfront tokens needed. Download the active champion .noe floor, train freely off-chain (PyTorch/JAX/Python) or compile any HuggingFace Qwen2.5/Llama Safetensors checkpoint via noegesis-import into pure-integer SPEC-002 .noe, and mint NOE on verified breakthroughs.",
-          cmd: `# Option A: Open-Source Ratchet Neural SSM trainer on top of active champion .noe
+          desc: "Prerequisite: start a local node first (Tab ①). The Python SDK auto-detects devnet vs testnet from /api/status and automatically signs 0-NOE micro-PoW bootstrap_commit transactions using your node's persisted 0600 ML-DSA-65 wallet.",
+          cmd: `# Prerequisite: start a local node on http://127.0.0.1:8090 first (see Tab ①; use -network devnet for instant standalone demo)
 git clone https://github.com/noegesis/noegesis.git && cd noegesis
+
+# Option A: Open-Source Ratchet Neural SSM trainer (zero-dep pure Python ~30-50s; optional 'pip3 install torch' gives ~10-20x speedup)
+# - On local devnet (auto-advances epochs & mints immediately):
+python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md --auto-advance
+# - On zero-premine testnet (auto-uses node's 0600 ML-DSA-65 identity + 0-NOE bootstrap_commit):
 python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md
 
-# Option B: Compile any HuggingFace Llama/Qwen2.5 Safetensors -> pure-integer SPEC-002 .noe & eval (L1 + L2 ExactMatch)
+# Option B: Compile HuggingFace Safetensors -> pure-integer SPEC-002 .noe & verify (requires Go 1.27+; Qwen2.5-0.5B ~1.0 GB download, ~1.09 GB q8.noe)
+pip3 install -U huggingface_hub
+hf download Qwen/Qwen2.5-0.5B --local-dir ./qwen2.5-0.5b
 go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
-go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`
+go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
+
+# Submitting a compiled .noe to compete & mint NOE (live testnet currently scores Tier 1 Desktop <= 16 MiB; Tier 2 Flagship on-chain track upcoming):
+# python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --submit-brain ./my-model.noe`
         }
       },
       cortex: {
