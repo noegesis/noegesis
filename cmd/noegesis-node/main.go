@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/node"
@@ -95,12 +96,74 @@ func runCheckUpdate(args []string) int {
 	return 0
 }
 
+func runGenesisCeremony(args []string) int {
+	fs := flag.NewFlagSet("genesis", flag.ContinueOnError)
+	network := fs.String("network", node.NetworkTestnet, "Zero-premine network: testnet or mainnet")
+	anchor := fs.String("anchor", "", "Public external anchor proving zero pre-mining (e.g. latest Bitcoin block hash + headline)")
+	ts := fs.Int64("unix", time.Now().Unix(), "Agreed launch Unix timestamp")
+	outPath := fs.String("out", "", "Optional file path to write genesis.json (prints to stdout if empty)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	spec, err := node.BuildFairLaunchGenesis(*network, *anchor, *ts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "genesis ceremony error: %v\n", err)
+		fmt.Fprintln(os.Stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-out genesis.json]")
+		return 2
+	}
+	raw, _ := json.MarshalIndent(spec, "", "  ")
+	raw = append(raw, '\n')
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, raw, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "write %s error: %v\n", *outPath, err)
+			return 1
+		}
+		fmt.Printf("Fair-Launch Genesis written -> %s\n", *outPath)
+		fmt.Printf("  Network     : %s (%s) | TotalGenesis = 0 NOE\n", spec.Network, spec.NetworkID)
+		fmt.Printf("  Anchor      : %s\n", spec.ExternalAnchor)
+		fmt.Printf("  GenesisHash : %s\n", spec.GenesisHash)
+		fmt.Printf("  CorpusRoot  : %s\n", spec.CorpusRoot)
+		return 0
+	}
+	_, _ = os.Stdout.Write(raw)
+	return 0
+}
+
+func runVerifyGenesis(args []string) int {
+	fs := flag.NewFlagSet("verify-genesis", flag.ContinueOnError)
+	filePath := fs.String("file", "", "Path to genesis.json to verify")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *filePath == "" {
+		fmt.Fprintln(os.Stderr, "usage: noegesis-node verify-genesis -file genesis.json")
+		return 2
+	}
+	spec, err := node.LoadGenesisFile(*filePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "GENESIS VERIFICATION FAILED: %v\n", err)
+		return 1
+	}
+	fmt.Printf("GENESIS VERIFIED: %s (%s) | zero_premine=%v | genesis=%s | anchor=%q\n",
+		spec.Network, spec.NetworkID, spec.ZeroPremine, spec.GenesisHash[:16]+"...", spec.ExternalAnchor)
+	return 0
+}
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "check-update" {
-		os.Exit(runCheckUpdate(os.Args[2:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "check-update":
+			os.Exit(runCheckUpdate(os.Args[2:]))
+		case "genesis":
+			os.Exit(runGenesisCeremony(os.Args[2:]))
+		case "verify-genesis":
+			os.Exit(runVerifyGenesis(os.Args[2:]))
+		}
 	}
 
 	network := flag.String("network", node.NetworkDevnet, "Network mode: devnet (local demo accounts), testnet (zero-premine, 10-block epoch), or mainnet (zero-premine, 7-day epoch)")
+	genesisAnchor := flag.String("genesis-anchor", "", "Optional public fair-launch anchor string (e.g. Bitcoin block hash + headline)")
+	genesisFile := flag.String("genesis-file", "", "Optional verified genesis.json path produced by `noegesis-node genesis`")
 	addr := flag.String("addr", "127.0.0.1:8090", "HTTP listen address for Noegesis Superintelligence Studio")
 	dataDir := flag.String("data-dir", "", "Optional directory for persistent blocks.log WAL and open-source brains/*.noe exports")
 	p2pAddr := flag.String("p2p-addr", "", "Optional TCP P2P listen address for multi-node sync (e.g. 0.0.0.0:9090)")
@@ -120,12 +183,14 @@ func main() {
 	}
 
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
-		Network:  *network,
-		NodeID:   *nodeID,
-		DataDir:  *dataDir,
-		P2PAddr:  *p2pAddr,
-		Peers:    splitCSV(*peersCSV),
-		DNSSeeds: splitCSV(*dnsSeedsCSV),
+		Network:       *network,
+		GenesisAnchor: *genesisAnchor,
+		GenesisFile:   *genesisFile,
+		NodeID:        *nodeID,
+		DataDir:       *dataDir,
+		P2PAddr:       *p2pAddr,
+		Peers:         splitCSV(*peersCSV),
+		DNSSeeds:      splitCSV(*dnsSeedsCSV),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "noegesis-node init error: %v\n", err)

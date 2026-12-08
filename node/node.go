@@ -61,6 +61,8 @@ type bountySecret struct {
 // Config controls network mode, persistent disk storage, and multi-node TCP P2P sync.
 type Config struct {
 	Network         string   // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
+	GenesisAnchor   string   // Optional public external timestamp/Bitcoin-blockhash anchor for fair-launch Block #0
+	GenesisFile     string   // Optional verified genesis.json path (overrides Network & GenesisAnchor)
 	NodeID          string
 	DataDir         string
 	P2PAddr         string
@@ -154,12 +156,28 @@ func NewDevnetNode() (*DevnetNode, error) {
 // with optional network mode (devnet/testnet/mainnet), crash-safe disk persistence
 // (DataDir), and multi-node TCP P2P sync (P2PAddr/Peers).
 func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
+	expectedGenesisHex := ""
+	if cfg.GenesisFile != "" {
+		gSpec, err := LoadGenesisFile(cfg.GenesisFile)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Network = gSpec.Network
+		cfg.GenesisAnchor = gSpec.ExternalAnchor
+		expectedGenesisHex = gSpec.GenesisHash
+	}
+
 	netSpec, err := ResolveNetwork(cfg.Network)
 	if err != nil {
 		return nil, err
 	}
 
-	proposer, err := devnetKey(netSpec.ProposerKey)
+	var proposer *ncrypto.KeyPair
+	if cfg.GenesisAnchor != "" {
+		proposer, err = deriveFairLaunchProposer(netSpec.NetworkID, cfg.GenesisAnchor)
+	} else {
+		proposer, err = devnetKey(netSpec.ProposerKey)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -287,6 +305,10 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	)
 	if err != nil {
 		return nil, err
+	}
+	if expectedGenesisHex != "" && chain.Blocks[0].Hash().Hex() != expectedGenesisHex {
+		return nil, fmt.Errorf("%w: booted genesis=%s != genesis.json=%s",
+			ErrGenesisFileMismatch, chain.Blocks[0].Hash().Hex(), expectedGenesisHex)
 	}
 	cas := storage.NewCASStore()
 	if err := chain.EnableDAS(cas, 4); err != nil {

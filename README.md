@@ -59,6 +59,7 @@ noegesis/
 - **Deterministic VM Specification (Phase 0)**: [spec/SPEC-001-DETERMINISTIC-VM.md](spec/SPEC-001-DETERMINISTIC-VM.md)
 - **Block-Quantized Tensor ISA & HF Bridge (Phase 1)**: [spec/SPEC-002-TENSOR-ISA.md](spec/SPEC-002-TENSOR-ISA.md)
 - **P2MR Post-Quantum Accounts, Free-Entry Slots & P2P/PEX v4**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
+- **Public Testnet & Fair-Launch Operator Guide**: [docs/PUBLIC-TESTNET.md](docs/PUBLIC-TESTNET.md)
 
 ## Quick Start (Phase 0 Prototype)
 
