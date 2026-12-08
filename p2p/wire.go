@@ -246,6 +246,7 @@ type WireTx struct {
 	RevealMeta     *WireReveal
 	ChallengeEpoch uint64
 	ChallengeTier  uint32
+	Evidence       *ledger.EquivocationEvidence
 	Signature      []byte
 }
 
@@ -316,6 +317,7 @@ func toWireTx(tx *ledger.Tx) (*WireTx, error) {
 		GenesisTicket:  tx.GenesisTicket,
 		ChallengeEpoch: tx.ChallengeEpoch,
 		ChallengeTier:  tx.ChallengeTier,
+		Evidence:       tx.Evidence,
 		Signature:      tx.Signature,
 	}
 	if tx.Reveal != nil {
@@ -356,6 +358,7 @@ func fromWireTx(wtx *WireTx) (*ledger.Tx, error) {
 		GenesisTicket:  wtx.GenesisTicket,
 		ChallengeEpoch: wtx.ChallengeEpoch,
 		ChallengeTier:  wtx.ChallengeTier,
+		Evidence:       wtx.Evidence,
 		Signature:      wtx.Signature,
 	}
 	if wtx.RevealMeta != nil {

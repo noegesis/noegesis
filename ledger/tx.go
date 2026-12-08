@@ -31,8 +31,9 @@ const (
 	TxReveal           TxType = 0x03 // Stage 3 open-source brain reveal (H_exam < H <= H_reveal)
 	TxChallenge        TxType = 0x04 // Stage 6 O(log T) bisection fraud challenge (H_reveal < H <= H_final)
 	TxBootstrapCommit  TxType = 0x05 // Zero-premine Genesis micro-PoW blind commitment (bounded free-entry slot)
-	TxValidatorStake   TxType = 0x06 // Permissionless BFT validator stake registration / top-up
-	TxValidatorUnstake TxType = 0x07 // Permissionless BFT validator unstake / committee exit
+	TxValidatorStake       TxType = 0x06 // Permissionless BFT validator stake registration / top-up
+	TxValidatorUnstake     TxType = 0x07 // Permissionless BFT validator unstake / committee exit (enters unbonding)
+	TxEquivocationEvidence TxType = 0x08 // Phase A8 (E2): BFT double-sign evidence slashing 100% of stake + unbonding
 )
 
 // DefaultBootstrapDifficultyBits is the default leading-zero SHA-256 bit target
@@ -63,6 +64,8 @@ func (t TxType) String() string {
 		return "VALIDATOR_STAKE"
 	case TxValidatorUnstake:
 		return "VALIDATOR_UNSTAKE"
+	case TxEquivocationEvidence:
+		return "EQUIVOCATION_EVIDENCE"
 	default:
 		return fmt.Sprintf("UNKNOWN(%d)", uint8(t))
 	}
@@ -84,7 +87,22 @@ var (
 	ErrInsufficientStake        = errors.New("ledger: validator stake below MinValidatorStakeNoets")
 	ErrInsufficientStakedAmount = errors.New("ledger: unstake amount exceeds validator bonded stake")
 	ErrLastValidatorCannotLeave = errors.New("ledger: cannot unstake the final active BFT validator")
+	ErrInvalidEvidence          = errors.New("ledger: invalid BFT equivocation evidence")
+	ErrDuplicateEvidence        = errors.New("ledger: equivocation evidence already slashed for validator and height")
+	ErrStaleEvidence            = errors.New("ledger: equivocation evidence outside slashing window")
+	ErrNothingToSlash           = errors.New("ledger: offending validator has zero active or unbonding stake")
 )
+
+// EquivocationEvidence proves that a validator signed two conflicting BFT commit
+// votes at the same block height (Phase A8 / SPEC-003 §3.6).
+type EquivocationEvidence struct {
+	Height         uint64
+	BlockHashA     ncrypto.Hash
+	BlockHashB     ncrypto.Hash
+	OffenderPubKey []byte
+	VoteA          CommitVote
+	VoteB          CommitVote
+}
 
 // Tx is an authenticated fast-layer transaction signed with FIPS 204 ML-DSA-65.
 type Tx struct {
@@ -108,6 +126,9 @@ type Tx struct {
 	// Payload for TxChallenge
 	ChallengeEpoch uint64
 	ChallengeTier  uint32
+
+	// Payload for TxEquivocationEvidence (Phase A8 / E2)
+	Evidence *EquivocationEvidence
 
 	Signature []byte
 }
@@ -168,6 +189,22 @@ func (tx *Tx) payloadHash() ncrypto.Hash {
 		var amtBuf [8]byte
 		binary.BigEndian.PutUint64(amtBuf[:], tx.Amount)
 		return ncrypto.DomainHash("noegesis/v0/tx-validator-unstake", amtBuf[:])
+
+	case TxEquivocationEvidence:
+		if tx.Evidence == nil {
+			return ncrypto.Hash{}
+		}
+		var hBuf [8]byte
+		binary.BigEndian.PutUint64(hBuf[:], tx.Evidence.Height)
+		return ncrypto.DomainHash(
+			"noegesis/v0/tx-equivocation-evidence",
+			hBuf[:],
+			tx.Evidence.VoteA.ValidatorAddr[:],
+			tx.Evidence.BlockHashA[:],
+			tx.Evidence.BlockHashB[:],
+			tx.Evidence.VoteA.Signature,
+			tx.Evidence.VoteB.Signature,
+		)
 
 	default:
 		return ncrypto.Hash{}
@@ -277,6 +314,17 @@ func NewValidatorUnstakeTx(kp *ncrypto.KeyPair, amount, fee, nonce uint64) (*Tx,
 	})
 }
 
+// NewEquivocationEvidenceTx submits verifiable ML-DSA-65 BFT double-sign evidence
+// to slash 100% of the offending validator's active and unbonding stake.
+func NewEquivocationEvidenceTx(kp *ncrypto.KeyPair, ev *EquivocationEvidence, fee, nonce uint64) (*Tx, error) {
+	return signTx(kp, &Tx{
+		Type:     TxEquivocationEvidence,
+		Evidence: ev,
+		Fee:      fee,
+		Nonce:    nonce,
+	})
+}
+
 // VerifyTx validates the outer ML-DSA-65 transaction signature and inner payload integrity.
 func VerifyTx(tx *Tx) error {
 	if tx == nil {
@@ -322,6 +370,26 @@ func VerifyTx(tx *Tx) error {
 	case TxValidatorStake, TxValidatorUnstake:
 		if tx.Amount == 0 {
 			return fmt.Errorf("%w: validator stake/unstake amount must be > 0", ErrInvalidTxPayload)
+		}
+	case TxEquivocationEvidence:
+		ev := tx.Evidence
+		if ev == nil || ev.Height == 0 {
+			return fmt.Errorf("%w: nil evidence or zero height", ErrInvalidEvidence)
+		}
+		if ev.BlockHashA == ev.BlockHashB {
+			return fmt.Errorf("%w: conflicting block hashes must differ", ErrInvalidEvidence)
+		}
+		if ev.VoteA.ValidatorAddr != ev.VoteB.ValidatorAddr {
+			return fmt.Errorf("%w: votes must belong to the same validator", ErrInvalidEvidence)
+		}
+		if ncrypto.AddressFromPublicKey(ev.OffenderPubKey) != ev.VoteA.ValidatorAddr {
+			return fmt.Errorf("%w: offender pubkey does not match vote validator address", ErrInvalidEvidence)
+		}
+		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.Height, ev.BlockHashA), ev.VoteA.Signature); err != nil {
+			return fmt.Errorf("%w: vote A signature invalid: %v", ErrInvalidEvidence, err)
+		}
+		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.Height, ev.BlockHashB), ev.VoteB.Signature); err != nil {
+			return fmt.Errorf("%w: vote B signature invalid: %v", ErrInvalidEvidence, err)
 		}
 	default:
 		return fmt.Errorf("%w: unknown tx type 0x%02x", ErrInvalidTxPayload, uint8(tx.Type))

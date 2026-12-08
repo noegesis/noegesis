@@ -144,6 +144,18 @@ Consensus MUST NOT read wall-clock `time.Now()`. Instead, `BlockHeader.Timestamp
   (`MaxBlockTimestampStepSeconds = 7200`, rejecting backdated or clock-jump headers with `ErrInvalidTimestamp`).
 - **Arrow-of-Time Exam Cutoff**: For epoch $t$, Layer 1 artifact filtering MUST use `cutoffUnix = Block[H_commit].Header.TimestampUnix` directly from chain state (never `time.Now()` and never `H_exam - 168h`). Every Layer 1 artifact MUST satisfy `PublishedUnix > cutoffUnix`.
 
+### 3.6 Validator Unbonding & Equivocation Slashing (`ledger/tx.go`, `ledger/chain.go`, Phase A8 / E2)
+
+To eliminate zero-risk Byzantine double-signing followed by immediate stake exit (`docs/ARCHITECTURE-DIRECTION.md §6.2 E2`), the Fast Layer enforces a 1-epoch unbonding window and self-verifying equivocation slashing:
+
+- **Unbonding Period (`TxValidatorUnstake = 0x07`)**: Unstaking immediately deducts `Amount` from `ValidatorStakes[sender]` (revoking voting power on the next block) and appends `UnbondingEntry{Validator, Amount, UnlockHeight = blockHeight + Schedule.EpochDuration()}` to `UnbondingQueue`. Funds stay in `LockedBonds[sender]` and remain 100% slashable until `UnlockHeight`; matured entries (`UnlockHeight <= blockHeight`) are unlocked deterministically after block transactions execute.
+- **Equivocation Evidence (`TxEquivocationEvidence = 0x08`)**: Any account may submit `EquivocationEvidence{Height, BlockHashA, BlockHashB, OffenderPubKey, VoteA, VoteB}` (payload hash domain `"noegesis/v0/tx-equivocation-evidence"`). Consensus requires:
+  1. `Height > 0 && Height <= currentHeight` and `currentHeight - Height <= Schedule.EpochDuration()`;
+  2. `BlockHashA != BlockHashB` and `VoteA.ValidatorAddr == VoteB.ValidatorAddr == AddressFromPublicKey(OffenderPubKey)`;
+  3. Both `VoteA.Signature` and `VoteB.Signature` pass FIPS 204 ML-DSA-65 verification under `ContextBFTCommit` over `bftVoteSignBytes(Height, BlockHashA)` and `bftVoteSignBytes(Height, BlockHashB)`;
+  4. `(Offender, Height)` has not already been slashed (`SlashedEquivocations`), and `totalSlashable = activeStake + pendingUnbonding > 0`.
+- **Slash Split & State Commitment**: 100% of `totalSlashable` (both active stake and all pending unbonding entries) is slashed (**50% permanently burned**, **50% awarded to the evidence submitter**). Both `UnbondingQueue` and `SlashedEquivocations` are committed deterministically inside `BlockHeader.StateRoot`.
+
 ---
 
 ## 4. P2P Wire Protocol (`v7`), PEX & Exam Sync (`p2p/wire.go`)

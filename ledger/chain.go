@@ -12,6 +12,20 @@ import (
 	"github.com/noegesis/noegesis/storage"
 )
 
+// UnbondingEntry records validator stake locked in the post-unstake unbonding
+// queue where it remains 100% slashable until UnlockHeight (Phase A8 / E2).
+type UnbondingEntry struct {
+	Validator    ncrypto.Address
+	Amount       uint64
+	UnlockHeight uint64
+}
+
+// EquivocationKey uniquely identifies a slashed double-sign offense (Offender, Height).
+type EquivocationKey struct {
+	Offender ncrypto.Address
+	Height   uint64
+}
+
 // Chain couples Noegesis's Fast Layer post-quantum blockchain with the Slow Layer
 // seven-stage evolutionary EpochEngine. All state transitions are pure functions
 // of block data (zero I/O, zero callbacks, zero wall clock).
@@ -25,6 +39,8 @@ type Chain struct {
 	ValidatorStakes         map[ncrypto.Address]uint64      // Active bonded stake per validator address
 	ValidatorPubKeys        map[ncrypto.Address][]byte      // Registered ML-DSA-65 pubkey per bonded validator
 	ValidatorSetAtHeight    map[uint64]*ValidatorSet        // Historical committee snapshot governing each block height
+	UnbondingQueue          []UnbondingEntry                // Validator unstake entries locked for 1 full epoch (slashable)
+	SlashedEquivocations    map[EquivocationKey]bool        // Deduplicates processed TxEquivocationEvidence per (offender, height)
 	TotalProposerFees       uint64                          // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	Ledger                  *protocol.Ledger
 	Nonces                  map[ncrypto.Address]uint64
@@ -74,6 +90,7 @@ func NewChain(
 		ValidatorStakes:         make(map[ncrypto.Address]uint64),
 		ValidatorPubKeys:        make(map[ncrypto.Address][]byte),
 		ValidatorSetAtHeight:    make(map[uint64]*ValidatorSet),
+		SlashedEquivocations:    make(map[EquivocationKey]bool),
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
 		ActiveEpoch:             ep1,
@@ -161,7 +178,48 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		vh := c.StakedValidators.Hash()
 		buf = append(buf, vh[:]...)
 	}
+	// Commit Phase A8 UnbondingQueue and SlashedEquivocations deterministically (Invariants #4 & #6).
+	if len(c.UnbondingQueue) > 0 {
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.UnbondingQueue)))
+		for _, u := range c.UnbondingQueue {
+			buf = append(buf, u.Validator[:]...)
+			buf = binary.BigEndian.AppendUint64(buf, u.Amount)
+			buf = binary.BigEndian.AppendUint64(buf, u.UnlockHeight)
+		}
+	}
+	if len(c.SlashedEquivocations) > 0 {
+		keys := make([]EquivocationKey, 0, len(c.SlashedEquivocations))
+		for k := range c.SlashedEquivocations {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if cmp := bytes.Compare(keys[i].Offender[:], keys[j].Offender[:]); cmp != 0 {
+				return cmp < 0
+			}
+			return keys[i].Height < keys[j].Height
+		})
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(keys)))
+		for _, k := range keys {
+			buf = append(buf, k.Offender[:]...)
+			buf = binary.BigEndian.AppendUint64(buf, k.Height)
+		}
+	}
 	return ncrypto.DomainHash(DomainStateRoot, buf)
+}
+
+func (c *Chain) releaseMaturedUnbondings(height uint64) {
+	if len(c.UnbondingQueue) == 0 {
+		return
+	}
+	remaining := make([]UnbondingEntry, 0, len(c.UnbondingQueue))
+	for _, u := range c.UnbondingQueue {
+		if u.UnlockHeight <= height {
+			c.Ledger.UnlockBond(u.Validator, u.Amount)
+		} else {
+			remaining = append(remaining, u)
+		}
+	}
+	c.UnbondingQueue = remaining
 }
 
 func (c *Chain) rebuildStakedValidators() error {
@@ -308,6 +366,10 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 		}
 		included = append(included, tx)
 	}
+
+	// Release matured validator unbonding entries AFTER block transactions so
+	// equivocation evidence arriving on the unlock block still slashes the offender.
+	c.releaseMaturedUnbondings(nextHeight)
 
 	// At H_reveal: run Stage 4 Canary Screening + Stage 5 Deterministic Ranking
 	if nextHeight == hReveal {
@@ -494,6 +556,11 @@ func (c *Chain) CloneForProposal() *Chain {
 	for k, v := range c.ValidatorSetAtHeight {
 		clonedHistVS[k] = v
 	}
+	clonedSlashed := make(map[EquivocationKey]bool, len(c.SlashedEquivocations))
+	for k, v := range c.SlashedEquivocations {
+		clonedSlashed[k] = v
+	}
+	clonedUnbonding := append([]UnbondingEntry(nil), c.UnbondingQueue...)
 	return &Chain{
 		Schedule:                c.Schedule,
 		Policy:                  c.Policy,
@@ -504,6 +571,8 @@ func (c *Chain) CloneForProposal() *Chain {
 		ValidatorStakes:         clonedStakes,
 		ValidatorPubKeys:        clonedPubs,
 		ValidatorSetAtHeight:    clonedHistVS,
+		UnbondingQueue:          clonedUnbonding,
+		SlashedEquivocations:    clonedSlashed,
 		TotalProposerFees:       c.TotalProposerFees,
 		Ledger:                  clonedLed,
 		Nonces:                  clonedNonces,
@@ -640,6 +709,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			return fmt.Errorf("apply block %d tx %d: %w", expectedHeight, i, err)
 		}
 	}
+	c.releaseMaturedUnbondings(expectedHeight)
 
 	if expectedHeight == hReveal {
 		if err := c.ActiveEpoch.RunCanaryScreening(); err != nil {
@@ -822,13 +892,59 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 			return ErrLastValidatorCannotLeave
 		}
 		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
-		c.Ledger.UnlockBond(tx.Sender, tx.Amount)
+		// Phase A8 (E2): Do NOT unlock immediately. Voting power drops right away,
+		// while the unstaked bond enters the unbonding queue for 1 full epoch so
+		// equivocation evidence remains 100% slashable across the entire window.
+		c.UnbondingQueue = append(c.UnbondingQueue, UnbondingEntry{
+			Validator:    tx.Sender,
+			Amount:       tx.Amount,
+			UnlockHeight: height + c.Schedule.EpochDuration(),
+		})
 		if rem == 0 {
 			delete(c.ValidatorStakes, tx.Sender)
 			delete(c.ValidatorPubKeys, tx.Sender)
 		} else {
 			c.ValidatorStakes[tx.Sender] = rem
 		}
+		if err := c.rebuildStakedValidators(); err != nil {
+			return err
+		}
+
+	case TxEquivocationEvidence:
+		ev := tx.Evidence
+		if ev == nil || ev.Height == 0 || ev.Height > height {
+			return fmt.Errorf("%w: evidence height %d out of bounds for block %d", ErrStaleEvidence, ev.Height, height)
+		}
+		if height-ev.Height > c.Schedule.EpochDuration() {
+			return fmt.Errorf("%w: evidence age %d exceeds 1-epoch slashing window %d", ErrStaleEvidence, height-ev.Height, c.Schedule.EpochDuration())
+		}
+		offender := ev.VoteA.ValidatorAddr
+		eqKey := EquivocationKey{Offender: offender, Height: ev.Height}
+		if c.SlashedEquivocations[eqKey] {
+			return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
+		}
+		totalSlashable := c.ValidatorStakes[offender]
+		for _, u := range c.UnbondingQueue {
+			if u.Validator == offender {
+				totalSlashable += u.Amount
+			}
+		}
+		if totalSlashable == 0 {
+			return fmt.Errorf("%w: %s", ErrNothingToSlash, offender.Short())
+		}
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
+		reporter := tx.Sender
+		c.Ledger.SlashBond(offender, totalSlashable, &reporter)
+		delete(c.ValidatorStakes, offender)
+		delete(c.ValidatorPubKeys, offender)
+		remainingQueue := c.UnbondingQueue[:0]
+		for _, u := range c.UnbondingQueue {
+			if u.Validator != offender {
+				remainingQueue = append(remainingQueue, u)
+			}
+		}
+		c.UnbondingQueue = remainingQueue
+		c.SlashedEquivocations[eqKey] = true
 		if err := c.rebuildStakedValidators(); err != nil {
 			return err
 		}

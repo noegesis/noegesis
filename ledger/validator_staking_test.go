@@ -157,8 +157,11 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		t.Fatalf("expected 2 remaining validators after v2 exited, got A=%d B=%d",
 			len(chainA.Validators.Validators), len(chainB.Validators.Validators))
 	}
-	if chainA.Ledger.LockedBonds[v2.Address] != 0 {
-		t.Fatalf("expected v2 locked bond returned to 0, got %d", chainA.Ledger.LockedBonds[v2.Address])
+	if chainA.Ledger.LockedBonds[v2.Address] != 100*protocol.NoetsPerNOE {
+		t.Fatalf("expected v2 unstaking 100 NOE to remain locked in unbonding queue, got %d", chainA.Ledger.LockedBonds[v2.Address])
+	}
+	if len(chainA.UnbondingQueue) != 1 || chainA.UnbondingQueue[0].UnlockHeight != 8+chainA.Schedule.EpochDuration() {
+		t.Fatalf("expected 1 unbonding entry unlocking at %d, got %+v", 8+chainA.Schedule.EpochDuration(), chainA.UnbondingQueue)
 	}
 
 	// 4. Block 9: Verify new 2-validator committee (v0 + v1) signs & verifies a BFT block,
