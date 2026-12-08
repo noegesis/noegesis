@@ -73,6 +73,7 @@ type BlockDTO struct {
 	StateRoot          string `json:"state_root"`
 	BaselineArchHash   string `json:"baseline_arch_hash"`
 	BaselineWeightRoot string `json:"baseline_weight_root"`
+	ExamRoot           string `json:"exam_root,omitempty"`
 }
 
 // AccountDTO is a JSON view of a devnet account.
@@ -898,6 +899,10 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	out := make([]BlockDTO, 0, len(blocks)-start)
 	for i := len(blocks) - 1; i >= start; i-- {
 		b := blocks[i]
+		var examRootShort string
+		if !b.Header.ExamRoot.IsZero() {
+			examRootShort = b.Header.ExamRoot.Short()
+		}
 		out = append(out, BlockDTO{
 			Height:             b.Header.Height,
 			Hash:               b.Hash().Short(),
@@ -908,6 +913,7 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 			StateRoot:          b.Header.StateRoot.Short(),
 			BaselineArchHash:   b.Header.BaselineArchHash.Short(),
 			BaselineWeightRoot: b.Header.BaselineWeightRoot.Short(),
+			ExamRoot:           examRootShort,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

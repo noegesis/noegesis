@@ -63,6 +63,7 @@ var (
 	ErrInvalidBlock         = errors.New("ledger: invalid block header or signature")
 	ErrChainLinkBroken      = errors.New("ledger: block prev hash or height mismatch")
 	ErrStateRootMismatch    = errors.New("ledger: independently replayed state/baseline root disagrees with block header")
+	ErrExamRootMismatch     = errors.New("ledger: consensus block header ExamRoot disagrees with local post-cutoff exam")
 	ErrMissingExamProvider  = errors.New("ledger: chain requires ExamProvider for H_exam")
 	ErrInvalidEpochSchedule = errors.New("ledger: epoch schedule windows must be > 0")
 )

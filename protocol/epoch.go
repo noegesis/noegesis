@@ -336,6 +336,7 @@ type EpochEngine struct {
 	DAStore            *storage.CASStore
 	DASSamples         int
 	FutureBlockHash    ncrypto.Hash
+	ExamRoot           ncrypto.Hash // Canonical 32-byte commitment to this epoch's locked post-cutoff exam
 	CanaryExam         *evalvm.Exam
 	FullExam           *evalvm.Exam
 	BaselineCanaryLoss int64
@@ -418,6 +419,15 @@ func (e *EpochEngine) SubmitCommitment(sc *ncrypto.SignedCommitment) error {
 	return nil
 }
 
+// ComputeCanonicalExamRoot derives a deterministic 32-byte consensus commitment
+// over (epoch, futureBlockHash, canaryHash, fullHash) when no Layer 1 RealityBundle
+// provenance root overrides it.
+func ComputeCanonicalExamRoot(epoch uint64, futureBlockHash, canaryHash, fullHash ncrypto.Hash) ncrypto.Hash {
+	var epBuf [8]byte
+	binary.BigEndian.PutUint64(epBuf[:], epoch)
+	return ncrypto.DomainHash("noegesis/v0/canonical-exam-root", epBuf[:], futureBlockHash[:], fullHash[:], canaryHash[:])
+}
+
 // Stage 2: FinalizeFutureReality transitions Commit -> FutureReality -> Reveal by
 // locking the post-cutoff public reality exam and canary slice seeded by a future block hash.
 func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canaryExam, fullExam *evalvm.Exam) error {
@@ -431,8 +441,18 @@ func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canary
 	e.FutureBlockHash = futureBlockHash
 	e.CanaryExam = canaryExam
 	e.FullExam = fullExam
+	e.ExamRoot = ComputeCanonicalExamRoot(e.Epoch, futureBlockHash, canaryExam.Hash(), fullExam.Hash())
 	e.Stage = StageReveal
 	return nil
+}
+
+// SetExamRoot binds a verified Layer 1 RealityBundle.ExamRoot onto this epoch after
+// FinalizeFutureReality so consensus block headers in [H_exam+1, H_final] anchor the
+// exact multi-source provenance root.
+func (e *EpochEngine) SetExamRoot(root ncrypto.Hash) {
+	if !root.IsZero() {
+		e.ExamRoot = root
+	}
 }
 
 // Stage 3: SubmitReveal verifies ML-DSA-65 signature AND verifies that the revealed

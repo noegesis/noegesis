@@ -394,6 +394,12 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain.ExamRootLookup = func(ep uint64) (ncrypto.Hash, bool) {
+		if b, ok := node.ExamBundles[ep]; ok && b != nil && !b.ExamRoot.IsZero() {
+			return b.ExamRoot, true
+		}
+		return ncrypto.Hash{}, false
+	}
 	if expectedGenesisHex != "" && chain.Blocks[0].Hash().Hex() != expectedGenesisHex {
 		return nil, fmt.Errorf("%w: booted genesis=%s != genesis.json=%s",
 			ErrGenesisFileMismatch, chain.Blocks[0].Hash().Hex(), expectedGenesisHex)
@@ -877,7 +883,7 @@ func (n *DevnetNode) TrainAndRunEpoch(minerName, archPreset, customText string) 
 	_, _, hExam, hReveal, hFinal = n.Chain.Schedule.Bounds(activeEp)
 	n.mu.RUnlock()
 
-	nonce := ncrypto.DomainHash("studio-nonce", []byte(fmt.Sprintf("%d:%s:%s:%d", activeEp, minerName, archPreset, time.Now().UnixNano())))
+	nonce := ncrypto.DomainHash("studio-nonce", []byte(fmt.Sprintf("%d:%s:%s:%d:%d", activeEp, minerName, archPreset, n.BaseTime, n.Chain.Height())))
 	if _, err := n.SubmitExternalCommit(minerName, brain.ArchHash(), brain.WeightRoot(), nonce); err != nil {
 		return nil, err
 	}
@@ -1009,7 +1015,7 @@ func (n *DevnetNode) CreateBounty(
 
 	n.NextBountyID++
 	id := n.NextBountyID
-	nonce := ncrypto.DomainHash("studio-bounty-nonce", []byte(fmt.Sprintf("%d:%s:%d", id, title, time.Now().UnixNano())))
+	nonce := ncrypto.DomainHash("studio-bounty-nonce", []byte(fmt.Sprintf("%d:%s:%d:%d", id, title, n.BaseTime, n.Chain.Height())))
 	commit := protocol.ComputeBountySuiteCommitment(sponsorKP.Address, id, suite.Hash(), nonce)
 	expiry := n.Chain.ActiveEpoch.Epoch + 5
 

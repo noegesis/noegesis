@@ -308,6 +308,23 @@ func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
 		nodeC.mu.RUnlock()
 		t.Fatalf("late-joiner nodeC ExamRoot mismatch")
 	}
+	// Verify consensus BlockHeader.ExamRoot anchoring:
+	//  - Heights 0..5 ([0, H_exam]): zero ExamRoot (pre-exam causal boundary)
+	//  - Heights 6..10 ([H_exam+1, H_final]): exact Layer 1 wantBundle.ExamRoot anchored in every header!
+	for _, blk := range nodeC.Chain.Blocks {
+		if blk.Header.Height <= 5 {
+			if !blk.Header.ExamRoot.IsZero() {
+				nodeC.mu.RUnlock()
+				t.Fatalf("expected zero ExamRoot at height %d <= H_exam, got %s", blk.Header.Height, blk.Header.ExamRoot.Short())
+			}
+		} else if blk.Header.Height <= 10 {
+			if blk.Header.ExamRoot != wantBundle.ExamRoot {
+				nodeC.mu.RUnlock()
+				t.Fatalf("height %d header ExamRoot=%s != Layer 1 bundle ExamRoot=%s",
+					blk.Header.Height, blk.Header.ExamRoot.Short(), wantBundle.ExamRoot.Short())
+			}
+		}
+	}
 	nodeC.mu.RUnlock()
 
 	// 4. Verify GET /api/exam/bundle?epoch=1 on late-joiner Node C returns the exact canonical ExamRoot

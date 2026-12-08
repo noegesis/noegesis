@@ -180,6 +180,7 @@ To guarantee that all nodes converge on the exact same Layer 1 post-cutoff `Exam
 1. **FIFO Prefetch & Proactive Gossip**: When a block producer seals `H_exam` with a newly assembled `RealityBundle`, it broadcasts `MsgExamBundle` on the same FIFO TCP stream *prior* to broadcasting the `H_exam` `MsgBlock`. Similarly, when answering `MsgGetBlocks`, a peer streams cached `MsgExamBundle`s before sending historical blocks.
 2. **Zero-Trust Verification**: Upon receiving `MsgExamBundle`, peers MUST run `miner.VerifyRealityBundleIntegrity`—enforcing `PublishedUnix > CutoffUnix` on every selected artifact, re-deriving `CanaryExam` and `FullExam` deterministically from `(RawBytes, FutureBlockHash, CanaryLen)` via `BuildPostCutoffExam`, and verifying `CanaryRoot` and canonical `ExamRoot` bit-for-bit.
 3. **Anti-Equivocation**: Once a valid `RealityBundle` is cached for `(Epoch, FutureBlockHash)`, conflicting bundles with a different `ExamRoot` MUST be rejected (`rejectedExams++`).
+4. **Consensus Block Header Anchoring (`ledger/block.go`, `ledger/chain.go`)**: Because `blockhash(H_exam)` causally seeds the exam, `BlockHeader.ExamRoot` MUST be zero for `[0, H_exam]` (preserving GenesisHash compatibility and Axiom 2 causality) and MUST equal the locked 32-byte `ExamRoot` (the Layer 1 `RealityBundle.ExamRoot`, or canonical fallback digest) for every block in `[H_exam+1, H_final]`. Any block carrying a premature or diverging `ExamRoot` MUST be rejected with `ErrExamRootMismatch`, preventing silent partition-induced exam forks.
 
 ---
 

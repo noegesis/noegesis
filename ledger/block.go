@@ -68,7 +68,9 @@ func (s EpochSchedule) Bounds(epoch uint64) (hStart, hCommit, hExam, hReveal, hF
 }
 
 // BlockHeader commits to chain history, fast-layer transactions, post-quantum
-// state root, and the active global open-source intelligence baseline.
+// state root, the active global open-source intelligence baseline, and (for all
+// Reveal/Challenge/Settlement blocks in [H_exam+1, H_final]) the canonical 32-byte
+// ExamRoot locked at H_exam.
 type BlockHeader struct {
 	Height             uint64
 	PrevHash           ncrypto.Hash
@@ -78,12 +80,16 @@ type BlockHeader struct {
 	StateRoot          ncrypto.Hash
 	BaselineArchHash   ncrypto.Hash
 	BaselineWeightRoot ncrypto.Hash
+	ExamRoot           ncrypto.Hash // Zero during [0, H_exam]; canonical ExamRoot during [H_exam+1, H_final]
 	Proposer           ncrypto.Address
 }
 
 // Encode serializes the BlockHeader into its canonical byte representation.
+// ExamRoot is appended whenever non-zero so Genesis (Height 0) and pre-H_exam
+// headers retain bit-identical compatibility while every Reveal/Challenge/Final
+// header cryptographically binds ExamRoot under ProposerSig and BFT QCs.
 func (h BlockHeader) Encode() []byte {
-	buf := make([]byte, 0, 8+32+8+8+32+32+32+32+32)
+	buf := make([]byte, 0, 8+32+8+8+32+32+32+32+32+32)
 	buf = binary.BigEndian.AppendUint64(buf, h.Height)
 	buf = append(buf, h.PrevHash[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, h.Epoch)
@@ -93,6 +99,9 @@ func (h BlockHeader) Encode() []byte {
 	buf = append(buf, h.BaselineArchHash[:]...)
 	buf = append(buf, h.BaselineWeightRoot[:]...)
 	buf = append(buf, h.Proposer[:]...)
+	if !h.ExamRoot.IsZero() {
+		buf = append(buf, h.ExamRoot[:]...)
+	}
 	return buf
 }
 

@@ -27,9 +27,10 @@ type Chain struct {
 	Nonces       map[ncrypto.Address]uint64
 	Blocks       []*Block
 	Mempool      []*Tx
-	ActiveEpoch  *protocol.EpochEngine
-	EpochHistory []*protocol.EpochSummary
-	ExamProvider ExamProvider
+	ActiveEpoch             *protocol.EpochEngine
+	EpochHistory            []*protocol.EpochSummary
+	ExamProvider            ExamProvider
+	ExamRootLookup          func(epoch uint64) (ncrypto.Hash, bool) // Optional Layer 1 RealityBundle.ExamRoot lookup
 	DAStore                 *storage.CASStore
 	DASSamples              int
 	BootstrapDifficultyBits uint8
@@ -199,6 +200,14 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 		}
 	}
 
+	// Capture active epoch ExamRoot BEFORE H_final rotates ActiveEpoch to epoch+1.
+	// Blocks in [H_start, H_exam] have zero ExamRoot; blocks in [H_exam+1, H_final]
+	// anchor the locked 32-byte ExamRoot directly in BlockHeader under consensus signatures.
+	var headerExamRoot ncrypto.Hash
+	if nextHeight > hExam && nextHeight <= hFinal {
+		headerExamRoot = c.ActiveEpoch.ExamRoot
+	}
+
 	// At H_final: run Stage 7 Ratchet & Mint and initialize Epoch + 1
 	if nextHeight == hFinal {
 		summary, err := c.ActiveEpoch.FinalizeRatchetAndMint()
@@ -232,6 +241,7 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 		StateRoot:          c.ComputeStateRoot(),
 		BaselineArchHash:   c.ActiveEpoch.Baseline.ArchHash(),
 		BaselineWeightRoot: c.ActiveEpoch.Baseline.WeightRoot(),
+		ExamRoot:           headerExamRoot,
 		Proposer:           proposer.Address,
 	}
 	sig, err := proposer.SignDeterministic(ContextBlock, header.Encode())
@@ -255,6 +265,11 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 		}
 		if err := c.ActiveEpoch.FinalizeFutureReality(blk.Hash(), canary, full); err != nil {
 			return nil, fmt.Errorf("height %d finalize future reality: %w", nextHeight, err)
+		}
+		if c.ExamRootLookup != nil {
+			if l1Root, ok := c.ExamRootLookup(epoch); ok {
+				c.ActiveEpoch.SetExamRoot(l1Root)
+			}
 		}
 	}
 
@@ -367,6 +382,21 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 	}
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
 
+	// Consensus ExamRoot enforcement (prevents network-partition Layer 1 exam forks):
+	//  - Before/at H_exam: ExamRoot MUST be zero (exam does not exist yet — Axiom 2).
+	//  - In [H_exam+1, H_final]: ExamRoot MUST match the locally locked ExamRoot bit-for-bit!
+	if expectedHeight <= hExam {
+		if !blk.Header.ExamRoot.IsZero() {
+			return fmt.Errorf("%w: premature non-zero ExamRoot %s at height %d <= H_exam %d",
+				ErrExamRootMismatch, blk.Header.ExamRoot.Short(), expectedHeight, hExam)
+		}
+	} else if expectedHeight <= hFinal {
+		if c.ActiveEpoch.ExamRoot.IsZero() || blk.Header.ExamRoot != c.ActiveEpoch.ExamRoot {
+			return fmt.Errorf("%w: height %d local ExamRoot %s != header %s",
+				ErrExamRootMismatch, expectedHeight, c.ActiveEpoch.ExamRoot.Short(), blk.Header.ExamRoot.Short())
+		}
+	}
+
 	for i, tx := range blk.Txs {
 		if err := c.applyTx(tx, expectedHeight, hCommit, hExam, hReveal, hFinal); err != nil {
 			return fmt.Errorf("apply block %d tx %d: %w", expectedHeight, i, err)
@@ -425,6 +455,11 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 		}
 		if err := c.ActiveEpoch.FinalizeFutureReality(blk.Hash(), canary, full); err != nil {
 			return fmt.Errorf("apply height %d finalize future reality: %w", expectedHeight, err)
+		}
+		if c.ExamRootLookup != nil {
+			if l1Root, ok := c.ExamRootLookup(epoch); ok {
+				c.ActiveEpoch.SetExamRoot(l1Root)
+			}
 		}
 	}
 
