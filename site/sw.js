@@ -1,4 +1,4 @@
-const CACHE_NAME = "noegesis-pwa-v9";
+const CACHE_NAME = "noegesis-pwa-v10";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -28,6 +28,8 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  // Never intercept live Synapse Pulse SSE streams or edge pulse endpoints
+  if (url.pathname.startsWith("/synapse/")) return;
 
   // Cache-first for immutable .noe brain weights; network-first with offline fallback for app shell
   if (url.pathname.startsWith("/brains/")) {

@@ -1,0 +1,338 @@
+package node
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
+)
+
+// SynapsePulse is a privacy-sanitized, self-contained live snapshot of the
+// Noegesis living superintelligence network pushed over Synapse SSE or relayed
+// outbound to global edge observatories (replacing pull-only legacy JSON-RPC).
+type SynapsePulse struct {
+	Schema        string                   `json:"schema"`
+	PushedAtUnix  int64                    `json:"pushed_at_unix"`
+	ActiveNeurons int                      `json:"active_neurons"`
+	Status        StatusResponse           `json:"status"`
+	Validators    map[string]any           `json:"validators"`
+	Lineage       []BrainGeneration        `json:"lineage"`
+	Epochs        []*protocol.EpochSummary `json:"epochs"`
+	Blocks        []map[string]any         `json:"blocks"`
+	Bounties      []bountyDTO              `json:"bounties"`
+	Storage       map[string]any           `json:"storage"`
+}
+
+// BuildSynapsePulse constructs a sanitized Neural Pulse containing zero host
+// filesystem paths or private LAN addresses.
+func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	ep := n.Chain.ActiveEpoch.Epoch
+	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule.Bounds(ep)
+	latestGen := n.Lineage[len(n.Lineage)-1]
+	verified := n.Chain.VerifyChain() == nil
+
+	var upgrade *p2p.UpgradeStatus
+	protoVer := p2p.CurrentProtocolVersion
+	clientVer := p2p.CurrentClientVersion
+	if n.Peer != nil {
+		st := n.Peer.UpgradeStatus()
+		upgrade = &st
+		protoVer = st.LocalProtocol
+		clientVer = st.LocalClient
+	}
+
+	reqBits, remSlots, _ := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(n.Chain.BootstrapDifficultyBits)
+	peers := n.PeerCount()
+	status := StatusResponse{
+		Network:             n.Network.Mode,
+		NetworkID:           n.Network.NetworkID,
+		ZeroPremine:         n.Network.ZeroPremine,
+		BootstrapOpen:       remSlots > 0,
+		BootstrapDifficulty: reqBits,
+		FreeSlotsUsed:       n.Chain.ActiveEpoch.FreeSlotsUsed,
+		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
+		GenesisHash:         n.Chain.Blocks[0].Hash().Hex(),
+		CorpusRoot:          n.CorpusRoot.Hex(),
+		ProtocolVersion:     protoVer,
+		ClientVersion:       clientVer,
+		Height:              n.Chain.Height(),
+		TipHash:             n.Chain.Tip().Hash().Hex(),
+		Epoch:               ep,
+		Stage:               n.Chain.ActiveEpoch.Stage.String(),
+		HStart:              hStart,
+		HCommit:             hCommit,
+		HExam:               hExam,
+		HReveal:             hReveal,
+		HFinal:              hFinal,
+		MempoolCount:        len(n.Chain.Mempool),
+		Generation:          latestGen.Generation,
+		BaselineName:        latestGen.Name,
+		BaselineBitsPerByte: latestGen.BitsPerByte,
+		BaselineLossMicro:   latestGen.LossMicroNats,
+		BaselineGasPerToken: latestGen.GasPerToken,
+		BaselineMemoryKiB:   latestGen.MemoryKiB,
+		BaselineArchHash:    latestGen.ArchHash,
+		BaselineWeightRoot:  latestGen.WeightRoot,
+		CirculatingNOE:      noetsToNOE(n.Chain.Ledger.CirculatingSupply()),
+		TotalMintedNOE:      noetsToNOE(n.Chain.Ledger.TotalMinted),
+		TotalBurnedNOE:      noetsToNOE(n.Chain.Ledger.TotalBurned),
+		RemainingReserveNOE: noetsToNOE(n.Chain.Ledger.RemainingReserve()),
+		StorageChunks:       n.Store.ChunkCount(),
+		StorageBytes:        n.Store.TotalBytes(),
+		// Intentionally omit DataDir, P2PAddr, and KnownPeers in public Synapse Pulses
+		PeerCount:     peers,
+		Upgrade:       upgrade,
+		ChainVerified: verified,
+	}
+
+	// Cortex (BFT Validator Committee) telemetry
+	vs := n.Chain.Validators
+	bftActive := vs != nil
+	if vs == nil {
+		vs = n.Chain.StakedValidators
+	}
+	var vals []map[string]any
+	var totalPower, quorumPower uint64
+	var nextProp string
+	if vs != nil {
+		totalPower = vs.TotalPower
+		quorumPower = vs.QuorumPower()
+		nextProp = vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.Tip().Hash()).Address.Hex()
+		for _, v := range vs.Validators {
+			pct := 0.0
+			if totalPower > 0 {
+				pct = 100.0 * float64(v.VotingPower) / float64(totalPower)
+			}
+			vals = append(vals, map[string]any{
+				"address":      v.Address.Hex(),
+				"voting_power": v.VotingPower,
+				"stake_noe":    noetsToNOE(v.VotingPower),
+				"share_pct":    pct,
+			})
+		}
+	}
+	validatorsObj := map[string]any{
+		"bft_active":             bftActive,
+		"validator_count":        len(vals),
+		"total_stake_noe":        noetsToNOE(totalPower),
+		"quorum_power":           quorumPower,
+		"min_validator_stake":    noetsToNOE(ledger.MinValidatorStakeNoets),
+		"fee_burn_bps":           ledger.FeeBurnBps,
+		"fee_proposer_share_bps": 10000 - ledger.FeeBurnBps,
+		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees),
+		"next_proposer":          nextProp,
+		"validators":             vals,
+	}
+
+	// Recent blocks (newest first, max 12)
+	start := 0
+	if len(n.Chain.Blocks) > 12 {
+		start = len(n.Chain.Blocks) - 12
+	}
+	blocks := make([]map[string]any, 0, len(n.Chain.Blocks)-start)
+	for i := len(n.Chain.Blocks) - 1; i >= start; i-- {
+		b := n.Chain.Blocks[i]
+		qcVotes := 0
+		if b.QC != nil {
+			qcVotes = len(b.QC.Votes)
+		}
+		blocks = append(blocks, map[string]any{
+			"height":        b.Header.Height,
+			"round":         b.Header.Round,
+			"epoch":         b.Header.Epoch,
+			"hash":          b.Hash().Hex(),
+			"prev_hash":     b.Header.PrevHash.Hex(),
+			"exam_root":     b.Header.ExamRoot.Hex(),
+			"tx_count":      len(b.Txs),
+			"qc_votes":      qcVotes,
+			"proposer":      b.Header.Proposer.Short(),
+			"timestamp":     b.Header.TimestampUnix,
+			"baseline_arch": b.Header.BaselineArchHash.Hex(),
+		})
+	}
+
+	// Storage & DAS stats
+	var totalDedupSaved, totalGCBytes uint64
+	var totalGCChunks int
+	for _, s := range n.Chain.EpochHistory {
+		totalDedupSaved += s.DedupSavedBytes
+		totalGCBytes += s.GCReclaimedBytes
+		totalGCChunks += s.GCReclaimedChunks
+	}
+	storageObj := map[string]any{
+		"live_chunks":        n.Store.ChunkCount(),
+		"live_bytes":         n.Store.TotalBytes(),
+		"total_dedup_saved":  totalDedupSaved,
+		"total_gc_chunks":    totalGCChunks,
+		"total_gc_bytes":     totalGCBytes,
+		"das_samples_per_ep": n.Chain.DASSamples,
+	}
+
+	lineage := make([]BrainGeneration, len(n.Lineage))
+	copy(lineage, n.Lineage)
+	epochs := make([]*protocol.EpochSummary, len(n.Chain.EpochHistory))
+	copy(epochs, n.Chain.EpochHistory)
+
+	bounties := make([]bountyDTO, 0, len(n.BountyOrder))
+	if n.Bounties != nil {
+		for _, id := range n.BountyOrder {
+			if b, ok := n.Bounties.Bounties[id]; ok {
+				bounties = append(bounties, n.toBountyDTOLocked(b))
+			}
+		}
+	}
+
+	activeNeurons := 1 + peers
+	if len(vals) > activeNeurons {
+		activeNeurons = len(vals)
+	}
+
+	return SynapsePulse{
+		Schema:        "noegesis/synapse-pulse/v1",
+		PushedAtUnix:  time.Now().Unix(),
+		ActiveNeurons: activeNeurons,
+		Status:        status,
+		Validators:    validatorsObj,
+		Lineage:       lineage,
+		Epochs:        epochs,
+		Blocks:        blocks,
+		Bounties:      bounties,
+		Storage:       storageObj,
+	}
+}
+
+func (n *DevnetNode) handleSynapsePulse(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, n.BuildSynapsePulse())
+}
+
+// handleSynapseStream serves a live Server-Sent Events (SSE) stream of Neural
+// Pulses directly from this Neuron, replacing pull-based JSON-RPC polling.
+func (n *DevnetNode) handleSynapseStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+
+	sendPulse := func(p SynapsePulse) {
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "event: pulse\ndata: %s\n\n", raw)
+		flusher.Flush()
+	}
+
+	p := n.BuildSynapsePulse()
+	lastSig := fmt.Sprintf("%d:%s:%d", p.Status.Height, p.Status.TipHash, p.ActiveNeurons)
+	sendPulse(p)
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	hb := 0
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			cur := n.BuildSynapsePulse()
+			sig := fmt.Sprintf("%d:%s:%d", cur.Status.Height, cur.Status.TipHash, cur.ActiveNeurons)
+			if sig != lastSig {
+				lastSig = sig
+				sendPulse(cur)
+				hb = 0
+			} else {
+				hb++
+				if hb >= 7 {
+					hb = 0
+					_, _ = fmt.Fprintf(w, "event: heartbeat\ndata: {\"ts\":%d,\"live\":true}\n\n", time.Now().Unix())
+					flusher.Flush()
+				}
+			}
+		}
+	}
+}
+
+// StartSynapseRelay pushes sanitized Neural Pulses outbound to a remote Synapse
+// edge relay (e.g. https://noegesis.com/synapse/ingest) whenever chain height
+// advances or on a periodic heartbeat, requiring zero open inbound ports.
+func (n *DevnetNode) StartSynapseRelay(relayURL, bearerToken string, interval time.Duration) {
+	relayURL = strings.TrimSpace(relayURL)
+	if relayURL == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	n.bftMu.Lock()
+	if n.synapseStop != nil {
+		n.bftMu.Unlock()
+		return
+	}
+	stopCh := make(chan struct{})
+	n.synapseStop = stopCh
+	n.bftWG.Add(1)
+	n.bftMu.Unlock()
+
+	client := &http.Client{Timeout: 8 * time.Second}
+	push := func() {
+		pulse := n.BuildSynapsePulse()
+		body, err := json.Marshal(pulse)
+		if err != nil {
+			return
+		}
+		req, err := http.NewRequest(http.MethodPost, relayURL, bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if bearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
+		}
+		resp, err := client.Do(req)
+		if err == nil && resp != nil {
+			_ = resp.Body.Close()
+		}
+	}
+
+	go func() {
+		defer n.bftWG.Done()
+		push()
+		var lastH uint64
+		n.mu.RLock()
+		lastH = n.Chain.Height()
+		n.mu.RUnlock()
+		lastPush := time.Now()
+
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				n.mu.RLock()
+				h := n.Chain.Height()
+				n.mu.RUnlock()
+				if h != lastH || time.Since(lastPush) >= interval {
+					lastH = h
+					lastPush = time.Now()
+					push()
+				}
+			}
+		}
+	}()
+}

@@ -1,0 +1,237 @@
+// Noegesis Synapse Pulse Edge Worker
+// Replaces legacy pull-only blockchain JSON-RPC with outbound-pushed,
+// privacy-sanitized Neural Pulses served globally via HTTPS + SSE (EventSource).
+
+const KV_KEY = "synapse:latest";
+const MAX_INGEST_BYTES = 512 * 1024;
+const LIVE_WINDOW_SECONDS = 180;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+};
+
+function jsonResponse(obj, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...CORS_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+async function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length === 0 || b.length === 0) {
+    return false;
+  }
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const va = new Uint8Array(ha);
+  const vb = new Uint8Array(hb);
+  if (typeof crypto.subtle.timingSafeEqual === "function") {
+    return crypto.subtle.timingSafeEqual(va, vb);
+  }
+  let diff = 0;
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
+
+function sanitizePulse(raw) {
+  if (!raw || typeof raw !== "object" || !raw.status || typeof raw.status !== "object") {
+    return null;
+  }
+  const st = { ...raw.status };
+  // Defense-in-depth: strip any host filesystem paths or private network addresses
+  delete st.data_dir;
+  delete st.p2p_addr;
+  delete st.known_peers;
+
+  const nowUnix = Math.floor(Date.now() / 1000);
+  const peerCount = Number(st.peer_count || 0);
+  const activeNeurons = Math.max(1, Number(raw.active_neurons || (peerCount + 1)));
+
+  return {
+    schema: "noegesis/synapse-pulse/v1",
+    pushed_at_unix: nowUnix,
+    active_neurons: activeNeurons,
+    status: st,
+    validators: raw.validators || null,
+    lineage: Array.isArray(raw.lineage) ? raw.lineage.slice(-32) : [],
+    epochs: Array.isArray(raw.epochs) ? raw.epochs.slice(-24) : [],
+    blocks: Array.isArray(raw.blocks) ? raw.blocks.slice(-16) : [],
+    bounties: Array.isArray(raw.bounties) ? raw.bounties.slice(-20) : [],
+    storage: raw.storage || null,
+  };
+}
+
+function decoratePulse(pulse) {
+  const nowUnix = Math.floor(Date.now() / 1000);
+  const age = Math.max(0, nowUnix - Number(pulse.pushed_at_unix || 0));
+  return {
+    ...pulse,
+    age_seconds: age,
+    live: age <= LIVE_WINDOW_SECONDS,
+  };
+}
+
+async function handleIngest(request, env) {
+  const expected = env.SYNAPSE_INGEST_TOKEN || "";
+  const authHeader = request.headers.get("Authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!(await constantTimeEqual(token, expected))) {
+    return jsonResponse({ error: "unauthorized synapse publisher" }, 401);
+  }
+
+  const contentLength = Number(request.headers.get("Content-Length") || 0);
+  if (contentLength > MAX_INGEST_BYTES) {
+    return jsonResponse({ error: "pulse payload exceeds 512 KiB limit" }, 413);
+  }
+
+  const text = await request.text();
+  if (text.length > MAX_INGEST_BYTES) {
+    return jsonResponse({ error: "pulse payload exceeds 512 KiB limit" }, 413);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return jsonResponse({ error: "invalid JSON pulse payload" }, 400);
+  }
+
+  const clean = sanitizePulse(parsed);
+  if (!clean) {
+    return jsonResponse({ error: "missing status object in pulse" }, 400);
+  }
+
+  // Enforce monotonic height for the same genesis_hash so delayed pushes never regress UI
+  const prevRaw = await env.SYNAPSE_KV.get(KV_KEY);
+  if (prevRaw) {
+    try {
+      const prev = JSON.parse(prevRaw);
+      if (
+        prev?.status?.genesis_hash &&
+        prev.status.genesis_hash === clean.status.genesis_hash &&
+        Number(clean.status.height || 0) < Number(prev.status.height || 0)
+      ) {
+        return jsonResponse({ ok: true, ignored: "stale_height", height: prev.status.height }, 200);
+      }
+    } catch {
+      // Ignore corrupt prior record and overwrite cleanly
+    }
+  }
+
+  await env.SYNAPSE_KV.put(KV_KEY, JSON.stringify(clean), { expirationTtl: 86400 });
+  return jsonResponse({
+    ok: true,
+    height: clean.status.height,
+    epoch: clean.status.epoch,
+    generation: clean.status.generation,
+    active_neurons: clean.active_neurons,
+    pushed_at_unix: clean.pushed_at_unix,
+  });
+}
+
+async function handlePulseGet(env) {
+  const raw = await env.SYNAPSE_KV.get(KV_KEY);
+  if (!raw) {
+    return jsonResponse({ live: false, error: "no_pulse_yet" }, 404);
+  }
+  try {
+    return jsonResponse(decoratePulse(JSON.parse(raw)), 200);
+  } catch {
+    return jsonResponse({ live: false, error: "corrupt_pulse" }, 500);
+  }
+}
+
+function handleSynapseStream(request, env) {
+  const enc = new TextEncoder();
+  let closed = false;
+  request.signal.addEventListener("abort", () => {
+    closed = true;
+  });
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const sendEvent = (event, dataObj) => {
+        if (closed) return;
+        const frame = `event: ${event}\ndata: ${JSON.stringify(dataObj)}\n\n`;
+        controller.enqueue(enc.encode(frame));
+      };
+
+      let lastKey = "";
+      // Push initial state immediately, then emit live SSE pulses for up to ~48s
+      // (browsers transparently reconnect EventSource after stream rotation).
+      for (let tick = 0; tick < 16 && !closed; tick++) {
+        try {
+          const raw = await env.SYNAPSE_KV.get(KV_KEY);
+          if (raw) {
+            const p = decoratePulse(JSON.parse(raw));
+            const sig = `${p.status?.height}:${p.status?.tip_hash}:${p.active_neurons}:${p.pushed_at_unix}`;
+            if (tick === 0 || sig !== lastKey) {
+              lastKey = sig;
+              sendEvent("pulse", p);
+            } else if (tick % 4 === 0) {
+              sendEvent("heartbeat", { ts: Math.floor(Date.now() / 1000), live: p.live, age_seconds: p.age_seconds });
+            }
+          } else if (tick === 0) {
+            sendEvent("heartbeat", { ts: Math.floor(Date.now() / 1000), live: false });
+          }
+        } catch {
+          // Keep stream alive across transient KV read hiccups
+        }
+        if (closed || tick === 15) break;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+      if (!closed) {
+        try {
+          controller.close();
+        } catch {
+          // Already closed
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+export default {
+  async fetch(request, env, _ctx) {
+    const url = new URL(request.url);
+
+    if (request.method === "OPTIONS" && url.pathname.startsWith("/synapse/")) {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    if (url.pathname === "/synapse/pulse" && request.method === "GET") {
+      return handlePulseGet(env);
+    }
+    if (url.pathname === "/synapse/stream" && request.method === "GET") {
+      return handleSynapseStream(request, env);
+    }
+    if (url.pathname === "/synapse/ingest" && request.method === "POST") {
+      return handleIngest(request, env);
+    }
+
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+    return new Response("Not Found", { status: 404 });
+  },
+};

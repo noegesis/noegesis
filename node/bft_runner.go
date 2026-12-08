@@ -250,9 +250,16 @@ func (n *DevnetNode) stopBFTLoop() {
 	n.bftMu.Lock()
 	stopCh := n.bftStop
 	n.bftStop = nil
+	synCh := n.synapseStop
+	n.synapseStop = nil
 	n.bftMu.Unlock()
 	if stopCh != nil {
 		close(stopCh)
+	}
+	if synCh != nil {
+		close(synCh)
+	}
+	if stopCh != nil || synCh != nil {
 		n.bftWG.Wait()
 	}
 }

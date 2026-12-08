@@ -130,6 +130,10 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("POST /api/validator/stake", n.handleValidatorStake)
 	mux.HandleFunc("POST /api/validator/unstake", n.handleValidatorUnstake)
 
+	// Native Synapse Pulse & SSE real-time neural stream (replaces pull-only JSON-RPC)
+	mux.HandleFunc("GET /synapse/pulse", n.handleSynapsePulse)
+	mux.HandleFunc("GET /synapse/stream", n.handleSynapseStream)
+
 	// Guard all HTTP request bodies against unbounded OOM streaming attacks (8 MiB cap)
 	// and enable clean CORS for browser/mobile clients connecting to their own local node.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

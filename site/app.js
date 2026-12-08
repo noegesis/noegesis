@@ -21,7 +21,7 @@
       s_play_lead: "下面加载的是创世测试网自主演进并导出的 4 代真实 .noe 二进制权重。点击切换 Gen #0 → Gen #3，直接在你的浏览器里运行纯整数 SPEC-001 虚拟机并现场核验 SHA-256 哈希！",
       play_run: "纯整数推理",
       play_presets_lbl: "快捷测试句：",
-      play_audit_btn: "一键轻节点验真 (手机可跑)",
+      play_audit_btn: "一键轻神经元验真 (手机可跑)",
       play_dl: "下载当前 .noe ↓",
       pm_bpb: "当前句子压缩率",
       pm_ratio: "无损压缩倍数",
@@ -49,12 +49,12 @@
         {
           tag: "STEP 02 · FIRST NOE",
           title: "创世微 PoW 门票替代押金",
-          body: "当总流通量 S_t < 1,000 NOE 时，协议允许用几秒钟 CPU 可算出的 SHA-256 防女巫门票替代 NOE 押金。首位击败 M₀ 的矿工直接从 21M 储备铸造全宇宙第一批 NOE，随后门票永久退役。"
+          body: "每纪元永久保留 8 席 CPU 微 PoW 免费门票（SPEC-003），零持币进化者（Evolver）无需买币即可挑战 M₀ 并铸造第一批 NOE。"
         },
         {
           tag: "STEP 03 · JOIN NOW",
-          title: "自由训练、编译 .noe 并领奖",
-          body: "启动 noegesis-node 自动生成 ML-DSA-65 密钥，拉取基座用 PyTorch/Python 或 hf_to_noe.py（直接导入 HuggingFace 模型）提交盲承诺，过 H_exam 揭示即可领奖并推进全网基线。"
+          title: "启动神经元、编译 .noe 并领奖",
+          body: "运行一颗神经元（noegesis-node）自动生成 ML-DSA-65 密钥，拉取基座用 PyTorch/Python 或 noegesis-import（直接导入 HuggingFace 模型）提交盲承诺，过 H_exam 揭示即可领奖并推进全网基线。"
         }
       ],
       s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",
@@ -83,7 +83,7 @@
         {
           idx: "AXIOM 02",
           title: "时间之箭防背题（The Arrow of Time）",
-          body: "矿工必须在 H_commit 前锁死候选大脑；考卷完全由 H_commit 之后才诞生的公开现实流，以及未来区块哈希 blockhash(H_commit + k) 现场生成的形式化数学/代码验证题组成，从物理因果上杜绝背题。",
+          body: "进化者必须在 H_commit 前锁死候选大脑；考卷完全由 H_commit 之后才诞生的公开现实流，以及未来区块哈希 blockhash(H_commit + k) 现场生成的形式化数学/代码验证题组成，从物理因果上杜绝背题。",
           formula: "seed_t = SHA256(blockhash(H_commit + k) || epoch_t),  k > 0"
         },
         {
@@ -95,7 +95,7 @@
         {
           idx: "AXIOM 04",
           title: "开源棘轮（The Open-Source Ratchet）",
-          body: "Commit-Reveal 绑定矿工地址、架构哈希与权重默克尔根防抢跑；仅当超越基线 ΔL ≥ ΔL_min 时铸币；领奖对价是胜出大脑永久开源并立即成为下一纪元的新起跑线 M_t。",
+          body: "Commit-Reveal 绑定进化者地址、架构哈希与权重默克尔根防抢跑；仅当超越基线 ΔL ≥ ΔL_min 时铸币；领奖对价是胜出大脑永久开源并立即成为下一纪元的新起跑线 M_t。",
           formula: "C_i = SHA256(\"noegesis/v0/commit\" || addr_i || tier || epoch || arch_hash || weight_root || nonce)"
         },
         {
@@ -112,7 +112,7 @@
       genes: [
         {
           title: "01 · 架构本身也可进化",
-          body: "SPEC-001 绝不写死注意力或特定层，而是定义带 Gas 与内存硬上限的纯整数计算沙箱。矿工提交「架构程序 + 权重」的完整可执行大脑，更优新范式自然淘汰旧架构，无需硬分叉。"
+          body: "SPEC-001 绝不写死注意力或特定层，而是定义带 Gas 与内存硬上限的纯整数计算沙箱。进化者提交「架构程序 + 权重」的完整可执行大脑，更优新范式自然淘汰旧架构，无需硬分叉。"
         },
         {
           title: "02 · 多尺度算力生态位",
@@ -364,7 +364,7 @@
       s_play_lead: "Below are 4 actual .noe binaries autonomously evolved on the genesis testnet. Switch Gen #0 -> Gen #3 to execute the pure-integer SPEC-001 VM locally in your browser and verify SHA-256 roots live!",
       play_run: "Run Pure-Int VM",
       play_presets_lbl: "Try prompt:",
-      play_audit_btn: "Run Light Verifier (Mobile)",
+      play_audit_btn: "Verify as Light Neuron (Mobile)",
       play_dl: "Download .noe ↓",
       pm_bpb: "Prompt Bits/Byte",
       pm_ratio: "Lossless Compression",
@@ -392,12 +392,12 @@
         {
           tag: "STEP 02 · FIRST NOE",
           title: "Genesis Micro-PoW Ticket",
-          body: "While circulating supply S_t < 1,000 NOE, a few-second CPU SHA-256 anti-Sybil ticket replaces the NOE bond. The first miner beating M₀ mints the universe's first NOE from the 21M reserve, permanently retiring micro-PoW."
+          body: "Each epoch permanently reserves 8 CPU micro-PoW free slots (SPEC-003). Zero-balance Evolvers need no tokens to challenge M₀ and mint the universe's first NOE."
         },
         {
           tag: "STEP 03 · JOIN NOW",
-          title: "Train, Compile .noe & Mint",
-          body: "Run noegesis-node to generate an ML-DSA-65 key, train freely (PyTorch/Python/RSI agent) or import HuggingFace weights via hf_to_noe.py, commit before H_commit, and reveal after H_exam to mint NOE."
+          title: "Run a Neuron, Compile .noe & Mint",
+          body: "Launch a Neuron (noegesis-node) to generate an ML-DSA-65 key, train freely (PyTorch/Python/RSI agent) or import HuggingFace weights via noegesis-import, commit before H_commit, and reveal after H_exam to mint NOE."
         }
       ],
       s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",
@@ -438,7 +438,7 @@
         {
           idx: "AXIOM 04",
           title: "The Open-Source Ratchet",
-          body: "Commit-Reveal binds miner address, architecture hash, and weight Merkle root to stop front-running. Minting requires ΔL ≥ ΔL_min in exchange for irrevocable public release, immediately ratcheting M_{t-1} → M_t.",
+          body: "Commit-Reveal binds Evolver address, architecture hash, and weight Merkle root to stop front-running. Minting requires ΔL ≥ ΔL_min in exchange for irrevocable public release, immediately ratcheting M_{t-1} → M_t.",
           formula: "C_i = SHA256(\"noegesis/v0/commit\" || addr_i || tier || epoch || arch_hash || weight_root || nonce)"
         },
         {
@@ -455,7 +455,7 @@
       genes: [
         {
           title: "01 · Evolvable Architectures",
-          body: "SPEC-001 never hard-codes Transformers. Miners submit complete executable brains (architecture bytecode + quantized weights) under hard gas and memory limits—superior future architectures win naturally without hard forks."
+          body: "SPEC-001 never hard-codes Transformers. Evolvers submit complete executable brains (architecture bytecode + quantized weights) under hard gas and memory limits—superior future architectures win naturally without hard forks."
         },
         {
           title: "02 · Multi-Scale Compute Niches",

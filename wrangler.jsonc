@@ -1,9 +1,17 @@
 {
   "name": "noegesis-site",
+  "main": "worker/synapse.js",
   "compatibility_date": "2026-12-08",
   "assets": {
-    "directory": "./site"
+    "directory": "./site",
+    "binding": "ASSETS"
   },
+  "kv_namespaces": [
+    {
+      "binding": "SYNAPSE_KV",
+      "id": "ead8049ec37145e7b6038b13f8ab78e8"
+    }
+  ],
   "routes": [
     { "pattern": "noegesis.com/*", "zone_name": "noegesis.com" },
     { "pattern": "www.noegesis.com/*", "zone_name": "noegesis.com" }

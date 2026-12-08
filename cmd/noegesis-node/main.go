@@ -210,6 +210,7 @@ func main() {
 	bftCommitteeSeedsCSV := flag.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (pubkeys only, for local/Compose clusters)")
 	bftInterval := flag.Duration("bft-interval", 0, "Optional autonomous cross-process BFT proposer interval (e.g. 2s, 10s, 60s)")
 	dynamicBFT := flag.Bool("dynamic-bft", false, "Enable permissionless TxValidatorStake dynamic BFT committee activation")
+	synapseRelay := flag.String("synapse-relay", "", "Optional outbound Synapse Pulse edge relay URL (e.g. https://noegesis.com/synapse/ingest)")
 	nodeID := flag.String("node-id", "noegesis-node", "Human-readable P2P peer identifier")
 	flag.Parse()
 
@@ -256,6 +257,8 @@ func main() {
 		BFTCommitteeSeeds:  splitCSV(*bftCommitteeSeedsCSV),
 		BFTInterval:        *bftInterval,
 		DynamicStakedBFT:   *dynamicBFT,
+		SynapseRelayURL:    strings.TrimSpace(*synapseRelay),
+		SynapseToken:       strings.TrimSpace(os.Getenv("NOEGESIS_SYNAPSE_TOKEN")),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "noegesis-node init error: %v\n", err)

@@ -82,6 +82,8 @@ type Config struct {
 	BFTCommitteeSeeds  []string          // Optional deterministic dev/testnet committee seed labels (pubkeys only)
 	BFTInterval        time.Duration     // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
 	DynamicStakedBFT   bool              // Optional permissionless TxValidatorStake BFT activation
+	SynapseRelayURL    string            // Optional outbound Synapse Pulse relay URL (e.g. https://noegesis.com/synapse/ingest)
+	SynapseToken       string            // Optional Bearer token for Synapse Pulse relay publishing
 }
 
 // DevnetNode runs a living Noegesis open-superintelligence node.
@@ -114,6 +116,7 @@ type DevnetNode struct {
 	ValidatorKey   *ncrypto.KeyPair
 	bftMu          sync.Mutex
 	bftStop        chan struct{}
+	synapseStop    chan struct{}
 	bftWG          sync.WaitGroup
 	recordedEpochs int
 
@@ -566,6 +569,10 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		if node.ValidatorKey != nil && cfg.BFTInterval > 0 {
 			node.StartBFTLoop(cfg.BFTInterval)
 		}
+	}
+
+	if cfg.SynapseRelayURL != "" {
+		node.StartSynapseRelay(cfg.SynapseRelayURL, cfg.SynapseToken, 20*time.Second)
 	}
 
 	return node, nil
