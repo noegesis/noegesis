@@ -79,6 +79,7 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /api/blocks", n.handleBlocks)
 	mux.HandleFunc("GET /api/epochs", n.handleEpochs)
 	mux.HandleFunc("GET /api/accounts", n.handleAccounts)
+	mux.HandleFunc("GET /api/balance", n.handleBalance)
 
 	// Living Superintelligence APIs
 	mux.HandleFunc("GET /api/brain/lineage", n.handleBrainLineage)
@@ -368,6 +369,62 @@ func (n *DevnetNode) handleBountySettle(w http.ResponseWriter, r *http.Request) 
 	dto := n.toBountyDTOLocked(b)
 	n.mu.RUnlock()
 	writeJSON(w, http.StatusOK, dto)
+}
+
+func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
+	qName := r.URL.Query().Get("name")
+	qAddr := r.URL.Query().Get("address")
+
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	var addr ncrypto.Address
+	label := qName
+	found := false
+
+	if qName != "" {
+		if kp, ok := n.Accounts[qName]; ok {
+			addr = kp.Address
+			found = true
+		}
+	} else if qAddr != "" {
+		for name, kp := range n.Accounts {
+			if kp.Address.String() == qAddr || kp.Address.Hex() == qAddr {
+				addr = kp.Address
+				label = name
+				found = true
+				break
+			}
+		}
+		if !found {
+			if parsed, err := decodeHash32(qAddr); err == nil {
+				addr = ncrypto.Address(parsed)
+				label = addr.String()
+				found = true
+			}
+		}
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, errors.New("specify ?name=<account> or ?address=<noe1_...|64-hex>"))
+		return
+	}
+
+	liquid := n.Chain.Ledger.Balances[addr]
+	locked := n.Chain.Ledger.LockedBonds[addr]
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":           label,
+		"address":        addr.String(),
+		"address_hex":    addr.Hex(),
+		"liquid_noe":     noetsToNOE(liquid),
+		"locked_noe":     noetsToNOE(locked),
+		"total_noe":      noetsToNOE(liquid + locked),
+		"liquid_noets":   liquid,
+		"locked_noets":   locked,
+		"nonce":          n.Chain.NextNonce(addr),
+		"height":         n.Chain.Height(),
+		"tip_hash":       n.Chain.Tip().Hash().Hex(),
+		"chain_verified": n.Chain.VerifyChain() == nil,
+	})
 }
 
 func (n *DevnetNode) handleBrainLineage(w http.ResponseWriter, _ *http.Request) {

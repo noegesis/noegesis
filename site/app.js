@@ -14,9 +14,9 @@
       cta_play: "现场运行活体大脑 ↓",
       cta_join: "3 步创世接入（第一枚 NOE）",
       cta_wp: "完整中英白皮书 ↗",
-      s_play_num: "LIVE · 浏览器内纯整数 SPEC-001 实时体验（soul01 User #1 真机权重）",
-      s_play_title: "零安装现场体验：直接运行 soul01 演进出的 4 代真实 .noe 大脑",
-      s_play_lead: "下面加载的是 Apple M5 Ultra（soul01）作为 User #1 实跑自主演进并导出的 4 代真实 .noe 二进制权重。点击切换 Gen #0 → Gen #3，直接在你的浏览器里运行纯整数 SPEC-001 虚拟机并现场核验 SHA-256 哈希！",
+      s_play_num: "LIVE · 浏览器内纯整数 SPEC-001 实时体验",
+      s_play_title: "零安装现场体验：直接运行开源棘轮演进出的 4 代真实 .noe 大脑",
+      s_play_lead: "下面加载的是创世测试网自主演进并导出的 4 代真实 .noe 二进制权重。点击切换 Gen #0 → Gen #3，直接在你的浏览器里运行纯整数 SPEC-001 虚拟机并现场核验 SHA-256 哈希！",
       play_run: "纯整数推理",
       play_presets_lbl: "快捷测试句：",
       play_dl: "下载当前 .noe ↓",
@@ -354,9 +354,9 @@
       cta_play: "Run Live Brain Now ↓",
       cta_join: "3-Step Genesis & First NOE",
       cta_wp: "Full Whitepaper ↗",
-      s_play_num: "LIVE · In-Browser Pure-Integer SPEC-001 Playground (soul01 User #1)",
-      s_play_title: "Zero-Install Live Experience: Run soul01's 4 Evolved .noe Brains In-Browser",
-      s_play_lead: "Below are the actual .noe binaries autonomously evolved by User #1 (soul01, Apple M5 Ultra). Switch Gen #0 -> Gen #3 to execute the pure-integer SPEC-001 VM locally in your browser and verify SHA-256 roots live!",
+      s_play_num: "LIVE · In-Browser Pure-Integer SPEC-001 Playground",
+      s_play_title: "Zero-Install Live Experience: Run 4 Evolved Open-Source .noe Brains In-Browser",
+      s_play_lead: "Below are 4 actual .noe binaries autonomously evolved on the genesis testnet. Switch Gen #0 -> Gen #3 to execute the pure-integer SPEC-001 VM locally in your browser and verify SHA-256 roots live!",
       play_run: "Run Pure-Int VM",
       play_presets_lbl: "Try prompt:",
       play_dl: "Download .noe ↓",
@@ -1069,7 +1069,7 @@
 })();
 
 /* ============================================================================
- * LIVE IN-BROWSER SPEC-001 PLAYGROUND (SOUL01 USER #1 REAL .NOE WEIGHTS)
+ * LIVE IN-BROWSER SPEC-001 PLAYGROUND (GENESIS TESTNET .NOE WEIGHTS)
  * ============================================================================ */
 function initPlayground() {
   if (typeof window === "undefined" || !window.NoegesisVM || !document.getElementById("play-gens")) {
@@ -1089,7 +1089,7 @@ function initPlayground() {
       id: 1,
       file: "brains/gen1.noe",
       label: "Gen #1 · KN-Bigram",
-      sub: "5.266 bpb · 257 KiB · +28.7k NOE",
+      sub: "5.266 bpb · 257K · +28.7k",
       expectedArch: "cc809684964dfcda",
       expectedWRoot: "91fb999513fb399a"
     },
@@ -1097,7 +1097,7 @@ function initPlayground() {
       id: 2,
       file: "brains/gen2.noe",
       label: "Gen #2 · SSM-d16",
-      sub: "5.196 bpb · 289 KiB · +1.5k NOE",
+      sub: "5.196 bpb · 289K · +1.5k",
       expectedArch: "9c981db64b40dabb",
       expectedWRoot: "558272e60731b761"
     },
@@ -1105,7 +1105,7 @@ function initPlayground() {
       id: 3,
       file: "brains/gen3.noe",
       label: "Gen #3 · Dual-SSM",
-      sub: "4.497 bpb · 337 KiB · +1.6k NOE",
+      sub: "4.497 bpb · 337K · +1.6k",
       expectedArch: "85cf69c2d04558b1",
       expectedWRoot: "e76d2e0bb57e9067"
     }
@@ -1170,7 +1170,7 @@ function initPlayground() {
     const g = GENS[activeIdx];
     const text = promptEl.value || "Noegesis: Proof of Intelligence ";
     dlEl.href = g.file;
-    dlEl.download = "soul01-" + g.file.split("/").pop();
+    dlEl.download = "noegesis-" + g.file.split("/").pop();
 
     document.getElementById("pm-verify").textContent = "Loading & hashing " + g.file + "...";
     try {
