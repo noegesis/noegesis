@@ -293,10 +293,30 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.CanaryExams[epoch] = cached.CanaryExam
 			node.FullExams[epoch] = cached.FullExam
 			node.ExamBundles[epoch] = cached
+			if node.Peer != nil {
+				_, _ = node.Peer.PutExamBundle(cached)
+			}
 			return cached.CanaryExam, cached.FullExam, nil
 		}
 
-		// 2. If live Layer 1 public Atom feeds are configured, fetch & assemble a verified multi-source bundle
+		// 2. Check P2P-synced canonical Layer 1 RealityBundle (received via FIFO prefetch,
+		// proactive MsgExamBundle gossip, or on-demand MsgGetExamBundle pull) so all peers
+		// converge on the exact same ExamRoot even if external HTTP feeds drift across pull times.
+		if node.Peer != nil {
+			synced, ok := node.Peer.GetExamBundle(epoch, futureBlockHash)
+			if !ok {
+				synced, ok = node.Peer.FetchExamBundleFromPeers(epoch, futureBlockHash)
+			}
+			if ok && synced != nil {
+				node.CanaryExams[epoch] = synced.CanaryExam
+				node.FullExams[epoch] = synced.FullExam
+				node.ExamBundles[epoch] = synced
+				_ = node.Disk.SaveExamBundle(synced)
+				return synced.CanaryExam, synced.FullExam, nil
+			}
+		}
+
+		// 3. If live Layer 1 public Atom feeds are configured, fetch & assemble a verified multi-source bundle
 		if len(node.RealityFeeds) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			var arts []miner.RealityArtifact
@@ -333,12 +353,15 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 					node.FullExams[epoch] = bundle.FullExam
 					node.ExamBundles[epoch] = bundle
 					_ = node.Disk.SaveExamBundle(bundle)
+					if node.Peer != nil {
+						_, _ = node.Peer.PutExamBundle(bundle)
+					}
 					return bundle.CanaryExam, bundle.FullExam, nil
 				}
 			}
 		}
 
-		// 3. Deterministic canonical fallback corpus
+		// 4. Deterministic canonical fallback corpus
 		if len(node.RealityCorpus) < fullLen {
 			fullLen = len(node.RealityCorpus)
 		}
@@ -412,6 +435,22 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		peer.OnUpgradeSignal = func(st p2p.UpgradeStatus) {
 			fmt.Fprintf(os.Stderr, "\n[NOEGESIS P2P ADVISORY] %s\n\n", st.Notice)
 		}
+		peer.OnExamBundle = func(b *miner.RealityBundle) {
+			if b == nil {
+				return
+			}
+			node.mu.Lock()
+			if _, exists := node.ExamBundles[b.Epoch]; !exists {
+				node.ExamBundles[b.Epoch] = b
+				node.CanaryExams[b.Epoch] = b.CanaryExam
+				node.FullExams[b.Epoch] = b.FullExam
+			}
+			disk := node.Disk
+			node.mu.Unlock()
+			if disk != nil {
+				_ = disk.SaveExamBundle(b)
+			}
+		}
 		peer.OnBlockApplied = func(blk *ledger.Block) {
 			node.mu.Lock()
 			defer node.mu.Unlock()
@@ -419,6 +458,10 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				_ = node.Disk.AppendBlock(blk)
 			}
 			node.syncLineageLocked()
+		}
+		// Seed P2P exam cache with any bundles restored from disk WAL before listening
+		for _, b := range node.ExamBundles {
+			_, _ = peer.PutExamBundle(b)
 		}
 		listen := cfg.P2PAddr
 		if listen == "" {
@@ -527,10 +570,18 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 	for i := 0; i < count; i++ {
 		n.mu.Lock()
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
+		epBefore := n.Chain.ActiveEpoch.Epoch
+		_, hadBundleBefore := n.ExamBundles[epBefore]
 		blk, err := n.Chain.ProduceBlock(n.Proposer, ts)
 		if err != nil {
 			n.mu.Unlock()
 			return produced, err
+		}
+		var newBundle *miner.RealityBundle
+		if !hadBundleBefore {
+			if b, ok := n.ExamBundles[epBefore]; ok && b != nil {
+				newBundle = b
+			}
 		}
 		if n.Disk != nil {
 			if werr := n.Disk.AppendBlock(blk); werr != nil {
@@ -543,6 +594,12 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		n.mu.Unlock()
 
 		if peer != nil {
+			if newBundle != nil {
+				_, _ = peer.PutExamBundle(newBundle)
+				// Broadcast canonical Layer 1 ExamBundle on the same FIFO TCP stream BEFORE
+				// broadcasting the H_exam block so peers hold the exact ExamRoot prior to ApplyBlock.
+				peer.BroadcastExamBundle(newBundle, nil)
+			}
 			peer.MarkSeen(blk.Hash())
 			peer.BroadcastBlock(blk, nil)
 		}

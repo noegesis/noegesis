@@ -130,7 +130,7 @@ In Stage 7 (`FinalizeRatchetAndMint`), while `winner != nil && winner.Commitment
 
 ---
 
-## 4. P2P Wire Protocol (`v4`), PEX & Decentralized Upgrade Signaling
+## 4. P2P Wire Protocol (`v5`), PEX, Exam Bundle Sync & Decentralized Upgrade Signaling
 
 ### 4.1 Wire Framing (`p2p/wire.go`)
 
@@ -153,6 +153,8 @@ Frames exceeding `MaxFrameBytes = 16 MiB` (`16,777,216` bytes) MUST be rejected 
 | `0x07` | `MsgChunks` | Return requested `StoredChunk` payloads (verified bit-for-bit against on-chain `WeightRoot`) |
 | `0x08` | `MsgGetPeers` | Request up to `MaxCount` known peer `host:port` addresses (PEX) |
 | `0x09` | `MsgPeers` | Return validated peer `host:port` addresses for decentralized auto-mesh discovery |
+| `0x0A` | `MsgGetExamBundle` | Request canonical Layer 1 `RealityBundle` for `Epoch` (`0` = all cached bundles up to `MaxExamBundlesPerSync = 64`) |
+| `0x0B` | `MsgExamBundle` | Gossip/deliver compact `WireExamBundle` (`RawBytes <= 256 KiB`, `CanaryLen`, `Selected` provenance, `ExamRoot`) |
 
 ### 4.2 Strict Network Isolation & Decentralized Upgrade Advisories (`p2p/peer.go`)
 
@@ -171,6 +173,13 @@ Upon receiving `MsgHello`:
 - `ValidatePeerAddr(addr)` MUST reject empty strings, entries `> 128` bytes, missing/invalid ports (`<= 0` or `> 65535`), and unspecified wildcard IPs (`0.0.0.0`, `::`).
 - Per-node discovery caps: `MaxKnownPeers = 256`, `MaxPEXShare = 32`, `MaxAutoDialPeers = 16`, default P2P port `9090`.
 - `ResolveDNSSeeds` resolves configured hostnames via standard DNS `A`/`AAAA` lookups, skips unreachable seeds gracefully, deduplicates results, and dials discovered peers best-effort.
+
+### 4.4 Layer 1 Exam Bundle Synchronization (`p2p/peer.go`, `miner/reality_feed.go`)
+
+To guarantee that all nodes converge on the exact same Layer 1 post-cutoff `ExamRoot` even if external Atom/RSS feeds drift across fetch timestamps or late-joining peers lack HTTP feed access:
+1. **FIFO Prefetch & Proactive Gossip**: When a block producer seals `H_exam` with a newly assembled `RealityBundle`, it broadcasts `MsgExamBundle` on the same FIFO TCP stream *prior* to broadcasting the `H_exam` `MsgBlock`. Similarly, when answering `MsgGetBlocks`, a peer streams cached `MsgExamBundle`s before sending historical blocks.
+2. **Zero-Trust Verification**: Upon receiving `MsgExamBundle`, peers MUST run `miner.VerifyRealityBundleIntegrity`—enforcing `PublishedUnix > CutoffUnix` on every selected artifact, re-deriving `CanaryExam` and `FullExam` deterministically from `(RawBytes, FutureBlockHash, CanaryLen)` via `BuildPostCutoffExam`, and verifying `CanaryRoot` and canonical `ExamRoot` bit-for-bit.
+3. **Anti-Equivocation**: Once a valid `RealityBundle` is cached for `(Epoch, FutureBlockHash)`, conflicting bundles with a different `ExamRoot` MUST be rejected (`rejectedExams++`).
 
 ---
 

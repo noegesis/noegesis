@@ -143,3 +143,189 @@ func TestNodeLiveRealityFeedsExamAndOfflineColdWALReplay(t *testing.T) {
 	t.Logf("LIVE LAYER 1 FEEDS + OFFLINE COLD WAL REPLAY VERIFIED: ExamRoot=%s | Sources=%v | Height=#%d Gen=#%d",
 		bundleDTO.ExamRoot[:16], bundleDTO.SourceBytes, n2.Chain.Height(), len(n2.Lineage)-1)
 }
+
+func TestMultiNodeP2PExamBundleSyncConvergenceAndLateJoiner(t *testing.T) {
+	nowUTC := time.Now().UTC()
+	ts1 := nowUTC.Add(-2 * time.Hour).Format(time.RFC3339)
+	ts2 := nowUTC.Add(-1 * time.Hour).Format(time.RFC3339)
+
+	makeFeedSrv := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>%s:entry:1</id>
+    <published>%s</published>
+    <title>%s Deterministic Integer Tensor Consensus</title>
+    <summary>%s Fixed-point Q16.16 and block-quantized INT8 inner products eliminate cross-ISA floating-point consensus splits across arm64 and amd64 nodes while preserving lossless compression of scientific publications and software repositories.</summary>
+  </entry>
+  <entry>
+    <id>%s:entry:2</id>
+    <published>%s</published>
+    <title>%s Multi-Node Layer 1 ExamRoot Synchronization</title>
+    <summary>%s Peers exchange self-verifying RealityBundle messages over TCP FIFO streams prior to H_exam block propagation so every validator evaluates the exact same post-cutoff reality bytes without external feed timing forks.</summary>
+  </entry>
+  <entry>
+    <id>%s:entry:3</id>
+    <published>%s</published>
+    <title>%s Interactive Bisection Fraud Proofs</title>
+    <summary>%s Hashing per-token state snapshots into a deterministic trace root allows any disputed evaluation claim across thousands of tokens to be isolated in logarithmic rounds and adjudicated on-chain in constant time.</summary>
+  </entry>
+</feed>`, tag, ts1, tag, tag, tag, ts2, tag, tag, tag, ts2, tag, tag)
+		}))
+	}
+
+	// Node A sees Feed Set #1; Node B sees DIFFERENT Feed Set #2 (simulating external feed drift!)
+	srvA1 := makeFeedSrv("arxiv-A")
+	defer srvA1.Close()
+	srvA2 := makeFeedSrv("github-A")
+	defer srvA2.Close()
+	srvB1 := makeFeedSrv("arxiv-B-drifted")
+	defer srvB1.Close()
+	srvB2 := makeFeedSrv("github-B-drifted")
+	defer srvB2.Close()
+
+	nodeA, err := NewDevnetNodeWithConfig(Config{
+		Network:            NetworkDevnet,
+		NodeID:             "exam-sync-A",
+		DataDir:            t.TempDir(),
+		P2PAddr:            "127.0.0.1:0",
+		RealityFeeds:       map[string]string{"arxiv": srvA1.URL, "github": srvA2.URL},
+		RealityCutoffHours: 24,
+	})
+	if err != nil {
+		t.Fatalf("init nodeA: %v", err)
+	}
+	defer nodeA.Close()
+	nodeA.BaseTime = 1770000000
+
+	nodeB, err := NewDevnetNodeWithConfig(Config{
+		Network:            NetworkDevnet,
+		NodeID:             "exam-sync-B",
+		DataDir:            t.TempDir(),
+		P2PAddr:            "127.0.0.1:0",
+		Peers:              []string{nodeA.Peer.Addr()},
+		RealityFeeds:       map[string]string{"arxiv": srvB1.URL, "github": srvB2.URL}, // drifted feeds!
+		RealityCutoffHours: 24,
+	})
+	if err != nil {
+		t.Fatalf("init nodeB: %v", err)
+	}
+	defer nodeB.Close()
+	nodeB.BaseTime = 1770000000
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if nodeA.Peer.PeerCount() >= 1 && nodeB.Peer.PeerCount() >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 1. Node A executes a full Epoch 1 breakthrough using Live Feed Set #1
+	sum, err := nodeA.TrainAndRunEpoch("Alice", "unigram", "")
+	if err != nil {
+		t.Fatalf("nodeA TrainAndRunEpoch: %v", err)
+	}
+	if !sum.Ratcheted || sum.MintedNoets == 0 {
+		t.Fatalf("expected Epoch 1 breakthrough on nodeA, got %+v", sum)
+	}
+
+	nodeA.mu.RLock()
+	wantHeight := nodeA.Chain.Height()
+	wantTip := nodeA.Chain.Tip().Hash()
+	wantState := nodeA.Chain.Tip().Header.StateRoot
+	wantBundle := nodeA.ExamBundles[1]
+	nodeA.mu.RUnlock()
+	if wantBundle == nil {
+		t.Fatalf("expected nodeA to hold Layer 1 ExamBundle for epoch 1")
+	}
+
+	// 2. Node B (despite having DIFFERENT external feed URLs!) MUST converge to the
+	//    exact same Height, Tip, StateRoot, and ExamRoot via MsgExamBundle!
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		nodeB.mu.RLock()
+		hB := nodeB.Chain.Height()
+		tipB := nodeB.Chain.Tip().Hash()
+		stateB := nodeB.Chain.Tip().Header.StateRoot
+		bB := nodeB.ExamBundles[1]
+		nodeB.mu.RUnlock()
+		if hB == wantHeight && tipB == wantTip && stateB == wantState && bB != nil && bB.ExamRoot == wantBundle.ExamRoot {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	nodeB.mu.RLock()
+	if nodeB.Chain.Height() != wantHeight || nodeB.Chain.Tip().Hash() != wantTip || nodeB.Chain.Tip().Header.StateRoot != wantState {
+		nodeB.mu.RUnlock()
+		t.Fatalf("nodeB failed to converge with nodeA despite MsgExamBundle sync")
+	}
+	if nodeB.ExamBundles[1] == nil || nodeB.ExamBundles[1].ExamRoot != wantBundle.ExamRoot {
+		nodeB.mu.RUnlock()
+		t.Fatalf("nodeB ExamRoot did not converge to nodeA canonical ExamRoot")
+	}
+	nodeB.mu.RUnlock()
+
+	// 3. Late-joining Node C with ZERO external feeds configured connects to Node B
+	//    from Height 0 and MUST catch up via MsgGetBlocks FIFO ExamBundle prefetch!
+	nodeC, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkDevnet,
+		NodeID:  "exam-sync-C-late",
+		DataDir: t.TempDir(),
+		P2PAddr: "127.0.0.1:0",
+		Peers:   []string{nodeB.Peer.Addr()},
+		// No RealityFeeds configured at all!
+	})
+	if err != nil {
+		t.Fatalf("init nodeC: %v", err)
+	}
+	defer nodeC.Close()
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		nodeC.mu.RLock()
+		hC := nodeC.Chain.Height()
+		tipC := nodeC.Chain.Tip().Hash()
+		stateC := nodeC.Chain.Tip().Header.StateRoot
+		bC := nodeC.ExamBundles[1]
+		nodeC.mu.RUnlock()
+		if hC == wantHeight && tipC == wantTip && stateC == wantState && bC != nil && bC.ExamRoot == wantBundle.ExamRoot {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	nodeC.mu.RLock()
+	if nodeC.Chain.Height() != wantHeight || nodeC.Chain.Tip().Hash() != wantTip || nodeC.Chain.Tip().Header.StateRoot != wantState {
+		gotH := nodeC.Chain.Height()
+		nodeC.mu.RUnlock()
+		t.Fatalf("late-joiner nodeC failed catch-up convergence: got height=%d want=%d", gotH, wantHeight)
+	}
+	if nodeC.ExamBundles[1] == nil || nodeC.ExamBundles[1].ExamRoot != wantBundle.ExamRoot {
+		nodeC.mu.RUnlock()
+		t.Fatalf("late-joiner nodeC ExamRoot mismatch")
+	}
+	nodeC.mu.RUnlock()
+
+	// 4. Verify GET /api/exam/bundle?epoch=1 on late-joiner Node C returns the exact canonical ExamRoot
+	rec := httptest.NewRecorder()
+	nodeC.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/exam/bundle?epoch=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("nodeC GET /api/exam/bundle returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var dto struct {
+		Mode     string `json:"mode"`
+		ExamRoot string `json:"exam_root"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
+		t.Fatal(err)
+	}
+	if dto.Mode != "layer1-live-feeds" || dto.ExamRoot != wantBundle.ExamRoot.Hex() {
+		t.Fatalf("nodeC /api/exam/bundle mismatch: got %+v, want ExamRoot=%s", dto, wantBundle.ExamRoot.Hex())
+	}
+	t.Logf("3-NODE P2P EXAM BUNDLE CONVERGENCE + LATE-JOINER FIFO PREFETCH VERIFIED: ExamRoot=%s | Height=#%d | StateRoot=%s",
+		wantBundle.ExamRoot.Short(), wantHeight, wantState.Short())
+}

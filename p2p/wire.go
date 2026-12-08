@@ -18,10 +18,12 @@ import (
 )
 
 const (
-	MaxFrameBytes = 16 * 1024 * 1024 // 16 MiB max wire message frame
+	MaxFrameBytes         = 16 * 1024 * 1024 // 16 MiB max wire message frame
+	MaxExamBundleBytes    = 256 * 1024       // 256 KiB max raw exam payload per Layer 1 RealityBundle
+	MaxExamBundlesPerSync = 64               // Bound bundles prefetched during block catch-up
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
-	CurrentProtocolVersion uint32 = 4
+	CurrentProtocolVersion uint32 = 5
 	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
 	DefaultMinPeerVersion uint32 = 1
 	// CurrentClientVersion identifies this node software release on the P2P wire.
@@ -29,15 +31,17 @@ const (
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
 	DefaultNetworkID = "noegesis-devnet-1"
 
-	MsgHello       byte = 0x01
-	MsgGetBlocks   byte = 0x02
-	MsgBlock       byte = 0x03
-	MsgGetManifest byte = 0x04
-	MsgManifest    byte = 0x05
-	MsgGetChunks   byte = 0x06
-	MsgChunks      byte = 0x07
-	MsgGetPeers    byte = 0x08
-	MsgPeers       byte = 0x09
+	MsgHello         byte = 0x01
+	MsgGetBlocks     byte = 0x02
+	MsgBlock         byte = 0x03
+	MsgGetManifest   byte = 0x04
+	MsgManifest      byte = 0x05
+	MsgGetChunks     byte = 0x06
+	MsgChunks        byte = 0x07
+	MsgGetPeers      byte = 0x08
+	MsgPeers         byte = 0x09
+	MsgGetExamBundle byte = 0x0A
+	MsgExamBundle    byte = 0x0B
 )
 
 var (
@@ -90,6 +94,106 @@ type GetChunksMsg struct {
 // ChunksMsg carries the requested content-addressed tensor chunks.
 type ChunksMsg struct {
 	Chunks []storage.StoredChunk
+}
+
+// GetExamBundleMsg requests a canonical Layer 1 RealityBundle for Epoch
+// (Epoch == 0 requests all cached epoch bundles up to MaxExamBundlesPerSync).
+type GetExamBundleMsg struct {
+	Epoch uint64
+}
+
+// WireExamBundle is the compact, self-verifying P2P wire representation of a
+// Layer 1 RealityBundle. CanaryExam and FullExam are deterministically re-derived
+// from (RawBytes, FutureBlockHash, CanaryLen) and checked against ExamRoot on receipt.
+type WireExamBundle struct {
+	Epoch           uint64
+	CutoffUnix      int64
+	FutureBlockHash ncrypto.Hash
+	ExamRoot        ncrypto.Hash
+	CanaryRoot      ncrypto.Hash
+	SourceBytes     map[string]int
+	Selected        []miner.SelectedArtifact
+	RawBytes        []byte
+	CanaryLen       int
+}
+
+// ExamBundleMsg carries an optional WireExamBundle (Bundle == nil indicates not found).
+type ExamBundleMsg struct {
+	Bundle *WireExamBundle
+}
+
+func toWireExamBundle(b *miner.RealityBundle) (*WireExamBundle, error) {
+	if err := miner.VerifyRealityBundleIntegrity(b); err != nil {
+		return nil, err
+	}
+	if len(b.RawBytes) > MaxExamBundleBytes {
+		return nil, fmt.Errorf("p2p: exam bundle raw bytes %d > max %d", len(b.RawBytes), MaxExamBundleBytes)
+	}
+	srcCopy := make(map[string]int, len(b.SourceBytes))
+	for k, v := range b.SourceBytes {
+		srcCopy[k] = v
+	}
+	selCopy := make([]miner.SelectedArtifact, len(b.Selected))
+	copy(selCopy, b.Selected)
+	rawCopy := make([]byte, len(b.RawBytes))
+	copy(rawCopy, b.RawBytes)
+	return &WireExamBundle{
+		Epoch:           b.Epoch,
+		CutoffUnix:      b.CutoffUnix,
+		FutureBlockHash: b.FutureBlockHash,
+		ExamRoot:        b.ExamRoot,
+		CanaryRoot:      b.CanaryRoot,
+		SourceBytes:     srcCopy,
+		Selected:        selCopy,
+		RawBytes:        rawCopy,
+		CanaryLen:       len(b.CanaryExam.Tokens),
+	}, nil
+}
+
+func fromWireExamBundle(wb *WireExamBundle) (*miner.RealityBundle, error) {
+	if wb == nil {
+		return nil, miner.ErrRealityBundleMismatch
+	}
+	if len(wb.RawBytes) < 2 || len(wb.RawBytes) > MaxExamBundleBytes {
+		return nil, fmt.Errorf("%w: wire raw bytes %d out of range", miner.ErrRealityBundleMismatch, len(wb.RawBytes))
+	}
+	if wb.CanaryLen < 2 || wb.CanaryLen > len(wb.RawBytes) {
+		return nil, fmt.Errorf("%w: wire canary len %d out of range", miner.ErrRealityBundleMismatch, wb.CanaryLen)
+	}
+	canary, full, err := miner.BuildPostCutoffExam(
+		fmt.Sprintf("ep%d-layer1-reality", wb.Epoch),
+		wb.FutureBlockHash,
+		wb.RawBytes,
+		wb.CanaryLen,
+		len(wb.RawBytes),
+	)
+	if err != nil {
+		return nil, err
+	}
+	srcCopy := make(map[string]int, len(wb.SourceBytes))
+	for k, v := range wb.SourceBytes {
+		srcCopy[k] = v
+	}
+	selCopy := make([]miner.SelectedArtifact, len(wb.Selected))
+	copy(selCopy, wb.Selected)
+	rawCopy := make([]byte, len(wb.RawBytes))
+	copy(rawCopy, wb.RawBytes)
+	b := &miner.RealityBundle{
+		Epoch:           wb.Epoch,
+		CutoffUnix:      wb.CutoffUnix,
+		FutureBlockHash: wb.FutureBlockHash,
+		ExamRoot:        wb.ExamRoot,
+		CanaryRoot:      wb.CanaryRoot,
+		SourceBytes:     srcCopy,
+		Selected:        selCopy,
+		RawBytes:        rawCopy,
+		CanaryExam:      canary,
+		FullExam:        full,
+	}
+	if err := miner.VerifyRealityBundleIntegrity(b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // WireTx carries a ledger.Tx on the wire, serializing any revealed SPEC-001

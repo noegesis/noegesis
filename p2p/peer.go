@@ -13,6 +13,7 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/storage"
 )
 
@@ -73,8 +74,12 @@ type PeerNode struct {
 	seenMu          sync.Mutex
 	seen            map[ncrypto.Hash]bool
 	rejected        int
-	OnBlockApplied  func(*ledger.Block) // Optional hook invoked after a remote block is verified & applied
-	OnUpgradeSignal func(UpgradeStatus) // Optional hook invoked when peers signal a newer protocol version
+	examMu          sync.RWMutex
+	examBundles     map[uint64]*miner.RealityBundle
+	rejectedExams   int
+	OnBlockApplied  func(*ledger.Block)        // Optional hook invoked after a remote block is verified & applied
+	OnExamBundle    func(*miner.RealityBundle) // Optional hook invoked after a verified Layer 1 RealityBundle arrives
+	OnUpgradeSignal func(UpgradeStatus)        // Optional hook invoked when peers signal a newer protocol version
 	closed          chan struct{}
 	wg              sync.WaitGroup
 }
@@ -106,6 +111,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		knownAddrs:      make(map[string]struct{}),
 		dialingAddrs:    make(map[string]bool),
 		seen:            seen,
+		examBundles:     make(map[uint64]*miner.RealityBundle),
 		closed:          make(chan struct{}),
 	}
 }
@@ -263,6 +269,198 @@ func (p *PeerNode) PeerCount() int {
 // MarkSeen records a locally produced block hash so gossip echoes are ignored.
 func (p *PeerNode) MarkSeen(h ncrypto.Hash) {
 	p.markSeen(h)
+}
+
+// PutExamBundle verifies and caches a canonical Layer 1 RealityBundle for P2P
+// serving and gossip. Returns (true, nil) if newly stored, (false, nil) if an
+// identical ExamRoot is already cached, or an error on verification/equivocation failure.
+func (p *PeerNode) PutExamBundle(b *miner.RealityBundle) (bool, error) {
+	if err := miner.VerifyRealityBundleIntegrity(b); err != nil {
+		p.examMu.Lock()
+		p.rejectedExams++
+		p.examMu.Unlock()
+		return false, err
+	}
+	p.examMu.Lock()
+	defer p.examMu.Unlock()
+	if existing, ok := p.examBundles[b.Epoch]; ok {
+		if existing.ExamRoot == b.ExamRoot && existing.FutureBlockHash == b.FutureBlockHash {
+			return false, nil
+		}
+		if existing.FutureBlockHash == b.FutureBlockHash {
+			// Refuse silent overwrite of a verified canonical bundle for the same (epoch, futureBH)
+			p.rejectedExams++
+			return false, miner.ErrRealityBundleMismatch
+		}
+	}
+	p.examBundles[b.Epoch] = b
+	return true, nil
+}
+
+// GetExamBundle returns a cached, verified Layer 1 RealityBundle matching epoch
+// and expectedFutureBH (or any futureBH if expectedFutureBH is the zero hash).
+func (p *PeerNode) GetExamBundle(epoch uint64, expectedFutureBH ncrypto.Hash) (*miner.RealityBundle, bool) {
+	p.examMu.RLock()
+	defer p.examMu.RUnlock()
+	b, ok := p.examBundles[epoch]
+	if !ok || b == nil {
+		return nil, false
+	}
+	var zero ncrypto.Hash
+	if expectedFutureBH != zero && b.FutureBlockHash != expectedFutureBH {
+		return nil, false
+	}
+	return b, true
+}
+
+// ExamBundleCount returns the number of verified Layer 1 exam bundles cached on this peer.
+func (p *PeerNode) ExamBundleCount() int {
+	p.examMu.RLock()
+	defer p.examMu.RUnlock()
+	return len(p.examBundles)
+}
+
+// RejectedExamBundles returns the count of tampered/invalid MsgExamBundle payloads rejected.
+func (p *PeerNode) RejectedExamBundles() int {
+	p.examMu.RLock()
+	defer p.examMu.RUnlock()
+	return p.rejectedExams
+}
+
+// BroadcastExamBundle gossips a verified Layer 1 RealityBundle to all connected peers except exclude.
+func (p *PeerNode) BroadcastExamBundle(b *miner.RealityBundle, exclude *peerConn) {
+	wb, err := toWireExamBundle(b)
+	if err != nil {
+		return
+	}
+	p.peersMu.RLock()
+	targets := make([]*peerConn, 0, len(p.peers))
+	for pc := range p.peers {
+		if pc != exclude {
+			targets = append(targets, pc)
+		}
+	}
+	p.peersMu.RUnlock()
+	for _, pc := range targets {
+		_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: wb})
+	}
+}
+
+// RequestExamBundle sends MsgGetExamBundle(epoch) to all currently connected peers.
+func (p *PeerNode) RequestExamBundle(epoch uint64) {
+	p.peersMu.RLock()
+	targets := make([]*peerConn, 0, len(p.peers))
+	for pc := range p.peers {
+		targets = append(targets, pc)
+	}
+	p.peersMu.RUnlock()
+	for _, pc := range targets {
+		_ = pc.send(MsgGetExamBundle, GetExamBundleMsg{Epoch: epoch})
+	}
+}
+
+func (p *PeerNode) snapshotExamBundles(maxCount int) []*miner.RealityBundle {
+	p.examMu.RLock()
+	defer p.examMu.RUnlock()
+	epochs := make([]uint64, 0, len(p.examBundles))
+	for ep := range p.examBundles {
+		epochs = append(epochs, ep)
+	}
+	sort.Slice(epochs, func(i, j int) bool { return epochs[i] < epochs[j] })
+	if maxCount > 0 && len(epochs) > maxCount {
+		epochs = epochs[len(epochs)-maxCount:]
+	}
+	out := make([]*miner.RealityBundle, 0, len(epochs))
+	for _, ep := range epochs {
+		out = append(out, p.examBundles[ep])
+	}
+	return out
+}
+
+// FetchExamBundleFromPeers queries known dialable peers over short-lived TCP
+// connections for a verified Layer 1 RealityBundle matching (epoch, expectedFutureBH).
+// Using an ephemeral dial guarantees zero deadlock even if invoked while chainMu is held.
+func (p *PeerNode) FetchExamBundleFromPeers(epoch uint64, expectedFutureBH ncrypto.Hash) (*miner.RealityBundle, bool) {
+	if b, ok := p.GetExamBundle(epoch, expectedFutureBH); ok {
+		return b, true
+	}
+	selfAddr := p.advertiseAddr()
+	p.peersMu.RLock()
+	seenAddr := make(map[string]bool)
+	var addrs []string
+	for pc := range p.peers {
+		if pc.remoteListen != "" && pc.remoteListen != selfAddr && !seenAddr[pc.remoteListen] {
+			seenAddr[pc.remoteListen] = true
+			addrs = append(addrs, pc.remoteListen)
+		}
+	}
+	for a := range p.knownAddrs {
+		if a != selfAddr && !seenAddr[a] {
+			seenAddr[a] = true
+			addrs = append(addrs, a)
+		}
+	}
+	p.peersMu.RUnlock()
+	sort.Strings(addrs)
+
+	for _, addr := range addrs {
+		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
+		if err != nil || b == nil {
+			continue
+		}
+		if _, err := p.PutExamBundle(b); err != nil {
+			continue
+		}
+		return b, true
+	}
+	return nil, false
+}
+
+// FetchExamBundle connects to remoteAddr over a short-lived TCP connection,
+// sends MsgGetExamBundle(epoch), verifies the returned Layer 1 RealityBundle
+// against expectedFutureBH and canonical ExamRoot, and returns it.
+func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.Hash) (*miner.RealityBundle, error) {
+	conn, err := net.DialTimeout("tcp", remoteAddr, 2*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("p2p: fetch exam bundle dial %s: %w", remoteAddr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	if err := writeFrame(conn, MsgGetExamBundle, GetExamBundleMsg{Epoch: epoch}); err != nil {
+		return nil, err
+	}
+	for {
+		msgType, payload, err := readFrame(conn)
+		if err != nil {
+			return nil, err
+		}
+		if msgType == MsgHello {
+			continue
+		}
+		if msgType != MsgExamBundle {
+			return nil, fmt.Errorf("%w: expected MsgExamBundle, got 0x%02x", ErrUnknownMsg, msgType)
+		}
+		var em ExamBundleMsg
+		if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&em); err != nil {
+			return nil, err
+		}
+		if em.Bundle == nil {
+			return nil, nil
+		}
+		b, err := fromWireExamBundle(em.Bundle)
+		if err != nil {
+			return nil, err
+		}
+		if epoch > 0 && b.Epoch != epoch {
+			return nil, miner.ErrRealityBundleMismatch
+		}
+		var zero ncrypto.Hash
+		if expectedFutureBH != zero && b.FutureBlockHash != expectedFutureBH {
+			return nil, miner.ErrRealityBundleMismatch
+		}
+		return b, nil
+	}
 }
 
 // Close shuts down the listener and all active peer connections cleanly.
@@ -468,12 +666,23 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 
 			if h.Height > myHeight {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: myHeight + 1})
+			} else {
+				// Proactively sync any cached Layer 1 exam bundles from equal-height peers
+				_ = pc.send(MsgGetExamBundle, GetExamBundleMsg{Epoch: 0})
 			}
 
 		case MsgGetBlocks:
 			var req GetBlocksMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&req); err != nil {
 				continue
+			}
+			// Prefetch cached Layer 1 RealityBundles on the same FIFO TCP stream BEFORE
+			// sending blocks so catching-up peers hold the exact canonical ExamRoot
+			// before ApplyBlock reaches H_exam.
+			for _, b := range p.snapshotExamBundles(MaxExamBundlesPerSync) {
+				if wb, err := toWireExamBundle(b); err == nil {
+					_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: wb})
+				}
 			}
 			p.chainMu.RLock()
 			var toSend []*ledger.Block
@@ -635,6 +844,52 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 					_ = p.Connect(target)
 				}(addr)
 			}
+
+		case MsgGetExamBundle:
+			var req GetExamBundleMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&req); err != nil {
+				continue
+			}
+			if req.Epoch == 0 {
+				for _, b := range p.snapshotExamBundles(MaxExamBundlesPerSync) {
+					if wb, err := toWireExamBundle(b); err == nil {
+						_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: wb})
+					}
+				}
+				continue
+			}
+			var zero ncrypto.Hash
+			if b, ok := p.GetExamBundle(req.Epoch, zero); ok {
+				if wb, err := toWireExamBundle(b); err == nil {
+					_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: wb})
+					continue
+				}
+			}
+			_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: nil})
+
+		case MsgExamBundle:
+			var em ExamBundleMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&em); err != nil {
+				continue
+			}
+			if em.Bundle == nil {
+				continue
+			}
+			b, err := fromWireExamBundle(em.Bundle)
+			if err != nil {
+				p.examMu.Lock()
+				p.rejectedExams++
+				p.examMu.Unlock()
+				continue
+			}
+			added, err := p.PutExamBundle(b)
+			if err != nil || !added {
+				continue
+			}
+			if cb := p.OnExamBundle; cb != nil {
+				cb(b)
+			}
+			p.BroadcastExamBundle(b, pc)
 		}
 	}
 }

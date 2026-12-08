@@ -399,6 +399,84 @@ func VerifyRealityBundle(b *RealityBundle, policy RealityPolicy) error {
 	return nil
 }
 
+// VerifyRealityBundleIntegrity performs zero-trust self-consistency verification
+// on a RealityBundle received over P2P or loaded from disk:
+//  1. Enforces Arrow-of-Time (PublishedUnix > CutoffUnix) on every selected artifact.
+//  2. Verifies admitted byte totals and SourceBytes map match Selected provenance.
+//  3. Re-derives CanaryExam and FullExam from RawBytes + FutureBlockHash via
+//     BuildPostCutoffExam to guarantee tokens cannot be decoupled from RawBytes.
+//  4. Verifies CanaryRoot and canonical ExamRoot bit-for-bit.
+func VerifyRealityBundleIntegrity(b *RealityBundle) error {
+	if b == nil || b.FullExam == nil || b.CanaryExam == nil {
+		return ErrRealityBundleMismatch
+	}
+	if len(b.RawBytes) < 2 || len(b.Selected) == 0 || len(b.Selected) > 1024 {
+		return fmt.Errorf("%w: invalid bundle size raw=%d selected=%d", ErrRealityBundleMismatch, len(b.RawBytes), len(b.Selected))
+	}
+	canaryLen := len(b.CanaryExam.Tokens)
+	if canaryLen < 2 || canaryLen > len(b.RawBytes) {
+		return fmt.Errorf("%w: invalid canary len %d", ErrRealityBundleMismatch, canaryLen)
+	}
+
+	counts := make(map[string]int)
+	total := 0
+	for _, s := range b.Selected {
+		if strings.TrimSpace(s.Source) == "" || strings.TrimSpace(s.ID) == "" || s.AdmittedBytes <= 0 {
+			return fmt.Errorf("%w: invalid selected artifact metadata", ErrRealityBundleMismatch)
+		}
+		if s.PublishedUnix <= b.CutoffUnix {
+			return fmt.Errorf("%w: artifact %s/%s predates cutoff %d", ErrRealityBundleMismatch, s.Source, s.ID, b.CutoffUnix)
+		}
+		counts[s.Source] += s.AdmittedBytes
+		total += s.AdmittedBytes
+	}
+	if total != len(b.RawBytes) || total != len(b.FullExam.Tokens) {
+		return fmt.Errorf("%w: admitted bytes %d != raw %d / full %d", ErrRealityBundleMismatch, total, len(b.RawBytes), len(b.FullExam.Tokens))
+	}
+	if len(b.SourceBytes) != len(counts) {
+		return fmt.Errorf("%w: source_bytes map size mismatch", ErrRealityBundleMismatch)
+	}
+	for src, n := range counts {
+		if b.SourceBytes[src] != n {
+			return fmt.Errorf("%w: source_bytes[%q]=%d != %d", ErrRealityBundleMismatch, src, b.SourceBytes[src], n)
+		}
+	}
+
+	rebuiltCanary, rebuiltFull, err := BuildPostCutoffExam(
+		fmt.Sprintf("ep%d-layer1-reality", b.Epoch),
+		b.FutureBlockHash,
+		b.RawBytes,
+		canaryLen,
+		len(b.RawBytes),
+	)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRealityBundleMismatch, err)
+	}
+	if rebuiltFull.Hash() != b.FullExam.Hash() {
+		return fmt.Errorf("%w: full exam tokens do not match RawBytes", ErrRealityBundleMismatch)
+	}
+	if rebuiltCanary.Hash() != b.CanaryExam.Hash() || rebuiltCanary.Hash() != b.CanaryRoot {
+		return fmt.Errorf("%w: canary exam does not match FutureBlockHash slice", ErrRealityBundleMismatch)
+	}
+
+	var meta [16]byte
+	binary.BigEndian.PutUint64(meta[0:8], b.Epoch)
+	binary.BigEndian.PutUint64(meta[8:16], uint64(b.CutoffUnix))
+	fullH := rebuiltFull.Hash()
+	canaryH := rebuiltCanary.Hash()
+	parts := [][]byte{meta[:], b.FutureBlockHash[:], fullH[:], canaryH[:]}
+	for _, s := range b.Selected {
+		var sm [16]byte
+		binary.BigEndian.PutUint64(sm[0:8], uint64(s.PublishedUnix))
+		binary.BigEndian.PutUint64(sm[8:16], uint64(s.AdmittedBytes))
+		parts = append(parts, []byte(s.Source), []byte(s.ID), s.ContentHash[:], sm[:])
+	}
+	if want := ncrypto.DomainHash(DomainLayer1ExamRoot, parts...); want != b.ExamRoot {
+		return fmt.Errorf("%w: exam root mismatch", ErrRealityBundleMismatch)
+	}
+	return nil
+}
+
 // --- Zero-Dependency Public Reality Feed Parsers (arXiv Atom / GitHub Atom / JSON Commits) ---
 
 type atomFeed struct {
