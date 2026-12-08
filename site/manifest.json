@@ -1,0 +1,17 @@
+{
+  "name": "Noegesis (NOE) — Open Superintelligence",
+  "short_name": "Noegesis",
+  "description": "Zero-premine Proof of Intelligence protocol with offline pure-integer SPEC-001 brain inference and light-node verification.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf8f4",
+  "theme_color": "#184e3f",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

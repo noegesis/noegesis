@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Noegesis (NOE) — A Peer-to-Peer Perpetually Evolving Superintelligence</title>
   <meta name="description" content="Noegesis (智生 / NOE): A zero-premine peer-to-peer protocol issuing currency strictly via verifiable information-entropy reduction (Proof of Intelligence)." />
+  <meta name="theme-color" content="#184e3f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Noegesis" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -81,8 +88,11 @@
           <button class="btn-ctrl play-preset" type="button" data-prompt="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.">Whitepaper</button>
           <button class="btn-ctrl play-preset" type="button" data-prompt="Verification runs bit-identically across arm64, amd64, and riscv64 with zero floats.">SPEC-001</button>
           <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
-          <a id="play-download" class="btn-ctrl" href="brains/gen3.noe" download="gen3.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
+          <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">一键轻节点验真 (手机可跑)</button>
+          <a id="play-download" class="btn-ctrl" href="brains/gen3.noe" download="noegesis-gen3.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
         </div>
+
+        <div id="play-audit-box" class="audit-receipt" hidden></div>
 
         <div class="play-metrics">
           <div class="metric-card">

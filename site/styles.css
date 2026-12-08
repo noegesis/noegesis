@@ -355,9 +355,27 @@ main {
   border-radius: 3px;
 }
 
+.audit-receipt {
+  margin-bottom: 0.9rem;
+  padding: 0.7rem 0.9rem;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
 @media (max-width: 860px) {
   .play-gens, .play-metrics, .play-top5 {
     grid-template-columns: repeat(2, 1fr);
+  }
+  .play-input-row {
+    flex-direction: column;
+  }
+  .play-presets a {
+    margin-left: 0 !important;
   }
 }
 
