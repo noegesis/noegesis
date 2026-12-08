@@ -62,8 +62,11 @@ func main() {
 		}
 		tok, err = evalvm.ParseHFTokenizerJSON(rawTok)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "parse tokenizer error: %v\n", err)
-			os.Exit(1)
+			tok, err = evalvm.ParseHFTokenizerJSONUTF8(rawTok)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "parse tokenizer error: %v\n", err)
+				os.Exit(1)
+			}
 		}
 	}
 

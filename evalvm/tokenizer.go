@@ -25,11 +25,12 @@ var (
 // enabling models with arbitrary vocab sizes (256 bytes, 32k Llama, 128k Qwen)
 // to compete fairly on the exact same raw-byte consensus exam per SPEC-002 §4.
 type ByteTokenizer struct {
-	Vocab        [][]byte    // Vocab[tokenID] = exact raw bytes emitted by tokenID
-	ByteFallback [256]uint32 // Guaranteed lossless single-byte fallback token IDs
-	BOS          uint32      // Deterministic start-of-sequence token ID
-	maxTokenLen  int
-	lookup       map[string]uint32
+	Vocab           [][]byte    // Vocab[tokenID] = exact raw bytes emitted by tokenID
+	ByteFallback    [256]uint32 // Single-byte fallback token IDs
+	HasByteFallback [256]bool   // Tracks which single bytes have direct fallback tokens
+	BOS             uint32      // Deterministic start-of-sequence token ID
+	maxTokenLen     int
+	lookup          map[string]uint32
 }
 
 // ByteEvalResult wraps deterministic EvalResult with universal per-raw-byte metrics.
@@ -44,7 +45,22 @@ type ByteEvalResult struct {
 // NewByteTokenizer validates a vocabulary and constructs a deterministic greedy
 // longest-match encoder with guaranteed 100% lossless 256-byte coverage.
 func NewByteTokenizer(vocab [][]byte, bos uint32) (*ByteTokenizer, error) {
-	if len(vocab) < 256 {
+	return newByteTokenizer(vocab, bos, true)
+}
+
+// NewByteTokenizerUTF8 constructs a ByteTokenizer for real-world UTF-8 BPE models
+// (such as SmolLM2 / StarCoder) whose vocab omits rare control or illegal UTF-8
+// bytes (e.g. 0x04, 0xC0, 0xFF). EvaluateRawBytes still enforces exact byte-for-byte
+// lossless round-trip verification on every evaluated exam.
+func NewByteTokenizerUTF8(vocab [][]byte, bos uint32) (*ByteTokenizer, error) {
+	return newByteTokenizer(vocab, bos, false)
+}
+
+func newByteTokenizer(vocab [][]byte, bos uint32, requireAll256 bool) (*ByteTokenizer, error) {
+	if len(vocab) < 128 {
+		return nil, fmt.Errorf("%w: vocab size %d too small", ErrInvalidTokenizer, len(vocab))
+	}
+	if requireAll256 && len(vocab) < 256 {
 		return nil, fmt.Errorf("%w: vocab size %d < 256", ErrInvalidTokenizer, len(vocab))
 	}
 	if int(bos) >= len(vocab) {
@@ -56,7 +72,6 @@ func NewByteTokenizer(vocab [][]byte, bos uint32) (*ByteTokenizer, error) {
 		BOS:    bos,
 		lookup: make(map[string]uint32, len(vocab)),
 	}
-	var seenByte [256]bool
 
 	for id, tok := range vocab {
 		cp := make([]byte, len(tok))
@@ -73,15 +88,23 @@ func NewByteTokenizer(vocab [][]byte, bos uint32) (*ByteTokenizer, error) {
 		if _, exists := bt.lookup[key]; !exists {
 			bt.lookup[key] = uint32(id)
 		}
-		if len(cp) == 1 && !seenByte[cp[0]] {
+		if len(cp) == 1 && !bt.HasByteFallback[cp[0]] {
 			bt.ByteFallback[cp[0]] = uint32(id)
-			seenByte[cp[0]] = true
+			bt.HasByteFallback[cp[0]] = true
 		}
 	}
 
-	for b := 0; b < 256; b++ {
-		if !seenByte[b] {
-			return nil, fmt.Errorf("%w: missing lossless single-byte fallback for 0x%02x", ErrInvalidTokenizer, b)
+	if requireAll256 {
+		for b := 0; b < 256; b++ {
+			if !bt.HasByteFallback[b] {
+				return nil, fmt.Errorf("%w: missing lossless single-byte fallback for 0x%02x", ErrInvalidTokenizer, b)
+			}
+		}
+	} else {
+		for b := 0x20; b <= 0x7E; b++ {
+			if !bt.HasByteFallback[b] {
+				return nil, fmt.Errorf("%w: missing printable ASCII fallback for 0x%02x", ErrInvalidTokenizer, b)
+			}
 		}
 	}
 	return bt, nil
@@ -119,6 +142,10 @@ func (bt *ByteTokenizer) EncodeGreedyLongest(raw []byte) []uint32 {
 			}
 		}
 		if !matched {
+			if !bt.HasByteFallback[raw[pos]] {
+				// Return nil so caller's strict lossless round-trip check fails deterministically
+				return nil
+			}
 			out = append(out, bt.ByteFallback[raw[pos]])
 			pos++
 		}
@@ -181,10 +208,19 @@ func decodeByteLevelToken(tokStr string, u2b map[rune]byte) ([]byte, bool) {
 }
 
 // ParseHFTokenizerJSON parses a standard HuggingFace tokenizer.json file
-// (supporting both SentencePiece <0x00>..<0xFF> + U+2581 '▁' vocabularies like
-// Llama/Mistral and full GPT-2/SmolLM2/Qwen2/Llama-3 ByteLevel BPE vocabularies)
-// into a lossless ByteTokenizer with zero external dependencies.
+// requiring full 256-byte single-byte fallback coverage.
 func ParseHFTokenizerJSON(rawJSON []byte) (*ByteTokenizer, error) {
+	return parseHFTokenizerJSON(rawJSON, true)
+}
+
+// ParseHFTokenizerJSONUTF8 parses a HuggingFace tokenizer.json allowing UTF-8
+// ByteLevel vocabularies that omit rare control or illegal UTF-8 bytes while
+// still enforcing exact lossless round-trip decoding on every exam.
+func ParseHFTokenizerJSONUTF8(rawJSON []byte) (*ByteTokenizer, error) {
+	return parseHFTokenizerJSON(rawJSON, false)
+}
+
+func parseHFTokenizerJSON(rawJSON []byte, requireAll256 bool) (*ByteTokenizer, error) {
 	var parsed struct {
 		Model struct {
 			Vocab map[string]int `json:"vocab"`
@@ -287,7 +323,7 @@ func ParseHFTokenizerJSON(rawJSON []byte) (*ByteTokenizer, error) {
 		vocab[id] = []byte(cleaned)
 	}
 
-	return NewByteTokenizer(vocab, bos)
+	return newByteTokenizer(vocab, bos, requireAll256)
 }
 
 // EvaluateRawBytes scores ANY brain (native 256-byte or arbitrary BPE vocab
