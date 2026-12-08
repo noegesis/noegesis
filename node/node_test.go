@@ -55,6 +55,7 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dn.BaseTime = 1770000000
 	srv := httptest.NewServer(dn.Handler())
 	defer srv.Close()
 

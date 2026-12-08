@@ -67,6 +67,7 @@ func TestCWDIndependentReplayWithRealityCorpusSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init n1: %v", err)
 	}
+	n1.BaseTime = 1770000000
 	if _, err := n1.TrainAndRunEpoch("Alice", "unigram", ""); err != nil {
 		t.Fatalf("TrainAndRunEpoch: %v", err)
 	}
@@ -171,6 +172,7 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 		t.Fatalf("init nodeA: %v", err)
 	}
 	defer nodeA.Close()
+	nodeA.BaseTime = 1770000000
 
 	nodeB, err := NewDevnetNodeWithConfig(Config{
 		Network: NetworkTestnet,
