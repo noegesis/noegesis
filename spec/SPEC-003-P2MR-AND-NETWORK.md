@@ -188,6 +188,15 @@ When `SPEC-004` activates in Wire `v8`:
 - `WireTx` adds `ExamData`, `BeaconCommit`, and `BeaconReveal` fields so `TxExamData` / `TxBeaconCommit` / `TxBeaconReveal` gossip natively over `MsgTx (0x0F)`.
 - `Block.ExamPayload` (Phase A2 interim) is removed; `BlockHeader.ExamRoot` at `H_exam+1` becomes a pure consensus checksum derived independently by every node via `DeriveExam(chain)`.
 
+### 3.8 Genesis Committee Commitment & `GenesisHash` Binding (`node/genesis_ceremony.go`, `ledger/chain.go`)
+
+To prevent silent network splits caused by operators passing mismatched out-of-band `-bft-committee` files, the genesis BFT validator committee is committed directly into Block #0 (`GenesisHash`):
+
+1. **Canonical Genesis Spec (`genesis.json`)**: `GenesisFileSpec` carries `genesis_committee: []ValidatorPubEntry` (each entry containing canonical `address`, ML-DSA-65 `pubkey_hex`, and `voting_power`, sorted ascending by `address`) and `genesis_committee_hash` (`ValidatorSet.Hash()`).
+2. **State Root & `GenesisHash` Commitment**: Whenever `BootstrapValidators != nil`, `Chain.ComputeStateRoot()` appends `0x01 || BootstrapValidators.Hash()` before sealing Block #0 (`NewChainWithCommittee`) and on every subsequent block. Because `ValidatorSet.Hash()` hashes every validator's `Address` (`AddressFromPublicKey(PubKey)`) and `be64(VotingPower)` in canonical sorted order, any mismatch in validator keys, membership, or weights changes Block #0's `StateRoot` and therefore `GenesisHash = Block[0].Hash()`.
+3. **Handshake Enforcement (`MsgHello`, §4.2)**: Two nodes booted with different genesis committees compute different `GenesisHash` values and immediately disconnect at `MsgHello` before any proposals, votes, or blocks are exchanged.
+4. **CLI Isolation**: On `testnet` and `mainnet`, nodes MUST load the genesis committee from `-genesis-file genesis.json` (generated via `noegesis-node genesis -committee <file> -out genesis.json`); the standalone `-bft-committee` flag is restricted to `-network devnet` only.
+
 ---
 
 ## 4. P2P Wire Protocol (`v7`), PEX & Exam Sync (`p2p/wire.go`)

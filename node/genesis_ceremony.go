@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,18 +25,20 @@ var (
 // (e.g. a future Bitcoin block hash + headline), proving zero pre-mining before
 // the agreed launch moment.
 type GenesisFileSpec struct {
-	SpecVersion         string `json:"spec_version"`
-	Network             string `json:"network"`
-	NetworkID           string `json:"network_id"`
-	ExternalAnchor      string `json:"external_anchor"`
-	GenesisUnix         int64  `json:"genesis_unix"`
-	ZeroPremine         bool   `json:"zero_premine"`
-	EpochDurationBlocks uint64 `json:"epoch_duration_blocks"`
-	FreeSlotsPerEpoch   int    `json:"free_slots_per_epoch"`
-	CorpusRoot          string `json:"corpus_root"`
-	BaselineArchHash    string `json:"baseline_arch_hash"`
-	BaselineWeightRoot  string `json:"baseline_weight_root"`
-	GenesisHash         string `json:"genesis_hash"`
+	SpecVersion          string              `json:"spec_version"`
+	Network              string              `json:"network"`
+	NetworkID            string              `json:"network_id"`
+	ExternalAnchor       string              `json:"external_anchor"`
+	GenesisUnix          int64               `json:"genesis_unix"`
+	ZeroPremine          bool                `json:"zero_premine"`
+	EpochDurationBlocks  uint64              `json:"epoch_duration_blocks"`
+	FreeSlotsPerEpoch    int                 `json:"free_slots_per_epoch"`
+	CorpusRoot           string              `json:"corpus_root"`
+	BaselineArchHash     string              `json:"baseline_arch_hash"`
+	BaselineWeightRoot   string              `json:"baseline_weight_root"`
+	GenesisCommittee     []ValidatorPubEntry `json:"genesis_committee,omitempty"`
+	GenesisCommitteeHash string              `json:"genesis_committee_hash,omitempty"`
+	GenesisHash          string              `json:"genesis_hash"`
 }
 
 func deriveFairLaunchProposer(networkID, externalAnchor string) (*ncrypto.KeyPair, error) {
@@ -48,9 +51,16 @@ func deriveFairLaunchProposer(networkID, externalAnchor string) (*ncrypto.KeyPai
 }
 
 // BuildFairLaunchGenesis constructs a deterministic, zero-premine GenesisFileSpec
-// anchored to externalAnchor so any independent operator worldwide computes the
-// exact same 32-byte GenesisHash without trusting any central coordinator.
+// anchored to externalAnchor without a genesis BFT committee.
 func BuildFairLaunchGenesis(mode, externalAnchor string, genesisUnix int64) (*GenesisFileSpec, error) {
+	return BuildFairLaunchGenesisWithCommittee(mode, externalAnchor, genesisUnix, nil)
+}
+
+// BuildFairLaunchGenesisWithCommittee constructs a deterministic, zero-premine
+// GenesisFileSpec anchored to externalAnchor and cryptographically binding an
+// optional genesis BFT committee (pubkeys + voting powers) into GenesisHash
+// (SPEC-003 §3.8).
+func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUnix int64, committee []ValidatorPubEntry) (*GenesisFileSpec, error) {
 	externalAnchor = strings.TrimSpace(externalAnchor)
 	if externalAnchor == "" {
 		return nil, ErrEmptyGenesisAnchor
@@ -63,9 +73,28 @@ func BuildFairLaunchGenesis(mode, externalAnchor string, genesisUnix int64) (*Ge
 		return nil, ErrGenesisRequires0
 	}
 
+	var canonicalEntries []ValidatorPubEntry
+	var committeeHash string
+	if len(committee) > 0 {
+		vs, err := ParseBFTCommittee(committee)
+		if err != nil {
+			return nil, fmt.Errorf("node: invalid genesis_committee: %w", err)
+		}
+		committeeHash = vs.Hash().Hex()
+		canonicalEntries = make([]ValidatorPubEntry, 0, len(vs.Validators))
+		for _, v := range vs.Validators {
+			canonicalEntries = append(canonicalEntries, ValidatorPubEntry{
+				Address:     v.Address.String(),
+				PubKeyHex:   hex.EncodeToString(v.PubKey),
+				VotingPower: v.VotingPower,
+			})
+		}
+	}
+
 	dn, err := NewDevnetNodeWithConfig(Config{
-		Network:       netSpec.Mode,
-		GenesisAnchor: externalAnchor,
+		Network:          netSpec.Mode,
+		GenesisAnchor:    externalAnchor,
+		GenesisCommittee: canonicalEntries,
 	})
 	if err != nil {
 		return nil, err
@@ -77,23 +106,26 @@ func BuildFairLaunchGenesis(mode, externalAnchor string, genesisUnix int64) (*Ge
 	}
 	g0 := dn.Chain.Blocks[0]
 	return &GenesisFileSpec{
-		SpecVersion:         "noegesis/genesis/v1",
-		Network:             netSpec.Mode,
-		NetworkID:           netSpec.NetworkID,
-		ExternalAnchor:      externalAnchor,
-		GenesisUnix:         genesisUnix,
-		ZeroPremine:         true,
-		EpochDurationBlocks: netSpec.Schedule.EpochDuration(),
-		FreeSlotsPerEpoch:   protocol.MaxFreeEntrySlotsPerEpoch,
-		CorpusRoot:          dn.CorpusRoot.Hex(),
-		BaselineArchHash:    g0.Header.BaselineArchHash.Hex(),
-		BaselineWeightRoot:  g0.Header.BaselineWeightRoot.Hex(),
-		GenesisHash:         g0.Hash().Hex(),
+		SpecVersion:          "noegesis/genesis/v1",
+		Network:              netSpec.Mode,
+		NetworkID:            netSpec.NetworkID,
+		ExternalAnchor:       externalAnchor,
+		GenesisUnix:          genesisUnix,
+		ZeroPremine:          true,
+		EpochDurationBlocks:  netSpec.Schedule.EpochDuration(),
+		FreeSlotsPerEpoch:    protocol.MaxFreeEntrySlotsPerEpoch,
+		CorpusRoot:           dn.CorpusRoot.Hex(),
+		BaselineArchHash:     g0.Header.BaselineArchHash.Hex(),
+		BaselineWeightRoot:   g0.Header.BaselineWeightRoot.Hex(),
+		GenesisCommittee:     canonicalEntries,
+		GenesisCommitteeHash: committeeHash,
+		GenesisHash:          g0.Hash().Hex(),
 	}, nil
 }
 
 // VerifyGenesisFile independently recomputes every cryptographic root in spec
-// and rejects any tampered or inconsistent genesis.json before booting a node.
+// (including GenesisCommitteeHash and GenesisHash) and rejects any tampered or
+// inconsistent genesis.json before booting a node.
 func VerifyGenesisFile(spec *GenesisFileSpec) error {
 	if spec == nil {
 		return ErrGenesisFileMismatch
@@ -101,18 +133,19 @@ func VerifyGenesisFile(spec *GenesisFileSpec) error {
 	if !spec.ZeroPremine {
 		return ErrGenesisRequires0
 	}
-	recomputed, err := BuildFairLaunchGenesis(spec.Network, spec.ExternalAnchor, spec.GenesisUnix)
+	recomputed, err := BuildFairLaunchGenesisWithCommittee(spec.Network, spec.ExternalAnchor, spec.GenesisUnix, spec.GenesisCommittee)
 	if err != nil {
 		return err
 	}
 	if spec.NetworkID != recomputed.NetworkID ||
 		spec.GenesisHash != recomputed.GenesisHash ||
+		spec.GenesisCommitteeHash != recomputed.GenesisCommitteeHash ||
 		spec.CorpusRoot != recomputed.CorpusRoot ||
 		spec.BaselineArchHash != recomputed.BaselineArchHash ||
 		spec.BaselineWeightRoot != recomputed.BaselineWeightRoot ||
 		spec.EpochDurationBlocks != recomputed.EpochDurationBlocks {
-		return fmt.Errorf("%w: file genesis=%s != recomputed=%s",
-			ErrGenesisFileMismatch, spec.GenesisHash, recomputed.GenesisHash)
+		return fmt.Errorf("%w: file genesis=%s (committee=%s) != recomputed=%s (committee=%s)",
+			ErrGenesisFileMismatch, spec.GenesisHash, spec.GenesisCommitteeHash, recomputed.GenesisHash, recomputed.GenesisCommitteeHash)
 	}
 	return nil
 }

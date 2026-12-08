@@ -95,9 +95,8 @@ func FormatValidatorPubEntry(kp *ncrypto.KeyPair, votingPower uint64) ValidatorP
 	}
 }
 
-// LoadBFTCommitteeFile reads a JSON array of ValidatorPubEntry descriptors and
-// builds a verified ledger.ValidatorSet (containing zero private keys).
-func LoadBFTCommitteeFile(path string) (*ledger.ValidatorSet, error) {
+// LoadBFTCommitteeEntries reads a JSON array of public-only ValidatorPubEntry descriptors.
+func LoadBFTCommitteeEntries(path string) ([]ValidatorPubEntry, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("node: read bft committee %s: %w", path, err)
@@ -106,6 +105,15 @@ func LoadBFTCommitteeFile(path string) (*ledger.ValidatorSet, error) {
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil, fmt.Errorf("node: parse bft committee json %s: %w", path, err)
 	}
+	if len(entries) == 0 {
+		return nil, ledger.ErrEmptyValidatorSet
+	}
+	return entries, nil
+}
+
+// ParseBFTCommittee validates ValidatorPubEntry descriptors and builds a
+// canonically sorted ledger.ValidatorSet (containing zero private keys).
+func ParseBFTCommittee(entries []ValidatorPubEntry) (*ledger.ValidatorSet, error) {
 	if len(entries) == 0 {
 		return nil, ledger.ErrEmptyValidatorSet
 	}
@@ -133,6 +141,16 @@ func LoadBFTCommitteeFile(path string) (*ledger.ValidatorSet, error) {
 		})
 	}
 	return ledger.NewValidatorSet(vals)
+}
+
+// LoadBFTCommitteeFile reads a JSON array of ValidatorPubEntry descriptors and
+// builds a verified ledger.ValidatorSet (containing zero private keys).
+func LoadBFTCommitteeFile(path string) (*ledger.ValidatorSet, error) {
+	entries, err := LoadBFTCommitteeEntries(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseBFTCommittee(entries)
 }
 
 // BuildBFTCommitteeFromSeeds derives ONLY the public keys for a list of seed

@@ -74,10 +74,11 @@ type Config struct {
 	ProtocolVersion    uint32            // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
 	MinPeerVersion     uint32            // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
 	ClientVersion      string            // Optional client version string ("" = p2p.CurrentClientVersion)
-	ValidatorKeyFile       string        // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
-	ValidatorSeed          string        // Optional deterministic validator seed label (devnet or AllowInsecureDemoSeeds ONLY)
-	BFTCommitteeFile       string        // Optional public-key-only BFT committee JSON path
-	BFTCommitteeSeeds      []string      // Optional deterministic BFT committee seed labels (devnet or AllowInsecureDemoSeeds ONLY)
+	ValidatorKeyFile       string              // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
+	ValidatorSeed          string              // Optional deterministic validator seed label (devnet or testnet AllowInsecureDemoSeeds ONLY)
+	GenesisCommittee       []ValidatorPubEntry // Internal/genesis.json BFT committee committed into GenesisHash (SPEC-003 §3.8)
+	BFTCommitteeFile       string              // Devnet-only public-key-only BFT committee JSON path (testnet/mainnet MUST embed in genesis.json)
+	BFTCommitteeSeeds      []string            // Optional deterministic BFT committee seed labels (devnet or testnet AllowInsecureDemoSeeds ONLY)
 	AllowInsecureDemoSeeds bool          // Explicit opt-in for local-only demo label seeds on testnet/mainnet (NEVER use in production)
 	BFTInterval            time.Duration // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
 	DynamicStakedBFT       bool          // Optional permissionless TxValidatorStake BFT activation
@@ -197,6 +198,7 @@ func NewDevnetNode() (*DevnetNode, error) {
 // (DataDir), and multi-node TCP P2P sync (P2PAddr/Peers).
 func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	expectedGenesisHex := ""
+	genesisCommitteeEntries := cfg.GenesisCommittee
 	if cfg.GenesisFile != "" {
 		gSpec, err := LoadGenesisFile(cfg.GenesisFile)
 		if err != nil {
@@ -205,11 +207,53 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		cfg.Network = gSpec.Network
 		cfg.GenesisAnchor = gSpec.ExternalAnchor
 		expectedGenesisHex = gSpec.GenesisHash
+		genesisCommitteeEntries = gSpec.GenesisCommittee
 	}
 
 	netSpec, err := ResolveNetwork(cfg.Network)
 	if err != nil {
 		return nil, err
+	}
+
+	// P0-2 & P1-a security invariants (validated BEFORE sealing Block #0):
+	//  - Mainnet UNCONDITIONALLY forbids label-derived demo seeds and -allow-insecure-demo-seeds.
+	//  - Testnet rejects label seeds by default unless explicitly opting into local demo mode.
+	//  - Standalone -bft-committee is restricted to devnet; testnet/mainnet MUST embed
+	//    the genesis committee in genesis.json so GenesisHash prevents silent committee splits.
+	if netSpec.Mode == NetworkMainnet && (cfg.ValidatorSeed != "" || len(cfg.BFTCommitteeSeeds) > 0 || cfg.AllowInsecureDemoSeeds) {
+		return nil, errors.New("node: deterministic label validator seeds and -allow-insecure-demo-seeds are unconditionally forbidden on mainnet (cannot be overridden by any flag); generate 0600 wallets via `noegesis-wallet keygen`, embed pubkeys in genesis.json via `noegesis-node genesis -committee ...`, and boot with -genesis-file + -validator-key")
+	}
+	if netSpec.Mode != NetworkDevnet && cfg.BFTCommitteeFile != "" {
+		return nil, fmt.Errorf("node: -bft-committee is restricted to -network devnet; on %s the genesis committee MUST be embedded in genesis.json (run `noegesis-node genesis -network %s -anchor ... -committee %s -out genesis.json` and boot with -genesis-file genesis.json) so GenesisHash commits the committee and prevents silent forks", netSpec.Mode, netSpec.Mode, cfg.BFTCommitteeFile)
+	}
+	if netSpec.Mode != NetworkDevnet && (cfg.ValidatorSeed != "" || len(cfg.BFTCommitteeSeeds) > 0) {
+		if !cfg.AllowInsecureDemoSeeds {
+			return nil, fmt.Errorf("node: deterministic label validator seeds (-validator-seed / NOEGESIS_VALIDATOR_SEED / -bft-committee-seeds) are forbidden on %s because anyone can derive the private key from public labels; generate 0600 wallets via `noegesis-wallet keygen`, embed pubkeys in genesis.json, and boot with -genesis-file + -validator-key (or pass -allow-insecure-demo-seeds strictly for local single-machine demos)", netSpec.Mode)
+		}
+		fmt.Fprintf(os.Stderr, "[SECURITY WARNING] -allow-insecure-demo-seeds enabled on %s — LOCAL DEMO ONLY! Validator private keys are derivable from public labels.\n", netSpec.Mode)
+	}
+
+	// Resolve genesis bootstrap BFT committee BEFORE sealing Block #0 so
+	// GenesisHash commits the exact committee (SPEC-003 §3.8).
+	var bootstrapVS *ledger.ValidatorSet
+	if len(genesisCommitteeEntries) > 0 {
+		vs, err := ParseBFTCommittee(genesisCommitteeEntries)
+		if err != nil {
+			return nil, err
+		}
+		bootstrapVS = vs
+	} else if cfg.BFTCommitteeFile != "" {
+		vs, err := LoadBFTCommitteeFile(cfg.BFTCommitteeFile)
+		if err != nil {
+			return nil, err
+		}
+		bootstrapVS = vs
+	} else if len(cfg.BFTCommitteeSeeds) > 0 {
+		vs, err := BuildBFTCommitteeFromSeeds(cfg.BFTCommitteeSeeds, 100*protocol.NoetsPerNOE)
+		if err != nil {
+			return nil, err
+		}
+		bootstrapVS = vs
 	}
 
 	var proposer *ncrypto.KeyPair
@@ -327,12 +371,13 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		},
 	}
 
-	chain, err := ledger.NewChain(
+	chain, err := ledger.NewChainWithCommittee(
 		netSpec.Schedule,
 		policy,
 		proposer,
 		genesisBalances,
 		genesisBrain,
+		bootstrapVS,
 	)
 	if err != nil {
 		return nil, err
@@ -348,20 +393,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	node.Chain = chain
 	node.Store = cas
 
-	// P0-2 security invariant: mainnet UNCONDITIONALLY forbids label-derived
-	// demo seeds and -allow-insecure-demo-seeds (zero flag bypass). Testnet
-	// rejects label seeds by default unless explicitly opting into local demo mode.
-	if netSpec.Mode == NetworkMainnet && (cfg.ValidatorSeed != "" || len(cfg.BFTCommitteeSeeds) > 0 || cfg.AllowInsecureDemoSeeds) {
-		return nil, errors.New("node: deterministic label validator seeds and -allow-insecure-demo-seeds are unconditionally forbidden on mainnet (cannot be overridden by any flag); generate 0600 wallets via `noegesis-wallet keygen` and use -validator-key + -bft-committee")
-	}
-	if netSpec.Mode != NetworkDevnet && (cfg.ValidatorSeed != "" || len(cfg.BFTCommitteeSeeds) > 0) {
-		if !cfg.AllowInsecureDemoSeeds {
-			return nil, fmt.Errorf("node: deterministic label validator seeds (-validator-seed / NOEGESIS_VALIDATOR_SEED / -bft-committee-seeds) are forbidden on %s because anyone can derive the private key from public labels; generate 0600 wallets via `noegesis-wallet keygen` and use -validator-key + -bft-committee (or pass -allow-insecure-demo-seeds strictly for local single-machine demos)", netSpec.Mode)
-		}
-		fmt.Fprintf(os.Stderr, "[SECURITY WARNING] -allow-insecure-demo-seeds enabled on %s — LOCAL DEMO ONLY! Validator private keys are derivable from public labels.\n", netSpec.Mode)
-	}
-
-	// Load optional local BFT validator signing key and public BFT committee BEFORE WAL replay
+	// Load optional local BFT validator signing key BEFORE WAL replay
 	if cfg.ValidatorKeyFile != "" {
 		vk, err := ValidatorKeyFromFile(cfg.ValidatorKeyFile)
 		if err != nil {
@@ -374,19 +406,6 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			return nil, err
 		}
 		node.ValidatorKey = vk
-	}
-	if cfg.BFTCommitteeFile != "" {
-		vs, err := LoadBFTCommitteeFile(cfg.BFTCommitteeFile)
-		if err != nil {
-			return nil, err
-		}
-		chain.EnableBFT(vs)
-	} else if len(cfg.BFTCommitteeSeeds) > 0 {
-		vs, err := BuildBFTCommitteeFromSeeds(cfg.BFTCommitteeSeeds, 100*protocol.NoetsPerNOE)
-		if err != nil {
-			return nil, err
-		}
-		chain.EnableBFT(vs)
 	}
 	if cfg.P2PAdvertise != "" {
 		node.AllowedHosts = append(node.AllowedHosts, cfg.P2PAdvertise)

@@ -98,15 +98,25 @@ func runGenesisCeremony(args []string) int {
 	fs := flag.NewFlagSet("genesis", flag.ContinueOnError)
 	network := fs.String("network", node.NetworkTestnet, "Zero-premine network: testnet or mainnet")
 	anchor := fs.String("anchor", "", "Public external anchor proving zero pre-mining (e.g. latest Bitcoin block hash + headline)")
+	committeeFile := fs.String("committee", "", "Optional public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
 	ts := fs.Int64("unix", time.Now().Unix(), "Agreed launch Unix timestamp")
 	outPath := fs.String("out", "", "Optional file path to write genesis.json (prints to stdout if empty)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	spec, err := node.BuildFairLaunchGenesis(*network, *anchor, *ts)
+	var committee []node.ValidatorPubEntry
+	if *committeeFile != "" {
+		entries, err := node.LoadBFTCommitteeEntries(*committeeFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "genesis ceremony committee error: %v\n", err)
+			return 2
+		}
+		committee = entries
+	}
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(*network, *anchor, *ts, committee)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "genesis ceremony error: %v\n", err)
-		fmt.Fprintln(os.Stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-out genesis.json]")
+		fmt.Fprintln(os.Stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-committee bft-committee.json] [-out genesis.json]")
 		return 2
 	}
 	raw, _ := json.MarshalIndent(spec, "", "  ")
@@ -119,6 +129,9 @@ func runGenesisCeremony(args []string) int {
 		fmt.Printf("Fair-Launch Genesis written -> %s\n", *outPath)
 		fmt.Printf("  Network     : %s (%s) | TotalGenesis = 0 NOE\n", spec.Network, spec.NetworkID)
 		fmt.Printf("  Anchor      : %s\n", spec.ExternalAnchor)
+		if len(spec.GenesisCommittee) > 0 {
+			fmt.Printf("  Committee   : %d validators | hash=%s\n", len(spec.GenesisCommittee), spec.GenesisCommitteeHash)
+		}
 		fmt.Printf("  GenesisHash : %s\n", spec.GenesisHash)
 		fmt.Printf("  CorpusRoot  : %s\n", spec.CorpusRoot)
 		return 0
@@ -175,7 +188,7 @@ func runValidatorPubKey(args []string) int {
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(entry)
 	fmt.Fprintln(os.Stderr, "# Next steps for this public-only validator descriptor:")
-	fmt.Fprintln(os.Stderr, "#   - Genesis ceremony (new cluster): share this JSON with peer operators and combine entries into a JSON array `bft-committee.json` ([entry1, entry2, ...]), then pass `-bft-committee bft-committee.json -validator-key <your-wallet.json>`.")
+	fmt.Fprintln(os.Stderr, "#   - Genesis ceremony (new cluster): share this JSON with peer operators, combine into `bft-committee.json`, embed it via `noegesis-node genesis -network testnet|mainnet -anchor ... -committee bft-committee.json -out genesis.json`, and boot with `-genesis-file genesis.json -validator-key <your-wallet.json>`.")
 	fmt.Fprintln(os.Stderr, "#   - Joining an existing network permissionlessly: you do NOT need bft-committee.json — acquire >=100 NOE and run `noegesis-wallet stake -wallet <your-wallet.json> -amount 100 -node http://127.0.0.1:8090`.")
 	return 0
 }
@@ -279,7 +292,7 @@ func main() {
 	realityCutoffHours := flag.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds")
 	validatorKeyFile := flag.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json; required for testnet/mainnet validators)")
 	validatorSeed := flag.String("validator-seed", "", "Optional deterministic validator seed label (devnet or -allow-insecure-demo-seeds ONLY)")
-	bftCommitteeFile := flag.String("bft-committee", "", "Optional path to public-key-only BFT committee JSON file")
+	bftCommitteeFile := flag.String("bft-committee", "", "Devnet-only path to public-key-only BFT committee JSON file (on testnet/mainnet embed in genesis.json via `noegesis-node genesis -committee ...`)")
 	bftCommitteeSeedsCSV := flag.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (devnet or -allow-insecure-demo-seeds ONLY)")
 	allowInsecureDemoSeeds := flag.Bool("allow-insecure-demo-seeds", false, "Allow publicly derivable label validator seeds on testnet/mainnet strictly for local single-machine demos (NEVER use in production)")
 	bftInterval := flag.Duration("bft-interval", 0, "Optional autonomous cross-process BFT proposer interval (e.g. 2s, 10s, 60s)")

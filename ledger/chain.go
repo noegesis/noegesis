@@ -68,13 +68,28 @@ type Chain struct {
 }
 
 // NewChain initializes a Genesis chain at height 0 with the initial open-source
-// baseline brain and seeded genesis balances.
+// baseline brain and seeded genesis balances (no genesis bootstrap committee).
 func NewChain(
 	schedule EpochSchedule,
 	policy protocol.NichePolicy,
 	genesisProposer *ncrypto.KeyPair,
 	genesisBalances map[ncrypto.Address]uint64,
 	genesisBaseline *evalvm.Brain,
+) (*Chain, error) {
+	return NewChainWithCommittee(schedule, policy, genesisProposer, genesisBalances, genesisBaseline, nil)
+}
+
+// NewChainWithCommittee initializes a Genesis chain at height 0 committing an
+// optional genesis BFT bootstrap committee directly into Block #0's StateRoot
+// and GenesisHash (SPEC-003 §3.8), so nodes with mismatched committees reject
+// each other at MsgHello before exchanging blocks or votes.
+func NewChainWithCommittee(
+	schedule EpochSchedule,
+	policy protocol.NichePolicy,
+	genesisProposer *ncrypto.KeyPair,
+	genesisBalances map[ncrypto.Address]uint64,
+	genesisBaseline *evalvm.Brain,
+	bootstrapValidators *ValidatorSet,
 ) (*Chain, error) {
 	if err := schedule.Validate(); err != nil {
 		return nil, err
@@ -101,6 +116,8 @@ func NewChain(
 	c := &Chain{
 		Schedule:                schedule,
 		Policy:                  policy,
+		Validators:              bootstrapValidators,
+		BootstrapValidators:     bootstrapValidators,
 		ValidatorStakes:         make(map[ncrypto.Address]uint64),
 		ValidatorPubKeys:        make(map[ncrypto.Address][]byte),
 		ValidatorSetAtHeight:    make(map[uint64]*ValidatorSet),
@@ -191,6 +208,12 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 	if c.StakedValidators != nil {
 		vh := c.StakedValidators.Hash()
 		buf = append(buf, vh[:]...)
+	}
+	// SPEC-003 §3.8: Commit genesis bootstrap committee into StateRoot (and Block #0 GenesisHash).
+	if c.BootstrapValidators != nil {
+		bvh := c.BootstrapValidators.Hash()
+		buf = append(buf, 0x01)
+		buf = append(buf, bvh[:]...)
 	}
 	// Commit Phase A8 UnbondingQueue and SlashedEquivocations deterministically (Invariants #4 & #6).
 	if len(c.UnbondingQueue) > 0 {

@@ -95,7 +95,7 @@ On zero-premine `testnet` and `mainnet`:
 - **Plain full nodes (Neurons)** sync blocks, verify `SPEC-001/002` evaluations, and gossip transactions, **but never produce blocks**.
 - **Blocks are produced only by the BFT validator committee (Cortex nodes)** running with:
   - A local CSPRNG `0600` validator keyfile (`-validator-key <wallet.json>`),
-  - A shared public-key-only committee file (`-bft-committee bft-committee.json`, assembled from each validator's `noegesis-node validator-pubkey` output),
+  - A shared `genesis.json` embedding the public-key-only genesis committee (`noegesis-node genesis -committee bft-committee.json -out genesis.json` — committed into `GenesisHash` per `SPEC-003 §3.8` so nodes with mismatched committees disconnect immediately at `MsgHello`; standalone `-bft-committee` is restricted to `devnet`),
   - An autonomous proposer ticker (`-bft-interval 10s`), and optionally `-dynamic-bft` so any account staking `>= 100 NOE` via `noegesis-wallet stake` joins the rotating committee permissionlessly.
 
 For a quick local 3-validator BFT cluster on one machine (uses `-allow-insecure-demo-seeds` — **local demo only, never for public networks**):
@@ -107,11 +107,12 @@ curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
 
 ### 3.2 Manual Self-Hosted Multi-Operator Cluster (Seed + Validator + Miner)
 
-1. **Each genesis validator** generates an independent `0600` keypair and exports its public-only descriptor:
+1. **Each genesis validator** generates an independent `0600` keypair and exports its public-only descriptor, then embeds the combined `bft-committee.json` into `genesis.json`:
    ```bash
    ./noegesis-wallet keygen -out ./val1-wallet.json
    ./noegesis-node validator-pubkey -validator-key ./val1-wallet.json -power-noe 100
    # Combine all validators' JSON objects into a JSON array: bft-committee.json
+   ./noegesis-node genesis -network testnet -anchor "btc:<height>:<hash> | <headline>" -committee ./bft-committee.json -out ./genesis.json
    ```
 2. **Operator A (Seed & Validator Cortex — open TCP `9090`, keep HTTP `8090` local)**:
    ```bash
@@ -121,7 +122,6 @@ curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
      -addr 127.0.0.1:8090 \
      -p2p-addr 0.0.0.0:9090 \
      -validator-key ./val1-wallet.json \
-     -bft-committee ./bft-committee.json \
      -bft-interval 10s \
      -dynamic-bft \
      -data-dir ./noegesis-cortex-1

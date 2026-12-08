@@ -93,22 +93,26 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 		}
 		keyFiles[i] = kf
 	}
-	committeePath := filepath.Join(tmp, "committee.json")
-	rawComm, _ := json.MarshalIndent(pubEntries, "", "  ")
-	if err := os.WriteFile(committeePath, rawComm, 0o644); err != nil {
+	// Embed the genesis committee directly into genesis.json (SPEC-003 §3.8)
+	// so GenesisHash cryptographically commits every validator's pubkey & weight.
+	gSpec, err := BuildFairLaunchGenesisWithCommittee(NetworkTestnet, "auto-bft-cluster-test", 1770000000, pubEntries)
+	if err != nil {
+		t.Fatalf("BuildFairLaunchGenesisWithCommittee: %v", err)
+	}
+	genesisPath := filepath.Join(tmp, "genesis.json")
+	rawGen, _ := json.MarshalIndent(gSpec, "", "  ")
+	if err := os.WriteFile(genesisPath, rawGen, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// 2. Boot 3 independent zero-premine testnet nodes with autonomous BFT ticker (120ms)
+	// 2. Boot 3 independent zero-premine testnet nodes from the SAME genesis.json (autonomous BFT ticker 120ms)
 	dataDirs := []string{filepath.Join(tmp, "d1"), filepath.Join(tmp, "d2"), filepath.Join(tmp, "d3")}
 	n1, err := NewDevnetNodeWithConfig(Config{
-		Network:          NetworkTestnet,
-		GenesisAnchor:    "auto-bft-cluster-test",
+		GenesisFile:      genesisPath,
 		NodeID:           "auto-val-1",
 		DataDir:          dataDirs[0],
 		P2PAddr:          "127.0.0.1:0",
 		ValidatorKeyFile: keyFiles[0],
-		BFTCommitteeFile: committeePath,
 		BFTInterval:      120 * time.Millisecond,
 	})
 	if err != nil {
@@ -117,14 +121,12 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 	defer n1.Close()
 
 	n2, err := NewDevnetNodeWithConfig(Config{
-		Network:          NetworkTestnet,
-		GenesisAnchor:    "auto-bft-cluster-test",
+		GenesisFile:      genesisPath,
 		NodeID:           "auto-val-2",
 		DataDir:          dataDirs[1],
 		P2PAddr:          "127.0.0.1:0",
 		Peers:            []string{n1.P2PAddr()},
 		ValidatorKeyFile: keyFiles[1],
-		BFTCommitteeFile: committeePath,
 		BFTInterval:      120 * time.Millisecond,
 	})
 	if err != nil {
@@ -133,14 +135,12 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 	defer n2.Close()
 
 	n3, err := NewDevnetNodeWithConfig(Config{
-		Network:          NetworkTestnet,
-		GenesisAnchor:    "auto-bft-cluster-test",
+		GenesisFile:      genesisPath,
 		NodeID:           "auto-val-3",
 		DataDir:          dataDirs[2],
 		P2PAddr:          "127.0.0.1:0",
 		Peers:            []string{n1.P2PAddr(), n2.P2PAddr()},
 		ValidatorKeyFile: keyFiles[2],
-		BFTCommitteeFile: committeePath,
 		BFTInterval:      120 * time.Millisecond,
 	})
 	if err != nil {
