@@ -66,6 +66,7 @@ type Config struct {
 	NodeID          string
 	DataDir         string
 	P2PAddr         string
+	P2PAdvertise    string   // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
 	Peers           []string
 	DNSSeeds        []string // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
 	ProtocolVersion uint32   // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
@@ -342,6 +343,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			nodeID = "noegesis-node"
 		}
 		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		peer.AdvertiseAddr = cfg.P2PAdvertise
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
 		peer.OnUpgradeSignal = func(st p2p.UpgradeStatus) {
 			fmt.Fprintf(os.Stderr, "\n[NOEGESIS P2P ADVISORY] %s\n\n", st.Notice)

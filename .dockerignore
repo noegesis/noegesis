@@ -1,0 +1,10 @@
+.git/
+.github/
+.wrangler/
+site/
+docs/
+*.log
+*.prof
+data*/
+dist/
+hf-*/

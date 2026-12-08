@@ -74,6 +74,14 @@ All nodes booted with `-genesis-file genesis.json` (or identical `-genesis-ancho
   -data-dir ./noegesis-testnet-data
 ```
 
+### Docker One-Command 3-Node Zero-Premine PEX Cluster
+
+```bash
+# Boots seed + peer-b + peer-c in a scratch (~14 MB) non-root container with PEX auto-mesh
+docker compose up --build -d
+curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
+```
+
 Verify node status, P2P peers, and free-entry slots:
 
 ```bash

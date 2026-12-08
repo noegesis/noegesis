@@ -1,0 +1,93 @@
+# One-command 3-node Zero-Premine Public Testnet PEX cluster (TotalGenesis = 0 NOE)
+# Usage:
+#   docker compose up --build -d
+#   curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
+#   python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --bootstrap --rounds 2 --auto-advance
+
+services:
+  seed:
+    build: .
+    container_name: noegesis-seed
+    command:
+      - "-network"
+      - "testnet"
+      - "-genesis-anchor"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-testnet-fair-launch-v0.4}"
+      - "-node-id"
+      - "seed-1"
+      - "-addr"
+      - "0.0.0.0:8090"
+      - "-p2p-addr"
+      - "0.0.0.0:9090"
+      - "-p2p-advertise"
+      - "seed:9090"
+      - "-data-dir"
+      - "/data"
+    ports:
+      - "127.0.0.1:8090:8090"
+      - "9090:9090"
+    volumes:
+      - seed-data:/data
+    restart: unless-stopped
+
+  peer-b:
+    build: .
+    container_name: noegesis-peer-b
+    depends_on:
+      - seed
+    command:
+      - "-network"
+      - "testnet"
+      - "-genesis-anchor"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-testnet-fair-launch-v0.4}"
+      - "-node-id"
+      - "peer-b"
+      - "-addr"
+      - "0.0.0.0:8090"
+      - "-p2p-addr"
+      - "0.0.0.0:9090"
+      - "-p2p-advertise"
+      - "peer-b:9090"
+      - "-peers"
+      - "seed:9090"
+      - "-data-dir"
+      - "/data"
+    ports:
+      - "127.0.0.1:8091:8090"
+    volumes:
+      - peer-b-data:/data
+    restart: unless-stopped
+
+  peer-c:
+    build: .
+    container_name: noegesis-peer-c
+    depends_on:
+      - seed
+      - peer-b
+    command:
+      - "-network"
+      - "testnet"
+      - "-genesis-anchor"
+      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-public-testnet-fair-launch-v0.4}"
+      - "-node-id"
+      - "peer-c"
+      - "-addr"
+      - "0.0.0.0:8090"
+      - "-p2p-addr"
+      - "0.0.0.0:9090"
+      - "-p2p-advertise"
+      - "peer-c:9090"
+      - "-peers"
+      - "seed:9090"
+      - "-data-dir"
+      - "/data"
+    ports:
+      - "127.0.0.1:8092:8090"
+    volumes:
+      - peer-c-data:/data
+    restart: unless-stopped
+
+volumes:
+  seed-data:
+  peer-b-data:
+  peer-c-data:

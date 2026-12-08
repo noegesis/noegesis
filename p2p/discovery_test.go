@@ -133,3 +133,37 @@ func TestResolveDNSSeedsAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
+	chainA := newUpgradeTestChain(t)
+	chainB := newUpgradeTestChain(t)
+
+	seedA := NewPeerNode("seed-A", chainA)
+	nodeB := NewPeerNode("nat-node-B", chainB)
+	seedA.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+	nodeB.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+	nodeB.AdvertiseAddr = "peer-b.example.com:9090"
+
+	if err := seedA.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer seedA.Close()
+	if err := nodeB.Start("0.0.0.0:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer nodeB.Close()
+
+	if err := nodeB.Connect(seedA.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, a := range seedA.KnownPeers() {
+			if a == "peer-b.example.com:9090" {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected seedA to record AdvertiseAddr peer-b.example.com:9090, got %v", seedA.KnownPeers())
+}

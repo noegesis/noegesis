@@ -167,6 +167,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8090", "HTTP listen address for Noegesis Superintelligence Studio")
 	dataDir := flag.String("data-dir", "", "Optional directory for persistent blocks.log WAL and open-source brains/*.noe exports")
 	p2pAddr := flag.String("p2p-addr", "", "Optional TCP P2P listen address for multi-node sync (e.g. 0.0.0.0:9090)")
+	p2pAdvertise := flag.String("p2p-advertise", "", "Optional dialable host:port advertised to peers for PEX behind 0.0.0.0/NAT (e.g. seed1.noegesis.com:9090)")
 	peersCSV := flag.String("peers", "", "Optional comma-separated remote P2P peer addresses (e.g. 127.0.0.1:9090)")
 	dnsSeedsCSV := flag.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames for automatic peer discovery (e.g. seed1.noegesis.com)")
 	nodeID := flag.String("node-id", "noegesis-node", "Human-readable P2P peer identifier")
@@ -189,6 +190,7 @@ func main() {
 		NodeID:        *nodeID,
 		DataDir:       *dataDir,
 		P2PAddr:       *p2pAddr,
+		P2PAdvertise:  *p2pAdvertise,
 		Peers:         splitCSV(*peersCSV),
 		DNSSeeds:      splitCSV(*dnsSeedsCSV),
 	})

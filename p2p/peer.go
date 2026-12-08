@@ -60,6 +60,7 @@ type PeerNode struct {
 	ProtocolVersion uint32
 	MinPeerVersion  uint32
 	ClientVersion   string
+	AdvertiseAddr   string // Optional public/service host:port advertised in HelloMsg for PEX behind 0.0.0.0/NAT
 	Chain           *ledger.Chain
 	chainMu         *sync.RWMutex
 	ln              net.Listener
@@ -230,6 +231,14 @@ func (p *PeerNode) Addr() string {
 	return p.ln.Addr().String()
 }
 
+// advertiseAddr returns the dialable address advertised to remote peers for PEX.
+func (p *PeerNode) advertiseAddr() string {
+	if p.AdvertiseAddr != "" {
+		return p.AdvertiseAddr
+	}
+	return p.Addr()
+}
+
 // Height returns the node's current chain height safely under read lock.
 func (p *PeerNode) Height() uint64 {
 	p.chainMu.RLock()
@@ -354,7 +363,7 @@ func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string) {
 	protoVer := p.ProtocolVersion
 	minVer := p.MinPeerVersion
 	clientVer := p.ClientVersion
-	selfAddr := p.Addr()
+	selfAddr := p.advertiseAddr()
 	p.peersMu.Unlock()
 
 	// Send Hello immediately
@@ -429,7 +438,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 
 			// Record peer version metadata & evaluate decentralized upgrade signaling
 			var trigger *UpgradeStatus
-			selfAddr := p.Addr()
+			selfAddr := p.advertiseAddr()
 			p.peersMu.Lock()
 			pc.helloSeen = true
 			pc.remoteID = h.PeerID
@@ -557,7 +566,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if limit <= 0 || limit > MaxPEXShare {
 				limit = MaxPEXShare
 			}
-			selfAddr := p.Addr()
+			selfAddr := p.advertiseAddr()
 			p.peersMu.RLock()
 			requesterAddr := pc.remoteListen
 			addrs := make([]string, 0, len(p.knownAddrs))
@@ -578,7 +587,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&pm); err != nil {
 				continue
 			}
-			selfAddr := p.Addr()
+			selfAddr := p.advertiseAddr()
 			var toDial []string
 			p.peersMu.Lock()
 			// Build set of already-connected remote listen addresses
