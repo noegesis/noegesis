@@ -578,7 +578,13 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
 		epBefore := n.Chain.ActiveEpoch.Epoch
 		_, hadBundleBefore := n.ExamBundles[epBefore]
-		blk, err := n.Chain.ProduceBlock(n.Proposer, ts)
+		var blk *ledger.Block
+		var err error
+		if n.Chain.Validators != nil {
+			blk, err = n.produceBFTBlockLocked(ts)
+		} else {
+			blk, err = n.Chain.ProduceBlock(n.Proposer, ts)
+		}
 		if err != nil {
 			n.mu.Unlock()
 			return produced, err
@@ -612,6 +618,87 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		produced = append(produced, blk)
 	}
 	return produced, nil
+}
+
+func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPair {
+	if n.Proposer != nil && n.Proposer.Address == addr {
+		return n.Proposer
+	}
+	for _, name := range n.AccOrder {
+		if kp := n.Accounts[name]; kp != nil && kp.Address == addr {
+			return kp
+		}
+	}
+	return nil
+}
+
+func (n *DevnetNode) produceBFTBlockLocked(ts int64) (*ledger.Block, error) {
+	vs := n.Chain.Validators
+	nextH := n.Chain.Height() + 1
+	sched := vs.ProposerForHeight(nextH, n.Chain.Tip().Hash())
+	propKP := n.keyPairByAddressLocked(sched.Address)
+	if propKP == nil {
+		return nil, fmt.Errorf("node: scheduled BFT proposer %s not held locally", sched.Address.Short())
+	}
+	signers := make([]*ncrypto.KeyPair, 0, len(vs.Validators))
+	for _, v := range vs.Validators {
+		if kp := n.keyPairByAddressLocked(v.Address); kp != nil {
+			signers = append(signers, kp)
+		}
+	}
+	return n.Chain.ProduceBFTBlock(propKP, signers, ts)
+}
+
+// StakeValidator submits an authenticated TxValidatorStake for a named local
+// account and seals 1 block so the bonded validator enters the live BFT committee.
+func (n *DevnetNode) StakeValidator(accountName string, amountNoets uint64) (*ledger.Tx, error) {
+	n.mu.Lock()
+	kp, ok := n.Accounts[accountName]
+	if !ok {
+		n.mu.Unlock()
+		return nil, fmt.Errorf("%w: %s", ErrUnknownAccount, accountName)
+	}
+	nonce := n.Chain.NextNonce(kp.Address)
+	tx, err := ledger.NewValidatorStakeTx(kp, amountNoets, DefaultBaseFee, nonce)
+	if err != nil {
+		n.mu.Unlock()
+		return nil, err
+	}
+	if err := n.Chain.SubmitTx(tx); err != nil {
+		n.mu.Unlock()
+		return nil, err
+	}
+	n.mu.Unlock()
+	if _, err := n.ProduceBlocks(1); err != nil {
+		return nil, err
+	}
+	return tx, nil
+}
+
+// UnstakeValidator submits an authenticated TxValidatorUnstake for a named local
+// account and seals 1 block to release bonded validator stake back to liquid balance.
+func (n *DevnetNode) UnstakeValidator(accountName string, amountNoets uint64) (*ledger.Tx, error) {
+	n.mu.Lock()
+	kp, ok := n.Accounts[accountName]
+	if !ok {
+		n.mu.Unlock()
+		return nil, fmt.Errorf("%w: %s", ErrUnknownAccount, accountName)
+	}
+	nonce := n.Chain.NextNonce(kp.Address)
+	tx, err := ledger.NewValidatorUnstakeTx(kp, amountNoets, DefaultBaseFee, nonce)
+	if err != nil {
+		n.mu.Unlock()
+		return nil, err
+	}
+	if err := n.Chain.SubmitTx(tx); err != nil {
+		n.mu.Unlock()
+		return nil, err
+	}
+	n.mu.Unlock()
+	if _, err := n.ProduceBlocks(1); err != nil {
+		return nil, err
+	}
+	return tx, nil
 }
 
 // SubmitExternalCommit allows ANY external miner (Python/PyTorch/Rust/Go/Agent)

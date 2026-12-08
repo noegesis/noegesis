@@ -26,16 +26,26 @@ const (
 type TxType uint8
 
 const (
-	TxTransfer        TxType = 0x01 // Fast-layer NOE micropayment (burns Fee)
-	TxCommit          TxType = 0x02 // Stage 1 blind commitment anchor (H <= H_commit)
-	TxReveal          TxType = 0x03 // Stage 3 open-source brain reveal (H_exam < H <= H_reveal)
-	TxChallenge       TxType = 0x04 // Stage 6 O(log T) bisection fraud challenge (H_reveal < H <= H_final)
-	TxBootstrapCommit TxType = 0x05 // Zero-premine Genesis micro-PoW blind commitment (CirculatingSupply < 1,000 NOE)
+	TxTransfer         TxType = 0x01 // Fast-layer NOE micropayment (50% proposer fee / 50% burn)
+	TxCommit           TxType = 0x02 // Stage 1 blind commitment anchor (H <= H_commit)
+	TxReveal           TxType = 0x03 // Stage 3 open-source brain reveal (H_exam < H <= H_reveal)
+	TxChallenge        TxType = 0x04 // Stage 6 O(log T) bisection fraud challenge (H_reveal < H <= H_final)
+	TxBootstrapCommit  TxType = 0x05 // Zero-premine Genesis micro-PoW blind commitment (bounded free-entry slot)
+	TxValidatorStake   TxType = 0x06 // Permissionless BFT validator stake registration / top-up
+	TxValidatorUnstake TxType = 0x07 // Permissionless BFT validator unstake / committee exit
 )
 
 // DefaultBootstrapDifficultyBits is the default leading-zero SHA-256 bit target
 // for anti-Sybil GenesisTicket micro-PoW during zero-premine chain launch.
 const DefaultBootstrapDifficultyBits uint8 = 12
+
+// MinValidatorStakeNoets is the minimum bonded NOE (100 NOE) required to enter
+// or remain inside the Fast Layer post-quantum BFT validator committee.
+const MinValidatorStakeNoets uint64 = 100 * protocol.NoetsPerNOE
+
+// FeeBurnBps is the share of Fast Layer transaction fees permanently burned
+// (50% burned for deflation, 50% paid directly to the rotating block proposer).
+const FeeBurnBps uint64 = 5_000
 
 func (t TxType) String() string {
 	switch t {
@@ -49,6 +59,10 @@ func (t TxType) String() string {
 		return "CHALLENGE"
 	case TxBootstrapCommit:
 		return "BOOTSTRAP_COMMIT"
+	case TxValidatorStake:
+		return "VALIDATOR_STAKE"
+	case TxValidatorUnstake:
+		return "VALIDATOR_UNSTAKE"
 	default:
 		return fmt.Sprintf("UNKNOWN(%d)", uint8(t))
 	}
@@ -64,8 +78,11 @@ var (
 	ErrChainLinkBroken      = errors.New("ledger: block prev hash or height mismatch")
 	ErrStateRootMismatch    = errors.New("ledger: independently replayed state/baseline root disagrees with block header")
 	ErrExamRootMismatch     = errors.New("ledger: consensus block header ExamRoot disagrees with local post-cutoff exam")
-	ErrMissingExamProvider  = errors.New("ledger: chain requires ExamProvider for H_exam")
-	ErrInvalidEpochSchedule = errors.New("ledger: epoch schedule windows must be > 0")
+	ErrMissingExamProvider      = errors.New("ledger: chain requires ExamProvider for H_exam")
+	ErrInvalidEpochSchedule     = errors.New("ledger: epoch schedule windows must be > 0")
+	ErrInsufficientStake        = errors.New("ledger: validator stake below MinValidatorStakeNoets")
+	ErrInsufficientStakedAmount = errors.New("ledger: unstake amount exceeds validator bonded stake")
+	ErrLastValidatorCannotLeave = errors.New("ledger: cannot unstake the final active BFT validator")
 )
 
 // Tx is an authenticated fast-layer transaction signed with FIPS 204 ML-DSA-65.
@@ -140,6 +157,16 @@ func (tx *Tx) payloadHash() ncrypto.Hash {
 		binary.BigEndian.PutUint64(meta[0:8], tx.ChallengeEpoch)
 		binary.BigEndian.PutUint32(meta[8:12], tx.ChallengeTier)
 		return ncrypto.DomainHash("noegesis/v0/tx-challenge", meta[:])
+
+	case TxValidatorStake:
+		var amtBuf [8]byte
+		binary.BigEndian.PutUint64(amtBuf[:], tx.Amount)
+		return ncrypto.DomainHash("noegesis/v0/tx-validator-stake", amtBuf[:])
+
+	case TxValidatorUnstake:
+		var amtBuf [8]byte
+		binary.BigEndian.PutUint64(amtBuf[:], tx.Amount)
+		return ncrypto.DomainHash("noegesis/v0/tx-validator-unstake", amtBuf[:])
 
 	default:
 		return ncrypto.Hash{}
@@ -229,6 +256,26 @@ func NewChallengeTx(kp *ncrypto.KeyPair, epoch uint64, tier uint32, fee, nonce u
 	})
 }
 
+// NewValidatorStakeTx creates a permissionless BFT validator stake/registration tx.
+func NewValidatorStakeTx(kp *ncrypto.KeyPair, amount, fee, nonce uint64) (*Tx, error) {
+	return signTx(kp, &Tx{
+		Type:   TxValidatorStake,
+		Amount: amount,
+		Fee:    fee,
+		Nonce:  nonce,
+	})
+}
+
+// NewValidatorUnstakeTx creates a permissionless BFT validator unstake/exit tx.
+func NewValidatorUnstakeTx(kp *ncrypto.KeyPair, amount, fee, nonce uint64) (*Tx, error) {
+	return signTx(kp, &Tx{
+		Type:   TxValidatorUnstake,
+		Amount: amount,
+		Fee:    fee,
+		Nonce:  nonce,
+	})
+}
+
 // VerifyTx validates the outer ML-DSA-65 transaction signature and inner payload integrity.
 func VerifyTx(tx *Tx) error {
 	if tx == nil {
@@ -270,6 +317,10 @@ func VerifyTx(tx *Tx) error {
 	case TxChallenge:
 		if tx.ChallengeEpoch == 0 {
 			return fmt.Errorf("%w: challenge epoch must be >= 1", ErrInvalidTxPayload)
+		}
+	case TxValidatorStake, TxValidatorUnstake:
+		if tx.Amount == 0 {
+			return fmt.Errorf("%w: validator stake/unstake amount must be > 0", ErrInvalidTxPayload)
 		}
 	default:
 		return fmt.Errorf("%w: unknown tx type 0x%02x", ErrInvalidTxPayload, uint8(tx.Type))

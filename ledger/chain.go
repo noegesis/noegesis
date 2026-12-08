@@ -20,11 +20,17 @@ type ExamProvider func(epoch uint64, futureBlockHash ncrypto.Hash) (canary *eval
 // Chain couples Noegesis's Fast Layer post-quantum blockchain with the Slow Layer
 // seven-stage evolutionary EpochEngine.
 type Chain struct {
-	Schedule     EpochSchedule
-	Policy       protocol.NichePolicy
-	Validators   *ValidatorSet // Optional multi-validator BFT committee (nil = single-proposer devnet mode)
-	Ledger       *protocol.Ledger
-	Nonces       map[ncrypto.Address]uint64
+	Schedule                EpochSchedule
+	Policy                  protocol.NichePolicy
+	Validators              *ValidatorSet                   // Active multi-validator BFT committee (nil = single-proposer devnet mode)
+	StakedValidators        *ValidatorSet                   // Live committee derived from on-chain TxValidatorStake/Unstake
+	AutoSyncValidators      bool                            // When true, StakedValidators activates as Validators on the next block
+	ValidatorStakes         map[ncrypto.Address]uint64      // Active bonded stake per validator address
+	ValidatorPubKeys        map[ncrypto.Address][]byte      // Registered ML-DSA-65 pubkey per bonded validator
+	ValidatorSetAtHeight    map[uint64]*ValidatorSet        // Historical committee snapshot governing each block height
+	TotalProposerFees       uint64                          // Cumulative Fast Layer fees awarded to block proposers (50% share)
+	Ledger                  *protocol.Ledger
+	Nonces                  map[ncrypto.Address]uint64
 	Blocks       []*Block
 	Mempool      []*Tx
 	ActiveEpoch             *protocol.EpochEngine
@@ -74,6 +80,9 @@ func NewChain(
 	c := &Chain{
 		Schedule:                schedule,
 		Policy:                  policy,
+		ValidatorStakes:         make(map[ncrypto.Address]uint64),
+		ValidatorPubKeys:        make(map[ncrypto.Address][]byte),
+		ValidatorSetAtHeight:    make(map[uint64]*ValidatorSet),
 		Ledger:                  led,
 		Nonces:                  make(map[ncrypto.Address]uint64),
 		ActiveEpoch:             ep1,
@@ -158,7 +167,51 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		buf = binary.BigEndian.AppendUint64(buf, c.Ledger.LockedBonds[a])
 		buf = binary.BigEndian.AppendUint64(buf, c.Nonces[a])
 	}
+	if c.StakedValidators != nil {
+		vh := c.StakedValidators.Hash()
+		buf = append(buf, vh[:]...)
+	}
 	return ncrypto.DomainHash(DomainStateRoot, buf)
+}
+
+func (c *Chain) rebuildStakedValidators() error {
+	if len(c.ValidatorStakes) == 0 {
+		c.StakedValidators = nil
+		return nil
+	}
+	vals := make([]Validator, 0, len(c.ValidatorStakes))
+	for addr, stake := range c.ValidatorStakes {
+		if stake == 0 {
+			continue
+		}
+		vals = append(vals, Validator{
+			Address:     addr,
+			PubKey:      c.ValidatorPubKeys[addr],
+			VotingPower: stake,
+		})
+	}
+	if len(vals) == 0 {
+		c.StakedValidators = nil
+		return nil
+	}
+	vs, err := NewValidatorSet(vals)
+	if err != nil {
+		return err
+	}
+	c.StakedValidators = vs
+	return nil
+}
+
+func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
+	if fee == 0 {
+		return
+	}
+	c.Ledger.Balances[sender] -= fee
+	burn := (fee * FeeBurnBps) / protocol.BasisPoints
+	tip := fee - burn
+	c.Ledger.TotalBurned += burn
+	c.Ledger.Balances[proposer] += tip
+	c.TotalProposerFees += tip
 }
 
 // SubmitTx verifies ML-DSA-65 authentication and admits a transaction to the mempool.
@@ -183,7 +236,7 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 
 	var included []*Tx
 	for _, tx := range pending {
-		if err := c.applyTx(tx, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
+		if err := c.applyTx(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
 			// Invalid/out-of-window transactions are deterministically dropped without halting the chain
 			continue
 		}
@@ -255,6 +308,10 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 		ProposerSig:    sig,
 	}
 	c.Blocks = append(c.Blocks, blk)
+	c.ValidatorSetAtHeight[nextHeight] = c.Validators
+	if c.StakedValidators != nil && (c.AutoSyncValidators || c.Validators != nil) {
+		c.Validators = c.StakedValidators
+	}
 
 	// At H_exam = H_commit + k: the newly sealed block's unpredictable hash
 	// causally seeds the post-cutoff Future Reality exam (Axiom 2)!
@@ -281,6 +338,16 @@ func (c *Chain) EnableBFT(vs *ValidatorSet) {
 	c.Validators = vs
 }
 
+// EnableDynamicStakedBFT enables permissionless on-chain TxValidatorStake/Unstake
+// committee activation: any staked validator set automatically becomes the active
+// rotating BFT committee starting on the block following the staking transaction.
+func (c *Chain) EnableDynamicStakedBFT() {
+	c.AutoSyncValidators = true
+	if c.StakedValidators != nil {
+		c.Validators = c.StakedValidators
+	}
+}
+
 // EnableDAS attaches a persistent content-addressed store to the chain for
 // cross-generation dedup, Merkle DAS anti-withholding audits, and epoch-end GC.
 func (c *Chain) EnableDAS(store *storage.CASStore, samples int) error {
@@ -295,8 +362,9 @@ func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.Ke
 	if c.Validators == nil {
 		return nil, ErrEmptyValidatorSet
 	}
+	blockVS := c.Validators // Committee governing this block height (before any in-block stake changes take effect at H+1)
 	nextHeight := c.Height() + 1
-	expected := c.Validators.ProposerForHeight(nextHeight, c.Tip().Hash())
+	expected := blockVS.ProposerForHeight(nextHeight, c.Tip().Hash())
 	if proposer.Address != expected.Address {
 		return nil, fmt.Errorf("%w: got %s, scheduled %s", ErrUnexpectedProposer, proposer.Address.Short(), expected.Address.Short())
 	}
@@ -308,13 +376,13 @@ func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.Ke
 		if seen[s.Address] {
 			return nil, ErrDuplicateVote
 		}
-		if v, ok := c.Validators.byAddr[s.Address]; ok {
+		if v, ok := blockVS.byAddr[s.Address]; ok {
 			seen[s.Address] = true
 			potentialPower += v.VotingPower
 		}
 	}
-	if potentialPower < c.Validators.QuorumPower() {
-		return nil, fmt.Errorf("%w: signers have %d < quorum %d", ErrInsufficientQuorum, potentialPower, c.Validators.QuorumPower())
+	if potentialPower < blockVS.QuorumPower() {
+		return nil, fmt.Errorf("%w: signers have %d < quorum %d", ErrInsufficientQuorum, potentialPower, blockVS.QuorumPower())
 	}
 
 	blk, err := c.ProduceBlock(proposer, timestampUnix)
@@ -335,7 +403,7 @@ func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.Ke
 		BlockHash: blk.Hash(),
 		Votes:     votes,
 	}
-	if err := VerifyQuorumCertificate(c.Validators, blk.Header, qc); err != nil {
+	if err := VerifyQuorumCertificate(blockVS, blk.Header, qc); err != nil {
 		return nil, err
 	}
 	blk.QC = qc
@@ -398,7 +466,7 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 	}
 
 	for i, tx := range blk.Txs {
-		if err := c.applyTx(tx, expectedHeight, hCommit, hExam, hReveal, hFinal); err != nil {
+		if err := c.applyTx(tx, blk.Header.Proposer, expectedHeight, hCommit, hExam, hReveal, hFinal); err != nil {
 			return fmt.Errorf("apply block %d tx %d: %w", expectedHeight, i, err)
 		}
 	}
@@ -447,6 +515,10 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 	}
 
 	c.Blocks = append(c.Blocks, blk)
+	c.ValidatorSetAtHeight[expectedHeight] = c.Validators
+	if c.StakedValidators != nil && (c.AutoSyncValidators || c.Validators != nil) {
+		c.Validators = c.StakedValidators
+	}
 
 	if expectedHeight == hExam {
 		canary, full, err := c.ExamProvider(epoch, blk.Hash())
@@ -466,7 +538,7 @@ func (c *Chain) ApplyBlock(blk *Block) error {
 	return nil
 }
 
-func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) error {
+func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, hExam, hReveal, hFinal uint64) error {
 	if err := VerifyTx(tx); err != nil {
 		return err
 	}
@@ -483,9 +555,9 @@ func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) 
 		if totalCost < tx.Amount || c.Ledger.Balances[tx.Sender] < totalCost {
 			return ErrInsufficientFunds
 		}
-		c.Ledger.Balances[tx.Sender] -= totalCost
+		c.Ledger.Balances[tx.Sender] -= tx.Amount
 		c.Ledger.Balances[tx.To] += tx.Amount
-		c.Ledger.TotalBurned += tx.Fee
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
 
 	case TxCommit:
 		if height > hCommit {
@@ -497,8 +569,7 @@ func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) 
 		if err := c.ActiveEpoch.SubmitCommitment(tx.Commitment); err != nil {
 			return err
 		}
-		c.Ledger.Balances[tx.Sender] -= tx.Fee
-		c.Ledger.TotalBurned += tx.Fee
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
 
 	case TxBootstrapCommit:
 		if height > hCommit {
@@ -516,10 +587,7 @@ func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) 
 		if err := c.ActiveEpoch.SubmitBootstrapCommitment(tx.Commitment, *tx.GenesisTicket, diff); err != nil {
 			return err
 		}
-		if tx.Fee > 0 {
-			c.Ledger.Balances[tx.Sender] -= tx.Fee
-			c.Ledger.TotalBurned += tx.Fee
-		}
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
 
 	case TxReveal:
 		if height <= hExam || height > hReveal {
@@ -528,8 +596,7 @@ func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) 
 		if err := c.ActiveEpoch.SubmitReveal(tx.Reveal); err != nil {
 			return err
 		}
-		c.Ledger.Balances[tx.Sender] -= tx.Fee
-		c.Ledger.TotalBurned += tx.Fee
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
 
 	case TxChallenge:
 		if height <= hReveal || height > hFinal {
@@ -546,8 +613,50 @@ func (c *Chain) applyTx(tx *Tx, height, hCommit, hExam, hReveal, hFinal uint64) 
 		if _, err := c.ActiveEpoch.ChallengeProvisionalWinner(challengerHandle); err != nil {
 			return err
 		}
-		c.Ledger.Balances[tx.Sender] -= tx.Fee
-		c.Ledger.TotalBurned += tx.Fee
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
+
+	case TxValidatorStake:
+		totalCost := tx.Amount + tx.Fee
+		if totalCost < tx.Amount || c.Ledger.Balances[tx.Sender] < totalCost {
+			return ErrInsufficientFunds
+		}
+		newStake := c.ValidatorStakes[tx.Sender] + tx.Amount
+		if newStake < tx.Amount || newStake < MinValidatorStakeNoets {
+			return fmt.Errorf("%w: total stake %d < min %d", ErrInsufficientStake, newStake, MinValidatorStakeNoets)
+		}
+		if err := c.Ledger.LockBond(tx.Sender, tx.Amount); err != nil {
+			return err
+		}
+		c.ValidatorStakes[tx.Sender] = newStake
+		c.ValidatorPubKeys[tx.Sender] = append([]byte(nil), tx.SenderPubKey...)
+		if err := c.rebuildStakedValidators(); err != nil {
+			return err
+		}
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
+
+	case TxValidatorUnstake:
+		curStake := c.ValidatorStakes[tx.Sender]
+		if curStake < tx.Amount {
+			return fmt.Errorf("%w: have %d, want %d", ErrInsufficientStakedAmount, curStake, tx.Amount)
+		}
+		rem := curStake - tx.Amount
+		if rem > 0 && rem < MinValidatorStakeNoets {
+			return fmt.Errorf("%w: remaining stake %d < min %d (unstake full amount to exit)", ErrInsufficientStake, rem, MinValidatorStakeNoets)
+		}
+		if rem == 0 && len(c.ValidatorStakes) == 1 && (c.Validators != nil || c.AutoSyncValidators) {
+			return ErrLastValidatorCannotLeave
+		}
+		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
+		c.Ledger.UnlockBond(tx.Sender, tx.Amount)
+		if rem == 0 {
+			delete(c.ValidatorStakes, tx.Sender)
+			delete(c.ValidatorPubKeys, tx.Sender)
+		} else {
+			c.ValidatorStakes[tx.Sender] = rem
+		}
+		if err := c.rebuildStakedValidators(); err != nil {
+			return err
+		}
 
 	default:
 		return ErrInvalidTxPayload
@@ -577,13 +686,19 @@ func (c *Chain) VerifyChain() error {
 		if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
 			return fmt.Errorf("%w: height %d tx root mismatch", ErrInvalidBlock, i)
 		}
-		if i > 0 && c.Validators != nil {
-			expectedProp := c.Validators.ProposerForHeight(blk.Header.Height, c.Blocks[i-1].Hash())
-			if blk.Header.Proposer != expectedProp.Address {
-				return fmt.Errorf("%w: height %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+		if i > 0 {
+			vs, hasSnap := c.ValidatorSetAtHeight[blk.Header.Height]
+			if !hasSnap {
+				vs = c.Validators
 			}
-			if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
-				return fmt.Errorf("height %d QC: %w", i, err)
+			if vs != nil {
+				expectedProp := vs.ProposerForHeight(blk.Header.Height, c.Blocks[i-1].Hash())
+				if blk.Header.Proposer != expectedProp.Address {
+					return fmt.Errorf("%w: height %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+				}
+				if err := VerifyQuorumCertificate(vs, blk.Header, blk.QC); err != nil {
+					return fmt.Errorf("height %d QC: %w", i, err)
+				}
 			}
 		}
 		for _, tx := range blk.Txs {

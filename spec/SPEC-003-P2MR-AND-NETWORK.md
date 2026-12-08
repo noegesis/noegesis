@@ -106,6 +106,9 @@ AccountAddress = ComputeMerkleRoot([Leaf[0], Leaf[1], Leaf[2]])
 To eliminate both founder premine AND post-genesis "must buy `NOE` first" gatekeeping—without introducing complex L1 sponsor co-signers—every epoch reserves a strictly bounded quota of zero-bond admissions:
 
 - **Transaction Type**: `TxBootstrapCommit = 0x05` (allows `Bond = 0`, `Fee = 0`; matching `TxReveal` for a `Bond == 0` candidate also allows `Fee = 0` when liquid balance `< DefaultBaseFee`).
+- **Permissionless BFT Validator Staking & 50/50 Fee Split (`ledger/tx.go`, `ledger/bft.go`)**:
+  - `TxValidatorStake = 0x06` bonds `Amount >= MinValidatorStakeNoets` (`100 NOE`) into `LockedBonds` to join/top-up the Fast Layer post-quantum BFT committee (`ProposerForHeight` is stake-weighted to prevent Sybil key splitting); `TxValidatorUnstake = 0x07` exits/reduces stake while prohibiting emptying an active committee (`ErrLastValidatorCannotLeave`).
+  - All Fast Layer transaction fees are split **50% to the rotating block proposer** (`Balances[Proposer] += fee - burn`) and **50% permanently burned** (`FeeBurnBps = 5000`), sustaining Fast Layer liveness even during `0-NOE` AI breakthrough sleep.
 - **Ticket Digest**:
   ```text
   TicketHash = DomainHash("noegesis/v0/genesis-pow-ticket",

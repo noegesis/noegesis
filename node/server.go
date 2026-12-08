@@ -11,6 +11,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
@@ -122,9 +123,12 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/models", n.handleOpenAIModels)
 	mux.HandleFunc("POST /v1/chat/completions", n.handleOpenAIChatCompletions)
 
-	// Fast-layer controls
+	// Fast-layer controls & permissionless BFT validator staking
 	mux.HandleFunc("POST /api/block/produce", n.handleProduceBlock)
 	mux.HandleFunc("POST /api/tx/transfer", n.handleTransfer)
+	mux.HandleFunc("GET /api/validators", n.handleValidators)
+	mux.HandleFunc("POST /api/validator/stake", n.handleValidatorStake)
+	mux.HandleFunc("POST /api/validator/unstake", n.handleValidatorUnstake)
 
 	// Guard all HTTP request bodies against unbounded OOM streaming attacks (8 MiB cap)
 	// and enable clean CORS for browser/mobile clients connecting to their own local node.
@@ -981,4 +985,121 @@ func (n *DevnetNode) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"tx_id": txID.Hex()})
+}
+
+func (n *DevnetNode) handleValidators(w http.ResponseWriter, _ *http.Request) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	vs := n.Chain.Validators
+	if vs == nil {
+		vs = n.Chain.StakedValidators
+	}
+	type valDTO struct {
+		Name        string  `json:"name,omitempty"`
+		Address     string  `json:"address"`
+		StakeNOE    float64 `json:"stake_noe"`
+		VotingPower uint64  `json:"voting_power"`
+		SharePct    float64 `json:"share_pct"`
+	}
+	nameByAddr := make(map[ncrypto.Address]string, len(n.Accounts))
+	for name, kp := range n.Accounts {
+		nameByAddr[kp.Address] = name
+	}
+
+	var rows []valDTO
+	var totalPower, quorumPower uint64
+	var nextProposer string
+	if vs != nil {
+		totalPower = vs.TotalPower
+		quorumPower = vs.QuorumPower()
+		nextProp := vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.Tip().Hash())
+		nextProposer = nextProp.Address.Hex()
+		rows = make([]valDTO, 0, len(vs.Validators))
+		for _, v := range vs.Validators {
+			pct := 0.0
+			if totalPower > 0 {
+				pct = (float64(v.VotingPower) * 100.0) / float64(totalPower)
+			}
+			rows = append(rows, valDTO{
+				Name:        nameByAddr[v.Address],
+				Address:     v.Address.Hex(),
+				StakeNOE:    noetsToNOE(v.VotingPower),
+				VotingPower: v.VotingPower,
+				SharePct:    pct,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bft_active":             n.Chain.Validators != nil,
+		"validator_count":        len(rows),
+		"validators":             rows,
+		"total_stake_noe":        noetsToNOE(totalPower),
+		"quorum_power":           quorumPower,
+		"min_validator_stake":    noetsToNOE(ledger.MinValidatorStakeNoets),
+		"next_proposer":          nextProposer,
+		"fee_proposer_share_bps": protocol.BasisPoints - ledger.FeeBurnBps,
+		"fee_burn_bps":           ledger.FeeBurnBps,
+		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees),
+	})
+}
+
+func (n *DevnetNode) handleValidatorStake(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Account   string  `json:"account"`
+		AmountNOE float64 `json:"amount_noe"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.AmountNOE <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("amount_noe must be > 0"))
+		return
+	}
+	amt := uint64(req.AmountNOE * float64(protocol.NoetsPerNOE))
+	tx, err := n.StakeValidator(req.Account, amt)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n.mu.RLock()
+	h := n.Chain.Height()
+	n.mu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tx_id":      tx.ID().Hex(),
+		"account":    req.Account,
+		"stake_noe":  req.AmountNOE,
+		"new_height": h,
+	})
+}
+
+func (n *DevnetNode) handleValidatorUnstake(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Account   string  `json:"account"`
+		AmountNOE float64 `json:"amount_noe"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.AmountNOE <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("amount_noe must be > 0"))
+		return
+	}
+	amt := uint64(req.AmountNOE * float64(protocol.NoetsPerNOE))
+	tx, err := n.UnstakeValidator(req.Account, amt)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n.mu.RLock()
+	h := n.Chain.Height()
+	n.mu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tx_id":        tx.ID().Hex(),
+		"account":      req.Account,
+		"unstaked_noe": req.AmountNOE,
+		"new_height":   h,
+	})
 }

@@ -80,14 +80,20 @@ func (vs *ValidatorSet) QuorumPower() uint64 {
 }
 
 // ProposerForHeight deterministically selects the rotating block proposer for
-// (height, prevHash) with zero single-point dependency.
+// (height, prevHash) weighted by VotingPower (preventing Sybil key splitting).
 func (vs *ValidatorSet) ProposerForHeight(height uint64, prevHash ncrypto.Hash) Validator {
 	var hBuf [8]byte
 	binary.BigEndian.PutUint64(hBuf[:], height)
 	seed := ncrypto.DomainHash("noegesis/v0/bft-proposer", hBuf[:], prevHash[:])
-	// Combine deterministic round-robin with prevHash unpredictability
-	idx := (height + binary.BigEndian.Uint64(seed[0:8])) % uint64(len(vs.Validators))
-	return vs.Validators[idx]
+	slot := binary.BigEndian.Uint64(seed[0:8]) % vs.TotalPower
+	var acc uint64
+	for _, v := range vs.Validators {
+		acc += v.VotingPower
+		if slot < acc {
+			return v
+		}
+	}
+	return vs.Validators[len(vs.Validators)-1]
 }
 
 // Hash computes the canonical SHA-256 commitment over the entire committee.
