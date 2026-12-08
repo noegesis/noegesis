@@ -34,6 +34,14 @@ These apply to `ledger/`, `protocol/`, `evalvm/`, `p2p/bft_*`, and any code reac
    state root or provably derivable from block replay.
 7. **No home-grown consensus.** BFT changes must follow a published algorithm
    (Tendermint with POL, or HotStuff) step by step. Cite the paper section in the PR.
+8. **No custodial signing over HTTP.** This rule applies to the whole node, including
+   the `node/` HTTP layer.
+   - The node never signs user transactions on behalf of HTTP callers.
+   - The node never accepts private keys or seeds over HTTP.
+   - All user transactions are client-signed (e.g. by `noegesis-wallet`) and submitted
+     via `POST /api/tx/submit`.
+   - State-changing `POST` endpoints must not send wildcard CORS headers, and must
+     reject any `Content-Type` other than `application/json`.
 
 ## 3. Process
 
