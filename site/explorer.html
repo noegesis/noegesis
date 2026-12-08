@@ -621,15 +621,16 @@
             <a class="btn-ctrl" style="text-decoration:none;" href="/#playground">${lang === "zh" ? "一键轻神经元验真" : "Light Neuron Verify"}</a>
           </div>
         </div>
-        <div class="niche-card">
+        <div class="niche-card live">
           <div class="niche-head">
             <strong>Tier 2 · Flagship (40%)</strong>
-            <span class="niche-badge pending">SPEC-002 Q8/Q4 READY</span>
+            <span class="niche-badge">SPEC-002 VERIFIED · 0 FLOATS</span>
           </div>
-          <div class="niche-stat">HF → .noe</div>
+          <div class="niche-stat">1.684 bpb</div>
           <div class="niche-meta">
-            <div>${lang === "zh" ? "支持直接导入 HuggingFace Llama/Qwen Safetensors 与 tokenizer.json，按原始字节无锁死计分" : "Direct HuggingFace Llama/Qwen Safetensors + tokenizer.json import with zero-tokenizer-lock-in byte scoring"}</div>
-            <div><code>sdk/python/hf_to_noe.py</code> · <code>cmd/noegesis-eval</code></div>
+            <div><strong>Qwen2.5-0.5B Q8</strong> (151K vocab · 4.75× · 49.4 tok/s)</div>
+            <div>${lang === "zh" ? "同卷击败 SmolLM2-135M Q8 (1.774 bpb · 4.51× · 80.7 tok/s) · 增量默克尔状态树 1 核与多核逐 bit 恒等" : "Beats SmolLM2-135M Q8 (1.774 bpb · 4.51× · 80.7 tok/s) on identical raw-byte exam · 1-core vs multi-core bit-exact"}</div>
+            <div><code>noegesis-import</code> · <code>noegesis-eval -tier spec002</code></div>
           </div>
           <div class="niche-actions">
             <a class="btn-ctrl" style="text-decoration:none;" href="https://github.com/noegesis/noegesis/blob/main/spec/SPEC-002-TENSOR-ISA.md" target="_blank" rel="noopener">SPEC-002 ↗</a>
