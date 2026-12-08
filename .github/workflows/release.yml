@@ -1,0 +1,64 @@
+name: Release Binaries & Build Provenance Attestation
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-attest:
+    name: Build Cross-Platform Binaries & Attest Provenance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Verify zero external Go dependencies
+        run: |
+          test ! -f go.sum
+          test "$(go list -m all | wc -l | tr -d ' ')" -eq 1
+
+      - name: Run race tests
+        run: go test -race -count=1 ./...
+
+      - name: Build static release binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          for target in "linux amd64" "linux arm64" "darwin arm64"; do
+            set -- $target
+            GOOS="$1" GOARCH="$2"
+            for bin in noegesis-node noegesis-wallet noegesis-import noegesis-eval; do
+              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+                go build -trimpath -ldflags="-s -w" \
+                -o "dist/${bin}-${TAG}-${GOOS}-${GOARCH}" "./cmd/${bin}"
+            done
+          done
+          (cd dist && sha256sum noegesis-* > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Generate GitHub Artifact Build Provenance Attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/noegesis-*
+            dist/SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: noegesis-release-dist
+          path: dist/

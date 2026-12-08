@@ -50,6 +50,7 @@ type ReleaseManifest struct {
 // UpdateCheckReport summarizes a strictly read-only release signature & version check.
 type UpdateCheckReport struct {
 	Verified         bool   `json:"verified"`
+	SignerShort      string `json:"signer_short"`
 	SignerAddress    string `json:"signer_address"`
 	LocalClient      string `json:"local_client"`
 	LocalProtocol    uint32 `json:"local_protocol_version"`
@@ -136,7 +137,7 @@ func VerifyReleaseManifest(m *ReleaseManifest, trustedSigners []ncrypto.Address)
 			return signerAddr, nil
 		}
 	}
-	return signerAddr, fmt.Errorf("%w: got %s", ErrUntrustedReleaseSigner, signerAddr.Short())
+	return signerAddr, fmt.Errorf("%w: got %s (%s)", ErrUntrustedReleaseSigner, signerAddr.Short(), signerAddr.Hex())
 }
 
 // VerifyBinarySHA256 hashes a local downloaded release binary and compares it
@@ -172,6 +173,7 @@ func CheckUpdate(localProto uint32, localClient string, m *ReleaseManifest, trus
 	}
 	rep := &UpdateCheckReport{
 		Verified:         true,
+		SignerShort:      signerAddr.Short(),
 		SignerAddress:    signerAddr.Hex(),
 		LocalClient:      localClient,
 		LocalProtocol:    localProto,

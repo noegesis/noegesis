@@ -39,7 +39,7 @@
       s_gen_num: "02 · ZERO-PREMINE GENESIS & USER #1",
       s_gen_title: "如何创世？第一枚 NOE 怎么来？第一个用户如何对接？",
       s_gen_lead: "严格零预挖（TotalGenesis = 0 NOE，无创始人预留、无白名单）。第一个用户无需买币，靠轻量 CPU 微 PoW 门票即可铸造全宇宙第一批 NOE。",
-      gen_cli_head: "第一个用户 · 3 条命令接入创世并铸造第一批 NOE",
+      gen_cli_head: "新手 3 步快速上手（自动识别平台 · OS 先验哈希 · 本地持久化钱包）",
       genesis_steps: [
         {
           tag: "STEP 01 · BLOCK #0",
@@ -49,12 +49,12 @@
         {
           tag: "STEP 02 · FIRST NOE",
           title: "创世微 PoW 门票替代押金",
-          body: "每纪元永久保留 8 席 CPU 微 PoW 免费门票（SPEC-003），零持币进化者（Evolver）无需买币即可挑战 M₀ 并铸造第一批 NOE。"
+          body: "每纪元永久保留 8 席 CPU 微 PoW 免费门票（SPEC-003），零持币矿工（进化者 / Evolver）无需买币即可挑战 M₀ 并铸造第一批 NOE。"
         },
         {
           tag: "STEP 03 · JOIN NOW",
-          title: "启动神经元、编译 .noe 并领奖",
-          body: "运行一颗神经元（noegesis-node）自动生成 ML-DSA-65 密钥，拉取基座用 PyTorch/Python 或 noegesis-import（直接导入 HuggingFace 模型）提交盲承诺，过 H_exam 揭示即可领奖并推进全网基线。"
+          title: "启动节点、持久化钱包并接入",
+          body: "运行节点（noegesis-node，带 -data-dir）自动在目录内生成 0600 权限的 ML-DSA-65 钱包（node-identity.json）；新手建议先用 -network devnet 在本地 Studio 体验完整训练与对话，或用 -network testnet + -peers / docker-compose.bft.yml 接入零预挖网络。"
         }
       ],
       s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",
@@ -382,7 +382,7 @@
       s_gen_num: "02 · ZERO-PREMINE GENESIS & USER #1",
       s_gen_title: "How Does Genesis Work? Where Does the First NOE Come From?",
       s_gen_lead: "Strict zero premine (TotalGenesis = 0 NOE, no founder allocation, no whitelist). User #1 needs zero tokens to start—a lightweight CPU micro-PoW ticket mints the universe's very first NOE.",
-      gen_cli_head: "User #1 · 3 Commands to Join Genesis & Mint the First NOE",
+      gen_cli_head: "Quick Start · 3 Steps (Auto-Detect OS/Arch · OS SHA-256 First · 0600 Local Wallet)",
       genesis_steps: [
         {
           tag: "STEP 01 · BLOCK #0",
@@ -392,12 +392,12 @@
         {
           tag: "STEP 02 · FIRST NOE",
           title: "Genesis Micro-PoW Ticket",
-          body: "Each epoch permanently reserves 8 CPU micro-PoW free slots (SPEC-003). Zero-balance Evolvers need no tokens to challenge M₀ and mint the universe's first NOE."
+          body: "Each epoch permanently reserves 8 CPU micro-PoW free slots (SPEC-003). Zero-balance miners (Evolvers) need no tokens to challenge M₀ and mint the universe's first NOE."
         },
         {
           tag: "STEP 03 · JOIN NOW",
-          title: "Run a Neuron, Compile .noe & Mint",
-          body: "Launch a Neuron (noegesis-node) to generate an ML-DSA-65 key, train freely (PyTorch/Python/RSI agent) or import HuggingFace weights via noegesis-import, commit before H_commit, and reveal after H_exam to mint NOE."
+          title: "Run a Node, Persist Wallet & Verify",
+          body: "Launch noegesis-node with -data-dir to persist a 0600 ML-DSA-65 wallet (node-identity.json). Start with -network devnet for an instant local Studio sandbox, or join zero-premine testnet via -peers or docker-compose.bft.yml."
         }
       ],
       s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",

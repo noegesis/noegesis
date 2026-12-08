@@ -84,7 +84,44 @@ noegesis/
 - **P2MR Post-Quantum Accounts, Free-Entry Slots & P2P Wire v7**: [spec/SPEC-003-P2MR-AND-NETWORK.md](spec/SPEC-003-P2MR-AND-NETWORK.md)
 - **Public Testnet & Fair-Launch Operator Guide**: [docs/PUBLIC-TESTNET.md](docs/PUBLIC-TESTNET.md)
 
-## Quick Start
+## Quick Start (Prebuilt Binaries — Zero Dependencies)
+
+Verify downloads with your OS tool (`shasum` / `sha256sum`) **before** executing any downloaded binary, then run second-layer FIPS 204 ML-DSA-65 verification against the independent signer fingerprint channel (`https://noegesis.com/security.html` · `https://noegesis.com/.well-known/noegesis-signer.txt`):
+
+```bash
+# 1. Auto-detect OS/Arch and download node + wallet + checksums + ML-DSA-65 manifest
+VER=v0.9.0; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+BIN="noegesis-node-${VER}-${OS}-${ARCH}"; WALLET="noegesis-wallet-${VER}-${OS}-${ARCH}"
+BASE="https://github.com/noegesis/noegesis/releases/download/${VER}"
+curl -fSLO "${BASE}/${BIN}" -fSLO "${BASE}/${WALLET}" -fSLO "${BASE}/SHA256SUMS.txt" -fSLO "${BASE}/release-manifest-${VER}.json"
+
+# 2. Layer-1 check BEFORE running anything (Linux: sha256sum -c --ignore-missing SHA256SUMS.txt)
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+# For CI-attested releases: gh attestation verify "./${BIN}" --owner noegesis
+
+# 3. Layer-2 post-quantum ML-DSA-65 manifest check (read-only, never auto-executes remote code)
+# Independent channels: https://noegesis.com/security.html & https://noegesis.com/.well-known/noegesis-signer.txt
+# Trusted Signer: noe1_f8ee8d89bc17 (f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995)
+chmod +x "./${BIN}" "./${WALLET}"
+"./${BIN}" check-update \
+  -manifest "./release-manifest-${VER}.json" \
+  -trusted-signer f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
+  -verify-file "./${BIN}"
+
+# 4A. Single-node local sandbox (recommended for first-time exploration: open http://127.0.0.1:8090/)
+"./${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
+
+# 4B. Zero-premine testnet node (omit -p2p-addr or bind 127.0.0.1:9090 to avoid LAN/macOS firewall prompts;
+#     only pass -p2p-addr 0.0.0.0:9090 when hosting public inbound peers)
+# "./${BIN}" -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers <seed_host:9090>
+
+# 5. Next steps: check sync status and inspect your auto-persisted 0600 ML-DSA-65 wallet
+curl -s http://127.0.0.1:8090/api/status
+"./${WALLET}" address -wallet ./data-devnet/node-identity.json
+"./${WALLET}" balance -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json
+```
+
+### Build From Source / Local 3-Node BFT Cluster
 
 - **Go 1.27+** (strictly zero external dependencies; standard library `crypto/mldsa` and `crypto/sha256`).
 
@@ -92,20 +129,14 @@ noegesis/
 # Run full cross-package race test suite
 go test -v -race ./...
 
+# Launch a local 3-Validator autonomous ML-DSA-65 BFT testnet cluster in Docker (zero external seeds needed)
+docker compose -f docker-compose.bft.yml up --build -d
+
 # Compile a HuggingFace Llama/SmolLM2/Qwen2.5 checkpoint directly to pure-integer SPEC-002 .noe
 go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
 
-# Evaluate deterministically on raw bytes with lossless tokenizer round-trip proof
-go run ./cmd/noegesis-eval -tier spec002 -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
-
-# Launch a 3-Cortex autonomous ML-DSA-65 BFT cluster in Docker
-docker compose -f docker-compose.bft.yml up --build -d
-
-# Verify an official release binary offline/online with FIPS 204 ML-DSA-65 (never auto-executes remote code)
-./noegesis-node check-update \
-  -manifest https://github.com/noegesis/noegesis/releases/download/v0.9.0/release-manifest-v0.9.0.json \
-  -trusted-signer f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
-  -verify-file ./noegesis-node
+# Evaluate deterministically on Layer 1 + Layer 2 formal math/logic with ExactMatch
+go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
 ```
 
 ## License

@@ -38,10 +38,11 @@ func runCheckUpdate(args []string) int {
 		if raw == "" {
 			continue
 		}
-		b, err := hex.DecodeString(raw)
+		hexStr := strings.TrimPrefix(strings.ToLower(raw), "noe1_")
+		b, err := hex.DecodeString(hexStr)
 		var addr ncrypto.Address
 		if err != nil || len(b) != len(addr) {
-			fmt.Fprintf(os.Stderr, "invalid trusted-signer hex address %q (expected 64 hex chars)\n", raw)
+			fmt.Fprintf(os.Stderr, "invalid trusted-signer address %q (expected 64 hex chars or noe1_<64-hex>)\n", raw)
 			return 2
 		}
 		copy(addr[:], b)
@@ -82,7 +83,7 @@ func runCheckUpdate(args []string) int {
 		return 0
 	}
 
-	fmt.Printf("Signature : VERIFIED (FIPS 204 ML-DSA-65 | signer=%s)\n", report.SignerAddress[:16]+"...")
+	fmt.Printf("Signature : VERIFIED (FIPS 204 ML-DSA-65 | signer=%s (%s))\n", report.SignerShort, report.SignerAddress)
 	fmt.Printf("Status    : %s\n", report.Status)
 	fmt.Printf("Local     : %s (protocol v%d)\n", report.LocalClient, report.LocalProtocol)
 	fmt.Printf("Latest    : v%s (protocol v%d, min_peer=v%d, network=%s)\n",
@@ -269,10 +270,11 @@ func main() {
 	genesisFile := flag.String("genesis-file", "", "Optional verified genesis.json path produced by `noegesis-node genesis`")
 	addr := flag.String("addr", "127.0.0.1:8090", "HTTP listen address for Noegesis Superintelligence Studio")
 	dataDir := flag.String("data-dir", "", "Optional directory for persistent blocks.log WAL and open-source brains/*.noe exports")
-	p2pAddr := flag.String("p2p-addr", "", "Optional TCP P2P listen address for multi-node sync (e.g. 0.0.0.0:9090)")
+	p2pAddr := flag.String("p2p-addr", "", "Optional TCP P2P listen address (127.0.0.1:9090 local-only, or 0.0.0.0:9090 for LAN/public inbound peers; omitting dials outbound-only)")
 	p2pAdvertise := flag.String("p2p-advertise", "", "Optional dialable host:port advertised to peers for PEX behind 0.0.0.0/NAT (e.g. seed1.noegesis.com:9090)")
 	peersCSV := flag.String("peers", "", "Optional comma-separated remote P2P peer addresses (e.g. 127.0.0.1:9090)")
-	dnsSeedsCSV := flag.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames for automatic peer discovery (e.g. seed1.noegesis.com)")
+	dnsSeedsCSV := flag.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames (defaults to built-in network seeds on testnet/mainnet when -peers is empty)")
+	noDefaultSeeds := flag.Bool("no-default-seeds", false, "Disable built-in default DNS seeds on testnet/mainnet")
 	realityFeedsCSV := flag.String("reality-feeds", "", "Optional comma-separated Layer 1 Atom feeds for H_exam assembly (source=https://...,source=https://...)")
 	realityCutoffHours := flag.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds")
 	validatorKeyFile := flag.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json or 64-hex seed)")
@@ -310,6 +312,16 @@ func main() {
 		valSeed = strings.TrimSpace(os.Getenv("NOEGESIS_VALIDATOR_SEED"))
 	}
 
+	peers := splitCSV(*peersCSV)
+	dnsSeeds := splitCSV(*dnsSeedsCSV)
+	usedDefaultSeeds := false
+	if netSpec, nerr := node.ResolveNetwork(*network); nerr == nil && netSpec.Mode != node.NetworkDevnet {
+		if len(peers) == 0 && len(dnsSeeds) == 0 && !*noDefaultSeeds && *genesisAnchor == "" && *genesisFile == "" && len(netSpec.DefaultDNSSeeds) > 0 {
+			dnsSeeds = append([]string(nil), netSpec.DefaultDNSSeeds...)
+			usedDefaultSeeds = true
+		}
+	}
+
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
 		Network:            *network,
 		GenesisAnchor:      *genesisAnchor,
@@ -318,8 +330,8 @@ func main() {
 		DataDir:            *dataDir,
 		P2PAddr:            *p2pAddr,
 		P2PAdvertise:       *p2pAdvertise,
-		Peers:              splitCSV(*peersCSV),
-		DNSSeeds:           splitCSV(*dnsSeedsCSV),
+		Peers:              peers,
+		DNSSeeds:           dnsSeeds,
 		RealityFeeds:       realityFeeds,
 		RealityCutoffHours: *realityCutoffHours,
 		ValidatorKeyFile:   *validatorKeyFile,
@@ -341,11 +353,27 @@ func main() {
 	fmt.Printf("Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s)\n",
 		dn.Network.Mode, dn.Network.NetworkID, dn.Network.ZeroPremine,
 		dn.Chain.Blocks[0].Hash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion)
+	if dn.Identity != nil && dn.Identity.LatticeKey != nil {
+		if dn.IdentityPath != "" {
+			fmt.Printf("Address   : %s (%s) | wallet=%s (0600)\n",
+				dn.Identity.LatticeKey.Address.String(), dn.Identity.LatticeKey.Address.Hex(), dn.IdentityPath)
+		} else {
+			fmt.Printf("Address   : %s (%s) | ephemeral (pass -data-dir to persist 0600 wallet)\n",
+				dn.Identity.LatticeKey.Address.String(), dn.Identity.LatticeKey.Address.Hex())
+		}
+	}
 	if *dataDir != "" {
 		fmt.Printf("Data Dir  : %s (replayed height #%d, Gen #%d)\n", *dataDir, dn.Chain.Height(), len(dn.Lineage)-1)
 	}
 	if dn.P2PAddr() != "" {
-		fmt.Printf("P2P TCP   : %s (peers connected: %d)\n", dn.P2PAddr(), dn.PeerCount())
+		seedNote := ""
+		if usedDefaultSeeds {
+			seedNote = fmt.Sprintf(", default DNS seeds=%s", strings.Join(dnsSeeds, ","))
+		}
+		fmt.Printf("P2P TCP   : %s (peers connected: %d%s)\n", dn.P2PAddr(), dn.PeerCount(), seedNote)
+		if strings.HasPrefix(*p2pAddr, "0.0.0.0:") || strings.HasPrefix(*p2pAddr, ":") {
+			fmt.Println("P2P Notice: Listening on 0.0.0.0 exposes P2P to LAN/WAN (macOS may prompt for incoming connections). Omit -p2p-addr or bind 127.0.0.1:9090 for local-only use.")
+		}
 	}
 	if dn.ValidatorKey != nil {
 		valCount := 0
@@ -355,12 +383,37 @@ func main() {
 		fmt.Printf("BFT Node  : validator=%s | committee=%d | auto_interval=%s | dynamic=%v\n",
 			dn.ValidatorKey.Address.Short(), valCount, bftInterval.String(), *dynamicBFT)
 	}
-	fmt.Println("Studio UI : GET /")
+	fmt.Println("Studio UI : http://" + *addr + "/")
 	fmt.Println("OpenAI API: GET /v1/models         | POST /v1/chat/completions")
 	fmt.Println("Brain API : GET /api/brain/lineage | GET /api/brain/download | POST /api/brain/infer")
 	fmt.Println("Miner API : GET /api/exam/current  | GET /api/exam/bundle | POST /api/miner/commit | POST /api/miner/bootstrap_commit | POST /api/miner/reveal")
 	fmt.Println("Bounty API: GET /api/bounties      | POST /api/bounties/create | POST /api/bounties/settle")
-	fmt.Println("RSI Agent : python3 sdk/python/rsi_agent.py --node http://" + *addr + " --rounds 3 --auto-advance")
+	fmt.Println("Next Steps:")
+	fmt.Println("  1. Check sync/peers : curl -s http://" + *addr + "/api/status")
+	if dn.IdentityPath != "" {
+		fmt.Println("  2. Check NOE balance: noegesis-wallet balance -node http://" + *addr + " -wallet " + dn.IdentityPath)
+	} else {
+		fmt.Println("  2. Create wallet    : noegesis-wallet keygen -out ~/.noegesis/wallet.json")
+	}
+	if dn.Network.Mode == node.NetworkDevnet {
+		fmt.Println("  3. Local sandbox    : open http://" + *addr + "/ and click Train Gen 1, or run: python3 sdk/python/rsi_agent.py --node http://" + *addr + " --rounds 3 --auto-advance")
+	} else {
+		fmt.Println("  3. Challenge & mint : python3 sdk/python/train_ssm_miner.py --node http://" + *addr + " --train WHITEPAPER.md,README.md")
+	}
+
+	// Startup isolated-node watchdog on testnet/mainnet: warn clearly if 0 peers connect within 10s.
+	if dn.Network.Mode != node.NetworkDevnet {
+		go func() {
+			time.Sleep(10 * time.Second)
+			if dn.PeerCount() == 0 {
+				fmt.Fprintf(os.Stderr, "\n[WARNING] 0 peers connected after 10s on %s — you are running an ISOLATED local chain.\n", dn.Network.Mode)
+				fmt.Fprintf(os.Stderr, "          Height will remain at #%d by design (a non-validator node only syncs blocks from peers and never self-produces blocks).\n", dn.ChainHeight())
+				fmt.Fprintf(os.Stderr, "          -> To join a peer        : restart with -peers <host:port>\n")
+				fmt.Fprintf(os.Stderr, "          -> For local sandbox demo: restart with -network devnet\n")
+				fmt.Fprintf(os.Stderr, "          -> For local 3-node BFT  : docker compose -f docker-compose.bft.yml up\n\n")
+			}
+		}()
+	}
 
 	if err := http.ListenAndServe(*addr, dn.Handler()); err != nil {
 		fmt.Fprintf(os.Stderr, "server error: %v\n", err)

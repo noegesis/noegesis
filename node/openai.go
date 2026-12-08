@@ -103,7 +103,24 @@ func (n *DevnetNode) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.
 	}
 	gen := n.Lineage[genIdx]
 	limits := n.Chain.Policy.Tier
+	peers := n.PeerCount()
+	netMode := n.Network.Mode
 	n.mu.RUnlock()
+
+	if gen.Generation == 0 {
+		msg := fmt.Sprintf(
+			"Node is at Genesis Gen #0 (%s, uniform 8.000 bpb prior; peers=%d, network=%s) and cannot produce meaningful text completions yet (Gen #0 assigns identical 0 logits to all 256 bytes). Connect to peers to sync an evolved brain (>= Gen #1), or restart with -network devnet and train Gen #1 in Studio.",
+			gen.Name, peers, netMode,
+		)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]any{
+				"message": msg,
+				"type":    "service_unavailable",
+				"code":    "genesis_unsynced_gen0",
+			},
+		})
+		return
+	}
 
 	promptBytes := []byte(promptStr)
 	toks := make([]uint32, len(promptBytes))

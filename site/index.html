@@ -25,7 +25,8 @@
         <a href="#playground" data-i18n="nav_play">现场体验</a>
         <a href="explorer.html" data-i18n="nav_exp">进化观测台</a>
         <a href="#mechanism" data-i18n="nav_mech">核心机制</a>
-        <a href="#genesis" data-i18n="nav_genesis">创世与接入</a>
+        <a href="#genesis" data-i18n="nav_genesis">快速接入</a>
+        <a href="security.html">验签安全</a>
         <a href="#faq" data-i18n="nav_faq">问答与边界</a>
       </nav>
       <div class="controls">
@@ -182,15 +183,25 @@
       <div class="proto-grid" id="genesis-grid"></div>
 
       <div class="cli-box">
-        <div class="cli-head" data-i18n="gen_cli_head">User #1 · 3 Commands to Join Genesis &amp; Mine the First NOE</div>
-        <pre><code># 1. Start a persistent node with P2P sync (auto-generates ML-DSA-65 identity + M₀ Uniform baseline)
-go run ./cmd/noegesis-node -addr 127.0.0.1:8090 -data-dir ./noe-data -p2p-addr 0.0.0.0:9090
+        <div class="cli-head" data-i18n="gen_cli_head">新手 3 步快速上手（自动识别平台 · OS 先验哈希 · 本地持久化钱包）</div>
+        <pre><code># 1. 下载二进制与校验文件（自动识别 macOS/Linux 与 arm64/amd64，无需手改文件名）
+VER=v0.9.0; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+BIN="noegesis-node-${VER}-${OS}-${ARCH}"; WALLET="noegesis-wallet-${VER}-${OS}-${ARCH}"
+BASE="https://github.com/noegesis/noegesis/releases/download/${VER}"
+curl -fSLO "${BASE}/${BIN}" -fSLO "${BASE}/${WALLET}" -fSLO "${BASE}/SHA256SUMS.txt" -fSLO "${BASE}/release-manifest-${VER}.json"
 
-# 2. Launch autonomous RSI miner (or compile any HuggingFace Safetensors model via hf_to_noe.py)
-python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
+# 2. 先用系统工具验 SHA-256（绝不先运行未验证二进制），再做第二层抗量子 ML-DSA-65 验签
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # Linux 请用: sha256sum -c --ignore-missing SHA256SUMS.txt
+SIGNER=$(curl -fsSL https://noegesis.com/.well-known/noegesis-signer.txt | awk -F= '/^signer_hex=/{print $2}')
+chmod +x "./${BIN}" "./${WALLET}"
+"./${BIN}" check-update -manifest "./release-manifest-${VER}.json" -trusted-signer "${SIGNER}" -verify-file "./${BIN}"
 
-# 3. Verify zero-premine genesis micro-PoW ticket -&gt; first NOE minting in pure Go
-go test -v ./protocol -run TestZeroPremineGenesisFirstNOEMinting</code></pre>
+# 3A. 本地单机体验（推荐首次上手：立即打开 http://127.0.0.1:8090/ 点击训练，自动生成 0600 钱包）
+"./${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
+
+# 3B. 或接入零预挖 Testnet（不开放公网端口、免 macOS 防火墙弹窗；如需公网入站再显式传 -p2p-addr 0.0.0.0:9090）
+# "./${BIN}" -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers &lt;seed_host:9090&gt;
+# 查看同步状态与余额：curl -s http://127.0.0.1:8090/api/status &amp;&amp; "./${WALLET}" balance -wallet ./data-devnet/node-identity.json</code></pre>
       </div>
     </section>
 
@@ -345,6 +356,7 @@ go test -v ./protocol -run TestZeroPremineGenesisFirstNOEMinting</code></pre>
     <div>Noegesis (NOE) · <strong>noegesis.com</strong> · v0.9.0 · Zero-Premine Proof of Intelligence</div>
     <div style="margin-top:0.4rem;">
       <a href="explorer.html">Evolution Explorer</a> ·
+      <a href="security.html">Security &amp; Signer</a> ·
       <a href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener">GitHub</a> ·
       <a href="https://github.com/noegesis/noegesis/releases/tag/v0.9.0" target="_blank" rel="noopener">v0.9.0</a> ·
       <a href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener">WHITEPAPER.md</a> ·

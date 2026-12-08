@@ -22,11 +22,12 @@ var ErrUnknownNetwork = errors.New("node: unknown network mode (expected devnet,
 
 // NetworkSpec defines deterministic consensus parameters for a Noegesis network.
 type NetworkSpec struct {
-	Mode        string               `json:"mode"`
-	NetworkID   string               `json:"network_id"`
-	ZeroPremine bool                 `json:"zero_premine"`
-	Schedule    ledger.EpochSchedule `json:"-"`
-	ProposerKey string               `json:"-"`
+	Mode            string               `json:"mode"`
+	NetworkID       string               `json:"network_id"`
+	ZeroPremine     bool                 `json:"zero_premine"`
+	DefaultDNSSeeds []string             `json:"default_dns_seeds,omitempty"`
+	Schedule        ledger.EpochSchedule `json:"-"`
+	ProposerKey     string               `json:"-"`
 }
 
 // ResolveNetwork maps a CLI/config network flag onto its deterministic NetworkSpec.
@@ -43,19 +44,21 @@ func ResolveNetwork(mode string) (NetworkSpec, error) {
 		}, nil
 	case NetworkTestnet:
 		return NetworkSpec{
-			Mode:        NetworkTestnet,
-			NetworkID:   "noegesis-testnet-1",
-			ZeroPremine: true,
-			Schedule:    ledger.DefaultTestnetSchedule(),
-			ProposerKey: "noegesis-testnet-1/genesis-proposer",
+			Mode:            NetworkTestnet,
+			NetworkID:       "noegesis-testnet-1",
+			ZeroPremine:     true,
+			DefaultDNSSeeds: []string{"seed1.noegesis.com:9090", "seed2.noegesis.com:9090"},
+			Schedule:        ledger.DefaultTestnetSchedule(),
+			ProposerKey:     "noegesis-testnet-1/genesis-proposer",
 		}, nil
 	case NetworkMainnet:
 		return NetworkSpec{
-			Mode:        NetworkMainnet,
-			NetworkID:   "noegesis-mainnet-1",
-			ZeroPremine: true,
-			Schedule:    ledger.DefaultMainnetSchedule(),
-			ProposerKey: "noegesis-mainnet-1/genesis-proposer",
+			Mode:            NetworkMainnet,
+			NetworkID:       "noegesis-mainnet-1",
+			ZeroPremine:     true,
+			DefaultDNSSeeds: []string{"seed1.noegesis.com:9090", "seed2.noegesis.com:9090"},
+			Schedule:        ledger.DefaultMainnetSchedule(),
+			ProposerKey:     "noegesis-mainnet-1/genesis-proposer",
 		}, nil
 	default:
 		return NetworkSpec{}, fmt.Errorf("%w: %q", ErrUnknownNetwork, mode)

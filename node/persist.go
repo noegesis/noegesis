@@ -1,7 +1,9 @@
 package node
 
 import (
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,12 +24,97 @@ const (
 	brainsSubDir      = "brains"
 	examsSubDir       = "exams"
 	realityCorpusFile = "reality_corpus.bin"
+	nodeIdentityFile  = "node-identity.json"
 )
+
+// NodeIdentityFile is persisted under <dataDir>/node-identity.json with 0600
+// permissions using the exact same P2MR dual-leaf wallet JSON schema as
+// `noegesis-wallet` so operators can inspect or spend from it directly.
+type NodeIdentityFile struct {
+	Version         int    `json:"version"`
+	MasterSeedHex   string `json:"master_seed_hex"`
+	HashTreeHeight  uint8  `json:"hash_tree_height"`
+	HashNextIndex   uint32 `json:"hash_next_index"`
+	P2MRAddress     string `json:"p2mr_address"`
+	P2MRAddressHex  string `json:"p2mr_address_hex"`
+	MLDSAAddress    string `json:"mldsa_address"`
+	MLDSAAddressHex string `json:"mldsa_address_hex"`
+}
 
 // DiskStore manages crash-safe append-only block persistence (<dataDir>/blocks.log)
 // and canonical open-source winning brain exports (<dataDir>/brains/gen-*.noe).
 type DiskStore struct {
 	Dir string
+}
+
+// LoadOrCreateNodeIdentity loads an existing post-quantum P2MR/ML-DSA-65
+// identity from <dataDir>/node-identity.json or generates and persists a fresh
+// one with strict 0600 file permissions. When ds is nil (ephemeral node), it
+// generates an in-memory identity and returns an empty path.
+func (ds *DiskStore) LoadOrCreateNodeIdentity() (*ncrypto.P2MRAccount, string, error) {
+	if ds != nil {
+		path := filepath.Join(ds.Dir, nodeIdentityFile)
+		if raw, err := os.ReadFile(path); err == nil {
+			var wf NodeIdentityFile
+			if err := json.Unmarshal(raw, &wf); err != nil {
+				return nil, "", fmt.Errorf("node: parse %s: %w", path, err)
+			}
+			seedBytes, err := hex.DecodeString(strings.TrimSpace(wf.MasterSeedHex))
+			if err != nil || len(seedBytes) != 32 {
+				return nil, "", fmt.Errorf("node: invalid 32-byte master_seed_hex in %s", path)
+			}
+			var seed [32]byte
+			copy(seed[:], seedBytes)
+			h := wf.HashTreeHeight
+			if h == 0 {
+				h = 4
+			}
+			acc, err := ncrypto.NewP2MRAccount(seed, h)
+			if err != nil {
+				return nil, "", fmt.Errorf("node: restore identity from %s: %w", path, err)
+			}
+			acc.HashKey.NextIndex = wf.HashNextIndex
+			_ = os.Chmod(path, 0o600)
+			return acc, path, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, "", fmt.Errorf("node: read %s: %w", path, err)
+		}
+	}
+
+	var seed [32]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		return nil, "", fmt.Errorf("node: generate identity entropy: %w", err)
+	}
+	const defaultHashHeight uint8 = 4
+	acc, err := ncrypto.NewP2MRAccount(seed, defaultHashHeight)
+	if err != nil {
+		return nil, "", fmt.Errorf("node: derive P2MR identity: %w", err)
+	}
+	if ds == nil {
+		return acc, "", nil
+	}
+
+	wf := NodeIdentityFile{
+		Version:         1,
+		MasterSeedHex:   hex.EncodeToString(seed[:]),
+		HashTreeHeight:  defaultHashHeight,
+		HashNextIndex:   0,
+		P2MRAddress:     acc.Address.String(),
+		P2MRAddressHex:  acc.Address.Hex(),
+		MLDSAAddress:    acc.LatticeKey.Address.String(),
+		MLDSAAddressHex: acc.LatticeKey.Address.Hex(),
+	}
+	raw, err := json.MarshalIndent(wf, "", "  ")
+	if err != nil {
+		return nil, "", err
+	}
+	raw = append(raw, '\n')
+	path := filepath.Join(ds.Dir, nodeIdentityFile)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return nil, "", fmt.Errorf("node: write %s: %w", path, err)
+	}
+	_ = os.Chmod(path, 0o600)
+	return acc, path, nil
 }
 
 // OpenDiskStore prepares dataDir and its brains/ subdirectory.

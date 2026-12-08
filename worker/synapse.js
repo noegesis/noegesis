@@ -50,6 +50,7 @@ function sanitizePulse(raw) {
   const st = { ...raw.status };
   // Defense-in-depth: strip any host filesystem paths or private network addresses
   delete st.data_dir;
+  delete st.identity_file;
   delete st.p2p_addr;
   delete st.known_peers;
 
@@ -229,6 +230,26 @@ export default {
 
     if (request.method === "OPTIONS" && url.pathname.startsWith("/synapse/")) {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    if (url.pathname === "/.well-known/noegesis-signer.txt" && request.method === "GET") {
+      const body = [
+        "# Noegesis Official Release Signer (Independent HTTPS Channel)",
+        "algorithm=FIPS-204-ML-DSA-65",
+        "signer_short=noe1_f8ee8d89bc17",
+        "signer_hex=f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995",
+        "derivation=SHA256(\"noegesis/v0/addr\\0\" || ml_dsa_65_pubkey_1952B)",
+        "security_page=https://noegesis.com/security.html",
+        "",
+      ].join("\n");
+      return new Response(body, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          ...CORS_HEADERS,
+        },
+      });
     }
 
     if (url.pathname === "/synapse/pulse" && request.method === "GET") {

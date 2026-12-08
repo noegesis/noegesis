@@ -112,6 +112,8 @@ type DevnetNode struct {
 
 	// Optional crash-safe disk WAL (<DataDir>/blocks.log + brains/*.noe) and P2P peer
 	Disk           *DiskStore
+	Identity       *ncrypto.P2MRAccount
+	IdentityPath   string
 	Peer           *p2p.PeerNode
 	ValidatorKey   *ncrypto.KeyPair
 	bftMu          sync.Mutex
@@ -227,6 +229,11 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		}
 	}
 
+	identity, identityPath, err := ds.LoadOrCreateNodeIdentity()
+	if err != nil {
+		return nil, err
+	}
+
 	var trainCorpus, realityCorpus []byte
 	if netSpec.Mode == NetworkDevnet {
 		trainCorpus = loadCorpusOrFallback(
@@ -270,6 +277,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		TrainCorpus:   trainCorpus,
 		RealityCorpus: realityCorpus,
 		Disk:          ds,
+		Identity:      identity,
+		IdentityPath:  identityPath,
 		CanaryExams:   make(map[uint64]*evalvm.Exam),
 		FullExams:     make(map[uint64]*evalvm.Exam),
 		ExamBundles:   make(map[uint64]*miner.RealityBundle),
@@ -563,9 +572,13 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			resolved := p2p.ResolveDNSSeeds(ctx, nil, cfg.DNSSeeds, p2p.DefaultP2PPort)
 			cancel()
-			peer.AddPersistentPeers(resolved)
-			for _, remote := range resolved {
-				_ = peer.Connect(remote)
+			if len(resolved) == 0 {
+				fmt.Fprintf(os.Stderr, "[P2P] DNS seeds (%s) resolved 0 reachable addresses; check DNS or pass -peers <host:port>\n", strings.Join(cfg.DNSSeeds, ", "))
+			} else {
+				peer.AddPersistentPeers(resolved)
+				for _, remote := range resolved {
+					_ = peer.Connect(remote)
+				}
 			}
 		}
 		if len(cfg.Peers) > 0 || len(cfg.DNSSeeds) > 0 || cfg.P2PAddr != "" {

@@ -55,10 +55,15 @@ type StatusResponse struct {
 	RemainingReserveNOE float64            `json:"remaining_reserve_noe"`
 	StorageChunks       int                `json:"storage_chunks"`
 	StorageBytes        uint64             `json:"storage_bytes"`
+	NodeAddress         string             `json:"node_address,omitempty"`
+	NodeAddressHex      string             `json:"node_address_hex,omitempty"`
+	IdentityFile        string             `json:"identity_file,omitempty"`
 	DataDir             string             `json:"data_dir,omitempty"`
 	P2PAddr             string             `json:"p2p_addr,omitempty"`
 	PeerCount           int                `json:"peer_count"`
 	KnownPeers          []string           `json:"known_peers,omitempty"`
+	Isolated            bool               `json:"isolated"`
+	SyncWarning         string             `json:"sync_warning,omitempty"`
 	Upgrade             *p2p.UpgradeStatus `json:"upgrade,omitempty"`
 	ChainVerified       bool               `json:"chain_verified"`
 }
@@ -197,6 +202,13 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	reqBits, remSlots, _ := n.Chain.ActiveEpoch.RequiredFreeEntryDifficulty(n.Chain.BootstrapDifficultyBits)
+	peers := n.PeerCount()
+	isolated, syncWarn := n.isolationStatusLocked(peers)
+	var nodeAddr, nodeAddrHex string
+	if n.Identity != nil && n.Identity.LatticeKey != nil {
+		nodeAddr = n.Identity.LatticeKey.Address.String()
+		nodeAddrHex = n.Identity.LatticeKey.Address.Hex()
+	}
 	writeJSON(w, http.StatusOK, StatusResponse{
 		Network:             n.Network.Mode,
 		NetworkID:           n.Network.NetworkID,
@@ -233,13 +245,28 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		RemainingReserveNOE: noetsToNOE(n.Chain.Ledger.RemainingReserve()),
 		StorageChunks:       n.Store.ChunkCount(),
 		StorageBytes:        n.Store.TotalBytes(),
+		NodeAddress:         nodeAddr,
+		NodeAddressHex:      nodeAddrHex,
+		IdentityFile:        n.IdentityPath,
 		DataDir:             func() string { if n.Disk != nil { return n.Disk.Dir }; return "" }(),
 		P2PAddr:             n.P2PAddr(),
-		PeerCount:           n.PeerCount(),
+		PeerCount:           peers,
 		KnownPeers:          knownPeers,
+		Isolated:            isolated,
+		SyncWarning:         syncWarn,
 		Upgrade:             upgrade,
 		ChainVerified:       verified,
 	})
+}
+
+func (n *DevnetNode) isolationStatusLocked(peers int) (bool, string) {
+	if n.Network.Mode == NetworkDevnet {
+		return false, ""
+	}
+	if peers > 0 {
+		return false, ""
+	}
+	return true, fmt.Sprintf("0 peers connected on %s — running an isolated local chain (height stays at #%d by design because a non-validator node does not self-produce blocks). Pass -peers <host:port>, wait for public DNS seeds, use -network devnet for single-node exploration, or run docker-compose.bft.yml for a local 3-node cluster.", n.Network.Mode, n.Chain.Height())
 }
 
 func (n *DevnetNode) handleStorageStats(w http.ResponseWriter, _ *http.Request) {
@@ -570,6 +597,12 @@ func (n *DevnetNode) handleBrainInfer(w http.ResponseWriter, r *http.Request) {
 	for i, t := range res.GeneratedTokens {
 		genBytes[i] = byte(t)
 	}
+	continuation := string(genBytes)
+	notice := ""
+	if gen.Generation == 0 {
+		continuation = ""
+		notice = "Gen #0 (ByteM0-Genesis-Uniform) assigns equal logit 0 to all 256 bytes (8.000 bpb uniform floor). Sync with peers or train Gen #1+ in devnet for meaningful text generation."
+	}
 	type candidateDTO struct {
 		Byte   uint32 `json:"byte"`
 		Char   string `json:"char"`
@@ -590,10 +623,21 @@ func (n *DevnetNode) handleBrainInfer(w http.ResponseWriter, r *http.Request) {
 		"prompt_loss_micro_nats": res.PromptLossMicroNats,
 		"prompt_bits_per_byte":   miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats),
 		"compression_ratio":      8.0 / maxFloat(miner.MicroNatsToBitsPerByte(res.PromptLossMicroNats), 0.01),
-		"continuation":           string(genBytes),
+		"continuation":           continuation,
+		"notice":                 notice,
 		"top_next":               topNext,
 		"gas_per_token":          res.GasPerToken,
 	})
+}
+
+// ChainHeight returns the current finalized block height safely under read lock.
+func (n *DevnetNode) ChainHeight() uint64 {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if n.Chain == nil {
+		return 0
+	}
+	return n.Chain.Height()
 }
 
 func maxFloat(a, b float64) float64 {
@@ -905,6 +949,10 @@ func (n *DevnetNode) handleMinerReveal(w http.ResponseWriter, r *http.Request) {
 
 // handleMinerTrainEpoch runs a live off-chain training + full 7-stage epoch evolution.
 func (n *DevnetNode) handleMinerTrainEpoch(w http.ResponseWriter, r *http.Request) {
+	if n.Network.ZeroPremine {
+		writeErr(w, http.StatusBadRequest, errors.New("one-click demo training is devnet-only (zero-premine testnet/mainnet has no Alice/Carol demo accounts); submit real challenges via POST /api/miner/bootstrap_commit + /api/miner/reveal or restart with -network devnet for local sandbox demos"))
+		return
+	}
 	var req struct {
 		Miner      string `json:"miner"`
 		Arch       string `json:"arch"`
@@ -970,7 +1018,7 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	out := make([]AccountDTO, 0, len(n.AccOrder))
+	out := make([]AccountDTO, 0, len(n.AccOrder)+1)
 	for _, name := range n.AccOrder {
 		kp := n.Accounts[name]
 		out = append(out, AccountDTO{
@@ -979,6 +1027,16 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[kp.Address]),
 			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[kp.Address]),
 			Nonce:      n.Chain.NextNonce(kp.Address),
+		})
+	}
+	if len(out) == 0 && n.Identity != nil && n.Identity.LatticeKey != nil {
+		addr := n.Identity.LatticeKey.Address
+		out = append(out, AccountDTO{
+			Name:       "LocalNode (ML-DSA-65)",
+			Address:    addr.Short(),
+			BalanceNOE: noetsToNOE(n.Chain.Ledger.Balances[addr]),
+			LockedNOE:  noetsToNOE(n.Chain.Ledger.LockedBonds[addr]),
+			Nonce:      n.Chain.NextNonce(addr),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
