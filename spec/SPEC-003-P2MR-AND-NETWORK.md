@@ -141,23 +141,17 @@ reqBits    = 12 + used + (2 if CirculatingSupply >= 1,000 NOE else 0)   // range
 
 Consensus MUST NOT read wall-clock `time.Now()`. Instead, `BlockHeader.TimestampUnix` is validated strictly against the parent block header:
 - **Height 1** (`parent.TimestampUnix == 0`): MUST satisfy `TimestampUnix > 0`.
-- **Height ≥ 2** (`parent.TimestampUnix > 0`): MUST satisfy strict monotonicity and bounded forward step:
-  $$\text{parent.TimestampUnix} < \text{block.TimestampUnix} \le \text{parent.TimestampUnix} + 7{,}200\text{ s}$$
-  (`MaxBlockTimestampStepSeconds = 7200`, rejecting backdated or clock-jump headers with `ErrInvalidTimestamp`).
+- **Height ≥ 2** (`parent.TimestampUnix > 0`): MUST satisfy strict monotonicity (`block.TimestampUnix > parent.TimestampUnix`, rejecting non-monotonic headers with `ErrInvalidTimestamp`). No arbitrary per-block forward-step cap is enforced inside `applyBlock` (the legacy `7,200 s` cap was removed in Wire `v8` once CometBFT PBTS took over freshness enforcement, allowing clusters to recover cleanly after `> 2 h` outages).
 - **Arrow-of-Time Exam Cutoff**: For epoch $t$, Layer 1 artifact filtering MUST use `cutoffUnix = Block[H_commit].Header.TimestampUnix` directly from chain state (never `time.Now()` and never `H_exam - 168h`). Every Layer 1 artifact MUST satisfy `PublishedUnix > cutoffUnix`.
 - **Minimum Phase Durations (`Phase A9 / E6`)**: To prevent validator cartels from accelerating block timestamps to compress the post-cutoff reality window or rush reveal/challenge phases, `EpochSchedule` enforces consensus minimum elapsed seconds between boundary headers (rejecting premature boundary blocks with `ErrPhaseDurationTooShort`):
   - At `H_commit` (when `H_commit > H_start`): `ts[H_commit] - ts[H_start] >= MinCommitDurationSec` (mainnet default: `172,800 s` = 2 days for 4-day window; testnet default: `2 s`).
   - At `H_exam`: `ts[H_exam] - ts[H_commit] >= MinExamDurationSec` (mainnet default: `43,200 s` = 12 hours for 1-day post-cutoff window; testnet default: `2 s`).
   - At `H_reveal`: `ts[H_reveal] - ts[H_exam] >= MinRevealDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `3 s`).
   - At `H_final`: `ts[H_final] - ts[H_reveal] >= MinChallengeDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `2 s`).
-- **Schedule Feasibility (`EpochSchedule.Validate`)**: Consensus rejects impossible schedules where any phase minimum exceeds its maximum reachable block-step span:
-  - `MinCommitDurationSec <= (CommitBlocks - 1) * MaxBlockTimestampStepSeconds`
-  - `MinExamDurationSec <= FutureDelayBlocks * MaxBlockTimestampStepSeconds`
-  - `MinRevealDurationSec <= RevealBlocks * MaxBlockTimestampStepSeconds`
-  - `MinChallengeDurationSec <= ChallengeBlocks * MaxBlockTimestampStepSeconds`
-- **Validator-Side Timestamp Upper Bound — CometBFT PBTS (`p2p/bft_consensus.go`, Phase A9 / E6)**: Following [CometBFT Proposer-Based Timestamps (PBTS)](https://github.com/cometbft/cometbft/blob/main/spec/consensus/proposer-based-timestamp/README.md), honest validators enforce local clock timeliness strictly **inside the `p2p/` voting decision** (NEVER inside `ledger.applyBlock`, preserving zero-wall-clock replay determinism):
-  $$\text{localNow} - \text{PRECISION} \le \text{proposal.TimestampUnix} \le \text{localNow} + \text{PRECISION} + \text{MSGDELAY}$$
-  with defaults `PRECISION = 5 s`, `MSGDELAY = 10 s`. Proposals outside this window receive a `nil` vote (vote withheld), preventing a Byzantine proposer from jumping `+7200 s` per block to compress `H_exam` into seconds.
+- **Schedule Feasibility (`EpochSchedule.Validate`)**: Consensus requires every phase block count `> 0`, every `Min*DurationSec >= 0`, and when `MinCommitDurationSec > 0`, `CommitBlocks >= 2` (so `H_commit > H_start` has at least one timestamp step).
+- **Validator-Side Timeliness — CometBFT PBTS (`p2p/bft_consensus.go`, Wire `v8`)**: Following [CometBFT Proposer-Based Timestamps (PBTS)](https://github.com/cometbft/cometbft/blob/main/spec/consensus/proposer-based-timestamp/README.md), honest validators enforce local clock timeliness strictly **inside the `p2p/` prevote decision** (NEVER inside `ledger.applyBlock`, preserving zero-wall-clock replay determinism) and **ONLY on fresh proposals (`ValidRound == -1`)**:
+  $$\text{localNow} - \text{PRECISION} - \text{MSGDELAY} \le \text{proposal.TimestampUnix} \le \text{localNow} + \text{PRECISION}$$
+  with defaults `PRECISION = 5 s`, `MSGDELAY = 10 s`. Fresh proposals outside this window receive `MsgPrevote(h, r, nil)`, preventing a Byzantine proposer from pushing timestamps ahead of real time to enter `H_exam` early. Proposals re-proposing a valid Proof-of-Lock (`ValidRound >= 0`) **bypass** PBTS timeliness so a locked block with an older timestamp can always be finalized after a proposer crash or network stall.
 
 ### 3.6 Validator Unbonding & Equivocation Slashing (`ledger/tx.go`, `ledger/chain.go`, Phase A8 / E2)
 
@@ -169,11 +163,11 @@ To eliminate zero-risk Byzantine double-signing followed by immediate stake exit
   bftVoteSignBytes = "noegesis/v0/bft-vote" || 0x00 ||
                      GenesisHash[32] || be64(Height) || be32(Round) || uint8(VoteType) || BlockHash[32]
   ```
-- **Crash-Safe Anti-Double-Sign WAL (`p2p/bft_sign_state.go`)**: Analogous to Tendermint `priv_validator_state.json`, validators MUST atomically persist (`temp + fsync + rename + dir fsync`) `(GenesisHash, LastHeight, LastRound, LastStep, LastBlockHash)` to `<DataDir>/priv_validator_state.json` **before** emitting any BFT vote signature, preventing accidental equivocation across restarts.
-- **Equivocation Evidence (`TxEquivocationEvidence = 0x08`)**: Any account OTHER than the offender may submit `EquivocationEvidence{GenesisHash, Height, Round, VoteType, BlockHashA, BlockHashB, OffenderPubKey, VoteA, VoteB}` (payload hash domain `"noegesis/v0/tx-equivocation-evidence"`). Consensus requires:
+- **Crash-Safe Anti-Double-Sign WAL (`p2p/bft_sign_state.go`)**: Analogous to Tendermint `priv_validator_state.json`, validators MUST atomically persist (`temp + fsync + rename + dir fsync`) `(GenesisHash, LastHeight, LastRound, LastStep, LastBlockHash, LockedHeight, LockedRound, LockedBlockHash, SkippedHeight)` to `<DataDir>/priv_validator_state.json` **before** emitting any `MsgPrevote` or `MsgPrecommit` signature, preventing accidental equivocation or lock loss across restarts. Validators refuse startup when the WAL is missing unless explicitly initialized via `init-validator-state`.
+- **Equivocation Evidence (`TxEquivocationEvidence = 0x08`)**: Under Tendermint Wire `v8` (with POL unlock across rounds), voting for a different `BlockHash` in a higher round after a valid POL is legal. Slashable equivocation is signing two conflicting votes at the **same** `(GenesisHash, Height, Round, VoteType)` with distinct `BlockHashA != BlockHashB`. Any account OTHER than the offender may submit `EquivocationEvidence{GenesisHash, Height, Round, RoundB, VoteType, BlockHashA, BlockHashB, OffenderPubKey, VoteA, VoteB}` (payload hash domain `"noegesis/v0/tx-equivocation-evidence"`). Consensus requires:
   1. `GenesisHash == Block[0].Hash()` (prevents cross-network evidence forgery);
   2. `Height > 0 && Height <= currentHeight` and `currentHeight - Height <= Schedule.EpochDuration()`;
-  3. `BlockHashA != BlockHashB` and `VoteA.ValidatorAddr == VoteB.ValidatorAddr == AddressFromPublicKey(OffenderPubKey)`;
+  3. `RoundB == Round` (same round required in Wire `v8`; cross-round votes are not slashable), `BlockHashA != BlockHashB`, and `VoteA.ValidatorAddr == VoteB.ValidatorAddr == AddressFromPublicKey(OffenderPubKey)`;
   4. `VoteType` is `VoteTypePrevote (1)` or `VoteTypeCommit (2)`, and both signatures pass FIPS 204 ML-DSA-65 verification under `ContextBFTCommit` over `bftVoteSignBytes(GenesisHash, Height, Round, VoteType, BlockHashA/B)`;
   5. Offender belonged to the active BFT committee at `Height` (`ValidatorSetAtHeight[Height].HasValidator(Offender)` with matching `PubKey`);
   6. `tx.Sender != Offender` (`ErrSelfReportForbidden` — offender cannot self-report to recover slashed stake);
@@ -219,9 +213,9 @@ To prevent silent network splits caused by operators passing mismatched out-of-b
 
 ---
 
-## 4. P2P Wire Protocol (`v7`), PEX & Exam Sync (`p2p/wire.go`)
+## 4. P2P Wire Protocol (`v8`), PEX & BFT Consensus (`p2p/wire.go`)
 
-### 4.1 Wire Framing & Serialization Format (`v7` Go `gob` vs. `v8` Canonical Binary)
+### 4.1 Wire Framing & Serialization Format (`v8` Go `gob` Framing)
 
 Every TCP message frame is length-prefixed with a 5-byte big-endian header:
 ```text
@@ -229,26 +223,27 @@ Every TCP message frame is length-prefixed with a 5-byte big-endian header:
 ```
 Frames with `payloadLen == 0` or `payloadLen > MaxFrameBytes` (`16 MiB = 16,777,216 B`) MUST be rejected before allocation (`ErrFrameTooLarge`).
 
-> **Cross-Language Honest Caveat (`v7` uses Go `encoding/gob`)**:
-> In `protocol_version = 7` (`p2p/wire.go`), the `payload` bytes are serialized using Go's standard-library `encoding/gob` over the Go structs listed below. Consequently, `v7` wire payloads are **Go-specific** and not trivially re-implemented in Rust/C/Python without a Go `gob` decoder. When `SPEC-004` bumps the wire protocol to **`v8`**, `gob` will be replaced by a canonical big-endian length-prefixed binary schema (matching `BlockHeader` and `ReleaseManifest`).
+> **Cross-Language Honest Caveat (`v8` still uses Go `encoding/gob`)**:
+> In `protocol_version = 8` (`p2p/wire.go`), the wire protocol upgrades BFT consensus from single-phase `v7` (`MsgVote`/`MsgViewChange`) to Tendermint Algorithm 1 (`MsgProposal` with `POLPrevotes`, `MsgPrevote`, `MsgPrecommit`) and CometBFT PBTS. Frame payloads remain serialized using Go's standard-library `encoding/gob` over the structs below; replacing `gob` with a language-neutral canonical binary schema is deferred to Phase B (`SPEC-004`).
 
 | `msgType` | Name | Go Struct & Canonical Fields (`p2p/wire.go`) |
 | :---: | :--- | :--- |
 | `0x01` | `MsgHello` | `HelloMsg{PeerID string, NetworkID string, ProtocolVersion uint32, MinPeerVersion uint32, ClientVersion string, ListenAddr string, PolicyHash [32]byte, GenesisHash [32]byte, Height uint64}` |
 | `0x02` | `MsgGetBlocks` | `GetBlocksMsg{FromHeight uint64}` |
-| `0x03` | `MsgBlock` | `BlockMsg{Block *WireBlock}` (`.noe` brains inside `TxReveal` encoded via canonical `miner.EncodeBrain`) |
+| `0x03` | `MsgBlock` | `BlockMsg{Block *WireBlock}` (`.noe` brains inside `TxReveal` encoded via canonical `miner.EncodeBrain`; `QC` includes `Round uint32`) |
 | `0x04` | `MsgGetManifest` | `GetManifestMsg{}` |
 | `0x05` | `MsgManifest` | `ManifestMsg{Manifest *storage.BrainManifest}` |
 | `0x06` | `MsgGetChunks` | `GetChunksMsg{Hashes [][32]byte}` |
 | `0x07` | `MsgChunks` | `ChunksMsg{Chunks []storage.StoredChunk}` |
 | `0x08` | `MsgGetPeers` | `GetPeersMsg{MaxCount int}` |
 | `0x09` | `MsgPeers` | `PeersMsg{Addrs []string}` |
-| `0x0A` | `MsgGetExamBundle` | `GetExamBundleMsg{Epoch uint64}` *(deprecated in `SPEC-004` / v8)* |
-| `0x0B` | `MsgExamBundle` | `ExamBundleMsg{Bundle *WireExamBundle}` *(deprecated in `SPEC-004` / v8)* |
-| `0x0C` | `MsgProposal` | `ProposalMsg{Block *WireBlock}` |
-| `0x0D` | `MsgVote` | `VoteMsg{Height uint64, BlockHash [32]byte, Vote ledger.CommitVote}` |
-| `0x0E` | `MsgViewChange` | `ViewChangeMsg{Height uint64, NewRound uint32, Vote ledger.ViewChangeVote}` |
-| `0x0F` | `MsgTx` | `TxMsg{RawTx []byte}` (gob-encoded `WireTx` via `p2p.EncodeTx`/`DecodeTx`) |
+| `0x0A` | `MsgGetExamBundle` | `GetExamBundleMsg{Epoch uint64}` *(deprecated in `SPEC-004` Phase B)* |
+| `0x0B` | `MsgExamBundle` | `ExamBundleMsg{Bundle *WireExamBundle}` *(deprecated in `SPEC-004` Phase B)* |
+| `0x0C` | `MsgProposal` | `ProposalMsg{Height uint64, Round uint32, ValidRound int64, Block *WireBlock, POLPrevotes []ledger.CommitVote, Proposer Address, ProposerPubKey []byte, ProposerSig []byte}` |
+| `0x0D` / `0x0E` | *(removed in `v8`)* | Legacy `v7` `MsgVote` / `MsgViewChange` removed |
+| `0x0F` | `MsgTx` | `TxMsg{Tx *WireTx}` |
+| `0x10` | `MsgPrevote` | `BFTVoteMsg{Height uint64, Round uint32, VoteType=1, BlockHash [32]byte, Vote ledger.CommitVote}` |
+| `0x11` | `MsgPrecommit` | `BFTVoteMsg{Height uint64, Round uint32, VoteType=2, BlockHash [32]byte, Vote ledger.CommitVote}` |
 
 ### 4.2 Network Isolation & Non-Security Peer Upgrade Advisory (`p2p/peer.go`)
 
@@ -271,22 +266,40 @@ Upon receiving `MsgHello`:
 > - **Remaining Trust Assumption**: The `H_exam + 1` proposer still selects which bytes enter `ExamPayload` (a malicious proposer who is also a miner can bias Layer 1, `docs/ARCHITECTURE-DIRECTION.md §1.4-A`).
 > - **Phase B Resolution**: `SPEC-004` deletes proposer-chosen `ExamPayload` and `MsgExamBundle`, replacing them with on-chain `TxExamData`, a slashed validator commit-reveal beacon, proposer-neutral weighted sampling, `10%` trimmed paired comparison, and `25%` Layer 2 formal verification weight.
 
-### 4.5 Tendermint Two-Phase BFT with Proof-of-Lock (`POL`) (`Phase A5 Design` — Pending Architect Approval)
+### 4.5 Tendermint Two-Phase BFT with Proof-of-Lock (`POL`) & PBTS (`Phase A5`, Wire `v8`)
 
-> **STATUS: DESIGN SPECIFICATION ONLY (WIRE `v8` CANDIDATE — NOT YET IMPLEMENTED IN `p2p/bft_consensus.go`)**  
-> Per `AGENTS.md §2.7` and `docs/ARCHITECTURE-DIRECTION.md §1.3 & §2.7`, Noegesis MUST NOT ship a simplified home-grown BFT lock. This section specifies the exact replacement for the `v7` single-phase `MsgVote`/`MsgViewChange` flow, following **Buchman, Kwon, and Milosevic (2018)**, *"The latest gossip on BFT consensus"* (`arXiv:1807.04938v3`, **Algorithm 1**, lines 1–67), before any wire protocol or BFT code changes are written.
+> **STATUS: NORMATIVE WIRE `v8` SPECIFICATION (`ledger/bft.go`, `p2p/bft_consensus.go`, `p2p/bft_sign_state.go`)**  
+> Per `AGENTS.md §2.7` and `docs/ARCHITECTURE-DIRECTION.md §1.3 & §2.7`, Noegesis implements **Buchman, Kwon, and Milosevic (2018)**, *"The latest gossip on BFT consensus"* (`arXiv:1807.04938v3`, **Algorithm 1**, lines 1–67), paired with **CometBFT Proposer-Based Timestamps (PBTS)** (§3.5).
 
-#### 4.5.1 Root Cause in Current `v7` BFT (`p2p/bft_consensus.go`)
+#### 4.5.1 Normative Prerequisites (All 6 Architect Conditions)
 
-Current `v7` BFT uses a single voting phase (`MsgProposal` → `MsgVote`) with a height-scoped `votedHeight[h]` lock and no Proof-of-Lock (`POL`) attached to `MsgViewChange` or subsequent rounds. If a proposer in round `0` causes even 1–2 honest validators to vote for `B_0` and then crashes or equivocates before a `2/3+` QC forms, those validators remain permanently locked on `B_0` and cannot safely vote for a new honest proposer's `B_1` in round `1`—causing a permanent liveness deadlock at height `h`.
+1. **POL Transmission (`ProposalMsg.POLPrevotes`)**: When `ValidRound >= 0`, `MsgProposal` (`0x0C`) MUST carry `POLPrevotes []ledger.CommitVote` containing `>= QuorumPower` unique, valid `VoteTypePrevote` signatures for `(GenesisHash, Height, uint32(ValidRound), Block.Hash())` from `ValidatorSetAtHeight[Height]`. Receiving nodes verify `POLPrevotes` (or a matching `>= QuorumPower` local prevote quorum at `(Height, ValidRound, Block.Hash())`) and ingest verified `POLPrevotes` into their local prevote log before applying Algorithm 1 Rule 3. When `ValidRound == -1`, `POLPrevotes` MUST be empty.
+2. **QC Excluded from `BlockHash` & Commit Round Separation**: `BlockHeader.Hash()` hashes ONLY `BlockHeader.Encode()` (never `Block.QC`, never `ProposerSig`), guaranteeing `Proposal.Block.Hash() == FinalizedBlock.Hash()`. Because a locked block created in round `r_0` (`Block.Header.Round = r_0`) may be re-proposed via POL and finalized in a later commit round `r_c >= r_0`, `Block.Header.Round` stays fixed at `r_0` (preserving identical `Block.Hash()`), while `Block.QC.Round` records the commit round `r_c` (`r_c >= Block.Header.Round` and `r_c <= MaxBFTRound = 4096`). `VerifyQuorumCertificate` verifies every `VoteTypeCommit` signature in `QC.Votes` against `(GenesisHash, QC.Height, QC.Round, VoteTypeCommit, Header.Hash())`.
+3. **Deterministic Proposer Priority (`ValidatorSet.ProposerForRound`)**: Given `Validators` sorted ascending by 32-byte `Address` (`TotalPower = sum(VotingPower)`):
+   - Round `0`: compute `seed = DomainHash("noegesis/v0/bft-proposer", be64(height), prevHash[32])`, `slot = be64(seed[0:8]) % TotalPower`, and pick the unique index `primaryIdx` where cumulative `VotingPower` first exceeds `slot`.
+   - Round `r >= 1` (for `len(Validators) > 1`): run deterministic Weighted Round-Robin (Tendermint Proposer Priority) starting from `prio[i] = 0` for `i != primaryIdx` and `prio[primaryIdx] = -TotalPower` (reflecting `primaryIdx`'s Round-0 turn). For each step `k = 1 .. r`: add `VotingPower[i]` to every `prio[i]`, select `winner` maximizing `prio[i]` (tie-breaking by smallest index = ascending `Address` bytes), and subtract `TotalPower` from `prio[winner]`. This guarantees Round `1` always rotates away from a crashed Round-`0` proposer (`len >= 2`), stays proportional to `VotingPower` across rounds (resisting low-stake Sybil round-stalling), and keeps `sum(prio) = -TotalPower` so priorities remain bounded in `[-TotalPower, +TotalPower]` without extra mutable `StateRoot` state.
+4. **Height → ValidatorSet Mapping**: All proposals, prevotes, precommits, `POLPrevotes`, and QCs for height `h` MUST be validated against `ValidatorSetAtHeight[h]` (the committee active upon entering height `h`, equal to `Chain.Validators` after block `h - 1` commits). Any committee membership/stake mutation from transactions in block `h` takes effect starting at height `h + 1`.
+5. **Full Vote & Proposal Signing Payloads**:
+   - Vote payload (`VoteTypePrevote = 0x01`, `VoteTypeCommit = 0x02`; `BlockHash == [32]byte{}` encodes `nil`), signed with FIPS 204 ML-DSA-65 under context `"noegesis/v0/sig/bft-commit"`:
+     ```text
+     "noegesis/v0/bft-vote" || 0x00 || GenesisHash[32] || be64(Height) || be32(Round) || uint8(VoteType) || BlockHash[32]
+     ```
+   - Proposal payload (`ValidRound == -1` encoded as `uint64(int64(-1)) = 0xFFFFFFFFFFFFFFFF`), signed with FIPS 204 ML-DSA-65 under context `"noegesis/v0/sig/bft-proposal"`:
+     ```text
+     "noegesis/v0/bft-proposal" || 0x00 || GenesisHash[32] || be64(Height) || be32(Round) || be64(uint64(ValidRound)) || BlockHash[32]
+     ```
+6. **Consensus Invariant Exemption Scope (`AGENTS.md §2`)**:
+   - `ledger/`, `protocol/`, `evalvm/`: **ZERO** I/O, **ZERO** wall-clock, **ZERO** float exemptions.
+   - `p2p/bft_sign_state.go`: exempt ONLY for `os`/`path/filepath` atomic `fsync` of `priv_validator_state.json`.
+   - `p2p/bft_consensus.go`: exempt ONLY for `time` inside PBTS timeliness evaluation (`isProposalTimestampTimely`) and Algorithm 1 liveness timers (`timeoutPropose`, `timeoutPrevote`, `timeoutPrecommit`, and proposal wait timeout). None of these functions are reachable from `ledger.applyBlock`.
 
 #### 4.5.2 Weighted Quorum & Cryptographic Instantiation
 
-- Let $N = \sum_{i} w_i$ be the total active validator voting power at height `h` (`ValidatorSet.TotalPower`).
+- Let $N = \sum_{i} w_i$ be the total active validator voting power at height `h` (`ValidatorSetAtHeight[h].TotalPower`).
 - Fault tolerance assumption: strictly less than $F = \lfloor (N - 1) / 3 \rfloor$ Byzantine voting power (equivalently, honest power $> 2N/3$).
 - **Quorum threshold (`2f + 1` equivalent)**: `QuorumPower = (2 * N) / 3 + 1`.
 - **Skip threshold (`f + 1` equivalent)**: `SkipPower = N / 3 + 1` (strictly greater than $N/3$).
-- All consensus messages carry **FIPS 204 ML-DSA-65** signatures over domain-separated canonical big-endian payloads including `ChainID` (GenesisHash).
+- All consensus messages carry **FIPS 204 ML-DSA-65** signatures bound to `GenesisHash`.
 
 #### 4.5.3 Per-Height Validator State (Algorithm 1, Lines 1–9)
 
@@ -295,96 +308,98 @@ Each validator $p$ maintains the following state for height `h_p`:
 | Variable | Type | Initial Value | Semantics |
 | :--- | :--- | :--- | :--- |
 | `h_p` | `uint64` | `tip.Height + 1` | Consensus height currently being decided |
-| `round_p` | `uint32` | `0` | Current round at height `h_p` |
+| `round_p` | `uint32` | `0` | Current round at height `h_p` (`<= MaxBFTRound`) |
 | `step_p` | `uint8` | `StepPropose (0)` | `{StepPropose=0, StepPrevote=1, StepPrecommit=2}` |
 | `lockedValue_p` | `*Block` | `nil` | Block locked upon seeing `>= QuorumPower` prevotes in `StepPrevote` |
 | `lockedRound_p` | `int64` | `-1` | Round in which `lockedValue_p` was locked (`-1` = unlocked) |
 | `validValue_p` | `*Block` | `nil` | Most recent valid block that gathered a `>= QuorumPower` prevote POL |
 | `validRound_p` | `int64` | `-1` | Round of `validValue_p`'s POL (`-1` = none) |
+| `validPOL_p` | `[]CommitVote` | `nil` | Verified `>= QuorumPower` prevotes backing `(validValue_p, validRound_p)` |
 
-**Crash-Safety Rule**: Before transmitting any `MsgPrevote` or `MsgPrecommit` over TCP, validator $p$ MUST fsync `(h_p, round_p, step_p, lockedRound_p, lockedBlockHash, signedBlockHash)` to a local consensus WAL so a crash-restart cannot sign a conflicting vote for the same `(h_p, round_p, step_p)`.
+**Crash-Safety Rule**: Before transmitting any `MsgPrevote` or `MsgPrecommit` over TCP, validator $p$ MUST fsync `(GenesisHash, LastHeight, LastRound, LastStep, LastBlockHash, LockedHeight, LockedRound, LockedBlockHash)` to `<DataDir>/priv_validator_state.json` so a crash-restart cannot sign a conflicting vote for the same `(h_p, round_p, step_p)` or forget its active lock.
 
-#### 4.5.4 Proposed Wire `v8` BFT Messages (Pending Approval)
-
-Moving from single-phase `v7` to Tendermint Algorithm 1 requires bumping `ProtocolVersion` from `7` to `8` with canonical big-endian framing:
+#### 4.5.4 Wire `v8` BFT Messages (`p2p/wire.go`)
 
 | `msgType` | Name | Canonical Fields & ML-DSA-65 Signing Domain |
 | :---: | :--- | :--- |
-| `0x0C` | `MsgProposal` *(updated)* | `{Height uint64, Round uint32, ValidRound int64, Block *WireBlock, Proposer Address, PubKey, Sig}`. Domain: `"noegesis/v0/bft-proposal"` over `GenesisHash \|\| be64(Height) \|\| be32(Round) \|\| be64(uint64(ValidRound)) \|\| BlockHash`. When `ValidRound >= 0`, peers verify the `>= QuorumPower` prevote POL at `(Height, ValidRound, BlockHash)` (either already cached in the local prevote log or bundled via `POLPrevotes`). |
-| `0x10` | `MsgPrevote` *(new)* | `BFTVote{Height uint64, Round uint32, VoteType=0x01, BlockHash [32]byte, Voter Address, PubKey, Sig}` (`BlockHash == [32]byte{}` encodes `nil`). Domain: `"noegesis/v0/bft-prevote"`. |
-| `0x11` | `MsgPrecommit` *(new)* | `BFTVote{Height uint64, Round uint32, VoteType=0x02, BlockHash [32]byte, Voter Address, PubKey, Sig}` (`BlockHash == [32]byte{}` encodes `nil`). Domain: `"noegesis/v0/bft-precommit"`. |
-| `0x0D` / `0x0E` | `MsgVote` / `MsgViewChange` | **Deprecated & removed in Wire `v8`** (replaced by `MsgPrevote`, `MsgPrecommit`, and Algorithm 1 timeouts / `f+1` round skip). |
+| `0x0C` | `MsgProposal` | `ProposalMsg{Height, Round, ValidRound, Block, POLPrevotes, Proposer, ProposerPubKey, ProposerSig}`. Domain: `"noegesis/v0/bft-proposal"`, context `"noegesis/v0/sig/bft-proposal"`. |
+| `0x10` | `MsgPrevote` | `BFTVoteMsg{Height, Round, VoteType=0x01, BlockHash, Vote}` (`BlockHash == [32]byte{}` encodes `nil`). Domain: `"noegesis/v0/bft-vote"`, context `"noegesis/v0/sig/bft-commit"`. |
+| `0x11` | `MsgPrecommit` | `BFTVoteMsg{Height, Round, VoteType=0x02, BlockHash, Vote}` (`BlockHash == [32]byte{}` encodes `nil`). Domain: `"noegesis/v0/bft-vote"`, context `"noegesis/v0/sig/bft-commit"`. |
+| `0x0D` / `0x0E` | *(removed)* | Legacy `v7` `MsgVote` / `MsgViewChange` removed in Wire `v8`. |
 
-`Block.QC` (`QuorumCertificate`) records `{Height, Round, BlockHash, Votes []BFTVote}` where `Votes` contains `>= QuorumPower` unique valid `MsgPrecommit` (`VoteType=0x02`) votes for `(Height, Round, BlockHash)`.
+`Block.QC` (`QuorumCertificate`) records `{Height, Round, BlockHash, Votes []CommitVote}` where `Votes` contains `>= QuorumPower` unique valid `MsgPrecommit` (`VoteType=0x02`) votes for `(GenesisHash, Height, Round, BlockHash)`.
 
-#### 4.5.5 State Transition Rules (Direct Mapping to Algorithm 1, Lines 11–67)
+#### 4.5.5 State Transition Rules (Direct Mapping to Algorithm 1, Lines 11–67 + PBTS)
 
 1. **`StartRound(round)` (Lines 11–21)**:
    - Set `round_p = round`, `step_p = StepPropose`.
    - If `Proposer(h_p, round_p) == self`:
-     - If `validValue_p != nil`, set `proposal = validValue_p` (re-proposing the locked/POL value with `vr = validRound_p`).
-     - Else build fresh candidate `proposal = getValue()` with `vr = -1`.
-     - Broadcast `MsgProposal(h_p, round_p, proposal, validRound_p)`.
-   - Else schedule `timeoutPropose(round_p)` (outside consensus state; liveness-only timer).
+     - If `validValue_p != nil && validRound_p >= 0 && validRound_p < int64(round_p)`, re-propose `proposal = validValue_p` with `vr = validRound_p` and `POLPrevotes = validPOL_p`.
+     - Else build fresh candidate `proposal = getValue()` with `vr = -1` and `POLPrevotes = nil`.
+     - Sign and broadcast `MsgProposal(h_p, round_p, vr, proposal, POLPrevotes)`.
+   - Schedule `timeoutPropose(h_p, round_p)` (outside consensus state; liveness-only timer).
 
-2. **`Upon Proposal(h_p, round_p, v, -1)` from `Proposer(h_p, round_p)` while `step_p == StepPropose` (Lines 22–27)**:
-   - If `valid(v)` AND (`lockedRound_p == -1` OR `lockedValue_p.Hash() == v.Hash()`):
+2. **`Upon Proposal(h_p, round_p, v, -1)` from `Proposer(h_p, round_p)` while `step_p == StepPropose` (Lines 22–27 + PBTS)**:
+   - Check CometBFT PBTS timeliness: `timely(v) ⇔ v.Header.TimestampUnix ∈ [localNow - PRECISION - MSGDELAY, localNow + PRECISION]`.
+   - If `valid(v)` AND `timely(v)` AND (`lockedRound_p == -1` OR `lockedBlockHash_p == v.Hash()`):
      - Broadcast `MsgPrevote(h_p, round_p, v.Hash())`.
    - Else:
      - Broadcast `MsgPrevote(h_p, round_p, nil)`.
    - Set `step_p = StepPrevote`.
 
-3. **`Upon Proposal(h_p, round_p, v, vr)` with `0 <= vr < round_p` AND `>= QuorumPower` `MsgPrevote(h_p, vr, v.Hash())` (POL) while `step_p == StepPropose` (Lines 28–33)**:
-   - If `valid(v)` AND (`lockedRound_p <= vr` OR `lockedValue_p.Hash() == v.Hash()`):
-     - Broadcast `MsgPrevote(h_p, round_p, v.Hash())` *(Proof-of-Lock unlock: a POL from `vr >= lockedRound_p` safely overrides any older lock!)*.
+3. **`Upon Proposal(h_p, round_p, v, vr)` with `0 <= vr < round_p` AND `>= QuorumPower` `MsgPrevote(h_p, vr, v.Hash())` (POL) while `step_p == StepPropose` (Lines 28–33, PBTS bypassed)**:
+   - **PBTS timeliness is NOT checked** (locked POL blocks retain their original timestamp).
+   - If `valid(v)` AND (`lockedRound_p <= vr` OR `lockedBlockHash_p == v.Hash()`):
+     - Broadcast `MsgPrevote(h_p, round_p, v.Hash())` *(Proof-of-Lock unlock: a POL from `vr >= lockedRound_p` safely overrides any older lock)*.
    - Else:
      - Broadcast `MsgPrevote(h_p, round_p, nil)`.
    - Set `step_p = StepPrevote`.
 
 4. **`Upon >= QuorumPower MsgPrevote(h_p, round_p, *)` (any value or `nil`) for the first time while `step_p == StepPrevote` (Lines 34–35)**:
-   - Schedule `timeoutPrevote(round_p)`.
+   - Schedule `timeoutPrevote(h_p, round_p)`.
 
 5. **`Upon Proposal(h_p, round_p, v, *)` AND `>= QuorumPower MsgPrevote(h_p, round_p, v.Hash())` while `valid(v)` and `step_p >= StepPrevote` for the first time (Lines 36–43)**:
    - If `step_p == StepPrevote`:
-     - Set `lockedValue_p = v`, `lockedRound_p = round_p`.
+     - Set `lockedValue_p = v`, `lockedRound_p = round_p`, `lockedBlockHash_p = v.Hash()` and fsync lock to WAL.
      - Broadcast `MsgPrecommit(h_p, round_p, v.Hash())`.
      - Set `step_p = StepPrecommit`.
-   - Unconditionally set `validValue_p = v`, `validRound_p = round_p` *(even if already in `StepPrecommit`, so a later proposer can re-propose `v` with its POL)*.
+   - Unconditionally set `validValue_p = v`, `validRound_p = round_p`, `validPOL_p = polPrevotes` *(even if already in `StepPrecommit`, so a later proposer can re-propose `v` with its POL)*.
 
 6. **`Upon >= QuorumPower MsgPrevote(h_p, round_p, nil)` while `step_p == StepPrevote` (Lines 44–46)**:
    - Broadcast `MsgPrecommit(h_p, round_p, nil)`.
    - Set `step_p = StepPrecommit`.
 
 7. **`Upon >= QuorumPower MsgPrecommit(h_p, round_p, *)` for the first time (Lines 47–48)**:
-   - Schedule `timeoutPrecommit(round_p)`.
+   - Schedule `timeoutPrecommit(h_p, round_p)`.
 
 8. **`Upon Proposal(h_p, r, v, *)` AND `>= QuorumPower MsgPrecommit(h_p, r, v.Hash())` for ANY round `r` while `decision_p[h_p] == nil` (Lines 49–54)**:
    - If `valid(v)`:
-     - Finalize `v` with `QC(h_p, r, v.Hash())` via `Chain.ApplyBlock(v)`.
-     - Advance `h_p = h_p + 1`, reset `lockedValue_p = nil, lockedRound_p = -1, validValue_p = nil, validRound_p = -1`.
-     - Call `StartRound(0)`.
+     - Finalize `v` with `QC{Height: h_p, Round: r, BlockHash: v.Hash(), Votes: precommits_r}` via `Chain.ApplyBlock(v)`.
+     - Advance `h_p = h_p + 1`, reset lock/valid state, and call `StartRound(0)`.
 
-9. **`Upon >= SkipPower` distinct validators sending any message (`Proposal`/`Prevote`/`Precommit`) for `(h_p, r)` with `r > round_p` (Lines 55–56)**:
+9. **`Upon >= SkipPower` distinct validators sending any valid message (`Proposal`/`Prevote`/`Precommit`) for `(h_p, r)` with `r > round_p` (Lines 55–56)**:
    - Immediately call `StartRound(r)` *(round synchronization catch-up; guarantees at least one honest validator is already in round `r`)*.
 
 10. **Timeout Handlers (Lines 57–67)**:
     - `OnTimeoutPropose(h, r)`: if `h == h_p && r == round_p && step_p == StepPropose`, broadcast `MsgPrevote(h_p, round_p, nil)` and set `step_p = StepPrevote`.
     - `OnTimeoutPrevote(h, r)`: if `h == h_p && r == round_p && step_p == StepPrevote`, broadcast `MsgPrecommit(h_p, round_p, nil)` and set `step_p = StepPrecommit`.
     - `OnTimeoutPrecommit(h, r)`: if `h == h_p && r == round_p`, call `StartRound(round_p + 1)`.
-    - Timeout durations scale monotonically with round (`T_base + r * Δ_step`, e.g., `T_propose = 3s`, `T_prevote = 1s`, `T_precommit = 1s`, `Δ = 500ms`) and live strictly in `p2p/` (never in `ledger/`).
+    - Timeout durations scale monotonically with round (`T_base + r * Δ_step`, defaults `T_propose = 3s`, `T_prevote = 1s`, `T_precommit = 1s`, `Δ = 500ms`) and live strictly in `p2p/` (never in `ledger/`).
 
 #### 4.5.6 Safety, Liveness & Equivocation Slashing Interface (`E2`)
 
 - **Safety (arXiv:1807.04938 Lemma 1–2)**: Suppose block `v` commits in round `r` (receiving `>= QuorumPower` `MsgPrecommit` votes for `v`). Because Byzantine power is `< N/3`, at least `> N/3` honest voting power sent `MsgPrecommit(h, r, v.Hash())`, which by Rule 5 required locking `lockedValue = v, lockedRound = r`. In any round `r' > r`, those locked honest validators will only prevote a conflicting `v' != v` if presented a POL for `v'` at some `vr >= r`, which itself requires `>= QuorumPower` prevotes—impossible at `r` (by uniqueness of prevote per honest validator) and inductively impossible at every `r' > r`. Thus no two conflicting blocks can commit at height `h`.
-- **Liveness Under Crashed/Byzantine Proposer After Lock**: If round `0` produces a `>= QuorumPower` prevote POL for `v` (locking honest validators) and then fails to collect `>= QuorumPower` precommits (e.g., proposer crashes or network lags), honest validators update `validValue = v, validRound = 0` (Rule 5), time out `Precommit`, and enter round `1`. Round `1`'s honest proposer re-proposes `(v, vr=0)` (Rule 1), which all honest validators prevote and precommit (Rule 3 & Rule 5). If instead only a minority locked on `v_0` at `r_0` while a quorum builds a POL for `v_1` at `r_1 > r_0`, the POL at `r_1 >= lockedRound` unlocks the minority in round `r_1 + 1` (Rule 3).
-- **Equivocation Evidence Hook (`E2`)**: Because every `MsgPrevote` and `MsgPrecommit` is an ML-DSA-65 signed struct over `(Height, Round, VoteType, BlockHash)`, any two valid votes with identical `(Voter, Height, Round, VoteType)` and distinct `BlockHash` constitute compact, self-verifying Byzantine equivocation evidence for `TxEquivocationEvidence` slashing in Phase A `E2`.
+- **Liveness Under Crashed/Byzantine Proposer After Lock (With Old Timestamp)**: If round `0` produces a `>= QuorumPower` prevote POL for `v` (locking honest validators) and then fails to collect `>= QuorumPower` precommits (e.g., proposer crashes), honest validators update `validValue = v, validRound = 0, validPOL = pol0` (Rule 5), time out `Precommit`, and enter round `1`. Round `1`'s honest proposer re-proposes `(v, vr=0, POLPrevotes=pol0)` (Rule 1). Even if wall-clock time has moved past PBTS bounds since round `0`, `vr >= 0` bypasses PBTS timeliness (Rule 3), so all honest validators prevote and precommit `v` at round `1` and finalize height `h` with `QC.Round = 1`.
+- **Equivocation Evidence Hook (`E2`)**: Any two valid votes (`MsgPrevote` or `MsgPrecommit`) with identical `(GenesisHash, Voter, Height, Round, VoteType)` and distinct `BlockHash` constitute self-verifying Byzantine equivocation evidence for `TxEquivocationEvidence` (§3.6).
 
-#### 4.5.7 Mandatory Acceptance & Adversarial Tests (Required Before Merging A5 Implementation)
+#### 4.5.7 Mandatory Acceptance & Adversarial Tests
 
 1. `TestA5TendermintSafetyNoConflictingCommits`: Byzantine proposer double-proposes `B_A` and `B_B` across partitioned validator subsets; no two honest nodes ever commit conflicting blocks at height `h`.
-2. `TestA5TendermintLivenessAfterLockedProposerCrash`: Round `0` proposer drives honest validators into a prevote lock on `B_0` and crashes before a precommit QC completes; remaining `3/4` honest validators advance via timeout, re-propose with `vr=0` POL, and finalize height `h` cleanly.
-3. `TestA5TendermintPOLUnlockOverridesStaleLock`: A validator locked on `B_0` at `round=0` receives `Proposal(round=2, B_1, vr=1)` accompanied by a valid `>= QuorumPower` prevote POL for `B_1` at `round=1`; it unlocks, prevotes `B_1`, and finalizes `B_1`.
-4. `TestA5AdversarialFakePOLRejected`: A Byzantine proposer claims `ValidRound=1` for `B_evil` without a genuine `>= QuorumPower` prevote set at `round=1`; locked honest validators reject the unlock, prevote `nil`, and never commit `B_evil`.
+2. `TestA5TendermintLivenessAfterLockedProposerCrash`: Round `0` proposer drives honest validators into a prevote lock on `B_0` (at timestamp `T0`) and crashes before precommits complete; clock advances far past PBTS bounds (`T0 + 120s`); surviving `3/4` honest validators advance via timeout, Round-1 proposer re-proposes `B_0` with `ValidRound=0` and `POLPrevotes`, PBTS is bypassed for POL, and height `h` finalizes cleanly with `QC.Round=1`.
+3. `TestA5TendermintPOLUnlockOverridesStaleLock`: A validator locked on `B_0` at `round=0` receives `Proposal(round=2, B_1, vr=1, POLPrevotes)` accompanied by a valid `>= QuorumPower` prevote POL for `B_1` at `round=1`; it unlocks, prevotes `B_1`, and finalizes `B_1`.
+4. `TestA5AdversarialFakePOLRejected`: A Byzantine proposer claims `ValidRound=1` for `B_evil` without a genuine `>= QuorumPower` prevote set at `round=1`; locked honest validators reject the unlock, never unlock, and never commit `B_evil`.
+5. `TestA5PBTSThreeHourOutageRecovery`: After committing Block #1 at `T1`, all validators experience a 3-hour (`+10,800 s`) outage (exceeding the deleted `7,200 s` cap); upon recovery at `T1 + 10,800`, fresh Block #2 passes both PBTS and `ledger.ValidateBlockTimestamp` and finalizes cleanly.
+6. `TestA5PBTSFastForwardCannotReachHExamEarly`: A Byzantine proposer continuously pushes timestamps forward (`+7200s`, `+PRECISION+1s`, etc.) trying to satisfy `MinExamDurationSec` early; PBTS `[now-PRECISION-MSGDELAY, now+PRECISION]` blocks every future-stamped fresh proposal with `MsgPrevote(nil)`, preventing early entry into `H_exam`.
 
 ### 4.6 Transport Security, Handshake Gate, and DoS Bounds (`v0.9` vs Pre-Mainnet Roadmap)
 

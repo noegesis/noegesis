@@ -14,16 +14,36 @@ import (
 )
 
 // TestE6AdversarialPBTSProposerFastForwardBlocked verifies CometBFT PBTS
-// timeliness enforcement (SPEC-003 §3.5 / E6):
-//   - A Byzantine proposer trying to fast-forward timestamps by +7200s/block
-//     to race past H_exam's 12-hour minimum window in 6 blocks is rejected by
-//     honest validators' local PBTS check [localNow - PRECISION, localNow + PRECISION + MSGDELAY].
-//   - Honest validators cast nil (withhold commit votes), preventing quorum and
-//     blocking premature entry into H_exam; via Round-1 view-change, an honest
-//     backup proposer finalizes a timely block at simNow.
-//   - ledger.ApplyBlock remains 100% wall-clock-free for deterministic offline
-//     replay of historical blocks.
+// timeliness enforcement on fresh proposals (ValidRound == -1, SPEC-003 §3.5 & §4.5):
+//   - Timely window is strictly [localNow - PRECISION - MSGDELAY, localNow + PRECISION].
+//   - A Byzantine proposer trying to jump +7200s (or even +PRECISION+1s) on a fresh
+//     proposal receives MsgPrevote(nil) from honest validators, fails to reach quorum,
+//     and cannot advance early into H_exam.
+//   - Stale fresh proposals (< localNow - PRECISION - MSGDELAY) are also rejected.
+//   - After Tendermint nil-quorum timeout advances to Round 1, an honest backup
+//     proposer finalizes a timely block at simNow, and offline ApplyBlock replays
+//     deterministically with zero wall clock.
 func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
+	// Verify exact CometBFT PBTS window direction directly:
+	//   [now - PRECISION - MSGDELAY, now + PRECISION]
+	const (
+		nowTs int64 = 1_800_000_000
+		prec  int64 = 5
+		delay int64 = 10
+	)
+	if !IsProposalTimestampTimely(nowTs-prec-delay, nowTs, prec, delay) {
+		t.Fatalf("exact lower bound now-P-D must be timely")
+	}
+	if IsProposalTimestampTimely(nowTs-prec-delay-1, nowTs, prec, delay) {
+		t.Fatalf("now-P-D-1 must NOT be timely")
+	}
+	if !IsProposalTimestampTimely(nowTs+prec, nowTs, prec, delay) {
+		t.Fatalf("exact upper bound now+P must be timely")
+	}
+	if IsProposalTimestampTimely(nowTs+prec+1, nowTs, prec, delay) {
+		t.Fatalf("now+P+1 must NOT be timely (old reversed bug allowed up to now+P+D)")
+	}
+
 	kps := []*ncrypto.KeyPair{
 		p2pSecKey(t, "pbts-v0"),
 		p2pSecKey(t, "pbts-v1"),
@@ -31,9 +51,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		p2pSecKey(t, "pbts-v3"),
 	}
 	vals := make([]ledger.Validator, len(kps))
-	kpByAddr := make(map[ncrypto.Address]*ncrypto.KeyPair, len(kps))
 	for i, kp := range kps {
-		kpByAddr[kp.Address] = kp
 		vals[i] = ledger.Validator{Address: kp.Address, PubKey: kp.PublicKeyBytes(), VotingPower: 100}
 	}
 	vs, err := ledger.NewValidatorSet(vals)
@@ -41,8 +59,6 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Schedule requiring 43,200s (12h) for FutureDelay (6 blocks * 7200s = 43,200s is
-	// theoretically reachable under single-block MaxStep, so PBTS MUST stop fast-forwarding).
 	sched := ledger.EpochSchedule{
 		CommitBlocks:            2,
 		FutureDelayBlocks:       6,
@@ -57,9 +73,8 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		t.Fatalf("schedule should be feasible: %v", err)
 	}
 
-	// Race-free simulated local wall clock for all honest validators.
 	var simNow atomic.Int64
-	simNow.Store(1_800_000_000)
+	simNow.Store(nowTs)
 	clockFn := func() time.Time { return time.Unix(simNow.Load(), 0) }
 
 	balances := map[ncrypto.Address]uint64{kps[0].Address: 100 * protocol.NoetsPerNOE}
@@ -78,6 +93,10 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		pn.NowFunc = clockFn
 		pn.PBTSPrecision = DefaultPBTSPrecision
 		pn.PBTSMsgDelay = DefaultPBTSMsgDelay
+		pn.TimeoutPropose = 1500 * time.Millisecond
+		pn.TimeoutPrevote = 150 * time.Millisecond
+		pn.TimeoutPrecommit = 120 * time.Millisecond
+		pn.TimeoutDelta = 200 * time.Millisecond
 		if err := pn.Start("127.0.0.1:0"); err != nil {
 			t.Fatal(err)
 		}
@@ -116,11 +135,11 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		return true
 	}, "all 4 validators finalized timely block #1")
 
-	// 2. Attack A: Byzantine Round-0 proposer jumps +7200s on Block #2 to race toward H_exam!
-	//    Valid under ledger.ValidateBlockTimestamp (<= +7200s), so ONLY PBTS stops it.
+	// 2. Attack A: Byzantine Round-0 proposer jumps +7200s on fresh Block #2.
+	//    Honest validators cast MsgPrevote(nil), reach nil precommit quorum, and advance to Round 1!
 	sched2 := vs.ProposerForHeight(2, blk1.Hash())
 	evilProposer := nodeByAddr[sched2.Address]
-	if _, err := evilProposer.ProposeBFTBlockOverP2P(simNow.Load()+ledger.MaxBlockTimestampStepSeconds, 600*time.Millisecond); !errors.Is(err, ErrQuorumTimeout) {
+	if _, err := evilProposer.ProposeBFTBlockOverP2P(simNow.Load()+7200, 600*time.Millisecond); !errors.Is(err, ErrQuorumTimeout) {
 		t.Fatalf("expected ErrQuorumTimeout when proposer jumps +7200s past PBTS bound, got %v", err)
 	}
 	for _, n := range nodes {
@@ -138,35 +157,11 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		t.Fatalf("expected all 3 honest peer validators to reject +7200s PBTS proposal, got %d", rejected)
 	}
 
-	// 3. Attack B: Advance real clock by 30s, then send a stale backdated proposal
-	//    (simNow - PRECISION - 1, still > parent) directly -> honest validators reject it!
-	simNow.Add(30)
-	staleCand, err := evilProposer.Chain.BuildCandidateBlock(kpByAddr[sched2.Address], simNow.Load()-int64(DefaultPBTSPrecision/time.Second)-1)
-	if err != nil {
-		t.Fatalf("build stale candidate: %v", err)
-	}
-	evilProposer.broadcastProposal(staleCand, nil)
-	waitExamCond(t, 2*time.Second, func() bool {
-		tot := 0
-		for _, n := range nodes {
-			if n != evilProposer {
-				tot += n.RejectedProposals()
-			}
-		}
-		return tot >= 6 // 3 from +7200s attack + 3 from stale attack
-	}, "honest validators rejected stale < localNow - PRECISION proposal")
-
-	// 4. Recovery via Round-1 view-change: the 3 honest validators move to Round 1 and
-	//    the honest Round-1 backup proposer finalizes timely Block #2 at current simNow!
+	// 3. Honest validators automatically advance to Round >= 1 via Tendermint nil-precommit timeout!
 	honestNodes := make([]*PeerNode, 0, 3)
 	for _, n := range nodes {
 		if n != evilProposer {
 			honestNodes = append(honestNodes, n)
-		}
-	}
-	for _, n := range honestNodes {
-		if _, err := n.TriggerViewChange(2, 1); err != nil {
-			t.Fatalf("TriggerViewChange: %v", err)
 		}
 	}
 	waitExamCond(t, 2*time.Second, func() bool {
@@ -176,13 +171,16 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 			}
 		}
 		return true
-	}, "3 honest validators reached Round 1 for height 2")
+	}, "3 honest validators reached Round 1 automatically after PBTS nil-precommit quorum")
 
-	sched2R1 := vs.ProposerForRound(2, 1, blk1.Hash())
+	// 4. Advance real clock by 30s and let the honest Round-1 backup proposer finalize timely Block #2!
+	simNow.Add(30)
+	r1 := honestNodes[0].CurrentRoundForHeight(2)
+	sched2R1 := vs.ProposerForRound(2, r1, blk1.Hash())
 	backupProposer := nodeByAddr[sched2R1.Address]
-	blk2, err := backupProposer.ProposeBFTBlockOverP2PForRound(1, simNow.Load(), 3*time.Second)
+	blk2, err := backupProposer.ProposeBFTBlockOverP2PForRound(r1, simNow.Load(), 3*time.Second)
 	if err != nil {
-		t.Fatalf("timely Round-1 block #2 failed: %v", err)
+		t.Fatalf("timely Round-%d block #2 failed: %v", r1, err)
 	}
 
 	// 5. Offline ApplyBlock on a fresh chain succeeds deterministically with zero wall clock!

@@ -204,11 +204,18 @@ type PeerNode struct {
 	BanDuration      time.Duration
 
 	// CometBFT PBTS validator-side proposal timestamp bounds (strictly in p2p/
-	// voting decisions, never inside ledger.applyBlock).
+	// voting decisions on fresh ValidRound == -1 proposals, never inside ledger.applyBlock).
 	PBTSPrecision    time.Duration
 	PBTSMsgDelay     time.Duration
 	NowFunc          func() time.Time // Optional clock hook for deterministic tests (defaults to time.Now)
 	DisablePBTSClock bool             // Test-only opt-out for historical fixed-timestamp fixtures
+
+	// Tendermint Algorithm 1 liveness timeouts (strictly in p2p/, 0 = Default*).
+	TimeoutPropose    time.Duration
+	TimeoutPrevote    time.Duration
+	TimeoutPrecommit  time.Duration
+	TimeoutDelta      time.Duration
+	DisableAutoTimers bool // Test-only opt-out to drive OnTimeout* deterministically
 
 	seenMu   sync.Mutex
 	seen     *boundedHashSet
@@ -749,6 +756,9 @@ func (p *PeerNode) Close() error {
 	default:
 		close(p.closed)
 	}
+	p.bftMu.Lock()
+	p.stopBFTTimersLocked()
+	p.bftMu.Unlock()
 	var err error
 	if p.ln != nil {
 		err = p.ln.Close()
@@ -810,6 +820,19 @@ func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix 
 	p.markSeen(blk.Hash())
 	p.BroadcastBlock(blk, nil)
 	return blk, nil
+}
+
+// connectedPeers returns a snapshot of handshaked peer connections except exclude.
+func (p *PeerNode) connectedPeers(exclude *peerConn) []*peerConn {
+	p.peersMu.RLock()
+	targets := make([]*peerConn, 0, len(p.peers))
+	for pc := range p.peers {
+		if pc != exclude && pc.helloSeen {
+			targets = append(targets, pc)
+		}
+	}
+	p.peersMu.RUnlock()
+	return targets
 }
 
 // BroadcastBlock sends a block (including canonical .noe reveal brains) to all
@@ -1252,6 +1275,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.chainMu.Unlock()
 
 			p.markSeen(bHash)
+			p.onBFTHeightCommitted(blk)
 			if cb := p.OnBlockApplied; cb != nil {
 				cb(blk)
 			}
@@ -1420,11 +1444,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		case MsgProposal:
 			p.handleProposal(pc, payload)
 
-		case MsgVote:
-			p.handleVote(pc, payload)
+		case MsgPrevote:
+			p.handleBFTVote(pc, MsgPrevote, payload)
 
-		case MsgViewChange:
-			p.handleViewChange(pc, payload)
+		case MsgPrecommit:
+			p.handleBFTVote(pc, MsgPrecommit, payload)
 
 		case MsgTx:
 			var tm TxMsg

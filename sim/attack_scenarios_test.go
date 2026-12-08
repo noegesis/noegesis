@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -614,6 +615,9 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 		n := p2p.NewPeerNode(fmt.Sprintf("bft-v%d", i), ch)
 		n.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		n.SetValidatorKey(kps[i])
+		if err := n.InitSignStatePath(filepath.Join(t.TempDir(), "priv_validator_state.json"), 0); err != nil {
+			t.Fatalf("init WAL node %d: %v", i, err)
+		}
 		n.BuildExamPayload = func(epoch uint64, hCommitTs int64, bh ncrypto.Hash) (*ledger.BlockExamPayload, error) {
 			return examPayload, nil
 		}

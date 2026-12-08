@@ -853,6 +853,7 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 	}
 	qc := &QuorumCertificate{
 		Height:    blk.Header.Height,
+		Round:     blk.Header.Round,
 		BlockHash: blk.Hash(),
 		Votes:     votes,
 	}
@@ -1078,6 +1079,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		return fmt.Errorf("%w: tx root mismatch", ErrInvalidBlock)
 	}
 	if c.Validators != nil {
+		if blk.Header.Round > MaxBFTRound {
+			return fmt.Errorf("%w: header round %d exceeds MaxBFTRound %d", ErrInvalidBlock, blk.Header.Round, MaxBFTRound)
+		}
 		expectedProp := c.Validators.ProposerForRound(expectedHeight, blk.Header.Round, c.Tip().Hash())
 		if blk.Header.Proposer != expectedProp.Address {
 			return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())

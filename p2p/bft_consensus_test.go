@@ -181,24 +181,33 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	if err := completeClientHello(conn, "byzantine-bft-attacker"); err != nil {
 		t.Fatalf("attacker hello: %v", err)
 	}
-	// Attack A: Outsider sends forged MsgVote -> MUST be rejected!
+	// Attack A: Outsider sends forged MsgPrecommit -> MUST be rejected!
 	target.chainMu.RLock()
 	genesisHash := target.Chain.Blocks[0].Hash()
 	target.chainMu.RUnlock()
 	fakeHdr := ledger.BlockHeader{Height: 8, PrevHash: blk7.Hash(), Epoch: 1}
 	badVote, _ := ledger.SignCommitVote(outsiderKP, genesisHash, fakeHdr)
-	_ = writeFrame(conn, MsgVote, VoteMsg{Height: 8, Round: fakeHdr.Round, BlockHash: fakeHdr.Hash(), Vote: badVote})
+	_ = writeFrame(conn, MsgPrecommit, BFTVoteMsg{Height: 8, Round: fakeHdr.Round, VoteType: ledger.VoteTypeCommit, BlockHash: fakeHdr.Hash(), Vote: badVote})
 
 	// Attack B: Outsider sends forged MsgProposal (wrong proposer + bogus StateRoot) -> MUST be rejected!
 	badSig, _ := outsiderKP.SignDeterministic(ledger.ContextBlock, fakeHdr.Encode())
 	badBlk := &ledger.Block{Header: fakeHdr, ProposerPubKey: outsiderKP.PublicKeyBytes(), ProposerSig: badSig}
 	badWB, _ := toWireBlock(badBlk)
-	_ = writeFrame(conn, MsgProposal, ProposalMsg{Block: badWB})
+	badPropSig, _ := ledger.SignProposal(outsiderKP, genesisHash, 8, 0, -1, badBlk.Hash())
+	_ = writeFrame(conn, MsgProposal, ProposalMsg{
+		Height:         8,
+		Round:          0,
+		ValidRound:     -1,
+		Block:          badWB,
+		Proposer:       outsiderKP.Address,
+		ProposerPubKey: outsiderKP.PublicKeyBytes(),
+		ProposerSig:    badPropSig,
+	})
 	_ = conn.Close()
 
 	waitExamCond(t, 2*time.Second, func() bool {
 		return target.RejectedVotes() >= 1 && target.RejectedProposals() >= 1
-	}, "target peer rejected forged Byzantine MsgVote and MsgProposal")
+	}, "target peer rejected forged Byzantine MsgPrecommit and MsgProposal")
 
 	// 4. Verify all 3 online chains have bit-exact identical Tip, StateRoot, and pass full VerifyChain()!
 	var refTip, refState ncrypto.Hash
@@ -314,34 +323,46 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 		return alive[0].PeerCount() >= 2 && alive[1].PeerCount() >= 2 && alive[2].PeerCount() >= 2
 	}, "3 surviving validators meshed")
 
-	// 1. Defense A: Premature Round-1 hijack proposal BEFORE 2/3+ MsgViewChange MUST be rejected!
+	// 1. Defense A: Premature Round-2 hijack proposal from a single validator (< SkipPower)
+	// MUST NOT advance honest peers out of Round 0 or finalize before timeout!
+	for _, n := range alive {
+		n.DisableAutoTimers = true
+	}
 	backupNode := nodeByAddr[backup1.Address]
-	var backupKP *ncrypto.KeyPair
+	backup2 := vs.ProposerForRound(1, 2, genHash)
+	backup2Node := nodeByAddr[backup2.Address]
+	var backup2KP *ncrypto.KeyPair
 	for _, kp := range kps {
-		if kp.Address == backup1.Address {
-			backupKP = kp
+		if kp.Address == backup2.Address {
+			backup2KP = kp
 			break
 		}
 	}
-	prematureCand, err := backupNode.Chain.BuildCandidateBlockForRound(backupKP, 1, 1770000001)
+	prematureCand, err := backup2Node.Chain.BuildCandidateBlockForRound(backup2KP, 2, 1770000001)
 	if err != nil {
-		t.Fatalf("build premature round-1 cand: %v", err)
+		t.Fatalf("build premature round-2 cand: %v", err)
 	}
-	backupNode.broadcastProposal(prematureCand, nil)
+	prematurePM, err := backup2Node.BuildSignedProposalMsg(2, -1, prematureCand, nil)
+	if err != nil {
+		t.Fatalf("sign premature proposal: %v", err)
+	}
+	backup2Node.BroadcastProposalMsg(prematurePM, nil)
 
-	// Pick one of the other 2 alive validators to assert premature proposal rejection
+	// Pick one of the other 2 alive validators to assert no premature round hijack
 	var observer *PeerNode
 	for _, n := range alive {
-		if n != backupNode {
+		if n != backup2Node {
 			observer = n
 			break
 		}
 	}
-	waitExamCond(t, 2*time.Second, func() bool {
-		return observer.RejectedProposals() >= 1
-	}, "honest peer rejected premature Round-1 hijack proposal")
+	time.Sleep(150 * time.Millisecond)
+	if observer.CurrentRoundForHeight(1) != 0 || observer.Height() != 0 {
+		t.Fatalf("single validator premature Round-2 proposal hijacked round/height: round=%d height=%d",
+			observer.CurrentRoundForHeight(1), observer.Height())
+	}
 
-	// 2. Defense B: Forged outsider MsgViewChange over raw TCP MUST be rejected!
+	// 2. Defense B: Forged outsider MsgPrevote over raw TCP MUST be rejected!
 	conn, err := net.DialTimeout("tcp", observer.Addr(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -349,23 +370,37 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	if err := completeClientHello(conn, "byzantine-vc-attacker"); err != nil {
 		t.Fatalf("attacker hello: %v", err)
 	}
-	badVCSig, _ := ledger.SignViewChange(outsiderKP, genHash, 1, 1)
-	_ = writeFrame(conn, MsgViewChange, ViewChangeMsg{
+	badPV, _ := ledger.SignPrevote(outsiderKP, genHash, 1, 1, ncrypto.Hash{})
+	_ = writeFrame(conn, MsgPrevote, BFTVoteMsg{
 		Height:    1,
-		NewRound:  1,
-		Validator: outsiderKP.Address,
-		Signature: badVCSig,
+		Round:     1,
+		VoteType:  ledger.VoteTypePrevote,
+		BlockHash: ncrypto.Hash{},
+		Vote:      badPV,
 	})
 	_ = conn.Close()
 	waitExamCond(t, 2*time.Second, func() bool {
-		return observer.RejectedViewChanges() >= 1
-	}, "honest peer rejected forged outsider MsgViewChange")
+		return observer.RejectedVotes() >= 1
+	}, "honest peer rejected forged outsider MsgPrevote")
 
-	// 3. Legitimate Timeout View-Change: all 3 surviving validators vote MsgViewChange(H=1, Round=1)
+	// 3. Legitimate Tendermint Timeout Progression: all 3 surviving validators time out
+	// Round 0 (OnTimeoutPropose -> nil prevotes -> nil precommits -> OnTimeoutPrecommit -> Round 1).
 	for _, n := range alive {
-		if _, err := n.TriggerViewChange(1, 1); err != nil {
-			t.Fatalf("%s TriggerViewChange: %v", n.ID, err)
+		n.OnTimeoutPropose(1, 0)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		for _, n := range alive {
+			n.bftMu.Lock()
+			step := n.bft.step
+			n.bftMu.Unlock()
+			if step != StepPrecommit {
+				return false
+			}
 		}
+		return true
+	}, "all 3 surviving validators reached StepPrecommit(nil) after nil prevote quorum")
+	for _, n := range alive {
+		n.OnTimeoutPrecommit(1, 0)
 	}
 	waitExamCond(t, 2*time.Second, func() bool {
 		for _, n := range alive {
@@ -374,14 +409,14 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 			}
 		}
 		return true
-	}, "all 3 surviving validators advanced to Round 1 via 2/3+ MsgViewChange")
+	}, "all 3 surviving validators advanced to Round 1 via Tendermint timeout")
 
-	// 4. Round-1 backup proposer now proposes and finalizes Height #1 with Round=1 & 3/4 ML-DSA-65 QC!
+	// 4. Round-1 backup proposer now finalizes Height #1 with Round=1 & 3/4 ML-DSA-65 QC!
 	blk1, err := backupNode.ProposeBFTBlockOverP2PForRound(1, 1770000002, 5*time.Second)
 	if err != nil {
 		t.Fatalf("Round-1 backup ProposeBFTBlockOverP2PForRound failed: %v", err)
 	}
-	if blk1.Header.Round != 1 || blk1.Header.Proposer != backup1.Address || blk1.QC == nil || len(blk1.QC.Votes) != 3 {
+	if blk1.Header.Round != 1 || blk1.Header.Proposer != backup1.Address || blk1.QC == nil || blk1.QC.Round != 1 || len(blk1.QC.Votes) != 3 {
 		t.Fatalf("unexpected Round-1 finalized block: round=%d proposer=%s qc=%+v",
 			blk1.Header.Round, blk1.Header.Proposer.Short(), blk1.QC)
 	}
@@ -402,8 +437,8 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 			t.Fatalf("%s VerifyChain failed after Round-1 failover: %v", n.ID, err)
 		}
 	}
-	t.Logf("PRIMARY LEADER CRASH VIEW-CHANGE FAILOVER VERIFIED: DeadPrimary=%s -> Round-1 Backup=%s | Blk#1=%s | PrematureRejected=%d | ForgedVCRejected=%d",
-		primary0.Address.Short(), backup1.Address.Short(), blk1.Hash().Short(), observer.RejectedProposals(), observer.RejectedViewChanges())
+	t.Logf("PRIMARY LEADER CRASH TENDERMINT FAILOVER VERIFIED: DeadPrimary=%s -> Round-1 Backup=%s | Blk#1=%s | ForgedVotesRejected=%d",
+		primary0.Address.Short(), backup1.Address.Short(), blk1.Hash().Short(), observer.RejectedVotes())
 }
 
 // TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds reproduces the exact

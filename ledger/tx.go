@@ -78,7 +78,7 @@ var (
 	ErrInsufficientFunds    = errors.New("ledger: insufficient balance for transfer + fee")
 	ErrTxWindowClosed       = errors.New("ledger: transaction outside valid epoch height window")
 	ErrInvalidBlock         = errors.New("ledger: invalid block header or signature")
-	ErrInvalidTimestamp     = errors.New("ledger: block timestamp violates monotonicity or max forward step")
+	ErrInvalidTimestamp     = errors.New("ledger: block timestamp violates strict monotonicity")
 	ErrPhaseDurationTooShort = errors.New("ledger: epoch phase elapsed duration below consensus minimum")
 	ErrChainLinkBroken      = errors.New("ledger: block prev hash or height mismatch")
 	ErrStateRootMismatch    = errors.New("ledger: independently replayed state/baseline root disagrees with block header")
@@ -102,13 +102,14 @@ var (
 const EquivocationReporterBps uint64 = 1_000
 
 // EquivocationEvidence proves that a validator signed two conflicting BFT votes
-// with distinct BlockHashes at the same (GenesisHash, Height) — across either
-// the same round or different rounds in v7 (Phase A8 / P0 #2 / SPEC-003 §3.6).
+// with distinct BlockHashes at the exact same (GenesisHash, Height, Round, VoteType)
+// under Tendermint Wire v8 (SPEC-003 §3.6 & §4.5). Voting for a different block
+// in a higher round after a valid POL unlock is legal and NOT equivocation.
 type EquivocationEvidence struct {
 	GenesisHash    ncrypto.Hash
 	Height         uint64
-	Round          uint32 // Round of VoteA (kept as Round for wire compatibility; RoundB defaults to Round when 0 unless RoundBSet)
-	RoundB         uint32 // Round of VoteB (may equal Round or differ for v7 cross-round equivocation)
+	Round          uint32 // Round of both VoteA and VoteB
+	RoundB         uint32 // Must equal Round (or 0 when Round == 0) in Wire v8
 	VoteType       VoteType
 	BlockHashA     ncrypto.Hash
 	BlockHashB     ncrypto.Hash
@@ -412,15 +413,14 @@ func VerifyTx(tx *Tx) error {
 		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashA), ev.VoteA.Signature); err != nil {
 			return fmt.Errorf("%w: vote A signature invalid: %v", ErrInvalidEvidence, err)
 		}
-		// P0 #2 (v7): any two distinct BlockHashes signed by the same validator at the
-		// same (GenesisHash, Height) — whether same round (RoundB == Round) or across
-		// rounds (RoundB != Round) — constitute slashable equivocation evidence.
-		roundB := ev.RoundB
-		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, roundB, ev.VoteType, ev.BlockHashB), ev.VoteB.Signature); err != nil {
-			// Backward-compatible fallback only when RoundB was omitted (0) and both votes share Round > 0.
-			if roundB != 0 || ev.Round == 0 || ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashB), ev.VoteB.Signature) != nil {
-				return fmt.Errorf("%w: vote B signature invalid: %v", ErrInvalidEvidence, err)
-			}
+		// Wire v8 (Tendermint with POL): voting for a different BlockHash in a
+		// higher round after a valid POL unlock is legal. Equivocation requires
+		// two conflicting votes at the EXACT SAME (GenesisHash, Height, Round, VoteType).
+		if ev.RoundB != 0 && ev.RoundB != ev.Round {
+			return fmt.Errorf("%w: cross-round votes (round %d vs %d) are not equivocation in Wire v8", ErrInvalidEvidence, ev.Round, ev.RoundB)
+		}
+		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashB), ev.VoteB.Signature); err != nil {
+			return fmt.Errorf("%w: vote B signature invalid: %v", ErrInvalidEvidence, err)
 		}
 	default:
 		return fmt.Errorf("%w: unknown tx type 0x%02x", ErrInvalidTxPayload, uint8(tx.Type))

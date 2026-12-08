@@ -28,7 +28,9 @@ const (
 	MaxBlocksPerResponse  = 128              // Max blocks served per MsgGetBlocks request (anti-amplification)
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
-	CurrentProtocolVersion uint32 = 7
+	// Wire v8 upgrades BFT from single-phase v7 to Tendermint Algorithm 1 with POL
+	// (MsgProposal+POLPrevotes, MsgPrevote, MsgPrecommit) and CometBFT PBTS.
+	CurrentProtocolVersion uint32 = 8
 	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
 	DefaultMinPeerVersion uint32 = 1
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
@@ -46,9 +48,10 @@ const (
 	MsgGetExamBundle byte = 0x0A
 	MsgExamBundle    byte = 0x0B
 	MsgProposal      byte = 0x0C
-	MsgVote          byte = 0x0D
-	MsgViewChange    byte = 0x0E
-	MsgTx            byte = 0x0F
+	// 0x0D (v7 MsgVote) and 0x0E (v7 MsgViewChange) were removed in Wire v8.
+	MsgTx        byte = 0x0F
+	MsgPrevote   byte = 0x10
+	MsgPrecommit byte = 0x11
 )
 
 var (
@@ -207,29 +210,31 @@ type ExamBundleMsg struct {
 	Bundle *WireExamBundle
 }
 
-// ProposalMsg broadcasts an unsigned-QC candidate BFT block proposed by the
-// height's scheduled rotating validator for cross-process ML-DSA-65 voting.
+// ProposalMsg broadcasts a Wire v8 Tendermint Algorithm 1 proposal for
+// (Height, Round). When ValidRound == -1, Block is a fresh candidate built for
+// Round and POLPrevotes must be empty. When ValidRound >= 0 (< Round), Block is
+// a locked/POL block re-proposed from ValidRound with POLPrevotes carrying
+// >= QuorumPower valid prevotes at (Height, ValidRound, Block.Hash()).
 type ProposalMsg struct {
-	Block *WireBlock
+	Height         uint64
+	Round          uint32
+	ValidRound     int64
+	Block          *WireBlock
+	POLPrevotes    []ledger.CommitVote
+	Proposer       ncrypto.Address
+	ProposerPubKey []byte
+	ProposerSig    []byte
 }
 
-// VoteMsg broadcasts a single validator's FIPS 204 ML-DSA-65 BFT finality vote
-// for (Height, Round, BlockHash) so peers can independently aggregate a 2/3+ QC.
-type VoteMsg struct {
+// BFTVoteMsg broadcasts a single validator's FIPS 204 ML-DSA-65 Tendermint
+// prevote (MsgPrevote / VoteTypePrevote) or precommit (MsgPrecommit / VoteTypeCommit).
+// A zero BlockHash ([32]byte{}) encodes a nil vote.
+type BFTVoteMsg struct {
 	Height    uint64
 	Round     uint32
+	VoteType  ledger.VoteType
 	BlockHash ncrypto.Hash
 	Vote      ledger.CommitVote
-}
-
-// ViewChangeMsg broadcasts a validator's FIPS 204 ML-DSA-65 timeout vote to
-// advance Height from a stalled primary proposer to NewRound (> 0). Once 2/3+
-// unique validators sign (Height, NewRound), all peers transition to NewRound.
-type ViewChangeMsg struct {
-	Height    uint64
-	NewRound  uint32
-	Validator ncrypto.Address
-	Signature []byte
 }
 
 func toWireExamBundle(b *miner.RealityBundle) (*WireExamBundle, error) {

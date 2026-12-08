@@ -214,18 +214,48 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 		if proposeTimeout > 10*time.Second {
 			proposeTimeout = 10 * time.Second
 		}
-		// View-change timeout: if no block finalizes within 2*interval (min 350ms),
-		// validators automatically vote MsgViewChange to rotate away from a crashed leader.
-		viewChangeTimeout := interval * 2
-		if viewChangeTimeout < 350*time.Millisecond {
-			viewChangeTimeout = 350 * time.Millisecond
+		// Scale Tendermint Algorithm 1 liveness timeouts proportionally to interval
+		// when not explicitly configured on the PeerNode.
+		if n.Peer.TimeoutPropose <= 0 {
+			tp := interval * 2
+			if tp < 250*time.Millisecond {
+				tp = 250 * time.Millisecond
+			}
+			if tp > 3*time.Second {
+				tp = 3 * time.Second
+			}
+			n.Peer.TimeoutPropose = tp
 		}
-
-		var lastHeight uint64
-		heightSince := time.Now()
-		n.mu.RLock()
-		lastHeight = n.Chain.Height()
-		n.mu.RUnlock()
+		if n.Peer.TimeoutPrevote <= 0 {
+			tv := interval
+			if tv < 120*time.Millisecond {
+				tv = 120 * time.Millisecond
+			}
+			if tv > 1*time.Second {
+				tv = 1 * time.Second
+			}
+			n.Peer.TimeoutPrevote = tv
+		}
+		if n.Peer.TimeoutPrecommit <= 0 {
+			tc := interval
+			if tc < 120*time.Millisecond {
+				tc = 120 * time.Millisecond
+			}
+			if tc > 1*time.Second {
+				tc = 1 * time.Second
+			}
+			n.Peer.TimeoutPrecommit = tc
+		}
+		if n.Peer.TimeoutDelta <= 0 {
+			td := interval / 2
+			if td < 80*time.Millisecond {
+				td = 80 * time.Millisecond
+			}
+			if td > 500*time.Millisecond {
+				td = 500 * time.Millisecond
+			}
+			n.Peer.TimeoutDelta = td
+		}
 
 		for {
 			select {
@@ -240,28 +270,16 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 				valKey := n.ValidatorKey
 				n.mu.RUnlock()
 
-				if curH != lastHeight {
-					lastHeight = curH
-					heightSince = time.Now()
-				}
 				if vs == nil || valKey == nil {
 					continue
 				}
 				// Wait until at least one peer is connected when committee has > 1 validator
 				if len(vs.Validators) > 1 && n.Peer.PeerCount() == 0 {
-					heightSince = time.Now()
 					continue
 				}
 
+				n.Peer.EnsureBFTHeight(nextH)
 				curRound := n.Peer.CurrentRoundForHeight(nextH)
-				if elapsed := time.Since(heightSince); elapsed >= viewChangeTimeout {
-					targetRound := uint32(elapsed / viewChangeTimeout)
-					if targetRound > curRound {
-						if updated, err := n.Peer.TriggerViewChange(nextH, targetRound); err == nil {
-							curRound = updated
-						}
-					}
-				}
 
 				sched := vs.ProposerForRound(nextH, curRound, tipHash)
 				if sched.Address != valKey.Address {
@@ -271,17 +289,13 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 				n.mu.RLock()
 				prevTs := n.Chain.Tip().Header.TimestampUnix
 				n.mu.RUnlock()
-				if prevTs > 0 {
-					if ts <= prevTs {
-						ts = prevTs + 1
-					} else if ts > prevTs+ledger.MaxBlockTimestampStepSeconds {
-						ts = prevTs + ledger.MaxBlockTimestampStepSeconds
-					}
+				if prevTs > 0 && ts <= prevTs {
+					ts = prevTs + 1
 				}
 				blk, err := n.Peer.ProposeBFTBlockOverP2PForRound(curRound, ts, proposeTimeout)
 				if err == nil && blk != nil && blk.QC != nil {
-					fmt.Fprintf(os.Stderr, "[BFT] Finalized height #%d (round=%d) | proposer=%s | votes=%d/%d | tip=%s\n",
-						blk.Header.Height, blk.Header.Round, blk.Header.Proposer.Short(), len(blk.QC.Votes), len(vs.Validators), blk.Hash().Short())
+					fmt.Fprintf(os.Stderr, "[BFT] Finalized height #%d (header_round=%d commit_round=%d) | proposer=%s | votes=%d/%d | tip=%s\n",
+						blk.Header.Height, blk.Header.Round, blk.QC.Round, blk.Header.Proposer.Short(), len(blk.QC.Votes), len(vs.Validators), blk.Hash().Short())
 				}
 			}
 		}

@@ -56,12 +56,17 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 		t.Fatalf("expected ErrInvalidTimestamp for backdated timestamp, got %v", err)
 	}
 
-	// 3. Forward jump > MaxBlockTimestampStepSeconds MUST be rejected.
-	if _, err := chain.ProduceBlock(proposer, blk1.Header.TimestampUnix+MaxBlockTimestampStepSeconds+1); !errors.Is(err, ErrInvalidTimestamp) {
-		t.Fatalf("expected ErrInvalidTimestamp for clock-jump timestamp, got %v", err)
+	// 3. Wire v8 (SPEC-003 §3.5): legacy 7200s max step cap was deleted once PBTS
+	// took over freshness enforcement in p2p/; a 3-hour (+10,800s) outage jump MUST
+	// succeed in consensus ValidateBlockTimestamp and ApplyBlock for outage recovery!
+	const threeHoursSec int64 = 3 * 3600
+	blk2, err := chain.ProduceBlock(proposer, blk1.Header.TimestampUnix+threeHoursSec)
+	if err != nil {
+		t.Fatalf("expected 3-hour outage jump (+10800s) to succeed without legacy 7200s cap, got %v", err)
 	}
 
-	// 4. Forged remote block with clock-jump timestamp MUST be rejected in ApplyBlock.
+	// 4. Follower ApplyBlock MUST accept the 3-hour outage recovery block and reject
+	// backdated timestamps deterministically with zero wall clock.
 	follower, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain)
 	if err != nil {
 		t.Fatalf("follower NewChain: %v", err)
@@ -74,7 +79,7 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 		Height:             2,
 		PrevHash:           blk1.Hash(),
 		Epoch:              1,
-		TimestampUnix:      blk1.Header.TimestampUnix + MaxBlockTimestampStepSeconds + 60,
+		TimestampUnix:      blk1.Header.TimestampUnix, // equal to parent -> MUST fail!
 		TxRoot:             ComputeTxRoot(nil),
 		StateRoot:          follower.ComputeStateRoot(),
 		BaselineArchHash:   follower.ActiveEpoch.Baseline.ArchHash(),
@@ -91,12 +96,10 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 		ProposerSig:    sig,
 	}
 	if err := follower.ApplyBlock(badBlk); !errors.Is(err, ErrInvalidTimestamp) {
-		t.Fatalf("follower ApplyBlock accepted clock-jump block, got err=%v", err)
+		t.Fatalf("follower ApplyBlock accepted non-monotonic block, got err=%v", err)
 	}
-
-	// 5. Boundary: exact +MaxBlockTimestampStepSeconds MUST succeed.
-	if _, err := chain.ProduceBlock(proposer, blk1.Header.TimestampUnix+MaxBlockTimestampStepSeconds); err != nil {
-		t.Fatalf("expected boundary +MaxBlockTimestampStepSeconds to succeed, got %v", err)
+	if err := follower.ApplyBlock(blk2); err != nil {
+		t.Fatalf("follower ApplyBlock rejected 3-hour outage recovery block: %v", err)
 	}
 }
 
@@ -229,8 +232,8 @@ func TestA9AdversarialRushedEpochPhasesRejected(t *testing.T) {
 }
 
 // TestEpochScheduleValidateFeasibility verifies that EpochSchedule.Validate
-// rejects impossible schedules where Min*DurationSec exceeds the maximum time
-// reachable under MaxBlockTimestampStepSeconds per block.
+// rejects zero-block phases, negative durations, and single-block Commit phases
+// with positive MinCommitDurationSec (where H_commit == H_start).
 func TestEpochScheduleValidateFeasibility(t *testing.T) {
 	if err := DefaultTestnetSchedule().Validate(); err != nil {
 		t.Fatalf("DefaultTestnetSchedule should be feasible: %v", err)
@@ -251,31 +254,16 @@ func TestEpochScheduleValidateFeasibility(t *testing.T) {
 			},
 		},
 		{
-			name: "commit_exceeds_steps_times_maxstep",
+			name: "negative_min_exam",
 			sched: EpochSchedule{
 				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
-				MinCommitDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
+				MinExamDurationSec: -1,
 			},
 		},
 		{
-			name: "exam_exceeds_steps_times_maxstep",
+			name: "zero_reveal_blocks",
 			sched: EpochSchedule{
-				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
-				MinExamDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
-			},
-		},
-		{
-			name: "reveal_exceeds_steps_times_maxstep",
-			sched: EpochSchedule{
-				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
-				MinRevealDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
-			},
-		},
-		{
-			name: "challenge_exceeds_steps_times_maxstep",
-			sched: EpochSchedule{
-				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 2, ChallengeBlocks: 2,
-				MinChallengeDurationSec: 2*MaxBlockTimestampStepSeconds + 1,
+				CommitBlocks: 3, FutureDelayBlocks: 2, RevealBlocks: 0, ChallengeBlocks: 2,
 			},
 		},
 	}

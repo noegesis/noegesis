@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -124,5 +125,67 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 	}
 	if err := verifierChain.VerifyChain(); err != nil {
 		t.Fatalf("verifier VerifyChain: %v", err)
+	}
+}
+
+func TestWeightedRoundRobinProposerPriorityAndPOLQC(t *testing.T) {
+	// 3 heavy honest validators (1000 power each) vs 6 light Sybil validators (100 each)
+	kps := make([]*ncrypto.KeyPair, 9)
+	vals := make([]Validator, 9)
+	heavy := make(map[ncrypto.Address]bool, 3)
+	for i := 0; i < 9; i++ {
+		kps[i] = chainKey(t, fmt.Sprintf("wrr-val-%d", i))
+		pow := uint64(100)
+		if i < 3 {
+			pow = 1000
+			heavy[kps[i].Address] = true
+		}
+		vals[i] = Validator{Address: kps[i].Address, PubKey: kps[i].PublicKeyBytes(), VotingPower: pow}
+	}
+	vs, err := NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevHash := ncrypto.DomainHash("test/wrr", []byte("prev"))
+	r0 := vs.ProposerForRound(1, 0, prevHash)
+	r1 := vs.ProposerForRound(1, 1, prevHash)
+	if r0.Address == r1.Address {
+		t.Fatalf("Round 1 proposer must always rotate away from Round 0 proposer")
+	}
+	// Across rounds 1..12, heavy validators (3000/3600 = 83% stake) must hold the majority of backup turns.
+	heavyCount := 0
+	for r := uint32(1); r <= 12; r++ {
+		if heavy[vs.ProposerForRound(1, r, prevHash).Address] {
+			heavyCount++
+		}
+	}
+	if heavyCount < 8 {
+		t.Fatalf("expected stake-proportional WRR backup turns for 83%% heavy validators, got %d/12", heavyCount)
+	}
+
+	// Verify QC.Round > Header.Round works for POL re-proposals while preserving BlockHeader.Hash()!
+	genHash := ncrypto.DomainHash("test/wrr", []byte("gen"))
+	hdr := BlockHeader{Height: 5, PrevHash: prevHash, Round: 0, Proposer: r0.Address}
+	hashBeforeQC := hdr.Hash()
+	votes := make([]CommitVote, 0, 3)
+	for i := 0; i < 3; i++ {
+		cv, err := SignPrecommit(kps[i], genHash, hdr.Height, 2, hashBeforeQC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		votes = append(votes, cv)
+	}
+	qc := &QuorumCertificate{Height: hdr.Height, Round: 2, BlockHash: hashBeforeQC, Votes: votes}
+	if err := VerifyQuorumCertificate(vs, genHash, hdr, qc); err != nil {
+		t.Fatalf("QC at commit round 2 for Round-0 header must verify: %v", err)
+	}
+	if hdr.Hash() != hashBeforeQC {
+		t.Fatalf("QC must never affect BlockHeader.Hash()")
+	}
+	// QC.Round < Header.Round MUST be rejected!
+	hdrR3 := hdr
+	hdrR3.Round = 3
+	if err := VerifyQuorumCertificate(vs, genHash, hdrR3, &QuorumCertificate{Height: hdrR3.Height, Round: 2, BlockHash: hdrR3.Hash(), Votes: votes}); err == nil {
+		t.Fatalf("expected error when QC.Round < Header.Round")
 	}
 }

@@ -795,12 +795,8 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 
 		n.mu.Lock()
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
-		if prevTs := n.Chain.Tip().Header.TimestampUnix; prevTs > 0 {
-			if ts <= prevTs {
-				ts = prevTs + 1
-			} else if ts > prevTs+ledger.MaxBlockTimestampStepSeconds {
-				ts = prevTs + ledger.MaxBlockTimestampStepSeconds
-			}
+		if prevTs := n.Chain.Tip().Header.TimestampUnix; prevTs > 0 && ts <= prevTs {
+			ts = prevTs + 1
 		}
 		var blk *ledger.Block
 		var err error

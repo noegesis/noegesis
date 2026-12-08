@@ -61,17 +61,35 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); err != nil {
 		t.Fatalf("idempotent re-sign must succeed, got %v", err)
 	}
-	// 4. P0 #2 (v7): conflicting BlockHash at a HIGHER round for the SAME height MUST be refused!
-	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashB); !errors.Is(err, ErrDoubleSignPrevented) {
-		t.Fatalf("v7 WAL must refuse conflicting BlockHash at same height higher round, got %v", err)
+	// 4. Wire v8 (Tendermint with POL): advancing to a HIGHER round (round=1) at the
+	// same height IS allowed (for POL unlock / nil progression), while regressing back
+	// to round 0 or equivocating in the same (H=5, R=1, Commit) MUST be refused!
+	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashB); err != nil {
+		t.Fatalf("Tendermint v8 WAL must allow higher round vote at same height, got %v", err)
 	}
-	// Same BlockHash at a higher round for the same height is allowed (re-proposing identical locked block).
-	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashA); err != nil {
-		t.Fatalf("same BlockHash at higher round should succeed, got %v", err)
+	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
+		t.Fatalf("Tendermint v8 WAL must refuse conflicting hash at same (H=5, R=1, Commit), got %v", err)
 	}
-	// 5. Advancing height succeeds.
-	if err := st2.CheckAndPersistVote(6, 0, ledger.VoteTypeCommit, hashC); err != nil {
+	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
+		t.Fatalf("Tendermint v8 WAL must refuse round regression, got %v", err)
+	}
+	// PersistLock survives crash-restart and is cleared when advancing to height 6.
+	if err := st2.PersistLock(5, 1, hashB); err != nil {
+		t.Fatalf("PersistLock: %v", err)
+	}
+	stLockReload, err := OpenSignStateStore(walPath, genesisA)
+	if err != nil {
+		t.Fatalf("reload lock WAL: %v", err)
+	}
+	if got := stLockReload.State(); got.LockedHeight != 5 || got.LockedRound != 1 || got.LockedBlockHash == "" {
+		t.Fatalf("persisted Tendermint lock not restored after restart: %+v", got)
+	}
+	// 5. Advancing height succeeds and clears the previous height's lock.
+	if err := stLockReload.CheckAndPersistVote(6, 0, ledger.VoteTypeCommit, hashC); err != nil {
 		t.Fatalf("advancing height must succeed, got %v", err)
+	}
+	if got := stLockReload.State(); got.LockedRound != -1 {
+		t.Fatalf("lock should reset on height advance, got LockedRound=%d", got.LockedRound)
 	}
 	// 6. Reopening the same WAL on a different chain genesis MUST fail.
 	if _, err := OpenSignStateStore(walPath, genesisB); err == nil {
@@ -183,20 +201,28 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	genHash := baseChain.Blocks[0].Hash()
+	sigA, err := ledger.SignProposal(propKP, genHash, 1, 0, -1, candA.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var bufA bytes.Buffer
-	if err := gob.NewEncoder(&bufA).Encode(ProposalMsg{Block: wbA}); err != nil {
+	if err := gob.NewEncoder(&bufA).Encode(ProposalMsg{
+		Height: 1, Round: 0, ValidRound: -1, Block: wbA,
+		Proposer: propKP.Address, ProposerPubKey: propKP.PublicKeyBytes(), ProposerSig: sigA,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	voterNode1.handleProposal(nil, bufA.Bytes())
 	voterNode1.bftMu.Lock()
-	_, votedA := voterNode1.bft.votes[candA.Hash()][voterKP.Address]
+	pvA, votedA := voterNode1.bft.prevotes[hrKey{Height: 1, Round: 0}][voterKP.Address]
 	voterNode1.bftMu.Unlock()
-	if !votedA {
-		t.Fatalf("voterNode1 should have signed candA before crash")
+	if !votedA || pvA.BlockHash != candA.Hash() {
+		t.Fatalf("voterNode1 should have signed prevote for candA before crash")
 	}
 	voterNode1.Close()
 
-	// Step 2: Crash & Restart — brand-new PeerNodes with empty in-memory votedHeight,
+	// Step 2: Crash & Restart — brand-new PeerNodes with empty in-memory state,
 	// backed ONLY by their persisted WAL files!
 	propNode2 := NewPeerNode("prop-run2", makeChain())
 	defer propNode2.Close()
@@ -221,13 +247,20 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sigB, err := ledger.SignProposal(propKP, genHash, 1, 0, -1, candB.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var bufB bytes.Buffer
-	if err := gob.NewEncoder(&bufB).Encode(ProposalMsg{Block: wbB}); err != nil {
+	if err := gob.NewEncoder(&bufB).Encode(ProposalMsg{
+		Height: 1, Round: 0, ValidRound: -1, Block: wbB,
+		Proposer: propKP.Address, ProposerPubKey: propKP.PublicKeyBytes(), ProposerSig: sigB,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	voterNode2.handleProposal(nil, bufB.Bytes())
 	voterNode2.bftMu.Lock()
-	_, votedB := voterNode2.bft.votes[candB.Hash()][voterKP.Address]
+	_, votedB := voterNode2.bft.prevotes[hrKey{Height: 1, Round: 0}][voterKP.Address]
 	voterNode2.bftMu.Unlock()
 	if votedB {
 		t.Fatalf("restarted voter signed conflicting proposal candB despite persisted WAL!")

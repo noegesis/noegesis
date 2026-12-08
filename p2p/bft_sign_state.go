@@ -15,8 +15,8 @@ import (
 
 var (
 	// ErrDoubleSignPrevented is returned when a validator attempts to sign a
-	// conflicting block hash at the same height (any round in v7) or regress
-	// below its persisted high-water mark (Tendermint priv_validator_state).
+	// conflicting block hash for the same (Height, Round, Step) or regress below
+	// its persisted high-water mark (Tendermint priv_validator_state).
 	ErrDoubleSignPrevented = errors.New("p2p: double-sign prevented by persisted priv_validator_state")
 
 	// ErrSignStateMissing is returned when priv_validator_state.json does not
@@ -33,20 +33,24 @@ var (
 	ErrSignStateRequired = errors.New("p2p: refusing to sign BFT vote without persisted priv_validator_state WAL (non-empty DataDir required)")
 )
 
-// ValidatorSignState is the on-disk JSON schema for crash-safe anti-equivocation
-// state (modeled after Tendermint/CometBFT priv_validator_state.json).
+// ValidatorSignState is the on-disk JSON schema for crash-safe Tendermint Wire v8
+// anti-equivocation & Proof-of-Lock persistence (SPEC-003 §3.6 & §4.5.3).
 type ValidatorSignState struct {
-	GenesisHashHex string          `json:"genesis_hash"`
-	LastHeight     uint64          `json:"last_height"`
-	LastRound      uint32          `json:"last_round"`
-	LastStep       ledger.VoteType `json:"last_step"`
-	LastBlockHash  string          `json:"last_block_hash,omitempty"`
-	SkippedHeight  bool            `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
+	GenesisHashHex  string          `json:"genesis_hash"`
+	LastHeight      uint64          `json:"last_height"`
+	LastRound       uint32          `json:"last_round"`
+	LastStep        ledger.VoteType `json:"last_step"`
+	LastBlockHash   string          `json:"last_block_hash,omitempty"`
+	LockedHeight    uint64          `json:"locked_height,omitempty"`
+	LockedRound     int64           `json:"locked_round"`
+	LockedBlockHash string          `json:"locked_block_hash,omitempty"`
+	SkippedHeight   bool            `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
 }
 
 // SignStateStore persists the validator's last signed (Height, Round, Step, BlockHash)
-// with atomic temp-file + fsync + rename + directory fsync BEFORE emitting any
-// BFT vote signature, preventing accidental double-signing after crashes/restarts.
+// and active Tendermint lock (LockedHeight, LockedRound, LockedBlockHash) with
+// atomic temp-file + fsync + rename + directory fsync BEFORE emitting any BFT
+// vote signature, preventing accidental equivocation or lock loss across restarts.
 type SignStateStore struct {
 	mu          sync.Mutex
 	path        string
@@ -78,6 +82,10 @@ func OpenSignStateStore(path string, genesisHash ncrypto.Hash) (*SignStateStore,
 	if st.GenesisHashHex == "" || st.GenesisHashHex != genesisHash.Hex() {
 		return nil, fmt.Errorf("p2p: sign state %s genesis %q != chain genesis %s", path, st.GenesisHashHex, genesisHash.Hex())
 	}
+	if st.LockedHeight == 0 {
+		st.LockedRound = -1
+		st.LockedBlockHash = ""
+	}
 	return &SignStateStore{
 		path:        path,
 		genesisHash: genesisHash,
@@ -108,6 +116,7 @@ func InitSignStateStore(path string, genesisHash ncrypto.Hash, skipThroughHeight
 	st := ValidatorSignState{
 		GenesisHashHex: genesisHash.Hex(),
 		LastHeight:     skipThroughHeight,
+		LockedRound:    -1,
 		SkippedHeight:  skipThroughHeight > 0,
 	}
 	if skipThroughHeight > 0 {
@@ -132,13 +141,18 @@ func (s *SignStateStore) State() ValidatorSignState {
 }
 
 // CheckAndPersistVote checks whether signing (height, round, step, blockHash)
-// is safe under v7 anti-equivocation rules, and if safe, fsyncs the new
-// high-water mark to disk BEFORE returning nil so the caller may sign.
+// is safe under Tendermint Wire v8 anti-equivocation rules, and if safe, fsyncs
+// the new high-water mark to disk BEFORE returning nil so the caller may sign.
 //
-// v7 hard invariant (P0 #2): because v7 has no Proof-of-Lock (POL), at any
-// given height a validator is permitted to sign AT MOST ONE non-empty BlockHash
-// across ALL rounds. Signing a conflicting BlockHash at a higher round for the
-// same height is refused with ErrDoubleSignPrevented.
+// Tendermint v8 invariant:
+//   - Height MUST NOT regress below LastHeight.
+//   - On LastHeight, if SkippedHeight is set, signing is refused.
+//   - On LastHeight, Round MUST NOT regress below LastRound.
+//   - On (LastHeight, LastRound), Step MUST NOT regress below LastStep, and
+//     signing a conflicting BlockHash at the exact same (Height, Round, Step)
+//     is refused with ErrDoubleSignPrevented.
+//   - Advancing to a higher Round at the same Height IS permitted (supporting
+//     Tendermint POL unlock and nil-vote progression across rounds).
 func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step ledger.VoteType, blockHash ncrypto.Hash) error {
 	if s == nil {
 		return ErrSignStateRequired
@@ -157,11 +171,6 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 			return fmt.Errorf("%w: height %d was explicitly skipped by init-validator-state; wait for height %d",
 				ErrDoubleSignPrevented, height, cur.LastHeight+1)
 		}
-		// v7 rule: at the same height, ANY round, only ONE BlockHash is allowed.
-		if cur.LastBlockHash != "" && cur.LastBlockHash != hashHex {
-			return fmt.Errorf("%w: conflicting block hash at height %d (prev round %d hash %s, refused round %d hash %s)",
-				ErrDoubleSignPrevented, height, cur.LastRound, cur.LastBlockHash, round, hashHex)
-		}
 		if round < cur.LastRound {
 			return fmt.Errorf("%w: (h=%d, r=%d) < last_round %d", ErrDoubleSignPrevented, height, round, cur.LastRound)
 		}
@@ -169,22 +178,63 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 			if step < cur.LastStep {
 				return fmt.Errorf("%w: (h=%d, r=%d, step=%d) < last_step %d", ErrDoubleSignPrevented, height, round, step, cur.LastStep)
 			}
-			if step == cur.LastStep && cur.LastBlockHash == hashHex {
-				return nil // idempotent re-sign of exact same (h, r, step, hash)
+			if step == cur.LastStep {
+				if cur.LastBlockHash != "" && cur.LastBlockHash != hashHex {
+					return fmt.Errorf("%w: conflicting block hash at (h=%d, r=%d, step=%d) prev=%s refused=%s",
+						ErrDoubleSignPrevented, height, round, step, cur.LastBlockHash, hashHex)
+				}
+				if cur.LastBlockHash == hashHex {
+					return nil // idempotent re-sign of exact same (h, r, step, hash)
+				}
 			}
 		}
 	}
 
 	next := ValidatorSignState{
-		GenesisHashHex: s.genesisHash.Hex(),
-		LastHeight:     height,
-		LastRound:      round,
-		LastStep:       step,
-		LastBlockHash:  hashHex,
-		SkippedHeight:  false,
+		GenesisHashHex:  s.genesisHash.Hex(),
+		LastHeight:      height,
+		LastRound:       round,
+		LastStep:        step,
+		LastBlockHash:   hashHex,
+		LockedHeight:    cur.LockedHeight,
+		LockedRound:     cur.LockedRound,
+		LockedBlockHash: cur.LockedBlockHash,
+		SkippedHeight:   false,
+	}
+	if height > cur.LastHeight {
+		next.LockedHeight = 0
+		next.LockedRound = -1
+		next.LockedBlockHash = ""
 	}
 	if err := atomicWriteSyncJSON(s.path, next); err != nil {
 		return fmt.Errorf("p2p: fsync sign state %s: %w", s.path, err)
+	}
+	s.state = next
+	return nil
+}
+
+// PersistLock atomically fsyncs the validator's Tendermint Proof-of-Lock state
+// (LockedHeight, LockedRound, LockedBlockHash) so a crash-restart restores the
+// exact lock before participating in subsequent rounds at height.
+func (s *SignStateStore) PersistLock(height uint64, lockedRound int64, lockedBlockHash ncrypto.Hash) error {
+	if s == nil {
+		return ErrSignStateRequired
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.state
+	next.LockedHeight = height
+	next.LockedRound = lockedRound
+	if lockedRound >= 0 && !lockedBlockHash.IsZero() {
+		next.LockedBlockHash = hex.EncodeToString(lockedBlockHash[:])
+	} else {
+		next.LockedHeight = 0
+		next.LockedRound = -1
+		next.LockedBlockHash = ""
+	}
+	if err := atomicWriteSyncJSON(s.path, next); err != nil {
+		return fmt.Errorf("p2p: fsync lock state %s: %w", s.path, err)
 	}
 	s.state = next
 	return nil

@@ -479,8 +479,9 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 		t.Fatalf("non-committee offender at ev.Height must fail with ErrUnknownValidator, got %v", err)
 	}
 
-	// Attack 5 (P0 #2): Cross-round equivocation at same height (RoundA=0 vs RoundB=1, distinct BlockHash)
-	// MUST be accepted by VerifyTx and slash the offender 100% in v7!
+	// Attack 5 (Wire v8 Tendermint with POL): Voting for different BlockHashes in
+	// DIFFERENT rounds (RoundA=0 vs RoundB=1) is legal after a valid POL unlock and
+	// MUST NOT be treated as slashable equivocation!
 	hdrCrossRoundB := hdrB
 	hdrCrossRoundB.Round = hdrA.Round + 1
 	crossVoteB, err := SignCommitVote(v1, genesisHash, hdrCrossRoundB)
@@ -503,30 +504,55 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyTx(crossRoundTx); err != nil {
-		t.Fatalf("cross-round same-height equivocation must pass VerifyTx, got %v", err)
-	}
-	dry = chain.CloneForProposal()
-	if err := dry.applyTx(crossRoundTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); err != nil {
-		t.Fatalf("cross-round same-height equivocation must slash offender, got %v", err)
-	}
-	if dry.ValidatorStakes[v1.Address] != 0 {
-		t.Fatalf("cross-round offender stake not slashed to 0: got %d", dry.ValidatorStakes[v1.Address])
+	if err := VerifyTx(crossRoundTx); !errors.Is(err, ErrInvalidEvidence) {
+		t.Fatalf("Wire v8 must reject cross-round votes as non-equivocation (ErrInvalidEvidence), got %v", err)
 	}
 
-	// Attack 6 (P0 #2): View-change signature MUST bind GenesisHash (cross-network replay rejected).
-	vcSigForeign, err := SignViewChange(v1, foreignGenesis, 4, 1)
+	// Same-round VoteTypePrevote equivocation MUST still pass VerifyTx and slash 100%!
+	prevoteA, err := SignPrevote(v1, genesisHash, 2, hdrA.Round, hdrA.Hash())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyViewChange(chain.Validators, genesisHash, 4, 1, v1.Address, vcSigForeign); err == nil {
-		t.Fatalf("cross-network view-change signature must be rejected")
-	}
-	vcSigValid, err := SignViewChange(v1, genesisHash, 4, 1)
+	prevoteB, err := SignPrevote(v1, genesisHash, 2, hdrA.Round, hdrB.Hash())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyViewChange(chain.Validators, genesisHash, 4, 1, v1.Address, vcSigValid); err != nil {
-		t.Fatalf("valid genesis-bound view-change rejected: %v", err)
+	prevoteEvTx, err := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
+		GenesisHash:    genesisHash,
+		Height:         2,
+		Round:          hdrA.Round,
+		RoundB:         hdrA.Round,
+		VoteType:       VoteTypePrevote,
+		BlockHashA:     hdrA.Hash(),
+		BlockHashB:     hdrB.Hash(),
+		OffenderPubKey: v1.PublicKeyBytes(),
+		VoteA:          prevoteA,
+		VoteB:          prevoteB,
+	}, fee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dry = chain.CloneForProposal()
+	if err := dry.applyTx(prevoteEvTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); err != nil {
+		t.Fatalf("same-round prevote equivocation must slash offender, got %v", err)
+	}
+	if dry.ValidatorStakes[v1.Address] != 0 {
+		t.Fatalf("prevote equivocation offender stake not slashed to 0: got %d", dry.ValidatorStakes[v1.Address])
+	}
+
+	// Attack 6 (Wire v8): Proposal & Prevote signatures MUST bind GenesisHash (cross-network replay rejected).
+	propSigForeign, err := SignProposal(v1, foreignGenesis, 4, 1, 0, hdrA.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyProposal(chain.Validators, genesisHash, 4, 1, 0, hdrA.Hash(), v1.Address, propSigForeign); err == nil {
+		t.Fatalf("cross-network proposal signature must be rejected")
+	}
+	propSigValid, err := SignProposal(v1, genesisHash, 4, 1, 0, hdrA.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyProposal(chain.Validators, genesisHash, 4, 1, 0, hdrA.Hash(), v1.Address, propSigValid); err != nil {
+		t.Fatalf("valid genesis-bound proposal rejected: %v", err)
 	}
 }

@@ -81,14 +81,12 @@ func ExamPayloadFromExams(name string, canary, full *evalvm.Exam) *BlockExamPayl
 	}
 }
 
-// MaxBlockTimestampStepSeconds caps how far a block's TimestampUnix may advance
-// beyond its parent's TimestampUnix (2 hours), preventing single-block clock-jump
-// attacks without using wall-clock time.Now() inside consensus (Phase A3 / SPEC-003 §3.5).
-const MaxBlockTimestampStepSeconds int64 = 7_200
-
-// ValidateBlockTimestamp enforces consensus timestamp rules without wall clock:
+// ValidateBlockTimestamp enforces consensus timestamp monotonicity without wall
+// clock or an arbitrary forward-step cap (Wire v8: CometBFT PBTS in p2p/ bounds
+// fresh proposal timestamps while deleting the legacy 7200s cap allows >2h
+// outage recovery, SPEC-003 §3.5):
 //   - When parentTs == 0 (block #1 after genesis): blockTs MUST be > 0.
-//   - When parentTs > 0 (height >= 2): parentTs < blockTs <= parentTs + MaxBlockTimestampStepSeconds.
+//   - When parentTs > 0 (height >= 2): blockTs MUST be strictly > parentTs.
 func ValidateBlockTimestamp(parentTs, blockTs int64) error {
 	if parentTs == 0 {
 		if blockTs <= 0 {
@@ -96,7 +94,7 @@ func ValidateBlockTimestamp(parentTs, blockTs int64) error {
 		}
 		return nil
 	}
-	if blockTs <= parentTs || blockTs > parentTs+MaxBlockTimestampStepSeconds {
+	if blockTs <= parentTs {
 		return ErrInvalidTimestamp
 	}
 	return nil
@@ -156,8 +154,8 @@ func DefaultMainnetSchedule() EpochSchedule {
 }
 
 // Validate checks that every epoch phase has positive block duration,
-// non-negative time minimums, and feasible minimums reachable within
-// MaxBlockTimestampStepSeconds per block.
+// non-negative time minimums, and at least one timestamp step for Commit when
+// MinCommitDurationSec > 0.
 func (s EpochSchedule) Validate() error {
 	if s.CommitBlocks == 0 || s.FutureDelayBlocks == 0 || s.RevealBlocks == 0 || s.ChallengeBlocks == 0 {
 		return ErrInvalidEpochSchedule
@@ -165,21 +163,7 @@ func (s EpochSchedule) Validate() error {
 	if s.MinCommitDurationSec < 0 || s.MinExamDurationSec < 0 || s.MinRevealDurationSec < 0 || s.MinChallengeDurationSec < 0 {
 		return ErrInvalidEpochSchedule
 	}
-	maxStep := uint64(MaxBlockTimestampStepSeconds)
-	checkFeasible := func(minSec int64, steps uint64) bool {
-		if minSec == 0 {
-			return true
-		}
-		if steps == 0 {
-			return false
-		}
-		// Compare minSec <= steps * maxStep without uint64 multiplication overflow.
-		return uint64(minSec)/maxStep < steps || (uint64(minSec)/maxStep == steps && uint64(minSec)%maxStep == 0)
-	}
-	if !checkFeasible(s.MinCommitDurationSec, s.CommitBlocks-1) ||
-		!checkFeasible(s.MinExamDurationSec, s.FutureDelayBlocks) ||
-		!checkFeasible(s.MinRevealDurationSec, s.RevealBlocks) ||
-		!checkFeasible(s.MinChallengeDurationSec, s.ChallengeBlocks) {
+	if s.MinCommitDurationSec > 0 && s.CommitBlocks < 2 {
 		return ErrInvalidEpochSchedule
 	}
 	return nil

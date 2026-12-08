@@ -73,10 +73,7 @@ func FuzzDecodeWirePayloads(f *testing.F) {
 		var prop ProposalMsg
 		_ = gob.NewDecoder(bytes.NewReader(data)).Decode(&prop)
 
-		var vm VoteMsg
+		var vm BFTVoteMsg
 		_ = gob.NewDecoder(bytes.NewReader(data)).Decode(&vm)
-
-		var vc ViewChangeMsg
-		_ = gob.NewDecoder(bytes.NewReader(data)).Decode(&vc)
 	})
 }

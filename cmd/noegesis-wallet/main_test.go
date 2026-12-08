@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -163,9 +164,27 @@ func TestWalletCLIZeroPremineMiningEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var entries strings.Builder
+		entries.WriteString(`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">`)
+		for i := 0; i < 8; i++ {
+			fmt.Fprintf(&entries,
+				`<entry><id>wallet-test-%s-%02d</id><published>2026-03-01T00:00:00Z</published><title>Deterministic AI Eval %s %02d</title><summary>Deterministic pure-integer compression of unfolding scientific text and open-source software commits proves information-entropy reduction on testnet epoch %d.</summary></entry>`,
+				r.URL.Path, i, r.URL.Path, i, i+1)
+		}
+		entries.WriteString(`</feed>`)
+		w.Header().Set("Content-Type", "application/atom+xml")
+		_, _ = w.Write([]byte(entries.String()))
+	}))
+	defer feedSrv.Close()
+
 	tn, err := node.NewDevnetNodeWithConfig(node.Config{
 		Network: node.NetworkTestnet,
 		DataDir: filepath.Join(dir, "node-data"),
+		RealityFeeds: map[string]string{
+			"arxiv":  feedSrv.URL + "/arxiv",
+			"github": feedSrv.URL + "/github",
+		},
 	})
 	if err != nil {
 		t.Fatalf("init testnet: %v", err)
