@@ -98,30 +98,34 @@ type peerConn struct {
 	remoteClient string
 	remoteListen string
 	remoteHeight uint64
-	score        int
-	gbTokens     float64
-	gbLastRefill time.Time
-	writeTimeout time.Duration
+	score         int
+	gbTokensMilli int64
+	gbLastRefill  time.Time
+	writeTimeout  time.Duration
 }
 
 func (pc *peerConn) allowGetBlocks(now time.Time) bool {
+	const tokenScale = 1000
+	maxTokens := int64(DefaultGetBlocksBurst) * tokenScale
 	if pc.gbLastRefill.IsZero() {
-		pc.gbTokens = float64(DefaultGetBlocksBurst)
+		pc.gbTokensMilli = maxTokens
 		pc.gbLastRefill = now
 	} else {
-		elapsed := now.Sub(pc.gbLastRefill).Seconds()
-		if elapsed > 0 {
-			pc.gbTokens += elapsed * float64(DefaultGetBlocksRefillPerSec)
-			if pc.gbTokens > float64(DefaultGetBlocksBurst) {
-				pc.gbTokens = float64(DefaultGetBlocksBurst)
+		elapsedMs := now.Sub(pc.gbLastRefill).Milliseconds()
+		if elapsedMs > 0 {
+			add := elapsedMs * int64(DefaultGetBlocksRefillPerSec)
+			if add > maxTokens-pc.gbTokensMilli {
+				pc.gbTokensMilli = maxTokens
+			} else {
+				pc.gbTokensMilli += add
 			}
 			pc.gbLastRefill = now
 		}
 	}
-	if pc.gbTokens < 1.0 {
+	if pc.gbTokensMilli < tokenScale {
 		return false
 	}
-	pc.gbTokens -= 1.0
+	pc.gbTokensMilli -= tokenScale
 	return true
 }
 

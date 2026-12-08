@@ -143,7 +143,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 能力 | 状态 | 证据 / 备注 |
 |---|---|---|
 | SPEC-001/002 确定性 VM | 已实现+有测试 | `evalvm/`，golden vectors |
-| 共识不变量 AST 门禁 | 部分 | `ledger/invariants_test.go` 按导入路径整包禁 `time`/`math`/`net`/`os`；**验收 `da4e7ae` 实测可绕过**：`strconv.ParseFloat`、`math/big.Float`、`math/cmplx`、`json`→`any`、`//go:linkname runtime.walltime`、`fmt` 打印；不递归子目录；未覆盖 `p2p/bft_*`；不查不变量 #4 |
+| 共识不变量 AST 门禁 | 已实现+有测试 | P0 #5：`ledger/invariants_test.go` 升级为 `go/types` 类型检查 + `filepath.WalkDir` 递归遍历 `ledger/`、`protocol/`、`evalvm/`（零豁免）并覆盖 `p2p/bft_*.go`；禁全部浮点/复数类型（含别名与 `math/big.Float`、`math/cmplx`）、`strconv.{Parse,Format,Append}Float`、`encoding/json` 解码入 `any`/`map[string]any`/`[]any`、`//go:linkname`、`fmt.{Print,Fprint}*` 与内置 `print`/`println`、`unsafe`、不变量 #4（map 遍历内早退或直接序列化/哈希，顺手修复 `evalvm/tokenizer.go` map 遍历定序）与不变量 #5；附 30 项对抗用例。`p2p/bft_*` 仅两处显式豁免：`bft_sign_state.go`（`os`/`path/filepath` 写 `priv_validator_state.json` WAL）与 `bft_consensus.go`（`time` 用于 PBTS 窗口与轮次超时，不入 `applyBlock`） |
 | HF → .noe 编译 | 已实现+有测试 | `miner/hf_import.go` |
 | 七阶段状态机 | 已实现 | `ledger/chain.go`, `protocol/epoch.go` |
 | canary 全节点复算 / 赢家全卷复算 | 已实现 | `epoch.go:571, 863` |

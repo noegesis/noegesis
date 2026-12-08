@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -290,7 +291,16 @@ func parseHFTokenizerJSON(rawJSON []byte, requireAll256 bool) (*ByteTokenizer, e
 	vocab := make([][]byte, maxID+1)
 	u2b := gpt2ByteLevelUnicodeToByte()
 
-	for tokStr, id := range parsed.Model.Vocab {
+	// Sort vocabulary keys before iterating to uphold Consensus Invariant #4
+	// (deterministic map iteration, e.g. deterministic BOS selection).
+	tokKeys := make([]string, 0, len(parsed.Model.Vocab))
+	for tokStr := range parsed.Model.Vocab {
+		tokKeys = append(tokKeys, tokStr)
+	}
+	sort.Strings(tokKeys)
+
+	for _, tokStr := range tokKeys {
+		id := parsed.Model.Vocab[tokStr]
 		if id < 0 || id >= len(vocab) {
 			continue
 		}
