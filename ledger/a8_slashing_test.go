@@ -478,4 +478,55 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	if err := dry.applyTx(nonCommitteeTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); !errors.Is(err, ErrUnknownValidator) {
 		t.Fatalf("non-committee offender at ev.Height must fail with ErrUnknownValidator, got %v", err)
 	}
+
+	// Attack 5 (P0 #2): Cross-round equivocation at same height (RoundA=0 vs RoundB=1, distinct BlockHash)
+	// MUST be accepted by VerifyTx and slash the offender 100% in v7!
+	hdrCrossRoundB := hdrB
+	hdrCrossRoundB.Round = hdrA.Round + 1
+	crossVoteB, err := SignCommitVote(v1, genesisHash, hdrCrossRoundB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crossRoundEv := &EquivocationEvidence{
+		GenesisHash:    genesisHash,
+		Height:         2,
+		Round:          hdrA.Round,
+		RoundB:         hdrCrossRoundB.Round,
+		VoteType:       VoteTypeCommit,
+		BlockHashA:     hdrA.Hash(),
+		BlockHashB:     hdrCrossRoundB.Hash(),
+		OffenderPubKey: v1.PublicKeyBytes(),
+		VoteA:          v1VoteA,
+		VoteB:          crossVoteB,
+	}
+	crossRoundTx, err := NewEquivocationEvidenceTx(reporter, crossRoundEv, fee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyTx(crossRoundTx); err != nil {
+		t.Fatalf("cross-round same-height equivocation must pass VerifyTx, got %v", err)
+	}
+	dry = chain.CloneForProposal()
+	if err := dry.applyTx(crossRoundTx, v0.Address, 4, hCommit, hExam, hReveal, hFinal); err != nil {
+		t.Fatalf("cross-round same-height equivocation must slash offender, got %v", err)
+	}
+	if dry.ValidatorStakes[v1.Address] != 0 {
+		t.Fatalf("cross-round offender stake not slashed to 0: got %d", dry.ValidatorStakes[v1.Address])
+	}
+
+	// Attack 6 (P0 #2): View-change signature MUST bind GenesisHash (cross-network replay rejected).
+	vcSigForeign, err := SignViewChange(v1, foreignGenesis, 4, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyViewChange(chain.Validators, genesisHash, 4, 1, v1.Address, vcSigForeign); err == nil {
+		t.Fatalf("cross-network view-change signature must be rejected")
+	}
+	vcSigValid, err := SignViewChange(v1, genesisHash, 4, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyViewChange(chain.Validators, genesisHash, 4, 1, v1.Address, vcSigValid); err != nil {
+		t.Fatalf("valid genesis-bound view-change rejected: %v", err)
+	}
 }

@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
 )
 
@@ -140,13 +142,14 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 
 	dataDirs := []string{filepath.Join(tmp, "d1"), filepath.Join(tmp, "d2"), filepath.Join(tmp, "d3")}
 	n1, err := NewDevnetNodeWithConfig(Config{
-		GenesisFile:      genesisPath,
-		NodeID:           "auto-val-1",
-		DataDir:          dataDirs[0],
-		P2PAddr:          "127.0.0.1:0",
-		ValidatorKeyFile: keyFiles[0],
-		RealityFeeds:     feeds,
-		BFTInterval:      120 * time.Millisecond,
+		GenesisFile:            genesisPath,
+		NodeID:                 "auto-val-1",
+		DataDir:                dataDirs[0],
+		P2PAddr:                "127.0.0.1:0",
+		ValidatorKeyFile:       keyFiles[0],
+		InitValidatorSignState: true,
+		RealityFeeds:           feeds,
+		BFTInterval:            120 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("boot n1: %v", err)
@@ -154,14 +157,15 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 	defer n1.Close()
 
 	n2, err := NewDevnetNodeWithConfig(Config{
-		GenesisFile:      genesisPath,
-		NodeID:           "auto-val-2",
-		DataDir:          dataDirs[1],
-		P2PAddr:          "127.0.0.1:0",
-		Peers:            []string{n1.P2PAddr()},
-		ValidatorKeyFile: keyFiles[1],
-		RealityFeeds:     feeds,
-		BFTInterval:      120 * time.Millisecond,
+		GenesisFile:            genesisPath,
+		NodeID:                 "auto-val-2",
+		DataDir:                dataDirs[1],
+		P2PAddr:                "127.0.0.1:0",
+		Peers:                  []string{n1.P2PAddr()},
+		ValidatorKeyFile:       keyFiles[1],
+		InitValidatorSignState: true,
+		RealityFeeds:           feeds,
+		BFTInterval:            120 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("boot n2: %v", err)
@@ -169,14 +173,15 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 	defer n2.Close()
 
 	n3, err := NewDevnetNodeWithConfig(Config{
-		GenesisFile:      genesisPath,
-		NodeID:           "auto-val-3",
-		DataDir:          dataDirs[2],
-		P2PAddr:          "127.0.0.1:0",
-		Peers:            []string{n1.P2PAddr(), n2.P2PAddr()},
-		ValidatorKeyFile: keyFiles[2],
-		RealityFeeds:     feeds,
-		BFTInterval:      120 * time.Millisecond,
+		GenesisFile:            genesisPath,
+		NodeID:                 "auto-val-3",
+		DataDir:                dataDirs[2],
+		P2PAddr:                "127.0.0.1:0",
+		Peers:                  []string{n1.P2PAddr(), n2.P2PAddr()},
+		ValidatorKeyFile:       keyFiles[2],
+		InitValidatorSignState: true,
+		RealityFeeds:           feeds,
+		BFTInterval:            120 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("boot n3: %v", err)
@@ -292,6 +297,7 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 			P2PAddr:                "127.0.0.1:0",
 			Peers:                  peers,
 			ValidatorSeed:          s,
+			InitValidatorSignState: true,
 			BFTCommitteeSeeds:      seeds,
 			AllowInsecureDemoSeeds: true,
 			BFTInterval:            120 * time.Millisecond,
@@ -356,4 +362,73 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 
 	t.Logf("AUTONOMOUS CRASHED-LEADER VIEW-CHANGE FAILOVER VERIFIED: DeadPrimary=%s | Blk#1(Round=%d, Backup=%s) | Height=#%d | Blk#3=%s",
 		deadPrimary.Address.Short(), blk1.Header.Round, blk1.Header.Proposer.Short(), h0, wantBlk3.Short())
+}
+
+// TestP0_2ValidatorRefusesMissingWALAndEmptyDataDirAndSkipsHeightOnInit verifies P0 #2:
+//  1. Empty DataDir with ValidatorKey refuses startup (ErrSignStateRequired).
+//  2. Non-empty DataDir with missing priv_validator_state.json refuses startup (ErrSignStateMissing).
+//  3. Explicit InitValidatorSignState on a chain with persisted blocks skips the
+//     current in-progress height (tip + 1) in priv_validator_state.json.
+func TestP0_2ValidatorRefusesMissingWALAndEmptyDataDirAndSkipsHeightOnInit(t *testing.T) {
+	// 1. Empty DataDir -> ErrSignStateRequired
+	if _, err := NewDevnetNodeWithConfig(Config{
+		Network:       NetworkDevnet,
+		ValidatorSeed: "val-no-datadir",
+		P2PAddr:       "127.0.0.1:0",
+	}); !errors.Is(err, p2p.ErrSignStateRequired) {
+		t.Fatalf("expected ErrSignStateRequired for validator with empty DataDir, got %v", err)
+	}
+
+	// 2. Non-empty DataDir with missing WAL -> ErrSignStateMissing
+	dir := t.TempDir()
+	if _, err := NewDevnetNodeWithConfig(Config{
+		Network:       NetworkDevnet,
+		DataDir:       dir,
+		ValidatorSeed: "val-missing-wal",
+		P2PAddr:       "127.0.0.1:0",
+	}); !errors.Is(err, p2p.ErrSignStateMissing) {
+		t.Fatalf("expected ErrSignStateMissing when WAL absent without explicit init, got %v", err)
+	}
+
+	// 3. Advance a devnet chain to height 2, delete WAL (simulating WAL loss),
+	//    then explicitly init -> MUST record LastHeight=3 (tip+1) with SkippedHeight=true!
+	n0, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkDevnet,
+		DataDir: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n0.ProduceBlocks(2); err != nil {
+		t.Fatal(err)
+	}
+	genHash := n0.Chain.Blocks[0].Hash()
+	n0.Close()
+
+	n1, err := NewDevnetNodeWithConfig(Config{
+		Network:                NetworkDevnet,
+		DataDir:                dir,
+		ValidatorSeed:          "val-recover",
+		InitValidatorSignState: true,
+		P2PAddr:                "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("explicit init on tip=2 failed: %v", err)
+	}
+	n1.Close()
+
+	st, err := p2p.OpenSignStateStore(filepath.Join(dir, "priv_validator_state.json"), genHash)
+	if err != nil {
+		t.Fatalf("OpenSignStateStore after init: %v", err)
+	}
+	snap := st.State()
+	if snap.LastHeight != 3 || !snap.SkippedHeight {
+		t.Fatalf("expected WAL to skip in-progress height 3 (tip+1), got %+v", snap)
+	}
+	if err := st.CheckAndPersistVote(3, 0, ledger.VoteTypeCommit, ncrypto.DomainHash("h3", []byte("a"))); !errors.Is(err, p2p.ErrDoubleSignPrevented) {
+		t.Fatalf("expected skipped height 3 to be refused, got %v", err)
+	}
+	if err := st.CheckAndPersistVote(4, 0, ledger.VoteTypeCommit, ncrypto.DomainHash("h4", []byte("b"))); err != nil {
+		t.Fatalf("expected height 4 after skip to succeed, got %v", err)
+	}
 }

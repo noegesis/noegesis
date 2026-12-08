@@ -250,6 +250,67 @@ func runValidatorPubKey(args []string, stdin io.Reader, stdout, stderr io.Writer
 	return 0
 }
 
+func runInitValidatorState(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("init-validator-state", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	network := fs.String("network", "testnet", "Network mode: devnet | testnet | mainnet")
+	dataDir := fs.String("data-dir", "", "Required validator data directory where priv_validator_state.json will be created")
+	genesisFile := fs.String("genesis-file", "", "Optional genesis.json path to anchor GenesisHash")
+	genesisAnchor := fs.String("genesis-anchor", "", "Optional genesis anchor string (used when -genesis-file is omitted)")
+	skipHeight := fs.Uint64("skip-height", 0, "Explicit height through which to skip signing (default: current chain tip + 1)")
+	freshGenesis := fs.Bool("genesis", false, "Allow initializing at LastHeight=0 on a brand-new height-0 chain (skip nothing)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if strings.TrimSpace(*dataDir) == "" {
+		fmt.Fprintln(stderr, "usage: noegesis-node init-validator-state -data-dir <dir> [-network testnet|mainnet|devnet] [-genesis-file genesis.json] [-skip-height <H> | -genesis]")
+		return 2
+	}
+	dn, err := node.NewDevnetNodeWithConfig(node.Config{
+		Network:       *network,
+		DataDir:       *dataDir,
+		GenesisFile:   *genesisFile,
+		GenesisAnchor: *genesisAnchor,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "init-validator-state load chain error: %v\n", err)
+		return 1
+	}
+	genHash := dn.Chain.Blocks[0].Hash()
+	tipH := dn.Chain.Height()
+	dn.Close()
+
+	skip := *skipHeight
+	if skip == 0 {
+		if *freshGenesis && tipH == 0 {
+			skip = 0
+		} else {
+			// P0 #2: skip the current in-progress height (tip + 1) by default.
+			skip = tipH + 1
+		}
+	}
+	walPath := filepath.Join(*dataDir, "priv_validator_state.json")
+	st, err := p2p.InitSignStateStore(walPath, genHash, skip)
+	if err != nil {
+		fmt.Fprintf(stderr, "init-validator-state error: %v\n", err)
+		return 1
+	}
+	snap := st.State()
+	fmt.Fprintf(stdout, "Initialized validator WAL: %s\n", walPath)
+	fmt.Fprintf(stdout, "  GenesisHash : %s\n", snap.GenesisHashHex)
+	fmt.Fprintf(stdout, "  ChainTip    : %d\n", tipH)
+	if snap.SkippedHeight {
+		fmt.Fprintf(stdout, "  SkipThrough : %d (validator will refuse height <= %d and resume at height %d)\n",
+			snap.LastHeight, snap.LastHeight, snap.LastHeight+1)
+	} else {
+		fmt.Fprintf(stdout, "  LastHeight  : 0 (brand-new genesis; ready to sign from height 1)\n")
+	}
+	return 0
+}
+
 func runSignRelease(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("sign-release", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -391,6 +452,7 @@ type nodeRuntimeFlags struct {
 	realityCutoffHours     *int
 	validatorKeyFile       *string
 	validatorSeed          *string
+	initValidatorSignState *bool
 	bftCommitteeFile       *string
 	bftCommitteeSeedsCSV   *string
 	allowInsecureDemoSeeds *bool
@@ -420,6 +482,7 @@ func newNodeFlagSet(out io.Writer) (*flag.FlagSet, *nodeRuntimeFlags) {
 		realityCutoffHours:     fs.Int("reality-cutoff-hours", 168, "Lookback cutoff window in hours when fetching -reality-feeds"),
 		validatorKeyFile:       fs.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json; env: NOEGESIS_VALIDATOR_KEY_FILE; required for testnet/mainnet validators)"),
 		validatorSeed:          fs.String("validator-seed", "", "Optional deterministic demo validator seed label (devnet or -allow-insecure-demo-seeds ONLY; prefer NOEGESIS_VALIDATOR_SEED env var to avoid shell history/ps exposure)"),
+		initValidatorSignState: fs.Bool("init-validator-state", false, "Explicitly initialize a missing priv_validator_state.json WAL (skips current in-progress height tip+1 when tip>0; never auto-initialized without opt-in)"),
 		bftCommitteeFile:       fs.String("bft-committee", "", "Devnet-only path to public-key-only BFT committee JSON file (on testnet/mainnet embed in genesis.json via 'noegesis-node genesis -committee ...')"),
 		bftCommitteeSeedsCSV:   fs.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (devnet or -allow-insecure-demo-seeds ONLY)"),
 		allowInsecureDemoSeeds: fs.Bool("allow-insecure-demo-seeds", false, "Allow publicly derivable label validator seeds on testnet/mainnet strictly for local single-machine demos (NEVER use in production)"),
@@ -442,8 +505,9 @@ Usage:
   noegesis-node <subcommand> [flags]     Run an operator/verification subcommand
 
 Subcommands:
-  run                Start a Noegesis node (HTTP Studio API, P2P gossip, optional BFT validator)
-  check-update       Verify an ML-DSA-65 signed release manifest and optional binary SHA-256 (read-only)
+  run                  Start a Noegesis node (HTTP Studio API, P2P gossip, optional BFT validator)
+  init-validator-state Explicitly initialize priv_validator_state.json WAL (skips current in-progress height)
+  check-update         Verify an ML-DSA-65 signed release manifest and optional binary SHA-256 (read-only)
   sign-release       Sign a release manifest using a maintainer wallet.json/key file or stdin (-key -)
   genesis            Create a zero-premine fair-launch genesis.json (optional -committee)
   verify-genesis     Verify internal hash consistency of a genesis.json file (offline)
@@ -484,6 +548,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runGenesisCeremony(args[1:], stdout, stderr)
 	case "verify-genesis":
 		return runVerifyGenesis(args[1:], stdout, stderr)
+	case "init-validator-state":
+		return runInitValidatorState(args[1:], stdout, stderr)
 	case "validator-pubkey":
 		return runValidatorPubKey(args[1:], stdin, stdout, stderr)
 	case "run":
@@ -575,6 +641,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		RealityCutoffHours:     *nf.realityCutoffHours,
 		ValidatorKeyFile:       valKeyFile,
 		ValidatorSeed:          valSeed,
+		InitValidatorSignState: *nf.initValidatorSignState,
 		BFTCommitteeFile:       *nf.bftCommitteeFile,
 		BFTCommitteeSeeds:      splitCSV(*nf.bftCommitteeSeedsCSV),
 		AllowInsecureDemoSeeds: *nf.allowInsecureDemoSeeds,

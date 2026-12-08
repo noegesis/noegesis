@@ -192,27 +192,29 @@ func VerifyCommitVote(vs *ValidatorSet, genesisHash ncrypto.Hash, height uint64,
 	return val.VotingPower, nil
 }
 
-func bftViewChangeSignBytes(height uint64, newRound uint32) []byte {
-	buf := make([]byte, 0, len(DomainBFTViewChange)+1+8+4)
+func bftViewChangeSignBytes(genesisHash ncrypto.Hash, height uint64, newRound uint32) []byte {
+	buf := make([]byte, 0, len(DomainBFTViewChange)+1+32+8+4)
 	buf = append(buf, []byte(DomainBFTViewChange)...)
 	buf = append(buf, 0)
+	buf = append(buf, genesisHash[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, height)
 	buf = binary.BigEndian.AppendUint32(buf, newRound)
 	return buf
 }
 
-// SignViewChange signs a post-quantum ML-DSA-65 BFT timeout view-change vote to
-// advance height to newRound (> 0) when the primary proposer fails to produce.
-func SignViewChange(kp *ncrypto.KeyPair, height uint64, newRound uint32) ([]byte, error) {
+// SignViewChange signs a post-quantum ML-DSA-65 BFT timeout view-change vote
+// bound to genesisHash to advance height to newRound (> 0) when the primary
+// proposer fails to produce.
+func SignViewChange(kp *ncrypto.KeyPair, genesisHash ncrypto.Hash, height uint64, newRound uint32) ([]byte, error) {
 	if newRound == 0 {
 		return nil, fmt.Errorf("%w: view-change newRound must be > 0", ErrInvalidBlock)
 	}
-	return kp.SignDeterministic(ContextBFTView, bftViewChangeSignBytes(height, newRound))
+	return kp.SignDeterministic(ContextBFTView, bftViewChangeSignBytes(genesisHash, height, newRound))
 }
 
-// VerifyViewChange verifies a validator's ML-DSA-65 view-change signature and
-// returns its VotingPower if valid.
-func VerifyViewChange(vs *ValidatorSet, height uint64, newRound uint32, addr ncrypto.Address, sig []byte) (uint64, error) {
+// VerifyViewChange verifies a validator's ML-DSA-65 view-change signature bound
+// to genesisHash and returns its VotingPower if valid.
+func VerifyViewChange(vs *ValidatorSet, genesisHash ncrypto.Hash, height uint64, newRound uint32, addr ncrypto.Address, sig []byte) (uint64, error) {
 	if vs == nil {
 		return 0, ErrEmptyValidatorSet
 	}
@@ -223,7 +225,7 @@ func VerifyViewChange(vs *ValidatorSet, height uint64, newRound uint32, addr ncr
 	if !ok {
 		return 0, fmt.Errorf("%w: %s", ErrUnknownValidator, addr.Short())
 	}
-	if err := ncrypto.Verify(val.PubKey, ContextBFTView, bftViewChangeSignBytes(height, newRound), sig); err != nil {
+	if err := ncrypto.Verify(val.PubKey, ContextBFTView, bftViewChangeSignBytes(genesisHash, height, newRound), sig); err != nil {
 		return 0, fmt.Errorf("%w: view-change validator %s: %v", ErrInvalidBlock, addr.Short(), err)
 	}
 	return val.VotingPower, nil

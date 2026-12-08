@@ -79,6 +79,8 @@ type Config struct {
 	ClientVersion      string            // Optional client version string ("" = p2p.CurrentClientVersion)
 	ValidatorKeyFile       string              // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
 	ValidatorSeed          string              // Optional deterministic validator seed label (devnet or testnet AllowInsecureDemoSeeds ONLY)
+	InitValidatorSignState bool                // Explicit operator opt-in to initialize a missing priv_validator_state.json WAL (P0 #2)
+	SkipValidatorHeight    uint64              // Optional explicit height to skip when initializing WAL (defaults to tip+1 when tip>0)
 	GenesisCommittee       []ValidatorPubEntry // Internal/genesis.json BFT committee committed into GenesisHash (SPEC-003 §3.8)
 	BFTCommitteeFile       string              // Devnet-only public-key-only BFT committee JSON path (testnet/mainnet MUST embed in genesis.json)
 	BFTCommitteeSeeds      []string            // Optional deterministic BFT committee seed labels (devnet or testnet AllowInsecureDemoSeeds ONLY)
@@ -417,6 +419,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		}
 		node.ValidatorKey = vk
 	}
+	if node.ValidatorKey != nil && cfg.DataDir == "" {
+		return nil, fmt.Errorf("node: validator mode requires non-empty -data-dir for crash-safe WAL: %w", p2p.ErrSignStateRequired)
+	}
 	if cfg.P2PAdvertise != "" {
 		node.AllowedHosts = append(node.AllowedHosts, cfg.P2PAdvertise)
 	}
@@ -469,9 +474,19 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
 		if node.ValidatorKey != nil {
 			peer.SetValidatorKey(node.ValidatorKey)
-			if cfg.DataDir != "" {
-				if err := peer.SetSignStatePath(filepath.Join(cfg.DataDir, "priv_validator_state.json")); err != nil {
-					return nil, fmt.Errorf("node: init validator sign state WAL: %w", err)
+			walPath := filepath.Join(cfg.DataDir, "priv_validator_state.json")
+			if err := peer.SetSignStatePath(walPath); err != nil {
+				if errors.Is(err, p2p.ErrSignStateMissing) && cfg.InitValidatorSignState {
+					skipH := cfg.SkipValidatorHeight
+					if skipH == 0 && node.Chain.Height() > 0 {
+						// P0 #2: explicit init on a live chain skips the current in-progress height (tip+1).
+						skipH = node.Chain.Height() + 1
+					}
+					if ierr := peer.InitSignStatePath(walPath, skipH); ierr != nil {
+						return nil, fmt.Errorf("node: init validator sign state WAL: %w", ierr)
+					}
+				} else {
+					return nil, fmt.Errorf("node: load validator sign state WAL: %w", err)
 				}
 			}
 		}

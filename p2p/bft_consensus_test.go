@@ -3,6 +3,7 @@ package p2p
 import (
 	"fmt"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -64,6 +65,9 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 		n.BuildExamPayload = examBuilder
 		n.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		n.SetValidatorKey(kps[i]) // Strictly isolated single validator key per node!
+		if err := n.InitSignStatePath(filepath.Join(t.TempDir(), "priv_validator_state.json"), 0); err != nil {
+			t.Fatal(err)
+		}
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatalf("start node %d: %v", i, err)
 		}
@@ -263,6 +267,9 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 		n.BuildExamPayload = vcExamBuilder
 		n.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		n.SetValidatorKey(kps[i])
+		if err := n.InitSignStatePath(filepath.Join(t.TempDir(), "priv_validator_state.json"), 0); err != nil {
+			t.Fatal(err)
+		}
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +349,7 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	if err := completeClientHello(conn, "byzantine-vc-attacker"); err != nil {
 		t.Fatalf("attacker hello: %v", err)
 	}
-	badVCSig, _ := ledger.SignViewChange(outsiderKP, 1, 1)
+	badVCSig, _ := ledger.SignViewChange(outsiderKP, genHash, 1, 1)
 	_ = writeFrame(conn, MsgViewChange, ViewChangeMsg{
 		Height:    1,
 		NewRound:  1,
@@ -433,6 +440,9 @@ func TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds(t *testing.T) {
 		pn := NewPeerNode("l1-val-"+string(rune('A'+i)), ch)
 		pn.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
 		pn.SetValidatorKey(vals[i])
+		if err := pn.InitSignStatePath(filepath.Join(t.TempDir(), "priv_validator_state.json"), 0); err != nil {
+			t.Fatal(err)
+		}
 		pn.BuildExamPayload = func(epoch uint64, hCommitTs int64, futureBH ncrypto.Hash) (*ledger.BlockExamPayload, error) {
 			b := makeTestRealityBundle(t, epoch, futureBH, salts[idx])
 			return ledger.ExamPayloadFromExams("l1-"+salts[idx], b.CanaryExam, b.FullExam), nil

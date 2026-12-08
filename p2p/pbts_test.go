@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"errors"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,6 +72,9 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		}
 		pn := NewPeerNode("pbts-"+string(rune('0'+i)), ch)
 		pn.SetValidatorKey(kp)
+		if err := pn.InitSignStatePath(filepath.Join(t.TempDir(), "priv_validator_state.json"), 0); err != nil {
+			t.Fatal(err)
+		}
 		pn.NowFunc = clockFn
 		pn.PBTSPrecision = DefaultPBTSPrecision
 		pn.PBTSMsgDelay = DefaultPBTSMsgDelay

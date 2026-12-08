@@ -13,10 +13,25 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 )
 
-// ErrDoubleSignPrevented is returned when a validator attempts to sign a
-// conflicting block hash at an already-signed (Height, Round, Step) or
-// regress below its persisted high-water mark (Tendermint priv_validator_state).
-var ErrDoubleSignPrevented = errors.New("p2p: double-sign prevented by persisted priv_validator_state")
+var (
+	// ErrDoubleSignPrevented is returned when a validator attempts to sign a
+	// conflicting block hash at the same height (any round in v7) or regress
+	// below its persisted high-water mark (Tendermint priv_validator_state).
+	ErrDoubleSignPrevented = errors.New("p2p: double-sign prevented by persisted priv_validator_state")
+
+	// ErrSignStateMissing is returned when priv_validator_state.json does not
+	// exist. A validator MUST NOT silently start from height 0 without an
+	// explicit operator init (P0 #2).
+	ErrSignStateMissing = errors.New("p2p: priv_validator_state.json missing (run explicit init-validator-state before starting validator)")
+
+	// ErrSignStateAlreadyExists is returned when InitSignStateStore is invoked
+	// on an existing WAL file, preventing accidental watermark reset.
+	ErrSignStateAlreadyExists = errors.New("p2p: priv_validator_state.json already exists")
+
+	// ErrSignStateRequired is returned when a validator attempts to sign a BFT
+	// vote without a persisted WAL (e.g., empty DataDir).
+	ErrSignStateRequired = errors.New("p2p: refusing to sign BFT vote without persisted priv_validator_state WAL (non-empty DataDir required)")
+)
 
 // ValidatorSignState is the on-disk JSON schema for crash-safe anti-equivocation
 // state (modeled after Tendermint/CometBFT priv_validator_state.json).
@@ -26,6 +41,7 @@ type ValidatorSignState struct {
 	LastRound      uint32          `json:"last_round"`
 	LastStep       ledger.VoteType `json:"last_step"`
 	LastBlockHash  string          `json:"last_block_hash,omitempty"`
+	SkippedHeight  bool            `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
 }
 
 // SignStateStore persists the validator's last signed (Height, Round, Step, BlockHash)
@@ -38,29 +54,29 @@ type SignStateStore struct {
 	state       ValidatorSignState
 }
 
-// OpenSignStateStore loads an existing priv_validator_state.json or initializes
-// a fresh state file bound to genesisHash.
+// OpenSignStateStore strictly loads an existing priv_validator_state.json bound
+// to genesisHash. If the WAL file is missing, it returns ErrSignStateMissing
+// instead of silently resetting to height 0 (P0 #2).
 func OpenSignStateStore(path string, genesisHash ncrypto.Hash) (*SignStateStore, error) {
 	if path == "" {
-		return nil, errors.New("p2p: empty sign state path")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("p2p: mkdir sign state dir: %w", err)
-	}
-	st := ValidatorSignState{
-		GenesisHashHex: genesisHash.Hex(),
+		return nil, ErrSignStateRequired
 	}
 	raw, err := os.ReadFile(path)
-	if err == nil && len(raw) > 0 {
-		if err := json.Unmarshal(raw, &st); err != nil {
-			return nil, fmt.Errorf("p2p: parse sign state %s: %w", path, err)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %s", ErrSignStateMissing, path)
 		}
-		if st.GenesisHashHex != "" && st.GenesisHashHex != genesisHash.Hex() {
-			return nil, fmt.Errorf("p2p: sign state %s genesis %s != chain genesis %s", path, st.GenesisHashHex, genesisHash.Hex())
-		}
-		st.GenesisHashHex = genesisHash.Hex()
-	} else if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("p2p: read sign state %s: %w", path, err)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("%w: empty sign state file %s", ErrSignStateMissing, path)
+	}
+	var st ValidatorSignState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return nil, fmt.Errorf("p2p: parse sign state %s: %w", path, err)
+	}
+	if st.GenesisHashHex == "" || st.GenesisHashHex != genesisHash.Hex() {
+		return nil, fmt.Errorf("p2p: sign state %s genesis %q != chain genesis %s", path, st.GenesisHashHex, genesisHash.Hex())
 	}
 	return &SignStateStore{
 		path:        path,
@@ -69,12 +85,64 @@ func OpenSignStateStore(path string, genesisHash ncrypto.Hash) (*SignStateStore,
 	}, nil
 }
 
+// InitSignStateStore explicitly creates and fsyncs a new priv_validator_state.json
+// bound to genesisHash. It refuses to overwrite an existing WAL file.
+//
+// When skipThroughHeight > 0 (required when recovering a validator on a live
+// chain whose tip is H, passing skipThroughHeight = H + 1), the WAL marks
+// LastHeight = skipThroughHeight with SkippedHeight = true so the validator
+// refuses to sign the in-progress height and resumes safely at skipThroughHeight + 1.
+// Pass skipThroughHeight = 0 only for brand-new genesis initialization (tip == 0).
+func InitSignStateStore(path string, genesisHash ncrypto.Hash, skipThroughHeight uint64) (*SignStateStore, error) {
+	if path == "" {
+		return nil, ErrSignStateRequired
+	}
+	if _, err := os.Stat(path); err == nil {
+		return nil, fmt.Errorf("%w: %s", ErrSignStateAlreadyExists, path)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("p2p: stat sign state %s: %w", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("p2p: mkdir sign state dir: %w", err)
+	}
+	st := ValidatorSignState{
+		GenesisHashHex: genesisHash.Hex(),
+		LastHeight:     skipThroughHeight,
+		SkippedHeight:  skipThroughHeight > 0,
+	}
+	if skipThroughHeight > 0 {
+		st.LastRound = ^uint32(0)
+		st.LastStep = ledger.VoteTypeCommit
+	}
+	if err := atomicWriteSyncJSON(path, st); err != nil {
+		return nil, fmt.Errorf("p2p: fsync init sign state %s: %w", path, err)
+	}
+	return &SignStateStore{
+		path:        path,
+		genesisHash: genesisHash,
+		state:       st,
+	}, nil
+}
+
+// State returns a snapshot of the persisted ValidatorSignState.
+func (s *SignStateStore) State() ValidatorSignState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
 // CheckAndPersistVote checks whether signing (height, round, step, blockHash)
-// would violate anti-equivocation monotonicity, and if safe, fsyncs the new
+// is safe under v7 anti-equivocation rules, and if safe, fsyncs the new
 // high-water mark to disk BEFORE returning nil so the caller may sign.
 //
-// Re-signing the exact same (height, round, step, blockHash) is idempotent.
+// v7 hard invariant (P0 #2): because v7 has no Proof-of-Lock (POL), at any
+// given height a validator is permitted to sign AT MOST ONE non-empty BlockHash
+// across ALL rounds. Signing a conflicting BlockHash at a higher round for the
+// same height is refused with ErrDoubleSignPrevented.
 func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step ledger.VoteType, blockHash ncrypto.Hash) error {
+	if s == nil {
+		return ErrSignStateRequired
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -85,6 +153,15 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 	case height < cur.LastHeight:
 		return fmt.Errorf("%w: height %d < last_height %d", ErrDoubleSignPrevented, height, cur.LastHeight)
 	case height == cur.LastHeight:
+		if cur.SkippedHeight {
+			return fmt.Errorf("%w: height %d was explicitly skipped by init-validator-state; wait for height %d",
+				ErrDoubleSignPrevented, height, cur.LastHeight+1)
+		}
+		// v7 rule: at the same height, ANY round, only ONE BlockHash is allowed.
+		if cur.LastBlockHash != "" && cur.LastBlockHash != hashHex {
+			return fmt.Errorf("%w: conflicting block hash at height %d (prev round %d hash %s, refused round %d hash %s)",
+				ErrDoubleSignPrevented, height, cur.LastRound, cur.LastBlockHash, round, hashHex)
+		}
 		if round < cur.LastRound {
 			return fmt.Errorf("%w: (h=%d, r=%d) < last_round %d", ErrDoubleSignPrevented, height, round, cur.LastRound)
 		}
@@ -92,12 +169,8 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 			if step < cur.LastStep {
 				return fmt.Errorf("%w: (h=%d, r=%d, step=%d) < last_step %d", ErrDoubleSignPrevented, height, round, step, cur.LastStep)
 			}
-			if step == cur.LastStep {
-				if cur.LastBlockHash == hashHex {
-					return nil // idempotent re-sign of exact same block
-				}
-				return fmt.Errorf("%w: conflicting block hash at (h=%d, r=%d, step=%d): already signed %s, refusing %s",
-					ErrDoubleSignPrevented, height, round, step, cur.LastBlockHash, hashHex)
+			if step == cur.LastStep && cur.LastBlockHash == hashHex {
+				return nil // idempotent re-sign of exact same (h, r, step, hash)
 			}
 		}
 	}
@@ -108,6 +181,7 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 		LastRound:      round,
 		LastStep:       step,
 		LastBlockHash:  hashHex,
+		SkippedHeight:  false,
 	}
 	if err := atomicWriteSyncJSON(s.path, next); err != nil {
 		return fmt.Errorf("p2p: fsync sign state %s: %w", s.path, err)

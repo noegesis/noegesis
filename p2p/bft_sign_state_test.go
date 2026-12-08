@@ -24,9 +24,17 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	hashB := ncrypto.DomainHash("test/wal", []byte("block-5-B"))
 	hashC := ncrypto.DomainHash("test/wal", []byte("block-6-C"))
 
-	st1, err := OpenSignStateStore(walPath, genesisA)
+	// 0. Missing WAL MUST fail OpenSignStateStore with ErrSignStateMissing (never silently init from 0).
+	if _, err := OpenSignStateStore(walPath, genesisA); !errors.Is(err, ErrSignStateMissing) {
+		t.Fatalf("expected ErrSignStateMissing for absent WAL, got %v", err)
+	}
+	// Explicit init at genesis (skipThroughHeight = 0) creates fsynced WAL; second init refuses overwrite.
+	st1, err := InitSignStateStore(walPath, genesisA, 0)
 	if err != nil {
-		t.Fatalf("OpenSignStateStore: %v", err)
+		t.Fatalf("InitSignStateStore: %v", err)
+	}
+	if _, err := InitSignStateStore(walPath, genesisA, 0); !errors.Is(err, ErrSignStateAlreadyExists) {
+		t.Fatalf("expected ErrSignStateAlreadyExists on duplicate init, got %v", err)
 	}
 	if err := st1.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); err != nil {
 		t.Fatalf("initial persist failed: %v", err)
@@ -53,9 +61,13 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); err != nil {
 		t.Fatalf("idempotent re-sign must succeed, got %v", err)
 	}
-	// 4. Advancing round at same height succeeds and updates persisted state.
-	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashB); err != nil {
-		t.Fatalf("advancing round must succeed, got %v", err)
+	// 4. P0 #2 (v7): conflicting BlockHash at a HIGHER round for the SAME height MUST be refused!
+	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashB); !errors.Is(err, ErrDoubleSignPrevented) {
+		t.Fatalf("v7 WAL must refuse conflicting BlockHash at same height higher round, got %v", err)
+	}
+	// Same BlockHash at a higher round for the same height is allowed (re-proposing identical locked block).
+	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashA); err != nil {
+		t.Fatalf("same BlockHash at higher round should succeed, got %v", err)
 	}
 	// 5. Advancing height succeeds.
 	if err := st2.CheckAndPersistVote(6, 0, ledger.VoteTypeCommit, hashC); err != nil {
@@ -64,6 +76,19 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	// 6. Reopening the same WAL on a different chain genesis MUST fail.
 	if _, err := OpenSignStateStore(walPath, genesisB); err == nil {
 		t.Fatalf("expected error opening WAL with mismatched genesis hash")
+	}
+
+	// 7. P0 #2: Explicit init with skipThroughHeight=10 refuses height 10 and allows height 11.
+	skipPath := filepath.Join(t.TempDir(), "priv_validator_state.json")
+	stSkip, err := InitSignStateStore(skipPath, genesisA, 10)
+	if err != nil {
+		t.Fatalf("InitSignStateStore(skip=10): %v", err)
+	}
+	if err := stSkip.CheckAndPersistVote(10, 0, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
+		t.Fatalf("skipped height 10 must be refused after init, got %v", err)
+	}
+	if err := stSkip.CheckAndPersistVote(11, 0, ledger.VoteTypeCommit, hashC); err != nil {
+		t.Fatalf("height 11 after skipped height 10 must succeed, got %v", err)
 	}
 }
 
@@ -128,12 +153,21 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 	voterWAL := filepath.Join(walDir, "voter_priv_validator_state.json")
 	fixedNow := func() time.Time { return time.Unix(1770000002, 0) }
 
-	// Step 1: First run — proposer signs candA (times out waiting for quorum, simulating crash before commit)
-	// and voter signs candA via handleProposal.
+	// Step 0 (P0 #2): A PeerNode with NO WAL (signState == nil / empty DataDir) MUST refuse to sign!
+	noWALNode := NewPeerNode("no-wal-proposer", makeChain())
+	defer noWALNode.Close()
+	noWALNode.NowFunc = fixedNow
+	noWALNode.SetValidatorKey(propKP)
+	if _, err := noWALNode.ProposeBFTBlockOverP2PForRound(0, 1770000001, 50*time.Millisecond); !errors.Is(err, ErrSignStateRequired) {
+		t.Fatalf("proposer without WAL must fail with ErrSignStateRequired, got %v", err)
+	}
+
+	// Step 1: First run — explicitly initialize WALs at genesis (skip=0); proposer signs candA
+	// (times out waiting for quorum, simulating crash before commit) and voter signs candA via handleProposal.
 	propNode1 := NewPeerNode("prop-run1", makeChain())
 	propNode1.NowFunc = fixedNow
 	propNode1.SetValidatorKey(propKP)
-	if err := propNode1.SetSignStatePath(propWAL); err != nil {
+	if err := propNode1.InitSignStatePath(propWAL, 0); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = propNode1.ProposeBFTBlockOverP2PForRound(0, 1770000001, 50*time.Millisecond)
@@ -142,7 +176,7 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 	voterNode1 := NewPeerNode("voter-run1", makeChain())
 	voterNode1.NowFunc = fixedNow
 	voterNode1.SetValidatorKey(voterKP)
-	if err := voterNode1.SetSignStatePath(voterWAL); err != nil {
+	if err := voterNode1.InitSignStatePath(voterWAL, 0); err != nil {
 		t.Fatal(err)
 	}
 	wbA, err := toWireBlock(candA)

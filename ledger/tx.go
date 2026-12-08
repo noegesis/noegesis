@@ -102,11 +102,13 @@ var (
 const EquivocationReporterBps uint64 = 1_000
 
 // EquivocationEvidence proves that a validator signed two conflicting BFT votes
-// at the same (GenesisHash, Height, Round, VoteType) (Phase A8 / SPEC-003 §3.6).
+// with distinct BlockHashes at the same (GenesisHash, Height) — across either
+// the same round or different rounds in v7 (Phase A8 / P0 #2 / SPEC-003 §3.6).
 type EquivocationEvidence struct {
 	GenesisHash    ncrypto.Hash
 	Height         uint64
-	Round          uint32
+	Round          uint32 // Round of VoteA (kept as Round for wire compatibility; RoundB defaults to Round when 0 unless RoundBSet)
+	RoundB         uint32 // Round of VoteB (may equal Round or differ for v7 cross-round equivocation)
 	VoteType       VoteType
 	BlockHashA     ncrypto.Hash
 	BlockHashB     ncrypto.Hash
@@ -206,14 +208,17 @@ func (tx *Tx) payloadHash() ncrypto.Hash {
 			return ncrypto.Hash{}
 		}
 		var hBuf [8]byte
-		var rBuf [4]byte
+		var rABuf [4]byte
+		var rBBuf [4]byte
 		binary.BigEndian.PutUint64(hBuf[:], tx.Evidence.Height)
-		binary.BigEndian.PutUint32(rBuf[:], tx.Evidence.Round)
+		binary.BigEndian.PutUint32(rABuf[:], tx.Evidence.Round)
+		binary.BigEndian.PutUint32(rBBuf[:], tx.Evidence.RoundB)
 		return ncrypto.DomainHashFields(
 			"noegesis/v0/tx-equivocation-evidence",
 			tx.Evidence.GenesisHash[:],
 			hBuf[:],
-			rBuf[:],
+			rABuf[:],
+			rBBuf[:],
 			[]byte{byte(tx.Evidence.VoteType)},
 			tx.Evidence.VoteA.ValidatorAddr[:],
 			tx.Evidence.BlockHashA[:],
@@ -407,8 +412,15 @@ func VerifyTx(tx *Tx) error {
 		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashA), ev.VoteA.Signature); err != nil {
 			return fmt.Errorf("%w: vote A signature invalid: %v", ErrInvalidEvidence, err)
 		}
-		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashB), ev.VoteB.Signature); err != nil {
-			return fmt.Errorf("%w: vote B signature invalid: %v", ErrInvalidEvidence, err)
+		// P0 #2 (v7): any two distinct BlockHashes signed by the same validator at the
+		// same (GenesisHash, Height) — whether same round (RoundB == Round) or across
+		// rounds (RoundB != Round) — constitute slashable equivocation evidence.
+		roundB := ev.RoundB
+		if err := ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, roundB, ev.VoteType, ev.BlockHashB), ev.VoteB.Signature); err != nil {
+			// Backward-compatible fallback only when RoundB was omitted (0) and both votes share Round > 0.
+			if roundB != 0 || ev.Round == 0 || ncrypto.Verify(ev.OffenderPubKey, ContextBFTCommit, bftVoteSignBytes(ev.GenesisHash, ev.Height, ev.Round, ev.VoteType, ev.BlockHashB), ev.VoteB.Signature) != nil {
+				return fmt.Errorf("%w: vote B signature invalid: %v", ErrInvalidEvidence, err)
+			}
 		}
 	default:
 		return fmt.Errorf("%w: unknown tx type 0x%02x", ErrInvalidTxPayload, uint8(tx.Type))

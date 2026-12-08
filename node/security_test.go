@@ -398,6 +398,7 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning(t *testing.T) {
 	dn, err := NewDevnetNodeWithConfig(Config{
 		Network:       NetworkDevnet,
+		DataDir:       t.TempDir(),
 		ValidatorSeed: "prov-consensus-key-must-never-sign-http",
 	})
 	if err != nil {
