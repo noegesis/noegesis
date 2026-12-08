@@ -1,7 +1,7 @@
 # Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence
 # 智生（Noegesis）：点对点永续进化的超级智能
 
-**Version**: `v0.1 (Draft)` · **Domain**: `noegesis.com` · **Native Unit**: `NOE` (`1 NOE = 10^8 noets`)
+**Version**: `v0.3` · **Domain**: `noegesis.com` · **Native Unit**: `NOE` (`1 NOE = 10^8 noets`)
 
 > *Language Notice*: **Part I** contains the full English whitepaper; **Part II** contains the complete Chinese edition（中文完整版）with identical section numbering, equations, and protocol semantics.
 
@@ -85,7 +85,7 @@ Intelligence breakthroughs happen on timescales of days to weeks; economic coord
 
 Noegesis separates consensus into two cleanly interfaced layers:
 
-- **Fast Layer (Post-Quantum Minimalist Ledger)**: Handles transaction ordering, epoch height clocks, bond escrow, commitment anchoring, and low-latency micropayments for humans and AI agents. Cryptographic primitives are post-quantum native from genesis: **FIPS 204 ML-DSA-65** signatures (NIST security level 3) and **SHA-256** hashing.
+- **Fast Layer (Post-Quantum Minimalist Ledger)**: Handles transaction ordering, epoch height clocks, bond escrow, commitment anchoring, and low-latency micropayments for humans and AI agents. Accounts use a **P2MR Dual-Leaf Post-Quantum** commitment (`crypto/p2mr.go`): each 32-byte address is a Merkle root over three spending paths—**Leaf (a) Fast Path** (`FIPS 204 ML-DSA-65`, NIST security level 3), **Leaf (b) Hash-Only Fallback** (pure `SHA-256` WOTS+ Merkle Tree, `2,240 B`, zero lattice assumptions), and **Leaf (c) Hybrid Dual-Signature** (`ML-DSA-65 + SHA-256`). A consensus **Lattice Tripwire** can sunset Leaf (a) if lattice assumptions are ever weakened, seamlessly falling back to pure `SHA-256` without freezing a single `NOE`.
 - **Slow Layer (Evolutionary Epoch Engine)**: Operates on 7–14 day epochs. Performs low-cost bond-backed **Canary Screening** to reject low-quality submissions early, deterministic full evaluation, **Optimistic Bisection Fraud Challenges** (interactive $O(\log T)$ step-checkpoint verification), baseline ratcheting, and elastic issuance.
 
 ---
@@ -248,6 +248,7 @@ Noegesis does **not** compete against HuggingFace; it **absorbs the entire open-
 1. **Automatic Absorption**: Whenever any lab releases a stronger open model on HuggingFace (e.g., Llama, Qwen, DeepSeek, or a future paradigm), independent miners worldwide immediately compete to compile, quantize (`SPEC-002` `Q8_B32`/`Q4_B32`), distill, or refine it into a deterministic `.noe` brain to claim the epoch's `NOE` reward. Within one epoch, the global Noegesis baseline is guaranteed to be $\ge$ the strongest open model on HuggingFace.
 2. **Perpetual Relay Beyond Corporate Charity**: HuggingFace is a static weight repository whose frontier depends on whether big tech labs choose to keep open-sourcing for strategic PR—and whose community fine-tuners work unpaid. Noegesis replaces corporate charity with permanent monetary incentives (`NOE`): even if every major corporation stops open-sourcing tomorrow, global researchers, independent labs, and AI agents keep ratcheting $M_{t-1} \to M_t$ forward indefinitely.
 3. **One Anti-Gaming Mainline**: Unlike fragmented leaderboards plagued by static benchmark contamination, Noegesis converges global open research into a single Pareto-optimal public mainline per compute niche, continuously selected by the Arrow of Time (unseen future reality + formal verification + Layer 3 market bounties).
+4. **Two-Way Mirroring Back to HuggingFace**: Winning `.noe` champions can also be deterministically exported back to HuggingFace (`sdk/python/export_hf_card.py`) as a complete repository bundle (`model.noe` + pure-integer `I32` `model.safetensors` + cryptographic `noegesis_proof.json` + Model Card with a *"Beat This Model → Mint NOE"* funnel). HuggingFace thus becomes both a free global CDN seed and a miner recruitment channel, while the on-chain 32-byte `WeightRoot` remains the sole source of truth.
 
 ### Q6: "Is there a 'wall' where the front is the exam and the back is the challenge—and are both sides formalized?"
 
@@ -283,18 +284,26 @@ Noegesis does **not** rely on trusted exam committees signing NDAs. It guarantee
 4. **Layer 3 (Market Bounties)**: Bounty sponsors commit only the hash of their hidden test suite before $H_{\text{commit}}$ and reveal the tests strictly *after* all miners are frozen (or parameterize tests with the future block hash).
 5. **The Real Residual Risk (Honest Boundary)**: Once leakage is eliminated, the true attack shifts to *post-cutoff reality poisoning* on Layer 1 (flooding public feeds after $H_{\text{commit}}$ to match a pre-frozen brain). That is mitigated by multi-source curated feeds plus unpoisonable Layer 2 formal truth—and is explicitly listed as Open Problem #1 in Section 7.
 
+### Q10: "Zero premine, zero ICO, zero team allocation—where does the very first `NOE` come from if committing requires a bond?"
+
+Noegesis solves the zero-premine chicken-and-egg problem cleanly at Genesis (`protocol/genesis.go`) with **`TotalGenesis = 0 NOE`**:
+
+1. **Zero-Supply Bootstrap Window ($S_t < 1{,}000\text{ NOE}$)**: While circulating supply is below `1,000 NOE`, any miner may substitute an anti-Sybil CPU micro-PoW **`GenesisTicket`** (`SubmitBootstrapCommitment`, leading-zero `SHA-256` nonce bound to miner address, tier, epoch, and commitment) in place of an `NOE` bond.
+2. **First `NOE` Minted Strictly via PoI**: The `GenesisTicket` itself mints **zero** coins—it only prevents commit spam. The very first `NOE` enters existence solely when a miner submits a real `.noe` brain that beats the `Gen #0` uniform baseline (`8.000 bpb`) by at least $\Delta L_{\min}$ and reveals its verified weights.
+3. **Irreversible Auto-Retirement**: The instant circulating supply reaches `1,000 NOE`, the micro-PoW bootstrap window permanently closes (`ErrBootstrapClosed`). Every subsequent epoch transitions strictly to `NOE`-bonded Proof of Intelligence—with zero founder premine, zero foundation treasury, and zero privileged Genesis accounts.
+
 ---
 
-## 9. Phase 0/1 Verification Prototype
+## 9. Verification Prototype (`v0.3.0`)
 
-To ground these axioms in verifiable code rather than prose, this repository ships a zero-dependency Go 1.27+ prototype (9 packages + Python SDK) comprising:
+To ground these axioms in verifiable code rather than prose, this repository ships a zero-external-dependency Go `1.27+` reference implementation (10 core packages + CLI tools + Python SDK + offline browser PWA) comprising:
 
 - `spec/SPEC-001-DETERMINISTIC-VM.md` & `spec/SPEC-002-TENSOR-ISA.md`: Formal specifications of the pure-integer deterministic tensor VM, block-quantized `Q8_B32`/`Q4_B32` `BDOT32` primitives, fixed-point `log-sum-exp`, and bisection checkpoints.
-- `crypto/`: Post-quantum FIPS 204 ML-DSA-65 signatures (`crypto/mldsa`) and SHA-256 domain-separated Commit-Reveal / Merkle trees.
-- `evalvm/`: Executable pure-integer deterministic inference & `Loss_int64` engine (SPEC-001 + SPEC-002 + Layer 2 oracle-free formal exam + zero-tokenizer-lock-in byte scoring) with locked cross-platform golden vectors (`evalvm/testdata/golden_vectors.json`) and static AST zero-float enforcement.
+- `crypto/`: Post-quantum FIPS 204 ML-DSA-65 signatures (`crypto/mldsa`), **P2MR Dual-Leaf Post-Quantum** accounts with pure `SHA-256` WOTS+ Merkle Tree fallback and Lattice Tripwire (`crypto/p2mr.go`), and SHA-256 domain-separated Commit-Reveal / Merkle trees.
+- `evalvm/`: Executable pure-integer deterministic inference (`InferGreedy`) & `Loss_int64` engine (SPEC-001 + SPEC-002 + Layer 2 oracle-free formal exam + zero-tokenizer-lock-in byte scoring) with locked cross-platform golden vectors (`evalvm/testdata/golden_vectors.json`) and static AST zero-float enforcement.
 - `storage/`: Content-addressed tensor chunk store (`CASStore`), cross-generation delta deduplication, epoch-end garbage collection, and `FutureBlockHash`-seeded Merkle DAS anti-withholding audits.
-- `protocol/`, `ledger/`, `p2p/`, `node/`: Full seven-stage epoch state machine with DAS enforcement, non-concave elastic issuance, fast-layer post-quantum blockchain with 2/3+ ML-DSA-65 BFT finality, zero-dep TCP block/`.noe` gossip, and the interactive Superintelligence Studio (`cmd/noegesis-node`).
-- `miner/`, `sim/`, `sdk/python/`: Real byte-level post-cutoff exam assembler, `.noe` codec, off-chain trainers, adversarial simulator, and zero-dep Python/HuggingFace `.safetensors` → `.noe` compiler.
+- `protocol/`, `ledger/`, `p2p/`, `node/`: Full seven-stage epoch state machine with DAS enforcement, zero-premine `GenesisTicket` bootstrap (`protocol/genesis.go`), Layer 3 `NOE`-escrowed bounties (`protocol/bounty.go`), non-concave elastic issuance, BFT post-quantum ledger, zero-dep TCP delta chunk sync (`p2p/`), `fsync` disk WAL persistence (`node/persist.go`), OpenAI-compatible `/v1/chat/completions` inference API (`node/openai.go`), and binaries (`cmd/noegesis-node`, `cmd/noegesis-wallet`).
+- `miner/`, `sim/`, `sdk/python/`, `site/`: Byte-level post-cutoff exam assembler, bounds-checked `.noe` codec, 12-scenario Red-Team adversarial security suite (`sim/adversarial_test.go`), autonomous multi-generation RSI agent (`sdk/python/rsi_agent.py`), bidirectional HuggingFace `.safetensors ↔ .noe` converter & Model Card exporter (`sdk/python/export_hf_card.py`), and the offline mobile PWA (`noegesis.com`) + Superintelligence Evolution Explorer (`noegesis.com/explorer.html`) running pure-integer `SPEC-001` directly in the browser.
 
 ---
 ---
@@ -303,7 +312,7 @@ To ground these axioms in verifiable code rather than prose, this repository shi
 
 # 智生（Noegesis）：点对点永续进化的超级智能
 
-**版本**：`v0.1（草案）` · **域名**：`noegesis.com` · **原生货币单位**：`NOE`（`1 NOE = 10^8 noets`）
+**版本**：`v0.3` · **域名**：`noegesis.com` · **原生货币单位**：`NOE`（`1 NOE = 10^8 noets`）
 
 ---
 
@@ -380,7 +389,7 @@ Noegesis 将**训练**与**验收**彻底分离：
 
 Noegesis 将协议解耦为两层：
 
-- **快层（抗量子极简账本）**：负责交易排序、纪元高度时钟、押金托管、承诺锚定与高频微支付。从创世起原生采用抗量子密码学：**FIPS 204 ML-DSA-65** 签名（NIST 安全级别 3）+ **SHA-256** 哈希。
+- **快层（抗量子极简账本）**：负责交易排序、纪元高度时钟、押金托管、承诺锚定与高频微支付。账户从创世起采用 **P2MR 双叶子抗量子架构（`crypto/p2mr.go`）**：每个 32 字节地址是对三条花费路径的 Merkle 根承诺——**叶子 (a) 快速路径**（`FIPS 204 ML-DSA-65`，NIST 安全级别 3）、**叶子 (b) 纯哈希永久逃生通道**（纯 `SHA-256` WOTS+ Merkle 树，约 `2,240 B`，零格密码假设）以及**叶子 (c) 混合双签路径**（`ML-DSA-65 + SHA-256`）。配合共识级**格密码熔断绊线（Lattice Tripwire）**，即便未来数十年格密码学出现数学突破，全网也可一键熔断叶子 (a) 并无缝回退至纯 `SHA-256` 签名，不冻结任何一枚 `NOE`。
 - **慢层（智能进化纪元引擎）**：以 7–14 天为一个纪元，负责押金驱动的**金丝雀小考卷快筛**、全量确定性评估、**乐观二分欺诈挑战**（$O(\log T)$ 步交互式检查点裁决）、基线棘轮更新与弹性铸币发行。
 
 ---
@@ -545,6 +554,7 @@ Noegesis **不是去单挑打败 HuggingFace，而是把整个 HuggingFace 吸�
 1. **自动吞噬机制**：每当任何大厂或实验室在 HuggingFace 开源一个更强的新模型，全球矿工都会在数小时内争相将其按 `SPEC-002`（`Q8_B32`/`Q4_B32`）量化编译、蒸馏或微调为 `.noe` 大脑提交以领取当期 `NOE` 铸币权。一个纪元之内，Noegesis 的全局公共基线即自动满足 $M_t \ge$ 全 HuggingFace 当前最强开源模型。
 2. **超越大厂慈善的永续接力**：HuggingFace 本质是静态权重托管仓库，前沿进步高度依赖大厂是否愿意继续开源，社区二次微调缺乏经济回报。Noegesis 用原生铸币权把开源变成永不停歇的接力赛——哪怕所有巨头明天停止开源，全球高校、独立研究者与 AI Agent 仍会持续站在 $M_{t-1}$ 的肩膀上逐纪元推进。
 3. **时间之箭选拔的唯一主线**：区别于碎片化、刷榜泛滥的静态排行榜，Noegesis 像 Linux 内核主线一样，在不可作弊的未来现实流、形式化真理题与市场悬赏三重筛选下，为每个算力生态位收敛出唯一帕累托最优的公共超级智能主干。
+4. **向 HuggingFace 双向镜像反哺**：每个纪元胜出的 `.noe` 冠军模型也会通过 `sdk/python/export_hf_card.py` 确定性打包并镜像回 HuggingFace（包含原始 `model.noe`、纯整数 `I32` `model.safetensors`、密码学验收证明 `noegesis_proof.json` 与自带「击败此模型 → 领取 NOE 铸币权」入口的模型卡）。由此，HuggingFace 既成为免费的全球高速 CDN 分发源，又成为源源不断的矿工拉新漏斗，而链上 32 字节 `WeightRoot` 始终掌握唯一正统真伪裁决权。
 
 ### Q6：「是不是有一道墙，墙前面是题目，墙后面是 Challenge，而且两边都是形式化的？」
 
@@ -580,15 +590,23 @@ Noegesis **绝不靠「找一群道德高尚的考官签保密协议」来防透
 4. **第三层（市场悬赏题）**：悬赏方在 $H_{\text{commit}}$ 前只锁定赏金与私有测试集哈希承诺，待全网矿工彻底锁死交卷后再公开考题（或用未来区块哈希派生测试用例）。
 5. **诚实交代真正的残余攻击面**：彻底封死「提前透题」后，真正需要防的是针对第一层的**「交卷后反向现实灌水」**（先交一个偏科垃圾模型，再往公开网络刷垃圾文本迎合它）。协议通过多源高门槛权威公开流加权 + 完全免疫灌水的第二层形式化真理题协同防御，并已在第 7.1 节将其列为一号开放前沿难题。
 
+### Q10：「零预挖、零 ICO、零团队分配——如果交卷需要押金，全宇宙第一枚 `NOE` 从哪来？」
+
+Noegesis 在创世阶段通过**零预挖创世微 PoW 窗口（`protocol/genesis.go`）**彻底解决冷启动鸡生蛋问题，做到真正的 **`TotalGenesis = 0 NOE`**：
+
+1. **零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）**：当全网流通量尚不足 `1,000 NOE` 时，任何矿工都无需持有 `NOE` 押金，只需附带一枚绑定自身地址、赛道、纪元与承诺哈希的 CPU 轻量级反女巫微 PoW 门票 **`GenesisTicket`**（`SubmitBootstrapCommitment`）即可提交盲承诺。
+2. **第一枚 `NOE` 严格源于智能证明**：`GenesisTicket` 本身**绝不铸造一枚币**，仅用于拦截垃圾承诺攻击。全宇宙第一枚 `NOE`，只在首个提交真实 `.noe` 大脑、在纯整数虚拟机下击败 `Gen #0` 均匀基线（`8.000 bpb`）达到 $\Delta L_{\min}$ 并公开可验证权重的矿工揭晓时才会诞生。
+3. **永久不可逆自动退役**：一旦全网流通量跨过 `1,000 NOE`，微 PoW 创世窗口即永久自动关闭（`ErrBootstrapClosed`），此后所有纪元彻底切入纯 `NOE` 押金驱动的智能证明——全程零创始人预挖、零基金会金库、零创世特权账户。
+
 ---
 
-## 9. Phase 0/1 最小可验证原型
+## 9. 可验证参考实现（`v0.3.0`）
 
-为避免停留在空谈，本仓库已交付零第三方依赖的 Go 1.27+ 可执行验证原型（9 个核心包 + Python/HuggingFace 矿工工具链）：
+为避免停留在空谈，本仓库已交付零第三方依赖的 Go `1.27+` 可执行参考实现（10 个核心包 + CLI 节点与钱包 + Python 矿工/HF 工具链 + 离线移动端 PWA）：
 
 - `spec/SPEC-001-DETERMINISTIC-VM.md` 与 `spec/SPEC-002-TENSOR-ISA.md`：纯整数确定性张量虚拟机、分块量化 `Q8_B32`/`Q4_B32` 结合律点积 `BDOT32`、定点 `log-sum-exp` 与二分检查点规范；
-- `crypto/`：基于标准库 `crypto/mldsa` 的 FIPS 204 ML-DSA-65 抗量子签名与 SHA-256 域分离盲承诺 / Merkle 树；
-- `evalvm/`：可执行纯整数确定性推理与 `Loss_int64` 引擎（含 SPEC-001/002、无预言机 Layer 2 形式化考卷与零分词器锁死字节计分），锁定跨平台黄金向量（`evalvm/testdata/golden_vectors.json`）与 AST 零浮点门禁；
-- `storage/`：内容寻址张量分片存储（`CASStore`）、跨代增量去重、纪元末垃圾回收（Epoch GC）与随机抽样防扣留审计（Merkle DAS）；
-- `protocol/`、`ledger/`、`p2p/`、`node/`：内置 DAS 防扣留门禁的七阶段纪元状态机、非凹弹性铸币公式、支持 2/3+ ML-DSA-65 BFT 最终性的快层抗量子极简链、零依赖 TCP 区块与 `.noe` 同步，以及活体超级智能演进 Studio（`cmd/noegesis-node`）；
-- `miner/`、`sim/`、`sdk/python/`：真实字节级后置考卷组装器、`.noe` 编解码、离链训练器、对抗博弈模拟器与零依赖 HuggingFace `.safetensors` → `.noe` 编译器。
+- `crypto/`：基于标准库 `crypto/mldsa` 的 FIPS 204 ML-DSA-65 抗量子签名、**P2MR 双叶子抗量子账户**（纯 `SHA-256` WOTS+ Merkle 树逃生通道与格密码熔断绊线 `crypto/p2mr.go`）及 SHA-256 域分离盲承诺 / Merkle 树；
+- `evalvm/`：可执行纯整数确定性推理（`InferGreedy`）与 `Loss_int64` 引擎（含 SPEC-001/002、无预言机 Layer 2 形式化考卷与零分词器锁死字节计分），锁定跨平台黄金向量（`evalvm/testdata/golden_vectors.json`）与 AST 零浮点门禁；
+- `storage/`：内容寻址张量分片存储（`CASStore`）、跨代增量去重、纪元末垃圾回收（Epoch GC）与 `FutureBlockHash` 随机抽样防扣留审计（Merkle DAS）；
+- `protocol/`、`ledger/`、`p2p/`、`node/`：内置 DAS 防扣留门禁的七阶段纪元状态机、零预挖 `GenesisTicket` 创世启动引擎（`protocol/genesis.go`）、Layer 3 `NOE` 托管市场悬赏（`protocol/bounty.go`）、非凹弹性铸币公式、2/3+ BFT 最终性抗量子极简链、零依赖 TCP 跨代增量分片同步（`p2p/`）、`fsync` 磁盘 WAL 持久化（`node/persist.go`）、OpenAI 兼容 `/v1/chat/completions` 推理端点（`node/openai.go`）以及全节点与钱包二进制（`cmd/noegesis-node`、`cmd/noegesis-wallet`）；
+- `miner/`、`sim/`、`sdk/python/`、`site/`：真实字节级后置考卷组装器、边界防 OOM `.noe` 编解码器、12 场景红队对抗加固测试集（`sim/adversarial_test.go`）、自主多代自我进化 RSI Agent（`sdk/python/rsi_agent.py`）、HuggingFace `.safetensors ↔ .noe` 双向转换与模型卡打包器（`sdk/python/export_hf_card.py`），以及可在手机与桌面浏览器零安装运行纯整数 `SPEC-001` 的离线 PWA 官网（`noegesis.com`）与超级智能进化浏览器（`noegesis.com/explorer.html`）。
