@@ -9,6 +9,7 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/sim"
 )
@@ -379,4 +380,165 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	}
 	t.Logf("PRIMARY LEADER CRASH VIEW-CHANGE FAILOVER VERIFIED: DeadPrimary=%s -> Round-1 Backup=%s | Blk#1=%s | PrematureRejected=%d | ForgedVCRejected=%d",
 		primary0.Address.Short(), backup1.Address.Short(), blk1.Hash().Short(), observer.RejectedProposals(), observer.RejectedViewChanges())
+}
+
+// TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds reproduces the exact
+// live-network scenario where multiple validators independently fetch external HTTP
+// feeds milliseconds apart at H_exam and assemble distinct speculative RealityBundles,
+// verifying that H_exam+1 BFT consensus converges all 4 nodes onto the scheduled
+// proposer's cryptographically verified ExamRoot while locking H_exam+2+ immutably.
+func TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds(t *testing.T) {
+	vals := make([]*ncrypto.KeyPair, 4)
+	valEntries := make([]ledger.Validator, 4)
+	for i := range vals {
+		kp, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("bft-l1-converge", []byte{byte(i + 1)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		vals[i] = kp
+		valEntries[i] = ledger.Validator{
+			Address:     kp.Address,
+			PubKey:      kp.PublicKeyBytes(),
+			VotingPower: 100 * protocol.NoetsPerNOE,
+		}
+	}
+	vs, err := ledger.NewValidatorSet(valEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nodes := make([]*PeerNode, 4)
+	salts := []string{"feed-pull-t0", "feed-pull-t1", "feed-pull-t2", "feed-pull-t2"}
+	for i := range nodes {
+		idx := i
+		ch := newUpgradeTestChain(t) // DefaultTestnetSchedule: H_exam=5, H_final=10
+		var peerRef *PeerNode
+		bundles := make(map[uint64]*miner.RealityBundle)
+		ch.ExamProvider = func(epoch uint64, futureBH ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
+			b := makeTestRealityBundle(t, epoch, futureBH, salts[idx])
+			bundles[epoch] = b
+			if peerRef != nil {
+				_, _ = peerRef.PutExamBundle(b)
+			}
+			return b.CanaryExam, b.FullExam, nil
+		}
+		ch.ExamRootLookup = func(epoch uint64) (ncrypto.Hash, bool) {
+			if b, ok := bundles[epoch]; ok && b != nil {
+				return b.ExamRoot, true
+			}
+			return ncrypto.Hash{}, false
+		}
+		ch.EnableBFT(vs)
+		pn := NewPeerNode("l1-val-"+string(rune('A'+i)), ch)
+		peerRef = pn
+		pn.SetValidatorKey(vals[i])
+		pn.OnCanonicalExamAdopted = func(b *miner.RealityBundle) {
+			bundles[b.Epoch] = b
+		}
+		if err := pn.Start("127.0.0.1:0"); err != nil {
+			t.Fatalf("start %s: %v", pn.ID, err)
+		}
+		defer pn.Close()
+		nodes[i] = pn
+	}
+
+	// Full mesh among all 4 validators
+	for i := 1; i < 4; i++ {
+		for j := 0; j < i; j++ {
+			if err := nodes[i].Connect(nodes[j].Addr()); err != nil {
+				t.Fatalf("connect %d->%d: %v", i, j, err)
+			}
+		}
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		for _, n := range nodes {
+			if n.PeerCount() < 3 {
+				return false
+			}
+		}
+		return true
+	}, "4-node full mesh connected")
+
+	findProposer := func(h uint64) *PeerNode {
+		nodes[0].chainMu.RLock()
+		tip := nodes[0].Chain.Tip().Hash()
+		sched := vs.ProposerForHeight(h, tip)
+		nodes[0].chainMu.RUnlock()
+		for i, kp := range vals {
+			if kp.Address == sched.Address {
+				return nodes[i]
+			}
+		}
+		t.Fatalf("no proposer for height %d", h)
+		return nil
+	}
+
+	// 1. Advance heights 1..5 (up to H_exam=5) via real BFT consensus
+	for h := uint64(1); h <= 5; h++ {
+		prop := findProposer(h)
+		if _, err := prop.ProposeBFTBlockOverP2P(int64(1770000000+h), 5*time.Second); err != nil {
+			t.Fatalf("propose height %d: %v", h, err)
+		}
+		target := h
+		waitExamCond(t, 3*time.Second, func() bool {
+			for _, n := range nodes {
+				if n.Height() < target {
+					return false
+				}
+			}
+			return true
+		}, "all 4 nodes reached height")
+	}
+
+	// Verify all 4 nodes indeed assembled divergent speculative ExamRoots at H_exam=5!
+	r0 := nodes[0].Chain.ActiveEpoch.ExamRoot
+	r1 := nodes[1].Chain.ActiveEpoch.ExamRoot
+	r2 := nodes[2].Chain.ActiveEpoch.ExamRoot
+	if r0 == r1 || r1 == r2 || r0 == r2 {
+		t.Fatalf("expected 3 distinct speculative ExamRoots at H_exam=5 before H_exam+1, got %s / %s / %s",
+			r0.Short(), r1.Short(), r2.Short())
+	}
+
+	// 2. Propose Height #6 (H_exam+1): proposer's verified RealityBundle MUST converge all 4 validators!
+	prop6 := findProposer(6)
+	expectedRoot := prop6.Chain.ActiveEpoch.ExamRoot
+	blk6, err := prop6.ProposeBFTBlockOverP2P(1770000006, 5*time.Second)
+	if err != nil {
+		t.Fatalf("H_exam+1 (height 6) BFT convergence failed: %v", err)
+	}
+	if blk6.Header.ExamRoot != expectedRoot {
+		t.Fatalf("blk6 ExamRoot=%s != proposer root %s", blk6.Header.ExamRoot.Short(), expectedRoot.Short())
+	}
+	waitExamCond(t, 3*time.Second, func() bool {
+		for _, n := range nodes {
+			if n.Height() < 6 {
+				return false
+			}
+		}
+		return true
+	}, "all 4 nodes finalized H_exam+1 with canonical ExamRoot")
+
+	// Assert bit-exact convergence on Height #6 tip hash AND locked ExamRoot across ALL 4 validators!
+	for _, n := range nodes {
+		n.chainMu.RLock()
+		gotTip := n.Chain.Tip().Hash()
+		gotRoot := n.Chain.ActiveEpoch.ExamRoot
+		n.chainMu.RUnlock()
+		if gotTip != blk6.Hash() || gotRoot != expectedRoot {
+			t.Fatalf("%s diverged after H_exam+1: tip=%s root=%s (want tip=%s root=%s)",
+				n.ID, gotTip.Short(), gotRoot.Short(), blk6.Hash().Short(), expectedRoot.Short())
+		}
+	}
+
+	// 3. Advance Height #7 (H_exam+2): confirms post-finality locked ExamRoot continues seamlessly
+	prop7 := findProposer(7)
+	blk7, err := prop7.ProposeBFTBlockOverP2P(1770000007, 5*time.Second)
+	if err != nil {
+		t.Fatalf("H_exam+2 (height 7) failed: %v", err)
+	}
+	if blk7.Header.ExamRoot != expectedRoot {
+		t.Fatalf("blk7 ExamRoot=%s != locked %s", blk7.Header.ExamRoot.Short(), expectedRoot.Short())
+	}
+	t.Logf("DIVERGENT LAYER 1 REALITY FEED BFT CONVERGENCE VERIFIED: 3 speculative roots (%s/%s/%s) -> 4/4 locked on %s through H_exam+2!",
+		r0.Short(), r1.Short(), r2.Short(), expectedRoot.Short())
 }

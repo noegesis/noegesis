@@ -40,6 +40,7 @@ type Chain struct {
 	DAStore                 *storage.CASStore
 	DASSamples              int
 	BootstrapDifficultyBits uint8
+	isDryRun                bool // true on isolated CloneForProposal dry-run clones (skips external ExamProvider side effects)
 }
 
 // NewChain initializes a Genesis chain at height 0 with the initial open-source
@@ -320,7 +321,9 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 
 	// At H_exam = H_commit + k: the newly sealed block's unpredictable hash
 	// causally seeds the post-cutoff Future Reality exam (Axiom 2)!
-	if nextHeight == hExam {
+	// Skipped on isolated dry-run proposal clones so candidate construction never
+	// triggers side-effecting external HTTP feed pulls before H_exam finalizes.
+	if nextHeight == hExam && !c.isDryRun {
 		canary, full, err := c.ExamProvider(epoch, blk.Hash())
 		if err != nil {
 			return nil, fmt.Errorf("height %d exam provider: %w", nextHeight, err)
@@ -457,6 +460,7 @@ func (c *Chain) CloneForProposal() *Chain {
 		DAStore:                 c.DAStore,
 		DASSamples:              c.DASSamples,
 		BootstrapDifficultyBits: c.BootstrapDifficultyBits,
+		isDryRun:                true,
 	}
 }
 
@@ -485,6 +489,31 @@ func (c *Chain) BuildCandidateBlockForRound(proposer *ncrypto.KeyPair, round uin
 // attachment) on an isolated dry-run clone without mutating live chain state.
 func (c *Chain) VerifyCandidateBlock(blk *Block) error {
 	dry := c.CloneForProposal()
+	return dry.applyBlock(blk, false)
+}
+
+// OverrideActiveExam updates the un-anchored speculative exam strictly at H_exam
+// (before H_exam+1 commits on-chain) to a verified Layer 1 RealityBundle proposed
+// by the H_exam+1 BFT proposer. Never permitted once height > H_exam.
+func (c *Chain) OverrideActiveExam(futureBlockHash ncrypto.Hash, canary, full *evalvm.Exam, examRoot ncrypto.Hash) error {
+	_, _, hExam, _, _ := c.Schedule.Bounds(c.ActiveEpoch.Epoch)
+	if c.Height() != hExam {
+		return fmt.Errorf("%w: exam override only permitted at H_exam %d (current height %d)", ErrExamRootMismatch, hExam, c.Height())
+	}
+	if c.Tip().Hash() != futureBlockHash {
+		return fmt.Errorf("%w: future block hash mismatch at H_exam %d", ErrExamRootMismatch, hExam)
+	}
+	return c.ActiveEpoch.OverrideFutureReality(futureBlockHash, canary, full, examRoot)
+}
+
+// VerifyCandidateBlockWithExam validates an H_exam+1 candidate BFT block against
+// a cryptographically verified RealityBundle proposed for that epoch without
+// mutating live chain state.
+func (c *Chain) VerifyCandidateBlockWithExam(blk *Block, futureBlockHash ncrypto.Hash, canary, full *evalvm.Exam, examRoot ncrypto.Hash) error {
+	dry := c.CloneForProposal()
+	if err := dry.OverrideActiveExam(futureBlockHash, canary, full, examRoot); err != nil {
+		return err
+	}
 	return dry.applyBlock(blk, false)
 }
 
@@ -604,7 +633,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		c.Validators = c.StakedValidators
 	}
 
-	if expectedHeight == hExam {
+	if expectedHeight == hExam && !c.isDryRun {
 		canary, full, err := c.ExamProvider(epoch, blk.Hash())
 		if err != nil {
 			return fmt.Errorf("apply height %d exam provider: %w", expectedHeight, err)

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 )
 
 var (
@@ -341,6 +343,15 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	qcNow := p.buildQCLocked(vs, cand.Header.Height, blkHash)
 	p.bftMu.Unlock()
 
+	// If this candidate block anchors a Layer 1 RealityBundle ExamRoot (e.g. H_exam+1),
+	// broadcast the verified bundle immediately BEFORE MsgProposal so every peer receives
+	// it over FIFO TCP before verifying the proposal!
+	if !cand.Header.ExamRoot.IsZero() {
+		var zero ncrypto.Hash
+		if b, ok := p.GetExamBundleByRoot(cand.Header.Epoch, zero, cand.Header.ExamRoot); ok {
+			p.BroadcastExamBundle(b, nil)
+		}
+	}
 	// Broadcast candidate proposal and our own ML-DSA-65 vote over TCP
 	p.broadcastProposal(cand, nil)
 	p.broadcastVote(VoteMsg{Height: cand.Header.Height, BlockHash: blkHash, Vote: vote}, nil)
@@ -422,8 +433,13 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 	p.bftMu.Unlock()
 
 	// Independently verify candidate proposal on an isolated dry-run clone (zero mutation!)
+	var adoptedBundle *miner.RealityBundle
 	p.chainMu.RLock()
 	vs := p.Chain.Validators
+	curH := p.Chain.Height()
+	curEp := p.Chain.ActiveEpoch.Epoch
+	_, _, hExam, _, _ := p.Chain.Schedule.Bounds(curEp)
+	tipHash := p.Chain.Tip().Hash()
 	var verifyErr error
 	if vs == nil {
 		verifyErr = ledger.ErrEmptyValidatorSet
@@ -431,6 +447,27 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 		verifyErr = p.Chain.VerifyCandidateBlock(blk)
 	}
 	p.chainMu.RUnlock()
+
+	// H_exam+1 Layer 1 Reality convergence: if two validators fetched live external
+	// feeds milliseconds apart and hold distinct speculative ExamRoots prior to H_exam+1
+	// finality, allow adopting the scheduled proposer's cryptographically verified
+	// RealityBundle matching (epoch, block(H_exam).Hash(), blk.Header.ExamRoot).
+	if errors.Is(verifyErr, ledger.ErrExamRootMismatch) && vs != nil && curH == hExam && blk.Header.Height == hExam+1 && !blk.Header.ExamRoot.IsZero() {
+		candBundle, ok := p.GetExamBundleByRoot(blk.Header.Epoch, tipHash, blk.Header.ExamRoot)
+		if !ok {
+			candBundle, ok = p.FetchExamBundleByRootFromPeers(blk.Header.Epoch, tipHash, blk.Header.ExamRoot)
+		}
+		if ok && candBundle != nil {
+			p.chainMu.RLock()
+			if p.Chain.Height() == hExam && p.Chain.Tip().Hash() == tipHash {
+				verifyErr = p.Chain.VerifyCandidateBlockWithExam(blk, tipHash, candBundle.CanaryExam, candBundle.FullExam, candBundle.ExamRoot)
+				if verifyErr == nil {
+					adoptedBundle = candBundle
+				}
+			}
+			p.chainMu.RUnlock()
+		}
+	}
 
 	if verifyErr != nil {
 		p.bftMu.Lock()
@@ -469,7 +506,11 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 	}
 	p.bftMu.Unlock()
 
-	// Gossip valid proposal onward and broadcast our ML-DSA-65 vote
+	// Gossip valid proposal onward (preceded by any adopted H_exam+1 RealityBundle for multi-hop peers)
+	// and broadcast our ML-DSA-65 vote
+	if adoptedBundle != nil {
+		p.BroadcastExamBundle(adoptedBundle, pc)
+	}
 	p.broadcastProposal(blk, pc)
 	if myVote != nil {
 		p.broadcastVote(*myVote, nil)
@@ -583,6 +624,51 @@ func (p *PeerNode) buildQCLocked(vs *ledger.ValidatorSet, height uint64, blkHash
 	}
 }
 
+// prepareCanonicalExamBeforeApplyLocked checks whether an incoming QC-verified
+// H_exam+1 block anchors a valid Layer 1 RealityBundle different from this node's
+// pre-finality speculative fetch. Must be called while p.chainMu is write-locked.
+// Returns (adoptedBundle, rollbackFn). If ApplyBlock subsequently fails, the caller
+// MUST invoke rollbackFn() while still holding p.chainMu so invalid blocks never mutate state!
+func (p *PeerNode) prepareCanonicalExamBeforeApplyLocked(blk *ledger.Block) (*miner.RealityBundle, func()) {
+	if blk == nil || blk.Header.ExamRoot.IsZero() {
+		return nil, nil
+	}
+	_, _, hExam, _, _ := p.Chain.Schedule.Bounds(p.Chain.ActiveEpoch.Epoch)
+	if p.Chain.Height() != hExam || blk.Header.Height != hExam+1 {
+		return nil, nil
+	}
+	if p.Chain.ActiveEpoch.ExamRoot == blk.Header.ExamRoot {
+		return nil, nil
+	}
+	// Require a valid 2/3+ BFT Quorum Certificate before mutating ActiveEpoch on an incoming block!
+	if p.Chain.Validators != nil {
+		if err := ledger.VerifyQuorumCertificate(p.Chain.Validators, blk.Header, blk.QC); err != nil {
+			return nil, nil
+		}
+	}
+	hExamHash := p.Chain.Tip().Hash()
+	candBundle, ok := p.GetExamBundleByRoot(blk.Header.Epoch, hExamHash, blk.Header.ExamRoot)
+	if !ok {
+		candBundle, ok = p.FetchExamBundleByRootFromPeers(blk.Header.Epoch, hExamHash, blk.Header.ExamRoot)
+	}
+	if !ok || candBundle == nil {
+		return nil, nil
+	}
+	prevCanary := p.Chain.ActiveEpoch.CanaryExam
+	prevFull := p.Chain.ActiveEpoch.FullExam
+	prevRoot := p.Chain.ActiveEpoch.ExamRoot
+	if err := p.Chain.OverrideActiveExam(hExamHash, candBundle.CanaryExam, candBundle.FullExam, candBundle.ExamRoot); err != nil {
+		return nil, nil
+	}
+	rollback := func() {
+		p.Chain.ActiveEpoch.CanaryExam = prevCanary
+		p.Chain.ActiveEpoch.FullExam = prevFull
+		p.Chain.ActiveEpoch.ExamRoot = prevRoot
+	}
+	_ = (*evalvm.Exam)(nil)
+	return candBundle, rollback
+}
+
 func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate) *ledger.Block {
 	blkHash := cand.Hash()
 	if p.hasSeen(blkHash) {
@@ -601,11 +687,21 @@ func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate
 		p.chainMu.Unlock()
 		return nil
 	}
+	adoptedBundle, rollback := p.prepareCanonicalExamBeforeApplyLocked(finalBlk)
 	if err := p.Chain.ApplyBlock(finalBlk); err != nil {
+		if rollback != nil {
+			rollback()
+		}
 		p.chainMu.Unlock()
 		return nil
 	}
 	p.chainMu.Unlock()
+	if adoptedBundle != nil {
+		p.LockCanonicalExamBundle(adoptedBundle)
+		if cb := p.OnCanonicalExamAdopted; cb != nil {
+			cb(adoptedBundle)
+		}
+	}
 
 	p.markSeen(blkHash)
 	if cb := p.OnBlockApplied; cb != nil {

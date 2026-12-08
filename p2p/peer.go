@@ -74,14 +74,16 @@ type PeerNode struct {
 	seenMu          sync.Mutex
 	seen            map[ncrypto.Hash]bool
 	rejected        int
-	examMu          sync.RWMutex
-	examBundles     map[uint64]*miner.RealityBundle
-	rejectedExams   int
-	bftMu           sync.Mutex
-	bft             bftState
-	OnBlockApplied  func(*ledger.Block)        // Optional hook invoked after a remote block is verified & applied
-	OnExamBundle    func(*miner.RealityBundle) // Optional hook invoked after a verified Layer 1 RealityBundle arrives
-	OnUpgradeSignal func(UpgradeStatus)        // Optional hook invoked when peers signal a newer protocol version
+	examMu                 sync.RWMutex
+	examBundles            map[uint64]*miner.RealityBundle
+	examCandidates         map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
+	rejectedExams          int
+	bftMu                  sync.Mutex
+	bft                    bftState
+	OnBlockApplied         func(*ledger.Block)        // Optional hook invoked after a remote block is verified & applied
+	OnExamBundle           func(*miner.RealityBundle) // Optional hook invoked after a verified Layer 1 RealityBundle arrives
+	OnCanonicalExamAdopted func(*miner.RealityBundle) // Optional hook invoked when H_exam+1 BFT finality locks a proposer's verified RealityBundle
+	OnUpgradeSignal        func(UpgradeStatus)        // Optional hook invoked when peers signal a newer protocol version
 	closed          chan struct{}
 	wg              sync.WaitGroup
 }
@@ -114,6 +116,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		dialingAddrs:    make(map[string]bool),
 		seen:            seen,
 		examBundles:     make(map[uint64]*miner.RealityBundle),
+		examCandidates:  make(map[ncrypto.Hash]*miner.RealityBundle),
 		bft:             newBFTState(),
 		closed:          make(chan struct{}),
 	}
@@ -286,18 +289,103 @@ func (p *PeerNode) PutExamBundle(b *miner.RealityBundle) (bool, error) {
 	}
 	p.examMu.Lock()
 	defer p.examMu.Unlock()
+	if p.examCandidates == nil {
+		p.examCandidates = make(map[ncrypto.Hash]*miner.RealityBundle)
+	}
+	p.examCandidates[b.ExamRoot] = b
 	if existing, ok := p.examBundles[b.Epoch]; ok {
 		if existing.ExamRoot == b.ExamRoot && existing.FutureBlockHash == b.FutureBlockHash {
 			return false, nil
 		}
 		if existing.FutureBlockHash == b.FutureBlockHash {
-			// Refuse silent overwrite of a verified canonical bundle for the same (epoch, futureBH)
+			// Refuse silent overwrite of the primary cached bundle for the same (epoch, futureBH);
+			// the verified bundle remains available in examCandidates strictly for H_exam+1 BFT consensus adoption.
 			p.rejectedExams++
 			return false, miner.ErrRealityBundleMismatch
 		}
 	}
 	p.examBundles[b.Epoch] = b
 	return true, nil
+}
+
+// GetExamBundleByRoot returns a verified Layer 1 RealityBundle matching
+// (epoch, expectedFutureBH, expectedExamRoot) from either the primary or
+// pre-finality candidate cache.
+func (p *PeerNode) GetExamBundleByRoot(epoch uint64, expectedFutureBH, expectedExamRoot ncrypto.Hash) (*miner.RealityBundle, bool) {
+	if expectedExamRoot.IsZero() {
+		return nil, false
+	}
+	p.examMu.RLock()
+	defer p.examMu.RUnlock()
+	if b, ok := p.examBundles[epoch]; ok && b != nil && b.ExamRoot == expectedExamRoot {
+		if expectedFutureBH.IsZero() || b.FutureBlockHash == expectedFutureBH {
+			return b, true
+		}
+	}
+	if b, ok := p.examCandidates[expectedExamRoot]; ok && b != nil && b.Epoch == epoch {
+		if expectedFutureBH.IsZero() || b.FutureBlockHash == expectedFutureBH {
+			return b, true
+		}
+	}
+	return nil, false
+}
+
+// LockCanonicalExamBundle promotes a cryptographically verified RealityBundle
+// to the canonical primary cache for its epoch once H_exam+1 finalizes with QC.
+func (p *PeerNode) LockCanonicalExamBundle(b *miner.RealityBundle) {
+	if b == nil || miner.VerifyRealityBundleIntegrity(b) != nil {
+		return
+	}
+	p.examMu.Lock()
+	if p.examCandidates == nil {
+		p.examCandidates = make(map[ncrypto.Hash]*miner.RealityBundle)
+	}
+	p.examCandidates[b.ExamRoot] = b
+	p.examBundles[b.Epoch] = b
+	p.examMu.Unlock()
+}
+
+// FetchExamBundleByRootFromPeers queries known dialable peers for a verified
+// RealityBundle matching (epoch, expectedFutureBH, expectedExamRoot).
+func (p *PeerNode) FetchExamBundleByRootFromPeers(epoch uint64, expectedFutureBH, expectedExamRoot ncrypto.Hash) (*miner.RealityBundle, bool) {
+	if b, ok := p.GetExamBundleByRoot(epoch, expectedFutureBH, expectedExamRoot); ok {
+		return b, true
+	}
+	selfAddr := p.advertiseAddr()
+	p.peersMu.RLock()
+	seenAddr := make(map[string]bool)
+	var addrs []string
+	for pc := range p.peers {
+		if pc.remoteListen != "" && pc.remoteListen != selfAddr && !seenAddr[pc.remoteListen] {
+			seenAddr[pc.remoteListen] = true
+			addrs = append(addrs, pc.remoteListen)
+		}
+	}
+	for a := range p.knownAddrs {
+		if a != "" && a != selfAddr && !seenAddr[a] {
+			seenAddr[a] = true
+			addrs = append(addrs, a)
+		}
+	}
+	p.peersMu.RUnlock()
+	sort.Strings(addrs)
+
+	for _, addr := range addrs {
+		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
+		if err != nil || b == nil {
+			continue
+		}
+		if b.ExamRoot == expectedExamRoot {
+			p.examMu.Lock()
+			if p.examCandidates == nil {
+				p.examCandidates = make(map[ncrypto.Hash]*miner.RealityBundle)
+			}
+			p.examCandidates[b.ExamRoot] = b
+			p.examMu.Unlock()
+			return b, true
+		}
+	}
+	return nil, false
 }
 
 // GetExamBundle returns a cached, verified Layer 1 RealityBundle matching epoch
@@ -730,13 +818,23 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Unlock()
 				continue
 			}
+			adoptedBundle, rollback := p.prepareCanonicalExamBeforeApplyLocked(blk)
 			applyErr := p.Chain.ApplyBlock(blk)
 			if applyErr != nil {
+				if rollback != nil {
+					rollback()
+				}
 				p.rejected++
 				p.chainMu.Unlock()
 				continue
 			}
 			p.chainMu.Unlock()
+			if adoptedBundle != nil {
+				p.LockCanonicalExamBundle(adoptedBundle)
+				if cb := p.OnCanonicalExamAdopted; cb != nil {
+					cb(adoptedBundle)
+				}
+			}
 
 			p.markSeen(bHash)
 			if cb := p.OnBlockApplied; cb != nil {

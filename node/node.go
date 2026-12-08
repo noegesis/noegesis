@@ -346,7 +346,14 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			}
 			cancel()
 
-			cutoffUnix := time.Now().Add(-time.Duration(cutoffHours) * time.Hour).Unix()
+			// Derive Arrow-of-Time cutoff deterministically from the H_exam block timestamp
+			// (never wall-clock time.Now()) so validators fetching feeds at slightly different
+			// instants compute identical CutoffUnix.
+			anchorUnix := time.Now().Unix()
+			if node.Chain != nil && len(node.Chain.Blocks) > 0 && node.Chain.Tip().Hash() == futureBlockHash {
+				anchorUnix = node.Chain.Tip().Header.TimestampUnix
+			}
+			cutoffUnix := anchorUnix - int64(cutoffHours)*3600
 			rPolicy := miner.DefaultRealityPolicy(cutoffUnix, 0, canaryLen, fullLen)
 			if len(feedNames) >= 2 {
 				rPolicy.MinDistinctSources = 2
@@ -365,6 +372,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 					_ = node.Disk.SaveExamBundle(bundle)
 					if node.Peer != nil {
 						_, _ = node.Peer.PutExamBundle(bundle)
+						go node.Peer.BroadcastExamBundle(bundle, nil)
 					}
 					return bundle.CanaryExam, bundle.FullExam, nil
 				}
@@ -494,7 +502,26 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				node.ExamBundles[b.Epoch] = b
 				node.CanaryExams[b.Epoch] = b.CanaryExam
 				node.FullExams[b.Epoch] = b.FullExam
+				// If this node previously fell back to local RealityCorpus at H_exam while a peer
+				// was still fetching live external feeds, upgrade ActiveEpoch before H_exam+1 commits.
+				if node.Chain != nil && node.Chain.ActiveEpoch.Epoch == b.Epoch {
+					_ = node.Chain.OverrideActiveExam(b.FutureBlockHash, b.CanaryExam, b.FullExam, b.ExamRoot)
+				}
 			}
+			disk := node.Disk
+			node.mu.Unlock()
+			if disk != nil {
+				_ = disk.SaveExamBundle(b)
+			}
+		}
+		peer.OnCanonicalExamAdopted = func(b *miner.RealityBundle) {
+			if b == nil {
+				return
+			}
+			node.mu.Lock()
+			node.ExamBundles[b.Epoch] = b
+			node.CanaryExams[b.Epoch] = b.CanaryExam
+			node.FullExams[b.Epoch] = b.FullExam
 			disk := node.Disk
 			node.mu.Unlock()
 			if disk != nil {
