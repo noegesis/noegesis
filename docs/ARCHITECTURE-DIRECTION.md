@@ -138,7 +138,7 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 
 ---
 
-## 5. 实现状态表（每次 PR 更新；最近一次架构验收：`da4e7ae`，2026-12-08）
+## 5. 实现状态表（每次 PR 更新；最近一次架构验收：`cd4aaa5`，2026-12-08）
 
 | 能力 | 状态 | 证据 / 备注 |
 |---|---|---|
@@ -151,11 +151,12 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；仍由 proposer 决定（Phase B `SPEC-004` 根治）。**素材时间戳不入块，验证者无法核对「截止后」**；实时素材全被拒时 `node/node.go:639` 静默回退内置固定语料（违反 Axiom 2，待删） |
 | Layer 2 形式化题 | 部分 | 未接共识、难度过低 |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
-| DAS 防扣留 | 桩 | 本地自证 |
+| DAS 防扣留 | 桩 | 本地自证（84b5d95 改为按需 4 KiB 块证明，仍只对本地 store 抽样）；`storage/das.go:100 VerifyChunkProof` 不绑定被请求的块号，拿块 0 可应答块 5 |
 | 大模型提交/分发 | 未实现 | 16 MiB 帧上限 |
 | ΔL 统计显著性 | 部分 | SPEC-005 Step 1：`evalvm` 4096 B 分批输出 + `protocol/monetary.go` 128 位批均值检验与路径无关对数相对奖励（含跨平台 golden vectors）。**缺口**：节点实际跑 `B=64, n_b≥16`（`node/node.go:258`），`NichePolicy` 不入 genesis/ParamSetHash，`SignificanceMinBatches=0` 会关闭门禁；计分集仍为未截尾全卷、按 token 步分批（SPEC-004 §6 未接入）；L 域拆分误差超出 §2.4 的 100 noets 界（相对误差约 1e-6） |
 | BFT | 部分 | 当前 `v7` 单阶段无 POL，活性存疑；Phase A5 已在 `SPEC-003 §4.5` 起草 Tendermint 2018（arXiv:1807.04938 Algorithm 1）两阶段含 POL 与 Wire `v8` 方案，**架构评审（2026-12-08）：有条件通过**，实现前须补齐 POL 传输、QC 不入 BlockHash、提议者选择算法、高度→验证者集合映射、投票签名载荷全字段、WAL/超时的不变量豁免范围 |
 | 状态根 | 部分 | 扁平哈希，无 Merkle 证明；epoch 内部状态未入根 |
+| 引导委员会入创世 | 已实现+有测试 | 7ce0abe：委员会排序定长编码进 `GenesisHash`（`SPEC-003 §3.8`），加载时重算比对；仓库未钉死官方 `GenesisHash`，靠握手发现分叉 |
 | 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |
 | 验证者罚没 / 解绑期 | 部分 | Phase A8（E2）：`TxEquivocationEvidence`（`0x08`）双签 100% 罚没（50% 销毁/50% 赏举报者）+ `TxValidatorUnstake` 1 完整纪元解绑期（`SPEC-003 §3.6`）。**缺口**：投票签名 `ledger/bft.go:144` 不含 genesis/round/类型，证据可跨网重放；防双签锁 `votedHeight` 仅内存，重启后诚实节点可被误罚；不校验证据高度时 offender 在委员会；双签者自举报可回收 50% |
 | 评估费 / 防免费席位抢占 | 未实现 | §6 E4 |
@@ -163,6 +164,8 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 | 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004；`TxExamData`/信标交易格式已入 `SPEC-003 §3.7` 但缺 5 条校验规则（每发送者上限、最低费、每块字节上限、每纪元单次承诺、PowTicket 绑定 ContentHash），无代码 |
 | 逐文档评估 `EvaluateDocuments` | 部分 | SPEC-004 §10 Step 5：新鲜状态、ScoreMask、T10 并行一致已有测试；**按 token 步而非原始字节分批**（BPE 大脑无法配对比较），文档 TraceRoot 未绑定叶子数 |
 | `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go` 覆盖 §9 全部参数；漏子窗口/L2 生成器版本/采样常量/引导门槛，无 golden 值，无调用方 |
+| HTTP 无托管签名（不变量 #8） | 部分 | b246d45：全局中间件，跨域 POST 403、非 JSON 415、无通配 CORS、DNS rebinding 防护，对抗测试齐；**devnet 下 transfer/stake/commit/reveal/train_epoch/block/produce 仍由节点用演示账户代签**（`node/node.go:1019`），不设 devnet 例外，须删除；`/api/brain/provenance` 用验证者共识密钥响应未认证 GET，SDK 的 `node_attested_mainnet` 标签不验签 |
+| WeightRootV2（SPEC-006 §6.1） | 部分 | da18bd2/b5d8799：Go/Python/JS 三语言 golden 一致、行开证明对抗测试齐，已进入承诺/揭示与 `BaselineWeightRoot`；**空 Merkle 根 Go 用 `merkle-empty`、SPEC-003/Python/JS 用 `merkle-null`（b5d8799 回归）**；`.noe` v2 解码接受尾部多余字节；`.noe` v2 容器格式未入规范；`sim/adversarial_test.go` 解析炸弹仍写 v1，未覆盖 v2；行开证明尚无链上调用方。**阶段纪律**：Phase A 未关即实现 Phase C，未经批准 |
 | 考卷加权采样（SPEC-004 附录 A） | 驳回待修 | Q16 量化随池规模放大权重偏差，约 2⁻¹⁶ 概率 key=0；平局按可研磨的 ContentHash 打破；改为 Q62 log2 + 128 位交叉乘比较 + 种子相关平局键 |
 
 ---
