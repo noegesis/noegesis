@@ -21,7 +21,11 @@ func main() {
 	cutoffHours := flag.Int("cutoff-hours", 168, "Arrow-of-Time cutoff window in hours before now for -live-feeds")
 	examBytes := flag.Int("exam-bytes", 1536, "Target full Layer 1 exam size in bytes when using -live-feeds")
 	maxSourceBps := flag.Int("max-source-bps", 5500, "Max single-source byte share in bps (e.g. 4000=40%, 5500=55%)")
-	seedStr := flag.String("seed", "noegesis-live-layer1", "Deterministic future-block-hash seed label for -live-feeds")
+	seedStr := flag.String("seed", "noegesis-live-layer1", "Deterministic future-block-hash seed label for -live-feeds or -layer2")
+	layer2Flag := flag.Bool("layer2", false, "Generate zero-oracle Layer 2 formal math/logic exam seeded by -seed")
+	layer2Tasks := flag.Int("layer2-tasks", 28, "Number of formal math/logic tasks when -layer2 is set")
+	exactMatch := flag.Bool("exact-match", false, "Also run pure-integer autoregressive ExactMatch verifier on -layer2 tasks")
+	exactMax := flag.Int("exact-max", 14, "Max Layer 2 tasks to run autoregressive ExactMatch on when -exact-match is set")
 	tierFlag := flag.String("tier", "desktop", "Resource tier: edge | desktop | flagship | spec002")
 	maxBrainMB := flag.Int("max-brain-mb", 0, "Max .noe file size in MiB (0 = auto: 64 MiB edge/desktop, 2048 MiB spec002/flagship)")
 	flag.Parse()
@@ -70,8 +74,27 @@ func main() {
 		}
 	}
 
+	var formalSuite *miner.FormalExamSuite
 	evalData := []byte(*text)
-	if strings.TrimSpace(*liveFeeds) != "" {
+	if *layer2Flag {
+		futureBH := ncrypto.DomainHash("noegesis/v0/layer2-eval-seed", []byte(*seedStr))
+		suite, err := miner.GenerateLayer2FormalExam(1, futureBH, *layer2Tasks)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "generate Layer 2 formal exam error: %v\n", err)
+			os.Exit(1)
+		}
+		if err := miner.VerifyFormalSuiteIntegrity(suite); err != nil {
+			fmt.Fprintf(os.Stderr, "verify Layer 2 formal exam error: %v\n", err)
+			os.Exit(1)
+		}
+		formalSuite = suite
+		evalData = suite.RawBytes
+		fmt.Printf("\n=== Verified Layer 2 Zero-Oracle Formal Math/Logic Exam ===\n")
+		fmt.Printf("ExamRoot       : %s\n", suite.ExamRoot.Hex())
+		fmt.Printf("FutureBH Seed  : %s\n", suite.FutureBlockHash.Hex())
+		fmt.Printf("Tasks / Bytes  : %d formal tasks (%d UTF-8 bytes) | Categories: %v\n\n",
+			suite.TaskCount, suite.ByteLen, suite.CategoryCounts)
+	} else if strings.TrimSpace(*liveFeeds) != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
@@ -176,5 +199,21 @@ func main() {
 			res.GasPerToken, res.Steps, float64(brain.Program.RegisterBytes()+brain.Weights.TotalBytes())/(1024.0*1024.0),
 			loadDur.Round(time.Millisecond), evalDur.Round(time.Millisecond), tokPerSec)
 		fmt.Printf("TraceRoot      : %s\n", res.TraceRoot.Hex())
+		if *exactMatch && formalSuite != nil {
+			tEM := time.Now()
+			emRep, err := miner.EvaluateFormalExactMatch(brain, tok, formalSuite, limits, *exactMax)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Layer 2 ExactMatch error (%s): %v\n", p, err)
+				os.Exit(1)
+			}
+			fmt.Printf("ExactMatch     : %d/%d solved (%.1f%%) in %s | ByCategory: %v\n",
+				emRep.Solved, emRep.Total, float64(emRep.AccuracyBps)/100.0,
+				time.Since(tEM).Round(time.Millisecond), emRep.CategorySolved)
+			for _, oc := range emRep.Outcomes {
+				if oc.Solved {
+					fmt.Printf("  [PASS %-10s] %s%s (got %q)\n", oc.Category, oc.Prompt, oc.Expected, oc.Generated)
+				}
+			}
+		}
 	}
 }

@@ -103,6 +103,7 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("POST /api/brain/infer", n.handleBrainInfer)
 	mux.HandleFunc("GET /api/exam/current", n.handleExamCurrent)
 	mux.HandleFunc("GET /api/exam/bundle", n.handleExamBundle)
+	mux.HandleFunc("GET /api/exam/formal", n.handleExamFormal)
 
 	// Content-addressed Storage & Merkle DAS Audit APIs
 	mux.HandleFunc("GET /api/storage/stats", n.handleStorageStats)
@@ -603,6 +604,38 @@ func maxFloat(a, b float64) float64 {
 }
 
 // handleExamCurrent exposes the post-cutoff exam bytes once H_exam has been sealed.
+func (n *DevnetNode) handleExamFormal(w http.ResponseWriter, r *http.Request) {
+	n.mu.RLock()
+	ep := n.Chain.ActiveEpoch.Epoch
+	futureBH := n.Chain.ActiveEpoch.FutureBlockHash
+	n.mu.RUnlock()
+
+	if futureBH.IsZero() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"available": false,
+			"epoch":     ep,
+			"reason":    "awaiting H_exam (Axiom 2 Arrow of Time)",
+		})
+		return
+	}
+	suite, err := miner.GenerateLayer2FormalExam(ep, futureBH, 28)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":         true,
+		"layer":             "layer2-zero-oracle-formal",
+		"epoch":             suite.Epoch,
+		"future_block_hash": suite.FutureBlockHash.Hex(),
+		"exam_root":         suite.ExamRoot.Hex(),
+		"task_count":        suite.TaskCount,
+		"byte_len":          suite.ByteLen,
+		"category_counts":   suite.CategoryCounts,
+		"tasks":             suite.Tasks,
+	})
+}
+
 func (n *DevnetNode) handleExamCurrent(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
