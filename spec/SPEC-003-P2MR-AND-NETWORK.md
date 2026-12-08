@@ -366,6 +366,12 @@ Moving from single-phase `v7` to Tendermint Algorithm 1 requires bumping `Protoc
 3. `TestA5TendermintPOLUnlockOverridesStaleLock`: A validator locked on `B_0` at `round=0` receives `Proposal(round=2, B_1, vr=1)` accompanied by a valid `>= QuorumPower` prevote POL for `B_1` at `round=1`; it unlocks, prevotes `B_1`, and finalizes `B_1`.
 4. `TestA5AdversarialFakePOLRejected`: A Byzantine proposer claims `ValidRound=1` for `B_evil` without a genuine `>= QuorumPower` prevote set at `round=1`; locked honest validators reject the unlock, prevote `nil`, and never commit `B_evil`.
 
+### 4.6 Transport Security, Handshake Gate, and DoS Bounds (`v0.9` vs Pre-Mainnet Roadmap)
+
+- **Mandatory Pre-Hello Gate**: A peer connection MUST complete `MsgHello` (`NetworkID`, `MinPeerVersion`, `GenesisHash` checks) within `DefaultHandshakeTimeout` (`10 s`) before ANY other message type is accepted. Any non-`MsgHello` frame prior to handshake immediately disconnects and penalizes the peer.
+- **Anti-Amplification & Resource Caps**: `MsgGetBlocks` returns at most `MaxBlocksPerResponse = 128` blocks per request under a per-peer token bucket; inbound connections are bounded by `DefaultMaxInboundPeers = 64` and `DefaultMaxConnsPerIP = 8`; frame streaming enforces `DefaultFrameReadTimeout = 15 s` with incremental `64 KiB` initial buffer allocation (no upfront `16 MiB` allocation on truncated/stalled headers); `seen` (`16,384`) and `seenTx` (`65,536`) caches are bounded FIFO ring-buffered sets; repeated invalid blocks/txs/frames accumulate misbehavior score (`DefaultBanThreshold = 100`) triggering disconnect + temporary IP ban (`DefaultBanDuration = 10 m`).
+- **Transport Encryption & Peer Identity Roadmap (Honest `v0.9` Disclosure)**: Current `v0.9` TCP P2P transport is **cleartext** and `HelloMsg.PeerID` is self-reported (never trusted for consensus). All blocks, transactions, and BFT votes are authenticated independently via FIPS 204 ML-DSA-65 ledger signatures. Authenticated, encrypted transport (Noise_XX or TLS 1.3 mutually bound to each node's ML-DSA-65 identity key) is planned on the Phase D / pre-mainnet roadmap.
+
 ---
 
 ## 5. Read-Only Post-Quantum Signed Release Manifest (`node/update.go`)

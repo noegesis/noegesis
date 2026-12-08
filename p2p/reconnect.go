@@ -96,7 +96,10 @@ func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 				return false
 			default:
 			}
-			p.attachConn(conn, addr)
+			if !p.attachConn(conn, addr, false) {
+				_ = conn.Close()
+				return false
+			}
 			return true
 		}
 

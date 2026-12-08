@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
@@ -23,6 +25,7 @@ const (
 	MaxFrameBytes         = 16 * 1024 * 1024 // 16 MiB max wire message frame
 	MaxExamBundleBytes    = 256 * 1024       // 256 KiB max raw exam payload per Layer 1 RealityBundle
 	MaxExamBundlesPerSync = 64               // Bound bundles prefetched during block catch-up
+	MaxBlocksPerResponse  = 128              // Max blocks served per MsgGetBlocks request (anti-amplification)
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
 	CurrentProtocolVersion uint32 = 7
@@ -548,9 +551,60 @@ func readFrame(r io.Reader) (byte, []byte, error) {
 	if n == 0 || n > MaxFrameBytes {
 		return 0, nil, ErrFrameTooLarge
 	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	return readBoundedFrameBody(r, int(n))
+}
+
+// readFrameWithTimeout enforces separate read deadlines for waiting on the
+// 4-byte frame length header vs streaming the declared payload body, stopping
+// slowloris attacks where an attacker sends a 16 MiB header and stalls.
+func readFrameWithTimeout(conn net.Conn, headerTimeout, payloadTimeout time.Duration) (byte, []byte, error) {
+	if headerTimeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(headerTimeout))
+	} else {
+		_ = conn.SetReadDeadline(time.Time{})
+	}
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
 		return 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n == 0 || n > MaxFrameBytes {
+		return 0, nil, ErrFrameTooLarge
+	}
+	if payloadTimeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(payloadTimeout))
+	}
+	return readBoundedFrameBody(conn, int(n))
+}
+
+// readBoundedFrameBody streams exactly n bytes without upfront MaxFrameBytes
+// allocation so truncated/malicious frames declaring huge lengths cannot
+// trigger OOM spikes.
+func readBoundedFrameBody(r io.Reader, n int) (byte, []byte, error) {
+	initCap := n
+	if initCap > 64*1024 {
+		initCap = 64 * 1024
+	}
+	buf := make([]byte, 0, initCap)
+	var chunk [32 * 1024]byte
+	for len(buf) < n {
+		want := n - len(buf)
+		if want > len(chunk) {
+			want = len(chunk)
+		}
+		k, err := r.Read(chunk[:want])
+		if k > 0 {
+			buf = append(buf, chunk[:k]...)
+		}
+		if err != nil {
+			if err == io.EOF && len(buf) == n {
+				break
+			}
+			if err == io.EOF {
+				return 0, nil, io.ErrUnexpectedEOF
+			}
+			return 0, nil, err
+		}
 	}
 	return buf[0], buf[1:], nil
 }

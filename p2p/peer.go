@@ -17,9 +17,79 @@ import (
 	"github.com/noegesis/noegesis/storage"
 )
 
+// P2P transport & DoS-hardening defaults (configurable on PeerNode for testing).
+//
+// Transport security note (honest v0.9 disclosure):
+// TCP connections are currently unencrypted cleartext and HelloMsg.PeerID is
+// self-reported by the remote peer. Block, transaction, and BFT vote
+// authenticity is enforced strictly via FIPS 204 ML-DSA-65 cryptographic
+// signatures at the ledger/consensus layer—never from TCP peer identity.
+// Authenticated encrypted transport (Noise/TLS bound to node ML-DSA-65 keys)
+// is planned on the pre-mainnet Phase D roadmap.
+const (
+	DefaultMaxInboundPeers       = 64
+	DefaultMaxConnsPerIP         = 8
+	DefaultHandshakeTimeout      = 10 * time.Second
+	DefaultFrameReadTimeout      = 15 * time.Second
+	DefaultIdleReadTimeout       = 5 * time.Minute
+	DefaultWriteTimeout          = 15 * time.Second
+	DefaultMaxSeenBlocks         = 16384
+	DefaultMaxSeenTxs            = 65536
+	DefaultBanThreshold          = 100
+	DefaultBanDuration           = 10 * time.Minute
+	DefaultGetBlocksBurst        = 8
+	DefaultGetBlocksRefillPerSec = 4
+)
+
+// boundedHashSet is an O(1) lookup, O(1) FIFO-evicting bounded hash set that
+// prevents unbounded memory growth in seen / seenTx gossip caches.
+type boundedHashSet struct {
+	limit int
+	items map[ncrypto.Hash]struct{}
+	order []ncrypto.Hash
+	head  int
+}
+
+func newBoundedHashSet(limit int) *boundedHashSet {
+	if limit <= 0 {
+		limit = 1024
+	}
+	return &boundedHashSet{
+		limit: limit,
+		items: make(map[ncrypto.Hash]struct{}),
+	}
+}
+
+func (s *boundedHashSet) Has(h ncrypto.Hash) bool {
+	_, ok := s.items[h]
+	return ok
+}
+
+func (s *boundedHashSet) Add(h ncrypto.Hash) bool {
+	if _, exists := s.items[h]; exists {
+		return false
+	}
+	if len(s.order) < s.limit {
+		s.order = append(s.order, h)
+	} else {
+		old := s.order[s.head]
+		delete(s.items, old)
+		s.order[s.head] = h
+		s.head = (s.head + 1) % s.limit
+	}
+	s.items[h] = struct{}{}
+	return true
+}
+
+func (s *boundedHashSet) Len() int {
+	return len(s.items)
+}
+
 type peerConn struct {
 	conn         net.Conn
 	wmu          sync.Mutex
+	inbound      bool
+	remoteIP     string
 	helloSeen    bool
 	remoteID     string
 	remoteNetID  string
@@ -27,6 +97,43 @@ type peerConn struct {
 	remoteMin    uint32
 	remoteClient string
 	remoteListen string
+	remoteHeight uint64
+	score        int
+	gbTokens     float64
+	gbLastRefill time.Time
+	writeTimeout time.Duration
+}
+
+func (pc *peerConn) allowGetBlocks(now time.Time) bool {
+	if pc.gbLastRefill.IsZero() {
+		pc.gbTokens = float64(DefaultGetBlocksBurst)
+		pc.gbLastRefill = now
+	} else {
+		elapsed := now.Sub(pc.gbLastRefill).Seconds()
+		if elapsed > 0 {
+			pc.gbTokens += elapsed * float64(DefaultGetBlocksRefillPerSec)
+			if pc.gbTokens > float64(DefaultGetBlocksBurst) {
+				pc.gbTokens = float64(DefaultGetBlocksBurst)
+			}
+			pc.gbLastRefill = now
+		}
+	}
+	if pc.gbTokens < 1.0 {
+		return false
+	}
+	pc.gbTokens -= 1.0
+	return true
+}
+
+func remoteIPFromConn(conn net.Conn) string {
+	if conn == nil || conn.RemoteAddr() == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+	if err != nil {
+		return conn.RemoteAddr().String()
+	}
+	return host
 }
 
 // UpgradeStatus summarizes decentralized upgrade signals observed from connected
@@ -50,6 +157,11 @@ type UpgradeStatus struct {
 func (pc *peerConn) send(msgType byte, payload any) error {
 	pc.wmu.Lock()
 	defer pc.wmu.Unlock()
+	wt := pc.writeTimeout
+	if wt <= 0 {
+		wt = DefaultWriteTimeout
+	}
+	_ = pc.conn.SetWriteDeadline(time.Now().Add(wt))
 	return writeFrame(pc.conn, msgType, payload)
 }
 
@@ -65,20 +177,32 @@ type PeerNode struct {
 	Chain           *ledger.Chain
 	chainMu         *sync.RWMutex
 	ln              net.Listener
-	peersMu                sync.RWMutex
-	peers                  map[*peerConn]struct{}
-	knownAddrs             map[string]struct{}
-	persistentPeers        map[string]struct{}
-	incompatiblePeers      map[string]struct{}
-	dialingAddrs           map[string]bool
-	reconnectStarted       bool
-	rejectedPeers          int
-	lastAlertProto  uint32
-	seenMu          sync.Mutex
-	seen            map[ncrypto.Hash]bool
-	seenTxMu        sync.Mutex
-	seenTx          map[ncrypto.Hash]bool
-	rejected        int
+	peersMu           sync.RWMutex
+	peers             map[*peerConn]struct{}
+	knownAddrs        map[string]struct{}
+	persistentPeers   map[string]struct{}
+	incompatiblePeers map[string]struct{}
+	bannedIPs         map[string]time.Time
+	dialingAddrs      map[string]bool
+	reconnectStarted  bool
+	rejectedPeers     int
+	lastAlertProto    uint32
+
+	// Configurable transport limits (0 = Default*).
+	MaxInboundPeers  int
+	MaxConnsPerIP    int
+	HandshakeTimeout time.Duration
+	FrameReadTimeout time.Duration
+	IdleReadTimeout  time.Duration
+	WriteTimeout     time.Duration
+	BanThreshold     int
+	BanDuration      time.Duration
+
+	seenMu   sync.Mutex
+	seen     *boundedHashSet
+	seenTxMu sync.Mutex
+	seenTx   *boundedHashSet
+	rejected int
 	examMu                 sync.RWMutex
 	examBundles            map[uint64]*miner.RealityBundle
 	examCandidates         map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
@@ -105,29 +229,30 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 	if mu == nil {
 		mu = &sync.RWMutex{}
 	}
-	seen := make(map[ncrypto.Hash]bool, len(chain.Blocks))
+	seen := newBoundedHashSet(DefaultMaxSeenBlocks)
 	for _, b := range chain.Blocks {
-		seen[b.Hash()] = true
+		seen.Add(b.Hash())
 	}
 	return &PeerNode{
-		ID:              id,
-		NetworkID:       DefaultNetworkID,
-		ProtocolVersion: CurrentProtocolVersion,
-		MinPeerVersion:  DefaultMinPeerVersion,
-		ClientVersion:   CurrentClientVersion,
-		Chain:           chain,
-		chainMu:         mu,
+		ID:                id,
+		NetworkID:         DefaultNetworkID,
+		ProtocolVersion:   CurrentProtocolVersion,
+		MinPeerVersion:    DefaultMinPeerVersion,
+		ClientVersion:     CurrentClientVersion,
+		Chain:             chain,
+		chainMu:           mu,
 		peers:             make(map[*peerConn]struct{}),
 		knownAddrs:        make(map[string]struct{}),
 		persistentPeers:   make(map[string]struct{}),
 		incompatiblePeers: make(map[string]struct{}),
+		bannedIPs:         make(map[string]time.Time),
 		dialingAddrs:      make(map[string]bool),
-		seen:            seen,
-		seenTx:          make(map[ncrypto.Hash]bool),
-		examBundles:     make(map[uint64]*miner.RealityBundle),
-		examCandidates:  make(map[ncrypto.Hash]*miner.RealityBundle),
-		bft:             newBFTState(),
-		closed:          make(chan struct{}),
+		seen:              seen,
+		seenTx:            newBoundedHashSet(DefaultMaxSeenTxs),
+		examBundles:       make(map[uint64]*miner.RealityBundle),
+		examCandidates:    make(map[ncrypto.Hash]*miner.RealityBundle),
+		bft:               newBFTState(),
+		closed:            make(chan struct{}),
 	}
 }
 
@@ -299,13 +424,13 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 	}
 	txID := tx.ID()
 	p.seenTxMu.Lock()
-	p.seenTx[txID] = true
+	p.seenTx.Add(txID)
 	p.seenTxMu.Unlock()
 
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
-		if pc != exclude {
+		if pc != exclude && pc.helloSeen {
 			targets = append(targets, pc)
 		}
 	}
@@ -546,8 +671,9 @@ func (p *PeerNode) FetchExamBundleFromPeers(epoch uint64, expectedFutureBH ncryp
 }
 
 // FetchExamBundle connects to remoteAddr over a short-lived TCP connection,
-// sends MsgGetExamBundle(epoch), verifies the returned Layer 1 RealityBundle
-// against expectedFutureBH and canonical ExamRoot, and returns it.
+// completes the mandatory MsgHello handshake, sends MsgGetExamBundle(epoch),
+// verifies the returned Layer 1 RealityBundle against expectedFutureBH and
+// canonical ExamRoot, and returns it.
 func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.Hash) (*miner.RealityBundle, error) {
 	conn, err := net.DialTimeout("tcp", remoteAddr, 2*time.Second)
 	if err != nil {
@@ -556,6 +682,9 @@ func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.H
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 
+	if err := completeClientHello(conn, "exam-fetcher"); err != nil {
+		return nil, err
+	}
 	if err := writeFrame(conn, MsgGetExamBundle, GetExamBundleMsg{Epoch: epoch}); err != nil {
 		return nil, err
 	}
@@ -564,7 +693,7 @@ func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.H
 		if err != nil {
 			return nil, err
 		}
-		if msgType == MsgHello {
+		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle {
 			continue
 		}
 		if msgType != MsgExamBundle {
@@ -619,7 +748,10 @@ func (p *PeerNode) Connect(remoteAddr string) error {
 	if err != nil {
 		return fmt.Errorf("p2p: dial %s: %w", remoteAddr, err)
 	}
-	p.attachConn(conn, remoteAddr)
+	if !p.attachConn(conn, remoteAddr, false) {
+		_ = conn.Close()
+		return fmt.Errorf("p2p: connection to %s rejected by local peer limits", remoteAddr)
+	}
 	return nil
 }
 
@@ -661,7 +793,7 @@ func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix 
 }
 
 // BroadcastBlock sends a block (including canonical .noe reveal brains) to all
-// connected peers except exclude.
+// handshaked peers except exclude.
 func (p *PeerNode) BroadcastBlock(blk *ledger.Block, exclude *peerConn) {
 	wb, err := toWireBlock(blk)
 	if err != nil {
@@ -670,7 +802,7 @@ func (p *PeerNode) BroadcastBlock(blk *ledger.Block, exclude *peerConn) {
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
-		if pc != exclude {
+		if pc != exclude && pc.helloSeen {
 			targets = append(targets, pc)
 		}
 	}
@@ -679,6 +811,100 @@ func (p *PeerNode) BroadcastBlock(blk *ledger.Block, exclude *peerConn) {
 	for _, pc := range targets {
 		_ = pc.send(MsgBlock, wb)
 	}
+}
+
+// BannedCount returns the number of currently active IP bans for misbehavior.
+func (p *PeerNode) BannedCount() int {
+	now := time.Now()
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	count := 0
+	for _, until := range p.bannedIPs {
+		if now.Before(until) {
+			count++
+		}
+	}
+	return count
+}
+
+func (p *PeerNode) handshakeTimeout() time.Duration {
+	if p.HandshakeTimeout > 0 {
+		return p.HandshakeTimeout
+	}
+	return DefaultHandshakeTimeout
+}
+
+func (p *PeerNode) frameReadTimeout() time.Duration {
+	if p.FrameReadTimeout > 0 {
+		return p.FrameReadTimeout
+	}
+	return DefaultFrameReadTimeout
+}
+
+func (p *PeerNode) idleReadTimeout() time.Duration {
+	if p.IdleReadTimeout > 0 {
+		return p.IdleReadTimeout
+	}
+	return DefaultIdleReadTimeout
+}
+
+func (p *PeerNode) banThreshold() int {
+	if p.BanThreshold > 0 {
+		return p.BanThreshold
+	}
+	return DefaultBanThreshold
+}
+
+func (p *PeerNode) banDuration() time.Duration {
+	if p.BanDuration > 0 {
+		return p.BanDuration
+	}
+	return DefaultBanDuration
+}
+
+func (p *PeerNode) penalizePeer(pc *peerConn, points int) bool {
+	if points <= 0 {
+		return false
+	}
+	p.peersMu.Lock()
+	defer p.peersMu.Unlock()
+	pc.score += points
+	if pc.score >= p.banThreshold() {
+		if pc.remoteIP != "" {
+			if p.bannedIPs == nil {
+				p.bannedIPs = make(map[string]time.Time)
+			}
+			p.bannedIPs[pc.remoteIP] = time.Now().Add(p.banDuration())
+		}
+		p.rejectedPeers++
+		return true
+	}
+	return false
+}
+
+// completeClientHello performs the client side of the mandatory MsgHello
+// handshake for ephemeral helper connections (FetchExamBundle, SyncBaselineDelta).
+func completeClientHello(conn net.Conn, peerID string) error {
+	msgType, payload, err := readFrame(conn)
+	if err != nil {
+		return err
+	}
+	if msgType != MsgHello {
+		return fmt.Errorf("%w: expected server MsgHello, got 0x%02x", ErrUnknownMsg, msgType)
+	}
+	var srv HelloMsg
+	if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&srv); err != nil {
+		return err
+	}
+	return writeFrame(conn, MsgHello, HelloMsg{
+		PeerID:          peerID,
+		NetworkID:       srv.NetworkID,
+		ProtocolVersion: CurrentProtocolVersion,
+		MinPeerVersion:  DefaultMinPeerVersion,
+		ClientVersion:   CurrentClientVersion,
+		GenesisHash:     srv.GenesisHash,
+		Height:          0,
+	})
 }
 
 func (p *PeerNode) acceptLoop() {
@@ -696,16 +922,58 @@ func (p *PeerNode) acceptLoop() {
 				continue
 			}
 		}
-		p.attachConn(conn, "")
+		if !p.attachConn(conn, "", true) {
+			_ = conn.Close()
+		}
 	}
 }
 
-func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string) {
-	pc := &peerConn{conn: conn}
+func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string, inbound bool) bool {
+	ip := remoteIPFromConn(conn)
+	pc := &peerConn{
+		conn:         conn,
+		inbound:      inbound,
+		remoteIP:     ip,
+		writeTimeout: p.WriteTimeout,
+	}
 	if norm, ok := ValidatePeerAddr(dialedAddr); ok {
 		pc.remoteListen = norm
 	}
+	now := time.Now()
 	p.peersMu.Lock()
+	if inbound {
+		if until, banned := p.bannedIPs[ip]; banned {
+			if now.Before(until) {
+				p.rejectedPeers++
+				p.peersMu.Unlock()
+				return false
+			}
+			delete(p.bannedIPs, ip)
+		}
+		maxIn := p.MaxInboundPeers
+		if maxIn <= 0 {
+			maxIn = DefaultMaxInboundPeers
+		}
+		maxPerIP := p.MaxConnsPerIP
+		if maxPerIP <= 0 {
+			maxPerIP = DefaultMaxConnsPerIP
+		}
+		inCount := 0
+		ipCount := 0
+		for existing := range p.peers {
+			if existing.inbound {
+				inCount++
+				if ip != "" && existing.remoteIP == ip {
+					ipCount++
+				}
+			}
+		}
+		if inCount >= maxIn || (ip != "" && ipCount >= maxPerIP) {
+			p.rejectedPeers++
+			p.peersMu.Unlock()
+			return false
+		}
+	}
 	p.peers[pc] = struct{}{}
 	if pc.remoteListen != "" && len(p.knownAddrs) < MaxKnownPeers {
 		p.knownAddrs[pc.remoteListen] = struct{}{}
@@ -734,6 +1002,7 @@ func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string) {
 
 	p.wg.Add(1)
 	go p.readLoop(pc)
+	return true
 }
 
 func (p *PeerNode) readLoop(pc *peerConn) {
@@ -746,15 +1015,36 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 	}()
 
 	for {
-		msgType, payload, err := readFrame(pc.conn)
+		var msgType byte
+		var payload []byte
+		var err error
+		if !pc.helloSeen {
+			// Enforce strict handshake deadline before any protocol messages are allowed.
+			ht := p.handshakeTimeout()
+			msgType, payload, err = readFrameWithTimeout(pc.conn, ht, ht)
+		} else {
+			msgType, payload, err = readFrameWithTimeout(pc.conn, p.idleReadTimeout(), p.frameReadTimeout())
+		}
 		if err != nil {
+			return
+		}
+		// P0 handshake gate: BEFORE MsgHello succeeds, NO other message type is permitted.
+		if !pc.helloSeen && msgType != MsgHello {
+			p.peersMu.Lock()
+			p.rejectedPeers++
+			p.peersMu.Unlock()
+			_ = p.penalizePeer(pc, 50)
 			return
 		}
 		switch msgType {
 		case MsgHello:
 			var h HelloMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&h); err != nil {
-				continue
+				p.peersMu.Lock()
+				p.rejectedPeers++
+				p.peersMu.Unlock()
+				_ = p.penalizePeer(pc, 50)
+				return
 			}
 			p.peersMu.RLock()
 			myNetID := p.NetworkID
@@ -806,6 +1096,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			pc.remoteProto = h.ProtocolVersion
 			pc.remoteMin = h.MinPeerVersion
 			pc.remoteClient = h.ClientVersion
+			pc.remoteHeight = h.Height
 			if norm, ok := ValidatePeerAddr(h.ListenAddr); ok && norm != selfAddr {
 				pc.remoteListen = norm
 				if len(p.knownAddrs) < MaxKnownPeers {
@@ -823,7 +1114,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.OnUpgradeSignal(*trigger)
 			}
 
-			// Ask newly authenticated peer for its known peer table (PEX)
+			// Ask handshaked peer for its known peer table (PEX).
+			// Note: TCP transport is unencrypted and PeerID is self-reported;
+			// cryptographic authenticity is enforced on blocks/txs/votes via ML-DSA-65.
 			_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
 
 			if h.Height > myHeight {
@@ -836,6 +1129,15 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		case MsgGetBlocks:
 			var req GetBlocksMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&req); err != nil {
+				if p.penalizePeer(pc, 35) {
+					return
+				}
+				continue
+			}
+			if !pc.allowGetBlocks(time.Now()) {
+				if p.penalizePeer(pc, 20) {
+					return
+				}
 				continue
 			}
 			// Prefetch cached Layer 1 RealityBundles on the same FIFO TCP stream BEFORE
@@ -848,8 +1150,14 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			p.chainMu.RLock()
 			var toSend []*ledger.Block
-			if req.FromHeight > 0 && req.FromHeight <= p.Chain.Height() {
-				for h := req.FromHeight; h <= p.Chain.Height(); h++ {
+			tipH := p.Chain.Height()
+			if req.FromHeight > 0 && req.FromHeight <= tipH {
+				endH := tipH
+				if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
+					endH = maxEnd
+				}
+				toSend = make([]*ledger.Block, 0, endH-req.FromHeight+1)
+				for h := req.FromHeight; h <= endH; h++ {
 					toSend = append(toSend, p.Chain.Blocks[h])
 				}
 			}
@@ -863,6 +1171,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		case MsgBlock:
 			var wb WireBlock
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&wb); err != nil {
+				if p.penalizePeer(pc, 35) {
+					return
+				}
 				continue
 			}
 			blk, err := fromWireBlock(&wb)
@@ -870,6 +1181,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Lock()
 				p.rejected++
 				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
 				continue
 			}
 			bHash := blk.Hash()
@@ -889,17 +1203,26 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Unlock()
 				continue
 			}
+			// ApplyBlock is strictly atomic (dry-run clone + commitFromClone in ledger).
 			applyErr := p.Chain.ApplyBlock(blk)
 			if applyErr != nil {
 				p.rejected++
 				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
 				continue
 			}
+			newH := p.Chain.Height()
 			p.chainMu.Unlock()
 
 			p.markSeen(bHash)
 			if cb := p.OnBlockApplied; cb != nil {
 				cb(blk)
+			}
+			// If catching up across batched >MaxBlocksPerResponse sync, request next page.
+			if newH%MaxBlocksPerResponse == 0 && pc.remoteHeight > newH {
+				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: newH + 1})
 			}
 			// Gossip valid block onward to other peers
 			p.BroadcastBlock(blk, pc)
@@ -1032,6 +1355,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		case MsgExamBundle:
 			var em ExamBundleMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&em); err != nil {
+				if p.penalizePeer(pc, 35) {
+					return
+				}
 				continue
 			}
 			if em.Bundle == nil {
@@ -1042,6 +1368,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.examMu.Lock()
 				p.rejectedExams++
 				p.examMu.Unlock()
+				if p.penalizePeer(pc, 35) {
+					return
+				}
 				continue
 			}
 			added, err := p.PutExamBundle(b)
@@ -1065,18 +1394,21 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		case MsgTx:
 			var tm TxMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&tm); err != nil || tm.Tx == nil {
+				if p.penalizePeer(pc, 20) {
+					return
+				}
 				continue
 			}
 			tx, err := fromWireTx(tm.Tx)
 			if err != nil {
+				if p.penalizePeer(pc, 20) {
+					return
+				}
 				continue
 			}
 			txID := tx.ID()
 			p.seenTxMu.Lock()
-			already := p.seenTx[txID]
-			if !already {
-				p.seenTx[txID] = true
-			}
+			already := !p.seenTx.Add(txID)
 			p.seenTxMu.Unlock()
 			if already {
 				continue
@@ -1097,6 +1429,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 						Epoch:  curEp,
 						Reason: err.Error(),
 					}})
+				}
+				if p.penalizePeer(pc, 20) {
+					return
 				}
 				continue
 			}
@@ -1140,6 +1475,9 @@ func SyncBaselineDelta(
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 
+	if err := completeClientHello(conn, "delta-sync"); err != nil {
+		return nil, DeltaSyncStats{}, err
+	}
 	if err := writeFrame(conn, MsgGetManifest, GetManifestMsg{}); err != nil {
 		return nil, DeltaSyncStats{}, err
 	}
@@ -1150,7 +1488,7 @@ func SyncBaselineDelta(
 		if err != nil {
 			return nil, DeltaSyncStats{}, err
 		}
-		if msgType == MsgHello {
+		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle || msgType == MsgGetBlocks {
 			continue
 		}
 		if msgType != MsgManifest {
@@ -1192,7 +1530,7 @@ func SyncBaselineDelta(
 			if err != nil {
 				return nil, DeltaSyncStats{}, err
 			}
-			if msgType == MsgHello {
+			if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle || msgType == MsgGetBlocks {
 				continue
 			}
 			if msgType != MsgChunks {
@@ -1227,11 +1565,11 @@ func SyncBaselineDelta(
 func (p *PeerNode) hasSeen(h ncrypto.Hash) bool {
 	p.seenMu.Lock()
 	defer p.seenMu.Unlock()
-	return p.seen[h]
+	return p.seen.Has(h)
 }
 
 func (p *PeerNode) markSeen(h ncrypto.Hash) {
 	p.seenMu.Lock()
 	defer p.seenMu.Unlock()
-	p.seen[h] = true
+	p.seen.Add(h)
 }

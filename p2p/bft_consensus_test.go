@@ -173,6 +173,9 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := completeClientHello(conn, "byzantine-bft-attacker"); err != nil {
+		t.Fatalf("attacker hello: %v", err)
+	}
 	// Attack A: Outsider sends forged MsgVote -> MUST be rejected!
 	fakeHdr := ledger.BlockHeader{Height: 8, PrevHash: blk7.Hash(), Epoch: 1}
 	badVote, _ := ledger.SignCommitVote(outsiderKP, fakeHdr)
@@ -330,6 +333,9 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	conn, err := net.DialTimeout("tcp", observer.Addr(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := completeClientHello(conn, "byzantine-vc-attacker"); err != nil {
+		t.Fatalf("attacker hello: %v", err)
 	}
 	badVCSig, _ := ledger.SignViewChange(outsiderKP, 1, 1)
 	_ = writeFrame(conn, MsgViewChange, ViewChangeMsg{

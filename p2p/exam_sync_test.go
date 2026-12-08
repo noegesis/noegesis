@@ -121,6 +121,9 @@ func TestP2PExamBundleGossipFetchAndByzantineDefense(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := completeClientHello(conn, "byzantine-exam-attacker"); err != nil {
+		t.Fatalf("attacker hello: %v", err)
+	}
 	_ = writeFrame(conn, MsgExamBundle, ExamBundleMsg{Bundle: &tamperedRaw})
 
 	// 4. Byzantine Attack 2: Pre-cutoff Arrow-of-Time violation (PublishedUnix <= CutoffUnix) MUST be rejected!
