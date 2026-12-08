@@ -11,9 +11,11 @@ import (
 )
 
 const (
-	DomainBFTVote    = "noegesis/v0/bft-vote"
-	DomainValSet     = "noegesis/v0/validator-set"
-	ContextBFTCommit = "noegesis/v0/sig/bft-commit"
+	DomainBFTVote       = "noegesis/v0/bft-vote"
+	DomainBFTViewChange = "noegesis/v0/bft-view-change"
+	DomainValSet        = "noegesis/v0/validator-set"
+	ContextBFTCommit    = "noegesis/v0/sig/bft-commit"
+	ContextBFTView      = "noegesis/v0/sig/bft-view-change"
 )
 
 var (
@@ -88,21 +90,32 @@ func (vs *ValidatorSet) HasValidator(addr ncrypto.Address) bool {
 	return ok
 }
 
-// ProposerForHeight deterministically selects the rotating block proposer for
-// (height, prevHash) weighted by VotingPower (preventing Sybil key splitting).
+// ProposerForHeight deterministically selects the primary (Round 0) block
+// proposer for (height, prevHash) weighted by VotingPower.
 func (vs *ValidatorSet) ProposerForHeight(height uint64, prevHash ncrypto.Hash) Validator {
+	return vs.ProposerForRound(height, 0, prevHash)
+}
+
+// ProposerForRound deterministically selects the rotating block proposer for
+// (height, round, prevHash). Round 0 uses stake-weighted selection; each
+// view-change round > 0 deterministically rotates to a distinct backup validator
+// so a crashed primary proposer is guaranteed to be bypassed on Round 1.
+func (vs *ValidatorSet) ProposerForRound(height uint64, round uint32, prevHash ncrypto.Hash) Validator {
 	var hBuf [8]byte
 	binary.BigEndian.PutUint64(hBuf[:], height)
 	seed := ncrypto.DomainHash("noegesis/v0/bft-proposer", hBuf[:], prevHash[:])
 	slot := binary.BigEndian.Uint64(seed[0:8]) % vs.TotalPower
+	primaryIdx := len(vs.Validators) - 1
 	var acc uint64
-	for _, v := range vs.Validators {
+	for i, v := range vs.Validators {
 		acc += v.VotingPower
 		if slot < acc {
-			return v
+			primaryIdx = i
+			break
 		}
 	}
-	return vs.Validators[len(vs.Validators)-1]
+	idx := (primaryIdx + int(round)) % len(vs.Validators)
+	return vs.Validators[idx]
 }
 
 // Hash computes the canonical SHA-256 commitment over the entire committee.
@@ -162,6 +175,43 @@ func VerifyCommitVote(vs *ValidatorSet, height uint64, blockHash ncrypto.Hash, v
 	signBytes := bftVoteSignBytes(height, blockHash)
 	if err := ncrypto.Verify(val.PubKey, ContextBFTCommit, signBytes, vote.Signature); err != nil {
 		return 0, fmt.Errorf("%w: validator %s: %v", ErrInvalidBlock, vote.ValidatorAddr.Short(), err)
+	}
+	return val.VotingPower, nil
+}
+
+func bftViewChangeSignBytes(height uint64, newRound uint32) []byte {
+	buf := make([]byte, 0, len(DomainBFTViewChange)+1+8+4)
+	buf = append(buf, []byte(DomainBFTViewChange)...)
+	buf = append(buf, 0)
+	buf = binary.BigEndian.AppendUint64(buf, height)
+	buf = binary.BigEndian.AppendUint32(buf, newRound)
+	return buf
+}
+
+// SignViewChange signs a post-quantum ML-DSA-65 BFT timeout view-change vote to
+// advance height to newRound (> 0) when the primary proposer fails to produce.
+func SignViewChange(kp *ncrypto.KeyPair, height uint64, newRound uint32) ([]byte, error) {
+	if newRound == 0 {
+		return nil, fmt.Errorf("%w: view-change newRound must be > 0", ErrInvalidBlock)
+	}
+	return kp.SignDeterministic(ContextBFTView, bftViewChangeSignBytes(height, newRound))
+}
+
+// VerifyViewChange verifies a validator's ML-DSA-65 view-change signature and
+// returns its VotingPower if valid.
+func VerifyViewChange(vs *ValidatorSet, height uint64, newRound uint32, addr ncrypto.Address, sig []byte) (uint64, error) {
+	if vs == nil {
+		return 0, ErrEmptyValidatorSet
+	}
+	if newRound == 0 {
+		return 0, fmt.Errorf("%w: view-change newRound must be > 0", ErrInvalidBlock)
+	}
+	val, ok := vs.byAddr[addr]
+	if !ok {
+		return 0, fmt.Errorf("%w: %s", ErrUnknownValidator, addr.Short())
+	}
+	if err := ncrypto.Verify(val.PubKey, ContextBFTView, bftViewChangeSignBytes(height, newRound), sig); err != nil {
+		return 0, fmt.Errorf("%w: view-change validator %s: %v", ErrInvalidBlock, addr.Short(), err)
 	}
 	return val.VotingPower, nil
 }

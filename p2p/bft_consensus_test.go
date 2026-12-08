@@ -209,3 +209,174 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	t.Logf("4-NODE CROSS-PROCESS P2P BFT CONSENSUS VERIFIED: Height=#7 | Tip=%s | StateRoot=%s | 3/4 Fault Tolerance OK | Byzantine Rejected(votes=%d, props=%d)",
 		refTip.Short(), refState.Short(), target.RejectedVotes(), target.RejectedProposals())
 }
+
+func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefense(t *testing.T) {
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]ledger.Validator, 4)
+	for i := 0; i < 4; i++ {
+		kp, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("p2p-vc-val", []byte(fmt.Sprintf("vc-%d", i))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kps[i] = kp
+		vals[i] = ledger.Validator{
+			Address:     kp.Address,
+			PubKey:      kp.PublicKeyBytes(),
+			VotingPower: 100 * protocol.NoetsPerNOE,
+		}
+	}
+	outsiderKP, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("p2p-vc-evil", []byte("outsider")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs, err := ledger.NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	examProvider := func(epoch uint64, bh ncrypto.Hash) (*evalvm.Exam, *evalvm.Exam, error) {
+		return &evalvm.Exam{Name: "vc-c", Tokens: []uint32{0, 1, 2, 3, 0}},
+			&evalvm.Exam{Name: "vc-f", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0}}, nil
+	}
+
+	nodes := make([]*PeerNode, 4)
+	nodeByAddr := make(map[ncrypto.Address]*PeerNode, 4)
+	for i := 0; i < 4; i++ {
+		ch, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], nil, sim.NewGenesisUniformBrain(), examProvider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch.EnableBFT(vs)
+		n := NewPeerNode(fmt.Sprintf("vc-val-%d", i), ch)
+		n.SetValidatorKey(kps[i])
+		if err := n.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		defer n.Close()
+		nodes[i] = n
+		nodeByAddr[kps[i].Address] = n
+	}
+
+	// Identify the scheduled Round-0 PRIMARY proposer for Height #1 and KILL IT!
+	genHash := nodes[0].Chain.Blocks[0].Hash()
+	primary0 := vs.ProposerForRound(1, 0, genHash)
+	backup1 := vs.ProposerForRound(1, 1, genHash)
+	if primary0.Address == backup1.Address {
+		t.Fatalf("Round 1 backup proposer must differ from crashed Round 0 primary")
+	}
+
+	deadIdx := -1
+	var alive []*PeerNode
+	for i := 0; i < 4; i++ {
+		if kps[i].Address == primary0.Address {
+			deadIdx = i
+			_ = nodes[i].Close()
+		} else {
+			alive = append(alive, nodes[i])
+		}
+	}
+	if deadIdx < 0 || len(alive) != 3 {
+		t.Fatalf("expected 3 alive validators after killing primary0")
+	}
+
+	// Connect the 3 surviving validators in a full triangle
+	if err := alive[1].Connect(alive[0].Addr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := alive[2].Connect(alive[0].Addr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := alive[2].Connect(alive[1].Addr()); err != nil {
+		t.Fatal(err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return alive[0].PeerCount() >= 2 && alive[1].PeerCount() >= 2 && alive[2].PeerCount() >= 2
+	}, "3 surviving validators meshed")
+
+	// 1. Defense A: Premature Round-1 hijack proposal BEFORE 2/3+ MsgViewChange MUST be rejected!
+	backupNode := nodeByAddr[backup1.Address]
+	var backupKP *ncrypto.KeyPair
+	for _, kp := range kps {
+		if kp.Address == backup1.Address {
+			backupKP = kp
+			break
+		}
+	}
+	prematureCand, err := backupNode.Chain.BuildCandidateBlockForRound(backupKP, 1, 1770000001)
+	if err != nil {
+		t.Fatalf("build premature round-1 cand: %v", err)
+	}
+	backupNode.broadcastProposal(prematureCand, nil)
+
+	// Pick one of the other 2 alive validators to assert premature proposal rejection
+	var observer *PeerNode
+	for _, n := range alive {
+		if n != backupNode {
+			observer = n
+			break
+		}
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return observer.RejectedProposals() >= 1
+	}, "honest peer rejected premature Round-1 hijack proposal")
+
+	// 2. Defense B: Forged outsider MsgViewChange over raw TCP MUST be rejected!
+	conn, err := net.DialTimeout("tcp", observer.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badVCSig, _ := ledger.SignViewChange(outsiderKP, 1, 1)
+	_ = writeFrame(conn, MsgViewChange, ViewChangeMsg{
+		Height:    1,
+		NewRound:  1,
+		Validator: outsiderKP.Address,
+		Signature: badVCSig,
+	})
+	_ = conn.Close()
+	waitExamCond(t, 2*time.Second, func() bool {
+		return observer.RejectedViewChanges() >= 1
+	}, "honest peer rejected forged outsider MsgViewChange")
+
+	// 3. Legitimate Timeout View-Change: all 3 surviving validators vote MsgViewChange(H=1, Round=1)
+	for _, n := range alive {
+		if _, err := n.TriggerViewChange(1, 1); err != nil {
+			t.Fatalf("%s TriggerViewChange: %v", n.ID, err)
+		}
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		for _, n := range alive {
+			if n.CurrentRoundForHeight(1) != 1 {
+				return false
+			}
+		}
+		return true
+	}, "all 3 surviving validators advanced to Round 1 via 2/3+ MsgViewChange")
+
+	// 4. Round-1 backup proposer now proposes and finalizes Height #1 with Round=1 & 3/4 ML-DSA-65 QC!
+	blk1, err := backupNode.ProposeBFTBlockOverP2PForRound(1, 1770000002, 5*time.Second)
+	if err != nil {
+		t.Fatalf("Round-1 backup ProposeBFTBlockOverP2PForRound failed: %v", err)
+	}
+	if blk1.Header.Round != 1 || blk1.Header.Proposer != backup1.Address || blk1.QC == nil || len(blk1.QC.Votes) != 3 {
+		t.Fatalf("unexpected Round-1 finalized block: round=%d proposer=%s qc=%+v",
+			blk1.Header.Round, blk1.Header.Proposer.Short(), blk1.QC)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		for _, n := range alive {
+			if n.Height() < 1 {
+				return false
+			}
+		}
+		return true
+	}, "all 3 surviving validators finalized Round-1 failover Height #1")
+
+	for _, n := range alive {
+		n.chainMu.RLock()
+		err := n.Chain.VerifyChain()
+		n.chainMu.RUnlock()
+		if err != nil {
+			t.Fatalf("%s VerifyChain failed after Round-1 failover: %v", n.ID, err)
+		}
+	}
+	t.Logf("PRIMARY LEADER CRASH VIEW-CHANGE FAILOVER VERIFIED: DeadPrimary=%s -> Round-1 Backup=%s | Blk#1=%s | PrematureRejected=%d | ForgedVCRejected=%d",
+		primary0.Address.Short(), backup1.Address.Short(), blk1.Hash().Short(), observer.RejectedProposals(), observer.RejectedViewChanges())
+}

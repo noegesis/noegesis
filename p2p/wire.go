@@ -23,7 +23,7 @@ const (
 	MaxExamBundlesPerSync = 64               // Bound bundles prefetched during block catch-up
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
-	CurrentProtocolVersion uint32 = 6
+	CurrentProtocolVersion uint32 = 7
 	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
 	DefaultMinPeerVersion uint32 = 1
 	// CurrentClientVersion identifies this node software release on the P2P wire.
@@ -44,6 +44,7 @@ const (
 	MsgExamBundle    byte = 0x0B
 	MsgProposal      byte = 0x0C
 	MsgVote          byte = 0x0D
+	MsgViewChange    byte = 0x0E
 )
 
 var (
@@ -136,6 +137,16 @@ type VoteMsg struct {
 	Height    uint64
 	BlockHash ncrypto.Hash
 	Vote      ledger.CommitVote
+}
+
+// ViewChangeMsg broadcasts a validator's FIPS 204 ML-DSA-65 timeout vote to
+// advance Height from a stalled primary proposer to NewRound (> 0). Once 2/3+
+// unique validators sign (Height, NewRound), all peers transition to NewRound.
+type ViewChangeMsg struct {
+	Height    uint64
+	NewRound  uint32
+	Validator ncrypto.Address
+	Signature []byte
 }
 
 func toWireExamBundle(b *miner.RealityBundle) (*WireExamBundle, error) {

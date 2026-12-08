@@ -17,14 +17,23 @@ var (
 	ErrQuorumTimeout  = errors.New("p2p: timed out waiting for 2/3+ BFT commit votes over P2P")
 )
 
+type vcKey struct {
+	Height   uint64
+	NewRound uint32
+}
+
 type bftState struct {
-	validatorKey      *ncrypto.KeyPair
-	proposals         map[ncrypto.Hash]*ledger.Block
-	votes             map[ncrypto.Hash]map[ncrypto.Address]ledger.CommitVote
-	votedHeight       map[uint64]ncrypto.Hash
-	qcWaiters         map[ncrypto.Hash][]chan *ledger.QuorumCertificate
-	rejectedProposals int
-	rejectedVotes     int
+	validatorKey        *ncrypto.KeyPair
+	proposals           map[ncrypto.Hash]*ledger.Block
+	votes               map[ncrypto.Hash]map[ncrypto.Address]ledger.CommitVote
+	votedHeight         map[uint64]ncrypto.Hash
+	qcWaiters           map[ncrypto.Hash][]chan *ledger.QuorumCertificate
+	curRoundHeight      uint64
+	curRound            uint32
+	viewChanges         map[vcKey]map[ncrypto.Address][]byte
+	rejectedProposals   int
+	rejectedVotes       int
+	rejectedViewChanges int
 }
 
 func newBFTState() bftState {
@@ -33,6 +42,7 @@ func newBFTState() bftState {
 		votes:       make(map[ncrypto.Hash]map[ncrypto.Address]ledger.CommitVote),
 		votedHeight: make(map[uint64]ncrypto.Hash),
 		qcWaiters:   make(map[ncrypto.Hash][]chan *ledger.QuorumCertificate),
+		viewChanges: make(map[vcKey]map[ncrypto.Address][]byte),
 	}
 }
 
@@ -57,6 +67,157 @@ func (p *PeerNode) RejectedVotes() int {
 	p.bftMu.Lock()
 	defer p.bftMu.Unlock()
 	return p.bft.rejectedVotes
+}
+
+// RejectedViewChanges returns the count of invalid/forged MsgViewChange frames dropped.
+func (p *PeerNode) RejectedViewChanges() int {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	return p.bft.rejectedViewChanges
+}
+
+// CurrentRoundForHeight returns this peer's active BFT consensus round for height
+// (0 until 2/3+ unique validators sign MsgViewChange advancing height to a higher round).
+func (p *PeerNode) CurrentRoundForHeight(height uint64) uint32 {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	if p.bft.curRoundHeight != height {
+		return 0
+	}
+	return p.bft.curRound
+}
+
+func (p *PeerNode) broadcastViewChange(msg ViewChangeMsg, exclude *peerConn) {
+	p.peersMu.RLock()
+	targets := make([]*peerConn, 0, len(p.peers))
+	for pc := range p.peers {
+		if pc != exclude {
+			targets = append(targets, pc)
+		}
+	}
+	p.peersMu.RUnlock()
+	for _, pc := range targets {
+		_ = pc.send(MsgViewChange, msg)
+	}
+}
+
+// TriggerViewChange signs and broadcasts this validator's ML-DSA-65 timeout vote
+// to advance height to newRound (> 0) when the primary proposer is unresponsive.
+// Returns the peer's updated active round for height.
+func (p *PeerNode) TriggerViewChange(height uint64, newRound uint32) (uint32, error) {
+	if newRound == 0 {
+		return 0, fmt.Errorf("p2p: view-change newRound must be > 0")
+	}
+	p.bftMu.Lock()
+	kp := p.bft.validatorKey
+	p.bftMu.Unlock()
+	if kp == nil {
+		return 0, ErrNoValidatorKey
+	}
+
+	p.chainMu.RLock()
+	vs := p.Chain.Validators
+	curH := p.Chain.Height()
+	p.chainMu.RUnlock()
+	if vs == nil {
+		return 0, ledger.ErrEmptyValidatorSet
+	}
+	if !vs.HasValidator(kp.Address) {
+		return 0, ledger.ErrUnknownValidator
+	}
+	if height <= curH {
+		return 0, nil
+	}
+
+	sig, err := ledger.SignViewChange(kp, height, newRound)
+	if err != nil {
+		return 0, err
+	}
+	msg := ViewChangeMsg{
+		Height:    height,
+		NewRound:  newRound,
+		Validator: kp.Address,
+		Signature: sig,
+	}
+
+	key := vcKey{Height: height, NewRound: newRound}
+	p.bftMu.Lock()
+	if p.bft.viewChanges[key] == nil {
+		p.bft.viewChanges[key] = make(map[ncrypto.Address][]byte)
+	}
+	p.bft.viewChanges[key][kp.Address] = sig
+	activeRound := p.checkViewChangeQuorumLocked(vs, height, newRound)
+	p.bftMu.Unlock()
+
+	p.broadcastViewChange(msg, nil)
+	return activeRound, nil
+}
+
+func (p *PeerNode) checkViewChangeQuorumLocked(vs *ledger.ValidatorSet, height uint64, newRound uint32) uint32 {
+	if p.bft.curRoundHeight != height {
+		p.bft.curRoundHeight = height
+		p.bft.curRound = 0
+	}
+	key := vcKey{Height: height, NewRound: newRound}
+	sigs := p.bft.viewChanges[key]
+	var power uint64
+	for _, v := range vs.Validators {
+		if _, ok := sigs[v.Address]; ok {
+			power += v.VotingPower
+		}
+	}
+	if power >= vs.QuorumPower() && newRound > p.bft.curRound {
+		p.bft.curRound = newRound
+	}
+	return p.bft.curRound
+}
+
+func (p *PeerNode) handleViewChange(pc *peerConn, payload []byte) {
+	var msg ViewChangeMsg
+	if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&msg); err != nil {
+		p.bftMu.Lock()
+		p.bft.rejectedViewChanges++
+		p.bftMu.Unlock()
+		return
+	}
+
+	p.chainMu.RLock()
+	vs := p.Chain.Validators
+	curH := p.Chain.Height()
+	p.chainMu.RUnlock()
+
+	if vs == nil || msg.NewRound == 0 {
+		p.bftMu.Lock()
+		p.bft.rejectedViewChanges++
+		p.bftMu.Unlock()
+		return
+	}
+	if msg.Height <= curH {
+		return // Stale view-change for an already-finalized height
+	}
+	if _, err := ledger.VerifyViewChange(vs, msg.Height, msg.NewRound, msg.Validator, msg.Signature); err != nil {
+		p.bftMu.Lock()
+		p.bft.rejectedViewChanges++
+		p.bftMu.Unlock()
+		return
+	}
+
+	key := vcKey{Height: msg.Height, NewRound: msg.NewRound}
+	var isNew bool
+	p.bftMu.Lock()
+	if p.bft.viewChanges[key] == nil {
+		p.bft.viewChanges[key] = make(map[ncrypto.Address][]byte)
+	}
+	if _, exists := p.bft.viewChanges[key][msg.Validator]; !exists {
+		p.bft.viewChanges[key][msg.Validator] = msg.Signature
+		isNew = true
+	}
+	p.checkViewChangeQuorumLocked(vs, msg.Height, msg.NewRound)
+	p.bftMu.Unlock()
+
+	if isNew {
+		p.broadcastViewChange(msg, pc)
+	}
 }
 
 func (p *PeerNode) broadcastProposal(blk *ledger.Block, exclude *peerConn) {
@@ -91,13 +252,19 @@ func (p *PeerNode) broadcastVote(msg VoteMsg, exclude *peerConn) {
 	}
 }
 
-// ProposeBFTBlockOverP2P runs a full cross-process post-quantum BFT round:
-//  1. Builds a dry-run candidate block (without mutating local chain state).
+// ProposeBFTBlockOverP2P runs a full Round-0 cross-process post-quantum BFT round.
+func (p *PeerNode) ProposeBFTBlockOverP2P(timestampUnix int64, timeout time.Duration) (*ledger.Block, error) {
+	return p.ProposeBFTBlockOverP2PForRound(0, timestampUnix, timeout)
+}
+
+// ProposeBFTBlockOverP2PForRound runs a full cross-process post-quantum BFT round
+// at consensus round (0 = primary proposer; >0 = view-change backup proposer):
+//  1. Builds (or re-broadcasts locked) dry-run candidate block without mutating live chain state.
 //  2. Signs the proposer's own ML-DSA-65 CommitVote and enforces anti-equivocation.
 //  3. Broadcasts MsgProposal + MsgVote to all connected P2P peers.
 //  4. Waits until 2/3+ unique validator ML-DSA-65 votes arrive over TCP, attaches
 //     the verified QuorumCertificate, commits via ApplyBlock, and gossips MsgBlock.
-func (p *PeerNode) ProposeBFTBlockOverP2P(timestampUnix int64, timeout time.Duration) (*ledger.Block, error) {
+func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix int64, timeout time.Duration) (*ledger.Block, error) {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
@@ -141,7 +308,7 @@ func (p *PeerNode) ProposeBFTBlockOverP2P(timestampUnix int64, timeout time.Dura
 	if cand == nil {
 		p.chainMu.RLock()
 		var err error
-		cand, err = p.Chain.BuildCandidateBlock(kp, timestampUnix)
+		cand, err = p.Chain.BuildCandidateBlockForRound(kp, round, timestampUnix)
 		p.chainMu.RUnlock()
 		if err != nil {
 			return nil, err
@@ -226,6 +393,16 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 	blkHash := blk.Hash()
 
 	p.bftMu.Lock()
+	// Prevent premature round hijacking: reject proposals for Round > active view-change round!
+	localRound := uint32(0)
+	if p.bft.curRoundHeight == blk.Header.Height {
+		localRound = p.bft.curRound
+	}
+	if blk.Header.Round > localRound {
+		p.bft.rejectedProposals++
+		p.bftMu.Unlock()
+		return
+	}
 	if _, seen := p.bft.proposals[blkHash]; seen {
 		// Recovery re-send: if we already verified and voted for this locked proposal,
 		// re-send our existing CommitVote to the requester so late peers can complete QC!

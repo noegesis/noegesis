@@ -899,6 +899,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 
 		case MsgVote:
 			p.handleVote(pc, payload)
+
+		case MsgViewChange:
+			p.handleViewChange(pc, payload)
 		}
 	}
 }

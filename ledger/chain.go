@@ -223,10 +223,14 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	return nil
 }
 
-// ProduceBlock mines/seals the next Fast Layer block at Height+1, executes all
-// eligible transactions in deterministic order, burns base fees, and advances the
+// ProduceBlock mines/seals the next Fast Layer block at Height+1 (Round 0), executes all
+// eligible transactions in deterministic order, splits fees 50/50, and advances the
 // Slow Layer 7-stage epoch clock when hitting H_exam, H_reveal, or H_final.
 func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*Block, error) {
+	return c.produceBlockForRound(proposer, 0, timestampUnix)
+}
+
+func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64) (*Block, error) {
 	nextHeight := c.Height() + 1
 	epoch := c.ActiveEpoch.Epoch
 	_, hCommit, hExam, hReveal, hFinal := c.Schedule.Bounds(epoch)
@@ -295,6 +299,7 @@ func (c *Chain) ProduceBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*B
 		BaselineArchHash:   c.ActiveEpoch.Baseline.ArchHash(),
 		BaselineWeightRoot: c.ActiveEpoch.Baseline.WeightRoot(),
 		ExamRoot:           headerExamRoot,
+		Round:              round,
 		Proposer:           proposer.Address,
 	}
 	sig, err := proposer.SignDeterministic(ContextBlock, header.Encode())
@@ -455,20 +460,25 @@ func (c *Chain) CloneForProposal() *Chain {
 	}
 }
 
-// BuildCandidateBlock constructs and signs a candidate BFT block (QC == nil) on
-// an isolated dry-run clone without mutating live chain state. Callers broadcast
-// the proposal over P2P, collect 2/3+ ML-DSA-65 CommitVotes, attach QC, and commit
-// via ApplyBlock.
+// BuildCandidateBlock constructs and signs a Round-0 candidate BFT block (QC == nil)
+// on an isolated dry-run clone without mutating live chain state.
 func (c *Chain) BuildCandidateBlock(proposer *ncrypto.KeyPair, timestampUnix int64) (*Block, error) {
+	return c.BuildCandidateBlockForRound(proposer, 0, timestampUnix)
+}
+
+// BuildCandidateBlockForRound constructs and signs a candidate BFT block for
+// consensus round (0 = primary proposer; >0 = view-change backup proposer) on an
+// isolated dry-run clone without mutating live chain state.
+func (c *Chain) BuildCandidateBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64) (*Block, error) {
 	if c.Validators != nil {
 		nextHeight := c.Height() + 1
-		expected := c.Validators.ProposerForHeight(nextHeight, c.Tip().Hash())
+		expected := c.Validators.ProposerForRound(nextHeight, round, c.Tip().Hash())
 		if proposer.Address != expected.Address {
-			return nil, fmt.Errorf("%w: got %s, scheduled %s", ErrUnexpectedProposer, proposer.Address.Short(), expected.Address.Short())
+			return nil, fmt.Errorf("%w: round %d got %s, scheduled %s", ErrUnexpectedProposer, round, proposer.Address.Short(), expected.Address.Short())
 		}
 	}
 	dry := c.CloneForProposal()
-	return dry.ProduceBlock(proposer, timestampUnix)
+	return dry.produceBlockForRound(proposer, round, timestampUnix)
 }
 
 // VerifyCandidateBlock independently validates a proposed BFT block (prior to QC
@@ -507,9 +517,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		return fmt.Errorf("%w: tx root mismatch", ErrInvalidBlock)
 	}
 	if c.Validators != nil {
-		expectedProp := c.Validators.ProposerForHeight(expectedHeight, c.Tip().Hash())
+		expectedProp := c.Validators.ProposerForRound(expectedHeight, blk.Header.Round, c.Tip().Hash())
 		if blk.Header.Proposer != expectedProp.Address {
-			return fmt.Errorf("%w: height %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+			return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 		}
 		if requireQC {
 			if err := VerifyQuorumCertificate(c.Validators, blk.Header, blk.QC); err != nil {
@@ -766,9 +776,9 @@ func (c *Chain) VerifyChain() error {
 				vs = c.Validators
 			}
 			if vs != nil {
-				expectedProp := vs.ProposerForHeight(blk.Header.Height, c.Blocks[i-1].Hash())
+				expectedProp := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, c.Blocks[i-1].Hash())
 				if blk.Header.Proposer != expectedProp.Address {
-					return fmt.Errorf("%w: height %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+					return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 				}
 				if err := VerifyQuorumCertificate(vs, blk.Header, blk.QC); err != nil {
 					return fmt.Errorf("height %d QC: %w", i, err)

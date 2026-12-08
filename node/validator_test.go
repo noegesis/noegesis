@@ -211,3 +211,112 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 	t.Logf("3-NODE AUTONOMOUS BFT CLUSTER VERIFIED: Height=#%d | Blk#6=%s | ExamRoot=%s | QC Votes=%d/3",
 		h1, wantBlk6Hash.Short(), blk6.Header.ExamRoot.Short(), len(blk6.QC.Votes))
 }
+
+func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *testing.T) {
+	seeds := []string{"vc-auto-1", "vc-auto-2", "vc-auto-3", "vc-auto-4"}
+	vs, err := BuildBFTCommitteeFromSeeds(seeds, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Probe GenesisHash to identify the EXACT Round-0 primary leader for Height #1
+	probe, err := NewDevnetNodeWithConfig(Config{
+		Network:           NetworkTestnet,
+		GenesisAnchor:     "vc-auto-failover-test",
+		BFTCommitteeSeeds: seeds,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	genHash := probe.Chain.Blocks[0].Hash()
+	_ = probe.Close()
+
+	deadPrimary := vs.ProposerForRound(1, 0, genHash)
+
+	// Boot ONLY the 3 surviving validators (leaving the scheduled Round-0 primary leader
+	// completely crashed/offline!) with autonomous BFT ticker = 120ms (view-change at 350ms).
+	var alive []*DevnetNode
+	for i, s := range seeds {
+		kp, err := ValidatorKeyFromSeed(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kp.Address == deadPrimary.Address {
+			continue // Crashed primary leader!
+		}
+		var peers []string
+		for _, prev := range alive {
+			peers = append(peers, prev.P2PAddr())
+		}
+		nd, err := NewDevnetNodeWithConfig(Config{
+			Network:           NetworkTestnet,
+			GenesisAnchor:     "vc-auto-failover-test",
+			NodeID:            s,
+			DataDir:           filepath.Join(t.TempDir(), s),
+			P2PAddr:           "127.0.0.1:0",
+			Peers:             peers,
+			ValidatorSeed:     s,
+			BFTCommitteeSeeds: seeds,
+			BFTInterval:       120 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("boot surviving validator %d: %v", i, err)
+		}
+		defer nd.Close()
+		alive = append(alive, nd)
+	}
+
+	// Wait with ZERO manual intervention until the 3 survivors automatically detect the
+	// crashed Round-0 leader, execute MsgViewChange -> Round >= 1, and advance to Height >= 3!
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		ok := true
+		for _, nd := range alive {
+			nd.mu.RLock()
+			h := nd.Chain.Height()
+			nd.mu.RUnlock()
+			if h < 3 {
+				ok = false
+			}
+		}
+		if ok {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	for _, nd := range alive {
+		nd.stopBFTLoop()
+	}
+
+	alive[0].mu.RLock()
+	h0 := alive[0].Chain.Height()
+	if h0 < 3 {
+		alive[0].mu.RUnlock()
+		t.Fatalf("expected autonomous view-change failover to reach height >= 3, got %d", h0)
+	}
+	blk1 := alive[0].Chain.Blocks[1]
+	if blk1.Header.Round == 0 || blk1.Header.Proposer == deadPrimary.Address {
+		alive[0].mu.RUnlock()
+		t.Fatalf("expected Height #1 to finalize via View-Change Round >= 1 backup proposer, got round=%d proposer=%s",
+			blk1.Header.Round, blk1.Header.Proposer.Short())
+	}
+	wantBlk3 := alive[0].Chain.Blocks[3].Hash()
+	alive[0].mu.RUnlock()
+
+	for i, nd := range alive {
+		nd.mu.RLock()
+		if nd.Chain.Height() < 3 || nd.Chain.Blocks[3].Hash() != wantBlk3 {
+			nd.mu.RUnlock()
+			t.Fatalf("surviving validator %d diverged at height 3", i)
+		}
+		if err := nd.Chain.VerifyChain(); err != nil {
+			nd.mu.RUnlock()
+			t.Fatalf("surviving validator %d VerifyChain failed: %v", i, err)
+		}
+		nd.mu.RUnlock()
+	}
+
+	t.Logf("AUTONOMOUS CRASHED-LEADER VIEW-CHANGE FAILOVER VERIFIED: DeadPrimary=%s | Blk#1(Round=%d, Backup=%s) | Height=#%d | Blk#3=%s",
+		deadPrimary.Address.Short(), blk1.Header.Round, blk1.Header.Proposer.Short(), h0, wantBlk3.Short())
+}

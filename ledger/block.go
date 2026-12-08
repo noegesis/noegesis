@@ -68,9 +68,9 @@ func (s EpochSchedule) Bounds(epoch uint64) (hStart, hCommit, hExam, hReveal, hF
 }
 
 // BlockHeader commits to chain history, fast-layer transactions, post-quantum
-// state root, the active global open-source intelligence baseline, and (for all
-// Reveal/Challenge/Settlement blocks in [H_exam+1, H_final]) the canonical 32-byte
-// ExamRoot locked at H_exam.
+// state root, the active global open-source intelligence baseline, the canonical
+// 32-byte ExamRoot locked at H_exam, and the BFT consensus round (0 = primary
+// proposer; >0 = view-change backup proposer).
 type BlockHeader struct {
 	Height             uint64
 	PrevHash           ncrypto.Hash
@@ -81,15 +81,16 @@ type BlockHeader struct {
 	BaselineArchHash   ncrypto.Hash
 	BaselineWeightRoot ncrypto.Hash
 	ExamRoot           ncrypto.Hash // Zero during [0, H_exam]; canonical ExamRoot during [H_exam+1, H_final]
+	Round              uint32       // 0 = primary scheduled proposer; >0 = view-change backup round
 	Proposer           ncrypto.Address
 }
 
 // Encode serializes the BlockHeader into its canonical byte representation.
-// ExamRoot is appended whenever non-zero so Genesis (Height 0) and pre-H_exam
-// headers retain bit-identical compatibility while every Reveal/Challenge/Final
-// header cryptographically binds ExamRoot under ProposerSig and BFT QCs.
+// ExamRoot (32 B) is appended when non-zero, and Round (0xFF || be32(Round), 5 B)
+// is appended when > 0, keeping Genesis (Height 0) and Round-0 headers bit-identical
+// while ensuring unambiguous prefix-free encoding across all four combinations.
 func (h BlockHeader) Encode() []byte {
-	buf := make([]byte, 0, 8+32+8+8+32+32+32+32+32+32)
+	buf := make([]byte, 0, 8+32+8+8+32+32+32+32+32+32+5)
 	buf = binary.BigEndian.AppendUint64(buf, h.Height)
 	buf = append(buf, h.PrevHash[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, h.Epoch)
@@ -101,6 +102,10 @@ func (h BlockHeader) Encode() []byte {
 	buf = append(buf, h.Proposer[:]...)
 	if !h.ExamRoot.IsZero() {
 		buf = append(buf, h.ExamRoot[:]...)
+	}
+	if h.Round > 0 {
+		buf = append(buf, 0xFF)
+		buf = binary.BigEndian.AppendUint32(buf, h.Round)
 	}
 	return buf
 }

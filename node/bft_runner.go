@@ -182,6 +182,18 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 		if proposeTimeout > 10*time.Second {
 			proposeTimeout = 10 * time.Second
 		}
+		// View-change timeout: if no block finalizes within 2*interval (min 350ms),
+		// validators automatically vote MsgViewChange to rotate away from a crashed leader.
+		viewChangeTimeout := interval * 2
+		if viewChangeTimeout < 350*time.Millisecond {
+			viewChangeTimeout = 350 * time.Millisecond
+		}
+
+		var lastHeight uint64
+		heightSince := time.Now()
+		n.mu.RLock()
+		lastHeight = n.Chain.Height()
+		n.mu.RUnlock()
 
 		for {
 			select {
@@ -190,27 +202,44 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 			case <-ticker.C:
 				n.mu.RLock()
 				vs := n.Chain.Validators
-				nextH := n.Chain.Height() + 1
+				curH := n.Chain.Height()
+				nextH := curH + 1
 				tipHash := n.Chain.Tip().Hash()
 				valKey := n.ValidatorKey
 				n.mu.RUnlock()
 
-				if vs == nil || valKey == nil {
-					continue
+				if curH != lastHeight {
+					lastHeight = curH
+					heightSince = time.Now()
 				}
-				sched := vs.ProposerForHeight(nextH, tipHash)
-				if sched.Address != valKey.Address {
+				if vs == nil || valKey == nil {
 					continue
 				}
 				// Wait until at least one peer is connected when committee has > 1 validator
 				if len(vs.Validators) > 1 && n.Peer.PeerCount() == 0 {
+					heightSince = time.Now()
+					continue
+				}
+
+				curRound := n.Peer.CurrentRoundForHeight(nextH)
+				if elapsed := time.Since(heightSince); elapsed >= viewChangeTimeout {
+					targetRound := uint32(elapsed / viewChangeTimeout)
+					if targetRound > curRound {
+						if updated, err := n.Peer.TriggerViewChange(nextH, targetRound); err == nil {
+							curRound = updated
+						}
+					}
+				}
+
+				sched := vs.ProposerForRound(nextH, curRound, tipHash)
+				if sched.Address != valKey.Address {
 					continue
 				}
 				ts := time.Now().Unix()
-				blk, err := n.Peer.ProposeBFTBlockOverP2P(ts, proposeTimeout)
+				blk, err := n.Peer.ProposeBFTBlockOverP2PForRound(curRound, ts, proposeTimeout)
 				if err == nil && blk != nil && blk.QC != nil {
-					fmt.Fprintf(os.Stderr, "[BFT] Finalized height #%d | proposer=%s | votes=%d/%d | tip=%s\n",
-						blk.Header.Height, blk.Header.Proposer.Short(), len(blk.QC.Votes), len(vs.Validators), blk.Hash().Short())
+					fmt.Fprintf(os.Stderr, "[BFT] Finalized height #%d (round=%d) | proposer=%s | votes=%d/%d | tip=%s\n",
+						blk.Header.Height, blk.Header.Round, blk.Header.Proposer.Short(), len(blk.QC.Votes), len(vs.Validators), blk.Hash().Short())
 				}
 			}
 		}
