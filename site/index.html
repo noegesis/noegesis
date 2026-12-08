@@ -15,10 +15,10 @@
         <span class="brand-ticker">NOE</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
+        <a href="#playground" data-i18n="nav_play">现场体验</a>
         <a href="#mechanism" data-i18n="nav_mech">核心机制</a>
         <a href="#genesis" data-i18n="nav_genesis">创世与接入</a>
         <a href="#economics" data-i18n="nav_econ">纪元与铸币</a>
-        <a href="#prototype" data-i18n="nav_proto">实证代码</a>
         <a href="#faq" data-i18n="nav_faq">问答与边界</a>
       </nav>
       <div class="controls">
@@ -37,9 +37,9 @@
       <p class="hero-subtitle" data-i18n="hero_subtitle">不靠热力学增熵铸币，而靠可验证的信息熵减，把全球算力竞争转化为永不闭源、永远进化的公共超级智能。</p>
 
       <div class="hero-actions">
-        <a class="btn-cta primary" href="#genesis" data-i18n="cta_join">3 步创世接入（第一枚 NOE）</a>
+        <a class="btn-cta primary" href="#playground" data-i18n="cta_play">现场运行活体大脑 ↓</a>
+        <a class="btn-cta" href="#genesis" data-i18n="cta_join">3 步创世接入（第一枚 NOE）</a>
         <a class="btn-cta" href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener" data-i18n="cta_wp">完整中英白皮书 ↗</a>
-        <a class="btn-cta" href="https://github.com/noegesis/noegesis/releases/tag/v0.2.0" target="_blank" rel="noopener">GitHub v0.2.0 ↗</a>
       </div>
 
       <div class="hero-facts">
@@ -59,6 +59,54 @@
           <div class="fact-k" data-i18n="fact4_k">渐近硬顶</div>
           <div class="fact-v">21M NOE · 0 Premine</div>
         </div>
+      </div>
+    </section>
+
+    <!-- LIVE IN-BROWSER SPEC-001 BRAIN PLAYGROUND (SOUL01 USER #1 REAL WEIGHTS) -->
+    <section id="playground">
+      <div class="sec-num" data-i18n="s_play_num">LIVE · In-Browser SPEC-001 Pure-Integer Playground (soul01 User #1)</div>
+      <h2 data-i18n="s_play_title">零安装现场体验：直接运行 soul01 演进出的 4 代真实 .noe 大脑</h2>
+      <p class="lead" data-i18n="s_play_lead"></p>
+
+      <div class="play-panel">
+        <div class="play-gens" id="play-gens" role="tablist"></div>
+
+        <div class="play-input-row">
+          <input id="play-prompt" class="play-input" type="text" value="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy." />
+          <button id="play-run" class="btn-ctrl active" type="button" data-i18n="play_run">纯整数推理</button>
+        </div>
+
+        <div class="play-presets">
+          <span class="play-preset-lbl" data-i18n="play_presets_lbl">快捷测试句：</span>
+          <button class="btn-ctrl play-preset" type="button" data-prompt="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.">Whitepaper</button>
+          <button class="btn-ctrl play-preset" type="button" data-prompt="Verification runs bit-identically across arm64, amd64, and riscv64 with zero floats.">SPEC-001</button>
+          <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
+          <a id="play-download" class="btn-ctrl" href="brains/gen3.noe" download="gen3.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
+        </div>
+
+        <div class="play-metrics">
+          <div class="metric-card">
+            <div class="metric-k" data-i18n="pm_bpb">当前句子压缩率</div>
+            <div class="metric-v" id="pm-bpb">--</div>
+            <div class="metric-sub" id="pm-delta">vs Gen #0 (8.000 bpb)</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-k" data-i18n="pm_ratio">无损压缩倍数</div>
+            <div class="metric-v" id="pm-ratio">--</div>
+            <div class="metric-sub" id="pm-gas">-- gas/byte · 0 floats</div>
+          </div>
+          <div class="metric-card span2">
+            <div class="metric-k" data-i18n="pm_verify">浏览器本地 WebCrypto SHA-256 零信任验真</div>
+            <div class="metric-v" id="pm-verify" style="font-size:0.95rem;">Verifying...</div>
+            <div class="metric-sub" id="pm-hashes" style="font-family:var(--mono); word-break:break-all;">--</div>
+          </div>
+        </div>
+
+        <div class="play-subhead" data-i18n="pm_heat_lbl">逐字节预测惊喜度热力图（绿 = 精准猜中 &lt;2 bpb · 黄 = 中等 · 红 = 盲猜 &gt;5.5 bpb，切换 Gen #0 → Gen #3 肉眼可见变绿！）</div>
+        <div class="play-heatmap" id="play-heatmap"></div>
+
+        <div class="play-subhead" style="margin-top:1rem;" data-i18n="pm_top_lbl">Top-5 下一个字节预测分布（Q16.16 纯整数输出）</div>
+        <div class="play-top5" id="play-top5"></div>
       </div>
     </section>
 
@@ -293,6 +341,7 @@ go test -v ./protocol -run TestZeroPremineGenesisFirstNOEMinting</code></pre>
     </div>
   </footer>
 
+  <script src="vm.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

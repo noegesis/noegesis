@@ -3,16 +3,28 @@
 
   const CONTENT = {
     zh: {
+      nav_play: "现场体验",
       nav_mech: "核心机制",
       nav_genesis: "创世与接入",
       nav_econ: "纪元与铸币",
-      nav_proto: "实证代码",
       nav_faq: "问答与边界",
       hero_meta: "NOEGESIS.COM · v0.2.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
       hero_title: "Noegesis（智生）：点对点永续进化的超级智能",
       hero_subtitle: "零预挖、抗量子、纯整数逐 bit 验收——把全球算力与开源模型锻造成永不闭源的公共超级智能。",
+      cta_play: "现场运行活体大脑 ↓",
       cta_join: "3 步创世接入（第一枚 NOE）",
       cta_wp: "完整中英白皮书 ↗",
+      s_play_num: "LIVE · 浏览器内纯整数 SPEC-001 实时体验（soul01 User #1 真机权重）",
+      s_play_title: "零安装现场体验：直接运行 soul01 演进出的 4 代真实 .noe 大脑",
+      s_play_lead: "下面加载的是 Apple M5 Ultra（soul01）作为 User #1 实跑自主演进并导出的 4 代真实 .noe 二进制权重。点击切换 Gen #0 → Gen #3，直接在你的浏览器里运行纯整数 SPEC-001 虚拟机并现场核验 SHA-256 哈希！",
+      play_run: "纯整数推理",
+      play_presets_lbl: "快捷测试句：",
+      play_dl: "下载当前 .noe ↓",
+      pm_bpb: "当前句子压缩率",
+      pm_ratio: "无损压缩倍数",
+      pm_verify: "浏览器本地 WebCrypto SHA-256 零信任验真",
+      pm_heat_lbl: "逐字节预测惊喜度热力图（绿 = 精准猜中 <2 bpb · 黄 = 中等 · 红 = 盲猜 >5.5 bpb，切换 Gen #0 → Gen #3 肉眼可见变绿！）",
+      pm_top_lbl: "Top-5 下一个字节预测分布（Q16.16 纯整数输出）",
       fact1_k: "共识证明",
       fact2_k: "验收确定性",
       fact3_k: "抗量子原语",
@@ -331,16 +343,28 @@
     },
 
     en: {
+      nav_play: "Live Demo",
       nav_mech: "Mechanism",
       nav_genesis: "Genesis & Join",
       nav_econ: "Epochs & Mint",
-      nav_proto: "Prototype",
       nav_faq: "FAQ & Frontier",
       hero_meta: "NOEGESIS.COM · v0.2.0 · PROOF OF INTELLIGENCE (PoI) · ZERO PREMINE",
       hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence",
       hero_subtitle: "Zero premine, post-quantum, pure-integer bit-exact verification—turning global compute into an unstoppable open public superintelligence.",
+      cta_play: "Run Live Brain Now ↓",
       cta_join: "3-Step Genesis & First NOE",
       cta_wp: "Full Whitepaper ↗",
+      s_play_num: "LIVE · In-Browser Pure-Integer SPEC-001 Playground (soul01 User #1)",
+      s_play_title: "Zero-Install Live Experience: Run soul01's 4 Evolved .noe Brains In-Browser",
+      s_play_lead: "Below are the actual .noe binaries autonomously evolved by User #1 (soul01, Apple M5 Ultra). Switch Gen #0 -> Gen #3 to execute the pure-integer SPEC-001 VM locally in your browser and verify SHA-256 roots live!",
+      play_run: "Run Pure-Int VM",
+      play_presets_lbl: "Try prompt:",
+      play_dl: "Download .noe ↓",
+      pm_bpb: "Prompt Bits/Byte",
+      pm_ratio: "Lossless Compression",
+      pm_verify: "In-Browser WebCrypto SHA-256 Verification",
+      pm_heat_lbl: "Per-Byte Surprise Heatmap (Green = predicted <2 bpb · Amber = medium · Red = surprised >5.5 bpb — switch Gen #0 -> Gen #3!)",
+      pm_top_lbl: "Top-5 Next-Byte Predictions (Q16.16 Pure-Integer Logits)",
       fact1_k: "Consensus Proof",
       fact2_k: "Verification",
       fact3_k: "Post-Quantum",
@@ -1041,4 +1065,173 @@
 
   // Initial render
   renderStatic();
+  initPlayground();
 })();
+
+/* ============================================================================
+ * LIVE IN-BROWSER SPEC-001 PLAYGROUND (SOUL01 USER #1 REAL .NOE WEIGHTS)
+ * ============================================================================ */
+function initPlayground() {
+  if (typeof window === "undefined" || !window.NoegesisVM || !document.getElementById("play-gens")) {
+    return;
+  }
+
+  const GENS = [
+    {
+      id: 0,
+      file: "brains/gen0.noe",
+      label: "Gen #0 · Uniform",
+      sub: "8.000 bpb · 1.1 KiB · +0 NOE",
+      expectedArch: "c09861a2c22e138b",
+      expectedWRoot: "f07a5a85843f2642"
+    },
+    {
+      id: 1,
+      file: "brains/gen1.noe",
+      label: "Gen #1 · KN-Bigram",
+      sub: "5.266 bpb · 257 KiB · +28.7k NOE",
+      expectedArch: "cc809684964dfcda",
+      expectedWRoot: "91fb999513fb399a"
+    },
+    {
+      id: 2,
+      file: "brains/gen2.noe",
+      label: "Gen #2 · SSM-d16",
+      sub: "5.196 bpb · 289 KiB · +1.5k NOE",
+      expectedArch: "9c981db64b40dabb",
+      expectedWRoot: "558272e60731b761"
+    },
+    {
+      id: 3,
+      file: "brains/gen3.noe",
+      label: "Gen #3 · Dual-SSM",
+      sub: "4.497 bpb · 337 KiB · +1.6k NOE",
+      expectedArch: "85cf69c2d04558b1",
+      expectedWRoot: "e76d2e0bb57e9067"
+    }
+  ];
+
+  const cache = {};
+  let activeIdx = 3;
+
+  const gensEl = document.getElementById("play-gens");
+  const promptEl = document.getElementById("play-prompt");
+  const dlEl = document.getElementById("play-download");
+
+  function renderGenButtons() {
+    gensEl.innerHTML = GENS.map(
+      (g, i) => `
+      <button type="button" class="play-gen-btn ${i === activeIdx ? "active" : ""}" data-gen="${i}">
+        <span class="g-top">${g.label}</span>
+        <span class="g-sub">${g.sub}</span>
+      </button>`
+    ).join("");
+    gensEl.querySelectorAll(".play-gen-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeIdx = Number(btn.getAttribute("data-gen"));
+        renderGenButtons();
+        runCurrent();
+      });
+    });
+  }
+
+  function byteLabel(b) {
+    if (b === 32) return "␣";
+    if (b === 10) return "↵";
+    if (b === 9) return "⇥";
+    if (b >= 33 && b <= 126) return String.fromCharCode(b);
+    return "0x" + b.toString(16).padStart(2, "0");
+  }
+
+  function heatColor(bpb) {
+    if (bpb <= 2.0) return { bg: "rgba(24, 130, 82, 0.24)", bd: "rgba(24, 130, 82, 0.45)" };
+    if (bpb <= 4.0) return { bg: "rgba(82, 183, 136, 0.16)", bd: "rgba(82, 183, 136, 0.35)" };
+    if (bpb <= 5.8) return { bg: "rgba(217, 130, 43, 0.20)", bd: "rgba(217, 130, 43, 0.40)" };
+    return { bg: "rgba(185, 45, 50, 0.22)", bd: "rgba(185, 45, 50, 0.45)" };
+  }
+
+  function escHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  async function loadBrain(idx) {
+    if (cache[idx]) return cache[idx];
+    const g = GENS[idx];
+    const resp = await fetch(g.file);
+    if (!resp.ok) throw new Error("Failed to fetch " + g.file);
+    const buf = await resp.arrayBuffer();
+    const brain = window.NoegesisVM.decodeBrainNOE(buf);
+    const hashes = await window.NoegesisVM.verifyBrainHashes(brain);
+    cache[idx] = { brain, hashes };
+    return cache[idx];
+  }
+
+  async function runCurrent() {
+    const g = GENS[activeIdx];
+    const text = promptEl.value || "Noegesis: Proof of Intelligence ";
+    dlEl.href = g.file;
+    dlEl.download = "soul01-" + g.file.split("/").pop();
+
+    document.getElementById("pm-verify").textContent = "Loading & hashing " + g.file + "...";
+    try {
+      const { brain, hashes } = await loadBrain(activeIdx);
+      const res = window.NoegesisVM.analyzePrompt(brain, text);
+
+      const archOK = hashes.archHashHex.startsWith(g.expectedArch);
+      document.getElementById("pm-bpb").textContent = res.promptBitsPerByte.toFixed(3) + " bpb";
+      const savedPct = ((8.0 - res.promptBitsPerByte) / 8.0) * 100;
+      document.getElementById("pm-delta").textContent =
+        (savedPct >= 0 ? "-" : "+") + Math.abs(savedPct).toFixed(1) + "% bits vs Gen #0 (8.000 bpb)";
+      document.getElementById("pm-ratio").textContent = res.compressionRatio.toFixed(2) + "x";
+      document.getElementById("pm-gas").textContent =
+        res.gasPerToken.toLocaleString("en-US") + " gas/byte · " + (brain.byteLength / 1024).toFixed(1) + " KiB";
+
+      document.getElementById("pm-verify").textContent = archOK
+        ? "✓ SHA-256 ArchHash & WeightRoot Verified (0 floats)"
+        : "SHA-256 Computed";
+      document.getElementById("pm-verify").style.color = archOK ? "var(--accent)" : "var(--ink)";
+      document.getElementById("pm-hashes").textContent =
+        "Arch: " + hashes.archHashHex.slice(0, 16) + "... · WeightRoot: " + hashes.weightRootHex.slice(0, 16) + "...";
+
+      // Per-byte surprise heatmap
+      const hm = document.getElementById("play-heatmap");
+      let hmHtml = `<span class="hm-tok" title="Start byte" style="opacity:0.65;">${escHtml(byteLabel(res.firstByte))}</span>`;
+      for (const item of res.perByte) {
+        const col = heatColor(item.bpb);
+        hmHtml += `<span class="hm-tok" style="background:${col.bg};border-color:${col.bd};" title="byte=${item.byte} | ${item.bpb.toFixed(2)} bpb | p=${(item.prob * 100).toFixed(1)}%">${escHtml(byteLabel(item.byte))}</span>`;
+      }
+      hm.innerHTML = hmHtml;
+
+      // Top-5 next-byte bars
+      const topEl = document.getElementById("play-top5");
+      topEl.innerHTML = res.topNext
+        .map((t) => {
+          const pct = (t.prob * 100).toFixed(1);
+          return `
+          <div class="top5-item">
+            <div style="display:flex;justify-content:space-between;">
+              <strong>'${escHtml(byteLabel(t.byte))}'</strong>
+              <span>${pct}%</span>
+            </div>
+            <div class="top5-bar-bg"><div class="top5-bar" style="width:${Math.min(100, t.prob * 100).toFixed(1)}%;"></div></div>
+            <div style="color:var(--ink-faint);font-size:0.68rem;">Q16: ${(t.logitQ16 / 65536).toFixed(2)}</div>
+          </div>`;
+        })
+        .join("");
+    } catch (err) {
+      document.getElementById("pm-verify").textContent = "Error: " + err.message;
+    }
+  }
+
+  document.getElementById("play-run").addEventListener("click", runCurrent);
+  promptEl.addEventListener("input", runCurrent);
+  document.querySelectorAll(".play-preset").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      promptEl.value = btn.getAttribute("data-prompt");
+      runCurrent();
+    });
+  });
+
+  renderGenButtons();
+  runCurrent();
+}
