@@ -1,0 +1,17 @@
+{
+  "schema": "noegesis-brain-meta/v1",
+  "file": "gen1.noe",
+  "name": "GenesisChallenger-KN-Bigram",
+  "generation": 1,
+  "epoch": 6,
+  "network": "noegesis-testnet-1",
+  "format_version": 2,
+  "byte_len": 263303,
+  "sha256": "efdf469d349616a27f469f7556154da5e0186c53c1c75e761eaa65640e46bbdd",
+  "arch_hash": "cc809684964dfcda050ba92706821a6b6f2646dc75ee1e39e1c453ec70ada2e4",
+  "weight_root_v2": "e2023ac5774b8f248ae2044d983277fbed402ee4baad2803a914442586ca36f8",
+  "license": "MIT",
+  "license_url": "https://github.com/noegesis/noegesis/blob/main/LICENSE",
+  "generation_method": "Byte-level interpolated Kneser-Ney bigram table quantized to Q16.16 via sdk/python/noegesis_miner.py during the 2026-12-08 noegesis-testnet-1 Epoch 6 engineering run; re-encoded to canonical .noe v2 in commit b5d8799.",
+  "training_data": "Project-authored repository documentation/devnet text (WHITEPAPER.md / README.md / testnet demo corpus). Note: exact raw byte snapshots of the 2026-12-08 testnet-1 training invocation were not archived separately; only the compiled .noe weights and hashes are preserved."
+}

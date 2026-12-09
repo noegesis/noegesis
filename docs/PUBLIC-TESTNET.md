@@ -174,6 +174,8 @@ Create a local `0600` wallet with `noegesis-wallet` (compatible with both `v0.9.
 Every epoch reserves **8 permanent bounded free-entry micro-PoW slots** (`MaxFreeEntrySlotsPerEpoch = 8`), with unconditional Stage 7 full-exam re-verification for every provisional winner (`Phase A7 / E1`).
 
 > **Version Requirement**: `sdk/python/rsi_agent.py` and `sdk/python/train_ssm_miner.py` on `main` rely on the auto-persisted `0600` `node-identity.json` wallet introduced after `v0.9.0`. Running `main`'s SDK against a `v0.9.0` node will fail with HTTP `400 miner_seed_hex: expected 64-char hex`. Build `noegesis-node` from `main` (or wait for `v0.9.1`) before running:
+>
+> **On-Chain Weight License Notice**: Any model revealed on-chain is permanently replicated across full nodes and cannot be retracted. Submit only models whose license permits public redistribution (e.g. `MIT`, `Apache-2.0`, `CC-BY-4.0`) — do not submit restricted, non-commercial, or `unknown`-license weights (see [`docs/CONTENT-LICENSE.md`](CONTENT-LICENSE.md)).
 
 ```bash
 # Against a main-built local node (for local devnet, boot with `-network devnet -dev-solo-validator -data-dir ./data-devnet` and pass `--wallet`):

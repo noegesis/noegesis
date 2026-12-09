@@ -50,9 +50,9 @@ BINS=(
 
 sha256_list() {
   if command -v sha256sum >/dev/null 2>&1; then
-    LC_ALL=C sha256sum noegesis-* | sort -k2
+    LC_ALL=C sha256sum noegesis-* LICENSE | sort -k2
   else
-    LC_ALL=C shasum -a 256 noegesis-* | sort -k2
+    LC_ALL=C shasum -a 256 noegesis-* LICENSE | sort -k2
   fi
 }
 
@@ -61,6 +61,7 @@ build_into() {
   local dst_dir="$2"
   local cache_dir="$3"
   mkdir -p "${dst_dir}" "${cache_dir}"
+  cp "${src_dir}/LICENSE" "${dst_dir}/LICENSE"
   (
     cd "${src_dir}"
     for target in "${TARGETS[@]}"; do
@@ -109,5 +110,5 @@ if ! diff -u "${ABS_OUT}/SHA256SUMS.txt" "${DIST_B}/SHA256SUMS.txt"; then
   exit 1
 fi
 
-echo "Two-build reproducibility check PASSED ($(wc -l < "${ABS_OUT}/SHA256SUMS.txt" | tr -d ' ') binaries identical across distinct paths & clean GOCACHEs)."
+echo "Two-build reproducibility check PASSED ($(wc -l < "${ABS_OUT}/SHA256SUMS.txt" | tr -d ' ') release artifacts including LICENSE identical across distinct paths & clean GOCACHEs)."
 cat "${ABS_OUT}/SHA256SUMS.txt"

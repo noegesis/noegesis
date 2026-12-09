@@ -73,9 +73,11 @@ ARG COMMIT=unknown
 LABEL org.opencontainers.image.title="Noegesis Node & Wallet" \
       org.opencontainers.image.description="Zero-dependency post-quantum Proof-of-Intelligence node and CLI wallet" \
       org.opencontainers.image.source="https://github.com/noegesis/noegesis" \
+      org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${COMMIT}"
 
+COPY LICENSE /usr/share/doc/noegesis/LICENSE
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder --chown=65532:65532 /data /data
 COPY --from=builder /out/noegesis-node /usr/local/bin/noegesis-node

@@ -227,6 +227,8 @@ go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe 
 go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
 
 # Submit a pre-compiled .noe brain fitting the current v0.9 16 MiB TxReveal frame cap (Edge-only prior to Phase C SPEC-006):
+# Note: on-chain weight reveals are permanently replicated across the network and cannot be retracted —
+# submit only weights whose license permits public redistribution (see docs/CONTENT-LICENSE.md).
 # python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --submit-brain ./my-model.noe
 
 # LOCAL SINGLE-MACHINE DEMO ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public testnet/mainnet!):
@@ -258,4 +260,5 @@ shasum -a 256 "./noegesis-node-${TAG}-linux-amd64"
 
 ## License
 
-[MIT](LICENSE)
+- **Source code & binaries**: [MIT](LICENSE) (included in `v0.9.1+` release bundles and Docker images at `/usr/share/doc/noegesis/LICENSE`).
+- **On-chain model weights & content policy**: see [`docs/CONTENT-LICENSE.md`](docs/CONTENT-LICENSE.md) (only weights whose license permits public redistribution may be submitted on-chain).
