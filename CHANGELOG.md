@@ -201,6 +201,15 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Changed
 
+- **`go.mod` toolchain split, EOL retraction, and `Dockerfile` version lock** (`go.mod` review):
+  Separated minimum language version (`go 1.27.0`) from pinned reproducible
+  toolchain (`toolchain go1.27.2`) in `go.mod` and documented the policy in
+  `CONTRIBUTING.md` and `README.md` (with explicit warning against
+  `go install ...@latest` until `v0.9.1` ships); added `retract [v0.1.0, v0.9.0]`
+  for archived/EOL tags; updated `Dockerfile` from drifted `golang:1.27-alpine`
+  (`1.27.4`) to `golang:1.27.2-alpine@sha256:f92b6ef...` (`GOLANG_VERSION=1.27.2`)
+  with `ENV GOTOOLCHAIN=local` and build-time `go env GOVERSION` / `docker_e2e.sh`
+  parity checks against `go.mod`.
 - **BFT consensus & wire protocol upgraded to Wire `v9`**
   ([`88a5374`](https://github.com/noegesis/noegesis/commit/88a5374),
   [`07ea3b9`](https://github.com/noegesis/noegesis/commit/07ea3b9)):

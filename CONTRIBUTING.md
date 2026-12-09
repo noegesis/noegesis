@@ -7,7 +7,15 @@ priorities and §5 implementation status table).
 
 ## Local CI Verification (Shares Scripts with `.github/workflows/ci.yml`)
 
-Noegesis uses **Go 1.27+** with **zero external Go dependencies** (no `go.sum`), plus Python 3.12 and Node.js 22 for cross-language and E2E checks. Both `Makefile` and `.github/workflows/ci.yml` execute the exact same targets and scripts (`scripts/ci/e2e_quickstart.sh` and `scripts/ci/docker_e2e.sh`):
+Noegesis requires **Go `1.27.0+`** with **zero external Go dependencies** (no `go.sum`), pinning **`toolchain go1.27.2`** in [`go.mod`](go.mod) (under default `GOTOOLCHAIN=auto`, lower Go versions automatically download `go1.27.2`; offline or `GOTOOLCHAIN=local` environments need Go `1.27.0+` installed locally, and exact `go1.27.2` to match CI/release checksums), plus Python 3.12 and Node.js 22 for cross-language and E2E checks. Both `Makefile` and `.github/workflows/ci.yml` execute the exact same targets and scripts (`scripts/ci/e2e_quickstart.sh` and `scripts/ci/docker_e2e.sh`):
+
+### Go Version & Toolchain Policy (`go.mod`)
+
+We intentionally separate the **`go`** and **`toolchain`** directives in [`go.mod`](go.mod):
+
+- **`go 1.27.0`** declares the **minimum language and standard-library version** required to compile Noegesis (specifically stdlib `crypto/mldsa`, introduced in Go 1.27). Contributors building offline with `GOTOOLCHAIN=local` can use any Go `1.27.x` patch release.
+- **`toolchain go1.27.2`** pins the **exact reproducible build toolchain** consumed by `actions/setup-go` (`go-version-file: go.mod`) in `.github/workflows/ci.yml` and `.github/workflows/release.yml`, by default `GOTOOLCHAIN=auto` local builds, and verified at build time inside [`Dockerfile`](Dockerfile) (`FROM golang:1.27.2-alpine@sha256:...` with `ENV GOTOOLCHAIN=local` and a `go env GOVERSION` assertion).
+- **`retract [v0.1.0, v0.9.0]`** retracts all archived/EOL pre-hardening tags (`SECURITY.md`); it becomes active on the Go module proxy once `v0.9.1` is tagged and published.
 
 ```bash
 # List all targets, estimated runtimes, and tool prerequisites (default target):

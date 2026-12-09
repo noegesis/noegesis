@@ -31,8 +31,10 @@
 #   WARNING: /data/wallet.json and /data/node-identity.json live inside VOLUME ["/data"].
 #   Back them up BEFORE running `docker volume rm` or `docker compose down -v`!
 
-# Pinned multi-arch OCI index digest for golang:1.27-alpine (reproducible builder)
-FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+# Pinned multi-arch OCI index digest for golang:1.27.2-alpine (Go 1.27.2, matching go.mod toolchain)
+FROM golang:1.27.2-alpine@sha256:f92b6ef800e499660581efdabdf25d9d817a9d124eaf900924f0504e7e27e12d AS builder
+
+ENV GOTOOLCHAIN=local
 
 ARG VERSION=0.9.1-dev
 ARG COMMIT=unknown
@@ -43,6 +45,11 @@ WORKDIR /src
 RUN apk add --no-cache ca-certificates && mkdir -p /data && chown 65532:65532 /data
 
 COPY go.mod ./
+# Fail build immediately if the builder image Go patch version drifts from go.mod's pinned toolchain.
+RUN EXPECTED_GO="$(awk '$1=="toolchain"{print $2; found=1} END{if(!found) exit 1}' go.mod || awk '$1=="go"{print "go"$2}' go.mod)" && \
+    ACTUAL_GO="$(go env GOVERSION)" && \
+    echo "Docker builder Go version: ${ACTUAL_GO} (go.mod pinned: ${EXPECTED_GO})" && \
+    test "${ACTUAL_GO}" = "${EXPECTED_GO}"
 COPY crypto/ ./crypto/
 COPY evalvm/ ./evalvm/
 COPY protocol/ ./protocol/

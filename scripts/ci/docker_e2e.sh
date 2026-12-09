@@ -29,6 +29,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+echo "[docker-e2e] Checking Dockerfile builder Go version tag matches go.mod toolchain..."
+PINNED_GO="$(awk '$1=="toolchain"{print $2; found=1} END{if(!found) exit 1}' go.mod || awk '$1=="go"{print "go"$2}' go.mod)"
+PINNED_VER="${PINNED_GO#go}"
+if ! grep -Eq "^FROM golang:${PINNED_VER}-alpine@sha256:[0-9a-f]{64} AS builder$" Dockerfile; then
+  echo "ERROR: Dockerfile builder image must pin golang:${PINNED_VER}-alpine@sha256:... matching go.mod (${PINNED_GO})" >&2
+  exit 1
+fi
+
 echo "[docker-e2e] Building scratch image (VERSION=${VERSION}, COMMIT=${COMMIT})..."
 docker build \
   --build-arg "VERSION=${VERSION}" \
