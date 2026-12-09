@@ -15,3 +15,8 @@
 .wrangler/
 .dev.vars
 .dev.vars.*
+
+# Python SDK build/cache artifacts
+*.egg-info/
+__pycache__/
+*.pyc

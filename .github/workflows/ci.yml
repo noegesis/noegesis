@@ -63,13 +63,14 @@ jobs:
       - name: Run Phase 0 closed-loop simulator CLI
         run: go run ./cmd/noegesis-sim -mode scenario
 
-      - name: Verify README Quick Start end-to-end (devnet node + wallet)
+      - name: Verify README Quick Start end-to-end (solo-validator devnet + wallet + SDK + verify-proof)
         run: |
           go build -o /tmp/noegesis-node ./cmd/noegesis-node
           go build -o /tmp/noegesis-wallet ./cmd/noegesis-wallet
-          /tmp/noegesis-node -network devnet -addr 127.0.0.1:18090 -data-dir /tmp/qs-devnet >/tmp/qs-node.log 2>&1 &
+          go build -o /tmp/noegesis-verify-proof ./cmd/noegesis-verify-proof
+          /tmp/noegesis-node -network devnet -dev-solo-validator -bft-interval 2s -addr 127.0.0.1:18090 -data-dir /tmp/qs-devnet >/tmp/qs-node.log 2>&1 &
           NODE_PID=$!
-          trap 'kill $NODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-wallet.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/qs-node.log' EXIT
+          trap 'kill $NODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-wallet.json /tmp/qs-alice.json /tmp/qs-pending.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/noegesis-verify-proof /tmp/qs-node.log' EXIT
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:18090/api/status >/dev/null; then break; fi
             sleep 0.5
@@ -78,19 +79,23 @@ jobs:
           /tmp/noegesis-node healthcheck -url http://127.0.0.1:18090/api/status
           /tmp/noegesis-node version
           /tmp/noegesis-wallet version
-          # Verify Python SDK docstring examples & honest HF export end-to-end
+          # Verify Python SDK docstring examples, unit tests, client-signed mining, honest HF export & offline QC verification
           for s in noegesis_miner.py train_ssm_miner.py rsi_agent.py hf_to_noe.py export_hf_card.py; do
             python3 "sdk/python/$s" --help >/dev/null
           done
           python3 sdk/python/hf_to_noe.py --demo-export /tmp/qs-hf-demo.noe
-          python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:18090 --train WHITEPAPER.md --auto-advance
+          /tmp/noegesis-wallet devnet-key -name Alice -out /tmp/qs-alice.json
+          python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:18090 --wallet /tmp/qs-alice.json --wallet-bin /tmp/noegesis-wallet --train WHITEPAPER.md --state-file /tmp/qs-pending.json --wait-timeout 45
           python3 sdk/python/export_hf_card.py --node http://127.0.0.1:18090 --out /tmp/qs-hf-bundle
           test -f /tmp/qs-hf-bundle/exam.bin
-          grep -q "DEVNET DEMO" /tmp/qs-hf-bundle/README.md
+          grep -q "DEVNET EXPORT" /tmp/qs-hf-bundle/README.md
           ! grep -q "^license: mit$" /tmp/qs-hf-bundle/README.md
-          python3 -c 'import json; p=json.load(open("/tmp/qs-hf-bundle/noegesis_proof.json")); assert p["network_id"] and p["genesis_hash"] and p["attestation"]["signature_hex"] and p["license"]=="unknown"'
+          python3 -c 'import json; p=json.load(open("/tmp/qs-hf-bundle/noegesis_proof.json")); assert p["network_id"] and p["genesis_hash"] and p["verification_status"]=="header_hash_verified_qc_unverified" and p["finalized_qc"] and len(p["finalized_qc"]["votes"])>=1 and p["license"]=="unknown"'
+          /tmp/noegesis-verify-proof /tmp/qs-hf-bundle/noegesis_proof.json -bft-committee-seeds devnet-solo-validator
           go run ./cmd/noegesis-eval -brain /tmp/qs-hf-bundle/model.noe -exam-file /tmp/qs-hf-bundle/exam.bin -tier desktop
           rm -rf /tmp/qs-hf-demo.noe /tmp/qs-hf-demo.noe.meta.json /tmp/qs-hf-bundle
+          # Run full Python SDK unit + single-validator devnet E2E test suite
+          NOEGESIS_TEST_NODE_BIN=/tmp/noegesis-node NOEGESIS_TEST_WALLET_BIN=/tmp/noegesis-wallet NOEGESIS_TEST_VERIFY_BIN=/tmp/noegesis-verify-proof python3 -m unittest discover -s sdk/python -p "test_*.py" -v
           # Verify published Quick Start wallet path (keygen -> address -> balance)
           /tmp/noegesis-wallet keygen -out /tmp/qs-wallet.json
           /tmp/noegesis-wallet address -wallet /tmp/qs-wallet.json
@@ -104,7 +109,7 @@ jobs:
           /tmp/noegesis-node verify-genesis -file /tmp/qs-genesis.json | grep -q "file integrity only"
           /tmp/noegesis-node -genesis-file /tmp/qs-genesis.json -no-default-seeds -addr 127.0.0.1:18091 -data-dir /tmp/qs-testnet >/tmp/qs-tnode.log 2>&1 &
           TNODE_PID=$!
-          trap 'kill $NODE_PID $TNODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-testnet /tmp/qs-wallet.json /tmp/qs-genesis.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/qs-node.log /tmp/qs-tnode.log' EXIT
+          trap 'kill $NODE_PID $TNODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-testnet /tmp/qs-wallet.json /tmp/qs-alice.json /tmp/qs-pending.json /tmp/qs-genesis.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/noegesis-verify-proof /tmp/qs-node.log /tmp/qs-tnode.log' EXIT
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:18091/api/status >/dev/null; then break; fi
             sleep 0.5

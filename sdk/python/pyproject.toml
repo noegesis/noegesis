@@ -15,7 +15,7 @@ dependencies = []
 torch = ["torch>=2.0"]
 
 [project.scripts]
-noegesis-miner = "noegesis_miner:main"
+noegesis-py-miner = "noegesis_miner:main"
 noegesis-train-ssm = "train_ssm_miner:main"
 noegesis-rsi-agent = "rsi_agent:main"
 noegesis-hf-to-noe = "hf_to_noe:main"

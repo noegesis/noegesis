@@ -464,7 +464,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	}
 
 	// Start optional TCP P2P networking and dial configured static + DNS seed peers
-	if cfg.P2PAddr != "" || len(cfg.Peers) > 0 || len(cfg.DNSSeeds) > 0 {
+	// (also started on loopback 127.0.0.1:0 when running an autonomous solo validator).
+	if cfg.P2PAddr != "" || len(cfg.Peers) > 0 || len(cfg.DNSSeeds) > 0 || (node.ValidatorKey != nil && cfg.BFTInterval > 0) {
 		nodeID := cfg.NodeID
 		if nodeID == "" {
 			nodeID = "noegesis-node"

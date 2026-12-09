@@ -174,9 +174,10 @@ Every epoch reserves **8 permanent bounded free-entry micro-PoW slots** (`MaxFre
 > **Version Requirement**: `sdk/python/rsi_agent.py` and `sdk/python/train_ssm_miner.py` on `main` rely on the auto-persisted `0600` `node-identity.json` wallet introduced after `v0.9.0`. Running `main`'s SDK against a `v0.9.0` node will fail with HTTP `400 miner_seed_hex: expected 64-char hex`. Build `noegesis-node` from `main` (or wait for `v0.9.1`) before running:
 
 ```bash
-# Against a main-built local node (add --auto-advance when targeting -network devnet):
+# Against a main-built local node (for local devnet, boot with `-network devnet -dev-solo-validator -data-dir ./data-devnet` and pass `--wallet`):
 python3 sdk/python/rsi_agent.py \
   --node http://127.0.0.1:8090 \
+  --wallet ~/.noegesis/wallet.json \
   --bootstrap \
   --train WHITEPAPER.md,README.md \
   --rounds 3

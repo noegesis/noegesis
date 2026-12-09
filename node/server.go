@@ -639,6 +639,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 	}
 	type qcDTO struct {
 		Height    uint64      `json:"height"`
+		Round     uint32      `json:"round"`
 		BlockHash string      `json:"block_hash"`
 		Votes     []qcVoteDTO `json:"votes"`
 	}
@@ -682,6 +683,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 				}
 				finalizedQC = &qcDTO{
 					Height:    fBlk.QC.Height,
+					Round:     fBlk.QC.Round,
 					BlockHash: fBlk.QC.BlockHash.Hex(),
 					Votes:     votes,
 				}

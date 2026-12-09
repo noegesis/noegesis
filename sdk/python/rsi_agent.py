@@ -24,7 +24,9 @@ of a live Noegesis node without human intervention:
     4. COMMIT -> WAIT FOR ARROW OF TIME (H_exam) -> REVEAL -> MINT NOE -> REPEAT!
 
 Usage:
-  python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --rounds 3 --auto-advance
+  # Local solo-validator devnet (`noegesis-node -network devnet -dev-solo-validator -data-dir ./data-devnet`):
+  noegesis-wallet devnet-key -name Alice -out /tmp/alice.json
+  python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md,README.md --rounds 3
 """
 
 import argparse
@@ -390,14 +392,7 @@ def compile_dual_timescale_noe(
 
 
 def get_account_balance(base_url: str, miner_name: str, miner_address: str = "") -> float:
-    if miner_address:
-        res = sdk.http_json("GET", f"{base_url}/api/balance?address={miner_address}")
-        return float(res.get("liquid_noe", res.get("balance_noe", 0.0)))
-    accs = sdk.http_json("GET", f"{base_url}/api/accounts")
-    for a in accs:
-        if a["name"] == miner_name:
-            return float(a["balance_noe"])
-    return 0.0
+    return sdk.get_balance(base_url, address=miner_address, account_name=miner_name)
 
 
 def propose_and_evolve_once(
@@ -457,7 +452,16 @@ def propose_and_evolve_once(
             ],
         )
         name = f"RSI-R{round_idx}-SSM-d{d}-s{mut_seed}"
-        noe, arch_h, w_root = sdk.encode_brain_noe(name, prog, [(256, 256, w0), (256, d, w1), (256, d, w2), (1, 256, w3)])
+        noe, arch_h, w_root = sdk.encode_brain_noe(
+            name,
+            prog,
+            [
+                (256, 256, w0, sdk.TENSOR_FORMAT_DENSE_Q16),
+                (256, d, w1, sdk.TENSOR_FORMAT_DENSE_Q16),
+                (256, d, w2, sdk.TENSOR_FORMAT_DENSE_Q16),
+                (1, 256, w3, sdk.TENSOR_FORMAT_DENSE_Q16),
+            ],
+        )
         return (
             name, noe, arch_h, w_root, inc_val, cand_val,
             f"Mutate Bigram -> Single-Scale SSM (d={d}, epochs={ep_cnt}, lr={lr_val}, l2={l2_val}, seed={mut_seed})",
@@ -510,11 +514,10 @@ def propose_and_evolve_once(
 def run_cli():
     ap = argparse.ArgumentParser(description="Noegesis Autonomous Multi-Generation RSI Miner Agent")
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Live Noegesis node URL")
-    ap.add_argument("--miner", default="", help="Devnet named account (default PyTorchMiner on devnet; ignored on testnet/mainnet)")
-    ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on testnet/mainnet)")
+    ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on all networks; defaults to ~/.noegesis/wallet.json if present)")
     ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
-    ap.add_argument("--bootstrap", action="store_true", help="Enable 0-NOE free-entry micro-PoW commit (auto-enabled on testnet/mainnet)")
-    ap.add_argument("--train", default="WHITEPAPER.md,README.md", help="Comma-separated off-chain corpora")
+    ap.add_argument("--bootstrap", action="store_true", help="Enable 0-NOE free-entry micro-PoW commit (auto-enabled when balance < 101 NOE)")
+    ap.add_argument("--train", default="", help="Comma-separated off-chain corpora file paths (required unless --resume is set)")
     ap.add_argument("--val-file", default="", help="Optional separate held-out validation file (defaults to tail of --train)")
     ap.add_argument("--seed", type=int, default=0, help="Base deterministic seed for round-varied mutation search (seed + round)")
     ap.add_argument("--rounds", type=int, default=3, help="Number of autonomous RSI epochs to run")
@@ -523,15 +526,51 @@ def run_cli():
     ap.add_argument("--state-file", default=sdk.default_pending_state_path(), help="Path to persist pending reveal state (mode 0600)")
     ap.add_argument("--resume", action="store_true", help="Resume a previously committed pending reveal from --state-file")
     ap.add_argument("--wait-timeout", type=float, default=30.0, help="Seconds to wait for BFT blocks to advance before failing")
-    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
+    ap.add_argument("--min-commit-blocks", type=int, default=2, help="Minimum remaining blocks before H_commit required to submit in current epoch (otherwise waits for next epoch)")
     args = ap.parse_args()
 
     base_url = args.node.rstrip("/")
     init_st = sdk.http_json("GET", f"{base_url}/api/status")
-    identity = sdk.resolve_miner_identity(base_url, init_st, args.miner, args.wallet, args.wallet_bin, args.bootstrap)
+    identity = sdk.resolve_miner_identity(base_url, init_st, "", args.wallet, args.wallet_bin, args.bootstrap)
+    preflight = sdk.preflight_miner_checks(
+        base_url,
+        init_st,
+        identity,
+        train_files=[p.strip() for p in args.train.split(",") if p.strip()],
+        resume=args.resume,
+    )
+    start_bal = preflight["balance_noe"]
+
+    print(
+        f"=== Noegesis Autonomous RSI Agent [{identity['label']}] | Network: {init_st.get('network','devnet')} "
+        f"({init_st.get('network_id','')}) | Starting Balance: {start_bal:.4f} NOE ({preflight['commit_mode']}) ==="
+    )
+    print("    Mode: Client-Signed ML-DSA-65 Wallet (0-NOE free-entry micro-PoW -> auto-switch to NOE bond once minted; zero keys over HTTP)")
+    if init_st.get("isolated"):
+        print(f"[WARNING] {init_st.get('sync_warning')}", file=sys.stderr)
+
+    if args.resume:
+        pending = sdk.load_pending_reveal(args.state_file)
+        with open(pending["brain_path"], "rb") as bf:
+            noe_bytes = bf.read()
+        target_epoch = int(pending["epoch"])
+        print(f"\n[RSI Resume] Epoch {target_epoch} | commit_tx={pending['commit_tx_id'][:16]}... | brain={pending['brain_path']}")
+        if pending.get("commit_tx_id"):
+            sdk.wait_for_tx_included(base_url, pending["commit_tx_id"], wait_seconds=args.wait_timeout, label="commit")
+        sdk.wait_for_exam_available(base_url, target_epoch, int(pending["h_exam"]) + 1, wait_seconds=args.wait_timeout)
+        rev = sdk.submit_reveal(base_url, identity, noe_bytes, pending["nonce_hex"])
+        if rev.get("tx_id"):
+            sdk.wait_for_tx_included(base_url, rev["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
+        sdk.wait_for_epoch_finalize(base_url, target_epoch, int(pending["h_final"]), wait_seconds=args.wait_timeout)
+        sdk.clear_pending_reveal(args.state_file, pending)
+        st_after = sdk.http_json("GET", f"{base_url}/api/status")
+        bal_now = sdk.get_balance(base_url, address=identity["address"])
+        print(f"    [On-Chain Verdict] Unseen Exam={rev['bits_per_byte']:.3f} bpb | Active Gen #{st_after['generation']} {st_after['baseline_name']} ({st_after['baseline_bits_per_byte']:.3f} bpb)")
+        print(f"    [Economics] Agent Balance={bal_now:.4f} NOE (+{bal_now - start_bal:.4f}) | Circulating={st_after['circulating_noe']:.2f} NOE")
+        return
 
     corpus = bytearray()
-    for path in [p.strip() for p in args.train.split(",") if p.strip()]:
+    for path in preflight["train_files"]:
         with open(path, "rb") as f:
             if corpus:
                 corpus.append(10)
@@ -549,47 +588,11 @@ def run_cli():
         train_bytes = window[:-val_len]
         val_bytes = window[-val_len:]
         val_source = "tail of --train (note: distribution may differ from unseen post-cutoff exam; pass --val-file for a custom split)"
-
-    start_bal = sdk.get_balance(
-        base_url,
-        address_hex=identity.get("address_hex", ""),
-        account_name=identity.get("miner_name", ""),
-    )
-    print(f"=== Noegesis Autonomous RSI Agent [{identity['label']}] | Network: {init_st.get('network','devnet')} ({init_st.get('network_id','')}) | Starting Balance: {start_bal:.4f} NOE ===")
-    if identity["kind"] == "wallet":
-        print("    Mode: Client-Signed ML-DSA-65 Wallet (0-NOE free-entry micro-PoW -> auto-switch to NOE bond once minted; zero keys over HTTP)")
-    if init_st.get("isolated"):
-        print(f"[WARNING] {init_st.get('sync_warning')}", file=sys.stderr)
     print(f"    Local split: train={len(train_bytes)} B | local-val={len(val_bytes)} B from {val_source} (post-cutoff exam remains unseen!)")
-
-    if args.resume:
-        pending = sdk.load_pending_reveal(args.state_file)
-        with open(pending["brain_path"], "rb") as bf:
-            noe_bytes = bf.read()
-        target_epoch = int(pending["epoch"])
-        print(f"\n[RSI Resume] Epoch {target_epoch} | commit_tx={pending['commit_tx_id'][:16]}... | brain={pending['brain_path']}")
-        if pending.get("commit_tx_id") and init_st.get("network") != "devnet":
-            sdk.wait_for_tx_included(base_url, pending["commit_tx_id"], wait_seconds=args.wait_timeout, label="commit")
-        sdk.wait_for_exam_available(base_url, target_epoch, int(pending["h_exam"]) + 1, wait_seconds=args.wait_timeout)
-        rev = sdk.submit_reveal(base_url, identity, noe_bytes, pending["nonce_hex"])
-        if init_st.get("network") != "devnet":
-            if rev.get("tx_id"):
-                sdk.wait_for_tx_included(base_url, rev["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
-            sdk.wait_for_epoch_finalize(base_url, target_epoch, int(pending["h_final"]), wait_seconds=args.wait_timeout)
-        sdk.clear_pending_reveal(args.state_file, pending)
-        st_after = sdk.http_json("GET", f"{base_url}/api/status")
-        bal_now = sdk.get_balance(base_url, address_hex=identity.get("address_hex", ""), account_name=identity.get("miner_name", ""))
-        print(f"    [On-Chain Verdict] Unseen Exam={rev['bits_per_byte']:.3f} bpb | Active Gen #{st_after['generation']} {st_after['baseline_name']} ({st_after['baseline_bits_per_byte']:.3f} bpb)")
-        print(f"    [Economics] Agent Balance={bal_now:.4f} NOE (+{bal_now - start_bal:.4f}) | Circulating={st_after['circulating_noe']:.2f} NOE")
-        return
 
     for r in range(1, args.rounds + 1):
         t0 = time.time()
         st = sdk.http_json("GET", f"{base_url}/api/status")
-        if args.auto_advance and st["height"] >= st["h_commit"]:
-            rem = st["h_final"] - st["height"]
-            if sdk.maybe_auto_advance(base_url, st, args.auto_advance, rem):
-                st = sdk.http_json("GET", f"{base_url}/api/status")
 
         inc_noe = sdk.http_bytes(f"{base_url}/api/brain/download")
         inc_name, _, inc_tensors = sdk.decode_brain_noe(inc_noe)
@@ -608,10 +611,8 @@ def run_cli():
             print(f"    [Self-Discipline] Gain {gain:.3f} < min {args.min_val_gain:.3f} bpb -> Skipping submission to protect NOE bond!")
             continue
 
-        # On live BFT networks, wait for an open Commit window BEFORE signing/submitting
-        # (prevents submitting an already-expired commitment after H_commit).
-        if st.get("network") != "devnet":
-            st = sdk.wait_for_commit_window(base_url, wait_seconds=args.wait_timeout)
+        # Wait for an open Commit window with safety margin BEFORE signing/submitting
+        st = sdk.wait_for_commit_window(base_url, wait_seconds=args.wait_timeout, min_blocks_remaining=args.min_commit_blocks)
 
         # Stage 1: Blind commit before H_commit (auto-select 0-NOE free slot vs standard NOE bond)
         nonce_hex = secrets.token_bytes(32).hex()
@@ -634,8 +635,7 @@ def run_cli():
         else:
             print(f"    [NOE-Bonded Commit] Admitted (tx={c_res['tx_id'][:16]}...)")
 
-        sdk.maybe_auto_advance(base_url, st, args.auto_advance, st["h_exam"] + 1 - st["height"])
-        if st.get("network") != "devnet" and c_res.get("tx_id"):
+        if c_res.get("tx_id"):
             inc_rec = sdk.wait_for_tx_included(base_url, c_res["tx_id"], wait_seconds=args.wait_timeout, label="commit")
             print(f"    [On-Chain Commit] Confirmed in block #{inc_rec.get('block_height')} (resume state saved: {args.state_file})")
 
@@ -643,24 +643,16 @@ def run_cli():
         sdk.wait_for_exam_available(base_url, st["epoch"], st["h_exam"] + 1, wait_seconds=args.wait_timeout)
 
         rev = sdk.submit_reveal(base_url, identity, noe_bytes, nonce_hex)
-        if st.get("network") != "devnet" and rev.get("tx_id"):
+        if rev.get("tx_id"):
             rev_inc = sdk.wait_for_tx_included(base_url, rev["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
             print(f"    [On-Chain Reveal] Confirmed in block #{rev_inc.get('block_height')}")
 
-        if args.auto_advance and st.get("network") == "devnet":
-            st2 = sdk.http_json("GET", f"{base_url}/api/status")
-            sdk.maybe_auto_advance(base_url, st2, args.auto_advance, st2["h_final"] - st2["height"])
-        elif st.get("network") != "devnet":
-            sdk.wait_for_epoch_finalize(base_url, st["epoch"], st["h_final"], wait_seconds=args.wait_timeout)
+        sdk.wait_for_epoch_finalize(base_url, st["epoch"], st["h_final"], wait_seconds=args.wait_timeout)
         sdk.clear_pending_reveal(args.state_file, pending)
 
         st_after = sdk.http_json("GET", f"{base_url}/api/status")
         stor = sdk.http_json("GET", f"{base_url}/api/storage/stats")
-        bal_now = sdk.get_balance(
-            base_url,
-            address_hex=identity.get("address_hex", ""),
-            account_name=identity.get("miner_name", ""),
-        )
+        bal_now = sdk.get_balance(base_url, address=identity["address"])
         print(f"    [On-Chain Verdict] Unseen Exam={rev['bits_per_byte']:.3f} bpb | Active Gen #{st_after['generation']} {st_after['baseline_name']} ({st_after['baseline_bits_per_byte']:.3f} bpb)")
         print(f"    [Economics & Storage] Agent Balance={bal_now:.4f} NOE (+{bal_now - start_bal:.4f}) | Circulating={st_after['circulating_noe']:.2f} NOE | CAS DedupSaved={stor['cumulative_dedup_bytes']/1024:.0f} KiB | GC Reclaimed={stor['cumulative_gc_chunks']} chunks")
 

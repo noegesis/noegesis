@@ -184,25 +184,32 @@ curl -s http://127.0.0.1:8090/api/status
 The commands below require building `noegesis-node` and `noegesis-wallet` from current **`main`** (Go `1.27+`, zero external dependencies). **Do not mix `main`'s Python SDK or `node-identity.json` / `stake` commands with `v0.9.0` binaries**—`v0.9.0` does not generate `node-identity.json` or support `noegesis-wallet stake/unstake`.
 
 - **Prerequisites**: Go `1.27+` (stdlib only) to build from source; Docker for local 3-node Compose demos.
-- **Prerequisite for Python scripts**: start a **`main`-built** local node on `http://127.0.0.1:8090` first (`./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet`).
+- **Prerequisite for Python scripts**: start a **`main`-built** local block-producing devnet node on `http://127.0.0.1:8090` first (`./noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet`) and export a local demo wallet (`./noegesis-wallet devnet-key -name Alice -out /tmp/alice.json`).
 
 ```bash
 # Build current main binaries and run full cross-package race test suite
 go build -o ./noegesis-node ./cmd/noegesis-node
 go build -o ./noegesis-wallet ./cmd/noegesis-wallet
+go build -o ./noegesis-verify-proof ./cmd/noegesis-verify-proof
 go test -v -race ./...
 
-# Start a local main devnet node (auto-persists 0600 ./data-devnet/node-identity.json)
-./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
+# Start a local single-validator block-producing devnet (2s BFT blocks; auto-persists 0600 ./data-devnet/node-identity.json)
+./noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet
 
-# Inspect auto-persisted node wallet and sign client-side stake/unstake transactions (main / v0.9.1+ only):
-./noegesis-wallet address -wallet ./data-devnet/node-identity.json
-./noegesis-wallet balance -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json
-# ./noegesis-wallet stake -node http://127.0.0.1:8090 -wallet ./data-devnet/node-identity.json -amount 100
+# Export a local devnet demo wallet (all signing happens client-side via noegesis-wallet; zero keys over HTTP):
+./noegesis-wallet devnet-key -name Alice -out /tmp/alice.json
+./noegesis-wallet address -wallet /tmp/alice.json
+./noegesis-wallet balance -node http://127.0.0.1:8090 -wallet /tmp/alice.json
+# ./noegesis-wallet stake -node http://127.0.0.1:8090 -wallet /tmp/alice.json -amount 100
 
-# Option A: Train & submit a Neural SSM challenger against a local main devnet node
-# (pure Python 3 ~30-50s; optional `pip3 install torch` gives ~10-20x speedup; uses --auto-advance on devnet)
-python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md --auto-advance
+# Option A: Train & submit a Neural SSM challenger against the local solo-validator devnet
+# (pure Python 3 takes ~2 min on Apple Silicon; optional `pip3 install torch` gives ~10-20x speedup)
+python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md,README.md
+
+# Or run the fast Kneser-Ney Bigram miner (~1s training) and verify the exported proof offline:
+python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md
+python3 sdk/python/export_hf_card.py --node http://127.0.0.1:8090 --out /tmp/hf-bundle
+./noegesis-verify-proof /tmp/hf-bundle/noegesis_proof.json -bft-committee-seeds devnet-solo-validator
 
 # Option B (LOCAL OFFLINE COMPILATION & EVAL ONLY — NOT ON-CHAIN SUBMITTABLE IN v0.9):
 # Download a HuggingFace model (Qwen2.5-0.5B ~1.0 GB -> ~1.09 GB q8.noe, exceeds current 16 MiB TxReveal frame cap),
@@ -213,7 +220,7 @@ go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe 
 go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe
 
 # Submit a pre-compiled .noe brain fitting the current v0.9 16 MiB TxReveal frame cap (Edge-only prior to Phase C SPEC-006):
-# python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --submit-brain ./my-model.noe
+# python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --submit-brain ./my-model.noe
 
 # LOCAL SINGLE-MACHINE DEMO ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public testnet/mainnet!):
 # Genesis committee bootstrap weights (100) are non-spendable, non-minted consensus weights (TotalMinted=0 strictly preserves zero premine).

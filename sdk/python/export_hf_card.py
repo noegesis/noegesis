@@ -8,9 +8,10 @@ HuggingFace Model Hub repository directory containing:
   - model.safetensors  : Standard HuggingFace Safetensors export (I32 Q16.16 weights)
   - exam.bin           : Actual post-cutoff epoch exam bytes (when exported from --node)
                          so `noegesis-eval` reproduces the exact reported bits/byte
-  - noegesis_proof.json: Provenance metadata (network, genesis_hash, height, reveal_tx_id,
-                         exam_hash, and node ML-DSA-65 attestation when exported from --node)
-  - README.md          : Honest HuggingFace Model Card (auto-labels DEVNET DEMO / TESTNET /
+  - noegesis_proof.json: Client-verifiable on-chain provenance bundle (network, genesis_hash,
+                         height, commit_tx_base64, reveal_tx_base64, finalized_header_hex,
+                         finalized_qc, exam_hash; verify offline via `noegesis-verify-proof`)
+  - README.md          : Honest HuggingFace Model Card (auto-labels DEVNET EXPORT / TESTNET /
                          UNVERIFIED LOCAL EXPORT; inherits upstream license instead of
                          hardcoding MIT)
 
@@ -188,7 +189,7 @@ def build_model_card(
         badge = f"[{network.upper()} EXPORT · Gen #{generation}]"
         qc_note = (
             "On-chain `BlockHeader` hash and brain roots matched locally; verify the ML-DSA-65 `finalized_qc` "
-            "and `commit_tx`/`reveal_tx` signatures against your trusted genesis committee before trusting."
+            "and `commit_tx`/`reveal_tx` signatures offline with `noegesis-verify-proof noegesis_proof.json -genesis-file <genesis.json>` before trusting."
             if has_qc
             else "On-chain `BlockHeader` hash and brain roots matched locally (no BFT QuorumCertificate present; non-BFT/devnet export)."
         )
@@ -429,6 +430,11 @@ def main():
         if has_exam_bin
         else f"go run ./cmd/noegesis-eval -brain {os.path.join(args.out, 'model.noe')} -exam-file <your_eval_file> -tier desktop"
     )
+    if args.node:
+        verify_command += (
+            f"\ngo run ./cmd/noegesis-verify-proof {os.path.join(args.out, 'noegesis_proof.json')} "
+            f"-genesis-file <genesis.json>"
+        )
 
     st_path = os.path.join(args.out, "model.safetensors")
     st_size = write_safetensors_i32(

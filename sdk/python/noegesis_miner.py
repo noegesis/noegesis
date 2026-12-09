@@ -8,7 +8,7 @@ Agent connects to a live Noegesis node:
   2. Trains a stronger architecture off-chain (using any Python/PyTorch code)
   3. Compiles & quantizes it into a canonical SPEC-001 Q16.16 .noe binary
   4. Signs a blind SHA-256 commitment locally with `noegesis-wallet` (zero keys over HTTP)
-     and submits via POST /api/tx/submit (or devnet shortcut on `-network devnet`)
+     and submits via POST /api/tx/submit on all networks (devnet, testnet, mainnet)
   5. Waits for H_exam+1 (post-cutoff unseen reality exam seeded by blockhash)
   6. Reveals the compiled .noe binary and waits for H_final settlement
   7. Beats the global baseline, mints NOE, and becomes the new public brain!
@@ -17,8 +17,9 @@ Note: Off-chain training may use floating-point math (PyTorch is optional); cons
 verification runs strictly on quantized integers in the deterministic SPEC-001/002 VM.
 
 Usage:
-  # Local devnet sandbox:
-  python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md --auto-advance
+  # Local solo-validator devnet (start node with `-network devnet -dev-solo-validator -data-dir ./data-devnet`):
+  noegesis-wallet devnet-key -name Alice -out /tmp/alice.json
+  python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md
 
   # Testnet / Mainnet (client-signed local 0600 wallet; never sends private keys over HTTP):
   python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet ~/.noegesis/wallet.json --train WHITEPAPER.md
@@ -38,6 +39,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Dict, List, Optional, Tuple
 
@@ -212,6 +214,8 @@ def decode_brain_noe(data: bytes):
     off += prog_len
     num_tensors, = struct.unpack_from(">I", data, off)
     off += 4
+    if num_tensors == 0:
+        raise ValueError("brain must contain at least 1 tensor")
     tensors = []
     for i in range(num_tensors):
         rows, cols, fmt, val_len = struct.unpack_from(">IIBI", data, off)
@@ -223,6 +227,8 @@ def decode_brain_noe(data: bytes):
         vals = list(struct.unpack_from(f"<{val_len}i", data, off))
         off += val_len * 4
         tensors.append((rows, cols, vals, fmt))
+    if off != len(data):
+        raise ValueError(f"unexpected trailing bytes in .noe: {len(data) - off}")
     return name, prog_bytes, tensors
 
 
@@ -365,16 +371,42 @@ def http_bytes(url: str, timeout: int = 15) -> bytes:
         raise NoegesisAPIError(_format_connection_hint(url, e), url=url) from None
 
 
-def get_balance(base_url: str, address_hex: str = "", account_name: str = "") -> float:
-    if address_hex:
-        res = http_json("GET", f"{base_url}/api/balance?address={address_hex}")
+def get_balance(base_url: str, address: str = "", address_hex: str = "", account_name: str = "") -> float:
+    """Queries live liquid NOE balance via GET /api/balance?address=<Bech32m noe1...>."""
+    addr = (address or "").strip()
+    if addr:
+        if not addr.startswith("noe1") or addr.startswith("noe1_"):
+            raise ValueError(
+                f"Invalid address {addr!r}: /api/balance requires a Bech32m checksummed noe1... address "
+                "(read `mldsa_address` from wallet.json or run `noegesis-wallet address`)."
+            )
+        q = urllib.parse.quote(addr, safe="")
+        res = http_json("GET", f"{base_url}/api/balance?address={q}")
         return float(res.get("liquid_noe", res.get("balance_noe", 0.0)))
+    if address_hex:
+        raise ValueError(
+            "Unchecksummed hex addresses are rejected by /api/balance; pass Bech32m `address='noe1...'` "
+            "(from wallet.json `mldsa_address` or `noegesis-wallet address`)."
+        )
     if account_name:
         accs = http_json("GET", f"{base_url}/api/accounts")
         for a in accs:
             if a.get("name") == account_name:
                 return float(a.get("balance_noe", 0.0))
     return 0.0
+
+
+def _resolve_wallet_address_from_cli(wallet_cmd: List[str], wallet_path: str) -> str:
+    """Fallback when a wallet file lacks a Bech32m mldsa_address field: derives it via `noegesis-wallet address`."""
+    proc = subprocess.run(wallet_cmd + ["address", "-wallet", wallet_path], capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise NoegesisAPIError(f"noegesis-wallet address failed (exit {proc.returncode}): {detail}")
+    for line in proc.stdout.splitlines():
+        for token in line.replace(":", " ").split():
+            if token.startswith("noe1") and not token.startswith("noe1_") and len(token) >= 50:
+                return token.strip()
+    raise ValueError(f"Could not extract Bech32m noe1... address from `noegesis-wallet address` output: {proc.stdout!r}")
 
 
 def _resolve_wallet_cmd(wallet_bin: str = "") -> List[str]:
@@ -418,59 +450,118 @@ def resolve_miner_identity(
     force_bootstrap: bool = False,
 ) -> Dict:
     """
-    Determines the canonical signing & commit mode strictly from the node's live
-    network spec (/api/status) without EVER sending private keys or requesting
-    custodial node-identity signing over HTTP (AGENTS.md §2.8):
-      - testnet / mainnet (zero_premine=True), or whenever --wallet / --bootstrap is set:
-        signs locally via `noegesis-wallet` using the local 0600 wallet JSON file and
-        broadcasts client-signed transactions via POST /api/tx/submit.
-      - devnet (zero_premine=False) without --wallet / --bootstrap:
-        uses named devnet demo account (default PyTorchMiner).
+    Resolves the client-side ML-DSA-65 wallet identity for ALL networks (devnet,
+    testnet, mainnet). Custodial HTTP signing is disabled across every network
+    (AGENTS.md §2.8); transactions are always signed locally via `noegesis-wallet`
+    and broadcast via POST /api/tx/submit.
     """
     zero_premine = bool(status.get("zero_premine"))
+    network = str(status.get("network", "testnet"))
     wp = os.path.expanduser((wallet_path or "").strip())
 
-    if zero_premine or force_bootstrap or wp:
-        if not wp:
-            default_wp = os.path.expanduser("~/.noegesis/wallet.json")
-            if os.path.isfile(default_wp):
-                wp = default_wp
-            else:
-                raise ValueError(
-                    f"A local ML-DSA-65 wallet file is required on {status.get('network', 'testnet')} "
-                    "(custodial HTTP signing is disabled by design). "
-                    "Create one with `noegesis-wallet keygen -out ~/.noegesis/wallet.json` and pass `--wallet ~/.noegesis/wallet.json`."
+    if not wp:
+        default_wp = os.path.expanduser("~/.noegesis/wallet.json")
+        if os.path.isfile(default_wp):
+            wp = default_wp
+        else:
+            if network == "devnet":
+                hint = (
+                    "Create a local devnet demo wallet with "
+                    "`noegesis-wallet devnet-key -name Alice -out /tmp/alice.json` "
+                    "(or `noegesis-wallet keygen -out ~/.noegesis/wallet.json`) "
+                    "and pass `--wallet /tmp/alice.json`."
                 )
-        if not os.path.isfile(wp):
-            raise FileNotFoundError(f"Wallet file not found: {wp}")
-        with open(wp, "r", encoding="utf-8") as f:
-            wf = json.load(f)
-        addr_hex = (wf.get("mldsa_address_hex") or "").strip()
-        addr_str = (wf.get("mldsa_address") or addr_hex[:16] or os.path.basename(wp)).strip()
-        if not addr_hex:
-            raise ValueError(f"Wallet file {wp} is missing mldsa_address_hex")
-        wallet_cmd = _resolve_wallet_cmd(wallet_bin)
-        return {
-            "kind": "wallet",
-            "wallet_path": wp,
-            "wallet_cmd": wallet_cmd,
-            "miner_name": "",
-            "address_hex": addr_hex,
-            "label": f"wallet:{addr_str[:18]}...",
-            "force_bootstrap": bool(force_bootstrap or zero_premine),
-            "zero_premine": zero_premine,
-        }
-
-    name = (miner_name or "PyTorchMiner").strip()
+            else:
+                hint = (
+                    "Create one with `noegesis-wallet keygen -out ~/.noegesis/wallet.json` "
+                    "and pass `--wallet ~/.noegesis/wallet.json`."
+                )
+            raise ValueError(
+                f"A local ML-DSA-65 wallet file is required on {network} "
+                f"(custodial HTTP signing is disabled per Consensus Invariant #8). {hint}"
+            )
+    if not os.path.isfile(wp):
+        raise FileNotFoundError(f"Wallet file not found: {wp}")
+    with open(wp, "r", encoding="utf-8") as f:
+        wf = json.load(f)
+    wallet_cmd = _resolve_wallet_cmd(wallet_bin)
+    addr_bech32 = (wf.get("mldsa_address") or "").strip()
+    if not addr_bech32.startswith("noe1") or addr_bech32.startswith("noe1_"):
+        addr_bech32 = _resolve_wallet_address_from_cli(wallet_cmd, wp)
+    addr_hex = (wf.get("mldsa_address_hex") or "").strip()
     return {
-        "kind": "devnet_account",
-        "wallet_path": "",
-        "wallet_cmd": [],
-        "miner_name": name,
-        "address_hex": "",
-        "label": name,
-        "force_bootstrap": False,
-        "zero_premine": False,
+        "kind": "wallet",
+        "wallet_path": wp,
+        "wallet_cmd": wallet_cmd,
+        "miner_name": "",
+        "address": addr_bech32,
+        "address_hex": addr_hex,
+        "label": f"wallet:{addr_bech32[:18]}...",
+        "force_bootstrap": bool(force_bootstrap or zero_premine),
+        "zero_premine": zero_premine,
+    }
+
+
+def resolve_train_files(train_arg: str) -> List[str]:
+    """Validates comma-separated --train file paths before starting off-chain training."""
+    paths = [os.path.expanduser(p.strip()) for p in (train_arg or "").split(",") if p.strip()]
+    if not paths:
+        raise ValueError(
+            "Missing required --train <file[,file2,...]> corpus path "
+            "(for example, inside the Noegesis repo pass `--train WHITEPAPER.md`; "
+            "or pass `--submit-brain <model.noe>` / `--resume`)."
+        )
+    missing = [p for p in paths if not os.path.isfile(p)]
+    if missing:
+        raise FileNotFoundError(
+            f"Training corpus file(s) not found: {', '.join(missing)}. "
+            "Pass an explicit path with `--train /path/to/corpus.txt`."
+        )
+    return paths
+
+
+def preflight_miner_checks(
+    base_url: str,
+    status: Dict,
+    identity: Dict,
+    *,
+    train_files: Optional[List[str]] = None,
+    submit_brain: str = "",
+    resume: bool = False,
+) -> Dict:
+    """
+    Runs fast preflight validation in [1/6] BEFORE off-chain training starts:
+      - validates --train / --submit-brain files exist
+      - queries live Bech32m balance via /api/balance?address=noe1...
+      - checks commit mode (bonded commit vs 0-NOE bootstrap free slot) & free-slot availability
+      - reports current commit window status (height vs h_commit)
+    """
+    resolved_train: List[str] = []
+    if not resume:
+        if submit_brain:
+            sb = os.path.expanduser(submit_brain.strip())
+            if not os.path.isfile(sb):
+                raise FileNotFoundError(f"Pre-compiled brain file not found: {sb}")
+        else:
+            resolved_train = resolve_train_files(",".join(train_files or []))
+
+    bal = get_balance(base_url, address=identity["address"])
+    use_bootstrap = bool(identity.get("force_bootstrap")) or bal < 101.0
+    if use_bootstrap and not status.get("bootstrap_open", True):
+        free_used = status.get("free_slots_used", "?")
+        free_max = status.get("free_slots_max", "?")
+        print(
+            f"[WARNING] Balance is {bal:.4f} NOE (< 101 NOE) and current epoch free slots are full "
+            f"({free_used}/{free_max}); commit will need the next epoch's free slots or >= 101 NOE.",
+            file=sys.stderr,
+        )
+    return {
+        "balance_noe": bal,
+        "commit_mode": "bootstrap_commit" if use_bootstrap else "commit",
+        "train_files": resolved_train,
+        "height": int(status.get("height", 0)),
+        "h_commit": int(status.get("h_commit", 0)),
+        "commit_blocks_remaining": int(status.get("h_commit", 0)) - int(status.get("height", 0)),
     }
 
 
@@ -482,9 +573,9 @@ def submit_commit(
     weight_root: str,
     nonce_hex: str,
 ) -> Tuple[Dict, str]:
-    """Submits a blind commitment via client-signed `noegesis-wallet` (POST /api/tx/submit) or devnet shortcut."""
+    """Submits a blind commitment via client-signed `noegesis-wallet` (POST /api/tx/submit)."""
     if identity["kind"] == "wallet":
-        bal = get_balance(base_url, address_hex=identity.get("address_hex", "")) if identity.get("address_hex") else 0.0
+        bal = get_balance(base_url, address=identity["address"])
         use_bootstrap = identity.get("force_bootstrap") or bal < 101.0
         subcmd = "bootstrap-commit" if use_bootstrap else "commit"
         res = _run_wallet_json(
@@ -575,6 +666,7 @@ def save_pending_reveal(
         "node": base_url,
         "wallet_path": identity.get("wallet_path", ""),
         "miner_name": identity.get("miner_name", ""),
+        "address": identity.get("address", ""),
         "address_hex": identity.get("address_hex", ""),
         "epoch": int(status["epoch"]),
         "h_commit": int(status["h_commit"]),
@@ -621,22 +713,46 @@ def clear_pending_reveal(state_file: str, state: Optional[Dict] = None) -> None:
             pass
 
 
-def wait_for_commit_window(base_url: str, wait_seconds: float = 30.0) -> Dict:
+def _commit_window_has_margin(st: Dict, min_blocks_remaining: int = 2) -> bool:
     """
-    Ensures the chain is inside an open Commit window (height < h_commit) on
-    testnet/mainnet before submitting a commitment. If the current epoch's Commit
-    window already closed, blocks until the next epoch opens (or fails non-zero
-    if the chain is stalled).
+    Returns True iff the active epoch's Commit window is open with enough remaining
+    blocks (h_commit - height >= effective_min) for signing, mempool submission,
+    and block inclusion without racing H_commit.
+    """
+    height = int(st.get("height", 0))
+    h_start = int(st.get("h_start", 1))
+    h_commit = int(st.get("h_commit", 0))
+    window_len = max(1, h_commit - h_start + 1)
+    effective_min = min(max(1, int(min_blocks_remaining)), window_len)
+    return (h_commit - height) >= effective_min
+
+
+def wait_for_commit_window(
+    base_url: str,
+    wait_seconds: float = 30.0,
+    min_blocks_remaining: int = 2,
+) -> Dict:
+    """
+    Ensures the chain is inside an open Commit window with sufficient safety margin
+    (h_commit - height >= min_blocks_remaining) across ALL networks (devnet, testnet,
+    mainnet). If the current epoch's Commit window is closed or too close to H_commit,
+    waits until the next epoch opens (or fails non-zero if the chain is stalled).
     """
     st = http_json("GET", f"{base_url}/api/status")
-    if st.get("network") == "devnet" or int(st["height"]) < int(st["h_commit"]):
+    if _commit_window_has_margin(st, min_blocks_remaining):
         return st
 
     start_height = int(st["height"])
     last_height = start_height
     cur_ep = int(st["epoch"])
+    rem_blocks = int(st["h_commit"]) - start_height
+    reason = (
+        f"only {rem_blocks} block(s) left before H_commit=#{st['h_commit']} (need >= {min_blocks_remaining})"
+        if rem_blocks > 0
+        else f"closed at H_commit=#{st['h_commit']}"
+    )
     print(
-        f"    [Awaiting Commit Window] Epoch {cur_ep} commit window closed at H_commit=#{st['h_commit']} "
+        f"    [Awaiting Commit Window] Epoch {cur_ep} commit window {reason} "
         f"(current height #{start_height}); waiting for Epoch {cur_ep + 1} (height #{st['h_final']})...",
         flush=True,
     )
@@ -645,7 +761,7 @@ def wait_for_commit_window(base_url: str, wait_seconds: float = 30.0) -> Dict:
         time.sleep(1.0)
         st = http_json("GET", f"{base_url}/api/status")
         cur_height = int(st["height"])
-        if cur_height < int(st["h_commit"]):
+        if _commit_window_has_margin(st, min_blocks_remaining):
             return st
         if cur_height > last_height:
             last_height = cur_height
@@ -654,7 +770,8 @@ def wait_for_commit_window(base_url: str, wait_seconds: float = 30.0) -> Dict:
     if last_height == start_height:
         raise NoegesisAPIError(
             f"Chain stalled at height #{last_height} while waiting for Epoch {cur_ep + 1} Commit window "
-            f"(current Epoch {cur_ep} closed at H_commit=#{st['h_commit']})."
+            f"(current Epoch {cur_ep} H_commit=#{st['h_commit']}). "
+            "On local devnet start the node with `-dev-solo-validator -data-dir ./data-devnet`."
         )
     raise NoegesisAPIError(
         f"Timed out waiting for next Commit window (current height #{last_height}, epoch {st['epoch']})."
@@ -730,8 +847,9 @@ def wait_for_exam_available(
     if last_height == start_height:
         raise NoegesisAPIError(
             f"Chain stalled at height #{last_height} (0 blocks produced while waiting for H_exam+1 = #{target_height} in Epoch {epoch}). "
-            "No active BFT validator committee is producing blocks on this node; on local devnet pass --auto-advance, "
-            "or start a BFT validator cluster (e.g. `docker compose up --build -d`)."
+            "No active BFT validator committee is producing blocks on this node; on local devnet start the node with "
+            "`noegesis-node -network devnet -dev-solo-validator -data-dir ./data-devnet`, "
+            "or start a 3-node BFT cluster (`docker compose -f docker-compose.bft.yml up --build -d`)."
         )
     raise NoegesisAPIError(
         f"Timed out waiting for Epoch {epoch} exam at H_exam+1 = #{target_height} (current height #{last_height})."
@@ -760,17 +878,6 @@ def wait_for_epoch_finalize(
     return st
 
 
-def maybe_auto_advance(base_url: str, status: Dict, auto_advance: bool, count: int) -> bool:
-    """Block production via HTTP (/api/block/produce) was removed per Consensus Invariant #8."""
-    if auto_advance and count > 0:
-        print(
-            "[INFO] --auto-advance ignored: HTTP /api/block/produce was removed "
-            "(blocks advance strictly via consensus/BFT proposer intervals).",
-            file=sys.stderr,
-        )
-    return False
-
-
 def inspect_noe_file(path: str) -> Tuple[str, bytes, str, str]:
     """Reads any canonical .noe file (SPEC-001 or SPEC-002) and computes (name, raw, arch_hash, weight_root)."""
     with open(path, "rb") as f:
@@ -783,27 +890,36 @@ def inspect_noe_file(path: str) -> Tuple[str, bytes, str, str]:
 def run_cli():
     ap = argparse.ArgumentParser(description="Noegesis External Python Miner SDK")
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Noegesis node HTTP URL")
-    ap.add_argument("--miner", default="", help="Devnet account name (default PyTorchMiner on devnet; ignored on testnet/mainnet)")
-    ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on testnet/mainnet)")
+    ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on all networks; defaults to ~/.noegesis/wallet.json if present)")
     ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
-    ap.add_argument("--bootstrap", action="store_true", help="Use SPEC-003 0-NOE micro-PoW free slot (auto-enabled on testnet/mainnet when balance < 101 NOE)")
-    ap.add_argument("--train", default="WHITEPAPER.md", help="Local off-chain training corpus file (ignored when --submit-brain is set)")
+    ap.add_argument("--bootstrap", action="store_true", help="Use SPEC-003 0-NOE micro-PoW free slot (auto-enabled when balance < 101 NOE)")
+    ap.add_argument("--train", default="", help="Local off-chain training corpus file path (required unless --submit-brain or --resume is set)")
     ap.add_argument("--submit-brain", default="", help="Optional path to an already compiled .noe binary to submit directly (skip built-in training)")
     ap.add_argument("--name", default="PythonSDK-KneserNey-Bigram", help="Submitted brain name")
     ap.add_argument("--state-file", default=default_pending_state_path(), help="Path to persist pending reveal state (mode 0600)")
     ap.add_argument("--resume", action="store_true", help="Resume a previously committed pending reveal from --state-file")
     ap.add_argument("--wait-timeout", type=float, default=30.0, help="Seconds to wait for BFT blocks to advance before failing")
-    ap.add_argument("--auto-advance", action="store_true", help="Advance local devnet blocks automatically (devnet-only)")
+    ap.add_argument("--min-commit-blocks", type=int, default=2, help="Minimum remaining blocks before H_commit required to submit in current epoch (otherwise waits for next epoch)")
     args = ap.parse_args()
 
     base = args.node.rstrip("/")
 
-    # 1. Inspect live network & resolve network-appropriate identity/commit mode
+    # 1. Preflight checks BEFORE training (node reachability, wallet, Bech32m balance, --train files, window status)
     status = http_json("GET", f"{base}/api/status")
-    identity = resolve_miner_identity(base, status, args.miner, args.wallet, args.wallet_bin, args.bootstrap)
+    identity = resolve_miner_identity(base, status, "", args.wallet, args.wallet_bin, args.bootstrap)
+    preflight = preflight_miner_checks(
+        base,
+        status,
+        identity,
+        train_files=[args.train] if args.train else [],
+        submit_brain=args.submit_brain,
+        resume=args.resume,
+    )
     print(
         f"[1/6] Connected to {base} | Network: {status.get('network','devnet')} | Epoch {status['epoch']} "
-        f"| Identity: {identity['label']} | Active Baseline: {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)"
+        f"(height #{preflight['height']}/H_commit #{preflight['h_commit']}) | Identity: {identity['label']} "
+        f"| Balance: {preflight['balance_noe']:.2f} NOE ({preflight['commit_mode']}) "
+        f"| Active Baseline: {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)"
     )
     if status.get("isolated"):
         print(f"[WARNING] {status.get('sync_warning')}", file=sys.stderr)
@@ -817,18 +933,17 @@ def run_cli():
         h_exam = int(pending["h_exam"])
         h_final = int(pending["h_final"])
         print(f"[RESUME] Loaded pending Epoch {target_epoch} commit (tx={pending['commit_tx_id'][:16]}..., brain={pending['brain_path']})")
-        if pending.get("commit_tx_id") and status.get("network") != "devnet":
+        if pending.get("commit_tx_id"):
             wait_for_tx_included(base, pending["commit_tx_id"], wait_seconds=args.wait_timeout, label="commit")
         exam = wait_for_exam_available(base, target_epoch, h_exam + 1, wait_seconds=args.wait_timeout)
         print(f"[5/6] Post-cutoff unseen exam live! FullHash={exam['full_hash'][:16]}...")
         r_res = submit_reveal(base, identity, noe_bytes, nonce_hex)
         print(f"[6/6] Revealed .noe binary! Verified SPEC-001 Loss_int64={r_res['full_loss_int64']} ({r_res['bits_per_byte']:.3f} bpb)")
-        if status.get("network") != "devnet":
-            if r_res.get("tx_id"):
-                wait_for_tx_included(base, r_res["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
-            st_final = wait_for_epoch_finalize(base, target_epoch, h_final, wait_seconds=args.wait_timeout)
-            clear_pending_reveal(args.state_file, pending)
-            print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+        if r_res.get("tx_id"):
+            wait_for_tx_included(base, r_res["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
+        st_final = wait_for_epoch_finalize(base, target_epoch, h_final, wait_seconds=args.wait_timeout)
+        clear_pending_reveal(args.state_file, pending)
+        print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
         return
 
     # 2. Download baseline or inspect pre-compiled .noe
@@ -841,21 +956,20 @@ def run_cli():
         incumbent_noe = http_bytes(f"{base}/api/brain/download")
         print(f"[2/6] Downloaded current open-source baseline weights ({len(incumbent_noe)} bytes .noe)")
 
-        with open(args.train, "rb") as f:
-            corpus = f.read()
-        prog, tensors = train_python_kn_bigram(corpus)
+        corpus = bytearray()
+        for p in preflight["train_files"]:
+            with open(p, "rb") as f:
+                if corpus:
+                    corpus.append(10)
+                corpus.extend(f.read())
+        prog, tensors = train_python_kn_bigram(bytes(corpus))
         noe_bytes, arch_hash, weight_root = encode_brain_noe(args.name, prog, tensors)
         print(f"[3/6] Trained & quantized {args.name} ({len(noe_bytes)/1024:.1f} KiB .noe) | ArchHash={arch_hash[:16]}... WeightRoot={weight_root[:16]}...")
 
-    # Ensure we are in an open Commit window (devnet auto-advance or BFT wait)
-    if args.auto_advance and status["height"] >= status["h_commit"]:
-        rem = status["h_final"] - status["height"]
-        if maybe_auto_advance(base, status, args.auto_advance, rem):
-            status = http_json("GET", f"{base}/api/status")
-    elif status.get("network") != "devnet":
-        status = wait_for_commit_window(base, wait_seconds=args.wait_timeout)
+    # Ensure we are in an open Commit window with safety margin (unified across devnet/testnet/mainnet)
+    status = wait_for_commit_window(base, wait_seconds=args.wait_timeout, min_blocks_remaining=args.min_commit_blocks)
 
-    # 3. Anchor blind commitment BEFORE H_commit (auto-uses bootstrap_commit on zero-premine testnet/mainnet)
+    # 3. Anchor blind commitment BEFORE H_commit (auto-uses bootstrap_commit when balance < 101 NOE)
     nonce_hex = secrets.token_bytes(32).hex()
     c_res, mode_used = submit_commit(base, status, identity, arch_hash, weight_root, nonce_hex)
     pending = save_pending_reveal(
@@ -879,8 +993,7 @@ def run_cli():
     else:
         print(f"[4/6] Blind commitment anchored in Epoch {status['epoch']} (tx={c_res['tx_id'][:16]}...)")
 
-    maybe_auto_advance(base, status, args.auto_advance, status["h_exam"] + 1 - status["height"])
-    if status.get("network") != "devnet" and c_res.get("tx_id"):
+    if c_res.get("tx_id"):
         inc_rec = wait_for_tx_included(base, c_res["tx_id"], wait_seconds=args.wait_timeout, label="commit")
         print(f"      Commit confirmed on-chain at block #{inc_rec.get('block_height')} (state saved to {args.state_file})")
 
@@ -888,23 +1001,16 @@ def run_cli():
     exam = wait_for_exam_available(base, status["epoch"], status["h_exam"] + 1, wait_seconds=args.wait_timeout)
     print(f"[5/6] Post-cutoff unseen exam live! FullHash={exam['full_hash'][:16]}...")
 
-    # 5. Upload compiled .noe binary to Reveal window
+    # 5. Upload compiled .noe binary to Reveal window and wait for H_final settlement
     r_res = submit_reveal(base, identity, noe_bytes, nonce_hex)
     print(f"[6/6] Revealed .noe binary! Verified SPEC-001 Loss_int64={r_res['full_loss_int64']} ({r_res['bits_per_byte']:.3f} bpb)")
 
-    if args.auto_advance and status.get("network") == "devnet":
-        st2 = http_json("GET", f"{base}/api/status")
-        if maybe_auto_advance(base, st2, args.auto_advance, st2["h_final"] - st2["height"]):
-            clear_pending_reveal(args.state_file, pending)
-            st_final = http_json("GET", f"{base}/api/status")
-            print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
-    elif status.get("network") != "devnet":
-        if r_res.get("tx_id"):
-            rev_inc = wait_for_tx_included(base, r_res["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
-            print(f"      Reveal confirmed on-chain at block #{rev_inc.get('block_height')}")
-        st_final = wait_for_epoch_finalize(base, status["epoch"], status["h_final"], wait_seconds=args.wait_timeout)
-        clear_pending_reveal(args.state_file, pending)
-        print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+    if r_res.get("tx_id"):
+        rev_inc = wait_for_tx_included(base, r_res["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
+        print(f"      Reveal confirmed on-chain at block #{rev_inc.get('block_height')}")
+    st_final = wait_for_epoch_finalize(base, status["epoch"], status["h_final"], wait_seconds=args.wait_timeout)
+    clear_pending_reveal(args.state_file, pending)
+    print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
 
 
 def main():

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/node"
 )
 
 func TestNodeCLIConventionsAndHelp(t *testing.T) {
@@ -174,5 +175,49 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 	}, strings.NewReader(""), &out, &errBuf)
 	if code != 0 || !strings.Contains(out.String(), "Signature : VERIFIED") || !strings.Contains(out.String(), "SHA-256 VERIFIED") {
 		t.Fatalf("check-update failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+}
+
+func TestInitValidatorStateCommitteeParityAndDevSolo(t *testing.T) {
+	dir := t.TempDir()
+	var out, errBuf bytes.Buffer
+
+	// init-validator-state with -bft-committee-seeds v1 MUST match node startup GenesisHash.
+	code := runCLI([]string{
+		"init-validator-state",
+		"-network", "devnet",
+		"-bft-committee-seeds", "v1",
+		"-data-dir", dir,
+		"-genesis",
+	}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("init-validator-state failed (code=%d): %s", code, errBuf.String())
+	}
+	dn, err := node.NewDevnetNodeWithConfig(node.Config{
+		Network:           node.NetworkDevnet,
+		DataDir:           dir,
+		ValidatorSeed:     "v1",
+		BFTCommitteeSeeds: []string{"v1"},
+		P2PAddr:           "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("node startup with WAL initialized by init-validator-state failed: %v", err)
+	}
+	dn.Close()
+
+	// -dev-solo-validator MUST be rejected on non-devnet networks.
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{"run", "-network", "testnet", "-dev-solo-validator", "-data-dir", t.TempDir()}, strings.NewReader(""), &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "restricted to -network devnet") {
+		t.Fatalf("expected -dev-solo-validator on testnet to fail, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// -dev-solo-validator without -data-dir MUST be rejected.
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{"run", "-network", "devnet", "-dev-solo-validator"}, strings.NewReader(""), &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "requires -data-dir") {
+		t.Fatalf("expected -dev-solo-validator without -data-dir to fail, got code=%d stderr=%s", code, errBuf.String())
 	}
 }

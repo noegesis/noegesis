@@ -250,6 +250,18 @@ func runValidatorPubKey(args []string, stdin io.Reader, stdout, stderr io.Writer
 	return 0
 }
 
+func splitCSVArg(csv string) []string {
+	var out []string
+	for _, item := range strings.Split(csv, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+const defaultDevSoloValidatorSeed = "devnet-solo-validator"
+
 func runInitValidatorState(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init-validator-state", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -257,6 +269,10 @@ func runInitValidatorState(args []string, stdout, stderr io.Writer) int {
 	dataDir := fs.String("data-dir", "", "Required validator data directory where priv_validator_state.json will be created")
 	genesisFile := fs.String("genesis-file", "", "Optional genesis.json path to anchor GenesisHash")
 	genesisAnchor := fs.String("genesis-anchor", "", "Optional genesis anchor string (used when -genesis-file is omitted)")
+	bftCommitteeFile := fs.String("bft-committee", "", "Devnet-only path to public-key-only BFT committee JSON file (must match node startup flags)")
+	bftCommitteeSeedsCSV := fs.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (must match node startup flags)")
+	allowInsecureDemoSeeds := fs.Bool("allow-insecure-demo-seeds", false, "Allow publicly derivable label validator seeds on testnet for local single-machine demos")
+	devSoloValidator := fs.Bool("dev-solo-validator", false, "Devnet-only shorthand matching `noegesis-node -network devnet -dev-solo-validator`")
 	skipHeight := fs.Uint64("skip-height", 0, "Explicit height through which to skip signing (default: current chain tip + 1)")
 	freshGenesis := fs.Bool("genesis", false, "Allow initializing at LastHeight=0 on a brand-new height-0 chain (skip nothing)")
 	if err := fs.Parse(args); err != nil {
@@ -266,14 +282,27 @@ func runInitValidatorState(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if strings.TrimSpace(*dataDir) == "" {
-		fmt.Fprintln(stderr, "usage: noegesis-node init-validator-state -data-dir <dir> [-network testnet|mainnet|devnet] [-genesis-file genesis.json] [-skip-height <H> | -genesis]")
+		fmt.Fprintln(stderr, "usage: noegesis-node init-validator-state -data-dir <dir> [-network testnet|mainnet|devnet] [-genesis-file genesis.json] [-bft-committee <file> | -bft-committee-seeds <csv> | -dev-solo-validator] [-skip-height <H> | -genesis]")
 		return 2
 	}
+	committeeSeeds := splitCSVArg(*bftCommitteeSeedsCSV)
+	if *devSoloValidator {
+		if *network != node.NetworkDevnet {
+			fmt.Fprintln(stderr, "init-validator-state error: -dev-solo-validator is restricted to -network devnet")
+			return 2
+		}
+		if *bftCommitteeFile == "" && len(committeeSeeds) == 0 {
+			committeeSeeds = []string{defaultDevSoloValidatorSeed}
+		}
+	}
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
-		Network:       *network,
-		DataDir:       *dataDir,
-		GenesisFile:   *genesisFile,
-		GenesisAnchor: *genesisAnchor,
+		Network:                *network,
+		DataDir:                *dataDir,
+		GenesisFile:            *genesisFile,
+		GenesisAnchor:          *genesisAnchor,
+		BFTCommitteeFile:       *bftCommitteeFile,
+		BFTCommitteeSeeds:      committeeSeeds,
+		AllowInsecureDemoSeeds: *allowInsecureDemoSeeds,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "init-validator-state load chain error: %v\n", err)
@@ -453,6 +482,7 @@ type nodeRuntimeFlags struct {
 	validatorKeyFile       *string
 	validatorSeed          *string
 	initValidatorSignState *bool
+	devSoloValidator       *bool
 	bftCommitteeFile       *string
 	bftCommitteeSeedsCSV   *string
 	allowInsecureDemoSeeds *bool
@@ -483,6 +513,7 @@ func newNodeFlagSet(out io.Writer) (*flag.FlagSet, *nodeRuntimeFlags) {
 		validatorKeyFile:       fs.String("validator-key", "", "Optional local ML-DSA-65 validator key file (noegesis-wallet wallet.json; env: NOEGESIS_VALIDATOR_KEY_FILE; required for testnet/mainnet validators)"),
 		validatorSeed:          fs.String("validator-seed", "", "Optional deterministic demo validator seed label (devnet or -allow-insecure-demo-seeds ONLY; prefer NOEGESIS_VALIDATOR_SEED env var to avoid shell history/ps exposure)"),
 		initValidatorSignState: fs.Bool("init-validator-state", false, "Explicitly initialize a missing priv_validator_state.json WAL (skips current in-progress height tip+1 when tip>0; never auto-initialized without opt-in)"),
+		devSoloValidator:       fs.Bool("dev-solo-validator", false, "Devnet-only shorthand: runs a local single-validator BFT devnet producing blocks every -bft-interval (default 2s) and initializes WAL in -data-dir"),
 		bftCommitteeFile:       fs.String("bft-committee", "", "Devnet-only path to public-key-only BFT committee JSON file (on testnet/mainnet embed in genesis.json via 'noegesis-node genesis -committee ...')"),
 		bftCommitteeSeedsCSV:   fs.String("bft-committee-seeds", "", "Optional comma-separated deterministic BFT committee seed labels (devnet or -allow-insecure-demo-seeds ONLY)"),
 		allowInsecureDemoSeeds: fs.Bool("allow-insecure-demo-seeds", false, "Allow publicly derivable label validator seeds on testnet/mainnet strictly for local single-machine demos (NEVER use in production)"),
@@ -517,8 +548,8 @@ Subcommands:
   help               Show this help message
 
 Quick Examples:
-  noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
-  noegesis-node run -network devnet -data-dir ./data-devnet
+  noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet
+  noegesis-node run -network devnet -dev-solo-validator -data-dir ./data-devnet
   noegesis-node check-update -manifest release-manifest.json -trusted-signer <noe1_...> -verify-file ./noegesis-node
 
 Node Runtime Flags (for 'run' or flag-first startup):`)
@@ -581,15 +612,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	splitCSV := func(csv string) []string {
-		var out []string
-		for _, item := range strings.Split(csv, ",") {
-			if item = strings.TrimSpace(item); item != "" {
-				out = append(out, item)
-			}
-		}
-		return out
-	}
+	splitCSV := splitCSVArg
 
 	var realityFeeds map[string]string
 	for _, entry := range splitCSV(*nf.realityFeedsCSV) {
@@ -610,6 +633,30 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "[SECURITY WARNING] Passing -validator-seed on the command line exposes it in shell history and process lists (ps). Use -validator-key <wallet.json> or NOEGESIS_VALIDATOR_SEED env var instead.")
 	} else if valKeyFile == "" {
 		valSeed = strings.TrimSpace(os.Getenv("NOEGESIS_VALIDATOR_SEED"))
+	}
+
+	committeeSeeds := splitCSV(*nf.bftCommitteeSeedsCSV)
+	bftInterval := *nf.bftInterval
+	initSignState := *nf.initValidatorSignState
+	if *nf.devSoloValidator {
+		if *nf.network != node.NetworkDevnet {
+			fmt.Fprintln(stderr, "noegesis-node init error: -dev-solo-validator is restricted to -network devnet")
+			return 2
+		}
+		if strings.TrimSpace(*nf.dataDir) == "" {
+			fmt.Fprintln(stderr, "noegesis-node init error: -dev-solo-validator requires -data-dir <dir> for priv_validator_state.json WAL (e.g. -data-dir ./data-devnet)")
+			return 2
+		}
+		if valKeyFile == "" && valSeed == "" {
+			valSeed = defaultDevSoloValidatorSeed
+		}
+		if *nf.bftCommitteeFile == "" && len(committeeSeeds) == 0 && valSeed != "" {
+			committeeSeeds = []string{valSeed}
+		}
+		if bftInterval <= 0 {
+			bftInterval = 2 * time.Second
+		}
+		initSignState = true
 	}
 
 	peers := splitCSV(*nf.peersCSV)
@@ -641,11 +688,11 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		RealityCutoffHours:     *nf.realityCutoffHours,
 		ValidatorKeyFile:       valKeyFile,
 		ValidatorSeed:          valSeed,
-		InitValidatorSignState: *nf.initValidatorSignState,
+		InitValidatorSignState: initSignState,
 		BFTCommitteeFile:       *nf.bftCommitteeFile,
-		BFTCommitteeSeeds:      splitCSV(*nf.bftCommitteeSeedsCSV),
+		BFTCommitteeSeeds:      committeeSeeds,
 		AllowInsecureDemoSeeds: *nf.allowInsecureDemoSeeds,
-		BFTInterval:            *nf.bftInterval,
+		BFTInterval:            bftInterval,
 		DynamicStakedBFT:       *nf.dynamicBFT,
 		SynapseRelayURL:        strings.TrimSpace(*nf.synapseRelay),
 		SynapseToken:           strings.TrimSpace(os.Getenv("NOEGESIS_SYNAPSE_TOKEN")),
@@ -698,7 +745,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 			valCount = len(dn.Chain.Validators().Validators)
 		}
 		fmt.Fprintf(stdout, "Validator : %s | BFT consensus signer (committee=%d, interval=%s, dynamic_bft=%v)\n",
-			dn.ValidatorKey.Address.String(), valCount, nf.bftInterval.String(), *nf.dynamicBFT)
+			dn.ValidatorKey.Address.String(), valCount, bftInterval.String(), *nf.dynamicBFT)
 		if dn.Identity != nil && dn.Identity.LatticeKey != nil && dn.Identity.LatticeKey.Address != dn.ValidatorKey.Address {
 			fmt.Fprintln(stdout, "Identity  : Validator key (BFT blocks/votes) is separate from Node ID / Miner wallets; mining rewards accrue to the client wallet used with noegesis-wallet.")
 		}
