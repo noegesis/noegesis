@@ -525,6 +525,51 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 			return fmt.Errorf("%w: challenge for epoch %d at next block #%d outside (%d, %d]",
 				ErrTxWindowClosed, epoch, nextHeight, hReveal, hFinal)
 		}
+	case TxEquivocationEvidence:
+		ev := tx.Evidence
+		if ev == nil || ev.Height == 0 || ev.Height > nextHeight {
+			return fmt.Errorf("%w: evidence height %d out of bounds for next block %d", ErrStaleEvidence, ev.Height, nextHeight)
+		}
+		if ev.GenesisHash != c.blocks[0].Hash() {
+			return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), c.blocks[0].Hash().Short())
+		}
+		// Strictly shorter than the 1-epoch unbonding period (max age = EpochDuration-1).
+		if nextHeight-ev.Height >= c.schedule.EpochDuration() {
+			return fmt.Errorf("%w: evidence age %d >= 1-epoch slashing window %d", ErrStaleEvidence, nextHeight-ev.Height, c.schedule.EpochDuration())
+		}
+		offender := ev.VoteA.ValidatorAddr
+		if tx.Sender == offender {
+			return fmt.Errorf("%w: %s", ErrSelfReportForbidden, offender.Short())
+		}
+		vsAtH := c.validatorSetAtHeight[ev.Height]
+		if ev.Height == nextHeight {
+			vsAtH = c.validators
+		}
+		if vsAtH == nil || !vsAtH.HasValidator(offender) || !bytes.Equal(vsAtH.byAddr[offender].PubKey, ev.OffenderPubKey) {
+			return fmt.Errorf("%w: offender %s was not a committee validator at height %d", ErrUnknownValidator, offender.Short(), ev.Height)
+		}
+		eqKey := EquivocationKey{Offender: offender, Height: ev.Height}
+		if c.slashedEquivocations[eqKey] {
+			return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
+		}
+		if c.mp != nil {
+			if existingID, dup := c.mp.evidenceKeys[eqKey]; dup {
+				if e := c.mp.byID[existingID]; e == nil || e.tx.Sender != tx.Sender || e.tx.Nonce != tx.Nonce {
+					return fmt.Errorf("%w: offender %s height %d already pending in mempool", ErrDuplicateEvidence, offender.Short(), ev.Height)
+				}
+			}
+		}
+		if c.autoSyncValidators {
+			totalSlashable := c.validatorStakes[offender]
+			for _, u := range c.unbondingQueue {
+				if u.Validator == offender {
+					totalSlashable += u.Amount
+				}
+			}
+			if totalSlashable == 0 {
+				return fmt.Errorf("%w: %s", ErrNothingToSlash, offender.Short())
+			}
+		}
 	}
 	return nil
 }
@@ -638,6 +683,8 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	var included []*Tx
 	includedIDs := make(map[ncrypto.Hash]struct{}, len(ordered))
 	var blockTxBytes uint64
+	var blockEvCount int
+	var blockEvBytes uint64
 	for _, tx := range ordered {
 		if len(included) >= MaxBlockTxs {
 			break
@@ -645,6 +692,11 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		txBytes := EstimateTxBytes(tx)
 		if blockTxBytes+txBytes > MaxBlockTxBytes {
 			continue
+		}
+		if tx.Type == TxEquivocationEvidence {
+			if blockEvCount >= MaxBlockEvidenceCount || blockEvBytes+txBytes > MaxBlockEvidenceBytes {
+				continue
+			}
 		}
 		expectedNonce := c.nonces[tx.Sender]
 		if tx.Nonce > expectedNonce {
@@ -666,6 +718,10 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		included = append(included, tx)
 		includedIDs[tx.ID()] = struct{}{}
 		blockTxBytes += txBytes
+		if tx.Type == TxEquivocationEvidence {
+			blockEvCount++
+			blockEvBytes += txBytes
+		}
 	}
 	c.pruneMempoolAfterBlock(includedIDs, nextHeight)
 
@@ -1061,10 +1117,23 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		return fmt.Errorf("%w: %d txs > MaxBlockTxs %d", ErrBlockTooLarge, len(blk.Txs), MaxBlockTxs)
 	}
 	var blockTxBytes uint64
+	var blockEvCount int
+	var blockEvBytes uint64
 	for _, tx := range blk.Txs {
-		blockTxBytes += EstimateTxBytes(tx)
+		txBytes := EstimateTxBytes(tx)
+		blockTxBytes += txBytes
 		if blockTxBytes > MaxBlockTxBytes {
 			return fmt.Errorf("%w: tx bytes %d > MaxBlockTxBytes %d", ErrBlockTooLarge, blockTxBytes, MaxBlockTxBytes)
+		}
+		if tx.Type == TxEquivocationEvidence {
+			blockEvCount++
+			blockEvBytes += txBytes
+			if blockEvCount > MaxBlockEvidenceCount {
+				return fmt.Errorf("%w: evidence count %d > MaxBlockEvidenceCount %d", ErrBlockTooLarge, blockEvCount, MaxBlockEvidenceCount)
+			}
+			if blockEvBytes > MaxBlockEvidenceBytes {
+				return fmt.Errorf("%w: evidence bytes %d > MaxBlockEvidenceBytes %d", ErrBlockTooLarge, blockEvBytes, MaxBlockEvidenceBytes)
+			}
 		}
 	}
 	if c.validators != nil {
@@ -1260,11 +1329,15 @@ func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, 
 			return fmt.Sprintf("%s: challenge window for epoch %d closed at H_final=%d (next block #%d)", ErrTxWindowClosed.Error(), activeEpoch, hFinal, nextHeight)
 		}
 	case TxEquivocationEvidence:
-		if tx.Evidence != nil {
-			offender := tx.Evidence.VoteA.ValidatorAddr
-			if c.slashedEquivocations[EquivocationKey{Offender: offender, Height: tx.Evidence.Height}] {
-				return ErrDuplicateEvidence.Error()
-			}
+		if tx.Evidence == nil {
+			return ErrInvalidTxPayload.Error()
+		}
+		if nextHeight < tx.Evidence.Height || nextHeight-tx.Evidence.Height >= c.schedule.EpochDuration() {
+			return ErrStaleEvidence.Error()
+		}
+		offender := tx.Evidence.VoteA.ValidatorAddr
+		if c.slashedEquivocations[EquivocationKey{Offender: offender, Height: tx.Evidence.Height}] {
+			return ErrDuplicateEvidence.Error()
 		}
 	}
 	return ""
@@ -1409,8 +1482,10 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		if ev.GenesisHash != c.blocks[0].Hash() {
 			return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), c.blocks[0].Hash().Short())
 		}
-		if height-ev.Height > c.schedule.EpochDuration() {
-			return fmt.Errorf("%w: evidence age %d exceeds 1-epoch slashing window %d", ErrStaleEvidence, height-ev.Height, c.schedule.EpochDuration())
+		// Strictly shorter than the 1-epoch unbonding period (max age = EpochDuration-1),
+		// eliminating the off-by-one boundary where evidence could arrive at unlock height.
+		if height-ev.Height >= c.schedule.EpochDuration() {
+			return fmt.Errorf("%w: evidence age %d >= 1-epoch slashing window %d", ErrStaleEvidence, height-ev.Height, c.schedule.EpochDuration())
 		}
 		offender := ev.VoteA.ValidatorAddr
 		if tx.Sender == offender {

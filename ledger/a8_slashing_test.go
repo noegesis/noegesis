@@ -225,13 +225,13 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 
 	activeSigners := []*ncrypto.KeyPair{v0, v1}
-	// Attack: Resubmitting duplicate evidence for (v2, height 3) MUST be rejected!
+	// Attack: Resubmitting duplicate evidence for (v2, height 3) MUST be rejected at mempool admission!
 	dupEvTx, err := NewEquivocationEvidenceTx(reporter, validEvidence, fee, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := chainA.SubmitTx(dupEvTx); err != nil {
-		t.Fatal(err)
+	if err := chainA.SubmitTx(dupEvTx); !errors.Is(err, ErrDuplicateEvidence) {
+		t.Fatalf("duplicate equivocation evidence must fail SubmitTx with ErrDuplicateEvidence, got %v", err)
 	}
 	sched6 := chainA.validators.ProposerForHeight(6, chainA.Tip().Hash())
 	blk6Dup, err := chainA.ProduceBFTBlockWithExam(kpByAddr[sched6.Address], activeSigners, 1770000006, makeA8ExamPayload())
@@ -294,7 +294,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 		}
 	}
 
-	// Attack: Stale equivocation evidence (v0 double-signs height 3, reported at height 18: age 15 >= 10) MUST be rejected!
+	// Attack: Stale equivocation evidence (v0 double-signs height 3, reported at height 18: age 15 >= 10) MUST be rejected at mempool admission!
 	v0VoteA, _ := SignCommitVote(v0, genesisHash, hdrA)
 	v0VoteB, _ := SignCommitVote(v0, genesisHash, hdrB)
 	staleEvTx, err := NewEquivocationEvidenceTx(reporter, &EquivocationEvidence{
@@ -305,8 +305,8 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := chainA.SubmitTx(staleEvTx); err != nil {
-		t.Fatal(err)
+	if err := chainA.SubmitTx(staleEvTx); !errors.Is(err, ErrStaleEvidence) {
+		t.Fatalf("stale equivocation evidence must fail SubmitTx with ErrStaleEvidence, got %v", err)
 	}
 	blk18, err := chainA.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000018)
 	if err != nil {
@@ -570,5 +570,230 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	}
 	if _, err := VerifyProposal(chain.validators, genesisHash, 4, 1, 0, hdrA.Hash(), v1.Address, propSigValid); err != nil {
 		t.Fatalf("valid genesis-bound proposal rejected: %v", err)
+	}
+}
+
+// TestP0_2_CometBFTEvidencePoolAdversarial tests all Round-5 P0 #2 CometBFT
+// evidence-pool semantics:
+//  1. Non-validator forged equivocation evidence is rejected immediately at
+//     SubmitTx mempool admission with ErrUnknownValidator.
+//  2. 50 Sybil accounts submitting valid evidence for the exact same (offender,
+//     height) admit ONLY 1 copy into the mempool; the remaining 49 fail with
+//     ErrDuplicateEvidence.
+//  3. Strict height-based validity window (< EpochDuration(), fixing off-by-one):
+//     at height = ev.Height + EpochDuration() - 1 evidence is accepted; at
+//     height = ev.Height + EpochDuration() it is rejected with ErrStaleEvidence.
+//  4. Per-block evidence count cap (MaxBlockEvidenceCount = 16) rejects blocks
+//     containing 17 evidence transactions with ErrBlockTooLarge.
+func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
+	v0 := chainKey(t, "p02-v0")
+	v1 := chainKey(t, "p02-v1")
+	nonVal := chainKey(t, "p02-nonval")
+	sybils := make([]*ncrypto.KeyPair, 50)
+	for i := range sybils {
+		sybils[i] = chainKey(t, "p02-sybil-"+string(rune('A'+i/26))+string(rune('a'+i%26)))
+	}
+	kpByAddr := map[ncrypto.Address]*ncrypto.KeyPair{v0.Address: v0, v1.Address: v1}
+
+	schedule := DefaultTestnetSchedule() // EpochDuration = 10
+	policy := protocol.DefaultEdgePolicy()
+	balances := map[ncrypto.Address]uint64{
+		v0.Address:     300 * protocol.NoetsPerNOE,
+		v1.Address:     300 * protocol.NoetsPerNOE,
+		nonVal.Address: 100 * protocol.NoetsPerNOE,
+	}
+	for _, s := range sybils {
+		balances[s.Address] = 10 * protocol.NoetsPerNOE
+	}
+
+	chain, err := NewChain(schedule, policy, v0, balances, makeA8Brain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain.EnableDynamicStakedBFT()
+	fee := uint64(1_000)
+
+	// Block 1: v0 and v1 stake -> H+2 activates BFT committee {v0, v1} at height 3.
+	for _, kp := range []*ncrypto.KeyPair{v0, v1} {
+		stx, err := NewValidatorStakeTx(kp, 100*protocol.NoetsPerNOE, fee, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chain.SubmitTx(stx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := chain.ProduceBlock(v0, 1770000001); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chain.ProduceBlock(v0, 1770000002); err != nil {
+		t.Fatal(err)
+	}
+	sched3 := chain.validators.ProposerForHeight(3, chain.Tip().Hash())
+	blk3, err := chain.ProduceBFTBlock(kpByAddr[sched3.Address], []*ncrypto.KeyPair{v0, v1}, 1770000003)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	genesisHash := chain.blocks[0].Hash()
+	hdrA := blk3.Header
+	hdrB := blk3.Header
+	hdrB.TimestampUnix++
+
+	// 1. Non-validator forged evidence MUST be rejected at mempool admission!
+	nvVoteA, err := SignCommitVote(nonVal, genesisHash, hdrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nvVoteB, err := SignCommitVote(nonVal, genesisHash, hdrB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonValEvTx, err := NewEquivocationEvidenceTx(sybils[0], &EquivocationEvidence{
+		GenesisHash:    genesisHash,
+		Height:         3,
+		Round:          hdrA.Round,
+		VoteType:       VoteTypeCommit,
+		BlockHashA:     hdrA.Hash(),
+		BlockHashB:     hdrB.Hash(),
+		OffenderPubKey: nonVal.PublicKeyBytes(),
+		VoteA:          nvVoteA,
+		VoteB:          nvVoteB,
+	}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.SubmitTx(nonValEvTx); !errors.Is(err, ErrUnknownValidator) {
+		t.Fatalf("non-validator evidence must fail SubmitTx with ErrUnknownValidator, got %v", err)
+	}
+	if chain.MempoolCount() != 0 {
+		t.Fatalf("mempool must remain empty after rejecting non-validator evidence, got %d", chain.MempoolCount())
+	}
+
+	// 2. 50 Sybil accounts reporting the same (v1, height 3) double-sign -> ONLY 1 enters mempool!
+	v1VoteA, err := SignCommitVote(v1, genesisHash, hdrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1VoteB, err := SignCommitVote(v1, genesisHash, hdrB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validEv := &EquivocationEvidence{
+		GenesisHash:    genesisHash,
+		Height:         3,
+		Round:          hdrA.Round,
+		VoteType:       VoteTypeCommit,
+		BlockHashA:     hdrA.Hash(),
+		BlockHashB:     hdrB.Hash(),
+		OffenderPubKey: v1.PublicKeyBytes(),
+		VoteA:          v1VoteA,
+		VoteB:          v1VoteB,
+	}
+	admitted := 0
+	var firstEvTxID ncrypto.Hash
+	for i, sybil := range sybils {
+		tx, err := NewEquivocationEvidenceTx(sybil, validEv, 0, 0)
+		if err != nil {
+			t.Fatalf("sybil %d build tx: %v", i, err)
+		}
+		err = chain.SubmitTx(tx)
+		if i == 0 {
+			if err != nil {
+				t.Fatalf("first reporter must be admitted, got %v", err)
+			}
+			firstEvTxID = tx.ID()
+			admitted++
+		} else {
+			if !errors.Is(err, ErrDuplicateEvidence) {
+				t.Fatalf("sybil %d duplicate evidence must fail with ErrDuplicateEvidence, got %v", i, err)
+			}
+		}
+	}
+	if admitted != 1 || chain.MempoolCount() != 1 {
+		t.Fatalf("50 Sybil flood must admit strictly 1 evidence tx, admitted=%d mempool=%d", admitted, chain.MempoolCount())
+	}
+
+	// Evict the pending evidence so we can test the exact off-by-one height window boundary!
+	chain.EvictMempoolTx(firstEvTxID)
+	if chain.MempoolCount() != 0 {
+		t.Fatalf("expected empty mempool after eviction, got %d", chain.MempoolCount())
+	}
+
+	// 3. Strict validity window boundary: ev.Height = 3, EpochDuration = 10.
+	//    Max valid execution height is 3 + 10 - 1 = 12 (age 9 < 10).
+	//    At height 13 (age 10 == EpochDuration), evidence MUST be rejected (ErrStaleEvidence).
+	for h := uint64(4); h <= 11; h++ {
+		sched := chain.validators.ProposerForHeight(h, chain.Tip().Hash())
+		_, _, hExam, _, _ := chain.schedule.Bounds(chain.ActiveEpochNumber())
+		if h == hExam+1 {
+			if _, err := chain.ProduceBFTBlockWithExam(kpByAddr[sched.Address], []*ncrypto.KeyPair{v0, v1}, int64(1770000000+h), makeA8ExamPayload()); err != nil {
+				t.Fatalf("block %d: %v", h, err)
+			}
+		} else {
+			if _, err := chain.ProduceBFTBlock(kpByAddr[sched.Address], []*ncrypto.KeyPair{v0, v1}, int64(1770000000+h)); err != nil {
+				t.Fatalf("block %d: %v", h, err)
+			}
+		}
+	}
+	// Tip is 11 -> nextHeight = 12 (age = 12 - 3 = 9 < 10): MUST be accepted on a clone!
+	evAt12, err := NewEquivocationEvidenceTx(sybils[1], validEv, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloneAt12 := chain.CloneForProposal()
+	if err := cloneAt12.SubmitTx(evAt12); err != nil {
+		t.Fatalf("evidence at age EpochDuration-1 (height 12, age 9) must be accepted, got %v", err)
+	}
+	// Advance to block 12 -> nextHeight = 13 (age = 13 - 3 = 10 == EpochDuration): MUST be rejected!
+	sched12 := chain.validators.ProposerForHeight(12, chain.Tip().Hash())
+	if _, err := chain.ProduceBFTBlock(kpByAddr[sched12.Address], []*ncrypto.KeyPair{v0, v1}, 1770000012); err != nil {
+		t.Fatalf("block 12: %v", err)
+	}
+	if err := chain.SubmitTx(evAt12); !errors.Is(err, ErrStaleEvidence) {
+		t.Fatalf("evidence at age == EpochDuration (height 13, age 10) must fail with ErrStaleEvidence, got %v", err)
+	}
+	_, hC, hE, hR, hF := chain.schedule.Bounds(chain.ActiveEpochNumber())
+	dryAt13 := chain.CloneForProposal()
+	if err := dryAt13.applyTx(evAt12, v0.Address, 13, hC, hE, hR, hF); !errors.Is(err, ErrStaleEvidence) {
+		t.Fatalf("applyTx at age == EpochDuration (height 13, age 10) must fail with ErrStaleEvidence, got %v", err)
+	}
+
+	// 4. Per-block evidence count cap (MaxBlockEvidenceCount = 16): a block with 17
+	//    TxEquivocationEvidence txs MUST be rejected by applyBlock with ErrBlockTooLarge.
+	sched13 := chain.validators.ProposerForHeight(13, chain.Tip().Hash())
+	prop13 := kpByAddr[sched13.Address]
+	overCapTxs := make([]*Tx, MaxBlockEvidenceCount+1)
+	for i := range overCapTxs {
+		tx, err := NewEquivocationEvidenceTx(sybils[i], validEv, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		overCapTxs[i] = tx
+	}
+	overCapHdr := BlockHeader{
+		Height:             13,
+		Epoch:              chain.ActiveEpochNumber(),
+		Round:              0,
+		TimestampUnix:      1770000013,
+		PrevHash:           chain.Tip().Hash(),
+		TxRoot:             ComputeTxRoot(overCapTxs),
+		Proposer:           prop13.Address,
+		BaselineArchHash:   chain.activeEpoch.Baseline().ArchHash(),
+		BaselineWeightRoot: chain.activeEpoch.Baseline().WeightRoot(),
+	}
+	sig13, err := prop13.SignDeterministic(ContextBlock, overCapHdr.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	overCapBlk := &Block{
+		Header:         overCapHdr,
+		ProposerPubKey: prop13.PublicKeyBytes(),
+		ProposerSig:    sig13,
+		Txs:            overCapTxs,
+	}
+	if err := chain.VerifyCandidateBlock(overCapBlk); !errors.Is(err, ErrBlockTooLarge) {
+		t.Fatalf("block with %d evidence txs (> MaxBlockEvidenceCount=%d) must fail with ErrBlockTooLarge, got %v",
+			len(overCapTxs), MaxBlockEvidenceCount, err)
 	}
 }
