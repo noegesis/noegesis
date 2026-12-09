@@ -50,10 +50,11 @@ const (
 	MsgExamBundle    byte = 0x0B
 	MsgProposal      byte = 0x0C
 	// 0x0D (v7 MsgVote) and 0x0E (v7 MsgViewChange) were removed in Wire v8.
-	MsgTx        byte = 0x0F
-	MsgPrevote   byte = 0x10
-	MsgPrecommit byte = 0x11
-	MsgEvidence  byte = 0x12 // Wire v9: independent CometBFT equivocation evidence gossip (no sender/nonce/fee)
+	MsgTx           byte = 0x0F
+	MsgPrevote      byte = 0x10
+	MsgPrecommit    byte = 0x11
+	MsgEvidence     byte = 0x12 // Wire v9: independent CometBFT equivocation evidence gossip (no sender/nonce/fee)
+	MsgNewRoundStep byte = 0x13 // CometBFT PeerRoundState (height, round, step) advertisement for height-filtered vote gossip
 )
 
 var (
@@ -237,6 +238,15 @@ type BFTVoteMsg struct {
 	VoteType  ledger.VoteType
 	BlockHash ncrypto.Hash
 	Vote      ledger.CommitVote
+}
+
+// NewRoundStepMsg advertises a peer's current CometBFT consensus (Height, Round, Step)
+// so remote peers filter vote gossip by height and only mark votes as sent when the
+// target peer is actually deciding that height (SPEC-003 §4.5.6).
+type NewRoundStepMsg struct {
+	Height uint64
+	Round  uint32
+	Step   uint8
 }
 
 func toWireExamBundle(b *miner.RealityBundle) (*WireExamBundle, error) {

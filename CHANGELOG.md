@@ -76,6 +76,14 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **CometBFT `PeerRoundState` height-filtered vote gossip & zero-deep-copy validator cache**
+  (`SPEC-003 §4.1/§4.5.4/§4.5.6`, Round-7 P1 #3):
+  Added `MsgNewRoundStep (0x13)` (`NewRoundStepMsg{Height, Round, Step}`) so
+  peers advertise consensus height/round/step on handshake and every transition,
+  filter vote transmission by `prsHeight == vote.Height`, mark votes sent only
+  at matching height (delivering missed votes when lagging peers catch up), run
+  pre-verify deduplication before validator-set lookup, and reuse a per-height
+  immutable validator-set cache (`HasValidators`/`ValidatorsHash`/`TipHash`).
 - **Wire `v9` independent equivocation evidence & sequential light-client headers**
   ([#8](https://github.com/noegesis/noegesis/pull/8), [`07ea3b9`](https://github.com/noegesis/noegesis/commit/07ea3b9), [`09b29f5`](https://github.com/noegesis/noegesis/commit/09b29f5)):
   Added `Block.Evidence`, independent `EvidencePool`, `MsgEvidence (0x12)`,
