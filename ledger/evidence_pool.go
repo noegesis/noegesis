@@ -302,7 +302,7 @@ func (c *Chain) SubmitEvidence(ev *EquivocationEvidence) error {
 		return fmt.Errorf("%w: offender %s was not a committee validator at height %d", ErrUnknownValidator, offender.Short(), ev.Height)
 	}
 	eqKey := ev.Key()
-	if c.slashedEquivocations[eqKey] {
+	if c.slashedEquivocations[eqKey.canonicalKey()] {
 		return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
 	}
 	ep := c.ensureEvidencePool()
@@ -363,7 +363,7 @@ func (c *Chain) pruneEvidencePool(committedHeight uint64) {
 	nextHeight := committedHeight + 1
 	var toRemove []EquivocationKey
 	for _, k := range c.evPool.keys {
-		if c.slashedEquivocations[k] {
+		if c.slashedEquivocations[k.canonicalKey()] {
 			toRemove = append(toRemove, k)
 			continue
 		}
@@ -404,7 +404,7 @@ func (c *Chain) applyEvidence(ev *EquivocationEvidence, proposerAddr ncrypto.Add
 		return fmt.Errorf("%w: offender %s was not a committee validator at height %d", ErrUnknownValidator, offender.Short(), ev.Height)
 	}
 	eqKey := ev.Key()
-	if c.slashedEquivocations[eqKey] {
+	if c.slashedEquivocations[eqKey.canonicalKey()] {
 		return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
 	}
 	totalSlashable := c.validatorStakes[offender]
@@ -436,7 +436,7 @@ func (c *Chain) applyEvidence(ev *EquivocationEvidence, proposerAddr ncrypto.Add
 		}
 	}
 	c.unbondingQueue = remainingQueue
-	c.slashedEquivocations[eqKey] = true
+	c.slashedEquivocations[eqKey.canonicalKey()] = true
 	if err := c.rebuildStakedValidators(); err != nil {
 		return err
 	}

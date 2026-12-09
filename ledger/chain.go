@@ -1,7 +1,6 @@
 package ledger
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 
@@ -23,6 +22,16 @@ type UnbondingEntry struct {
 type EquivocationKey struct {
 	Offender ncrypto.Address
 	Height   uint64
+}
+
+// canonicalKey encodes (Offender || be64(Height)) as a fixed 40-byte string
+// whose natural cmp.Ordered ascending byte order is strictly identical to
+// (Offender asc, Height asc) so ledger uses crypto.SortedKeys directly.
+func (k EquivocationKey) canonicalKey() string {
+	var raw [40]byte
+	copy(raw[:32], k.Offender[:])
+	binary.BigEndian.PutUint64(raw[32:], k.Height)
+	return string(raw[:])
 }
 
 // TxRejection records why a mempool transaction was dropped during block
@@ -66,7 +75,7 @@ type Chain struct {
 	validatorPubKeys        map[ncrypto.Address][]byte // Registered ML-DSA-65 pubkey per bonded validator
 	validatorSetAtHeight    map[uint64]*ValidatorSet   // Historical committee snapshot governing each block height
 	unbondingQueue          []UnbondingEntry           // Validator unstake entries locked for 1 full epoch (slashable)
-	slashedEquivocations    map[EquivocationKey]bool   // Deduplicates processed Block.Evidence per (offender, height)
+	slashedEquivocations    map[string]bool            // Deduplicates processed Block.Evidence per canonicalKey(offender, height)
 	freeSlotBanUntilEpoch   map[ncrypto.Address]uint64 // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
 	totalProposerFees       uint64                     // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	ledger                  *protocol.Ledger
@@ -159,7 +168,7 @@ func NewChainWithCommittee(
 		validatorStakes:         make(map[ncrypto.Address]uint64),
 		validatorPubKeys:        make(map[ncrypto.Address][]byte),
 		validatorSetAtHeight:    make(map[uint64]*ValidatorSet),
-		slashedEquivocations:    make(map[EquivocationKey]bool),
+		slashedEquivocations:    make(map[string]bool),
 		freeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
 		ledger:                  led,
 		nonces:                  make(map[ncrypto.Address]uint64),
@@ -288,22 +297,10 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		}
 	}
 	if len(c.slashedEquivocations) > 0 {
-		keys := ncrypto.SortedKeysFunc(c.slashedEquivocations, func(a, b EquivocationKey) int {
-			if cmp := bytes.Compare(a.Offender[:], b.Offender[:]); cmp != 0 {
-				return cmp
-			}
-			if a.Height < b.Height {
-				return -1
-			}
-			if a.Height > b.Height {
-				return 1
-			}
-			return 0
-		})
+		keys := ncrypto.SortedKeys(c.slashedEquivocations)
 		buf = binary.BigEndian.AppendUint32(buf, uint32(len(keys)))
 		for _, k := range keys {
-			buf = append(buf, k.Offender[:]...)
-			buf = binary.BigEndian.AppendUint64(buf, k.Height)
+			buf = append(buf, k...)
 		}
 	}
 	if len(c.freeSlotBanUntilEpoch) > 0 {
@@ -966,19 +963,8 @@ func (c *Chain) CloneForProposal() *Chain {
 	for _, k := range ncrypto.SortedKeys(c.validatorSetAtHeight) {
 		clonedHistVS[k] = c.validatorSetAtHeight[k]
 	}
-	clonedSlashed := make(map[EquivocationKey]bool, len(c.slashedEquivocations))
-	for _, k := range ncrypto.SortedKeysFunc(c.slashedEquivocations, func(a, b EquivocationKey) int {
-		if cmp := bytes.Compare(a.Offender[:], b.Offender[:]); cmp != 0 {
-			return cmp
-		}
-		if a.Height < b.Height {
-			return -1
-		}
-		if a.Height > b.Height {
-			return 1
-		}
-		return 0
-	}) {
+	clonedSlashed := make(map[string]bool, len(c.slashedEquivocations))
+	for _, k := range ncrypto.SortedKeys(c.slashedEquivocations) {
 		clonedSlashed[k] = c.slashedEquivocations[k]
 	}
 	clonedFreeSlotBans := make(map[ncrypto.Address]uint64, len(c.freeSlotBanUntilEpoch))
@@ -1586,7 +1572,7 @@ func (c *Chain) VerifyChain() error {
 		validatorStakes:         make(map[ncrypto.Address]uint64),
 		validatorPubKeys:        make(map[ncrypto.Address][]byte),
 		validatorSetAtHeight:    make(map[uint64]*ValidatorSet),
-		slashedEquivocations:    make(map[EquivocationKey]bool),
+		slashedEquivocations:    make(map[string]bool),
 		freeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
 		ledger:                  led,
 		nonces:                  make(map[ncrypto.Address]uint64),

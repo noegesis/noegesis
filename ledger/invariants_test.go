@@ -52,12 +52,13 @@ var cryptoPkgExtraAllowlist = map[string]bool{
 	"crypto/mldsa": true,
 }
 
-// allowedMapRangeFuncs lists the SOLE canonical sorted-keys helper functions
+// allowedMapRangeFuncs lists the SOLE canonical natural-order sorted-keys helpers
 // permitted to execute `for ... range <map>` across all consensus packages
-// (Consensus Invariant #4, Architect P0 #6).
+// (Consensus Invariant #4, Architect P1 #11 / Round-5 #8: SortedKeysFunc deleted).
 var allowedMapRangeFuncs = map[string]bool{
-	"crypto.SortedKeys":     true,
-	"crypto.SortedKeysFunc": true,
+	"crypto.SortedKeys":        true,
+	"crypto.SortedAddressKeys": true,
+	"crypto.SortedHashKeys":    true,
 }
 
 // fileExemption defines an architect-approved, narrowly scoped invariant
@@ -100,6 +101,7 @@ var p2pBFTExemptions = map[string]fileExemption{
 			"p2p.(*PeerNode).scheduleProposeTimerLocked":     true,
 			"p2p.(*PeerNode).schedulePrevoteTimerLocked":     true,
 			"p2p.(*PeerNode).schedulePrecommitTimerLocked":   true,
+			"p2p.(*PeerNode).stopBFTTimersLocked":            true,
 			"p2p.(*PeerNode).ProposeBFTBlockOverP2P":         true,
 			"p2p.(*PeerNode).ProposeBFTBlockOverP2PForRound": true,
 			"p2p.(*PeerNode).voteGossipInterval":             true,
@@ -418,15 +420,16 @@ func inspectTypedASTNodes(
 			}
 
 		case *ast.RangeStmt:
-			// P0 #6: Forbid direct `for ... range <map>` across ALL consensus packages
-			// EXCEPT inside the two canonical sorted-keys helpers crypto.SortedKeys and
-			// crypto.SortedKeysFunc (or explicitly allowlisted p2p transport helpers).
+			// P0 #6 / Round-5 #8: Forbid direct `for ... range <map>` AND generic
+			// type parameters constrained to map types across ALL consensus packages
+			// EXCEPT inside the canonical natural-order helpers crypto.SortedKeys /
+			// SortedAddressKeys / SortedHashKeys (or explicitly allowlisted p2p transport helpers).
 			if xType := info.TypeOf(node.X); xType != nil {
-				if _, isMap := xType.Underlying().(*types.Map); isMap {
+				if isMapOrMapConstraint(xType, map[types.Type]bool{}) {
 					allowed := allowedMapRangeFuncs[curFuncKey] ||
 						(ex != nil && ex.mapRangeAllowFunc[curFuncKey])
 					if !allowed {
-						addViolation(node.Pos(), fmt.Sprintf("forbidden direct map range in %q (Consensus Invariant #4 / P0 #6: use crypto.SortedKeys*)", curFuncKey))
+						addViolation(node.Pos(), fmt.Sprintf("forbidden direct map (or map-constrained generic) range in %q (Consensus Invariant #4 / Round-5 #8: use crypto.SortedKeys)", curFuncKey))
 					}
 				}
 			}
@@ -475,8 +478,10 @@ func inspectTypedASTNodes(
 							addViolation(node.Pos(), fmt.Sprintf("forbidden runtime.%s (P0 #6: only runtime.NumCPU is allowed)", name))
 						}
 					case "sync":
-						// P0 #6: sync ONLY permits Mutex, RWMutex, Once (forbids sync.Map, WaitGroup, Pool, Cond, etc.).
-						// In p2p networking helpers, sync.WaitGroup is allowed for goroutine lifecycle management.
+						// P0 #6 / Round-5 #8: sync ONLY permits Mutex, RWMutex, Once.
+						// sync.WaitGroup is narrowed strictly to allowlisted p2p background
+						// goroutine lifecycle functions (startBFTVoteGossipLoop), never blanket p2p.
+						allowWG := isP2P && ex != nil && curFuncKey != "" && ex.goStmtAllowFuncs[curFuncKey]
 						allowedSync := false
 						if fn, isFn := obj.(*types.Func); isFn {
 							if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
@@ -486,14 +491,14 @@ func inspectTypedASTNodes(
 								}
 								if named, ok := recvType.(*types.Named); ok && named.Obj() != nil {
 									rn := named.Obj().Name()
-									allowedSync = rn == "Mutex" || rn == "RWMutex" || rn == "Once" || (isP2P && rn == "WaitGroup")
+									allowedSync = rn == "Mutex" || rn == "RWMutex" || rn == "Once" || (allowWG && rn == "WaitGroup")
 								}
 							}
 						} else {
-							allowedSync = name == "Mutex" || name == "RWMutex" || name == "Once" || (isP2P && name == "WaitGroup")
+							allowedSync = name == "Mutex" || name == "RWMutex" || name == "Once" || (allowWG && name == "WaitGroup")
 						}
 						if !allowedSync {
-							addViolation(node.Pos(), fmt.Sprintf("forbidden sync.%s (P0 #6: only sync.Mutex/RWMutex/Once allowed)", name))
+							addViolation(node.Pos(), fmt.Sprintf("forbidden sync.%s in %q (Round-5 #8: only sync.Mutex/RWMutex/Once allowed)", name, curFuncKey))
 						}
 					case "encoding/json":
 						// P0 #6: Forbid json.NewDecoder (prevents interface-wrapped Decode(any) bypasses).
@@ -516,12 +521,17 @@ func inspectTypedASTNodes(
 							addViolation(node.Pos(), fmt.Sprintf("forbidden fmt I/O output fmt.%s (Consensus Invariant #1)", name))
 						}
 					case "time":
-						// Function-scoped time exemption keyed strictly by package+receiver+funcName.
+						// Round-5 #8: Ban ALL time.* usage inside any function not explicitly
+						// allowlisted by exact package+receiver+funcName (not just 9 function names).
+						// At package declaration scope (curFuncKey == ""), only pure duration/type
+						// constants in files with extraImports["time"] are permitted.
 						allowed := curFuncKey != "" && ex != nil && ex.timeAllowFuncs[curFuncKey]
 						if !allowed {
-							switch name {
-							case "Now", "Since", "Until", "NewTimer", "AfterFunc", "After", "Tick", "NewTicker", "Sleep":
-								addViolation(node.Pos(), fmt.Sprintf("forbidden wall-clock/timer call time.%s in %q (Consensus Invariant #2)", name, curFuncKey))
+							if curFuncKey == "" && ex != nil && ex.extraImports["time"] &&
+								(name == "Duration" || name == "Timer" || name == "Second" || name == "Millisecond" || name == "Microsecond" || name == "Nanosecond" || name == "Minute" || name == "Hour") {
+								// Pure type/constant declaration at package scope in bft_consensus.go
+							} else {
+								addViolation(node.Pos(), fmt.Sprintf("forbidden time.%s in %q (Consensus Invariant #2 / Round-5 #8)", name, curFuncKey))
 							}
 						}
 					}
@@ -627,8 +637,8 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 		}
 	}
 
-	// 3. P0 #6: Forbid exported package-level `var` declarations in consensus packages
-	// (especially mutable function-typed vars, structs, slices, maps).
+	// 3. P0 #6 / Round-5 #8: Forbid exported package-level `var` declarations AND
+	// ANY function-typed package-level `var` (exported OR unexported) in consensus packages.
 	if ex == nil || !ex.isP2P {
 		for _, decl := range file.Decls {
 			gd, ok := decl.(*ast.GenDecl)
@@ -643,6 +653,9 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 				for _, name := range vs.Names {
 					if name.IsExported() {
 						addViolation(name.Pos(), fmt.Sprintf("forbidden exported package-level var %q in consensus package (P0 #6)", name.Name))
+					}
+					if obj := info.Defs[name]; obj != nil && containsFuncType(obj.Type(), map[types.Type]bool{}) {
+						addViolation(name.Pos(), fmt.Sprintf("forbidden function-typed package-level var %q in consensus package (Round-5 #8)", name.Name))
 					}
 				}
 			}
@@ -662,7 +675,105 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 	return dedup
 }
 
-func checkDirForForbiddenNativeFiles(dir string) ([]string, error) {
+var forbiddenPlatformGOOS = map[string]bool{
+	"aix": true, "android": true, "darwin": true, "dragonfly": true, "freebsd": true,
+	"hurd": true, "illumos": true, "ios": true, "js": true, "linux": true, "nacl": true,
+	"netbsd": true, "openbsd": true, "plan9": true, "solaris": true, "unix": true,
+	"wasip1": true, "windows": true,
+}
+
+var forbiddenPlatformGOARCH = map[string]bool{
+	"386": true, "amd64": true, "amd64p32": true, "arm": true, "armbe": true,
+	"arm64": true, "arm64be": true, "loong64": true, "mips": true, "mipsle": true,
+	"mips64": true, "mips64le": true, "mips64p32": true, "mips64p32le": true,
+	"ppc": true, "ppc64": true, "ppc64le": true, "riscv": true, "riscv64": true,
+	"s390": true, "s390x": true, "sparc": true, "sparc64": true, "wasm": true,
+}
+
+// hasForbiddenPlatformFilenameSuffix detects Go implicit GOOS/GOARCH build-constraint
+// filename suffixes (e.g. foo_linux.go, foo_arm64.go, foo_windows_amd64.go) in
+// consensus packages (Round-5 #8).
+func hasForbiddenPlatformFilenameSuffix(filename string) (string, bool) {
+	if !strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, "_test.go") {
+		return "", false
+	}
+	stem := strings.TrimSuffix(filename, ".go")
+	parts := strings.Split(stem, "_")
+	if len(parts) < 2 {
+		return "", false
+	}
+	last := parts[len(parts)-1]
+	if forbiddenPlatformGOOS[last] || forbiddenPlatformGOARCH[last] {
+		return last, true
+	}
+	return "", false
+}
+
+func isMapOrMapConstraint(t types.Type, seen map[types.Type]bool) bool {
+	if t == nil || seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch tt := t.(type) {
+	case *types.Map:
+		return true
+	case *types.TypeParam:
+		return isMapOrMapConstraint(tt.Constraint(), seen)
+	case *types.Interface:
+		for i := 0; i < tt.NumEmbeddeds(); i++ {
+			if isMapOrMapConstraint(tt.EmbeddedType(i), seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Union:
+		for i := 0; i < tt.Len(); i++ {
+			if isMapOrMapConstraint(tt.Term(i).Type(), seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Named:
+		return isMapOrMapConstraint(tt.Underlying(), seen)
+	case *types.Alias:
+		return isMapOrMapConstraint(tt.Underlying(), seen)
+	}
+	return false
+}
+
+func containsFuncType(t types.Type, seen map[types.Type]bool) bool {
+	if t == nil || seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch tt := t.(type) {
+	case *types.Signature:
+		return true
+	case *types.Pointer:
+		return containsFuncType(tt.Elem(), seen)
+	case *types.Slice:
+		return containsFuncType(tt.Elem(), seen)
+	case *types.Array:
+		return containsFuncType(tt.Elem(), seen)
+	case *types.Map:
+		return containsFuncType(tt.Key(), seen) || containsFuncType(tt.Elem(), seen)
+	case *types.Chan:
+		return containsFuncType(tt.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < tt.NumFields(); i++ {
+			if containsFuncType(tt.Field(i).Type(), seen) {
+				return true
+			}
+		}
+	case *types.Named:
+		return containsFuncType(tt.Underlying(), seen)
+	case *types.Alias:
+		return containsFuncType(tt.Underlying(), seen)
+	}
+	return false
+}
+
+func checkDirForForbiddenNativeFiles(dir string, checkPlatformSuffix bool) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -676,6 +787,11 @@ func checkDirForForbiddenNativeFiles(dir string) ([]string, error) {
 		switch ext {
 		case ".s", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".m", ".mm", ".syso":
 			violations = append(violations, fmt.Sprintf("%s: forbidden assembly/C/native file in consensus package (Audit Bypass #3)", filepath.Join(dir, e.Name())))
+		}
+		if checkPlatformSuffix {
+			if suf, bad := hasForbiddenPlatformFilenameSuffix(e.Name()); bad {
+				violations = append(violations, fmt.Sprintf("%s: forbidden GOOS/GOARCH filename suffix %q in consensus package (Round-5 #8)", filepath.Join(dir, e.Name()), suf))
+			}
 		}
 	}
 	return violations, nil
@@ -736,7 +852,8 @@ func inspectPackageDir(
 	pkgEx *fileExemption,
 	scanReachableHelpers bool,
 ) (int, int, *types.Package, []string, error) {
-	nativeViolations, err := checkDirForForbiddenNativeFiles(dir)
+	checkPlatformSuffix := pkgEx == nil || !pkgEx.isP2P
+	nativeViolations, err := checkDirForForbiddenNativeFiles(dir, checkPlatformSuffix)
 	if err != nil {
 		return 0, 0, nil, nil, fmt.Errorf("scan native files %s: %w", dir, err)
 	}
@@ -857,18 +974,29 @@ func inspectPackageDir(
 			if !targetSet[fe.fileIdx] {
 				helperEntries = append(helperEntries, fe)
 			}
+			// Round-5 #8: Cover BOTH direct calls AND references via function/method
+			// values (e.g. `fn := sneakyHelper; fn()`, callbacks, method expressions).
+			enqueueObj := func(obj types.Object) {
+				if obj == nil || obj.Pkg() != pkg {
+					return
+				}
+				if _, exists := declByObj[obj]; exists && !visited[obj] {
+					visited[obj] = true
+					queue = append(queue, obj)
+				}
+			}
 			ast.Inspect(fe.decl.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				called := resolveCalledObject(call, info)
-				if called == nil || called.Pkg() != pkg {
-					return true
-				}
-				if _, exists := declByObj[called]; exists && !visited[called] {
-					visited[called] = true
-					queue = append(queue, called)
+				switch node := n.(type) {
+				case *ast.CallExpr:
+					enqueueObj(resolveCalledObject(node, info))
+				case *ast.SelectorExpr:
+					if sel := info.Selections[node]; sel != nil {
+						enqueueObj(sel.Obj())
+					} else if obj := info.Uses[node.Sel]; obj != nil {
+						enqueueObj(obj)
+					}
+				case *ast.Ident:
+					enqueueObj(info.Uses[node])
 				}
 				return true
 			})
@@ -939,7 +1067,7 @@ func inspectConsensusDirTree(rootDir string) (int, []string, error) {
 			if base != "." && base != ".." && (strings.HasPrefix(base, ".") || base == "testdata") {
 				return filepath.SkipDir
 			}
-			nv, err := checkDirForForbiddenNativeFiles(path)
+			nv, err := checkDirForForbiddenNativeFiles(path, true)
 			if err != nil {
 				return err
 			}
@@ -1437,6 +1565,49 @@ func (p *PeerNode) isProposalTimestampTimely(ts int64) bool { return ts <= time.
 	if helpersCount != 1 || len(helperViolations) == 0 {
 		t.Fatalf("expected reachable p2p helper scan to catch float64/time.Now in sibling_helper.go, helpers=%d violations=%v",
 			helpersCount, helperViolations)
+	}
+
+	// Round-5 #8 adversarial bypasses:
+	// 1. Legacy // +build directive in consensus package MUST be rejected.
+	if v, err := inspectSingleSourceForTest("legacy_build.go", "// +build linux\n\npackage evil\nfunc f() int { return 1 }\n", nil); err != nil || len(v) == 0 {
+		t.Fatalf("expected legacy // +build directive to be rejected, err=%v v=%v", err, v)
+	}
+	// 2. GOOS/GOARCH filename suffix in consensus package MUST be rejected.
+	suffixTmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(suffixTmp, "clock_linux.go"), []byte("package evil\nfunc f() int { return 1 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, sv, err := inspectPackageDir(suffixTmp, nil, nil, nil, false); err != nil || len(sv) == 0 {
+		t.Fatalf("expected GOOS filename suffix clock_linux.go to be rejected, err=%v v=%v", err, sv)
+	}
+	// 3. Unexported function-typed package-level var MUST be rejected.
+	if v, err := inspectSingleSourceForTest("unexp_fn_var.go", "package evil\nvar hook func() int64\nfunc SetHook(f func() int64) { hook = f }\n", nil); err != nil || len(v) == 0 {
+		t.Fatalf("expected unexported func-typed package var to be rejected, err=%v v=%v", err, v)
+	}
+	// 4. Generic type parameter constrained to map MUST be rejected in range.
+	if v, err := inspectSingleSourceForTest("gen_map_range.go", "package evil\nfunc sum[M ~map[string]int](m M) int { s := 0; for _, v := range m { s += v }; return s }\n", nil); err != nil || len(v) == 0 {
+		t.Fatalf("expected generic map-constrained range to be rejected, err=%v v=%v", err, v)
+	}
+	// 5. p2p helper invoked via function value MUST be caught in reachable call graph.
+	fnValTmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fnValTmp, "bft_fnval.go"),
+		[]byte("package p2p\nfunc entry() int64 { fn := hiddenHelper; return fn() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fnValTmp, "hidden_helper.go"),
+		[]byte("package p2p\nfunc hiddenHelper() int64 { var f float64 = 2.5; return int64(f) }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, hc, _, fv, err := inspectPackageDir(fnValTmp, func(base string) bool { return strings.HasPrefix(base, "bft_") }, nil, &fileExemption{isP2P: true}, true); err != nil || hc != 1 || len(fv) == 0 {
+		t.Fatalf("expected p2p function-value helper call to be caught, err=%v helpers=%d v=%v", err, hc, fv)
+	}
+	// 6. Non-allowlisted time.* (e.g. time.Unix / time.Date) in bft_consensus.go MUST be rejected.
+	if v, err := inspectSingleSourceForTest("bft_consensus.go", "package p2p\nimport \"time\"\ntype PeerNode struct{}\nfunc (p *PeerNode) nonAllowlisted() int64 { return time.Unix(1, 0).Unix() }\n", bftConsensusEx()); err != nil || len(v) == 0 {
+		t.Fatalf("expected non-allowlisted time.Unix in bft_consensus.go to be rejected, err=%v v=%v", err, v)
+	}
+	// 7. sync.WaitGroup outside allowlisted startBFTVoteGossipLoop in p2p MUST be rejected.
+	if v, err := inspectSingleSourceForTest("bft_consensus.go", "package p2p\nimport \"sync\"\ntype PeerNode struct{}\nfunc (p *PeerNode) sneakWG() { var wg sync.WaitGroup; wg.Wait() }\n", bftConsensusEx()); err != nil || len(v) == 0 {
+		t.Fatalf("expected sync.WaitGroup outside startBFTVoteGossipLoop in p2p to be rejected, err=%v v=%v", err, v)
 	}
 }
 
