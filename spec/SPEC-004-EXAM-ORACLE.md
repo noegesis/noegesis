@@ -161,10 +161,11 @@ Output: an ordered list of exam **documents**, the canary subset, Layer 2 items,
 1. **Order the pool** by `ContentHash`, ascending. The pool order then does not depend
    on block order, so proposers cannot influence sampling by reordering.
 2. **Weighted sampling without replacement.** Each document's weight is
-   `w_i = len(Content_i)`. Use the deterministic Efraimidis–Spirakis key:
-   `key_i = H(Seed_t ‖ ContentHash_i)` interpreted as a uint64, then compare
-   `key_i^(1/w_i)` in integer form via the log-key method on `ln_q16`. The exact integer
-   procedure is given in Appendix A.
+   `w_i = len(Content_i)`. Use the deterministic Efraimidis–Spirakis exponential key
+   `E_i / w_i` where `E_i = 64 - log2(u_i)` is computed in pure-integer Q62 fixed point
+   via Turner (2010) bit-by-bit squaring, compared by exact 128-bit cross-multiplication
+   (`E_i * w_j` vs `E_j * w_i`), and tie-broken on `SHA256(Seed_t || ContentHash_i)`
+   ascending. The exact integer procedure is given in Appendix A.
 3. Take documents in key order until `TargetL1Bytes` is reached, subject to the
    **per-sender exam cap**: no sender's documents may exceed `MaxSenderShareBps` of
    `TargetL1Bytes`. Skip documents that would breach the cap.
@@ -320,10 +321,17 @@ Required:
 
 | Parameter | Initial value | Notes |
 |---|---|---|
+| `ParamSetVersion` | `1` | Canonical serialization version prefix |
+| `DataWindowBlocks` / `DataWindowMinSeconds` | `1,200` / `72,000` (20 h) | Sub-window `(H_commit, H_data]` |
+| `BeaconRevealBlocks` / `BeaconRevealMinSeconds` | `240` / `14,400` (4 h) | Sub-window `(H_data, H_exam]` |
+| `L2GeneratorVersion` | `1` | Seeded Layer 2 generator registry version |
+| `SamplingFracBits` | `62` | Appendix A Q62 Turner (2010) `log2` precision |
+| `GenesisBootstrapThresholdNoets` | `1,000 NOE` | Circulating supply threshold for bootstrap PoW tickets |
 | `MinDocBytes` / `MaxDocBytes` | 1 KiB / 64 KiB | |
 | `MaxDocsPerSender` | 64 per epoch | State bound, not a sybil defense |
 | `DedupEpochs` | 8 | |
-| `DataFeePerKiB` | (set on testnet) | Burned |
+| `DataFeePerKiB` | (set on testnet) | Burned (`>= DataFeePerKiB * ceil(len/1024)`) |
+| `DataPowBitsPerKiB` | `10` | Bootstrap mode PoW difficulty per KiB (`PowTicket` binds `ContentHash`) |
 | `TargetL1Bytes` / `MinL1Bytes` | 512 KiB / 128 KiB | `MinL1Bytes` = 32 batches × 4 KiB |
 | `TargetCanaryBytes` | 16 KiB | |
 | `MaxSenderShareBps` | 1000 (10%) | |
@@ -338,7 +346,7 @@ Required:
 | `DataShareBps` | 500 | |
 | `MaxExamDataBytesPerBlock` | 1 MiB | |
 
-All parameters are hashed into `ParamSetHash`, which is included in `ExamRoot`.
+All parameters are hashed with version prefix `be32(1)` into `ParamSetHash` (`SPEC-003 §3.7.2`, golden v1 hex `bc099529cf7e96e42138d723dd9bda70203e15c08016e7db61f93c3aa623c595`), which is included in both `ExamRoot` and `NichePolicy.PolicyHash`.
 
 **Verification-cost estimate (Edge tier).** About 544 KiB per evaluation, and every
 node runs it twice (winner and baseline). At the measured Qwen2.5-0.5B throughput (about 49
@@ -379,37 +387,60 @@ Phase C optimistic verification.
 
 ---
 
-## Appendix A: Integer Weighted Sampling (normative proposal — pending architect approval)
+## Appendix A: Integer Weighted Sampling (Q62 Turner 2010 `log2` + 128-Bit Cross-Multiplication)
 
-For each document `i` in the pool with weight `w_i = uint64(len(Content_i))` (`MinDocBytes <= w_i <= MaxDocBytes`, so `w_i >= 1024`):
+For each document `i` in the pool with weight `w_i = uint64(len(Content_i))` (`MinDocBytes <= w_i <= MaxDocBytes`, i.e., `1024 <= w_i <= 65536`):
+
+Because `ln(2^64 / u_i) = ln(2) * (64 - log2(u_i))` and `ln(2) > 0` is a common positive constant across all documents, ordering by `E_i / w_i` with base-2 exponential keys `E_i = 64 - log2(u_i)` yields the exact same weighted Efraimidis–Spirakis distribution without multiplying by `ln(2)`. We compute `E_i` in unsigned **Q62** fixed point using Turner (2010) bit-by-bit squaring (*"A fast binary logarithm algorithm"*, IEEE Signal Processing Magazine, 27(5), 2010), compare keys without division via **128-bit cross-multiplication**, and tie-break using `h_i = SHA256(Seed_t || ContentHash_i)` so tie order cannot be pre-ground before `Seed_t` is revealed.
 
 ```go
-// 1. Uniform 64-bit non-zero hash draw u_i in [1, 2^64 - 1]:
-h   := SHA256(Seed_t || ContentHash_i)
-u_i := binary.BigEndian.Uint64(h[0:8]) | 1
+// 1. Uniform non-zero 63-bit odd draw u_i in [1, 2^64 - 1] and ungrindable tie-break hash h_i:
+h_i := sha256.Sum256(append(Seed_t[:], ContentHash_i[:]...))
+u_i := binary.BigEndian.Uint64(h_i[0:8]) | 1
 
-// 2. Exact bit-shift range reduction of E_i = ln(2^64 / u_i) into evalvm.LnQ16's
-//    normalized domain [65536, 131072] with ZERO precision loss and ZERO overflow:
-lz     := bits.LeadingZeros64(u_i)            // lz in [0, 63]
-u_norm := u_i << uint(lz)                     // u_norm in [2^63, 2^64 - 1]
-// Compute s_norm = floor((2^64 * 2^16) / u_norm) = floor(2^80 / u_norm):
-// Because hi = 1<<16 = 65536 < 2^63 <= u_norm, bits.Div64 NEVER overflows!
-s_norm, _ := bits.Div64(1<<16, 0, u_norm)     // s_norm in [65536, 131072]
-lnNorm, _ := evalvm.LnQ16(int64(s_norm))      // lnNorm in [0, 45426]
-lnU_i     := int64(lz)*evalvm.LN2Q16 + lnNorm // lnU_i in [0, 64*45426 = 2,907,264]
+// 2. Q62 binary logarithm via Turner (2010) bit-by-bit squaring (pure integer):
+//    Compute E_i = (64 - log2(u_i)) * 2^62 as an exact 128-bit pair (eHi, eLo).
+lz := uint64(bits.LeadingZeros64(u_i)) // lz in [0, 63]; floor(log2(u_i)) = 63 - lz
+m  := u_i << lz                        // normalized mantissa M = m / 2^63 in [1, 2)
+var fracQ62 uint64
+for bit := 0; bit < 62; bit++ {
+    hi, lo := bits.Mul64(m, m)         // exact 128-bit square m^2 in [2^126, 2^128)
+    fracQ62 <<= 1
+    if hi>>63 == 1 {
+        // M^2 >= 2: output bit 1 and halve M^2 -> m_next = floor(m^2 / 2^64) = hi.
+        fracQ62 |= 1
+        m = hi
+    } else {
+        // M^2 < 2: output bit 0 and keep M^2 -> m_next = floor(m^2 / 2^63).
+        m = (hi << 1) | (lo >> 63)
+    }
+}
+// E_i = (lz + 1) - fracQ62 / 2^62, scaled by 2^62 into (eHi, eLo):
+intPart := lz + 1                      // in [1, 64]
+eLo, borrow := bits.Sub64(intPart<<62, fracQ62, 0)
+eHi := (intPart >> 2) - borrow         // eHi in [0, 16]
 
-// 3. Efraimidis-Spirakis exponential key E_i / w_i scaled by 2^32 (smaller = earlier):
-//    Since lnU_i <= 2,907,264 < 2^22, (uint64(lnU_i) << 32) < 2^54 < 2^64 (zero overflow!).
-key_i := (uint64(lnU_i) << 32) / w_i          // key_i in [0, 12,193,971,568,640]
+// 3. Exact 128-bit cross-multiplication comparator for E_a / w_a < E_b / w_b:
+//    Compare (E_a * w_b) vs (E_b * w_a); tie-break by h_a vs h_b ascending.
+pHiA, pLoA := bits.Mul64(eLoA, wB)
+pHiA += eHiA * wB                      // eHiA <= 16, wB <= 65536 => <= 2^20 << 2^64
+pHiB, pLoB := bits.Mul64(eLoB, wA)
+pHiB += eHiB * wA
+// Less(a, b) iff (pHiA, pLoA) < (pHiB, pLoB), or equal and bytes.Compare(h_a[:], h_b[:]) < 0.
 ```
 
-Sort documents by `(key_i ascending, ContentHash_i ascending)`.
+### Overflow, Precision & Statistical Validation
 
-### Overflow & Domain Proof (for Architect Review)
+1. **Exact 128-bit range bounds**:
+   - `u_i >= 1` guarantees `lz ∈ [0, 63]` and `m ∈ [2^63, 2^64 - 1]`. Every squaring `bits.Mul64(m, m)` stays strictly within `[2^126, 2^128 - 2^65 + 1]`, so neither `hi` nor `(hi << 1) | (lo >> 63)` can overflow.
+   - `E_i` in Q62 satisfies `1 <= (eHi*2^64 + eLo) <= 64 * 2^62 = 2^68`, so `eHi ∈ [0, 16]`.
+   - Cross-multiplying by `w ∈ [MinDocBytes, MaxDocBytes] = [1024, 65536]` yields products `<= 2^68 * 2^16 = 2^84`, leaving 44 bits of headroom below `2^128` (and remaining overflow-free for any `w < 2^59`).
+2. **Explicit quantization bounds (honest precision statement)**:
+   - Setting the LSB (`u_i | 1`) uses 63 random bits from `h_i[0:8]` to guarantee `u_i > 0` without rejection loops.
+   - `fracQ62` quantizes `log2(M)` to 62 fractional bits (truncation error at most `2^-62 ≈ 2.2 × 10^-19` per key, and zero division truncation because comparison uses exact cross-multiplication).
+3. **Ungrindable tie-breaking**:
+   - If two documents produce identical 128-bit cross-products, ordering breaks on `h_i = SHA256(Seed_t || ContentHash_i)` ascending rather than raw `ContentHash_i`, preventing pre-beacon ContentHash grinding.
+4. **1,000,000-Document Chi-Squared Weight Test**:
+   - Verified in `protocol/exam_oracle_params_test.go` (`TestSpec004AppendixAChiSquaredMillionDocs`): 1,000,000 documents partitioned into 250,000 independent 4-class pools (`1 KiB`, `4 KiB`, `16 KiB`, `64 KiB`) achieve Pearson $\chi^2 = 1.4000$ ($\text{df}=3$, well below the $\alpha = 0.001$ critical value `16.266`).
 
-1. **`bits.Div64(1<<16, 0, u_norm)` safety**: `u_i >= 1` guarantees `lz <= 63` and `u_norm >= 2^63`. The high dividend word is `1 << 16 = 65,536 < 2^63 <= u_norm`, so `bits.Div64` can never trap/overflow and produces exact quotient `s_norm ∈ [65536, 131072]`.
-2. **`evalvm.LnQ16(int64(s_norm))` domain safety**: `s_norm >= 65536 = evalvm.Scale64` and `s_norm <= 131072 << math.MaxInt64`, so `LnQ16` never returns `ErrInvalidLnArgument` and outputs `lnNorm ∈ [0, LN2Q16 = 45426]`.
-3. **`lnU_i` & `key_i` upper bound**: At the extreme minimum draw `u_i = 1`, `lz = 63`, `u_norm = 2^63`, `s_norm = 131072`, `lnNorm = 45426`, giving `max(lnU_i) = 63*45426 + 45426 = 2,907,264 < 2^22`. Shifting left by 32 gives `max(lnU_i << 32) = 12,486,603,243,520,000 < 2^54`, leaving >10 bits of headroom below `math.MaxUint64`. Dividing by `w_i >= MinDocBytes = 1024` yields `max(key_i) = 12,193,948,480,000 < 2^44`.
-4. **Full 64-bit entropy preserved**: Unlike right-shifting `u_i`, bit-shift normalization preserves all 64 bits of `u_i` in the exponent `lz` plus top mantissa bits in `s_norm`.
-
-> **Merge Gate**: Implementation of `DeriveExam` weighted sampling is held pending architect approval of this Appendix A scaling & overflow specification.
+> **Phase Gate**: Phase B ledger implementation (`TxExamData`, `TxBeaconCommit`, `TxBeaconReveal`, `DeriveExam`) remains frozen until Phase A acceptance closes.

@@ -178,15 +178,46 @@ To eliminate zero-risk Byzantine double-signing followed by immediate stake exit
 
 Per `SPEC-004 §3–§5 & §10`, replacing proposer-mediated `Block.ExamPayload` and `MsgGetExamBundle`/`MsgExamBundle` requires three new client-signed transaction types, four new state-root commitments, and bumping `ProtocolVersion` from `7` to `8`:
 
-#### 3.7.1 New Transaction Types (`ledger/tx.go`)
+#### 3.7.1 New Transaction Types & Consensus Validation Rules (`ledger/tx.go`)
 
 | `TxType` | Name | Inclusion Window | Payload & Canonical Signing Domain |
 | :---: | :--- | :--- | :--- |
-| `0x09` | `TxExamData` | `(H_commit, H_data]` | `{Epoch uint64, Content []byte (MinDocBytes..MaxDocBytes), ContentHash [32]byte, SourceMeta []byte (<=256 B, ignored by consensus), DataFee uint64, PowTicket *GenesisTicket (bootstrap only)}`. `ContentHash = SHA256("noegesis/v1/examdoc" \|\| Content)`. Payload hash domain: `"noegesis/v1/tx-exam-data"` over `be64(Epoch) \|\| ContentHash \|\| be32(len(SourceMeta)) \|\| SourceMeta \|\| be64(DataFee) \|\| optionalTicketHash`. `DataFee` is burned **100%**. |
-| `0x0A` | `TxBeaconCommit` | `[H_start, H_commit]` | `{Epoch uint64, CommitHash [32]byte}` where `CommitHash = SHA256("noegesis/v1/beacon-commit" \|\| be64(Epoch) \|\| ValidatorAddr \|\| Secret32)`. Sender MUST be an active committee validator. Payload hash domain: `"noegesis/v1/tx-beacon-commit"`. |
+| `0x09` | `TxExamData` | `(H_commit, H_data]` | `{Epoch uint64, Content []byte (MinDocBytes..MaxDocBytes), ContentHash [32]byte, SourceMeta []byte (<=256 B, ignored by consensus), DataFee uint64, PowTicket *ExamDataPowTicket (bootstrap only)}`. `ContentHash = DomainHash("noegesis/v1/examdoc", Content)`. Payload hash domain: `"noegesis/v1/tx-exam-data"` over `be64(Epoch) \|\| ContentHash \|\| be32(len(SourceMeta)) \|\| SourceMeta \|\| be64(DataFee) \|\| optionalTicketHash`. `DataFee` is burned **100%**. |
+| `0x0A` | `TxBeaconCommit` | `[H_start, H_commit]` | `{Epoch uint64, CommitHash [32]byte}` where `CommitHash = DomainHash("noegesis/v1/beacon-commit", be64(Epoch), ValidatorAddr, Secret32)`. Sender MUST be an active committee validator. Payload hash domain: `"noegesis/v1/tx-beacon-commit"`. |
 | `0x0B` | `TxBeaconReveal` | `(H_data, H_exam]` | `{Epoch uint64, Secret [32]byte}`. Must match sender's `TxBeaconCommit.CommitHash` for `Epoch`. Non-revealing committed validators are slashed `BeaconSlashNoets` at `H_exam`. Payload hash domain: `"noegesis/v1/tx-beacon-reveal"`. |
 
-#### 3.7.2 State Root Commitments (`BlockHeader.StateRoot`)
+Mandatory consensus validation rules enforced deterministically inside `applyTx` / `applyBlock` (Phase B gate):
+1. **Per-Sender Epoch Cap (`MaxDocsPerSender`)**: Each `Sender` may have at most `MaxDocsPerSender` (`64`, *calibrate*) accepted `TxExamData` transactions in a single `Epoch`; the `(MaxDocsPerSender + 1)`-th submission MUST be rejected (`ErrMaxDocsPerSenderExceeded`).
+2. **Minimum Burned Data Fee Formula**: Outside bootstrap mode (`CirculatingSupply >= GenesisBootstrapThresholdNoets`), every `TxExamData` MUST satisfy `DataFee >= DataFeePerKiB * ((uint64(len(Content)) + 1023) / 1024)` (exact integer ceiling KiB, checked without overflow) and `PowTicket == nil`; `DataFee` is burned **100%**.
+3. **Per-Block Exam Data Byte Cap (`MaxExamDataBytesPerBlock`)**: Within any single block, the cumulative `sum(len(tx.Content))` over all `TxExamData` transactions MUST NOT exceed `MaxExamDataBytesPerBlock` (`1 MiB = 1,048,576 B`, *calibrate*); blocks exceeding the cap are invalid (`ErrBlockTooLarge`).
+4. **Single Beacon Commit Per Validator Per Epoch**: Each active committee validator may submit at most **one** `TxBeaconCommit` per `Epoch`; any duplicate `TxBeaconCommit` from the same `ValidatorAddr` for the same `Epoch` MUST be rejected (`ErrDuplicateBeaconCommit`).
+5. **`PowTicket` Bound to `ContentHash` (Bootstrap Mode Only)**: When `CirculatingSupply < GenesisBootstrapThresholdNoets` and `DataFee == 0`, `TxExamData` may supply `PowTicket{Epoch, Sender, ContentHash, Nonce}` whose digest `DomainHash("noegesis/v1/examdata-pow", be64(Epoch), Sender, ContentHash, be64(Nonce))` has at least `DataPowBitsPerKiB * ((uint64(len(Content)) + 1023) / 1024)` leading zero bits AND `PowTicket.Epoch == tx.Epoch`, `PowTicket.Sender == tx.Sender`, `PowTicket.ContentHash == tx.ContentHash`. Binding `ContentHash` prevents replaying a mined PoW ticket across distinct documents.
+
+#### 3.7.2 Canonical `ParamSetHash` Serialization & Golden Vector (`protocol/exam_oracle_params.go`)
+
+All `SPEC-004 §9` parameters — including sub-window bounds, Layer 2 generator registry version, Q62 sampling precision, and bootstrap threshold — are serialized with an explicit version prefix under domain `"noegesis/v1/exam-param-set"`:
+
+```text
+ParamSetHash = DomainHash("noegesis/v1/exam-param-set",
+    be32(ParamSetVersion=1) ||
+    be64(DataWindowBlocks) || be64(DataWindowMinSeconds) ||
+    be64(BeaconRevealBlocks) || be64(BeaconRevealMinSeconds) ||
+    be32(L2GeneratorVersion) || be32(SamplingFracBits) ||
+    be64(GenesisBootstrapThresholdNoets) ||
+    be64(MinDocBytes) || be64(MaxDocBytes) || be32(MaxDocsPerSender) ||
+    be64(DedupEpochs) || be64(DataFeePerKiB) || uint8(DataPowBitsPerKiB) ||
+    be64(TargetL1Bytes) || be64(MinL1Bytes) || be64(TargetCanaryBytes) ||
+    be64(MaxSenderShareBps) || be32(MinDistinctSenders) || be32(BatchBytes) ||
+    be64(TrimBps) || be64(L2WeightBps) || be64(TargetL2AnswerBytes) ||
+    be64(uint64(L2RegressionToleranceMicroNats)) ||
+    be64(uint64(L2BandLowMicroNats)) || be64(uint64(L2BandHighMicroNats)) ||
+    be64(BeaconSlashNoets) || be64(DataShareBps) || be64(MaxExamDataBytesPerBlock))
+```
+
+- **Normative v1 Golden Vector** (`DefaultExamOracleParams().ParamSetHash()`, locked by `TestExamOracleParamSetHashSensitivityAndGolden`):
+  `bc099529cf7e96e42138d723dd9bda70203e15c08016e7db61f93c3aa623c595`
+
+#### 3.7.3 State Root Commitments (`BlockHeader.StateRoot`)
 
 All four SPEC-004 consensus state structures MUST be serialized deterministically (sorted keys, big-endian) into `ComputeStateRoot()` (Invariants #4 & #6):
 1. **Active Exam Data Pool (`EpochExamPool`)**: entries `(ContentHash, Sender, ByteLen)` sorted by `ContentHash` ascending.
@@ -194,9 +225,9 @@ All four SPEC-004 consensus state structures MUST be serialized deterministicall
 3. **Validator Beacon State (`BeaconCommits` / `BeaconReveals`)**: active epoch validator commit hashes and revealed secrets sorted by `ValidatorAddr` ascending.
 4. **Layer 2 Adaptive Difficulty Levels (`L2Levels`)**: `(FamilyID uint16, Level uint32)` sorted by `FamilyID` ascending.
 
-#### 3.7.3 Wire Protocol `v8` Cleanup
+#### 3.7.4 Wire Protocol Cleanup (Phase B Activation)
 
-When `SPEC-004` activates in Wire `v8`:
+When `SPEC-004` activates in Phase B:
 - `MsgGetExamBundle (0x0A)` and `MsgExamBundle (0x0B)` are **deleted from consensus use** (and removed from `p2p/wire.go` dispatch).
 - `WireTx` adds `ExamData`, `BeaconCommit`, and `BeaconReveal` fields so `TxExamData` / `TxBeaconCommit` / `TxBeaconReveal` gossip natively over `MsgTx (0x0F)`.
 - `Block.ExamPayload` (Phase A2 interim) is removed; `BlockHeader.ExamRoot` at `H_exam+1` becomes a pure consensus checksum derived independently by every node via `DeriveExam(chain)`.

@@ -6,12 +6,33 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
-const DomainExamParamSet = "noegesis/v1/exam-param-set"
+const (
+	DomainExamParamSet = "noegesis/v1/exam-param-set"
+
+	// ExamParamSetVersionV1 is the canonical version prefix committed into ParamSetHash.
+	ExamParamSetVersionV1 uint32 = 1
+
+	// Spec004SamplingFracBits is the Q62 fractional bit width used by SPEC-004
+	// Appendix A (Turner 2010 bit-by-bit squaring binary logarithm).
+	Spec004SamplingFracBits uint32 = 62
+
+	// Spec004L2GeneratorVersionV1 identifies the v1 seeded Layer 2 generator registry.
+	Spec004L2GeneratorVersionV1 uint32 = 1
+)
 
 // ExamOracleParams centralizes every SPEC-004 §9 *calibrate* parameter in one
-// struct hashed canonically into ParamSetHash -> ExamRoot (SPEC-004 §5.6 & §9).
-// Every field below is an initial *calibrate* value (待测试网校准).
+// struct hashed canonically into ParamSetHash -> ExamRoot (SPEC-004 §5.6 & §9)
+// and into NichePolicy.PolicyHash (SPEC-003 §3.8).
+// Every economic/timing field below is an initial *calibrate* value (待测试网校准).
 type ExamOracleParams struct {
+	ParamSetVersion                uint32 // Canonical serialization version prefix (1)
+	DataWindowBlocks               uint64 // *calibrate* 待测试网校准: 1,200 blocks (20 h)
+	DataWindowMinSeconds           uint64 // *calibrate* 待测试网校准: 72,000 s (20 h)
+	BeaconRevealBlocks             uint64 // *calibrate* 待测试网校准: 240 blocks (4 h)
+	BeaconRevealMinSeconds         uint64 // *calibrate* 待测试网校准: 14,400 s (4 h)
+	L2GeneratorVersion             uint32 // Seeded Layer 2 generator registry version (1)
+	SamplingFracBits               uint32 // Appendix A binary logarithm precision (62 = Q62)
+	GenesisBootstrapThresholdNoets uint64 // Circulating supply threshold for bootstrap PoW tickets
 	MinDocBytes                    uint64 // *calibrate* 待测试网校准: 1 KiB
 	MaxDocBytes                    uint64 // *calibrate* 待测试网校准: 64 KiB
 	MaxDocsPerSender               uint32 // *calibrate* 待测试网校准: 64 per epoch
@@ -38,34 +59,51 @@ type ExamOracleParams struct {
 // DefaultExamOracleParams returns the initial SPEC-004 §9 *calibrate* parameter set.
 func DefaultExamOracleParams() ExamOracleParams {
 	return ExamOracleParams{
-		MinDocBytes:                    1024,            // 1 KiB
-		MaxDocBytes:                    64 * 1024,       // 64 KiB
-		MaxDocsPerSender:               64,              // 64 docs/epoch/sender
-		DedupEpochs:                    8,               // 8-epoch rolling exact dedup
-		DataFeePerKiB:                  100_000,         // 0.001 NOE/KiB (*calibrate* 待测试网校准)
-		DataPowBitsPerKiB:              10,              // bootstrap PoW bits/KiB (*calibrate* 待测试网校准)
-		TargetL1Bytes:                  512 * 1024,      // 512 KiB
-		MinL1Bytes:                     128 * 1024,      // 128 KiB (32 batches * 4 KiB)
-		TargetCanaryBytes:              16 * 1024,       // 16 KiB
-		MaxSenderShareBps:              1_000,           // 10%
-		MinDistinctSenders:             16,              // 16 distinct senders
-		BatchBytes:                     4096,            // 4 KiB
-		TrimBps:                        1_000,           // 10% trimmed each side
-		L2WeightBps:                    2_500,           // 25% Layer 2 weight
-		TargetL2AnswerBytes:            32 * 1024,       // 32 KiB Layer 2 answer bytes
-		L2RegressionToleranceMicroNats: 10_000,          // 0.01 nat/B (*calibrate* 待测试网校准)
-		L2BandLowMicroNats:             300_000,         // 0.30 nat/B (*calibrate* 待测试网校准)
-		L2BandHighMicroNats:            1_500_000,       // 1.50 nat/B (*calibrate* 待测试网校准)
-		BeaconSlashNoets:               10 * NoetsPerNOE, // 10 NOE (*calibrate* 待测试网校准)
-		DataShareBps:                   500,             // 5% to untrimmed scored data contributors
-		MaxExamDataBytesPerBlock:       1024 * 1024,     // 1 MiB/block
+		ParamSetVersion:                ExamParamSetVersionV1,
+		DataWindowBlocks:               1_200,                        // 20 h @ 60 s/block
+		DataWindowMinSeconds:           20 * 3600,                    // 72,000 s
+		BeaconRevealBlocks:             240,                          // 4 h @ 60 s/block
+		BeaconRevealMinSeconds:         4 * 3600,                     // 14,400 s
+		L2GeneratorVersion:             Spec004L2GeneratorVersionV1,  // v1 generator registry
+		SamplingFracBits:               Spec004SamplingFracBits,      // Q62 (Turner 2010)
+		GenesisBootstrapThresholdNoets: GenesisBootstrapThresholdNoets,
+		MinDocBytes:                    1024,                         // 1 KiB
+		MaxDocBytes:                    64 * 1024,                    // 64 KiB
+		MaxDocsPerSender:               64,                           // 64 docs/epoch/sender
+		DedupEpochs:                    8,                            // 8-epoch rolling exact dedup
+		DataFeePerKiB:                  100_000,                      // 0.001 NOE/KiB (*calibrate* 待测试网校准)
+		DataPowBitsPerKiB:              10,                           // bootstrap PoW bits/KiB (*calibrate* 待测试网校准)
+		TargetL1Bytes:                  512 * 1024,                   // 512 KiB
+		MinL1Bytes:                     128 * 1024,                   // 128 KiB (32 batches * 4 KiB)
+		TargetCanaryBytes:              16 * 1024,                    // 16 KiB
+		MaxSenderShareBps:              1_000,                        // 10%
+		MinDistinctSenders:             16,                           // 16 distinct senders
+		BatchBytes:                     4096,                         // 4 KiB
+		TrimBps:                        1_000,                        // 10% trimmed each side
+		L2WeightBps:                    2_500,                        // 25% Layer 2 weight
+		TargetL2AnswerBytes:            32 * 1024,                    // 32 KiB Layer 2 answer bytes
+		L2RegressionToleranceMicroNats: 10_000,                       // 0.01 nat/B (*calibrate* 待测试网校准)
+		L2BandLowMicroNats:             300_000,                      // 0.30 nat/B (*calibrate* 待测试网校准)
+		L2BandHighMicroNats:            1_500_000,                    // 1.50 nat/B (*calibrate* 待测试网校准)
+		BeaconSlashNoets:               10 * NoetsPerNOE,             // 10 NOE (*calibrate* 待测试网校准)
+		DataShareBps:                   500,                          // 5% to untrimmed scored data contributors
+		MaxExamDataBytesPerBlock:       1024 * 1024,                  // 1 MiB/block
 	}
 }
 
-// ParamSetHash computes the canonical 32-byte SHA-256 commitment over all
-// SPEC-004 §9 parameters in fixed big-endian order for inclusion in ExamRoot.
+// ParamSetHash computes the canonical version-prefixed 32-byte SHA-256
+// commitment over all SPEC-004 §9 parameters in fixed big-endian order for
+// inclusion in ExamRoot and PolicyHash.
 func (p ExamOracleParams) ParamSetHash() ncrypto.Hash {
-	buf := make([]byte, 0, 21*8)
+	buf := make([]byte, 0, 29*8)
+	buf = binary.BigEndian.AppendUint32(buf, p.ParamSetVersion)
+	buf = binary.BigEndian.AppendUint64(buf, p.DataWindowBlocks)
+	buf = binary.BigEndian.AppendUint64(buf, p.DataWindowMinSeconds)
+	buf = binary.BigEndian.AppendUint64(buf, p.BeaconRevealBlocks)
+	buf = binary.BigEndian.AppendUint64(buf, p.BeaconRevealMinSeconds)
+	buf = binary.BigEndian.AppendUint32(buf, p.L2GeneratorVersion)
+	buf = binary.BigEndian.AppendUint32(buf, p.SamplingFracBits)
+	buf = binary.BigEndian.AppendUint64(buf, p.GenesisBootstrapThresholdNoets)
 	buf = binary.BigEndian.AppendUint64(buf, p.MinDocBytes)
 	buf = binary.BigEndian.AppendUint64(buf, p.MaxDocBytes)
 	buf = binary.BigEndian.AppendUint32(buf, p.MaxDocsPerSender)
