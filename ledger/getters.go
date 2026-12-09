@@ -76,6 +76,7 @@ func (c *Chain) GenesisHash() ncrypto.Hash {
 }
 
 // BlockAt returns a deep copy of the finalized block at height (if 0 <= height < len(blocks)).
+// O(1) in total chain length; does not copy unrelated blocks.
 func (c *Chain) BlockAt(height uint64) (*Block, bool) {
 	if height >= uint64(len(c.blocks)) {
 		return nil, false
@@ -83,8 +84,27 @@ func (c *Chain) BlockAt(height uint64) (*Block, bool) {
 	return c.blocks[height].Clone(), true
 }
 
-// BlocksSnapshot returns a deep copy of finalized blocks so external callers
-// cannot mutate Chain's internal blocks slice or block contents (Consensus Invariant #5).
+// BlockRange returns deep copies of finalized blocks in the inclusive range [from, to],
+// clamped to the chain tip. O(to - from + 1) in the requested range and independent of
+// total chain length (Round-6 P0 #1).
+func (c *Chain) BlockRange(from, to uint64) []*Block {
+	n := uint64(len(c.blocks))
+	if n == 0 || from > to || from >= n {
+		return nil
+	}
+	if to >= n {
+		to = n - 1
+	}
+	out := make([]*Block, 0, to-from+1)
+	for h := from; h <= to; h++ {
+		out = append(out, c.blocks[h].Clone())
+	}
+	return out
+}
+
+// BlocksSnapshot returns a deep copy of all finalized blocks.
+// Intended for tests only; production code MUST use BlockAt or BlockRange so read latency
+// and lock-hold duration remain independent of total chain length (Round-6 P0 #1).
 func (c *Chain) BlocksSnapshot() []*Block {
 	out := make([]*Block, len(c.blocks))
 	for i, blk := range c.blocks {

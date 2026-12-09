@@ -105,7 +105,10 @@ func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUni
 	if dn.Chain.TotalGenesis() != 0 || dn.Chain.CirculatingSupply() != 0 {
 		return nil, ErrGenesisRequires0
 	}
-	g0 := dn.Chain.BlocksSnapshot()[0]
+	g0, ok := dn.Chain.BlockAt(0)
+	if !ok {
+		return nil, errors.New("genesis block #0 missing")
+	}
 	return &GenesisFileSpec{
 		SpecVersion:          "noegesis/genesis/v1",
 		Network:              netSpec.Mode,

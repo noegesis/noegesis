@@ -238,11 +238,7 @@ func TestP2PGetBlocksCappedAtMaxBlocksPerResponse(t *testing.T) {
 
 	blocksReceived := 0
 	for {
-		wait := 500 * time.Millisecond
-		if blocksReceived == 0 {
-			wait = 3 * time.Second // allow initial BlocksSnapshot under -race CPU load
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		_ = conn.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
 		mt, payload, err := readFrame(conn)
 		if err != nil {
 			break

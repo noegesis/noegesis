@@ -473,8 +473,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 					continue
 				}
 				_, _, hExam, _, _ := node.Chain.Schedule().Bounds(ep)
-				if int(hExam) < node.Chain.BlockCount() {
-					if cached, ok := node.Disk.LoadExamBundle(ep, node.Chain.BlocksSnapshot()[hExam].Hash()); ok {
+				if b, ok := node.Chain.BlockAt(hExam); ok {
+					if cached, ok := node.Disk.LoadExamBundle(ep, b.Hash()); ok {
 						node.ExamBundles[ep] = cached
 					}
 				}
@@ -798,8 +798,8 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		_, hCommit, hExam, _, _ := n.Chain.Schedule().Bounds(epBefore)
 		tipHash := n.Chain.Tip().Hash()
 		var hCommitTs int64
-		if int(hCommit) < n.Chain.BlockCount() {
-			hCommitTs = n.Chain.BlocksSnapshot()[hCommit].Header.TimestampUnix
+		if b, ok := n.Chain.BlockAt(hCommit); ok {
+			hCommitTs = b.Header.TimestampUnix
 		}
 		n.mu.RUnlock()
 

@@ -149,13 +149,18 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	}
 
 	// Recent blocks (newest first, max 12)
-	start := 0
-	if n.Chain.BlockCount() > 12 {
-		start = n.Chain.BlockCount() - 12
+	cnt := n.Chain.BlockCount()
+	var recentBlocks []*ledger.Block
+	if cnt > 0 {
+		start := uint64(0)
+		if cnt > 12 {
+			start = uint64(cnt - 12)
+		}
+		recentBlocks = n.Chain.BlockRange(start, uint64(cnt-1))
 	}
-	blocks := make([]map[string]any, 0, n.Chain.BlockCount()-start)
-	for i := n.Chain.BlockCount() - 1; i >= start; i-- {
-		b := n.Chain.BlocksSnapshot()[i]
+	blocks := make([]map[string]any, 0, len(recentBlocks))
+	for i := len(recentBlocks) - 1; i >= 0; i-- {
+		b := recentBlocks[i]
 		qcVotes := 0
 		if b.QC != nil {
 			qcVotes = len(b.QC.Votes)
@@ -230,10 +235,10 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	if formalSeed.IsZero() && ep > 1 {
 		for prevEp := ep - 1; prevEp >= 1; prevEp-- {
 			_, _, prevHExam, _, _ := n.Chain.Schedule().Bounds(prevEp)
-			if int(prevHExam) < n.Chain.BlockCount() {
+			if b, ok := n.Chain.BlockAt(prevHExam); ok {
 				formalEp = prevEp
 				formalHExam = prevHExam
-				formalSeed = n.Chain.BlocksSnapshot()[prevHExam].Hash()
+				formalSeed = b.Hash()
 				break
 			}
 		}
