@@ -164,6 +164,24 @@ type DevnetNode struct {
 	txStatuses    map[ncrypto.Hash]*TxStatusRecord
 	txStatusOrder []ncrypto.Hash
 
+	// Lock-free immutable HTTP snapshot published on every block commit & mempool/tx update (Round-7 P0 #1).
+	snap                  atomic.Pointer[nodeSnapshot]
+	chainVerified         bool
+	cachedEpochHistory    []*protocol.EpochSummary
+	cachedDedupSaved      uint64
+	cachedGCBytes         uint64
+	cachedGCChunks        int
+	cachedLineage         []BrainGeneration
+	cachedProvenances     []brainProvenanceStatic
+	examVersion           uint64
+	cachedExamVersion     uint64
+	cachedExams           *nodeExamsSnapshot
+	txIndexBuckets        [256]map[ncrypto.Hash]TxStatusRecord
+	txIndexedHeight       uint64
+	lastSealedFormalEp    uint64
+	lastSealedFormalHExam uint64
+	lastSealedFormalSeed  ncrypto.Hash
+
 	BaseTime int64
 }
 
@@ -476,11 +494,33 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				if b, ok := node.Chain.BlockAt(hExam); ok {
 					if cached, ok := node.Disk.LoadExamBundle(ep, b.Hash()); ok {
 						node.ExamBundles[ep] = cached
+						node.examVersion++
 					}
 				}
 			}
 		}
 	}
+
+	// Verify full header linkage/signatures/conservation ONCE on startup load;
+	// subsequent blocks enter exclusively through ApplyBlock/ProduceBlock* which
+	// enforce the exact same invariants incrementally (Round-7 P0 #1).
+	if err := node.Chain.VerifyHeaders(); err != nil {
+		return nil, fmt.Errorf("node: startup chain header verification failed: %w", err)
+	}
+	node.chainVerified = true
+	// Seed last sealed formal-exam seed once on startup if active epoch hasn't sealed H_exam yet.
+	if ep := node.Chain.ActiveEpochNumber(); node.Chain.ActiveEpochFutureBlockHash().IsZero() && ep > 1 {
+		for prevEp := ep - 1; prevEp >= 1; prevEp-- {
+			_, _, prevHExam, _, _ := node.Chain.Schedule().Bounds(prevEp)
+			if b, ok := node.Chain.BlockAt(prevHExam); ok {
+				node.lastSealedFormalEp = prevEp
+				node.lastSealedFormalHExam = prevHExam
+				node.lastSealedFormalSeed = b.Hash()
+				break
+			}
+		}
+	}
+	node.publishSnapshotLocked()
 
 	// Start optional TCP P2P networking and dial configured static + DNS seed peers
 	// (also started on loopback 127.0.0.1:0 when running an autonomous solo validator).
@@ -520,6 +560,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.mu.Lock()
 			if _, exists := node.ExamBundles[b.Epoch]; !exists {
 				node.ExamBundles[b.Epoch] = b
+				node.examVersion++
+				node.publishSnapshotLocked()
 			}
 			disk := node.Disk
 			node.mu.Unlock()
@@ -535,6 +577,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			if bundle != nil {
 				node.mu.Lock()
 				node.ExamBundles[epoch] = bundle
+				node.examVersion++
+				node.publishSnapshotLocked()
 				disk := node.Disk
 				node.mu.Unlock()
 				if disk != nil {
@@ -554,11 +598,13 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				_ = node.Disk.AppendBlock(blk)
 			}
 			node.syncLineageLocked()
+			node.publishSnapshotLocked()
 		}
 		peer.OnTxDropped = func(dropped []ledger.TxRejection) {
 			node.mu.Lock()
 			defer node.mu.Unlock()
 			node.recordDroppedTxsLocked("BFT/P2P", dropped)
+			node.publishSnapshotLocked()
 		}
 		// Seed P2P exam cache with any bundles restored from disk WAL before listening
 		for _, b := range node.ExamBundles {
@@ -636,10 +682,10 @@ func (n *DevnetNode) PeerCount() int {
 // syncLineageLocked records any newly finalized ratcheted epochs into Lineage
 // and exports their canonical .noe binaries to Disk if configured.
 func (n *DevnetNode) syncLineageLocked() {
-	for n.recordedEpochs < len(n.Chain.EpochHistorySnapshot()) {
-		sum := n.Chain.EpochHistorySnapshot()[n.recordedEpochs]
+	for n.recordedEpochs < n.Chain.EpochHistoryLen() {
+		sum, ok := n.Chain.EpochSummaryAt(n.recordedEpochs)
 		n.recordedEpochs++
-		if !sum.Ratcheted || sum.WinnerAddr == nil {
+		if !ok || sum == nil || !sum.Ratcheted || sum.WinnerAddr == nil {
 			continue
 		}
 		newBrain := n.Chain.ActiveEpochBaseline()
@@ -685,6 +731,7 @@ func (n *DevnetNode) recordBlockExamLocked(blk *ledger.Block) {
 	}
 	n.CanaryExams[blk.Header.Epoch] = blk.ExamPayload.CanaryExam()
 	n.FullExams[blk.Header.Epoch] = blk.ExamPayload.FullExam()
+	n.examVersion++
 }
 
 // assembleExamPayloadOffConsensus runs strictly OUTSIDE consensus (proposer-side
@@ -833,6 +880,7 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		n.recordBlockTxsLocked(blk)
 		if newBundle != nil {
 			n.ExamBundles[epBefore] = newBundle
+			n.examVersion++
 			if n.Disk != nil {
 				_ = n.Disk.SaveExamBundle(newBundle)
 			}
@@ -844,6 +892,7 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 			}
 		}
 		n.syncLineageLocked()
+		n.publishSnapshotLocked()
 		peer := n.Peer
 		n.mu.Unlock()
 
@@ -906,6 +955,7 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 			Reason: err.Error(),
 			Epoch:  n.Chain.ActiveEpochNumber(),
 		})
+		n.publishSnapshotLocked()
 		fmt.Fprintf(os.Stderr, "[MEMPOOL] Rejected tx %s (%s, sender=%s, nonce=%d): %v\n",
 			tx.ID().Short(), tx.Type.String(), tx.Sender.Short(), tx.Nonce, err)
 		return 0, err
@@ -918,6 +968,7 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 		Status: "pending",
 		Epoch:  n.Chain.ActiveEpochNumber(),
 	})
+	n.publishSnapshotLocked()
 	memCount := n.Chain.MempoolCount()
 	if n.Peer != nil {
 		go n.Peer.BroadcastTx(tx, nil)

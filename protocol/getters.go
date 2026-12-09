@@ -26,6 +26,34 @@ func (l *Ledger) LockedBondOf(addr ncrypto.Address) uint64 {
 	return l.lockedBonds[addr]
 }
 
+// BalancesSnapshot returns a deep copy of all non-zero liquid account balances.
+func (l *Ledger) BalancesSnapshot() map[ncrypto.Address]uint64 {
+	if l == nil {
+		return nil
+	}
+	out := make(map[ncrypto.Address]uint64, len(l.balances))
+	for _, a := range ncrypto.SortedAddressKeys(l.balances) {
+		if v := l.balances[a]; v > 0 {
+			out[a] = v
+		}
+	}
+	return out
+}
+
+// LockedBondsSnapshot returns a deep copy of all non-zero locked bond balances.
+func (l *Ledger) LockedBondsSnapshot() map[ncrypto.Address]uint64 {
+	if l == nil {
+		return nil
+	}
+	out := make(map[ncrypto.Address]uint64, len(l.lockedBonds))
+	for _, a := range ncrypto.SortedAddressKeys(l.lockedBonds) {
+		if v := l.lockedBonds[a]; v > 0 {
+			out[a] = v
+		}
+	}
+	return out
+}
+
 // TotalGenesis returns cumulative genesis-seeded noets.
 func (l *Ledger) TotalGenesis() uint64 {
 	if l == nil {

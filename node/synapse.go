@@ -36,14 +36,11 @@ type SynapsePulse struct {
 }
 
 // BuildSynapsePulse constructs a sanitized Neural Pulse containing zero host
-// filesystem paths or private LAN addresses.
+// filesystem paths or private LAN addresses, reading exclusively from the
+// lock-free immutable nodeSnapshot (never acquiring n.mu).
 func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
-	n.mu.RLock()
-
-	ep := n.Chain.ActiveEpochNumber()
-	hStart, hCommit, hExam, hReveal, hFinal := n.Chain.Schedule().Bounds(ep)
-	latestGen := n.Lineage[len(n.Lineage)-1]
-	verified := n.Chain.VerifyHeaders() == nil
+	snap := n.loadSnapshot()
+	latestGen := snap.Lineage[len(snap.Lineage)-1]
 
 	var upgrade *p2p.UpgradeStatus
 	protoVer := p2p.CurrentProtocolVersion
@@ -55,32 +52,31 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		clientVer = st.LocalClient
 	}
 
-	reqBits, remSlots, _ := n.Chain.ActiveEpochRequiredFreeEntryDifficulty()
 	peers := n.PeerCount()
 	status := StatusResponse{
 		Network:             n.Network.Mode,
 		NetworkID:           n.Network.NetworkID,
 		ZeroPremine:         n.Network.ZeroPremine,
-		BootstrapOpen:       remSlots > 0,
-		BootstrapDifficulty: reqBits,
-		FreeSlotsUsed:       n.Chain.ActiveEpochFreeSlotsUsed(),
+		BootstrapOpen:       snap.BootstrapOpen,
+		BootstrapDifficulty: snap.BootstrapDifficulty,
+		FreeSlotsUsed:       snap.FreeSlotsUsed,
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
-		GenesisHash:         n.Chain.GenesisHash().Hex(),
+		GenesisHash:         snap.GenesisHash,
 		GenesisAnchor:       n.GenesisAnchor,
 		CorpusRoot:          n.CorpusRoot.Hex(),
 		ProtocolVersion:     protoVer,
 		ClientVersion:       clientVer,
 		ClientCommit:        p2p.ShortCommit(),
-		Height:              n.Chain.Height(),
-		TipHash:             n.Chain.Tip().Hash().Hex(),
-		Epoch:               ep,
-		Stage:               n.Chain.ActiveEpochStage().String(),
-		HStart:              hStart,
-		HCommit:             hCommit,
-		HExam:               hExam,
-		HReveal:             hReveal,
-		HFinal:              hFinal,
-		MempoolCount:        n.Chain.MempoolCount(),
+		Height:              snap.Height,
+		TipHash:             snap.TipHash,
+		Epoch:               snap.Epoch,
+		Stage:               snap.Stage,
+		HStart:              snap.HStart,
+		HCommit:             snap.HCommit,
+		HExam:               snap.HExam,
+		HReveal:             snap.HReveal,
+		HFinal:              snap.HFinal,
+		MempoolCount:        snap.MempoolCount,
 		Generation:          latestGen.Generation,
 		BaselineName:        latestGen.Name,
 		BaselineBitsPerByte: latestGen.BitsPerByte,
@@ -89,118 +85,79 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		BaselineMemoryKiB:   latestGen.MemoryKiB,
 		BaselineArchHash:    latestGen.ArchHash,
 		BaselineWeightRoot:  latestGen.WeightRoot,
-		CirculatingNOE:      noetsToNOE(n.Chain.CirculatingSupply()),
-		TotalMintedNOE:      noetsToNOE(n.Chain.TotalMinted()),
-		TotalBurnedNOE:      noetsToNOE(n.Chain.TotalBurned()),
-		RemainingReserveNOE: noetsToNOE(n.Chain.RemainingReserve()),
-		StorageChunks:       n.Store.ChunkCount(),
-		StorageBytes:        n.Store.TotalBytes(),
+		CirculatingNOE:      noetsToNOE(snap.CirculatingNoets),
+		TotalMintedNOE:      noetsToNOE(snap.TotalMintedNoets),
+		TotalBurnedNOE:      noetsToNOE(snap.TotalBurnedNoets),
+		RemainingReserveNOE: noetsToNOE(snap.RemainingReserve),
+		StorageChunks:       snap.StorageChunks,
+		StorageBytes:        snap.StorageBytes,
 		// Intentionally omit DataDir, P2PAddr, and KnownPeers in public Synapse Pulses
 		PeerCount:     peers,
 		Upgrade:       upgrade,
-		ChainVerified: verified,
+		ChainVerified: snap.ChainVerified,
 	}
 
 	// BFT validator committee telemetry
-	vs := n.Chain.Validators()
-	bftActive := vs != nil
-	if vs == nil {
-		vs = n.Chain.StakedValidators()
-	}
 	var vals []map[string]any
-	var totalPower, quorumPower uint64
-	var nextProp string
-	if vs != nil {
-		totalPower = vs.TotalPower
-		quorumPower = vs.QuorumPower()
-		nextProp = vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.Tip().Hash()).Address.String()
-		for _, v := range vs.Validators {
-			pct := 0.0
-			if totalPower > 0 {
-				pct = 100.0 * float64(v.VotingPower) / float64(totalPower)
-			}
-			onChain := n.Chain.ValidatorStakeOf(v.Address)
-			src := "genesis_bootstrap_weight"
-			if onChain > 0 {
-				src = "onchain_stake"
-			}
+	if len(snap.ValidatorRows) > 0 {
+		vals = make([]map[string]any, 0, len(snap.ValidatorRows))
+		for _, v := range snap.ValidatorRows {
 			vals = append(vals, map[string]any{
-				"address":            v.Address.String(),
+				"address":            v.Address,
 				"voting_power":       v.VotingPower,
-				"stake_noe":          noetsToNOE(v.VotingPower),
-				"onchain_staked_noe": noetsToNOE(onChain),
-				"stake_source":       src,
-				"share_pct":          pct,
+				"stake_noe":          v.StakeNOE,
+				"onchain_staked_noe": v.OnChainStakedNOE,
+				"stake_source":       v.StakeSource,
+				"share_pct":          v.SharePct,
 			})
 		}
 	}
 	validatorsObj := map[string]any{
-		"bft_active":             bftActive,
-		"dynamic_bft_enabled":    n.Chain.AutoSyncValidators(),
+		"bft_active":             snap.BFTActive,
+		"dynamic_bft_enabled":    snap.AutoSyncValidators,
 		"validator_count":        len(vals),
-		"total_stake_noe":        noetsToNOE(totalPower),
-		"quorum_power":           quorumPower,
+		"total_stake_noe":        noetsToNOE(snap.TotalPower),
+		"quorum_power":           snap.QuorumPower,
 		"min_validator_stake":    noetsToNOE(ledger.MinValidatorStakeNoets),
 		"fee_burn_bps":           ledger.FeeBurnBps,
 		"fee_proposer_share_bps": 10000 - ledger.FeeBurnBps,
-		"total_proposer_fees":    noetsToNOE(n.Chain.TotalProposerFees()),
-		"next_proposer":          nextProp,
+		"total_proposer_fees":    noetsToNOE(snap.TotalProposerFees),
+		"next_proposer":          snap.NextProposer,
 		"validators":             vals,
 	}
 
 	// Recent blocks (newest first, max 12)
-	cnt := n.Chain.BlockCount()
-	var recentBlocks []*ledger.Block
-	if cnt > 0 {
-		start := uint64(0)
-		if cnt > 12 {
-			start = uint64(cnt - 12)
-		}
-		recentBlocks = n.Chain.BlockRange(start, uint64(cnt-1))
-	}
-	blocks := make([]map[string]any, 0, len(recentBlocks))
-	for i := len(recentBlocks) - 1; i >= 0; i-- {
-		b := recentBlocks[i]
-		qcVotes := 0
-		if b.QC != nil {
-			qcVotes = len(b.QC.Votes)
-		}
+	blocks := make([]map[string]any, 0, len(snap.RecentSynapseBlocks))
+	for _, b := range snap.RecentSynapseBlocks {
 		blocks = append(blocks, map[string]any{
-			"height":        b.Header.Height,
-			"round":         b.Header.Round,
-			"epoch":         b.Header.Epoch,
-			"hash":          b.Hash().Hex(),
-			"prev_hash":     b.Header.PrevHash.Hex(),
-			"exam_root":     b.Header.ExamRoot.Hex(),
-			"tx_count":      len(b.Txs),
-			"qc_votes":      qcVotes,
-			"proposer":      b.Header.Proposer.Short(),
-			"timestamp":     b.Header.TimestampUnix,
-			"baseline_arch": b.Header.BaselineArchHash.Hex(),
+			"height":        b.Height,
+			"round":         b.Round,
+			"epoch":         b.Epoch,
+			"hash":          b.Hash,
+			"prev_hash":     b.PrevHash,
+			"exam_root":     b.ExamRoot,
+			"tx_count":      b.TxCount,
+			"qc_votes":      b.QCVotes,
+			"proposer":      b.Proposer,
+			"timestamp":     b.Timestamp,
+			"baseline_arch": b.BaselineArch,
 		})
 	}
 
 	// Storage & DAS stats
-	var totalDedupSaved, totalGCBytes uint64
-	var totalGCChunks int
-	for _, s := range n.Chain.EpochHistorySnapshot() {
-		totalDedupSaved += s.DedupSavedBytes
-		totalGCBytes += s.GCReclaimedBytes
-		totalGCChunks += s.GCReclaimedChunks
-	}
 	storageObj := map[string]any{
-		"live_chunks":        n.Store.ChunkCount(),
-		"live_bytes":         n.Store.TotalBytes(),
-		"total_dedup_saved":  totalDedupSaved,
-		"total_gc_chunks":    totalGCChunks,
-		"total_gc_bytes":     totalGCBytes,
-		"das_samples_per_ep": n.Chain.DASSamples(),
+		"live_chunks":        snap.StorageChunks,
+		"live_bytes":         snap.StorageBytes,
+		"total_dedup_saved":  snap.TotalDedupSaved,
+		"total_gc_chunks":    snap.TotalGCChunks,
+		"total_gc_bytes":     snap.TotalGCBytes,
+		"das_samples_per_ep": snap.DASSamples,
 	}
 
-	lineage := make([]BrainGeneration, len(n.Lineage))
-	copy(lineage, n.Lineage)
-	epochs := make([]*protocol.EpochSummary, len(n.Chain.EpochHistorySnapshot()))
-	copy(epochs, n.Chain.EpochHistorySnapshot())
+	lineage := make([]BrainGeneration, len(snap.Lineage))
+	copy(lineage, snap.Lineage)
+	epochs := make([]*protocol.EpochSummary, len(snap.EpochHistory))
+	copy(epochs, snap.EpochHistory)
 
 	bounties := []bountyDTO{}
 
@@ -211,42 +168,15 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 
 	// Layer 1 multi-source RealityBundle provenance (latest sealed epoch, honoring Axiom 2).
 	var examBundleObj map[string]any
-	activeExamLocked := n.Chain.ActiveEpochFutureBlockHash().IsZero()
-	if b, ok := n.ExamBundles[ep]; ok && b != nil {
-		examBundleObj = buildExamBundlePulseDTO(b, false, hExam)
-	} else {
-		var latestEp uint64
-		var latestBundle *miner.RealityBundle
-		for bep, b := range n.ExamBundles {
-			if b != nil && bep <= ep && bep >= latestEp {
-				latestEp = bep
-				latestBundle = b
-			}
-		}
-		if latestBundle != nil {
-			examBundleObj = buildExamBundlePulseDTO(latestBundle, activeExamLocked, hExam)
+	if snap.Exams != nil {
+		if b, ok := snap.Exams.ExamBundles[snap.Epoch]; ok && b != nil {
+			examBundleObj = buildExamBundlePulseDTO(b, false, snap.HExam)
+		} else if snap.Exams.LatestExamBundle != nil && snap.Exams.LatestExamBundleEpoch <= snap.Epoch {
+			examBundleObj = buildExamBundlePulseDTO(snap.Exams.LatestExamBundle, snap.ActiveExamLck, snap.HExam)
 		}
 	}
 
-	// Capture deterministic Layer 2 seed (active epoch once H_exam is sealed, else latest finalized H_exam).
-	formalEp := ep
-	formalHExam := hExam
-	formalSeed := n.Chain.ActiveEpochFutureBlockHash()
-	if formalSeed.IsZero() && ep > 1 {
-		for prevEp := ep - 1; prevEp >= 1; prevEp-- {
-			_, _, prevHExam, _, _ := n.Chain.Schedule().Bounds(prevEp)
-			if b, ok := n.Chain.BlockAt(prevHExam); ok {
-				formalEp = prevEp
-				formalHExam = prevHExam
-				formalSeed = b.Hash()
-				break
-			}
-		}
-	}
-
-	n.mu.RUnlock()
-
-	formalExamObj := buildFormalExamPulseDTO(formalEp, formalHExam, formalSeed, activeExamLocked, ep, hExam)
+	formalExamObj := buildFormalExamPulseDTO(snap.FormalEp, snap.FormalHExam, snap.FormalSeed, snap.ActiveExamLck, snap.Epoch, snap.HExam)
 
 	return SynapsePulse{
 		Schema:        "noegesis/synapse-pulse/v1",
@@ -513,10 +443,7 @@ func (n *DevnetNode) StartSynapseRelay(relayURL, bearerToken string, interval ti
 	go func() {
 		defer n.bftWG.Done()
 		push()
-		var lastH uint64
-		n.mu.RLock()
-		lastH = n.Chain.Height()
-		n.mu.RUnlock()
+		lastH := n.ChainHeight()
 		lastPush := time.Now()
 
 		ticker := time.NewTicker(2 * time.Second)
@@ -526,9 +453,7 @@ func (n *DevnetNode) StartSynapseRelay(relayURL, bearerToken string, interval ti
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				n.mu.RLock()
-				h := n.Chain.Height()
-				n.mu.RUnlock()
+				h := n.ChainHeight()
 				if h != lastH || time.Since(lastPush) >= interval {
 					lastH = h
 					lastPush = time.Now()

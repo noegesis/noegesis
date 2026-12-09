@@ -84,22 +84,105 @@ func (c *Chain) BlockAt(height uint64) (*Block, bool) {
 	return c.blocks[height].Clone(), true
 }
 
+// DefaultMaxBlockRange is the standard upper bound on blocks returned by a
+// single BlockRange call so consensus lock holds stay O(1) in total chain length.
+const DefaultMaxBlockRange uint64 = 128
+
 // BlockRange returns deep copies of finalized blocks in the inclusive range [from, to],
-// clamped to the chain tip. O(to - from + 1) in the requested range and independent of
-// total chain length (Round-6 P0 #1).
-func (c *Chain) BlockRange(from, to uint64) []*Block {
+// clamped both to the chain tip and to at most maxBlocks entries (returning nil when
+// maxBlocks == 0). O(min(to - from + 1, maxBlocks)) and independent of total chain length.
+func (c *Chain) BlockRange(from, to, maxBlocks uint64) []*Block {
 	n := uint64(len(c.blocks))
-	if n == 0 || from > to || from >= n {
+	if n == 0 || maxBlocks == 0 || from > to || from >= n {
 		return nil
 	}
 	if to >= n {
 		to = n - 1
+	}
+	if to-from >= maxBlocks {
+		to = from + maxBlocks - 1
 	}
 	out := make([]*Block, 0, to-from+1)
 	for h := from; h <= to; h++ {
 		out = append(out, c.blocks[h].Clone())
 	}
 	return out
+}
+
+// TxLocation looks up a finalized transaction by ID in O(1) time using the
+// commit-maintained txID -> height index.
+func (c *Chain) TxLocation(id ncrypto.Hash) (TxLocation, bool) {
+	if c.txIndex == nil {
+		return TxLocation{}, false
+	}
+	loc, ok := c.txIndex[id]
+	return loc, ok
+}
+
+func (c *Chain) indexBlockTxs(blk *Block) {
+	if blk == nil || len(blk.Txs) == 0 {
+		return
+	}
+	blkHash := blk.Hash()
+	for txIdx, tx := range blk.Txs {
+		if tx == nil {
+			continue
+		}
+		c.txIndex[tx.ID()] = TxLocation{
+			Height:    blk.Header.Height,
+			TxIndex:   txIdx,
+			BlockHash: blkHash,
+			Epoch:     blk.Header.Epoch,
+			Type:      tx.Type,
+			Sender:    tx.Sender,
+			Nonce:     tx.Nonce,
+		}
+	}
+}
+
+// BalancesSnapshot returns a deep copy of all non-zero liquid account balances.
+func (c *Chain) BalancesSnapshot() map[ncrypto.Address]uint64 {
+	return c.ledger.BalancesSnapshot()
+}
+
+// LockedBondsSnapshot returns a deep copy of all non-zero escrowed bond balances.
+func (c *Chain) LockedBondsSnapshot() map[ncrypto.Address]uint64 {
+	return c.ledger.LockedBondsSnapshot()
+}
+
+// NoncesSnapshot returns a deep copy of all non-zero account nonces.
+func (c *Chain) NoncesSnapshot() map[ncrypto.Address]uint64 {
+	out := make(map[ncrypto.Address]uint64, len(c.nonces))
+	for _, a := range ncrypto.SortedAddressKeys(c.nonces) {
+		if v := c.nonces[a]; v > 0 {
+			out[a] = v
+		}
+	}
+	return out
+}
+
+// ValidatorStakesSnapshot returns a deep copy of all active on-chain validator stakes.
+func (c *Chain) ValidatorStakesSnapshot() map[ncrypto.Address]uint64 {
+	out := make(map[ncrypto.Address]uint64, len(c.validatorStakes))
+	for _, a := range ncrypto.SortedAddressKeys(c.validatorStakes) {
+		if v := c.validatorStakes[a]; v > 0 {
+			out[a] = v
+		}
+	}
+	return out
+}
+
+// EpochHistoryLen returns the number of finalized epochs without cloning summaries.
+func (c *Chain) EpochHistoryLen() int {
+	return len(c.epochHistory)
+}
+
+// EpochSummaryAt returns a deep copy of the finalized epoch summary at index idx.
+func (c *Chain) EpochSummaryAt(idx int) (*protocol.EpochSummary, bool) {
+	if idx < 0 || idx >= len(c.epochHistory) {
+		return nil, false
+	}
+	return c.epochHistory[idx].Clone(), true
 }
 
 // BlocksSnapshot returns a deep copy of all finalized blocks.
