@@ -130,7 +130,8 @@ type DevnetNode struct {
 	RealityFeeds map[string]string
 
 	// Content-addressed tensor store with cross-gen dedup, Merkle DAS & epoch GC
-	Store *storage.CASStore
+	// (unexported to uphold Consensus Invariant #5 — external packages cannot mutate CASStore).
+	store *storage.CASStore
 
 	// Optional crash-safe disk WAL (<DataDir>/blocks.log + brains/*.noe) and P2P peer
 	Disk           *DiskStore
@@ -435,7 +436,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		return nil, err
 	}
 	node.Chain = chain
-	node.Store = cas
+	node.store = cas
 
 	// Load optional local BFT validator signing key BEFORE WAL replay
 	if cfg.ValidatorKeyFile != "" {
@@ -904,7 +905,7 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 			peer.MarkSeen(blk.Hash())
 			peer.BroadcastBlock(blk, nil)
 		}
-		produced = append(produced, blk)
+		produced = append(produced, blk.Clone())
 	}
 	return produced, nil
 }

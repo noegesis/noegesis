@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -744,6 +745,144 @@ func TestP0_6_MutatingChainGetterReturnsDoesNotMutateChainState(t *testing.T) {
 	}
 	if err := dn.Chain.VerifyChain(); err != nil {
 		t.Fatalf("VerifyChain failed after getter mutations: %v", err)
+	}
+
+	// Round-5 #9 extended write-aliasing coverage:
+	// 1. DevnetNode MUST NOT export a mutable Store field (unexported `store`).
+	if f, ok := reflect.TypeOf(DevnetNode{}).FieldByName("Store"); ok && f.IsExported() {
+		t.Fatalf("DevnetNode.Store must be unexported (Consensus Invariant #5)")
+	}
+
+	// 2. ProduceBlocks through an entire epoch + H_exam+1 so FullExam, CanaryExam,
+	//    EpochHistory, and ProduceBlocks return values are all populated.
+	produced, err := dn.ProduceBlocks(16)
+	if err != nil {
+		t.Fatalf("ProduceBlocks(16): %v", err)
+	}
+	if len(produced) != 16 {
+		t.Fatalf("expected 16 produced blocks, got %d", len(produced))
+	}
+	rootAfter16 := dn.Chain.ComputeStateRoot()
+	tipHashAfter16 := dn.Chain.Tip().Hash()
+	epHistBefore := dn.Chain.EpochHistorySnapshot()
+	if len(epHistBefore) < 1 {
+		t.Fatalf("expected >= 1 finalized epoch in EpochHistorySnapshot after 16 blocks")
+	}
+	ep0BurnBefore := epHistBefore[0].TotalBurnedInEpoch
+	ep0BaseBefore := epHistBefore[0].BaselineAfterName
+	fullExamBefore := dn.Chain.ActiveEpochFullExam()
+	if fullExamBefore == nil || len(fullExamBefore.Tokens) == 0 {
+		t.Fatalf("expected non-empty ActiveEpochFullExam at height 16 (Epoch 2 after H_exam+1)")
+	}
+	fullExamHashBefore := fullExamBefore.Hash()
+	canaryExamBefore := dn.Chain.ActiveEpochCanaryExam()
+	if canaryExamBefore == nil || len(canaryExamBefore.Tokens) == 0 {
+		t.Fatalf("expected non-empty ActiveEpochCanaryExam at height 16")
+	}
+	canaryExamHashBefore := canaryExamBefore.Hash()
+
+	// Mutate ProduceBlocks returned slice & blocks aggressively
+	for i := range produced {
+		produced[i].Header.Height = 99999
+		produced[i].Header.StateRoot[0] ^= 0xFF
+		if len(produced[i].ProposerSig) > 0 {
+			produced[i].ProposerSig[0] ^= 0xFF
+		}
+		if len(produced[i].Txs) > 0 {
+			produced[i].Txs[0].Amount = 0
+		}
+		produced[i] = nil
+	}
+	// Mutate EpochHistorySnapshot & EpochSummaryAt
+	epHistMut := dn.Chain.EpochHistorySnapshot()
+	epHistMut[0].TotalBurnedInEpoch = 999_999_999
+	epHistMut[0].BaselineAfterName = "CORRUPTED"
+	epHistMut[0] = nil
+	if s0, ok := dn.Chain.EpochSummaryAt(0); ok && s0 != nil {
+		s0.TotalBurnedInEpoch = 888_888_888
+		s0.BaselineAfterName = "CORRUPTED2"
+	}
+	// Mutate ActiveEpochFullExam & ActiveEpochCanaryExam
+	fullMut := dn.Chain.ActiveEpochFullExam()
+	fullMut.Name = "CORRUPTED"
+	fullMut.Tokens[0] ^= 0xFF
+	canaryMut := dn.Chain.ActiveEpochCanaryExam()
+	canaryMut.Name = "CORRUPTED"
+	canaryMut.Tokens[0] ^= 0xFF
+
+	// Verify live chain state is completely unaffected
+	if got := dn.Chain.ComputeStateRoot(); got != rootAfter16 {
+		t.Fatalf("StateRoot mutated after ProduceBlocks/EpochHistory/Exam mutations")
+	}
+	if got := dn.Chain.Tip().Hash(); got != tipHashAfter16 {
+		t.Fatalf("Tip block hash mutated after ProduceBlocks return mutation")
+	}
+	epHistAfter := dn.Chain.EpochHistorySnapshot()
+	if epHistAfter[0].TotalBurnedInEpoch != ep0BurnBefore || epHistAfter[0].BaselineAfterName != ep0BaseBefore {
+		t.Fatalf("EpochHistory mutated via getter return value")
+	}
+	if got := dn.Chain.ActiveEpochFullExam().Hash(); got != fullExamHashBefore {
+		t.Fatalf("ActiveEpochFullExam mutated via getter return value")
+	}
+	if got := dn.Chain.ActiveEpochCanaryExam().Hash(); got != canaryExamHashBefore {
+		t.Fatalf("ActiveEpochCanaryExam mutated via getter return value")
+	}
+	if err := dn.Chain.VerifyChain(); err != nil {
+		t.Fatalf("VerifyChain failed after ProduceBlocks/EpochHistory/Exam mutations: %v", err)
+	}
+
+	// 3. ApplyBlock clones input before storing: mutating caller's *Block after ApplyBlock
+	//    must NOT corrupt the follower chain.
+	follower, err := NewDevnetNodeWithConfig(Config{
+		Network:                NetworkDevnet,
+		DataDir:                t.TempDir(),
+		ValidatorSeed:          "p06-getter-val",
+		BFTCommitteeSeeds:      []string{"p06-getter-val"},
+		InitValidatorSignState: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer follower.Close()
+	blk1, ok := dn.Chain.BlockAt(1)
+	if !ok {
+		t.Fatal("BlockAt(1) missing")
+	}
+	blk1OrigHash := blk1.Hash()
+	if err := follower.Chain.ApplyBlock(blk1); err != nil {
+		t.Fatalf("follower ApplyBlock(1): %v", err)
+	}
+	blk1.Header.Height = 77777
+	blk1.Header.StateRoot[0] ^= 0xFF
+	if len(blk1.ProposerSig) > 0 {
+		blk1.ProposerSig[0] ^= 0xFF
+	}
+	if got := follower.Chain.Tip().Hash(); got != blk1OrigHash {
+		t.Fatalf("ApplyBlock stored caller's mutable pointer: tip hash=%s want=%s", got.Short(), blk1OrigHash.Short())
+	}
+	if err := follower.Chain.VerifyChain(); err != nil {
+		t.Fatalf("follower VerifyChain failed after mutating ApplyBlock input: %v", err)
+	}
+
+	// 4. EnableBFT MUST be rejected once Height() > 0.
+	attackerKP, err := ValidatorKeyFromSeed("p06-attacker-val")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attackerVS, err := ledger.NewValidatorSet([]ledger.Validator{{
+		Address:     attackerKP.Address,
+		PubKey:      attackerKP.PublicKeyBytes(),
+		VotingPower: 100 * protocol.NoetsPerNOE,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valHashBeforeEnable := follower.Chain.Validators().Hash()
+	if err := follower.Chain.EnableBFT(attackerVS); err == nil {
+		t.Fatalf("EnableBFT succeeded at height %d (> 0); must return error", follower.Chain.Height())
+	}
+	if got := follower.Chain.Validators().Hash(); got != valHashBeforeEnable {
+		t.Fatalf("rejected EnableBFT at height > 0 mutated live Validators")
 	}
 }
 

@@ -693,9 +693,9 @@ func (n *DevnetNode) publishSnapshotLocked() {
 	}
 	var storeChunks int
 	var storeBytes uint64
-	if n.Store != nil {
-		storeChunks = n.Store.ChunkCount()
-		storeBytes = n.Store.TotalBytes()
+	if n.store != nil {
+		storeChunks = n.store.ChunkCount()
+		storeBytes = n.store.TotalBytes()
 	}
 
 	// Bounded recent tx status cache (maxTrackedTxStatuses = 1024, recent = 50)
