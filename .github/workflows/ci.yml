@@ -133,6 +133,19 @@ jobs:
         if: "!matrix.is_windows"
         run: make gates
 
+      - name: Verify CHANGELOG.md protocol alignment and PR Unreleased gate
+        if: matrix.slug == 'linux-amd64'
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --no-tags --unshallow
+            fi
+            git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+            bash scripts/ci/check_changelog.sh --base "${{ github.event.pull_request.base.sha }}"
+          else
+            bash scripts/ci/check_changelog.sh
+          fi
+
       - name: Verify AST consensus invariants, §5 status table & GLOSSARY.md terminology (Windows)
         if: matrix.is_windows
         shell: bash

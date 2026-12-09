@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fmt-check zero-deps vet gates test-race cross-lang cross-build
+.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fmt-check zero-deps vet gates changelog-check test-race cross-lang cross-build
 
 GOTESTFLAGS    ?=
 EXPECTED_GATES ?= 4
@@ -43,7 +43,7 @@ clean:
 	fi
 
 # Core local CI entrypoint (no Docker required; shared with .github/workflows/ci.yml & release.yml).
-ci: zero-deps fmt-check vet gates test-race cross-lang cross-build
+ci: zero-deps fmt-check vet gates changelog-check test-race cross-lang cross-build
 
 # Full CI parity with .github/workflows/ci.yml (linux/amd64): core CI + Quick Start E2E + Docker Compose clusters.
 ci-full: ci e2e docker-e2e
@@ -76,6 +76,9 @@ gates:
 		exit 1; \
 	fi; \
 	echo "make gates verified $$passed/$(EXPECTED_GATES) mandatory gate tests."
+
+changelog-check:
+	./scripts/ci/check_changelog.sh
 
 test-race:
 	go test $(GOTESTFLAGS) -race -count=1 ./...
