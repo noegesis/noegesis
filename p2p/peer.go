@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -36,10 +37,13 @@ const (
 	DefaultWriteTimeout          = 15 * time.Second
 	DefaultMaxSeenBlocks         = 16384
 	DefaultMaxSeenTxs            = 65536
+	DefaultMaxRejectedTxs        = 16384
 	DefaultBanThreshold          = 100
 	DefaultBanDuration           = 10 * time.Minute
 	DefaultGetBlocksBurst        = 8
 	DefaultGetBlocksRefillPerSec = 4
+	DefaultTxBurst               = 128
+	DefaultTxRefillPerSec        = 64
 )
 
 // boundedHashSet is an O(1) lookup, O(1) FIFO-evicting bounded hash set that
@@ -86,23 +90,126 @@ func (s *boundedHashSet) Len() int {
 	return len(s.items)
 }
 
+type rejectedTxItem struct {
+	hash     ncrypto.Hash
+	atHeight uint64 // ^uint64(0) for permanent objective invalidity, else chain height
+}
+
+// rejectedTxLRU is a bounded O(1) LRU cache deduplicating recently rejected
+// MsgTx payloads so repeated spam does not re-run ML-DSA-65 verification.
+// Objectively invalid txs are cached permanently (until LRU eviction); state-
+// raced txs expire automatically as soon as the chain height advances.
+type rejectedTxLRU struct {
+	limit int
+	ll    *list.List
+	items map[ncrypto.Hash]*list.Element
+}
+
+func newRejectedTxLRU(limit int) *rejectedTxLRU {
+	if limit <= 0 {
+		limit = DefaultMaxRejectedTxs
+	}
+	return &rejectedTxLRU{
+		limit: limit,
+		ll:    list.New(),
+		items: make(map[ncrypto.Hash]*list.Element),
+	}
+}
+
+func (c *rejectedTxLRU) IsRejected(h ncrypto.Hash, curHeight uint64) (rejected bool, objective bool) {
+	el, ok := c.items[h]
+	if !ok {
+		return false, false
+	}
+	it := el.Value.(*rejectedTxItem)
+	if it.atHeight == ^uint64(0) {
+		c.ll.MoveToFront(el)
+		return true, true
+	}
+	if it.atHeight == curHeight {
+		c.ll.MoveToFront(el)
+		return true, false
+	}
+	c.ll.Remove(el)
+	delete(c.items, h)
+	return false, false
+}
+
+func (c *rejectedTxLRU) Add(h ncrypto.Hash, curHeight uint64, objective bool) {
+	atH := curHeight
+	if objective {
+		atH = ^uint64(0)
+	}
+	if el, ok := c.items[h]; ok {
+		it := el.Value.(*rejectedTxItem)
+		if it.atHeight != ^uint64(0) {
+			it.atHeight = atH
+		}
+		c.ll.MoveToFront(el)
+		return
+	}
+	el := c.ll.PushFront(&rejectedTxItem{hash: h, atHeight: atH})
+	c.items[h] = el
+	if c.ll.Len() > c.limit {
+		back := c.ll.Back()
+		if back != nil {
+			old := back.Value.(*rejectedTxItem)
+			delete(c.items, old.hash)
+			c.ll.Remove(back)
+		}
+	}
+}
+
 type peerConn struct {
-	conn         net.Conn
-	wmu          sync.Mutex
-	inbound      bool
-	remoteIP     string
-	helloSeen    bool
-	remoteID     string
-	remoteNetID  string
-	remoteProto  uint32
-	remoteMin    uint32
-	remoteClient string
-	remoteListen string
-	remoteHeight uint64
+	conn          net.Conn
+	wmu           sync.Mutex
+	inbound       bool
+	remoteIP      string
+	helloSeen     bool
+	remoteID      string
+	remoteNetID   string
+	remoteProto   uint32
+	remoteMin     uint32
+	remoteClient  string
+	remoteListen  string
+	remoteHeight  uint64
 	score         int
 	gbTokensMilli int64
 	gbLastRefill  time.Time
+	txTokensMilli int64
+	txLastRefill  time.Time
 	writeTimeout  time.Duration
+}
+
+func (pc *peerConn) allowTx(now time.Time, burst, refillPerSec int) bool {
+	if burst <= 0 {
+		burst = DefaultTxBurst
+	}
+	if refillPerSec <= 0 {
+		refillPerSec = DefaultTxRefillPerSec
+	}
+	const tokenScale = 1000
+	maxTokens := int64(burst) * tokenScale
+	if pc.txLastRefill.IsZero() {
+		pc.txTokensMilli = maxTokens
+		pc.txLastRefill = now
+	} else {
+		elapsedMs := now.Sub(pc.txLastRefill).Milliseconds()
+		if elapsedMs > 0 {
+			add := elapsedMs * int64(refillPerSec)
+			if add > maxTokens-pc.txTokensMilli {
+				pc.txTokensMilli = maxTokens
+			} else {
+				pc.txTokensMilli += add
+			}
+			pc.txLastRefill = now
+		}
+	}
+	if pc.txTokensMilli < tokenScale {
+		return false
+	}
+	pc.txTokensMilli -= tokenScale
+	return true
 }
 
 func (pc *peerConn) allowGetBlocks(now time.Time) bool {
@@ -170,6 +277,7 @@ func isObjectiveInvalidTxError(err error) bool {
 		errors.Is(err, ledger.ErrInvalidTxPayload) ||
 		errors.Is(err, ledger.ErrInvalidEvidence) ||
 		errors.Is(err, ncrypto.ErrAddressMismatch) ||
+		errors.Is(err, ncrypto.ErrInvalidPublicKey) ||
 		errors.Is(err, ncrypto.ErrInvalidSignature)
 }
 
@@ -252,10 +360,13 @@ type PeerNode struct {
 	DisableAutoTimers  bool // Test-only opt-out to drive OnTimeout* deterministically
 
 	seenMu   sync.Mutex
-	seen     *boundedHashSet
-	seenTxMu sync.Mutex
-	seenTx   *boundedHashSet
-	rejected int
+	seen       *boundedHashSet
+	seenTxMu   sync.Mutex
+	seenTx     *boundedHashSet
+	rejectedTx *rejectedTxLRU
+	TxBurst        int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
+	TxRefillPerSec int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
+	rejected   int
 	examMu                 sync.RWMutex
 	examBundles            map[uint64]*miner.RealityBundle
 	examCandidates         map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
@@ -302,6 +413,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		dialingAddrs:      make(map[string]bool),
 		seen:              seen,
 		seenTx:            newBoundedHashSet(DefaultMaxSeenTxs),
+		rejectedTx:        newRejectedTxLRU(DefaultMaxRejectedTxs),
 		examBundles:       make(map[uint64]*miner.RealityBundle),
 		examCandidates:    make(map[ncrypto.Hash]*miner.RealityBundle),
 		bft:               newBFTState(),
@@ -1503,6 +1615,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.handleBFTVote(pc, MsgPrecommit, payload)
 
 		case MsgTx:
+			if !pc.allowTx(time.Now(), p.TxBurst, p.TxRefillPerSec) {
+				continue
+			}
 			var tm TxMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&tm); err != nil || tm.Tx == nil {
 				if p.penalizePeer(pc, 20) {
@@ -1518,12 +1633,27 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 			txID := tx.ID()
-			// P0 #4: Check read-only seenTx first; ONLY mark seen AFTER SubmitTx succeeds
-			// so rejected/raced txs cannot poison the dedup cache before valid admission.
+			p.chainMu.RLock()
+			curHCheck := p.Chain.Height()
+			p.chainMu.RUnlock()
+			// P0 #4: Check read-only seenTx and rejectedTx LRU BEFORE invoking SubmitTx/ML-DSA verify;
+			// ONLY mark seenTx AFTER SubmitTx succeeds so state-raced txs stay retryable on next height.
 			p.seenTxMu.Lock()
 			already := p.seenTx.Has(txID)
+			wasRej, wasObj := false, false
+			if !already && p.rejectedTx != nil {
+				wasRej, wasObj = p.rejectedTx.IsRejected(txID, curHCheck)
+			}
 			p.seenTxMu.Unlock()
 			if already {
+				continue
+			}
+			if wasRej {
+				if wasObj {
+					if p.penalizePeer(pc, 20) {
+						return
+					}
+				}
 				continue
 			}
 			p.chainMu.Lock()
@@ -1532,6 +1662,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			curEp := p.Chain.ActiveEpochNumber()
 			p.chainMu.Unlock()
 			if err != nil {
+				objInvalid := isObjectiveInvalidTxError(err)
+				p.seenTxMu.Lock()
+				if p.rejectedTx != nil {
+					p.rejectedTx.Add(txID, curH, objInvalid)
+				}
+				p.seenTxMu.Unlock()
 				if cb := p.OnTxDropped; cb != nil {
 					cb([]ledger.TxRejection{{
 						TxID:   txID,
@@ -1545,7 +1681,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 				// P0 #4: Penalize peer ONLY on objective cryptographic/structural invalidity,
 				// never on state/nonce/window/balance/fee/mempool-capacity races!
-				if isObjectiveInvalidTxError(err) {
+				if objInvalid {
 					if p.penalizePeer(pc, 20) {
 						return
 					}

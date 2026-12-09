@@ -59,11 +59,7 @@ type Chain struct {
 	ledger                  *protocol.Ledger
 	nonces                  map[ncrypto.Address]uint64
 	blocks                  []*Block
-	mempool                 []*Tx                           // Synchronized read view of pendingMempool + queuedMempool
-	pendingMempool          []*Tx                           // Executable (contiguous-nonce) mempool queue
-	queuedMempool           []*Tx                           // Non-executable (future-nonce) mempool queue with height TTL
-	mempoolQueuedAt         map[ncrypto.Hash]uint64         // Chain height at which each queued tx entered queuedMempool
-	mempoolIDs              map[ncrypto.Hash]struct{}       // O(1) mempool dedup index
+	mp                      *mempoolIndex                   // Incremental O(1)/O(log S) pending+queued mempool index
 	MaxMempoolSize          int                             // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
 	MaxQueuedMempoolSize    int                             // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
 	MaxMempoolPerSender     int                             // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
@@ -146,8 +142,7 @@ func NewChainWithCommittee(
 		freeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
 		ledger:                  led,
 		nonces:                  make(map[ncrypto.Address]uint64),
-		mempoolQueuedAt:         make(map[ncrypto.Hash]uint64),
-		mempoolIDs:              make(map[ncrypto.Hash]struct{}),
+		mp:                      newMempoolIndex(),
 		activeEpoch:             ep1,
 		bootstrapDifficultyBits: DefaultBootstrapDifficultyBits,
 		genesisBalances:         genBalancesCopy,
@@ -875,11 +870,7 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.ledger = dry.ledger
 	c.nonces = dry.nonces
 	c.blocks = dry.blocks
-	c.mempool = dry.mempool
-	c.pendingMempool = dry.pendingMempool
-	c.queuedMempool = dry.queuedMempool
-	c.mempoolQueuedAt = dry.mempoolQueuedAt
-	c.mempoolIDs = dry.mempoolIDs
+	c.mp = dry.mp
 	c.LastDroppedTxs = dry.LastDroppedTxs
 	c.activeEpoch = dry.activeEpoch
 	c.epochHistory = dry.epochHistory
@@ -915,19 +906,6 @@ func (c *Chain) CloneForProposal() *Chain {
 		clonedFreeSlotBans[k] = v
 	}
 	clonedUnbonding := append([]UnbondingEntry(nil), c.unbondingQueue...)
-	clonedPending := append([]*Tx(nil), c.pendingMempool...)
-	clonedQueued := append([]*Tx(nil), c.queuedMempool...)
-	clonedQueuedAt := make(map[ncrypto.Hash]uint64, len(c.mempoolQueuedAt))
-	for k, v := range c.mempoolQueuedAt {
-		clonedQueuedAt[k] = v
-	}
-	clonedMempool := make([]*Tx, 0, len(clonedPending)+len(clonedQueued))
-	clonedMempool = append(clonedMempool, clonedPending...)
-	clonedMempool = append(clonedMempool, clonedQueued...)
-	clonedMemIDs := make(map[ncrypto.Hash]struct{}, len(clonedMempool))
-	for _, tx := range clonedMempool {
-		clonedMemIDs[tx.ID()] = struct{}{}
-	}
 	var dryStore *storage.CASStore
 	if c.daStore != nil {
 		dryStore = c.daStore.NewOverlay()
@@ -953,11 +931,7 @@ func (c *Chain) CloneForProposal() *Chain {
 		ledger:                  clonedLed,
 		nonces:                  clonedNonces,
 		blocks:                  append([]*Block(nil), c.blocks...),
-		mempool:                 clonedMempool,
-		pendingMempool:          clonedPending,
-		queuedMempool:           clonedQueued,
-		mempoolQueuedAt:         clonedQueuedAt,
-		mempoolIDs:              clonedMemIDs,
+		mp:                      c.mp.clone(),
 		MaxMempoolSize:          c.MaxMempoolSize,
 		MaxQueuedMempoolSize:    c.MaxQueuedMempoolSize,
 		MaxMempoolPerSender:     c.MaxMempoolPerSender,
@@ -1207,7 +1181,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 
 	c.blocks = append(c.blocks, blk)
 	c.LastDroppedTxs = nil
-	if len(c.pendingMempool) > 0 || len(c.queuedMempool) > 0 {
+	if c.MempoolCount() > 0 {
 		includedIDs := make(map[ncrypto.Hash]struct{}, len(blk.Txs))
 		for _, tx := range blk.Txs {
 			includedIDs[tx.ID()] = struct{}{}
@@ -1565,8 +1539,7 @@ func (c *Chain) VerifyChain() error {
 		ledger:                  led,
 		nonces:                  make(map[ncrypto.Address]uint64),
 		blocks:                  []*Block{c.blocks[0]},
-		mempoolQueuedAt:         make(map[ncrypto.Hash]uint64),
-		mempoolIDs:              make(map[ncrypto.Hash]struct{}),
+		mp:                      newMempoolIndex(),
 		activeEpoch:             ep1,
 		bootstrapDifficultyBits: c.bootstrapDifficultyBits,
 		genesisBalances:         c.genesisBalances,

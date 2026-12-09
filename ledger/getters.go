@@ -24,7 +24,12 @@ func (c *Chain) TotalProposerFees() uint64            { return c.totalProposerFe
 func (c *Chain) DAStore() *storage.CASStore           { return c.daStore }
 func (c *Chain) DASSamples() int                      { return c.daSamples }
 func (c *Chain) BootstrapDifficultyBits() uint8       { return c.bootstrapDifficultyBits }
-func (c *Chain) MempoolCount() int                    { return len(c.mempool) }
+func (c *Chain) MempoolCount() int {
+	if c.mp == nil {
+		return 0
+	}
+	return c.mp.pendingCount + c.mp.queuedCount
+}
 func (c *Chain) BlockCount() int                      { return len(c.blocks) }
 func (c *Chain) CheckConservation() error             { return c.ledger.CheckConservation() }
 func (c *Chain) CirculatingSupply() uint64            { return c.ledger.CirculatingSupply() }
@@ -69,9 +74,10 @@ func (c *Chain) BlocksSnapshot() []*Block {
 
 // MempoolSnapshot returns a shallow copy of the current mempool view.
 func (c *Chain) MempoolSnapshot() []*Tx {
-	out := make([]*Tx, len(c.mempool))
-	copy(out, c.mempool)
-	return out
+	if c.mp == nil {
+		return nil
+	}
+	return c.mp.snapshotTxs()
 }
 
 // EpochHistorySnapshot returns a shallow copy of finalized epoch summaries.

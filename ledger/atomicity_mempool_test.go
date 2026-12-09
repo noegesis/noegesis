@@ -163,8 +163,8 @@ func TestNewbiePoC_OutOfOrderNonceDropped(t *testing.T) {
 	if len(blk1.Txs) != 0 {
 		t.Fatalf("block 1 should have 0 txs while waiting for nonce=0, got %d", len(blk1.Txs))
 	}
-	if len(chain.mempool) != 1 || chain.mempool[0].ID() != tx1.ID() {
-		t.Fatalf("expected future nonce=1 to remain in mempool, got %d txs", len(chain.mempool))
+	if mp := chain.MempoolSnapshot(); len(mp) != 1 || mp[0].ID() != tx1.ID() {
+		t.Fatalf("expected future nonce=1 to remain in mempool, got %d txs", len(mp))
 	}
 
 	// Now nonce=0 arrives after nonce=1; Block #2 MUST sort and include BOTH tx0 then tx1!
@@ -181,8 +181,8 @@ func TestNewbiePoC_OutOfOrderNonceDropped(t *testing.T) {
 	if chain.nonces[alice.Address] != 2 || chain.BalanceOf(bob.Address) != 3*protocol.NoetsPerNOE {
 		t.Fatalf("unexpected post-block state: nonce=%d bob=%d", chain.nonces[alice.Address], chain.BalanceOf(bob.Address))
 	}
-	if len(chain.mempool) != 0 {
-		t.Fatalf("expected empty mempool after both txs included, got %d", len(chain.mempool))
+	if chain.MempoolCount() != 0 {
+		t.Fatalf("expected empty mempool after both txs included, got %d", chain.MempoolCount())
 	}
 }
 
@@ -295,8 +295,8 @@ func TestMempoolBoundsDedupAndIngressValidation(t *testing.T) {
 	if err := chain.SubmitTx(a0); err != nil {
 		t.Fatalf("duplicate tx should be idempotent: %v", err)
 	}
-	if len(chain.mempool) != 1 {
-		t.Fatalf("expected 1 tx after dedup, got %d", len(chain.mempool))
+	if chain.MempoolCount() != 1 {
+		t.Fatalf("expected 1 tx after dedup, got %d", chain.MempoolCount())
 	}
 
 	// 4. Per-sender cap enforced (max 2 for alice)

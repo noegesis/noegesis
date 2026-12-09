@@ -3,6 +3,7 @@ package p2p
 import (
 	"bytes"
 	"encoding/gob"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -263,4 +264,139 @@ func TestP0_4IPv6Slash64Aggregation(t *testing.T) {
 	if v4 != "198.51.100.7" || v4Mapped != v4 {
 		t.Fatalf("IPv4 and IPv4-mapped IPv6 must normalize identically: v4=%q mapped=%q", v4, v4Mapped)
 	}
+}
+
+// TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty verifies the P2P-side
+// P0 #4 requirements:
+//  1. Rejected MsgTx payloads are cached in a bounded LRU so duplicates are
+//     deduplicated without re-running SubmitTx.
+//  2. Per-peer MsgTx token bucket rate-limits floods above TxBurst/TxRefillPerSec.
+//  3. ncrypto.ErrInvalidPublicKey is treated as objective invalidity and
+//     penalizes/bans the sender peer.
+func TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty(t *testing.T) {
+	proposer := p2pSecKey(t, "p04-lru-prop")
+	alice := p2pSecKey(t, "p04-lru-alice")
+	bob := p2pSecKey(t, "p04-lru-bob")
+
+	ch, err := ledger.NewChain(
+		ledger.DefaultTestnetSchedule(),
+		protocol.DefaultEdgePolicy(),
+		proposer,
+		map[ncrypto.Address]uint64{
+			alice.Address: 100 * protocol.NoetsPerNOE,
+		},
+		testfixtures.NewGenesisUniformBrain(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Direct unit check: ErrInvalidPublicKey is objective invalidity.
+	if !isObjectiveInvalidTxError(ncrypto.ErrInvalidPublicKey) {
+		t.Fatal("ncrypto.ErrInvalidPublicKey must be classified as objective invalidity")
+	}
+
+	node := NewPeerNode("p04-lru-target", ch)
+	node.TxBurst = 3
+	node.TxRefillPerSec = 1 // 1/s refill: 6 back-to-back txs in <10ms exceed burst=3
+	node.BanThreshold = 40      // ban after 2 objective penalties of 20
+	if err := node.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	// 2. Per-peer MsgTx rate limiting: send 6 distinct valid txs with burst=3.
+	connRL, err := net.DialTimeout("tcp", node.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connRL.Close()
+	if err := completeClientHello(connRL, "p04-burst-peer"); err != nil {
+		t.Fatal(err)
+	}
+	for n := uint64(0); n < 6; n++ {
+		tx, err := ledger.NewTransferTx(alice, bob.Address, 1_000, ledger.DefaultMinMempoolFeeNoets, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtx, err := toWireTx(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFrame(connRL, MsgTx, TxMsg{Tx: wtx}); err != nil {
+			t.Fatalf("write burst tx %d: %v", n, err)
+		}
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		node.chainMu.RLock()
+		defer node.chainMu.RUnlock()
+		return node.Chain.PendingMempoolCount() == 3
+	}, "first 3 txs admitted within burst")
+	time.Sleep(150 * time.Millisecond)
+	node.chainMu.RLock()
+	admitted := node.Chain.PendingMempoolCount()
+	node.chainMu.RUnlock()
+	if admitted != 3 {
+		t.Fatalf("MsgTx rate limiter failed: expected 3 admitted txs, got %d", admitted)
+	}
+
+	// 3. Rejected tx LRU dedup + ErrInvalidPublicKey penalty/ban.
+	node2 := NewPeerNode("p04-invpk-target", ch)
+	node2.BanThreshold = 40 // ban after 2 objective penalties of 20
+	if err := node2.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer node2.Close()
+
+	connBad, err := net.DialTimeout("tcp", node2.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connBad.Close()
+	if err := completeClientHello(connBad, "p04-invpk-peer"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Construct a tx with a truncated/invalid ML-DSA-65 public key whose Sender
+	// matches AddressFromPublicKey(SenderPubKey) so VerifyTx reaches ncrypto.Verify
+	// and specifically returns ncrypto.ErrInvalidPublicKey.
+	badTx1, err := ledger.NewTransferTx(alice, bob.Address, 1_000, ledger.DefaultMinMempoolFeeNoets, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badTx1.SenderPubKey = []byte{0xde, 0xad, 0xbe, 0xef} // invalid length -> ErrInvalidPublicKey
+	badTx1.Sender = ncrypto.AddressFromPublicKey(badTx1.SenderPubKey)
+	if err := ledger.VerifyTx(badTx1); !errors.Is(err, ncrypto.ErrInvalidPublicKey) {
+		t.Fatalf("expected ErrInvalidPublicKey from badTx1, got %v", err)
+	}
+	wBad1, err := toWireTx(badTx1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(connBad, MsgTx, TxMsg{Tx: wBad1}); err != nil {
+		t.Fatal(err)
+	}
+	// Verify badTx1 is cached in rejectedTxLRU as permanent objective invalidity!
+	waitExamCond(t, 2*time.Second, func() bool {
+		node2.seenTxMu.Lock()
+		defer node2.seenTxMu.Unlock()
+		rej, obj := node2.rejectedTx.IsRejected(badTx1.ID(), 999999)
+		return rej && obj
+	}, "badTx1 cached permanently in rejectedTxLRU")
+
+	// Send a second distinct invalid-pubkey tx to cross BanThreshold=40 and ban the peer.
+	badTx2, err := ledger.NewTransferTx(alice, bob.Address, 1_000, ledger.DefaultMinMempoolFeeNoets, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badTx2.SenderPubKey = []byte{0xba, 0xad, 0xf0, 0x0d}
+	badTx2.Sender = ncrypto.AddressFromPublicKey(badTx2.SenderPubKey)
+	wBad2, err := toWireTx(badTx2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writeFrame(connBad, MsgTx, TxMsg{Tx: wBad2})
+	waitExamCond(t, 2*time.Second, func() bool {
+		return node2.BannedCount() >= 1
+	}, "peer sending ErrInvalidPublicKey txs gets penalized and banned")
 }
