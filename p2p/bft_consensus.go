@@ -268,33 +268,17 @@ func (p *PeerNode) submitAndBroadcastEquivocation(ev *ledger.EquivocationEvidenc
 	if ev == nil {
 		return
 	}
-	p.bftMu.Lock()
-	reporter := p.bft.validatorKey
-	p.bftMu.Unlock()
-	if reporter == nil || reporter.Address == ev.VoteA.ValidatorAddr {
-		return
-	}
-
+	// Round-6 P0 #2 (CometBFT independent EvidencePool): admit directly into the
+	// chain's verified evidence pool with NO sender, NO nonce, and NO fee so
+	// evidence persists across blocks/rounds until included or expired, and
+	// zero-balance Sybil accounts cannot block or front-run inclusion.
 	p.chainMu.Lock()
-	nonce := p.Chain.NextNonce(reporter.Address)
-	// Account for any already-pending txs from the reporter in the mempool.
-	for _, mtx := range p.Chain.MempoolSnapshot() {
-		if mtx.Sender == reporter.Address && mtx.Nonce >= nonce {
-			nonce = mtx.Nonce + 1
-		}
-	}
-	tx, err := ledger.NewEquivocationEvidenceTx(reporter, ev, 0, nonce)
-	if err != nil {
-		p.chainMu.Unlock()
-		return
-	}
-	if err := p.Chain.SubmitTx(tx); err != nil {
-		p.chainMu.Unlock()
-		return
-	}
+	err := p.Chain.SubmitEvidence(ev)
 	p.chainMu.Unlock()
-
-	p.BroadcastTx(tx, nil)
+	if err != nil {
+		return
+	}
+	p.BroadcastEvidence(ev, nil)
 }
 
 func (p *PeerNode) stopBFTTimersLocked() {

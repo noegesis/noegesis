@@ -352,11 +352,15 @@ func (vs *ValidatorSet) ProposerForRound(_ uint64, round uint32, _ ncrypto.Hash)
 	return stepped.Validators[stepped.proposer]
 }
 
-// Hash computes the canonical SHA-256 commitment over the entire committee.
+// Hash computes the canonical CometBFT-style SHA-256 commitment over the entire
+// committee: (Address, PubKey, VotingPower) in canonical sorted Address order,
+// strictly EXCLUDING ProposerPriority (SPEC-003 §3.8 & §5.3, Round-6 P1 #6).
 func (vs *ValidatorSet) Hash() ncrypto.Hash {
-	buf := make([]byte, 0, len(vs.Validators)*40)
+	buf := make([]byte, 0, len(vs.Validators)*64)
 	for _, v := range vs.Validators {
 		buf = append(buf, v.Address[:]...)
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(v.PubKey)))
+		buf = append(buf, v.PubKey...)
 		buf = binary.BigEndian.AppendUint64(buf, v.VotingPower)
 	}
 	return ncrypto.DomainHash(DomainValSet, buf)

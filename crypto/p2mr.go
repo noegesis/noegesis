@@ -25,6 +25,11 @@ const (
 	DomainP2MRHash    = "noegesis/v0/p2mr-leaf-hash"
 	DomainP2MRHybrid  = "noegesis/v0/p2mr-leaf-hybrid"
 	ContextP2MR       = "noegesis/v0/sig/p2mr"
+
+	// P2MRWOTSTreeHeight is the canonical verifier-committed WOTS+ Merkle tree
+	// height (2^4 = 16 one-time slots; SPEC-003 §1.2). Verifiers MUST NEVER infer
+	// tree height from prover-supplied len(AuthPath.Siblings).
+	P2MRWOTSTreeHeight uint8 = 4
 )
 
 const (
@@ -54,6 +59,9 @@ type P2MRPolicy struct {
 	// lattice cryptanalysis breakthrough, leaving Leaf (b) (pure SHA-256) untouched
 	// so zero user funds are ever frozen.
 	LatticeTripwireTripped bool
+	// WOTSTreeHeight is the verifier-committed WOTS+ Merkle tree height (1..12).
+	// Zero defaults to the canonical P2MRWOTSTreeHeight constant (4).
+	WOTSTreeHeight uint8
 }
 
 func wotsChain(seed Hash, pubSeed Hash, leafIdx uint32, chainIdx uint32, startStep, steps int) Hash {
@@ -168,9 +176,14 @@ func (k *HashSigKeyPair) Sign(msg []byte) (*HashSignature, error) {
 	}, nil
 }
 
-// VerifyHashSignature verifies a pure-SHA-256 WOTS+ Merkle signature against hashRoot.
-func VerifyHashSignature(hashRoot Hash, msg []byte, sig *HashSignature) error {
+// VerifyHashSignature verifies a pure-SHA-256 WOTS+ Merkle signature against
+// hashRoot using the verifier-committed treeHeight (1..12; never inferred from
+// prover-supplied len(sig.AuthPath.Siblings), SPEC-003 §1.2).
+func VerifyHashSignature(hashRoot Hash, treeHeight uint8, msg []byte, sig *HashSignature) error {
 	if sig == nil || sig.AuthPath == nil {
+		return ErrInvalidHashSignature
+	}
+	if treeHeight == 0 || treeHeight > 12 {
 		return ErrInvalidHashSignature
 	}
 	digest := DomainHash(DomainWOTSMsg, sig.PubSeed[:], msg)
@@ -183,11 +196,7 @@ func VerifyHashSignature(hashRoot Hash, msg []byte, sig *HashSignature) error {
 		pkBuf = append(pkBuf, pk[:]...)
 	}
 	leafHash := DomainHash(DomainWOTSPubKey, sig.PubSeed[:], pkBuf)
-	treeH := len(sig.AuthPath.Siblings)
-	if treeH < 1 || treeH > 12 {
-		return ErrInvalidHashSignature
-	}
-	if !VerifyMerkleProofAt(hashRoot, leafHash, int(sig.LeafIndex), 1<<treeH, sig.AuthPath) {
+	if !VerifyMerkleProofAt(hashRoot, leafHash, int(sig.LeafIndex), 1<<treeHeight, sig.AuthPath) {
 		return ErrInvalidHashSignature
 	}
 	return nil
@@ -329,7 +338,11 @@ func VerifyP2MRSignature(accountAddr Address, msg []byte, sig *P2MRSignature, po
 		if !VerifyMerkleProofAt(root, leaf, 1, 3, sig.LeafProof) {
 			return ErrInvalidP2MRProof
 		}
-		return VerifyHashSignature(sig.HashRoot, msg, sig.HashSig)
+		treeH := policy.WOTSTreeHeight
+		if treeH == 0 {
+			treeH = P2MRWOTSTreeHeight
+		}
+		return VerifyHashSignature(sig.HashRoot, treeH, msg, sig.HashSig)
 
 	case P2MRLeafHybrid:
 		// Hybrid: BOTH ML-DSA-65 AND pure SHA-256 WOTS+ must verify!
@@ -340,7 +353,11 @@ func VerifyP2MRSignature(accountAddr Address, msg []byte, sig *P2MRSignature, po
 		if err := Verify(sig.LatticePub, ContextP2MR, msg, sig.LatticeSig); err != nil {
 			return err
 		}
-		return VerifyHashSignature(sig.HashRoot, msg, sig.HashSig)
+		treeH := policy.WOTSTreeHeight
+		if treeH == 0 {
+			treeH = P2MRWOTSTreeHeight
+		}
+		return VerifyHashSignature(sig.HashRoot, treeH, msg, sig.HashSig)
 
 	default:
 		return ErrUnknownP2MRLeaf

@@ -198,6 +198,7 @@ func TestA2AdversarialTamperedExamPayloadRejected(t *testing.T) {
 		Epoch:              1,
 		TimestampUnix:      1770000001,
 		TxRoot:             ComputeTxRoot(nil),
+		EvidenceHash:       ComputeEvidenceRoot(nil),
 		StateRoot:          fresh.ComputeStateRoot(),
 		BaselineArchHash:   baseline.ArchHash(),
 		BaselineWeightRoot: baseline.WeightRoot(),

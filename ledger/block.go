@@ -214,6 +214,7 @@ type BlockHeader struct {
 	TimestampUnix      int64
 	TxRoot             ncrypto.Hash
 	TxCount            uint32
+	EvidenceHash       ncrypto.Hash // ComputeEvidenceRoot(Block.Evidence) (Wire v9, SPEC-003 §5.3)
 	StateRoot          ncrypto.Hash
 	ValidatorsHash     ncrypto.Hash // Active committee V_H.Hash() (zero in non-BFT mode)
 	NextValidatorsHash ncrypto.Hash // Next-block committee V_{H+1}.Hash() (zero in non-BFT mode)
@@ -227,15 +228,16 @@ type BlockHeader struct {
 // Encode serializes the Wire v9 BlockHeader into its canonical byte
 // representation (SPEC-003 §5.3). ExamRoot (32 B) is appended when non-zero,
 // and Round (0xFF || be32(Round), 5 B) is appended when > 0, giving exact
-// canonical lengths 284, 289, 316, or 321 bytes.
+// canonical lengths 316, 321, 348, or 353 bytes.
 func (h BlockHeader) Encode() []byte {
-	buf := make([]byte, 0, 284+32+5)
+	buf := make([]byte, 0, 316+32+5)
 	buf = binary.BigEndian.AppendUint64(buf, h.Height)
 	buf = append(buf, h.PrevHash[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, h.Epoch)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(h.TimestampUnix))
 	buf = append(buf, h.TxRoot[:]...)
 	buf = binary.BigEndian.AppendUint32(buf, h.TxCount)
+	buf = append(buf, h.EvidenceHash[:]...)
 	buf = append(buf, h.StateRoot[:]...)
 	buf = append(buf, h.ValidatorsHash[:]...)
 	buf = append(buf, h.NextValidatorsHash[:]...)
@@ -255,8 +257,8 @@ func (h BlockHeader) Encode() []byte {
 // DecodeBlockHeader decodes and strictly validates a canonical Wire v9
 // BlockHeader byte slice produced by BlockHeader.Encode() (SPEC-003 §5.3).
 func DecodeBlockHeader(raw []byte) (BlockHeader, error) {
-	if len(raw) != 284 && len(raw) != 289 && len(raw) != 316 && len(raw) != 321 {
-		return BlockHeader{}, fmt.Errorf("%w: unexpected canonical BlockHeader length %d (expected 284/289/316/321)", ErrInvalidBlock, len(raw))
+	if len(raw) != 316 && len(raw) != 321 && len(raw) != 348 && len(raw) != 353 {
+		return BlockHeader{}, fmt.Errorf("%w: unexpected canonical BlockHeader length %d (expected 316/321/348/353)", ErrInvalidBlock, len(raw))
 	}
 	var hdr BlockHeader
 	hdr.Height = binary.BigEndian.Uint64(raw[0:8])
@@ -265,14 +267,15 @@ func DecodeBlockHeader(raw []byte) (BlockHeader, error) {
 	hdr.TimestampUnix = int64(binary.BigEndian.Uint64(raw[48:56]))
 	copy(hdr.TxRoot[:], raw[56:88])
 	hdr.TxCount = binary.BigEndian.Uint32(raw[88:92])
-	copy(hdr.StateRoot[:], raw[92:124])
-	copy(hdr.ValidatorsHash[:], raw[124:156])
-	copy(hdr.NextValidatorsHash[:], raw[156:188])
-	copy(hdr.BaselineArchHash[:], raw[188:220])
-	copy(hdr.BaselineWeightRoot[:], raw[220:252])
-	copy(hdr.Proposer[:], raw[252:284])
+	copy(hdr.EvidenceHash[:], raw[92:124])
+	copy(hdr.StateRoot[:], raw[124:156])
+	copy(hdr.ValidatorsHash[:], raw[156:188])
+	copy(hdr.NextValidatorsHash[:], raw[188:220])
+	copy(hdr.BaselineArchHash[:], raw[220:252])
+	copy(hdr.BaselineWeightRoot[:], raw[252:284])
+	copy(hdr.Proposer[:], raw[284:316])
 
-	rest := raw[284:]
+	rest := raw[316:]
 	if len(rest) == 32 || len(rest) == 37 {
 		copy(hdr.ExamRoot[:], rest[0:32])
 		if hdr.ExamRoot.IsZero() {
@@ -301,12 +304,14 @@ func (h BlockHeader) Hash() ncrypto.Hash {
 	return ncrypto.DomainHash(DomainBlockHeader, h.Encode())
 }
 
-// Block is a signed Fast Layer block anchoring transactions, state transitions,
-// and an optional 2/3+ post-quantum BFT QuorumCertificate for committee finality.
+// Block is a signed Fast Layer block anchoring transactions, independent
+// CometBFT equivocation evidence, state transitions, and an optional 2/3+
+// post-quantum BFT QuorumCertificate for committee finality.
 type Block struct {
 	Header         BlockHeader
 	Txs            []*Tx
-	ExamPayload    *BlockExamPayload // Non-nil ONLY at height H_exam+1; hashed into Header.ExamRoot
+	Evidence       []*EquivocationEvidence // Independent CometBFT evidence list committed by Header.EvidenceHash
+	ExamPayload    *BlockExamPayload       // Non-nil ONLY at height H_exam+1; hashed into Header.ExamRoot
 	ProposerPubKey []byte
 	ProposerSig    []byte
 	QC             *QuorumCertificate
@@ -338,6 +343,12 @@ func (b *Block) Clone() *Block {
 		cp.Txs = make([]*Tx, len(b.Txs))
 		for i, tx := range b.Txs {
 			cp.Txs[i] = tx.Clone()
+		}
+	}
+	if b.Evidence != nil {
+		cp.Evidence = make([]*EquivocationEvidence, len(b.Evidence))
+		for i, ev := range b.Evidence {
+			cp.Evidence[i] = ev.Clone()
 		}
 	}
 	cp.ExamPayload = b.ExamPayload.Clone()

@@ -53,13 +53,14 @@ type Chain struct {
 	validatorPubKeys        map[ncrypto.Address][]byte // Registered ML-DSA-65 pubkey per bonded validator
 	validatorSetAtHeight    map[uint64]*ValidatorSet   // Historical committee snapshot governing each block height
 	unbondingQueue          []UnbondingEntry           // Validator unstake entries locked for 1 full epoch (slashable)
-	slashedEquivocations    map[EquivocationKey]bool   // Deduplicates processed TxEquivocationEvidence per (offender, height)
+	slashedEquivocations    map[EquivocationKey]bool   // Deduplicates processed Block.Evidence per (offender, height)
 	freeSlotBanUntilEpoch   map[ncrypto.Address]uint64 // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
 	totalProposerFees       uint64                     // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	ledger                  *protocol.Ledger
 	nonces                  map[ncrypto.Address]uint64
 	blocks                  []*Block
 	mp                      *mempoolIndex // Incremental O(1)/O(log S) pending+queued mempool index
+	evPool                  *evidencePool // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
 	MaxMempoolSize          int           // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
 	MaxQueuedMempoolSize    int           // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
 	MaxMempoolPerSender     int           // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
@@ -149,6 +150,7 @@ func NewChainWithCommittee(
 		ledger:                  led,
 		nonces:                  make(map[ncrypto.Address]uint64),
 		mp:                      newMempoolIndex(),
+		evPool:                  newEvidencePool(),
 		activeEpoch:             ep1,
 		bootstrapDifficultyBits: DefaultBootstrapDifficultyBits,
 		genesisBalances:         genBalancesCopy,
@@ -163,6 +165,7 @@ func NewChainWithCommittee(
 		TimestampUnix:      0,
 		TxRoot:             ComputeTxRoot(nil),
 		TxCount:            0,
+		EvidenceHash:       ComputeEvidenceRoot(nil),
 		StateRoot:          c.ComputeStateRoot(),
 		ValidatorsHash:     validatorSetHash(c.validators),
 		NextValidatorsHash: validatorSetHash(c.nextValidators),
@@ -535,51 +538,6 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 			return fmt.Errorf("%w: challenge for epoch %d at next block #%d outside (%d, %d]",
 				ErrTxWindowClosed, epoch, nextHeight, hReveal, hFinal)
 		}
-	case TxEquivocationEvidence:
-		ev := tx.Evidence
-		if ev == nil || ev.Height == 0 || ev.Height > nextHeight {
-			return fmt.Errorf("%w: evidence height %d out of bounds for next block %d", ErrStaleEvidence, ev.Height, nextHeight)
-		}
-		if ev.GenesisHash != c.blocks[0].Hash() {
-			return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), c.blocks[0].Hash().Short())
-		}
-		// Strictly shorter than the 1-epoch unbonding period (max age = EpochDuration-1).
-		if nextHeight-ev.Height >= c.schedule.EpochDuration() {
-			return fmt.Errorf("%w: evidence age %d >= 1-epoch slashing window %d", ErrStaleEvidence, nextHeight-ev.Height, c.schedule.EpochDuration())
-		}
-		offender := ev.VoteA.ValidatorAddr
-		if tx.Sender == offender {
-			return fmt.Errorf("%w: %s", ErrSelfReportForbidden, offender.Short())
-		}
-		vsAtH := c.validatorSetAtHeight[ev.Height]
-		if ev.Height == nextHeight {
-			vsAtH = c.validators
-		}
-		if vsAtH == nil || !vsAtH.HasValidator(offender) || !bytes.Equal(vsAtH.byAddr[offender].PubKey, ev.OffenderPubKey) {
-			return fmt.Errorf("%w: offender %s was not a committee validator at height %d", ErrUnknownValidator, offender.Short(), ev.Height)
-		}
-		eqKey := EquivocationKey{Offender: offender, Height: ev.Height}
-		if c.slashedEquivocations[eqKey] {
-			return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
-		}
-		if c.mp != nil {
-			if existingID, dup := c.mp.evidenceKeys[eqKey]; dup {
-				if e := c.mp.byID[existingID]; e == nil || e.tx.Sender != tx.Sender || e.tx.Nonce != tx.Nonce {
-					return fmt.Errorf("%w: offender %s height %d already pending in mempool", ErrDuplicateEvidence, offender.Short(), ev.Height)
-				}
-			}
-		}
-		if c.autoSyncValidators {
-			totalSlashable := c.validatorStakes[offender]
-			for _, u := range c.unbondingQueue {
-				if u.Validator == offender {
-					totalSlashable += u.Amount
-				}
-			}
-			if totalSlashable == 0 {
-				return fmt.Errorf("%w: %s", ErrNothingToSlash, offender.Short())
-			}
-		}
 	}
 	return nil
 }
@@ -693,8 +651,6 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	var included []*Tx
 	includedIDs := make(map[ncrypto.Hash]struct{}, len(ordered))
 	var blockTxBytes uint64
-	var blockEvCount int
-	var blockEvBytes uint64
 	for _, tx := range ordered {
 		if len(included) >= MaxBlockTxs {
 			break
@@ -702,11 +658,6 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		txBytes := EstimateTxBytes(tx)
 		if blockTxBytes+txBytes > MaxBlockTxBytes {
 			continue
-		}
-		if tx.Type == TxEquivocationEvidence {
-			if blockEvCount >= MaxBlockEvidenceCount || blockEvBytes+txBytes > MaxBlockEvidenceBytes {
-				continue
-			}
 		}
 		expectedNonce := c.nonces[tx.Sender]
 		if tx.Nonce > expectedNonce {
@@ -728,12 +679,19 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		included = append(included, tx)
 		includedIDs[tx.ID()] = struct{}{}
 		blockTxBytes += txBytes
-		if tx.Type == TxEquivocationEvidence {
-			blockEvCount++
-			blockEvBytes += txBytes
-		}
 	}
 	c.pruneMempoolAfterBlock(includedIDs, nextHeight)
+
+	// Pull verified equivocation evidences from the independent CometBFT evidence
+	// pool (no sender/nonce/fee) and execute them before releasing unbondings.
+	var includedEvidence []*EquivocationEvidence
+	for _, ev := range c.selectPendingEvidenceForBlock() {
+		if err := c.applyEvidence(ev, proposer.Address, nextHeight); err != nil {
+			continue
+		}
+		includedEvidence = append(includedEvidence, ev)
+	}
+	c.pruneEvidencePool(nextHeight)
 
 	// Release matured validator unbonding entries AFTER block transactions so
 	// equivocation evidence arriving on the unlock block still slashes the offender.
@@ -801,6 +759,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		TimestampUnix:      timestampUnix,
 		TxRoot:             ComputeTxRoot(included),
 		TxCount:            uint32(len(included)),
+		EvidenceHash:       ComputeEvidenceRoot(includedEvidence),
 		StateRoot:          c.ComputeStateRoot(),
 		ValidatorsHash:     curValHash,
 		NextValidatorsHash: nextValHash,
@@ -817,6 +776,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	blk := &Block{
 		Header:         header,
 		Txs:            included,
+		Evidence:       includedEvidence,
 		ExamPayload:    examPayload,
 		ProposerPubKey: proposer.PublicKeyBytes(),
 		ProposerSig:    sig,
@@ -957,6 +917,7 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.nonces = dry.nonces
 	c.blocks = dry.blocks
 	c.mp = dry.mp
+	c.evPool = dry.evPool
 	c.LastDroppedTxs = dry.LastDroppedTxs
 	c.activeEpoch = dry.activeEpoch
 	c.epochHistory = dry.epochHistory
@@ -1030,6 +991,7 @@ func (c *Chain) CloneForProposal() *Chain {
 		nonces:                  clonedNonces,
 		blocks:                  append([]*Block(nil), c.blocks...),
 		mp:                      c.mp.clone(),
+		evPool:                  c.evPool.clone(),
 		MaxMempoolSize:          c.MaxMempoolSize,
 		MaxQueuedMempoolSize:    c.MaxQueuedMempoolSize,
 		MaxMempoolPerSender:     c.MaxMempoolPerSender,
@@ -1131,27 +1093,28 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	if blk.Header.TxCount != uint32(len(blk.Txs)) {
 		return fmt.Errorf("%w: header TxCount %d != len(Txs) %d", ErrInvalidBlock, blk.Header.TxCount, len(blk.Txs))
 	}
+	if ComputeEvidenceRoot(blk.Evidence) != blk.Header.EvidenceHash {
+		return fmt.Errorf("%w: evidence hash mismatch", ErrInvalidBlock)
+	}
 	if len(blk.Txs) > MaxBlockTxs {
 		return fmt.Errorf("%w: %d txs > MaxBlockTxs %d", ErrBlockTooLarge, len(blk.Txs), MaxBlockTxs)
 	}
 	var blockTxBytes uint64
-	var blockEvCount int
-	var blockEvBytes uint64
 	for _, tx := range blk.Txs {
 		txBytes := EstimateTxBytes(tx)
 		blockTxBytes += txBytes
 		if blockTxBytes > MaxBlockTxBytes {
 			return fmt.Errorf("%w: tx bytes %d > MaxBlockTxBytes %d", ErrBlockTooLarge, blockTxBytes, MaxBlockTxBytes)
 		}
-		if tx.Type == TxEquivocationEvidence {
-			blockEvCount++
-			blockEvBytes += txBytes
-			if blockEvCount > MaxBlockEvidenceCount {
-				return fmt.Errorf("%w: evidence count %d > MaxBlockEvidenceCount %d", ErrBlockTooLarge, blockEvCount, MaxBlockEvidenceCount)
-			}
-			if blockEvBytes > MaxBlockEvidenceBytes {
-				return fmt.Errorf("%w: evidence bytes %d > MaxBlockEvidenceBytes %d", ErrBlockTooLarge, blockEvBytes, MaxBlockEvidenceBytes)
-			}
+	}
+	if len(blk.Evidence) > MaxBlockEvidenceCount {
+		return fmt.Errorf("%w: evidence count %d > MaxBlockEvidenceCount %d", ErrBlockTooLarge, len(blk.Evidence), MaxBlockEvidenceCount)
+	}
+	var blockEvBytes uint64
+	for _, ev := range blk.Evidence {
+		blockEvBytes += EstimateEvidenceBytes(ev)
+		if blockEvBytes > MaxBlockEvidenceBytes {
+			return fmt.Errorf("%w: evidence bytes %d > MaxBlockEvidenceBytes %d", ErrBlockTooLarge, blockEvBytes, MaxBlockEvidenceBytes)
 		}
 	}
 	if c.validators != nil {
@@ -1237,6 +1200,11 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			return fmt.Errorf("apply block %d tx %d: %w", expectedHeight, i, err)
 		}
 	}
+	for i, ev := range blk.Evidence {
+		if err := c.applyEvidence(ev, blk.Header.Proposer, expectedHeight); err != nil {
+			return fmt.Errorf("apply block %d evidence %d: %w", expectedHeight, i, err)
+		}
+	}
 	if err := c.releaseMaturedUnbondings(expectedHeight); err != nil {
 		return fmt.Errorf("apply height %d release unbondings: %w", expectedHeight, err)
 	}
@@ -1310,6 +1278,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		}
 		c.pruneMempoolAfterBlock(includedIDs, expectedHeight)
 	}
+	c.pruneEvidencePool(expectedHeight)
 
 	return nil
 }
@@ -1353,17 +1322,6 @@ func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, 
 		}
 		if tx.ChallengeEpoch == activeEpoch && nextHeight > hFinal {
 			return fmt.Sprintf("%s: challenge window for epoch %d closed at H_final=%d (next block #%d)", ErrTxWindowClosed.Error(), activeEpoch, hFinal, nextHeight)
-		}
-	case TxEquivocationEvidence:
-		if tx.Evidence == nil {
-			return ErrInvalidTxPayload.Error()
-		}
-		if nextHeight < tx.Evidence.Height || nextHeight-tx.Evidence.Height >= c.schedule.EpochDuration() {
-			return ErrStaleEvidence.Error()
-		}
-		offender := tx.Evidence.VoteA.ValidatorAddr
-		if c.slashedEquivocations[EquivocationKey{Offender: offender, Height: tx.Evidence.Height}] {
-			return ErrDuplicateEvidence.Error()
 		}
 	}
 	return ""
@@ -1496,64 +1454,6 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		} else {
 			c.validatorStakes[tx.Sender] = rem
 		}
-		if err := c.rebuildStakedValidators(); err != nil {
-			return err
-		}
-
-	case TxEquivocationEvidence:
-		ev := tx.Evidence
-		if ev == nil || ev.Height == 0 || ev.Height > height {
-			return fmt.Errorf("%w: evidence height %d out of bounds for block %d", ErrStaleEvidence, ev.Height, height)
-		}
-		if ev.GenesisHash != c.blocks[0].Hash() {
-			return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), c.blocks[0].Hash().Short())
-		}
-		// Strictly shorter than the 1-epoch unbonding period (max age = EpochDuration-1),
-		// eliminating the off-by-one boundary where evidence could arrive at unlock height.
-		if height-ev.Height >= c.schedule.EpochDuration() {
-			return fmt.Errorf("%w: evidence age %d >= 1-epoch slashing window %d", ErrStaleEvidence, height-ev.Height, c.schedule.EpochDuration())
-		}
-		offender := ev.VoteA.ValidatorAddr
-		if tx.Sender == offender {
-			return fmt.Errorf("%w: %s", ErrSelfReportForbidden, offender.Short())
-		}
-		// Verify offender was an active member of the BFT committee at ev.Height.
-		vsAtH := c.validatorSetAtHeight[ev.Height]
-		if ev.Height == height {
-			vsAtH = c.validators
-		}
-		if vsAtH == nil || !vsAtH.HasValidator(offender) || !bytes.Equal(vsAtH.byAddr[offender].PubKey, ev.OffenderPubKey) {
-			return fmt.Errorf("%w: offender %s was not a committee validator at height %d", ErrUnknownValidator, offender.Short(), ev.Height)
-		}
-		eqKey := EquivocationKey{Offender: offender, Height: ev.Height}
-		if c.slashedEquivocations[eqKey] {
-			return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
-		}
-		totalSlashable := c.validatorStakes[offender]
-		for _, u := range c.unbondingQueue {
-			if u.Validator == offender {
-				totalSlashable += u.Amount
-			}
-		}
-		if totalSlashable == 0 {
-			return fmt.Errorf("%w: %s", ErrNothingToSlash, offender.Short())
-		}
-		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
-		reporter := tx.Sender
-		// SPEC-003 §3.6 (P0 #4): 90% permanently burned, 10% bounty to non-offender reporter.
-		if _, _, err := c.ledger.SlashBondWithBountyBps(offender, totalSlashable, &reporter, EquivocationReporterBps); err != nil {
-			return err
-		}
-		delete(c.validatorStakes, offender)
-		delete(c.validatorPubKeys, offender)
-		remainingQueue := c.unbondingQueue[:0]
-		for _, u := range c.unbondingQueue {
-			if u.Validator != offender {
-				remainingQueue = append(remainingQueue, u)
-			}
-		}
-		c.unbondingQueue = remainingQueue
-		c.slashedEquivocations[eqKey] = true
 		if err := c.rebuildStakedValidators(); err != nil {
 			return err
 		}

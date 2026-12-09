@@ -689,6 +689,19 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 	}
 }
 
+// BroadcastEvidence gossips verified BFT double-sign evidence directly to all
+// handshaked peers (excluding exclude) via MsgEvidence (Round-6 P0 #2).
+func (p *PeerNode) BroadcastEvidence(ev *ledger.EquivocationEvidence, exclude *peerConn) {
+	if ev == nil {
+		return
+	}
+	targets := p.connectedPeers(exclude)
+	msg := EvidenceMsg{Evidence: ev.Clone()}
+	for _, pc := range targets {
+		_ = pc.send(MsgEvidence, msg)
+	}
+}
+
 // PutExamBundle verifies and caches a canonical Layer 1 RealityBundle for P2P
 // serving and gossip. Returns (true, nil) if newly stored, (false, nil) if an
 // identical ExamRoot is already cached, or an error on verification/equivocation failure.
@@ -1692,6 +1705,27 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 					return
 				}
 			}
+
+		case MsgEvidence:
+			var em EvidenceMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&em); err != nil || em.Evidence == nil {
+				if p.penalizePeer(pc, 25) {
+					return
+				}
+				continue
+			}
+			p.chainMu.Lock()
+			err := p.Chain.SubmitEvidence(em.Evidence)
+			p.chainMu.Unlock()
+			if err != nil {
+				if errors.Is(err, ledger.ErrInvalidEvidence) || errors.Is(err, ledger.ErrUnknownValidator) {
+					if p.penalizePeer(pc, 25) {
+						return
+					}
+				}
+				continue
+			}
+			p.BroadcastEvidence(em.Evidence, pc)
 
 		case MsgTx:
 			if !pc.allowTx(time.Now(), p.TxBurst, p.TxRefillPerSec) {

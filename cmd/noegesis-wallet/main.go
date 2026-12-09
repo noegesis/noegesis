@@ -937,8 +937,12 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 	msg := fs.String("msg", "", "Original message string")
 	sigPath := fs.String("sig", "", "Path to JSON P2MR signature file")
 	tripwire := fs.Bool("tripwire", false, "Simulate Lattice Tripwire active (disables ML-DSA-65 leaf)")
+	hashHeight := fs.Uint("hash-height", uint(ncrypto.P2MRWOTSTreeHeight), "Verifier-committed WOTS+ Merkle tree height [1..12]")
 	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
+	}
+	if *hashHeight == 0 || *hashHeight > 12 {
+		return fmt.Errorf("invalid -hash-height %d (must be in [1, 12])", *hashHeight)
 	}
 	addr, err := ncrypto.ParseAddress(*addrHex)
 	if err != nil {
@@ -954,7 +958,10 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	policy := ncrypto.P2MRPolicy{LatticeTripwireTripped: *tripwire}
+	policy := ncrypto.P2MRPolicy{
+		LatticeTripwireTripped: *tripwire,
+		WOTSTreeHeight:         uint8(*hashHeight),
+	}
 	if err := ncrypto.VerifyP2MRSignature(addr, []byte(*msg), &sig, policy); err != nil {
 		return err
 	}
