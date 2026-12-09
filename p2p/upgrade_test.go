@@ -34,14 +34,14 @@ func TestNetworkIDIsolationRejectsCrossNetworkPeer(t *testing.T) {
 	chainB := newUpgradeTestChain(t)
 
 	mainnetPeer := NewPeerNode("mainnet-seed", chainA)
-	mainnetPeer.SetProtocolIdentity("noegesis-mainnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+	mainnetPeer.SetProtocolIdentity("noegesis-mainnet-1", CurrentProtocolVersion, DefaultMinPeerVersion, CurrentClientVersion)
 	if err := mainnetPeer.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start mainnetPeer: %v", err)
 	}
 	defer mainnetPeer.Close()
 
 	testnetPeer := NewPeerNode("testnet-node", chainB)
-	testnetPeer.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+	testnetPeer.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, DefaultMinPeerVersion, CurrentClientVersion)
 	if err := testnetPeer.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start testnetPeer: %v", err)
 	}
@@ -66,11 +66,13 @@ func TestDecentralizedUpgradeSignalThreshold(t *testing.T) {
 	chainOld := newUpgradeTestChain(t)
 	chainNew := newUpgradeTestChain(t)
 
-	oldNode := NewPeerNode("legacy-v3", chainOld)
-	oldNode.SetProtocolIdentity("noegesis-testnet-1", 3, 1, "noegesis-node/0.3.1")
+	nextProto := CurrentProtocolVersion + 1
+
+	oldNode := NewPeerNode("current-v9", chainOld)
+	oldNode.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, DefaultMinPeerVersion, "noegesis-node/0.9.1")
 	var signaled atomic.Int32
 	oldNode.OnUpgradeSignal = func(st UpgradeStatus) {
-		if st.UpgradeRecommended && st.HighestPeerProtocol == 4 {
+		if st.UpgradeRecommended && st.HighestPeerProtocol == nextProto {
 			signaled.Add(1)
 		}
 	}
@@ -79,8 +81,8 @@ func TestDecentralizedUpgradeSignalThreshold(t *testing.T) {
 	}
 	defer oldNode.Close()
 
-	newNode := NewPeerNode("upgraded-v4", chainNew)
-	newNode.SetProtocolIdentity("noegesis-testnet-1", 4, 1, "noegesis-node/0.4.0")
+	newNode := NewPeerNode("upgraded-next", chainNew)
+	newNode.SetProtocolIdentity("noegesis-testnet-1", nextProto, DefaultMinPeerVersion, "noegesis-node/0.9.2")
 	if err := newNode.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start newNode: %v", err)
 	}
@@ -93,8 +95,8 @@ func TestDecentralizedUpgradeSignalThreshold(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		st := oldNode.UpgradeStatus()
-		if st.UpgradeRecommended && st.HighestPeerProtocol == 4 && signaled.Load() >= 1 {
-			if st.HighestPeerClient != "noegesis-node/0.4.0" {
+		if st.UpgradeRecommended && st.HighestPeerProtocol == nextProto && signaled.Load() >= 1 {
+			if st.HighestPeerClient != "noegesis-node/0.9.2" {
 				t.Fatalf("unexpected highest client: %q", st.HighestPeerClient)
 			}
 			if st.Notice == "" {

@@ -138,7 +138,7 @@ func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAv
 	if p.TensorProof == nil || p.TensorProof.Index != int(wantTensorIdx) {
 		return false
 	}
-	if err := evalvm.VerifyChunkOpening(m.WeightRoot, p.Tensor, p.Chunk, p.TensorProof); err != nil {
+	if err := evalvm.VerifyChunkOpening(m.WeightRoot, uint32(len(m.ChunkHashes)), p.Tensor, p.Chunk, p.TensorProof); err != nil {
 		return false
 	}
 	// Also enforce RFC 6962 verifier-committed tensor leaf count (len(m.ChunkHashes))

@@ -76,6 +76,17 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Compact Wire `v9` light-client proofs, `VerifyMerkleProofAt` WeightRootV2 & `-min-peer >= 9` floor**
+  (`SPEC-003 §5.3`, Round-7 P1 #6):
+  `node/snapshot.go` and `cmd/noegesis-verify-proof` now omit unchanged `V_h`
+  entries in `validator_set_chain_proof` (reusing `V_{h-1}` for `O(#changes × |V|)`
+  proof size), unconditionally reject empty validator sets (including explicit
+  `"validators": []`), require `-genesis-file` or `-genesis-hash` alongside
+  `-bft-committee`, and enforce `pf.Epoch` equality with commit/reveal
+  transactions and block headers; deleted the `numLeaves == 0` fallback in
+  `evalvm/weight_root_v2.go` in favor of `crypto.VerifyMerkleProofAt` with
+  verifier-committed `numTensors`; enforced `-min-peer >= 9` across
+  `sign-release`, `node.Config`, and `p2p.Peer.SetProtocolIdentity`.
 - **Validator-set non-empty safety & CometBFT pre-removal initial priority**
   (`SPEC-003 §4.5.1 #3/#4`, Round-7 P1 #5):
   BFT startup (static or `-dynamic-bft`) now requires a non-empty genesis

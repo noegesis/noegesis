@@ -298,6 +298,46 @@ func (pc *peerConn) shouldSendVote(vm BFTVoteMsg) bool {
 	return true
 }
 
+// tryClaimVoteSend atomically checks that pc is at vm.Height and has not yet
+// been sent vm, then marks vm in pc.knownVotes before transmission so concurrent
+// gossip goroutines (e.g. MsgHello catch-up vs GossipCurrentBFTVotes) cannot
+// double-send the same vote frame. Callers MUST call unclaimVoteSend if send fails.
+func (pc *peerConn) tryClaimVoteSend(vm BFTVoteMsg) bool {
+	if pc == nil {
+		return false
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.prsHeight != vm.Height {
+		return false
+	}
+	k := voteKeyFromMsg(vm)
+	if pc.knownVotes != nil && pc.voteHeight == vm.Height {
+		if _, ok := pc.knownVotes[k]; ok {
+			return false
+		}
+	} else {
+		pc.voteHeight = vm.Height
+		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
+	}
+	if len(pc.knownVotes) < 4096 {
+		pc.knownVotes[k] = struct{}{}
+	}
+	return true
+}
+
+// unclaimVoteSend rolls back a claimed vote send when pc.send fails.
+func (pc *peerConn) unclaimVoteSend(vm BFTVoteMsg) {
+	if pc == nil {
+		return
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.knownVotes != nil && pc.voteHeight == vm.Height {
+		delete(pc.knownVotes, voteKeyFromMsg(vm))
+	}
+}
+
 // markVoteSent records that vm was transmitted to pc ONLY if pc is still at
 // pc.prsHeight == vm.Height (never marking votes sent to a lagging or ahead peer).
 func (pc *peerConn) markVoteSent(vm BFTVoteMsg) {
@@ -641,8 +681,10 @@ func (p *PeerNode) SetProtocolIdentity(networkID string, protoVer, minPeerVer ui
 	if protoVer > 0 {
 		p.ProtocolVersion = protoVer
 	}
-	if minPeerVer > 0 {
+	if minPeerVer >= DefaultMinPeerVersion {
 		p.MinPeerVersion = minPeerVer
+	} else if p.MinPeerVersion < DefaultMinPeerVersion {
+		p.MinPeerVersion = DefaultMinPeerVersion
 	}
 	if clientVer != "" {
 		p.ClientVersion = clientVer
@@ -756,8 +798,25 @@ func (p *PeerNode) RejectedBlocks() int {
 	return p.rejected
 }
 
-// PeerCount returns the number of active TCP peer connections.
+// PeerCount returns the number of active, handshaked (helloSeen) P2P peers.
+// Pre-handshake TCP sockets that have not yet completed MsgHello validation
+// (NetworkID, GenesisHash, MinPeerVersion, PeerID deduplication) are excluded
+// so callers and Broadcast* paths share the exact same connectedness definition.
 func (p *PeerNode) PeerCount() int {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	n := 0
+	for pc := range p.peers {
+		if pc.helloSeen {
+			n++
+		}
+	}
+	return n
+}
+
+// activeConnCount returns the total number of open TCP sockets tracked in
+// p.peers, including pre-handshake inbound connections not yet counted by PeerCount.
+func (p *PeerNode) activeConnCount() int {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
 	return len(p.peers)
@@ -779,11 +838,6 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 	if err != nil {
 		return
 	}
-	txID := tx.ID()
-	p.seenTxMu.Lock()
-	p.seenTx.Add(txID)
-	p.seenTxMu.Unlock()
-
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
@@ -792,6 +846,12 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 		}
 	}
 	p.peersMu.RUnlock()
+	if len(targets) > 0 {
+		txID := tx.ID()
+		p.seenTxMu.Lock()
+		p.seenTx.Add(txID)
+		p.seenTxMu.Unlock()
+	}
 	for _, pc := range targets {
 		_ = pc.send(MsgTx, TxMsg{Tx: wt})
 	}

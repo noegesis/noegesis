@@ -158,7 +158,7 @@ func TestWeightRootV2GoldenVectorsAndRowOpenings(t *testing.T) {
 				t.Fatalf("proof size %d exceeds MaxProofBytes %d", op.EstimatedProofBytes(), MaxProofBytes)
 			}
 
-			gotVals, err := VerifyRowOpening(root, op.Tensor, tc.rowStart, tc.rowCount, op.Chunks, op.TensorProof)
+			gotVals, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), op.Tensor, tc.rowStart, tc.rowCount, op.Chunks, op.TensorProof)
 			if err != nil {
 				t.Fatalf("VerifyRowOpening failed: %v", err)
 			}
@@ -218,7 +218,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 	t.Run("tamper-1-byte-row-data", func(t *testing.T) {
 		atk := cloneOpening(validOp)
 		atk.Chunks[0].Data[len(atk.Chunks[0].Data)-1] ^= 0x01
-		if _, err := VerifyRowOpening(root, atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
 			t.Fatalf("expected ErrInvalidRowOpening for 1-byte tamper, got %v", err)
 		}
 	})
@@ -227,7 +227,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 	t.Run("tamper-chunk-merkle-path", func(t *testing.T) {
 		atk := cloneOpening(validOp)
 		atk.Chunks[0].Proof.Siblings[0][0] ^= 0x80
-		if _, err := VerifyRowOpening(root, atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
 			t.Fatalf("expected ErrInvalidRowOpening for tampered chunk proof, got %v", err)
 		}
 	})
@@ -236,7 +236,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 	t.Run("tamper-tensor-merkle-path", func(t *testing.T) {
 		atk := cloneOpening(validOp)
 		atk.TensorProof.Siblings[0][0] ^= 0x40
-		if _, err := VerifyRowOpening(root, atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
 			t.Fatalf("expected ErrInvalidRowOpening for tampered tensor proof, got %v", err)
 		}
 	})
@@ -249,7 +249,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 		}
 		atk := cloneOpening(validOp)
 		atk.Chunks[0] = otherOp.Chunks[0]
-		if _, err := VerifyRowOpening(root, atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
 			t.Fatalf("expected ErrInvalidRowOpening for cross-tensor chunk substitution, got %v", err)
 		}
 	})
@@ -258,7 +258,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 	t.Run("lie-about-format", func(t *testing.T) {
 		atk := cloneOpening(validOp)
 		atk.Tensor.Format = TensorFormatQ4B32 // true format is Q8_B32
-		if _, err := VerifyRowOpening(root, atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), atk.Tensor, atk.RowStart, atk.RowCount, atk.Chunks, atk.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
 			t.Fatalf("expected ErrInvalidRowOpening for lied format, got %v", err)
 		}
 	})
@@ -272,7 +272,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 		// 6a: Lie about byte_len directly
 		atkLen := cloneOpening(shortOp)
 		atkLen.Tensor.ByteLen += 4
-		if _, err := VerifyRowOpening(root, atkLen.Tensor, atkLen.RowStart, atkLen.RowCount, atkLen.Chunks, atkLen.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), atkLen.Tensor, atkLen.RowStart, atkLen.RowCount, atkLen.Chunks, atkLen.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
 			t.Fatalf("expected ErrInvalidRowOpening for lied byte_len, got %v", err)
 		}
 		// 6b: Zero-pad the short final chunk to 4096 bytes
@@ -280,7 +280,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 		padded := make([]byte, WeightChunkBytes)
 		copy(padded, atkPad.Chunks[0].Data)
 		atkPad.Chunks[0].Data = padded
-		if _, err := VerifyRowOpening(root, atkPad.Tensor, atkPad.RowStart, atkPad.RowCount, atkPad.Chunks, atkPad.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), atkPad.Tensor, atkPad.RowStart, atkPad.RowCount, atkPad.Chunks, atkPad.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
 			t.Fatalf("expected ErrInvalidRowOpening for zero-padded final chunk, got %v", err)
 		}
 	})
@@ -291,8 +291,26 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 		if _, err := emptyWS.OpenRows(0, 0, 1); !errors.Is(err, ErrEmptyTensor) {
 			t.Fatalf("expected ErrEmptyTensor from OpenRows, got %v", err)
 		}
-		if _, err := VerifyRowOpening(root, TensorLeafFields{Index: 0, Rows: 0, Cols: 4, Format: TensorFormatDenseQ16, ByteLen: 0}, 0, 1, nil, nil); !errors.Is(err, ErrEmptyTensor) {
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)), TensorLeafFields{Index: 0, Rows: 0, Cols: 4, Format: TensorFormatDenseQ16, ByteLen: 0}, 0, 1, nil, nil); !errors.Is(err, ErrEmptyTensor) {
 			t.Fatalf("expected ErrEmptyTensor from VerifyRowOpening, got %v", err)
+		}
+	})
+
+	// Attack 7b (Round-7 P1 #6): numTensors == 0 or mismatched committed numTensors MUST fail
+	// (no numLeaves==0 unbounded fallback; delegates directly to RFC 6962 VerifyMerkleProofAt).
+	t.Run("num-tensors-zero-or-mismatched", func(t *testing.T) {
+		if _, err := VerifyRowOpening(root, 0, validOp.Tensor, validOp.RowStart, validOp.RowCount, validOp.Chunks, validOp.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+			t.Fatalf("expected ErrInvalidRowOpening when numTensors=0, got %v", err)
+		}
+		if err := VerifyChunkOpening(root, 0, validOp.Tensor, validOp.Chunks[0], validOp.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+			t.Fatalf("expected ErrInvalidRowOpening from VerifyChunkOpening when numTensors=0, got %v", err)
+		}
+		// Inflating numTensors from 3 to 4 changes RFC 6962 audit path semantics -> MUST fail!
+		if _, err := VerifyRowOpening(root, uint32(len(ws.Tensors)+1), validOp.Tensor, validOp.RowStart, validOp.RowCount, validOp.Chunks, validOp.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+			t.Fatalf("expected ErrInvalidRowOpening for wrong committed numTensors=4 (want 3), got %v", err)
+		}
+		if err := VerifyChunkOpening(root, uint32(len(ws.Tensors)+1), validOp.Tensor, validOp.Chunks[0], validOp.TensorProof); !errors.Is(err, ErrInvalidRowOpening) {
+			t.Fatalf("expected ErrInvalidRowOpening from VerifyChunkOpening for wrong numTensors=4, got %v", err)
 		}
 	})
 

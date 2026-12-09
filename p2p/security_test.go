@@ -294,10 +294,17 @@ func TestP2PInboundPerIPLimitsAndSlowlorisTimeout(t *testing.T) {
 	}
 	defer c2.Close()
 
-	// Wait until server registers both inbound connections.
+	// Wait until server registers both pre-handshake inbound sockets (PeerCount
+	// MUST stay 0 since neither socket completed MsgHello).
 	deadline := time.Now().Add(time.Second)
-	for node.PeerCount() < 2 && time.Now().Before(deadline) {
+	for node.activeConnCount() < 2 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
+	}
+	if node.activeConnCount() != 2 {
+		t.Fatalf("expected 2 registered inbound sockets, got %d", node.activeConnCount())
+	}
+	if node.PeerCount() != 0 {
+		t.Fatalf("unhandshaked sockets must not be counted by PeerCount(), got %d", node.PeerCount())
 	}
 
 	// 3rd connection from same IP MUST be closed immediately without MsgHello.
@@ -318,11 +325,11 @@ func TestP2PInboundPerIPLimitsAndSlowlorisTimeout(t *testing.T) {
 
 	// Wait for HandshakeTimeout to reap both idle/stalled sockets (c1 and c2).
 	reapDeadline := time.Now().Add(2 * time.Second)
-	for node.PeerCount() > 0 && time.Now().Before(reapDeadline) {
+	for node.activeConnCount() > 0 && time.Now().Before(reapDeadline) {
 		time.Sleep(25 * time.Millisecond)
 	}
-	if node.PeerCount() != 0 {
-		t.Fatalf("expected stalled slowloris connections to be reaped by timeout, still have %d peers", node.PeerCount())
+	if node.activeConnCount() != 0 {
+		t.Fatalf("expected stalled slowloris connections to be reaped by timeout, still have %d open sockets", node.activeConnCount())
 	}
 }
 

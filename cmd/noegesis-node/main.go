@@ -383,6 +383,11 @@ func runSignRelease(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 			sums[filepath.Base(fields[1])] = strings.ToLower(fields[0])
 		}
 	}
+	if uint32(*minPeer) < p2p.DefaultMinPeerVersion {
+		fmt.Fprintf(stderr, "sign-release error: -min-peer %d must be >= %d (Wire v%d hard cutover)\n",
+			*minPeer, p2p.DefaultMinPeerVersion, p2p.DefaultMinPeerVersion)
+		return 2
+	}
 	if len(sums) == 0 {
 		fmt.Fprintf(stderr, "sign-release error: no valid sha256 entries found in %s\n", *sumsFile)
 		return 1

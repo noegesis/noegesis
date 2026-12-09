@@ -467,6 +467,10 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	if cfg.NodeID != "" {
 		node.AllowedHosts = append(node.AllowedHosts, cfg.NodeID)
 	}
+	if cfg.MinPeerVersion != 0 && cfg.MinPeerVersion < p2p.DefaultMinPeerVersion {
+		return nil, fmt.Errorf("node: min-peer version %d must be >= %d (Wire v%d hard cutover)",
+			cfg.MinPeerVersion, p2p.DefaultMinPeerVersion, p2p.DefaultMinPeerVersion)
+	}
 	if cfg.DynamicStakedBFT {
 		if err := chain.EnableDynamicStakedBFT(); err != nil {
 			return nil, fmt.Errorf("node: -dynamic-bft requires a non-empty genesis committee: %w", err)

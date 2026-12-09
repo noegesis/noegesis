@@ -815,20 +815,19 @@ func (p *PeerNode) gossipActiveVotesToPeer(pc *peerConn, targetHeight uint64) {
 	}
 	p.bftMu.Unlock()
 
-	sent := 0
 	for _, m := range toSend {
-		if !pc.shouldSendVote(m.vote) {
+		if !pc.tryClaimVoteSend(m.vote) {
 			continue
 		}
-		if err := pc.send(m.msgType, m.vote); err == nil {
-			pc.markVoteSent(m.vote)
-			sent++
-		}
-	}
-	if sent > 0 {
 		p.bftMu.Lock()
-		p.bft.gossipVotesSent += sent
+		p.bft.gossipVotesSent++
 		p.bftMu.Unlock()
+		if err := pc.send(m.msgType, m.vote); err != nil {
+			pc.unclaimVoteSend(m.vote)
+			p.bftMu.Lock()
+			p.bft.gossipVotesSent--
+			p.bftMu.Unlock()
+		}
 	}
 }
 
@@ -982,20 +981,19 @@ func (p *PeerNode) BroadcastProposalMsg(pm *ProposalMsg, exclude *peerConn) {
 // that are not already known to hold msg, marking the vote sent ONLY when the
 // peer is at msg.Height (SPEC-003 §4.5.6, Round-7 P1 #3).
 func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerConn) {
-	sent := 0
 	for _, pc := range p.connectedPeers(exclude) {
-		if !pc.shouldSendVote(msg) {
+		if !pc.tryClaimVoteSend(msg) {
 			continue
 		}
-		if err := pc.send(msgType, msg); err == nil {
-			pc.markVoteSent(msg)
-			sent++
-		}
-	}
-	if sent > 0 {
 		p.bftMu.Lock()
-		p.bft.gossipVotesSent += sent
+		p.bft.gossipVotesSent++
 		p.bftMu.Unlock()
+		if err := pc.send(msgType, msg); err != nil {
+			pc.unclaimVoteSend(msg)
+			p.bftMu.Lock()
+			p.bft.gossipVotesSent--
+			p.bftMu.Unlock()
+		}
 	}
 }
 

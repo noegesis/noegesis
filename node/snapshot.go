@@ -254,6 +254,12 @@ func (n *DevnetNode) buildStaticProvenanceLocked(gen BrainGeneration) brainProve
 				rangeBlks := n.Chain.BlockRange(1, hFinal, MaxProvenanceBlockRange)
 				chainSteps := make([]valSetChainStepDTO, 0, len(rangeBlks))
 				completeQCs := uint64(len(rangeBlks)) == hFinal
+				// Round-7 P1 #6: omit Validators at heights where V_h is unchanged
+				// from V_{h-1} (starting from genesis V_0) so proof size is O(#changes * |V|).
+				var prevVHash ncrypto.Hash
+				if bootVS := n.Chain.BootstrapValidators(); bootVS != nil && len(bootVS.Validators) > 0 {
+					prevVHash = bootVS.Hash()
+				}
 				for _, b := range rangeBlks {
 					if !completeQCs {
 						break
@@ -263,17 +269,22 @@ func (n *DevnetNode) buildStaticProvenanceLocked(gen BrainGeneration) brainProve
 						break
 					}
 					vsAtH := n.Chain.ValidatorSetAtHeight(b.Header.Height)
-					if vsAtH == nil {
+					if vsAtH == nil || len(vsAtH.Validators) == 0 {
 						completeQCs = false
 						break
 					}
-					valEntries := make([]ValidatorPubEntry, 0, len(vsAtH.Validators))
-					for _, v := range vsAtH.Validators {
-						valEntries = append(valEntries, ValidatorPubEntry{
-							Address:     v.Address.String(),
-							PubKeyHex:   hex.EncodeToString(v.PubKey),
-							VotingPower: v.VotingPower,
-						})
+					curVHash := vsAtH.Hash()
+					var valEntries []ValidatorPubEntry
+					if curVHash != prevVHash {
+						valEntries = make([]ValidatorPubEntry, 0, len(vsAtH.Validators))
+						for _, v := range vsAtH.Validators {
+							valEntries = append(valEntries, ValidatorPubEntry{
+								Address:     v.Address.String(),
+								PubKeyHex:   hex.EncodeToString(v.PubKey),
+								VotingPower: v.VotingPower,
+							})
+						}
+						prevVHash = curVHash
 					}
 					chainSteps = append(chainSteps, valSetChainStepDTO{
 						Height:     b.Header.Height,
