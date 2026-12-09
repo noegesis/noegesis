@@ -6,12 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/protocol"
+)
+
+var (
+	// ErrRawSeedForbiddenInFlag is returned when a caller passes a raw 64-hex
+	// private seed into -validator-seed / NOEGESIS_VALIDATOR_SEED instead of a
+	// demo label (Architect P1 #9: raw private seeds must live in 0600 key files).
+	ErrRawSeedForbiddenInFlag = errors.New("node: -validator-seed accepts demo labels only, not raw 64-hex private seeds (use a 0600 file with -validator-key)")
+
+	// ErrInsecureKeyFilePermissions is returned when a validator key file is
+	// readable/writable/executable by group or others (must be 0600 or 0400).
+	ErrInsecureKeyFilePermissions = errors.New("node: validator key file permissions too permissive (require 0600)")
 )
 
 // ValidatorPubEntry is the public, secret-free JSON descriptor exchanged by
@@ -22,27 +34,55 @@ type ValidatorPubEntry struct {
 	VotingPower uint64 `json:"voting_power"`
 }
 
-// ValidatorKeyFromSeed deterministically derives a validator ML-DSA-65 KeyPair
-// from either a 64-char hex 32-byte seed or an arbitrary seed label.
+func isRawHexSeed32(s string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s), "0x"), "0X")
+	if len(trimmed) != 64 {
+		return false
+	}
+	raw, err := hex.DecodeString(trimmed)
+	return err == nil && len(raw) == 32
+}
+
+func validatorKeyFromRawHexSeed(seedHex string) (*ncrypto.KeyPair, error) {
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(seedHex), "0x"), "0X")
+	raw, err := hex.DecodeString(trimmed)
+	if err != nil || len(raw) != 32 {
+		return nil, fmt.Errorf("node: invalid 32-byte hex validator seed")
+	}
+	var seed [32]byte
+	copy(seed[:], raw)
+	return ncrypto.KeyPairFromSeed(seed)
+}
+
+// ValidatorKeyFromSeed deterministically derives a demo validator ML-DSA-65
+// KeyPair strictly from a human-readable demo label string (P1 #9).
+// Raw 64-hex 32-byte private seeds are explicitly rejected here so production
+// secrets are never passed via -validator-seed / CLI flags / environment labels;
+// real validator keys MUST be stored in a 0600 file and loaded with -validator-key.
 func ValidatorKeyFromSeed(seedStr string) (*ncrypto.KeyPair, error) {
 	seedStr = strings.TrimSpace(seedStr)
 	if seedStr == "" {
 		return nil, errors.New("node: empty validator seed")
 	}
-	if len(seedStr) == 64 {
-		if raw, err := hex.DecodeString(seedStr); err == nil && len(raw) == 32 {
-			var seed [32]byte
-			copy(seed[:], raw)
-			return ncrypto.KeyPairFromSeed(seed)
-		}
+	if isRawHexSeed32(seedStr) {
+		return nil, ErrRawSeedForbiddenInFlag
 	}
 	return ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis/v0/validator-key", []byte(seedStr)))
 }
 
-// ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from either a
+// ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from a 0600 (or 0400)
 // noegesis-wallet JSON file (master_seed_hex), a generic {"seed_hex":"..."} JSON
-// file, or a plain-text 64-char hex seed file.
+// file, or a plain-text 64-char hex seed file (P1 #9).
 func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("node: stat validator key %s: %w", path, err)
+	}
+	if runtime.GOOS != "windows" {
+		if perm := st.Mode().Perm(); perm&0o077 != 0 {
+			return nil, fmt.Errorf("%w: %s has mode %04o (run chmod 600 %s)", ErrInsecureKeyFilePermissions, path, perm, path)
+		}
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("node: read validator key %s: %w", path, err)
@@ -87,7 +127,13 @@ func ValidatorKeyFromBytes(raw []byte, source string) (*ncrypto.KeyPair, error) 
 			}
 			return acc.LatticeKey, nil
 		}
+		if isRawHexSeed32(seedHex) {
+			return validatorKeyFromRawHexSeed(seedHex)
+		}
 		return ValidatorKeyFromSeed(seedHex)
+	}
+	if isRawHexSeed32(trimmed) {
+		return validatorKeyFromRawHexSeed(trimmed)
 	}
 	return ValidatorKeyFromSeed(trimmed)
 }

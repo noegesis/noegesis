@@ -151,10 +151,14 @@ type DevnetNode struct {
 	Pending map[string]*PendingSubmission
 
 	// HTTP security policy (AGENTS.md §2.8: no wildcard CORS, DNS rebinding guard)
-	CORSOrigins   []string
-	AllowedHosts  []string
-	sseClients    atomic.Int32
-	maxSSEClients int32 // defaults to DefaultMaxSSEClients when <= 0
+	CORSOrigins        []string
+	AllowedHosts       []string
+	sseClients         atomic.Int32
+	maxSSEClients      int32 // defaults to DefaultMaxSSEClients when <= 0
+	sseIPMu            sync.Mutex
+	sseClientsByIP     map[string]int
+	maxSSEClientsPerIP int           // defaults to DefaultMaxSSEClientsPerIP when <= 0
+	sseWriteTimeout    time.Duration // defaults to DefaultSSEWriteTimeout when <= 0
 
 	// Operational transaction lifecycle tracker for GET /api/tx
 	txStatuses    map[ncrypto.Hash]*TxStatusRecord

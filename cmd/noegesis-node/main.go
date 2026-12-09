@@ -789,11 +789,24 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 
-	if err := http.ListenAndServe(*nf.addr, dn.Handler()); err != nil {
+	srv := newNodeHTTPServer(*nf.addr, dn.Handler())
+	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintf(stderr, "server error: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// newNodeHTTPServer constructs the node HTTP server with explicit header, write,
+// and idle timeouts to defend against Slowloris and stalled-reader DoS (P1 #9).
+func newNodeHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 }
 
 func main() {

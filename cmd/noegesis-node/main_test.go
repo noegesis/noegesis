@@ -221,3 +221,19 @@ func TestInitValidatorStateCommitteeParityAndDevSolo(t *testing.T) {
 		t.Fatalf("expected -dev-solo-validator without -data-dir to fail, got code=%d stderr=%s", code, errBuf.String())
 	}
 }
+
+// TestP1_9_HTTPServerConfiguresTimeouts verifies Architect P1 #9:
+// noegesis-node MUST configure explicit ReadHeaderTimeout, WriteTimeout, and
+// IdleTimeout on its http.Server instead of calling bare http.ListenAndServe.
+func TestP1_9_HTTPServerConfiguresTimeouts(t *testing.T) {
+	srv := newNodeHTTPServer("127.0.0.1:0", nil)
+	if srv.ReadHeaderTimeout <= 0 {
+		t.Fatalf("http.Server ReadHeaderTimeout must be > 0, got %v", srv.ReadHeaderTimeout)
+	}
+	if srv.WriteTimeout <= 0 {
+		t.Fatalf("http.Server WriteTimeout must be > 0, got %v", srv.WriteTimeout)
+	}
+	if srv.IdleTimeout <= 0 {
+		t.Fatalf("http.Server IdleTimeout must be > 0, got %v", srv.IdleTimeout)
+	}
+}

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -325,7 +327,31 @@ func (n *DevnetNode) handleSynapsePulse(w http.ResponseWriter, _ *http.Request) 
 
 // DefaultMaxSSEClients bounds concurrent /synapse/stream SSE connections per node
 // to prevent goroutine and ticker resource exhaustion.
-const DefaultMaxSSEClients int32 = 64
+const (
+	DefaultMaxSSEClients      int32 = 64
+	DefaultMaxSSEClientsPerIP int   = 4
+	DefaultSSEWriteTimeout          = 5 * time.Second
+)
+
+func sseClientIPKey(remoteAddr string) string {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.Is6() {
+			if pfx, perr := addr.Prefix(64); perr == nil {
+				return pfx.Masked().String()
+			}
+		}
+		return addr.String()
+	}
+	if host == "" {
+		return "unknown"
+	}
+	return host
+}
 
 // handleSynapseStream serves a live Server-Sent Events (SSE) stream of telemetry
 // snapshots directly from this full node, replacing pull-based JSON-RPC polling.
@@ -348,22 +374,65 @@ func (n *DevnetNode) handleSynapseStream(w http.ResponseWriter, r *http.Request)
 	}
 	defer n.sseClients.Add(-1)
 
+	perIPLimit := n.maxSSEClientsPerIP
+	if perIPLimit <= 0 {
+		perIPLimit = DefaultMaxSSEClientsPerIP
+	}
+	ipKey := sseClientIPKey(r.RemoteAddr)
+	n.sseIPMu.Lock()
+	if n.sseClientsByIP == nil {
+		n.sseClientsByIP = make(map[string]int)
+	}
+	if n.sseClientsByIP[ipKey] >= perIPLimit {
+		n.sseIPMu.Unlock()
+		w.Header().Set("Retry-After", "5")
+		writeErr(w, http.StatusTooManyRequests, fmt.Errorf("too many concurrent SSE streams from %s (max %d)", ipKey, perIPLimit))
+		return
+	}
+	n.sseClientsByIP[ipKey]++
+	n.sseIPMu.Unlock()
+	defer func() {
+		n.sseIPMu.Lock()
+		if n.sseClientsByIP[ipKey] <= 1 {
+			delete(n.sseClientsByIP, ipKey)
+		} else {
+			n.sseClientsByIP[ipKey]--
+		}
+		n.sseIPMu.Unlock()
+	}()
+
+	writeTimeout := n.sseWriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = DefaultSSEWriteTimeout
+	}
+	rc := http.NewResponseController(w)
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 
-	sendPulse := func(p SynapsePulse) {
+	writeSSE := func(format string, args ...any) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+		if _, err := fmt.Fprintf(w, format, args...); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	sendPulse := func(p SynapsePulse) bool {
 		raw, err := json.Marshal(p)
 		if err != nil {
-			return
+			return false
 		}
-		_, _ = fmt.Fprintf(w, "event: pulse\ndata: %s\n\n", raw)
-		flusher.Flush()
+		return writeSSE("event: pulse\ndata: %s\n\n", raw)
 	}
 
 	p := n.BuildSynapsePulse()
 	lastSig := fmt.Sprintf("%d:%s:%d", p.Status.Height, p.Status.TipHash, p.ActiveNeurons)
-	sendPulse(p)
+	if !sendPulse(p) {
+		return
+	}
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -377,14 +446,17 @@ func (n *DevnetNode) handleSynapseStream(w http.ResponseWriter, r *http.Request)
 			sig := fmt.Sprintf("%d:%s:%d", cur.Status.Height, cur.Status.TipHash, cur.ActiveNeurons)
 			if sig != lastSig {
 				lastSig = sig
-				sendPulse(cur)
+				if !sendPulse(cur) {
+					return
+				}
 				hb = 0
 			} else {
 				hb++
 				if hb >= 7 {
 					hb = 0
-					_, _ = fmt.Fprintf(w, "event: heartbeat\ndata: {\"ts\":%d,\"live\":true}\n\n", time.Now().Unix())
-					flusher.Flush()
+					if !writeSSE("event: heartbeat\ndata: {\"ts\":%d,\"live\":true}\n\n", time.Now().Unix()) {
+						return
+					}
 				}
 			}
 		}

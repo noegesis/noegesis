@@ -2,13 +2,18 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
@@ -680,5 +685,156 @@ func TestP0_6_MutatingChainGetterReturnsDoesNotMutateChainState(t *testing.T) {
 	}
 	if err := dn.Chain.VerifyChain(); err != nil {
 		t.Fatalf("VerifyChain failed after getter mutations: %v", err)
+	}
+}
+
+type failingDeadlineSSEWriter struct {
+	header      http.Header
+	status      int
+	deadlineSet bool
+}
+
+func (w *failingDeadlineSSEWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+func (w *failingDeadlineSSEWriter) WriteHeader(code int) { w.status = code }
+func (w *failingDeadlineSSEWriter) Write(p []byte) (int, error) {
+	return 0, errors.New("simulated stalled SSE write timeout")
+}
+func (w *failingDeadlineSSEWriter) Flush() {}
+func (w *failingDeadlineSSEWriter) SetWriteDeadline(_ time.Time) error {
+	w.deadlineSet = true
+	return nil
+}
+
+// TestP1_9_ValidatorSeedRejectsRawHexAndKeyFileRequires0600 verifies Architect P1 #9:
+//  1. -validator-seed / ValidatorKeyFromSeed rejects raw 64-hex private seeds (accepts demo labels only).
+//  2. ValidatorKeyFromFile rejects world/group-readable key files (e.g. 0644) and accepts 0600 files.
+func TestP1_9_ValidatorSeedRejectsRawHexAndKeyFileRequires0600(t *testing.T) {
+	rawHex := strings.Repeat("ab", 32)
+	if _, err := ValidatorKeyFromSeed(rawHex); !errors.Is(err, ErrRawSeedForbiddenInFlag) {
+		t.Fatalf("ValidatorKeyFromSeed(64-hex) = %v, want ErrRawSeedForbiddenInFlag", err)
+	}
+	if _, err := ValidatorKeyFromSeed("0x" + rawHex); !errors.Is(err, ErrRawSeedForbiddenInFlag) {
+		t.Fatalf("ValidatorKeyFromSeed(0x+64-hex) = %v, want ErrRawSeedForbiddenInFlag", err)
+	}
+	if _, err := ValidatorKeyFromSeed("demo-validator-1"); err != nil {
+		t.Fatalf("ValidatorKeyFromSeed(demo label) failed: %v", err)
+	}
+
+	dir := t.TempDir()
+	insecurePath := filepath.Join(dir, "insecure.key")
+	if err := os.WriteFile(insecurePath, []byte(rawHex+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure exact 0644 regardless of umask.
+	if err := os.Chmod(insecurePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidatorKeyFromFile(insecurePath); !errors.Is(err, ErrInsecureKeyFilePermissions) {
+		t.Fatalf("ValidatorKeyFromFile(0644) = %v, want ErrInsecureKeyFilePermissions", err)
+	}
+
+	securePath := filepath.Join(dir, "secure.key")
+	if err := os.WriteFile(securePath, []byte(rawHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if kp, err := ValidatorKeyFromFile(securePath); err != nil || kp == nil {
+		t.Fatalf("ValidatorKeyFromFile(0600) failed: kp=%v err=%v", kp, err)
+	}
+}
+
+// TestP1_9_SSEPerIPCapAndWriteTimeout verifies Architect P1 #9:
+//  1. /synapse/stream enforces per-IP concurrent caps (429 for excess streams from
+//     the same IPv4 or IPv6 /64 prefix, while a distinct IP still connects cleanly).
+//  2. Each SSE frame write sets a write deadline via http.ResponseController and
+//     exits promptly when a write fails/times out (releasing both global and per-IP slots).
+func TestP1_9_SSEPerIPCapAndWriteTimeout(t *testing.T) {
+	dn, err := NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+	dn.maxSSEClients = 10
+	dn.maxSSEClientsPerIP = 2
+	dn.sseWriteTimeout = 100 * time.Millisecond
+
+	// 1. Verify write-deadline plumbing + prompt exit on stalled/failing writer.
+	fw := &failingDeadlineSSEWriter{}
+	reqFail := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/synapse/stream", nil)
+	reqFail.RemoteAddr = "203.0.113.10:40000"
+	dn.handleSynapseStream(fw, reqFail)
+	if !fw.deadlineSet {
+		t.Fatalf("handleSynapseStream did not set per-write deadline via ResponseController")
+	}
+	if dn.sseClients.Load() != 0 {
+		t.Fatalf("failed SSE writer leaked global slot: sseClients=%d", dn.sseClients.Load())
+	}
+
+	// 2. Verify IPv6 /64 aggregation key.
+	if k1, k2 := sseClientIPKey("[2001:db8:abcd:1::1]:1234"), sseClientIPKey("[2001:db8:abcd:1::9999]:5678"); k1 != k2 || k1 != "2001:db8:abcd:1::/64" {
+		t.Fatalf("IPv6 /64 aggregation mismatch: k1=%q k2=%q", k1, k2)
+	}
+
+	// 3. Open 2 concurrent SSE streams from IP A -> 3rd stream from same IP A MUST get 429,
+	//    while IP B MUST still succeed (200)!
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancel1()
+	defer cancel2()
+	defer cancelB()
+
+	done := make(chan struct{}, 3)
+	startStream := func(ctx context.Context, remote string) {
+		go func() {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/synapse/stream", nil).WithContext(ctx)
+			req.RemoteAddr = remote
+			rec := httptest.NewRecorder()
+			dn.handleSynapseStream(rec, req)
+			done <- struct{}{}
+		}()
+	}
+	startStream(ctx1, "198.51.100.5:1001")
+	startStream(ctx2, "198.51.100.5:1002")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && dn.sseClients.Load() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if dn.sseClients.Load() != 2 {
+		t.Fatalf("expected 2 active SSE streams from IP A, got %d", dn.sseClients.Load())
+	}
+
+	// 3rd stream from same IP A MUST be rejected with 429!
+	req3 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090/synapse/stream", nil)
+	req3.RemoteAddr = "198.51.100.5:1003"
+	rec3 := httptest.NewRecorder()
+	dn.handleSynapseStream(rec3, req3)
+	if rec3.Code != http.StatusTooManyRequests {
+		t.Fatalf("3rd SSE stream from same IP got %d, want 429 (%s)", rec3.Code, rec3.Body.String())
+	}
+
+	// Distinct IP B MUST still be accepted (global cap=10)!
+	startStream(ctxB, "198.51.100.6:2001")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && dn.sseClients.Load() < 3 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if dn.sseClients.Load() != 3 {
+		t.Fatalf("distinct IP B should be admitted while IP A is capped, sseClients=%d", dn.sseClients.Load())
+	}
+
+	cancel1()
+	cancel2()
+	cancelB()
+	for i := 0; i < 3; i++ {
+		<-done
+	}
+	if dn.sseClients.Load() != 0 {
+		t.Fatalf("expected 0 active SSE streams after cancel, got %d", dn.sseClients.Load())
 	}
 }
