@@ -332,6 +332,18 @@ func (c *Chain) advanceValidatorsForNextHeight(executedHeight uint64) error {
 		return nil
 	}
 	c.validatorSetAtHeight[executedHeight] = blockVS
+	// Round-7 P2 #15: prune historical validator-set snapshots older than the
+	// evidence slashing window (EpochDuration). Equivocation evidence at height h
+	// is valid iff h + EpochDuration > tipHeight (ledger/evidence_pool.go), so
+	// snapshots with h + EpochDuration <= executedHeight can never be slashed.
+	if epDur := c.schedule.EpochDuration(); epDur > 0 && executedHeight >= epDur {
+		cutoff := executedHeight - epDur
+		for _, h := range ncrypto.SortedKeys(c.validatorSetAtHeight) {
+			if h <= cutoff {
+				delete(c.validatorSetAtHeight, h)
+			}
+		}
+	}
 
 	vNext := c.nextValidators
 	if vNext == nil || len(vNext.Validators) == 0 {
@@ -1591,10 +1603,7 @@ func (c *Chain) VerifyHeaders() error {
 		}
 		if i > 0 {
 			vs, hasSnap := c.validatorSetAtHeight[blk.Header.Height]
-			if !hasSnap {
-				vs = c.validators
-			}
-			if vs != nil {
+			if hasSnap && vs != nil {
 				expectedProp, err := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, c.blocks[i-1].Hash())
 				if err != nil {
 					return fmt.Errorf("height %d: %w", i, err)
@@ -1604,6 +1613,29 @@ func (c *Chain) VerifyHeaders() error {
 				}
 				if err := VerifyQuorumCertificate(vs, c.blocks[0].Hash(), blk.Header, blk.QC); err != nil {
 					return fmt.Errorf("height %d QC: %w", i, err)
+				}
+			} else if c.validators != nil {
+				// Height older than the evidence slashing window has been pruned from
+				// c.validatorSetAtHeight (Round-7 P2 #15). Verify committed validator-set
+				// hash linkage and QC header binding; full Genesis-to-Tip proposer/QC
+				// verification is performed by ApplyBlock / VerifyChain replay.
+				tipH := c.Height()
+				epDur := c.schedule.EpochDuration()
+				if epDur == 0 || blk.Header.Height+epDur > tipH {
+					return fmt.Errorf("%w: height %d missing validator-set snapshot inside slashing window (tip=%d)", ErrInvalidBlock, i, tipH)
+				}
+				if blk.Header.ValidatorsHash.IsZero() {
+					return fmt.Errorf("%w: height %d zero ValidatorsHash in BFT mode", ErrInvalidBlock, i)
+				}
+				if i == 1 {
+					if c.bootstrapValidators != nil && blk.Header.ValidatorsHash != c.bootstrapValidators.Hash() {
+						return fmt.Errorf("%w: height 1 ValidatorsHash mismatch against genesis committee", ErrInvalidBlock)
+					}
+				} else if blk.Header.ValidatorsHash != c.blocks[i-1].Header.NextValidatorsHash {
+					return fmt.Errorf("%w: height %d ValidatorsHash mismatch against parent NextValidatorsHash", ErrInvalidBlock, i)
+				}
+				if blk.QC == nil || blk.QC.Height != blk.Header.Height || blk.QC.BlockHash != blk.Hash() {
+					return fmt.Errorf("%w: height %d missing or mismatched QC", ErrInvalidBlock, i)
 				}
 			} else if blk.Header.Proposer != genesisProposer {
 				return fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",

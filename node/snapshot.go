@@ -269,6 +269,9 @@ func (n *DevnetNode) buildStaticProvenanceLocked(gen BrainGeneration) brainProve
 						break
 					}
 					vsAtH := n.Chain.ValidatorSetAtHeight(b.Header.Height)
+					if vsAtH == nil && n.provenanceValSets != nil {
+						vsAtH = n.provenanceValSets[b.Header.Height]
+					}
 					if vsAtH == nil || len(vsAtH.Validators) == 0 {
 						completeQCs = false
 						break
@@ -368,6 +371,21 @@ func (n *DevnetNode) buildStaticProvenanceLocked(gen BrainGeneration) brainProve
 	return p
 }
 
+func (n *DevnetNode) recordProvenanceValSetLocked(h uint64) {
+	if h == 0 || h > MaxProvenanceBlockRange {
+		return
+	}
+	if n.provenanceValSets == nil {
+		n.provenanceValSets = make(map[uint64]*ledger.ValidatorSet)
+	}
+	if _, exists := n.provenanceValSets[h]; exists {
+		return
+	}
+	if vs := n.Chain.ValidatorSetAtHeight(h); vs != nil && len(vs.Validators) > 0 {
+		n.provenanceValSets[h] = vs
+	}
+}
+
 // indexNewBlocksForSnapshotLocked incrementally indexes any newly committed
 // blocks into the 256-bucket CoW txIndex map array (0 bucket copies for empty
 // blocks, at most len(blk.Txs) bucket copies for non-empty blocks).
@@ -382,6 +400,7 @@ func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
 		rec TxStatusRecord
 	}
 	for h := n.txIndexedHeight + 1; h <= curH; h++ {
+		n.recordProvenanceValSetLocked(h)
 		blk, ok := n.Chain.BlockAt(h)
 		if !ok || blk == nil || len(blk.Txs) == 0 {
 			continue

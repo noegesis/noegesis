@@ -119,6 +119,14 @@ func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAv
 	if m == nil || p == nil || expectedGlobalChunkIndex < 0 {
 		return false
 	}
+	if len(m.ChunkHashes) == 0 || len(m.ChunkHashes) != len(m.TensorMeta) {
+		return false
+	}
+	// Round-7 P2 #15: verify manifest WeightRoot matches the Merkle root of all
+	// committed TensorLeaf hashes so tampered manifests cannot pass proof checks.
+	if m.WeightRoot != ncrypto.ComputeMerkleRoot(m.ChunkHashes) {
+		return false
+	}
 	if p.GlobalChunkIndex != expectedGlobalChunkIndex {
 		return false
 	}

@@ -162,6 +162,9 @@ type DevnetNode struct {
 	sseWriteTimeout    time.Duration // defaults to DefaultSSEWriteTimeout when <= 0
 	bodyReadTimeout    time.Duration // defaults to DefaultBodyReadTimeout when <= 0
 
+	// Bounded validator-set cache for provenance light-client proofs (heights 1..MaxProvenanceBlockRange).
+	provenanceValSets map[uint64]*ledger.ValidatorSet
+
 	// Operational transaction lifecycle tracker for GET /api/tx
 	txStatuses    map[ncrypto.Hash]*TxStatusRecord
 	txStatusOrder []ncrypto.Hash
@@ -493,6 +496,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			if err := node.Chain.ApplyBlock(blk); err != nil {
 				return nil, fmt.Errorf("node: replay persisted block %d: %w", blk.Header.Height, err)
 			}
+			node.recordProvenanceValSetLocked(blk.Header.Height)
 			node.recordBlockExamLocked(blk)
 			node.syncLineageLocked()
 		}

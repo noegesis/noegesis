@@ -366,3 +366,58 @@ func TestP1_8_VerifyChunkProofRejectsChunkSubstitution(t *testing.T) {
 		}
 	}
 }
+
+// TestP2_15_VerifyChunkProofRejectsTamperedManifestWeightRootAndLengthMismatch
+// verifies Round-7 P2 #15: VerifyChunkProof MUST reject any manifest whose
+// WeightRoot != ComputeMerkleRoot(ChunkHashes) or whose len(ChunkHashes) != len(TensorMeta),
+// even when the individual chunk/tensor proof matches the target tensor.
+func TestP2_15_VerifyChunkProofRejectsTamperedManifestWeightRootAndLengthMismatch(t *testing.T) {
+	store := NewCASStore()
+	brain := &evalvm.Brain{
+		Name: "P2-15-Manifest-Root-Check",
+		Program: &evalvm.Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4},
+			OutputReg:    0,
+		},
+		Weights: &evalvm.Weights{
+			Tensors: []evalvm.WeightTensor{
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 16)},
+				{Rows: 4, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}},
+			},
+		},
+	}
+	man, _, err := store.PutBrain(brain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp0, err := store.ProveChunk(man, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !VerifyChunkProof(man, 0, cp0) {
+		t.Fatalf("honest chunk 0 proof failed")
+	}
+
+	// 1. Tamper with sibling tensor hash in man.ChunkHashes while leaving
+	//    man.WeightRoot and cp0 untouched (Merkle(ChunkHashes) != WeightRoot).
+	badSibling := man.Clone()
+	badSibling.ChunkHashes[1][0] ^= 0xFF
+	if VerifyChunkProof(badSibling, 0, cp0) {
+		t.Fatalf("VerifyChunkProof accepted manifest with tampered sibling ChunkHashes[1] != WeightRoot")
+	}
+
+	// 2. Tamper directly with man.WeightRoot.
+	badRoot := man.Clone()
+	badRoot.WeightRoot[0] ^= 0x01
+	if VerifyChunkProof(badRoot, 0, cp0) {
+		t.Fatalf("VerifyChunkProof accepted manifest with tampered WeightRoot")
+	}
+
+	// 3. Mismatched len(ChunkHashes) != len(TensorMeta).
+	badLen := man.Clone()
+	badLen.TensorMeta = badLen.TensorMeta[:1]
+	if VerifyChunkProof(badLen, 0, cp0) {
+		t.Fatalf("VerifyChunkProof accepted manifest with len(ChunkHashes) != len(TensorMeta)")
+	}
+}

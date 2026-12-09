@@ -236,6 +236,16 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Slashing-window pruning of `validatorSetAtHeight` & DAS manifest `WeightRoot` verification**
+  (Round-7 P2 #15):
+  `ledger.Chain.advanceValidatorsForNextHeight` now prunes
+  `validatorSetAtHeight` entries older than `Schedule.EpochDuration` (using
+  `crypto.SortedKeys` to uphold Invariant #4) so historical committee snapshots
+  stay bounded; `VerifyHeaders` validates `ValidatorsHash`/`NextValidatorsHash`
+  continuity for pruned historical heights while `node/` caches bounded
+  provenance validator sets (`<= MaxProvenanceBlockRange`);
+  `storage.VerifyChunkProof` now verifies `len(ChunkHashes) == len(TensorMeta)`
+  and `WeightRoot == ComputeMerkleRoot(ChunkHashes)`.
 - **Docs/tests cleanup: `WHITEPAPER` wording, `TestKnownGap_*` renames, non-race `< 1ms` mempool gate & BFT event sync**
   (Round-7 P2 #14):
   Removed `"Proof"` and `"windfall eliminated"` from `WHITEPAPER.md` §5.4 and
