@@ -188,8 +188,23 @@ func TestA5TendermintSafetyNoConflictingCommits(t *testing.T) {
 	}
 	honest[2].processBFTVote(nil, MsgPrevote, BFTVoteMsg{Height: 1, Round: 0, VoteType: ledger.VoteTypePrevote, BlockHash: candB.Hash(), Vote: pvB})
 
-	// Wait briefly for gossip propagation.
-	time.Sleep(250 * time.Millisecond)
+	// Wait deterministically for Round-0 prevote gossip propagation so honest[0] and
+	// honest[1] have either committed height 1 or locked on candA (2/3+ prevotes from
+	// prop0 + honest[0] + honest[1]) before advancing round timeouts.
+	waitExamCond(t, 2*time.Second, func() bool {
+		for _, h := range honest[:2] {
+			if h.Height() >= 1 {
+				continue
+			}
+			h.bftMu.Lock()
+			locked := h.bft.lockedRound == 0 && h.bft.lockedBlockHash == candA.Hash()
+			h.bftMu.Unlock()
+			if !locked {
+				return false
+			}
+		}
+		return true
+	}, "honest[0..1] round-0 lock or commit on candA")
 
 	// Check safety invariant: if ANY honest nodes committed height 1, they MUST agree
 	// on the exact same BlockHash (never conflicting commits!).

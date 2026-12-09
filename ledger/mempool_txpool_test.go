@@ -439,7 +439,7 @@ func TestP0_4_FullPool4096SingleSubmitUnder1ms(t *testing.T) {
 	if chain.PendingMempoolCount() != DefaultMaxMempoolSize {
 		t.Fatalf("expected pool size %d after eviction, got %d", DefaultMaxMempoolSize, chain.PendingMempoolCount())
 	}
-	if median >= 5*time.Millisecond {
-		t.Fatalf("full-pool 4096 SubmitTx median too slow: %v (expected < 1ms non-race / < 5ms under -race)", median)
+	if median >= fullPoolSubmitMedianLimit {
+		t.Fatalf("full-pool 4096 SubmitTx median too slow: %v (limit %v)", median, fullPoolSubmitMedianLimit)
 	}
 }

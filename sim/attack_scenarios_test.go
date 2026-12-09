@@ -80,13 +80,19 @@ func TestMonteCarloEconomicMetricsAndReproducibility(t *testing.T) {
 // P1-2 Attack #1: Cheap Free-Slot Saturation Without Reveal (Griefing DoS)
 // ============================================================================
 
-// TestAttackFreeSlotSaturationWithoutReveal verifies that an attacker with 0 NOE
-// can fill all 8 per-epoch free-entry slots with Sybil identities and never
-// reveal, blocking a 9th honest 0-NOE miner with ErrFreeSlotsExhausted while
-// burning 0 NOE — whereas a bonded honest miner (>=100 NOE) is unaffected.
+// TestKnownGap_FreeSlotSaturationWithoutReveal documents Known Gap #1:
+// an attacker with 0 NOE can fill all 8 per-epoch free-entry slots with Sybil
+// identities and never reveal, blocking a 9th honest 0-NOE miner with
+// ErrFreeSlotsExhausted while burning 0 NOE — whereas a bonded honest miner
+// (>=100 NOE) is unaffected.
+//
+// Remediated by: SPEC-005 §4.1 (non-refundable EvalFee) and §4.4 (best-work
+// free-slot replacement, E4). Once Phase B SPEC-005 lands, flip the saturation
+// assertion so higher-work honest free-slot submissions evict lower-work Sybils.
+//
 // Also verifies the exact expected SHA-256 hash cost at baseBits=12 (genesis)
 // and post-genesis baseBits+2=14 (~4.18M hashes to fill all 8 slots).
-func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
+func TestKnownGap_FreeSlotSaturationWithoutReveal(t *testing.T) {
 	// 1. Verify exact expected SHA-256 hash cost for filling all 8 slots:
 	//    sum_{i=0..7} 2^(baseBits + i) = 2^baseBits * (2^8 - 1)
 	expectedHashes := func(baseBits uint8) uint64 {
@@ -202,16 +208,19 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 // P1-2 Attack #2: H_exam Proposer Cherry-Picking / Forging Layer 1 ExamPayload
 // ============================================================================
 
-// TestAttackProposerExamCherryPickingAndForgery tests both halves of SPEC-003 §4.4 / Phase A2:
+// TestKnownGap_ProposerExamCherryPickingAndForgery tests both halves of SPEC-003 §4.4 / Phase A2:
 //  1. Enforced today: a proposer cannot tamper with Block.ExamPayload relative
 //     to Header.ExamRoot (follower rejects with ErrInvalidExamRoot).
-//  2. Known Phase B (SPEC-004) vulnerability honestly demonstrated: a malicious
-//     proposer at H_exam+1 who colludes with miner Mallory can embed a forged,
-//     self-consistent BlockExamPayload tailored to Mallory's pre-committed model;
-//     Phase A2 consensus accepts it and Mallory mints NOE. This quantifies why
-//     SPEC-004 (on-chain TxExamData pool + commit-reveal beacon, zero proposer
-//     discretion) is required before mainnet.
-func TestAttackProposerExamCherryPickingAndForgery(t *testing.T) {
+//  2. Known Gap #2B: a malicious proposer at H_exam+1 who colludes with miner
+//     Mallory can embed a forged, self-consistent BlockExamPayload tailored to
+//     Mallory's pre-committed model; Phase A2 consensus accepts it and Mallory
+//     mints NOE.
+//
+// Remediated by: SPEC-004 §3 (on-chain TxExamData pool), §4 (validator
+// commit-reveal beacon), and §5 (zero-discretion canonical exam derivation).
+// Once Phase B SPEC-004 lands, flip the Part-2 assertion so proposer-crafted
+// exam payloads are unconditionally rejected.
+func TestKnownGap_ProposerExamCherryPickingAndForgery(t *testing.T) {
 	proposer := redKey(t, "attack2-evil-proposer")
 	mallory := redKey(t, "attack2-colluding-mallory")
 
@@ -345,23 +354,8 @@ func TestAttackProposerExamCherryPickingAndForgery(t *testing.T) {
 // P1-2 Attack #3: Layer 1 Post-Submission Reverse Flooding
 // ============================================================================
 
-// TestAttackLayer1PostSubmissionReverseFlooding exercises miner.AssembleLayer1RealityBundle:
-//  1. Single-source post-cutoff reverse flooding (200 attacker docs on 1 source)
-//     is strictly bounded at <= 40% (MaxSourceShareBps = 4000), and pre-cutoff
-//     docs (PublishedUnix <= cutoff) are strictly discarded.
-//  2. Coordinated 2-source reverse flooding (attacker floods 2 of 3 sources)
-//     honestly reaches up to 80% of TargetFullBytes — quantifying why SPEC-004's
-//     trimmed paired scoring + fixed Layer 2 formal math share are required.
-func TestAttackLayer1PostSubmissionReverseFlooding(t *testing.T) {
-	const cutoff int64 = 1796780000
-	const windowEnd int64 = 1796787200
-	futureBH := ncrypto.DomainHash("attack3-future-bh", []byte("ep-7"))
-
-	policy := miner.DefaultRealityPolicy(cutoff, windowEnd, 400, 2000)
-	policy.MinDistinctSources = 2
-	policy.MaxSourceShareBps = 4_000 // 40% hard cap = 800 B max per source
-
-	honestDocs := []miner.RealityArtifact{
+func buildLayer1Attack3HonestDocs(cutoff int64) []miner.RealityArtifact {
+	return []miner.RealityArtifact{
 		{Source: "arxiv", ID: "arx-1", PublishedUnix: cutoff + 600, Content: []byte("Deterministic integer state-space architectures enable bit-exact cross-ISA verification across arm64 and amd64 without IEEE-754 rounding drift. " + string(make([]byte, 0)))},
 		{Source: "arxiv", ID: "arx-2", PublishedUnix: cutoff + 1200, Content: []byte("Paired batch-means lower confidence bounds prevent spurious breakthroughs caused by finite-sample cross-entropy variance on short evaluation streams.")},
 		{Source: "arxiv", ID: "arx-3", PublishedUnix: cutoff + 1800, Content: []byte("Post-quantum lattice signatures under FIPS 204 ML-DSA-65 authenticate validator quorum certificates and zero-premine miner commitments cleanly.")},
@@ -375,9 +369,21 @@ func TestAttackLayer1PostSubmissionReverseFlooding(t *testing.T) {
 		// Pre-cutoff leaked doc MUST be skipped
 		{Source: "arxiv", ID: "arx-precutoff-leak", PublishedUnix: cutoff - 10, Content: []byte("PRE_CUTOFF_LEAKED_MEMORIZED_CORPUS_MUST_BE_DROPPED_BY_ARROW_OF_TIME_FILTER")},
 	}
+}
 
-	// Scenario A: Post-submission reverse flood on ONE source (200 low-entropy attacker docs)
-	singleFlood := append([]miner.RealityArtifact(nil), honestDocs...)
+// TestAttackLayer1SingleSourceReverseFloodingCapped verifies the enforced Phase A2
+// single-source cap: a 200-doc post-cutoff reverse flood on 1 source is strictly
+// bounded at <= 40% (MaxSourceShareBps = 4000), and pre-cutoff docs are discarded.
+func TestAttackLayer1SingleSourceReverseFloodingCapped(t *testing.T) {
+	const cutoff int64 = 1796780000
+	const windowEnd int64 = 1796787200
+	futureBH := ncrypto.DomainHash("attack3-future-bh", []byte("ep-7"))
+
+	policy := miner.DefaultRealityPolicy(cutoff, windowEnd, 400, 2000)
+	policy.MinDistinctSources = 2
+	policy.MaxSourceShareBps = 4_000 // 40% hard cap = 800 B max per source
+
+	singleFlood := buildLayer1Attack3HonestDocs(cutoff)
 	for i := 0; i < 200; i++ {
 		singleFlood = append(singleFlood, miner.RealityArtifact{
 			Source:        "github-commits",
@@ -404,13 +410,28 @@ func TestAttackLayer1PostSubmissionReverseFlooding(t *testing.T) {
 	if honestShare < policy.TargetFullBytes-maxCap {
 		t.Fatalf("expected honest sources >= %d B, got %d B", policy.TargetFullBytes-maxCap, honestShare)
 	}
+}
 
-	// Scenario B: Coordinated 2-source reverse flood using max-sized (~800 B) artifacts
-	// across 2 attacker-controlled sources vs shorter honest abstracts. Because round-robin
-	// admits 1 artifact per source per turn up to 40% each, 2 colluding sources can capture
-	// up to 80% of TargetFullBytes — quantifying why SPEC-004 trimmed scoring + fixed Layer 2
-	// formal math share are required alongside single-source caps!
-	twoSourceFlood := append([]miner.RealityArtifact(nil), honestDocs...)
+// TestKnownGap_Layer1DualSourceReverseFlooding documents Known Gap #3 (dual-source):
+// coordinated 2-source reverse flooding across 2 allowlisted sources can still
+// capture up to 80% of TargetFullBytes under v0.9 source-cap-only assembly
+// (while unlisted source labels are rejected by DefaultAllowedSources()).
+//
+// Remediated by: SPEC-004 §3.2 (100% burned per-byte DataFee), §6.4 (TrimBps
+// symmetric trimmed paired scoring), and §6.5 (fixed Layer 2 formal task share).
+// Once Phase B SPEC-004 lands, flip the assertion to verify dual-source flooding
+// cannot bypass burned DataFee + trimmed scoring + Layer 2 non-regression.
+func TestKnownGap_Layer1DualSourceReverseFlooding(t *testing.T) {
+	const cutoff int64 = 1796780000
+	const windowEnd int64 = 1796787200
+	futureBH := ncrypto.DomainHash("attack3-future-bh", []byte("ep-7"))
+
+	policy := miner.DefaultRealityPolicy(cutoff, windowEnd, 400, 2000)
+	policy.MinDistinctSources = 2
+	policy.MaxSourceShareBps = 4_000 // 40% hard cap = 800 B max per source
+	maxCap := (policy.TargetFullBytes * policy.MaxSourceShareBps) / 10_000
+
+	twoSourceFlood := buildLayer1Attack3HonestDocs(cutoff)
 	padA := make([]byte, 500)
 	padB := make([]byte, 500)
 	for i := range padA {
@@ -452,8 +473,7 @@ func TestAttackLayer1PostSubmissionReverseFlooding(t *testing.T) {
 	if attackerTotal <= maxCap {
 		t.Fatalf("expected 2-source coordinated flood to exceed single-source 40%% cap (got %d <= %d), demonstrating why SPEC-004 trimmed scoring + Layer 2 share are needed", attackerTotal, maxCap)
 	}
-	t.Logf("ATTACK #3 VERIFIED: 1-source 200-doc flood capped at %d/%d B (<=40%%, pre-cutoff docs dropped); 2-source coordinated flood reached %d/%d B (%.1f%% — confirms SPEC-004 trimmed scoring + fixed Layer 2 share necessity).",
-		bSingle.SourceBytes["github-commits"], policy.TargetFullBytes,
+	t.Logf("KNOWN GAP #3 VERIFIED: 2-source coordinated flood reached %d/%d B (%.1f%% — remediated by SPEC-004 §3.2/§6.4/§6.5).",
 		attackerTotal, policy.TargetFullBytes, float64(attackerTotal)*100/float64(policy.TargetFullBytes))
 }
 

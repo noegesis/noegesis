@@ -29,7 +29,7 @@ type MonteCarloConfig struct {
 	EnforceMinBatches  bool    // Enforce SPEC-005 SignificanceMinBatches (true) or allow small-exam study (false)
 }
 
-// DefaultMonteCarloConfig returns calibrated baseline defaults aligned with SPEC-005.
+// DefaultMonteCarloConfig returns assumed baseline defaults aligned with SPEC-005.
 func DefaultMonteCarloConfig() MonteCarloConfig {
 	return MonteCarloConfig{
 		Miners:             20,
