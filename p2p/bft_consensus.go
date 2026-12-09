@@ -171,6 +171,8 @@ type bftState struct {
 
 	rejectedProposals     int
 	rejectedVotes         int
+	dedupedVotes          int
+	gossipVotesSent       int
 	detectedEquivocations int
 	voteGossipStarted     bool
 }
@@ -628,6 +630,22 @@ func (p *PeerNode) RejectedVotes() int {
 	return p.bft.rejectedVotes
 }
 
+// DedupedVotes returns the count of duplicate BFT votes skipped before
+// ML-DSA-65 signature verification by (height, round, voteType, validator).
+func (p *PeerNode) DedupedVotes() int {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	return p.bft.dedupedVotes
+}
+
+// GossipVotesSent returns the total number of BFT vote frames transmitted to
+// peers missing those votes according to per-peer PeerState tracking.
+func (p *PeerNode) GossipVotesSent() int {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	return p.bft.gossipVotesSent
+}
+
 // CurrentRoundForHeight returns this peer's active Tendermint consensus round for height.
 func (p *PeerNode) CurrentRoundForHeight(height uint64) uint32 {
 	p.bftMu.Lock()
@@ -772,10 +790,24 @@ func (p *PeerNode) BroadcastProposalMsg(pm *ProposalMsg, exclude *peerConn) {
 	}
 }
 
-// BroadcastBFTVote broadcasts a signed Wire v8 MsgPrevote or MsgPrecommit to connected peers.
+// BroadcastBFTVote broadcasts a signed Wire v8 MsgPrevote or MsgPrecommit ONLY
+// to connected peers whose PeerState does not already record msg (CometBFT
+// PeerState selective vote gossip, SPEC-003 §4.5.6).
 func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerConn) {
+	sent := 0
 	for _, pc := range p.connectedPeers(exclude) {
-		_ = pc.send(msgType, msg)
+		if pc.hasKnownVote(msg) {
+			continue
+		}
+		if err := pc.send(msgType, msg); err == nil {
+			pc.markKnownVote(msg)
+			sent++
+		}
+	}
+	if sent > 0 {
+		p.bftMu.Lock()
+		p.bft.gossipVotesSent += sent
+		p.bftMu.Unlock()
 	}
 }
 
@@ -1713,13 +1745,13 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	}
 }
 
-func (p *PeerNode) handleBFTVote(pc *peerConn, msgType byte, payload []byte) {
+func (p *PeerNode) handleBFTVote(pc *peerConn, msgType byte, payload []byte) bool {
 	var vm BFTVoteMsg
 	if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&vm); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedVotes++
 		p.bftMu.Unlock()
-		return
+		return true
 	}
 	if (msgType == MsgPrevote && vm.VoteType != ledger.VoteTypePrevote) ||
 		(msgType == MsgPrecommit && vm.VoteType != ledger.VoteTypeCommit) ||
@@ -1727,12 +1759,17 @@ func (p *PeerNode) handleBFTVote(pc *peerConn, msgType byte, payload []byte) {
 		p.bftMu.Lock()
 		p.bft.rejectedVotes++
 		p.bftMu.Unlock()
-		return
+		return true
 	}
-	p.processBFTVote(pc, msgType, vm)
+	return p.processBFTVote(pc, msgType, vm)
 }
 
-func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) {
+// processBFTVote validates and applies an incoming BFT vote. It deduplicates
+// identical (height, round, voteType, validator) votes BEFORE ML-DSA-65
+// signature verification (while still verifying differing BlockHashes to catch
+// equivocation), updates per-peer PeerState, and returns true when the vote is
+// objectively invalid so readLoop can penalize the sending peer.
+func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) bool {
 	p.chainMu.RLock()
 	vs := p.Chain.Validators()
 	curH := p.Chain.Height()
@@ -1746,20 +1783,47 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) {
 		p.bftMu.Lock()
 		p.bft.rejectedVotes++
 		p.bftMu.Unlock()
-		return
+		return false
 	}
 	if vm.Height <= curH {
-		return // Stale vote for already-finalized height
+		return false // Stale vote for already-finalized height
 	}
 	if vm.Height > curH+1 {
-		return // Future height; peer sync will catch up
+		return false // Future height; peer sync will catch up
 	}
+
+	// Pre-verify deduplication by (height, round, voteType, validator):
+	// if we already verified and stored an identical vote for this validator,
+	// skip ML-DSA-65 verification immediately and mark the peer's PeerState.
+	// Differing BlockHashes fall through to VerifyBFTVote so equivocation is
+	// verified and reported while forged conflicting votes penalize the peer.
+	key := hrKey{Height: vm.Height, Round: vm.Round}
+	p.bftMu.Lock()
+	p.resetHeightLocked(vm.Height)
+	var preMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
+	if vm.VoteType == ledger.VoteTypePrevote {
+		preMap = p.bft.prevotes
+	} else {
+		preMap = p.bft.precommits
+	}
+	if existing, exists := preMap[key][vm.Vote.ValidatorAddr]; exists && existing.BlockHash == vm.BlockHash {
+		p.bft.dedupedVotes++
+		p.bftMu.Unlock()
+		if pc != nil {
+			pc.markKnownVote(vm)
+		}
+		return false
+	}
+	p.bftMu.Unlock()
 
 	if _, err := ledger.VerifyBFTVote(vs, genesisHash, vm.Height, vm.Round, vm.VoteType, vm.BlockHash, vm.Vote); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedVotes++
 		p.bftMu.Unlock()
-		return
+		return true
+	}
+	if pc != nil {
+		pc.markKnownVote(vm)
 	}
 
 	var isNew bool
@@ -1768,7 +1832,6 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) {
 	var commitQC *ledger.QuorumCertificate
 	var equivocation *ledger.EquivocationEvidence
 
-	key := hrKey{Height: vm.Height, Round: vm.Round}
 	p.bftMu.Lock()
 	p.resetHeightLocked(vm.Height)
 	var targetMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
@@ -1800,6 +1863,7 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) {
 	if commitBlk != nil && commitQC != nil {
 		p.commitWithQC(commitBlk, commitQC)
 	}
+	return false
 }
 
 func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate) *ledger.Block {

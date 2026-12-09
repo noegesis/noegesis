@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"net"
 	"testing"
 	"time"
 
@@ -106,4 +107,136 @@ func TestP0_3_AutoEquivocationEvidenceOnConflictingVotes(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("expected TxEquivocationEvidence to gossip to peer nodes[2]")
+}
+
+// TestP0_3_PeerStateSelectiveVoteGossipPreVerifyDedupAndBadSigPenalty verifies
+// Round-5 Architect P0 #3 (CometBFT PeerState vote gossip, SPEC-003 §4.5.6):
+//  1. Per-peer PeerState tracks known votes and transmits ONLY missing votes:
+//     repeated GossipCurrentBFTVotes() sends zero redundant frames to peers
+//     that already have the vote, while a late-connecting peer receives it once.
+//  2. Pre-verify deduplication by (height, round, voteType, validator) skips
+//     ML-DSA-65 verification for already-accepted votes (proven by mutating the
+//     signature on a duplicate same-BlockHash vote: DedupedVotes increments and
+//     RejectedVotes stays 0), whereas a conflicting BlockHash STILL runs
+//     VerifyBFTVote (forged -> rejected & penalized).
+//  3. Peers transmitting invalid-signature BFT votes over TCP are penalized and
+//     banned upon reaching BanThreshold.
+func TestP0_3_PeerStateSelectiveVoteGossipPreVerifyDedupAndBadSigPenalty(t *testing.T) {
+	c := newA5Cluster(t, "p0-3-peerstate", ledger.DefaultTestnetSchedule(), 1_800_000_000, false, true)
+	// Connect nodes[0] <-> nodes[1] only; keep nodes[2] disconnected initially.
+	if err := c.nodes[0].Connect(c.nodes[1].Addr()); err != nil {
+		t.Fatalf("connect 0->1: %v", err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return c.nodes[0].PeerCount() == 1 && c.nodes[1].PeerCount() == 1
+	}, "nodes[0] and nodes[1] connected")
+
+	genesisHash := c.nodes[0].Chain.GenesisHash()
+	hashA := ncrypto.DomainHash("peerstate-test", []byte("blk-A"))
+	hashB := ncrypto.DomainHash("peerstate-test", []byte("blk-B"))
+	v0Vote, err := ledger.SignPrevote(c.kps[0], genesisHash, 1, 0, hashA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := BFTVoteMsg{
+		Height:    1,
+		Round:     0,
+		VoteType:  ledger.VoteTypePrevote,
+		BlockHash: hashA,
+		Vote:      v0Vote,
+	}
+
+	// 1. Feed valid vote into nodes[0] -> broadcasts ONCE to nodes[1].
+	if inv := c.nodes[0].processBFTVote(nil, MsgPrevote, vm); inv {
+		t.Fatalf("valid vote unexpectedly flagged invalid")
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		c.nodes[1].bftMu.Lock()
+		defer c.nodes[1].bftMu.Unlock()
+		_, ok := c.nodes[1].bft.prevotes[hrKey{Height: 1, Round: 0}][c.kps[0].Address]
+		return ok
+	}, "nodes[1] received vote from nodes[0]")
+
+	sentAfterInitial := c.nodes[0].GossipVotesSent()
+	if sentAfterInitial != 1 {
+		t.Fatalf("expected exactly 1 vote frame sent to nodes[1], got %d", sentAfterInitial)
+	}
+
+	// Repeated GossipCurrentBFTVotes() must send 0 duplicate frames to nodes[1]!
+	for i := 0; i < 5; i++ {
+		c.nodes[0].GossipCurrentBFTVotes()
+	}
+	if got := c.nodes[0].GossipVotesSent(); got != sentAfterInitial {
+		t.Fatalf("PeerState leaked duplicate vote frames on repeat gossip: got %d, want %d", got, sentAfterInitial)
+	}
+
+	// Connecting nodes[2] (which lacks vm) -> GossipCurrentBFTVotes sends vm to nodes[2] ONCE!
+	if err := c.nodes[0].Connect(c.nodes[2].Addr()); err != nil {
+		t.Fatalf("connect 0->2: %v", err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return c.nodes[0].PeerCount() == 2 && c.nodes[2].PeerCount() == 1
+	}, "nodes[2] connected to nodes[0]")
+	c.nodes[0].GossipCurrentBFTVotes()
+	waitExamCond(t, 2*time.Second, func() bool {
+		c.nodes[2].bftMu.Lock()
+		defer c.nodes[2].bftMu.Unlock()
+		_, ok := c.nodes[2].bft.prevotes[hrKey{Height: 1, Round: 0}][c.kps[0].Address]
+		return ok
+	}, "late peer nodes[2] received missing vote via PeerState gossip")
+	sentAfterPeer2 := c.nodes[0].GossipVotesSent()
+	if sentAfterPeer2 != sentAfterInitial+1 {
+		t.Fatalf("expected exactly +1 vote sent to late peer nodes[2], got %d (was %d)", sentAfterPeer2, sentAfterInitial)
+	}
+	c.nodes[0].GossipCurrentBFTVotes()
+	if got := c.nodes[0].GossipVotesSent(); got != sentAfterPeer2 {
+		t.Fatalf("repeat gossip after nodes[2] caught up must send 0 frames, got %d != %d", got, sentAfterPeer2)
+	}
+
+	// 2. Pre-verify deduplication: duplicate (h,r,type,validator) with SAME BlockHash
+	//    skips VerifyBFTVote even if signature bytes are mutated!
+	dupMutated := vm
+	dupMutated.Vote.Signature = append([]byte(nil), vm.Vote.Signature...)
+	dupMutated.Vote.Signature[0] ^= 0xFF
+	if inv := c.nodes[0].processBFTVote(nil, MsgPrevote, dupMutated); inv {
+		t.Fatalf("pre-verify dedup should ignore duplicate same-hash vote without re-verifying")
+	}
+	if c.nodes[0].DedupedVotes() < 1 || c.nodes[0].RejectedVotes() != 0 {
+		t.Fatalf("expected DedupedVotes>=1 and RejectedVotes==0, got dedup=%d rejected=%d",
+			c.nodes[0].DedupedVotes(), c.nodes[0].RejectedVotes())
+	}
+
+	// Differing BlockHash for same (h,r,type,validator) MUST still run VerifyBFTVote!
+	forgedConflict := dupMutated
+	forgedConflict.BlockHash = hashB
+	if inv := c.nodes[0].processBFTVote(nil, MsgPrevote, forgedConflict); !inv {
+		t.Fatalf("forged conflicting-BlockHash vote must run VerifyBFTVote and return invalid=true")
+	}
+	if c.nodes[0].RejectedVotes() != 1 {
+		t.Fatalf("expected RejectedVotes==1 after forged conflicting vote, got %d", c.nodes[0].RejectedVotes())
+	}
+
+	// 3. Invalid vote signature over TCP penalizes and bans the sending peer!
+	target := c.nodes[3]
+	target.BanThreshold = 50 // 2 invalid votes * 25 points = 50 -> ban!
+	conn, err := net.DialTimeout("tcp", target.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial target: %v", err)
+	}
+	defer conn.Close()
+	if err := completeClientHello(conn, "bad-vote-attacker"); err != nil {
+		t.Fatalf("hello: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		badVote := vm
+		badVote.BlockHash = hashB
+		badVote.Vote.Signature = append([]byte(nil), vm.Vote.Signature...)
+		badVote.Vote.Signature[i] ^= 0xAA
+		if err := writeFrame(conn, MsgPrevote, badVote); err != nil {
+			t.Fatalf("write bad vote %d: %v", i, err)
+		}
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return target.RejectedVotes() >= 2 && target.BannedCount() >= 1
+	}, "peer sending forged BFT vote signatures gets penalized and banned")
 }

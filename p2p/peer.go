@@ -160,6 +160,16 @@ func (c *rejectedTxLRU) Add(h ncrypto.Hash, curHeight uint64, objective bool) {
 	}
 }
 
+// peerVoteKey uniquely identifies a BFT vote already known to a peerConn
+// (CometBFT PeerState vote tracking, SPEC-003 §4.5.6).
+type peerVoteKey struct {
+	Height    uint64
+	Round     uint32
+	VoteType  ledger.VoteType
+	Validator ncrypto.Address
+	BlockHash ncrypto.Hash
+}
+
 type peerConn struct {
 	conn          net.Conn
 	wmu           sync.Mutex
@@ -179,6 +189,54 @@ type peerConn struct {
 	txTokensMilli int64
 	txLastRefill  time.Time
 	writeTimeout  time.Duration
+	voteMu        sync.Mutex
+	voteHeight    uint64
+	knownVotes    map[peerVoteKey]struct{}
+}
+
+func voteKeyFromMsg(vm BFTVoteMsg) peerVoteKey {
+	return peerVoteKey{
+		Height:    vm.Height,
+		Round:     vm.Round,
+		VoteType:  vm.VoteType,
+		Validator: vm.Vote.ValidatorAddr,
+		BlockHash: vm.BlockHash,
+	}
+}
+
+// hasKnownVote reports whether peerConn is already known to hold vm (either
+// received from this peer or already transmitted to it for the active height).
+func (pc *peerConn) hasKnownVote(vm BFTVoteMsg) bool {
+	if pc == nil {
+		return false
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.knownVotes == nil || vm.Height != pc.voteHeight {
+		return false
+	}
+	_, ok := pc.knownVotes[voteKeyFromMsg(vm)]
+	return ok
+}
+
+// markKnownVote records that peerConn holds vm, resetting the per-peer set
+// whenever the consensus height advances so memory stays strictly bounded.
+func (pc *peerConn) markKnownVote(vm BFTVoteMsg) {
+	if pc == nil {
+		return
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if vm.Height < pc.voteHeight {
+		return
+	}
+	if vm.Height > pc.voteHeight || pc.knownVotes == nil {
+		pc.voteHeight = vm.Height
+		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
+	}
+	if len(pc.knownVotes) < 4096 {
+		pc.knownVotes[voteKeyFromMsg(vm)] = struct{}{}
+	}
 }
 
 func (pc *peerConn) allowTx(now time.Time, burst, refillPerSec int) bool {
@@ -1606,10 +1664,18 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.handleProposal(pc, payload)
 
 		case MsgPrevote:
-			p.handleBFTVote(pc, MsgPrevote, payload)
+			if p.handleBFTVote(pc, MsgPrevote, payload) {
+				if p.penalizePeer(pc, 25) {
+					return
+				}
+			}
 
 		case MsgPrecommit:
-			p.handleBFTVote(pc, MsgPrecommit, payload)
+			if p.handleBFTVote(pc, MsgPrecommit, payload) {
+				if p.penalizePeer(pc, 25) {
+					return
+				}
+			}
 
 		case MsgTx:
 			if !pc.allowTx(time.Now(), p.TxBurst, p.TxRefillPerSec) {
