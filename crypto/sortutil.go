@@ -13,9 +13,10 @@ type SentinelError string
 
 func (e SentinelError) Error() string { return string(e) }
 
-// SortedKeys returns the keys of m in strictly deterministic ascending order.
-// Together with SortedKeysFunc, this is the sole allowlisted map-range helper
-// in consensus packages (Consensus Invariant #4, Architect P0 #6).
+// SortedKeys returns the keys of m in strictly deterministic natural ascending
+// order. Together with SortedAddressKeys and SortedHashKeys, these hardcoded
+// total-order helpers are the sole allowlisted map-range functions in consensus
+// packages (Consensus Invariant #4, Architect P1 #11 / Round-5 #8).
 func SortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
 	if len(m) == 0 {
 		return nil
@@ -28,30 +29,32 @@ func SortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
 	return keys
 }
 
-// SortedKeysFunc returns the keys of m in strictly deterministic order defined
-// by cmpFn (negative if a < b, 0 if a == b, positive if a > b).
-func SortedKeysFunc[K comparable, V any](m map[K]V, cmpFn func(a, b K) int) []K {
+// SortedAddressKeys returns all Address keys in m in canonical ascending byte order.
+func SortedAddressKeys[V any](m map[Address]V) []Address {
 	if len(m) == 0 {
 		return nil
 	}
-	keys := make([]K, 0, len(m))
+	keys := make([]Address, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	slices.SortFunc(keys, cmpFn)
-	return keys
-}
-
-// SortedAddressKeys returns all Address keys in m in canonical ascending byte order.
-func SortedAddressKeys[V any](m map[Address]V) []Address {
-	return SortedKeysFunc(m, func(a, b Address) int {
+	slices.SortFunc(keys, func(a, b Address) int {
 		return bytes.Compare(a[:], b[:])
 	})
+	return keys
 }
 
 // SortedHashKeys returns all Hash keys in m in canonical ascending byte order.
 func SortedHashKeys[V any](m map[Hash]V) []Hash {
-	return SortedKeysFunc(m, func(a, b Hash) int {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]Hash, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b Hash) int {
 		return bytes.Compare(a[:], b[:])
 	})
+	return keys
 }
