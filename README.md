@@ -156,9 +156,12 @@ curl -fSLO "${BASE}/${BIN}" -fSLO "${BASE}/${WALLET}" -fSLO "${BASE}/SHA256SUMS.
 
 # 2. Layer-1 check BEFORE running anything (Linux: sha256sum -c --ignore-missing SHA256SUMS.txt)
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
-# Optional CI provenance check (NOT published for v0.9.0 — returns 404 on v0.9.0; planned for v0.9.1+):
-# If this fails on an attested release (v0.9.1+), DO NOT run the binary.
-# gh attestation verify "./${BIN}" --owner noegesis
+# NOTE: v0.9.0 and earlier were manually uploaded BEFORE .github/workflows/release.yml existed
+# and therefore have NO GitHub Artifact Build Provenance attestation (gh attestation verify
+# returns HTTP 404 on v0.9.0 by design). Starting with v0.9.1+, ALL official releases are built
+# exclusively by tag-triggered .github/workflows/release.yml (manual binary uploads prohibited),
+# and MUST be verified before execution with:
+#   gh attestation verify "./${BIN}" --owner noegesis
 
 # 3. Layer-2 post-quantum ML-DSA-65 manifest check (read-only, never auto-executes remote code)
 # Website HTTPS mirror (see https://noegesis.com/security.html for trust boundaries): https://noegesis.com/.well-known/noegesis-signer.txt
@@ -231,6 +234,28 @@ go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2
 # Genesis committee bootstrap weights (100) are non-spendable, non-minted consensus weights (TotalMinted=0 strictly preserves zero premine).
 docker compose -f docker-compose.bft.yml up --build -d
 ```
+
+---
+
+## Reproducing Release Builds & Release Policy (`v0.9.1+`)
+
+- **Tag-only CI publishing (no manual binary uploads)**: Starting with `v0.9.1+`, all official release binaries (`noegesis-node`, `noegesis-wallet`, `noegesis-verify-proof`, `noegesis-miner`, `noegesis-import`, `noegesis-eval`) across `linux/{amd64,arm64}`, `darwin/{arm64,amd64}`, and `windows/amd64` are built exclusively by tag-triggered [`.github/workflows/release.yml`](.github/workflows/release.yml) after passing `make ci`, signed with GitHub Artifact Build Provenance (`gh attestation verify`), and published directly to GitHub Releases.
+- **Offline ML-DSA-65 manifest (`release-manifest-${TAG}.json`)**: The release signer's FIPS 204 ML-DSA-65 private key never enters CI. After `release.yml` publishes the binaries and `SHA256SUMS.txt`, the release maintainer downloads and verifies the CI-attested `SHA256SUMS.txt` offline, signs `release-manifest-${TAG}.json` using the air-gapped key (`noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal`), and uploads only `release-manifest-${TAG}.json` to the release.
+- **Bit-for-bit reproduction (`v0.9.1+`)**: Using the exact Go patch version pinned in [`go.mod`](go.mod) (`go1.27.2`), anyone can reproduce any `v0.9.1+` binary from the tagged commit and match `SHA256SUMS.txt` byte-for-byte:
+
+```bash
+TAG=v0.9.1 # replace with target release tag
+git checkout "${TAG}"
+COMMIT="$(git rev-parse "${TAG}^{commit}")"
+VER="${TAG#v}"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -buildvcs=false \
+  -ldflags="-s -w -buildid= -X github.com/noegesis/noegesis/p2p.BuildVersion=${VER} -X github.com/noegesis/noegesis/p2p.BuildCommit=${COMMIT}" \
+  -o "./noegesis-node-${TAG}-linux-amd64" ./cmd/noegesis-node
+shasum -a 256 "./noegesis-node-${TAG}-linux-amd64"
+```
+
+- **Archived `v0.9.0` build record (why `v0.9.0` hashes differ & has no attestation)**: `v0.9.0` (`6d13e8274fa5`) was built manually on `2026-12-08` **before** `.github/workflows/release.yml` (`8dbbad1`) and **before** `git tag v0.9.0` existed, using `go1.27.2`, `CGO_ENABLED=0`, `-trimpath`, `-ldflags="-s -w"` (without `-buildvcs=false`). Inspecting the uploaded `noegesis-node-v0.9.0-linux-amd64` with `go version -m` shows Go embedded the pre-tag module pseudo-version `v0.8.2-0.20261208103024-6d13e8274fa5` instead of `v0.9.0` (producing identical file sizes `8,540,320` / `6,844,576` bytes with different SHA-256). `v0.9.0` has no GitHub provenance attestation (`gh attestation verify` returns `404`) and is archived/unsupported.
 
 ## License
 

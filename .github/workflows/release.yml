@@ -5,6 +5,20 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing SemVer git tag on main (e.g. v0.9.1) — never main'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build, verify, and upload workflow artifacts WITHOUT creating a GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -13,55 +27,140 @@ permissions:
 
 jobs:
   build-and-attest:
-    name: Build Cross-Platform Binaries & Attest Provenance
+    name: Build Reproducible Binaries, Attest & Publish Release
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Validate tag format before checkout
+        run: |
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: RELEASE_TAG='${RELEASE_TAG}' must be a valid SemVer tag (vX.Y.Z); refusing non-tag ref."
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "ERROR: push trigger must be refs/tags/v*, got ${GITHUB_REF}"
+            exit 1
+          fi
 
-      - name: Setup Go from go.mod
-        uses: actions/setup-go@v5
+      - name: Checkout repository (full history for main ancestry check)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Verify tag ancestry on main, CHANGELOG entry, and protocol version alignment
+        run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          COMMIT="$(git rev-parse "${RELEASE_TAG}^{commit}")"
+          echo "RELEASE_COMMIT=${COMMIT}" >> "$GITHUB_ENV"
+          if ! git merge-base --is-ancestor "${COMMIT}" origin/main; then
+            echo "ERROR: tag ${RELEASE_TAG} (${COMMIT}) is NOT an ancestor of origin/main."
+            exit 1
+          fi
+          PROTO_VER="$(grep -Eo 'CurrentProtocolVersion[[:space:]]+uint32[[:space:]]*=[[:space:]]*[0-9]+' p2p/wire.go | awk '{print $NF}')"
+          if [ -z "${PROTO_VER}" ]; then
+            echo "ERROR: failed to parse p2p.CurrentProtocolVersion from p2p/wire.go"
+            exit 1
+          fi
+          echo "Detected p2p.CurrentProtocolVersion=${PROTO_VER}"
+          if ! grep -q "^## \[${RELEASE_TAG}\]" CHANGELOG.md; then
+            echo "ERROR: CHANGELOG.md missing section header '## [${RELEASE_TAG}]'"
+            exit 1
+          fi
+          SECTION="$(awk -v tag="${RELEASE_TAG}" '
+            $0 ~ "^## \\[" tag "\\]" { in_sec=1; next }
+            in_sec && /^## \[/ { exit }
+            in_sec { print }
+          ' CHANGELOG.md)"
+          if ! echo "${SECTION}" | grep -q "protocol_version = ${PROTO_VER}"; then
+            echo "ERROR: CHANGELOG.md section for ${RELEASE_TAG} must declare 'protocol_version = ${PROTO_VER}' matching p2p/wire.go"
+            exit 1
+          fi
+
+      - name: Setup exact pinned Go toolchain from go.mod
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: false
 
-      - name: Verify zero external Go dependencies
+      - name: Run full CI gate (make ci — zero-deps, gofmt, go vet, AST/status/glossary gates, race tests, Python/JS vectors, cross-builds)
         run: |
-          test ! -f go.sum
-          test "$(go list -m all | wc -l | tr -d ' ')" -eq 1
+          go version
+          make ci
 
-      - name: Run race tests
-        run: go test -race -count=1 ./...
-
-      - name: Build static release binaries
+      - name: Build bit-for-bit reproducible static release binaries
         env:
-          TAG: ${{ github.ref_name }}
-          COMMIT: ${{ github.sha }}
+          TAG: ${{ env.RELEASE_TAG }}
+          COMMIT: ${{ env.RELEASE_COMMIT }}
         run: |
           mkdir -p dist
           VER="${TAG#v}"
-          LDFLAGS="-s -w -X github.com/noegesis/noegesis/p2p.BuildVersion=${VER} -X github.com/noegesis/noegesis/p2p.BuildCommit=${COMMIT}"
-          for target in "linux amd64" "linux arm64" "darwin arm64"; do
+          LDFLAGS="-s -w -buildid= -X github.com/noegesis/noegesis/p2p.BuildVersion=${VER} -X github.com/noegesis/noegesis/p2p.BuildCommit=${COMMIT}"
+          for target in "linux amd64" "linux arm64" "darwin arm64" "darwin amd64" "windows amd64"; do
             set -- $target
             GOOS="$1" GOARCH="$2"
-            for bin in noegesis-node noegesis-wallet noegesis-import noegesis-eval; do
+            EXT=""
+            if [ "$GOOS" = "windows" ]; then
+              EXT=".exe"
+            fi
+            for bin in noegesis-node noegesis-wallet noegesis-verify-proof noegesis-miner noegesis-import noegesis-eval; do
               CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-                go build -trimpath -ldflags="${LDFLAGS}" \
-                -o "dist/${bin}-${TAG}-${GOOS}-${GOARCH}" "./cmd/${bin}"
+                go build -trimpath -buildvcs=false -ldflags="${LDFLAGS}" \
+                -o "dist/${bin}-${TAG}-${GOOS}-${GOARCH}${EXT}" "./cmd/${bin}"
             done
           done
-          (cd dist && sha256sum noegesis-* > SHA256SUMS.txt)
+          (cd dist && LC_ALL=C sha256sum noegesis-* | sort -k2 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Generate GitHub Artifact Build Provenance Attestations
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             dist/noegesis-*
             dist/SHA256SUMS.txt
 
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload release artifacts (CI retention)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: noegesis-release-dist
+          name: noegesis-release-dist-${{ env.RELEASE_TAG }}
           path: dist/
+
+      - name: Create or update GitHub Release and upload dist/*
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+          COMMIT: ${{ env.RELEASE_COMMIT }}
+        run: |
+          # Offline ML-DSA-65 signing policy: the release signer's private key NEVER
+          # enters GitHub Actions. After this workflow publishes the CI-attested
+          # binaries and SHA256SUMS.txt, the maintainer verifies SHA256SUMS.txt
+          # locally, signs release-manifest-${TAG}.json offline with the air-gapped
+          # ML-DSA-65 key (Bech32m noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal),
+          # and uploads ONLY release-manifest-${TAG}.json to this release.
+          NOTES_FILE="$(mktemp)"
+          {
+            echo "## Noegesis ${TAG}"
+            echo ""
+            echo "- **Source commit**: \`${COMMIT}\`"
+            echo "- **Toolchain**: \`$(go version)\` (\`CGO_ENABLED=0\`, \`-trimpath -buildvcs=false -ldflags=\"-s -w -buildid= ...\"\`)"
+            echo "- **GitHub Build Provenance**: Attested via \`actions/attest-build-provenance\` — verify any downloaded asset with \`gh attestation verify <file> --owner noegesis\`."
+            echo "- **Post-Quantum ML-DSA-65 Manifest**: \`release-manifest-${TAG}.json\` is signed offline by the release maintainer (never in CI) against the CI-attested \`SHA256SUMS.txt\`."
+            echo ""
+            awk -v tag="${TAG}" '
+              $0 ~ "^## \\[" tag "\\]" { in_sec=1; next }
+              in_sec && /^## \[/ { exit }
+              in_sec { print }
+            ' CHANGELOG.md
+          } > "${NOTES_FILE}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --notes-file "${NOTES_FILE}"
+          else
+            gh release create "${TAG}" dist/* \
+              --title "Noegesis ${TAG}" \
+              --notes-file "${NOTES_FILE}"
+          fi
+          rm -f "${NOTES_FILE}"
