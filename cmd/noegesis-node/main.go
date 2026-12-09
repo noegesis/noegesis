@@ -501,7 +501,7 @@ func newNodeFlagSet(out io.Writer) (*flag.FlagSet, *nodeRuntimeFlags) {
 		network:                fs.String("network", node.NetworkDevnet, "Network mode: devnet (local demo accounts), testnet (zero-premine, 10-block epoch), or mainnet (zero-premine, 7-day epoch)"),
 		genesisAnchor:          fs.String("genesis-anchor", "", "Optional public fair-launch anchor string (e.g. Bitcoin block hash + headline)"),
 		genesisFile:            fs.String("genesis-file", "", "Optional verified genesis.json path produced by 'noegesis-node genesis'"),
-		addr:                   fs.String("addr", "127.0.0.1:8090", "HTTP listen address for Noegesis Superintelligence Studio"),
+		addr:                   fs.String("addr", "127.0.0.1:8090", "HTTP listen address for the Noegesis node API and local dashboard"),
 		dataDir:                fs.String("data-dir", "", "Optional directory for persistent blocks.log WAL, node-identity.json, and open-source brains/*.noe exports"),
 		p2pAddr:                fs.String("p2p-addr", "", "Optional TCP P2P listen address (127.0.0.1:9090 local-only, or 0.0.0.0:9090 for LAN/public inbound peers; omitting dials outbound-only)"),
 		p2pAdvertise:           fs.String("p2p-advertise", "", "Optional dialable host:port advertised to peers for PEX behind 0.0.0.0/NAT (e.g. seed1.noegesis.com:9090)"),
@@ -713,7 +713,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "=========================================================================")
 	}
 
-	fmt.Fprintf(stdout, "Noegesis Living Open Superintelligence Studio listening on http://%s\n", *nf.addr)
+	fmt.Fprintf(stdout, "Noegesis node HTTP API & dashboard listening on http://%s\n", *nf.addr)
 	fmt.Fprintf(stdout, "Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s, commit=%s)\n",
 		dn.Network.Mode, dn.Network.NetworkID, dn.Network.ZeroPremine,
 		dn.Chain.GenesisHash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion, p2p.ShortCommit())

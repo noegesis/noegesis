@@ -1,7 +1,7 @@
-// Package node provides a zero-dependency local Noegesis Superintelligence Node
-// hosting the live evolving 256-byte open-source brain (SPEC-001 TierDesktop),
-// open external-miner Commit/Reveal HTTP APIs (.noe binary upload/download),
-// live pure-integer inference, and the Superintelligence Evolution Studio UI.
+// Package node provides a zero-dependency local Noegesis full node hosting the
+// deterministic 256-byte baseline brain (SPEC-001 TierDesktop), open
+// external-miner HTTP APIs (.noe binary download/inspection), pure-integer
+// inference, and the local node dashboard UI.
 package node
 
 import (
@@ -107,7 +107,7 @@ type TxStatusRecord struct {
 	Epoch       uint64 `json:"epoch,omitempty"`
 }
 
-// DevnetNode runs a living Noegesis open-superintelligence node.
+// DevnetNode runs a local Noegesis full node.
 type DevnetNode struct {
 	mu         sync.RWMutex
 	Network       NetworkSpec
@@ -211,12 +211,12 @@ Interactive bisection fraud proofs isolate any disputed token step in ceil(log2 
 When a submission beats the global baseline by at least DeltaL_min, NOE is minted and the winning brain is permanently open-sourced.
 `
 
-// NewDevnetNode initializes an ephemeral in-memory 256-byte open-superintelligence node.
+// NewDevnetNode initializes an ephemeral in-memory 256-byte full node.
 func NewDevnetNode() (*DevnetNode, error) {
 	return NewDevnetNodeWithConfig(Config{})
 }
 
-// NewDevnetNodeWithConfig initializes a living 256-byte open-superintelligence node
+// NewDevnetNodeWithConfig initializes a 256-byte Noegesis full node
 // with optional network mode (devnet/testnet/mainnet), crash-safe disk persistence
 // (DataDir), and multi-node TCP P2P sync (P2PAddr/Peers).
 func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {

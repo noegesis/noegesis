@@ -12,6 +12,7 @@ brand term anywhere.
 | Cortex | 皮层神经元 | BFT validator (staked) | Proposes blocks and signs quorum certificates; slashable for equivocation |
 | Evolver | 进化者 | miner | Trains off-chain, commits and reveals brains, mints on breakthrough |
 | Synapse Pulse | 突触脉冲 | telemetry API (SSE stream) | `GET /synapse/pulse`, `GET /synapse/stream` — read-only |
+| Superintelligence / Superintelligence Observatory | 开源超级智能 / 进化观测台 | evolving baseline model lineage / web explorer | User-facing narrative aspiration ONLY (website & whitepaper intro; never use in CLI flags, logs, or Go code). Phase 0 `v0.9` prototypes run small deterministic Edge/Desktop byte-level models (64–512 KiB), not AGI |
 
 ## Protocol-native concepts (not brand terms)
 

@@ -49,20 +49,20 @@ func makeSeedChainWithProposer(t *testing.T, salt string) (*ledger.Chain, *ncryp
 	return ch, proposer
 }
 
-// TestSynapseSelfHealingOutOfOrderBootAndSeedRestart verifies:
-//  1. Out-of-order boot: Neuron B starts pointing at Neuron A BEFORE A binds its TCP port;
+// TestReconnectLoopOutOfOrderBootAndSeedRestart verifies:
+//  1. Out-of-order boot: Node B starts pointing at Node A BEFORE A binds its TCP port;
 //     once A boots later, B automatically connects and syncs blocks without restart.
 //  2. Mid-flight seed crash & restart: A closes its listener, reboots on the same port,
 //     produces a new block, and B automatically reconnects and catches up bit-identically.
 //  3. Incompatible genesis isolation: a wrong-genesis peer is blacklisted from reconnect spam.
-func TestSynapseSelfHealingOutOfOrderBootAndSeedRestart(t *testing.T) {
+func TestReconnectLoopOutOfOrderBootAndSeedRestart(t *testing.T) {
 	seedAddr := reserveFreeLoopbackAddr(t)
 
 	chainA, propA := makeSeedChainWithProposer(t, "same-genesis")
 	chainB, _ := makeSeedChainWithProposer(t, "same-genesis")
 
-	// 1. Boot Neuron B FIRST while seedAddr is NOT listening yet!
-	nodeB := NewPeerNode("neuron-B", chainB)
+	// 1. Boot Node B FIRST while seedAddr is NOT listening yet!
+	nodeB := NewPeerNode("node-B", chainB)
 	if err := nodeB.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start nodeB: %v", err)
 	}
@@ -138,6 +138,6 @@ func TestSynapseSelfHealingOutOfOrderBootAndSeedRestart(t *testing.T) {
 		return blacklisted && nodeB.RejectedPeers() >= 1
 	}, "wrong-genesis peer rejected and blacklisted from reconnect spam")
 
-	t.Logf("SYNAPSE SELF-HEALING VERIFIED: Out-of-order boot OK | Seed restart reconnect OK (h=#3, tip=%s) | Incompatible peer blacklisted OK",
+	t.Logf("RECONNECT LOOP VERIFIED: Out-of-order boot OK | Seed restart reconnect OK (h=#3, tip=%s) | Incompatible peer blacklisted OK",
 		tipB.Short())
 }

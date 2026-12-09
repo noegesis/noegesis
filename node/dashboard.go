@@ -5,7 +5,7 @@ const dashboardHTML = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>Noegesis — Living Open Superintelligence Studio</title>
+<title>Noegesis — Local Node Dashboard</title>
 <style>
   :root {
     --bg: #f8f7f3; --elev: #ffffff; --subtle: #f1efe9; --ink: #14171f; --muted: #555c69;
@@ -63,7 +63,7 @@ const dashboardHTML = `<!DOCTYPE html>
 <header>
   <div class="brand">
     <span class="brand-name">Noegesis</span>
-    <span class="brand-sub">Living Open Superintelligence Studio · SPEC-001 TierDesktop (256-Byte Universal)</span>
+    <span class="brand-sub">Local Node Dashboard · SPEC-001 TierDesktop (256-Byte Prototype)</span>
   </div>
   <div class="ledger-pill" id="hdr-pill">Loading...</div>
 </header>

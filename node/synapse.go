@@ -15,9 +15,9 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
-// SynapsePulse is a privacy-sanitized, self-contained live snapshot of the
-// Noegesis living superintelligence network pushed over Synapse SSE or relayed
-// outbound to global edge observatories (replacing pull-only legacy JSON-RPC).
+// SynapsePulse is a privacy-sanitized, self-contained live snapshot of a
+// Noegesis full node pushed over the telemetry SSE stream or relayed outbound
+// to web dashboards (replacing pull-only legacy JSON-RPC).
 type SynapsePulse struct {
 	Schema        string                   `json:"schema"`
 	PushedAtUnix  int64                    `json:"pushed_at_unix"`

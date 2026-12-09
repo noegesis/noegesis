@@ -142,8 +142,8 @@ type AccountDTO struct {
 	Nonce      uint64  `json:"nonce"`
 }
 
-// Handler returns the HTTP handler serving the Superintelligence Evolution
-// Studio dashboard and open external-miner JSON/binary APIs.
+// Handler returns the HTTP handler serving the local node dashboard and open
+// external-miner JSON/binary APIs.
 func (n *DevnetNode) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", n.handleDashboard)
@@ -153,7 +153,7 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /api/accounts", n.handleAccounts)
 	mux.HandleFunc("GET /api/balance", n.handleBalance)
 
-	// Living Superintelligence APIs
+	// Brain, Exam & Inference APIs
 	mux.HandleFunc("GET /api/brain/lineage", n.handleBrainLineage)
 	mux.HandleFunc("GET /api/brain/download", n.handleBrainDownload)
 	mux.HandleFunc("GET /api/brain/provenance", n.handleBrainProvenance)

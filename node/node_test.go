@@ -70,15 +70,15 @@ func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	srv := httptest.NewServer(dn.Handler())
 	defer srv.Close()
 
-	// 1. Studio HTML renders
+	// 1. Local node dashboard HTML renders
 	resp, err := http.Get(srv.URL + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Living Open Superintelligence Studio") {
-		t.Fatalf("studio dashboard failed: status=%d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Local Node Dashboard") {
+		t.Fatalf("node dashboard failed: status=%d", resp.StatusCode)
 	}
 
 	// 2. Live pure-int inference on Gen 0 (8.000 bpb uniform)

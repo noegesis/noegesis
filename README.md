@@ -90,12 +90,12 @@ noegesis/
 ├── evalvm/                             # Pure-integer SPEC-001/002 VM, incremental State Merkle Tree & ByteLevel tokenizer
 ├── protocol/                           # 7-stage epoch state machine, elastic issuance math & bisection stub (SPEC-006 target)
 ├── ledger/                             # Zero-I/O PQ BFT chain, in-block ExamPayload, AST invariant gate, PoS staking & fee split
-├── p2p/                                # Wire v7 TCP gossip (PEX, MsgProposal/Vote/ViewChange, MsgTx 0x0F)
+├── p2p/                                # Wire v8 Tendermint BFT + PEX TCP gossip (MsgProposal/Prevote/Precommit, MsgTx)
 ├── storage/                            # In-memory tensor CASStore (position-independent unchanged-tensor dedup, dry-run overlay, Epoch GC & local DAS stub)
-├── node/                               # Living Superintelligence Neuron, BFT runner, Synapse Pulse SSE & release manifest signing
+├── node/                               # Full node HTTP API, local dashboard, BFT runner, telemetry SSE & release manifest signing
 ├── miner/                              # Layer 1 Atom reality exam assembler, .noe codec & zero-dep Go HF Safetensors compiler
 ├── sdk/python/                         # Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge)
-├── cmd/noegesis-node/                  # Neuron & Cortex BFT binary (run, genesis, verify-genesis, validator-pubkey, sign-release, check-update)
+├── cmd/noegesis-node/                  # Full node & BFT validator binary (run, genesis, verify-genesis, validator-pubkey, sign-release, check-update)
 ├── cmd/noegesis-wallet/                # Zero-dep post-quantum CLI wallet (keygen, balance, client-signed send/stake/commit/reveal, P2MR)
 ├── cmd/noegesis-import/                # Zero-dep parallel Go HuggingFace Safetensors -> SPEC-002 .noe compiler
 ├── cmd/noegesis-eval/                  # Deterministic SPEC-001/002 .noe & HuggingFace tokenizer.json evaluator CLI

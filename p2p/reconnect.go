@@ -7,7 +7,7 @@ import (
 )
 
 // AddPersistentPeers registers static or DNS-resolved seed addresses that the
-// Synapse self-healing reconnect loop will continuously maintain connections to.
+// background reconnect loop will continuously maintain connections to.
 func (p *PeerNode) AddPersistentPeers(addrs []string) {
 	selfAddr := p.advertiseAddr()
 	p.peersMu.Lock()
@@ -36,9 +36,9 @@ func (p *PeerNode) isConnectedToLocked(addr string) bool {
 	return false
 }
 
-// StartReconnectLoop launches a background Synapse self-healing loop that dials
+// StartReconnectLoop launches a background self-healing reconnect loop that dials
 // any disconnected persistent peers (and falls back to PEX knownAddrs if this
-// neuron becomes completely isolated) with per-peer exponential backoff.
+// node becomes completely isolated) with per-peer exponential backoff.
 // Stops cleanly when Close() closes p.closed.
 func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 	if baseInterval <= 0 {
