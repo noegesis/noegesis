@@ -226,6 +226,7 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 		Epoch:              1,
 		TimestampUnix:      1770000001,
 		TxRoot:             ComputeTxRoot([]*Tx{tx0, tx1}),
+		TxCount:            2,
 		StateRoot:          victim.ComputeStateRoot(),
 		BaselineArchHash:   victim.ActiveEpochBaseline().ArchHash(),
 		BaselineWeightRoot: victim.ActiveEpochBaseline().WeightRoot(),

@@ -28,12 +28,12 @@ const (
 	MaxBlocksPerResponse  = 128              // Max blocks served per MsgGetBlocks request (anti-amplification)
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
-	// Wire v8 upgrades BFT from single-phase v7 to Tendermint Algorithm 1 with POL
-	// (MsgProposal+POLPrevotes, MsgPrevote, MsgPrecommit) and CometBFT PBTS.
-	CurrentProtocolVersion uint32 = 8
-	// DefaultMinPeerVersion enforces a hard pre-genesis Wire v8 cutover (v7 peers
+	// Wire v9 extends BlockHeader with TxCount, ValidatorsHash, and NextValidatorsHash
+	// for CometBFT light-client provenance and RFC 6962 Merkle proofs (SPEC-003 §5.3).
+	CurrentProtocolVersion uint32 = 9
+	// DefaultMinPeerVersion enforces a hard pre-genesis Wire v9 cutover (v8 peers
 	// are unconditionally rejected at handshake with no coexistence window).
-	DefaultMinPeerVersion uint32 = 8
+	DefaultMinPeerVersion uint32 = 9
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
 	DefaultNetworkID = "noegesis-devnet-1"
 

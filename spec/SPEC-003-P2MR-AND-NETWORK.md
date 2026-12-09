@@ -1,6 +1,6 @@
 # SPEC-003: Post-Quantum Cryptography, Free-Entry Slots, P2P Wire Protocol & Release Signing
 
-**Status**: Reference Specification v0.8 (`protocol_version = 8`, aligned with `p2p/wire.go` & `main` Prototype `v0.9.x`)  
+**Status**: Reference Specification v0.9 (`protocol_version = 9`, aligned with `p2p/wire.go` & `main` Prototype `v0.9.x`)  
 **Supersession Notice**:
 - **§3.2** (v0.9 first-come-first-served free slots) is **superseded in Phase B by `SPEC-005 §4.4`** (best-work lowest-hash selection + canary-gas difficulty floor).
 - **§4.4** (v0.9 proposer-mediated `MsgExamBundle` Layer 1 sync) is **superseded in Phase B by `SPEC-004`** (on-chain `TxExamData` + commit-reveal beacon + proposer-neutral trimmed scoring).
@@ -37,13 +37,21 @@ Because leaves use `"noegesis/v0/merkle-leaf"` and internal nodes use `"noegesis
 2. `ComputeMerkleRoot([A, B, C, D]) != ComputeMerkleRoot([N(L(A), L(B)), N(L(C), L(D))])` and `ComputeMerkleRoot([A, B, C]) != ComputeMerkleRoot([N(L(A), L(B)), C])` (defeats internal-node second-preimage forgery).
 3. `ComputeMerkleRoot([A]) = HashMerkleLeaf(A) != A`.
 
-#### Inclusion Proof Verification (`VerifyMerkleProof`, `VerifyMerkleProofAt`)
+#### Inclusion Proof Verification (`VerifyMerkleProofAt` — RFC 6962 §2.1.1 Audit Path)
 
-Merkle inclusion proofs (`crypto.MerkleProof`) carry `Index`, `LeafCount`, `Siblings[]`, and `IsLeft[]` and enforce position binding (introduced in `37acc38`):
-- **Index & position binding**: `VerifyMerkleProof(leaf, proof, root)` walks each level `i` starting from `cur = HashMerkleLeaf(leaf)` and `idx = proof.Index`. At every level where a sibling is present, the sibling side MUST agree with `idx & 1` (if `idx` is even, sibling MUST be on the right, `IsLeft[i] == false`; if `idx` is odd, sibling MUST be on the left, `IsLeft[i] == true`) — preventing a valid proof for leaf `i` from verifying as leaf `j != i`.
-- **Expected-index & bound check**: `VerifyMerkleProofAt(leaf, expectedIndex, proof, root)` additionally requires `proof.Index == expectedIndex` and, when `LeafCount > 0`, `expectedIndex < LeafCount`. Callers with fixed-size trees (such as P2MR 3-leaf accounts and WOTS+ `2^H`-leaf trees in `crypto/p2mr.go`, and `storage/das.go` `VerifyChunkProof` binding `GlobalChunkIndex` to `(Tensor.Index, ChunkIndex)`) MUST call `VerifyMerkleProofAt` so leaf substitution across indices is rejected.
-- **Compatibility note (`37acc38`)**: Tightening `VerifyMerkleProof` / `VerifyMerkleProofAt` does NOT change `ComputeMerkleRoot` hashes or existing genesis/state roots, so no genesis reset is required; however, proofs produced by pre-`37acc38` clients with inconsistent `Index`/`IsLeft` metadata are rejected.
-- **Open Round-5 P1 #7 hardening (pending)**: In the current prototype (`37acc38`), `LeafCount` is still carried inside the prover-supplied `MerkleProof` and `LeafCount == 0` falls back to omitting promoted-level validation. Before mainnet (Round-5 P1 #7), `VerifyMerkleProofAt` will switch to canonical RFC 6962 audit-path verification taking `leafCount` strictly from a committed header/manifest field (removing the `LeafCount == 0` fallback).
+Merkle inclusion verification MUST use the canonical **RFC 6962 §2.1.1 audit path algorithm** with a **verifier-committed** `expectedLeafCount` (never trusting a prover-supplied `LeafCount` and with **zero** `LeafCount == 0` fallback):
+- Because odd-node promotion bottom-up produces the exact same tree topology as RFC 6962 `MTH(D[n])`, `VerifyMerkleProofAt(root, leaf, expectedIndex, expectedLeafCount, proof)` requires `expectedLeafCount > 0`, `0 <= expectedIndex < expectedLeafCount`, `proof.Index == expectedIndex`, and (if `proof.LeafCount != 0`) `proof.LeafCount == expectedLeafCount`.
+- Walking `fn = expectedIndex`, `sn = expectedLeafCount - 1`, `cur = HashMerkleLeaf(leaf)` while `sn > 0`:
+  - If `(fn & 1) == 1`: consume next sibling on the **left** (`cur = HashMerkleNode(sibling, cur)`, requiring `IsRight[step] == false` when present).
+  - Else if `fn < sn`: consume next sibling on the **right** (`cur = HashMerkleNode(cur, sibling)`, requiring `IsRight[step] == true` when present).
+  - Else (`fn == sn` and even): odd trailing node promoted with **no** sibling consumed.
+  - Shift `fn >>= 1`, `sn >>= 1`.
+- After the loop, every sibling MUST have been consumed (`step == len(proof.Siblings)`) and `cur == root`.
+- **Committed `expectedLeafCount` sources**:
+  - Block transactions (`TxRoot`): `int(header.TxCount)` committed inside `BlockHeader.Encode()` (Wire v9).
+  - P2MR 3-leaf accounts (`crypto/p2mr.go`): fixed `3`.
+  - WOTS+ Merkle trees (`crypto/p2mr.go`): power-of-2 `1 << len(AuthPath.Siblings)`.
+  - WeightRootV2 chunk proofs (`evalvm/weight_root_v2.go`, `storage/das.go`): `numChunks = ceil(ByteLen / 4096)` and `len(manifest.ChunkHashes)`.
 
 ---
 
@@ -497,24 +505,57 @@ Where `lenStr(s) = be32(len(s)) || UTF8(s)`.
 3. Derived 32-byte `AddressFromPublicKey(SignerPubKey)` MUST match the operator-pinned trusted signer address (`noe1_<64-hex>`).
 4. Optional `-verify-file <binary>` asserts local `SHA-256` equals `SHA256Sums[artifact]`.
 
-### 5.3 Client-Verifiable On-Chain Brain Provenance (`GET /api/brain/provenance`)
+### 5.3 Client-Verifiable On-Chain Brain Provenance & CometBFT Light Client (`GET /api/brain/provenance`, Wire v9)
 
-Per Consensus Invariant #8 (`AGENTS.md §2.8`), HTTP endpoints MUST NEVER sign arbitrary or on-demand responses with a validator consensus key or node identity key. Accordingly, `GET /api/brain/provenance` performs **zero cryptographic signing**, labels its raw response `verification_status = "unverified_node_response"`, and serves self-contained on-chain consensus artifacts for the requested winning brain generation `gen`:
+Per Consensus Invariant #8 (`AGENTS.md §2.8`), HTTP endpoints MUST NEVER sign arbitrary or on-demand responses with a validator consensus key or node identity key. Accordingly, `GET /api/brain/provenance` performs **zero cryptographic signing**, labels its raw response `verification_status = "unverified_node_response"`, and serves self-contained CometBFT light-client consensus artifacts for the requested winning brain generation `gen`.
+
+#### Wire v9 Canonical `BlockHeader.Encode()` Layout (`protocol_version = 9`, `DefaultMinPeerVersion = 9`)
+
+Wire v9 extends `BlockHeader.Encode()` to commit exact transaction leaf count (`TxCount`) and CometBFT light-client validator-set hashes (`ValidatorsHash`, `NextValidatorsHash`), requiring a hard pre-genesis protocol cutover (`v8 -> v9`):
+
+```text
+[  0..  8)  Height             (be64)
+[  8.. 40)  PrevHash           (32 B)
+[ 40.. 48)  Epoch              (be64)
+[ 48.. 56)  TimestampUnix      (be64)
+[ 56.. 88)  TxRoot             (32 B)
+[ 88.. 92)  TxCount            (be32 — exact leaf count in TxRoot; RFC 6962 verifier bound)
+[ 92..124)  StateRoot          (32 B)
+[124..156)  ValidatorsHash     (32 B — V_H.Hash(), or 32 zero bytes in non-BFT mode)
+[156..188)  NextValidatorsHash (32 B — V_{H+1}.Hash(), or 32 zero bytes in non-BFT mode)
+[188..220)  BaselineArchHash   (32 B)
+[220..252)  BaselineWeightRoot (32 B)
+[252..284)  Proposer           (32 B)
+Optional suffix (canonical prefix-free):
+  + 32 B  ExamRoot (present iff non-zero)
+  +  5 B  0xFF || be32(Round) (present iff Round > 0)
+Valid canonical lengths: 284, 289, 316, or 321 bytes.
+```
+
+Consensus invariant at every height `H >= 1`:
+- `Header_H.TxCount == uint32(len(Block_H.Txs))`
+- `Header_H.ValidatorsHash == V_H.Hash()` (the active committee verifying `Block_H` and `QC_H`)
+- `Header_H.NextValidatorsHash == V_{H+1}.Hash()` (the queued committee that will govern `Block_{H+1}`, guaranteeing `Header_H.NextValidatorsHash == Header_{H+1}.ValidatorsHash` across every consecutive pair of blocks, and committing all `H`-height validator-set mutations in `Header_{H+1}.NextValidatorsHash` under the CometBFT `H+2` delay).
+
+#### Returned Artifacts & Normative Offline Light-Client Verification (`cmd/noegesis-verify-proof`)
 
 1. **Returned Consensus Artifacts**:
-   - Chain anchor: `network`, `network_id`, `genesis_hash`, `policy_hash`, `verification_status`.
+   - Chain anchor: `network`, `network_id`, `genesis_hash`, `policy_hash`, `committee_mode` (`"static"` or `"dynamic"`), `verification_status`.
    - Winning brain roots: `generation`, `epoch`, `arch_hash`, `weight_root`, `loss_micro_nats`.
-   - On-chain commitment & reveal inclusion proofs:
-     - `commit_tx_id`, `commit_block_height`, `commit_block_hash`, `commit_block_header_hex` (canonical `BlockHeader.Encode()` of the commit block), `commit_tx_base64` (`p2p.EncodeTx`), and `commit_tx_proof` (`{index, leaf_count, siblings, is_right}` — `crypto.MerkleProof` opening `commit_tx.ID()` against `commit_block_header.TxRoot`).
-     - `reveal_tx_id`, `reveal_block_height`, `reveal_block_hash`, `reveal_block_header_hex`, `reveal_tx_base64`, and `reveal_tx_proof` (opening `reveal_tx.ID()` against `reveal_block_header.TxRoot`).
-   - Finalized block proof: `finalized_block_height` (`H_final`), `finalized_block_hash`, `finalized_header_hex`, and `finalized_qc` (`{height, round, block_hash, votes: [{validator_addr, signature_hex}]}` — carrying `round` so POL-finalized blocks reconstruct the exact signed vote payload).
-   - Block-by-block validator-set transition chain (`validator_set_chain_proof`, when BFT QCs are present): ordered list of steps for `h = 1..H_final`, each carrying `{height, header_hex, qc, validator_change_txs: [{tx_base64, tx_proof}]}` for every `TxValidatorStake`, `TxValidatorUnstake`, or `TxEquivocationEvidence` transaction included in block `h`.
+   - On-chain commitment & reveal inclusion proofs: `commit_tx_*`, `reveal_tx_*` with canonical block headers and RFC 6962 `MerkleProof`s.
+   - Finalized block proof: `finalized_block_height` (`H_final`), `finalized_block_hash`, `finalized_header_hex`, and `finalized_qc` (`{height, round, block_hash, votes}`).
+   - **Mandatory** block-by-block validator-set transition chain (`validator_set_chain_proof` for `h = 1..H_final`, required whenever `finalized_qc != nil && H_final > 0`): each step carries `{height, header_hex, qc, validator_change_txs: [{tx_base64, tx_proof}]}`.
 2. **Normative Offline Verification Steps (`cmd/noegesis-verify-proof`)**:
+   - **No silent committee override**: if both `-genesis-file` (containing `genesis_committee`) and `-bft-committee` / `-bft-committee-seeds` are supplied, their `ValidatorSet.Hash()` MUST match; any mismatch MUST fail immediately (never silently overwrite). The same strict check applies in `node.NewDevnetNodeWithConfig`.
    - Recompute `ArchHash(model.noe)` and `WeightRoot(model.noe)` locally and assert equality with `arch_hash` and `weight_root`.
-   - Decode `finalized_header_hex`, verify `DomainHash("noegesis/v0/block-header", headerBytes) == finalized_block_hash`, and assert `header.BaselineArchHash == arch_hash` and `header.BaselineWeightRoot == weight_root`.
-   - Decode `commit_tx_base64` and `reveal_tx_base64`, verify their ML-DSA-65 transaction signatures (`ledger.VerifyTx`), verify pre-cutoff blind commitment binding `C_i`, decode `commit_block_header_hex` / `reveal_block_header_hex`, and verify both `commit_tx_proof` and `reveal_tx_proof` against their containing header `TxRoot` using index-bound `crypto.VerifyMerkleProofAt`.
-   - Starting from the caller-trusted Genesis committee `V_0` (`-genesis-file` or `-bft-committee`), when `validator_set_chain_proof` is present, verify every block `h = 1..H_final` sequentially: check `Header_h.PrevHash == Header_{h-1}.Hash()`, verify `QC_h` under active committee `V_h`, verify every `validator_change_tx` signature and `TxRoot` Merkle inclusion proof to derive `V_{h+1}`, and confirm `commit_block_hash`, `reveal_block_hash`, and `finalized_block_hash` appear at their claimed heights in the verified chain.
-   - Verify `ledger.VerifyQuorumCertificate(V_{H_final}, genesis_hash, finalized_header, finalized_qc)`.
+   - Decode `finalized_header_hex` via `ledger.DecodeBlockHeader`, verify `DomainHash("noegesis/v0/block-header", headerBytes) == finalized_block_hash`, and assert `header.BaselineArchHash == arch_hash` and `header.BaselineWeightRoot == weight_root`.
+   - Decode `commit_tx_base64` and `reveal_tx_base64`, verify ML-DSA-65 signatures (`ledger.VerifyTx`), pre-cutoff blind commitment binding `C_i`, and verify `commit_tx_proof` / `reveal_tx_proof` via RFC 6962 `crypto.VerifyMerkleProofAt(..., int(header.TxCount), ...)` using `TxCount` from the signed block header (never prover-supplied `LeafCount`).
+   - **Mandatory Light-Client Chain Proof**: whenever `finalized_qc != nil && finalized_block_height > 0`, `validator_set_chain_proof` MUST be present and cover every height `1..H_final` (omitting it MUST be rejected).
+   - **Static vs Dynamic Committee Distinction**:
+     - `"static"`: `validator_change_txs` MUST be empty at every height, and every block header MUST satisfy `Header_h.ValidatorsHash == V_0.Hash()` and `Header_h.NextValidatorsHash == V_0.Hash()`.
+     - `"dynamic"`: replay every `validator_change_tx` under CometBFT `H+2` delay, deduplicating by canonical **`tx.ID()`** (never by prover-chosen Merkle index alone) and verifying inclusion against `Header_h.TxRoot` with `int(Header_h.TxCount)`. At every step `h`, assert `Header_h.ValidatorsHash == V_h.Hash()` and `Header_h.NextValidatorsHash == V_{h+1}.Hash()` — defeating omitted `TxValidatorUnstake` / `TxEquivocationEvidence` long-range attacks.
+     - Missing/unknown `committee_mode` when `finalized_qc != nil` MUST be rejected.
+   - Confirm `commit_block_hash`, `reveal_block_hash`, and `finalized_block_hash` appear at their claimed heights in the verified chain, then verify `ledger.VerifyQuorumCertificate(V_{H_final}, genesis_hash, finalized_header, finalized_qc)`.
    - Any API response or exporter that does not run full offline cryptographic verification MUST remain labeled unverified (e.g. `unverified_node_response`, `header_hash_verified_qc_unverified`, or `unverified_local_export`); legacy `node_attested_*` labels are forbidden.
 
 ---

@@ -144,13 +144,13 @@ func TestMerkleTreeAndProofs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("n=%d i=%d BuildMerkleProof error: %v", n, i, err)
 			}
-			if !VerifyMerkleProof(root, leaves[i], proof) {
+			if !VerifyMerkleProof(root, leaves[i], n, proof) {
 				t.Fatalf("n=%d i=%d VerifyMerkleProof returned false", n, i)
 			}
 			// Mutated leaf must fail
 			badLeaf := leaves[i]
 			badLeaf[0] ^= 0x01
-			if VerifyMerkleProof(root, badLeaf, proof) {
+			if VerifyMerkleProof(root, badLeaf, n, proof) {
 				t.Fatalf("n=%d i=%d mutated leaf unexpectedly verified", n, i)
 			}
 		}
