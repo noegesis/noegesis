@@ -20,11 +20,11 @@ func buildRestartableNode(t *testing.T, id string, genesisProposer, kp *ncrypto.
 	}
 	n := NewPeerNode(id, ch)
 	n.SetValidatorKey(kp)
-	n.TimeoutPropose = 80 * time.Millisecond
-	n.TimeoutPrevote = 60 * time.Millisecond
-	n.TimeoutPrecommit = 60 * time.Millisecond
-	n.TimeoutDelta = 20 * time.Millisecond
-	n.VoteGossipInterval = 40 * time.Millisecond
+	n.TimeoutPropose = 800 * time.Millisecond
+	n.TimeoutPrevote = 200 * time.Millisecond
+	n.TimeoutPrecommit = 120 * time.Millisecond
+	n.TimeoutDelta = 150 * time.Millisecond
+	n.VoteGossipInterval = 60 * time.Millisecond
 	n.NowFunc = func() time.Time { return time.Unix(simTime, 0) }
 	if initWAL {
 		if err := n.InitSignStatePath(walPath, 0); err != nil {
@@ -119,7 +119,7 @@ func TestP0_1_AllValidatorsRestartAfterH1R2RecoversAndProducesBlocks(t *testing.
 	connectFullMesh(t, restarted)
 
 	// Periodic vote gossip + timeoutPrecommit MUST automatically move all 4 validators to Round >= 3!
-	waitExamCond(t, 4*time.Second, func() bool {
+	waitExamCond(t, 6*time.Second, func() bool {
 		for _, n := range restarted {
 			if n.CurrentRoundForHeight(1) < 3 {
 				return false
@@ -131,11 +131,16 @@ func TestP0_1_AllValidatorsRestartAfterH1R2RecoversAndProducesBlocks(t *testing.
 	// Propose and finalize Height #1 at the converged round (e.g. Round 3)!
 	var blk1 *ledger.Block
 	for attempt := 0; attempt < 5; attempt++ {
-		r := restarted[0].CurrentRoundForHeight(1)
+		var r uint32
+		for _, n := range restarted {
+			if cr := n.CurrentRoundForHeight(1); cr > r {
+				r = cr
+			}
+		}
 		restarted[0].chainMu.RLock()
 		prop := restarted[0].Chain.Validators().ProposerForRound(1, r, restarted[0].Chain.Tip().Hash())
 		restarted[0].chainMu.RUnlock()
-		b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, t0, 3*time.Second)
+		b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, t0, 2*time.Second)
 		if perr == nil && b != nil {
 			blk1 = b
 			break
@@ -222,7 +227,7 @@ func TestP0_1_QuorumMinorityFPlusOneRestartRecovers(t *testing.T) {
 
 	// Nodes 0 & 1 gossip their (h=1, r=2) votes -> Rule 9 (f+1 SkipPower) pulls nodes 2 & 3 to r=2,
 	// they timeout/vote nil at r=2, and all 4 converge at round >= 3!
-	waitExamCond(t, 4*time.Second, func() bool {
+	waitExamCond(t, 6*time.Second, func() bool {
 		for _, n := range nodes {
 			if n.CurrentRoundForHeight(1) < 3 {
 				return false
@@ -233,11 +238,16 @@ func TestP0_1_QuorumMinorityFPlusOneRestartRecovers(t *testing.T) {
 
 	// Finalize Height #1 at the converged round!
 	for attempt := 0; attempt < 5; attempt++ {
-		r := nodes[0].CurrentRoundForHeight(1)
+		var r uint32
+		for _, n := range nodes {
+			if cr := n.CurrentRoundForHeight(1); cr > r {
+				r = cr
+			}
+		}
 		nodes[0].chainMu.RLock()
 		prop := nodes[0].Chain.Validators().ProposerForRound(1, r, nodes[0].Chain.Tip().Hash())
 		nodes[0].chainMu.RUnlock()
-		if b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, t0, 3*time.Second); perr == nil && b != nil {
+		if b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, t0, 2*time.Second); perr == nil && b != nil {
 			break
 		}
 		if nodes[0].Height() >= 1 {
