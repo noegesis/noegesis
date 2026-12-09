@@ -20,22 +20,25 @@
 
 ## 2. BFT（状态：`部分`，待架构验收）
 
-- **关键提交**：Phase A5（Wire v8 + Tendermint Alg.1）、`5768855`（P0 #3）、`88a5374`（P0 #2）、`b09d857` + `66e8eff`（P0 #1）
+- **关键提交**：Phase A5（Wire v8 + Tendermint Alg.1）、`5768855`、`88a5374`、`b09d857`、`66e8eff`；**Round-5 P0**：`d179115`（SPEC-003 §3.6/§4.5 先行）、`af94623`（P0 #4）、`e39bc28`（P0 #2）、`5ffca5b`（P0 #1）、`1931a02`（P0 #3）
 - **已落地机制**：
   - Wire `v8` 按 Tendermint 2018（`arXiv:1807.04938v3` Algorithm 1）实现两阶段锁定/POL 解锁、`f+1` 跳轮、PBTS 窗口检查、`QC` 不入 `BlockHash`、全字段签名绑定 `GenesisHash`。
-  - **P0 #1（`b09d857`、`66e8eff`）**：CometBFT 风格 WAL 重放恢复 `(height, round, step, lock)` 与周期性投票 gossip；附 `TestP0_1_AllValidatorsRestartAfterH1R2RecoversAndProducesBlocks`、`TestP0_1_QuorumMinorityFPlusOneRestartRecovers`。
-  - **P0 #2（`88a5374`）**：跨高度持久化且进入 `BlockHeader.StateRoot`（标签 `0x03`）的 CometBFT `ProposerPriority` 加权轮转（与 `prevHash`/时间戳/交易集无关）；附 `TestP0_2_ProposerSelectionIndependentOfBlockContent`。
-  - **P0 #3（`5768855`）**：设 `DefaultMinPeerVersion = 8` 拒绝 v7 握手；收到同 `(Height, Round, VoteType)` 冲突票时自动构造、入池并广播免手续费 `TxEquivocationEvidence`；附 `p2p/p0_3_wire_v8_equivocation_test.go`。
-- **残余待验收**：等待架构师对 `5768855`/`88a5374`/`b09d857`/`66e8eff` 复验确认。
+  - **Round-5 Spec-First（`d179115`）**：补齐 `SPEC-003 §3.6 & §4.5`（CometBFT WRR 替代 `prevHash` 抽签、`H+2` 验证者集合切换、WAL 块本体重放、`PeerState` 增量 vote gossip、CometBFT 证据池与 `wtxid` 拒绝缓存）。
+  - **Round-5 P0 #1（`5ffca5b`）**：WAL 持久化完整 `lockedValue`/`validValue`/`validPOL` 规范编码块本体（`PersistLockAndValid`）；重启恢复块与 POL 供直接提交或跳过 PBTS 重提；附 `TestAuditR5AllRestartAfterLockMustNotHalt`（`f+1` 锁定后全员重启、时钟前进 `+30s` 仍完成该高度）。
+  - **Round-5 P0 #2（`e39bc28`）**：`CheckTxMempoolEligibility` 校验 `TxEquivocationEvidence` 签名与 `ValidatorSetAtHeight[h]`、`mempoolIndex.evidenceKeys` 按 `(offender, height)` 去重、块级上限 `MaxBlockEvidenceCount=16`/`MaxBlockEvidenceBytes=256KiB`、证据有效期按高度严格 `< EpochDuration`（修差一）；附 `TestP0_2_CometBFTEvidencePoolAdversarial`。
+  - **Round-5 P0 #3（`1931a02`）**：`peerConn` 维护按高度重置的 `PeerState`（`knownVotes`）仅向对端发送缺失投票，`processBFTVote` 在 ML-DSA-65 验签前按 `(h,r,type,validator)` 去重（不同 `BlockHash` 仍验签以抓双签），错签投票扣分封禁；附 `TestP0_3_PeerStateSelectiveVoteGossipPreVerifyDedupAndBadSigPenalty`。
+  - **Round-5 P0 #4（`af94623`）**：验证者集合变更按 CometBFT 延迟至 `H+2` 生效（`nextValidators` 入 `StateRoot` 标签 `0x04`），`rescaleAndCenter` 改为欧几里得除法 `big.Int.Div`；附 `TestP0_4_SelfStakeCannotHijackNextHeightProposerAndEuclideanCenter`。
+- **残余待验收**：等待架构师对 Round-5 P0 提交 `d179115`..`1931a02` 复验确认。
 
 ## 3. mempool / p2p 抗 DoS（状态：`部分`，待架构验收）
 
-- **关键提交**：`0c90430`、`44f41bb`、`e213931`（P0 #4）
+- **关键提交**：`0c90430`、`44f41bb`、`e213931`（R4 P0 #4）、**`0a9f4ac`（Round-5 P0 #5）**
 - **已落地机制**：
   - 原子 `ApplyBlock`（克隆+交换）、Hello 前门禁、`GetBlocks` 128 块上限、范围先检、IPv6 `/64` 聚合限流、wire 模糊测试。
-  - **P0 #4（`e213931`）**：`ledger/mempool.go` 重写为增量索引 `mempoolIndex`（缓存每笔交易 ID/大小/最大花费），入池与出块后按同账户全池累计花费校验余额（`list.Filter` 语义）、出块后 nonce 缺口后 pending 降级至 queued（`demoteUnexecutables` 语义）、满池驱逐排除提交者本人、queued RBF 保留原 `queuedAtHeight` TTL；`p2p/peer.go` 新增有界 `rejectedTxLRU`、按 peer `MsgTx` 令牌桶限速、`ncrypto.ErrInvalidPublicKey` 计为客观无效扣分/封禁。
-- **对抗测试**：`TestP0_4_ZombieTxCumulativeBalanceDemotionAndQueuedRBFTTL`、`TestP0_4_NoSelfEvictionOnFullPool`、`TestP0_4_FullPool4096SingleSubmitUnder1ms`（4096 满池单次提交 ~0.2ms）、`TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty`。
-- **残余待验收**：等待架构师对 `e213931` 复验确认。
+  - **R4 P0 #4（`e213931`）**：`ledger/mempool.go` 重写为增量索引 `mempoolIndex`（缓存每笔交易 ID/大小/最大花费），入池与出块后按同账户全池累计花费校验余额（`list.Filter` 语义）、出块后 nonce 缺口后 pending 降级至 queued（`demoteUnexecutables` 语义）、满池驱逐排除提交者本人、queued RBF 保留原 `queuedAtHeight` TTL；`p2p/peer.go` 新增有界 `rejectedTxLRU`、按 peer `MsgTx` 令牌桶限速、`ncrypto.ErrInvalidPublicKey` 计为客观无效扣分/封禁。
+  - **Round-5 P0 #5（`0a9f4ac`）**：`rejectedTxLRU` 改为按完整 `MsgTx` 线上字节哈希 `wtxid = DomainHash("noegesis/v0/wtxid", payload)` 做键，命中缓存时静默丢弃且 **0 扣分**，彻底阻断换公钥投毒屏蔽真交易并保护诚实转发者。
+- **对抗测试**：`TestP0_4_ZombieTxCumulativeBalanceDemotionAndQueuedRBFTTL`、`TestP0_4_NoSelfEvictionOnFullPool`、`TestP0_4_FullPool4096SingleSubmitUnder1ms`、`TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty`、`TestP0_5_WtxidRejectCacheBlocksPubkeyPoisoningAndProtectsHonestRelayer`。
+- **残余待验收**：等待架构师对 Round-5 P0 #5 `0a9f4ac` 复验确认。
 
 ## 4. Layer 1 考卷去中心化一致（状态：`部分`）
 
