@@ -159,7 +159,7 @@ v0.9 过渡考卷仅 1,536 B（`InterimDevnetDesktopPolicy`），64 B 批短于�
 | Layer 1 考卷去中心化一致 | 部分 | Phase A2 + P0 #3 + `18291c2`（P0 #5，启动期无 `-reality-feeds` 拒绝启动 + 双 Compose 改 `devnet`）；**1 项根本缺口**：仍由 proposer 本地拉取并可交空卷否决纪元（待 Phase B `SPEC-004`）；详见 [consensus-evidence.md §4](status/consensus-evidence.md#4-layer-1-考卷去中心化一致状态部分) |
 | Layer 2 形式化题 | 部分 | 未接共识、题目难度过低（`miner/formal_exam.go`） |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
-| DAS 防扣留 | 桩 | 本地自证（`storage/das.go` `DASModeLocalSelfCheck`）；**1 项待修（P1 #8）**：`VerifyChunkProof` 未绑定 `GlobalChunkIndex` |
+| DAS 防扣留 | 桩 | 本地自证（`storage/das.go` `DASModeLocalSelfCheck`）；`37acc38`（P1 #8，待验收）：`VerifyChunkProof` 已绑定 `GlobalChunkIndex` 与 `(Tensor.Index, ChunkIndex)`，`crypto.VerifyMerkleProof`/`VerifyMerkleProofAt` 已绑定 `proof.Index` 并补对抗测试（真实 P2P DAS 待 Phase C `SPEC-006`） |
 | 大模型提交/分发 | 仅设计 | 未实现：当前 `TxReveal` 塞入完整模型，P2P 帧上限 16 MiB（待 Phase C `SPEC-006`） |
 | ΔL 统计显著性 | 部分 | SPEC-005 Step 1（对数相对奖励 + 128 位批均值 + `PolicyHash` 入创世/握手）；**5 项缺口（待 P1 #10）**：过渡参数 `64B×16`、`SignificanceMinBatches=0` 未禁、`ComputeEpochReward` 读全局常量、`PolicyHash` 漏项无 golden、按 token 步分批；详见 [consensus-evidence.md §5](status/consensus-evidence.md#5-δl-统计显著性与-spec-005-参数状态部分) |
 | BFT | 部分 | Phase A5 Wire v8 + `5768855`/`88a5374`/`b09d857`/`66e8eff`（P0 #1–#3，待验收）：WAL 重启恢复+周期 vote gossip、CometBFT `ProposerPriority` 入 `StateRoot`、`DefaultMinPeerVersion=8` 与自动双签证据广播；详见 [consensus-evidence.md §2](status/consensus-evidence.md#2-bft状态部分待架构验收) |
@@ -176,8 +176,8 @@ v0.9 过渡考卷仅 1,536 B（`InterimDevnetDesktopPolicy`），64 B 批短于�
 | 逐文档评估 `EvaluateDocuments` | 部分 | `SPEC-004 §10 Step 5`：新鲜状态、ScoreMask 已有测试；**2 项缺口（待 P1 #10）**：按 token 步而非原始字节分批、TraceRoot 未绑定叶子序号与叶子数 |
 | `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go`；**2 项缺口（待 P1 #10）**：漏子窗口/L2 版本/采样常量/引导门槛、无 golden 与调用方 |
 | HTTP 无托管签名（不变量 #8） | 已实现+有测试 | `b246d45`/`7531013`/`554a2dc`（`797cc82` 认可）：零代签端点与私钥、全局 CSRF/CORS/JSON 中间件、Dockerfile 默认绑 loopback；详见 [consensus-evidence.md §6](status/consensus-evidence.md#6-http-无托管签名不变量-8状态已实现有测试) |
-| provenance 客户端可验证（P0 #6） | 部分 | `554a2dc` + `c5c6b89`：已删节点签名，已补 `qcDTO.Round` 与离线验证器 `cmd/noegesis-verify-proof`；**2 项缺口（待 P1 #7）**：commit/reveal 缺 TxRoot Merkle 路径与所在块头、验证者集合变更缺链式证明 |
-| 节点 HTTP 加固 | 仅设计 | 未实现（待 P1 #9）：`-validator-seed` 仍接受真实种子（`node/bft_runner.go` `ValidatorKeyFromSeed`）；密钥文件未检 0600；`cmd/noegesis-node/main.go` `runNode` 仍用裸 `http.ListenAndServe` 无超时；SSE 缺每 IP 上限与写超时 |
+| provenance 客户端可验证（P0 #6） | 部分 | `554a2dc` + `c5c6b89` + `fc8df5f`（P1 #7，待验收）：已删节点签名并标 `unverified_node_response`，已补 `qcDTO.Round`、`commit`/`reveal` 块头与 `TxRoot` Merkle 路径、`validator_set_chain_proof`（创世到 `H_final` 逐块头+QC+验证者集合变更证明）及 `cmd/noegesis-verify-proof` 离线全链核验与对抗测试（`SPEC-003 §5.3`） |
+| 节点 HTTP 加固 | 仅设计 | `0345126`（P1 #9，已实现并补测试，待架构验收）：`-validator-seed` 拒收原始 64-hex 种子（仅允许演示 label）、密钥文件强制 `0600`/`0400`、`http.Server` 设 `ReadHeaderTimeout=10s`/`WriteTimeout=30s`/`IdleTimeout=60s`、SSE 加每 IP（IPv6 `/64`）并发上限 4 与每帧 5s 写超时 |
 | WeightRootV2（SPEC-006 §6.1） | 部分 | `da18bd2`/`b5d8799`：Go/Python/JS 三语言 golden 一致，空根已统一为 `noegesis/v0/merkle-empty`（Go 常量已同步更名为 `DomainMerkleEmpty`）；**4 项缺口（待 P1 #10）**：`.noe` v2 解码接受尾部字节、容器格式未入规范、`sim` 解析炸弹未覆 v2、行开证明无链上调用方 |
 | 考卷加权采样（SPEC-004 附录 A） | 仅设计 | 驳回待修（待 P1 #10）：原 Q16 量化存在偏差且平局键可研磨，须改为 Q62 log2 + 128 位交叉乘 + `SHA256(Seed\|\|ContentHash)` 平局键 |
 
