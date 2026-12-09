@@ -10,6 +10,12 @@ priorities and §5 implementation status table).
 Noegesis uses **Go 1.27+** with **zero external Go dependencies** (no `go.sum`), plus Python 3.12 and Node.js 22 for cross-language and E2E checks. Both `Makefile` and `.github/workflows/ci.yml` execute the exact same targets and scripts (`scripts/ci/e2e_quickstart.sh` and `scripts/ci/docker_e2e.sh`):
 
 ```bash
+# List all targets, estimated runtimes, and tool prerequisites (default target):
+make
+
+# Build all 7 cmd/* binaries into ./bin/ with release ldflags and -trimpath:
+make build
+
 # Core local CI (no Docker required: zero-deps, gofmt, go vet, AST/status/glossary gates, race tests, Python/JS vectors, cross-builds):
 make ci
 
@@ -22,8 +28,9 @@ make docker-e2e
 # Exact full parity with .github/workflows/ci.yml (linux/amd64):
 make ci-full
 
-# Stress-check concurrency-sensitive packages under -race:
+# Stress-check concurrency-sensitive packages under -race / clean build artifacts:
 make stress-race
+make clean
 ```
 
 ## Pull Request Rules

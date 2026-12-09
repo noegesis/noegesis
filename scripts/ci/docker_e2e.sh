@@ -7,6 +7,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT_DIR}"
 
+command -v docker >/dev/null 2>&1 || { echo "docker-e2e requires Docker (you can skip it and run: make ci e2e)" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "docker-e2e requires python3" >&2; exit 2; }
+
 VERSION="$(sed -nE 's/^[[:space:]]*BuildVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' p2p/wire.go | head -n 1)"
 if [ -z "${VERSION}" ]; then
   VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo "0.9.0-dev")"
