@@ -10,6 +10,26 @@ cd "${ROOT_DIR}"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/noegesis-e2e.XXXXXX")"
 NODE_PID=""
 TNODE_PID=""
+E2E_PORT="${E2E_PORT:-18090}"
+E2E_TESTNET_PORT="${E2E_TESTNET_PORT:-$((E2E_PORT + 1))}"
+
+# Preflight check: fail fast with actionable guidance if E2E_PORT or E2E_TESTNET_PORT is already in use.
+python3 - "${E2E_PORT}" "${E2E_TESTNET_PORT}" <<'PY'
+import socket, sys
+for raw in sys.argv[1:]:
+    port = int(raw)
+    if port <= 0 or port > 65535:
+        print(f"ERROR: invalid E2E port {port} (must be 1..65535)", file=sys.stderr)
+        sys.exit(2)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            print(
+                f"ERROR: loopback port 127.0.0.1:{port} is already in use; stop the process using it or override with E2E_PORT=<free-port> make e2e",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+PY
 
 cleanup() {
   local rc=$?
@@ -38,30 +58,30 @@ go build -o "${TMP_DIR}/noegesis-node" ./cmd/noegesis-node
 go build -o "${TMP_DIR}/noegesis-wallet" ./cmd/noegesis-wallet
 go build -o "${TMP_DIR}/noegesis-verify-proof" ./cmd/noegesis-verify-proof
 
-echo "[e2e] Starting solo-validator devnet node..."
+echo "[e2e] Starting solo-validator devnet node on 127.0.0.1:${E2E_PORT}..."
 "${TMP_DIR}/noegesis-node" \
   -network devnet \
   -dev-solo-validator \
   -bft-interval 2s \
-  -addr 127.0.0.1:18090 \
+  -addr "127.0.0.1:${E2E_PORT}" \
   -data-dir "${TMP_DIR}/qs-devnet" >"${TMP_DIR}/qs-node.log" 2>&1 &
 NODE_PID=$!
 
 ready=0
 for _ in $(seq 1 30); do
-  if curl -sf http://127.0.0.1:18090/api/status >/dev/null; then
+  if curl -sf "http://127.0.0.1:${E2E_PORT}/api/status" >/dev/null; then
     ready=1
     break
   fi
   sleep 0.5
 done
 if [ "${ready}" -ne 1 ]; then
-  echo "ERROR: solo-validator devnet node did not become ready on 127.0.0.1:18090" >&2
+  echo "ERROR: solo-validator devnet node did not become ready on 127.0.0.1:${E2E_PORT}" >&2
   exit 1
 fi
 
-curl -sf http://127.0.0.1:18090/api/status | grep -q '"network":"devnet"'
-"${TMP_DIR}/noegesis-node" healthcheck -url http://127.0.0.1:18090/api/status
+curl -sf "http://127.0.0.1:${E2E_PORT}/api/status" | grep -q '"network":"devnet"'
+"${TMP_DIR}/noegesis-node" healthcheck -url "http://127.0.0.1:${E2E_PORT}/api/status"
 "${TMP_DIR}/noegesis-node" version
 "${TMP_DIR}/noegesis-wallet" version
 
@@ -72,14 +92,14 @@ done
 python3 sdk/python/hf_to_noe.py --demo-export "${TMP_DIR}/qs-hf-demo.noe"
 "${TMP_DIR}/noegesis-wallet" devnet-key -name Alice -out "${TMP_DIR}/qs-alice.json"
 python3 sdk/python/noegesis_miner.py \
-  --node http://127.0.0.1:18090 \
+  --node "http://127.0.0.1:${E2E_PORT}" \
   --wallet "${TMP_DIR}/qs-alice.json" \
   --wallet-bin "${TMP_DIR}/noegesis-wallet" \
   --train WHITEPAPER.md \
   --state-file "${TMP_DIR}/qs-pending.json" \
   --wait-timeout 45
 python3 sdk/python/export_hf_card.py \
-  --node http://127.0.0.1:18090 \
+  --node "http://127.0.0.1:${E2E_PORT}" \
   --out "${TMP_DIR}/qs-hf-bundle"
 
 test -f "${TMP_DIR}/qs-hf-bundle/exam.bin"
@@ -118,12 +138,12 @@ NOEGESIS_TEST_VERIFY_BIN="${TMP_DIR}/noegesis-verify-proof" \
 echo "[e2e] Verifying wallet keygen/address/balance and auto-persisted node-identity.json..."
 "${TMP_DIR}/noegesis-wallet" keygen -out "${TMP_DIR}/qs-wallet.json"
 "${TMP_DIR}/noegesis-wallet" address -wallet "${TMP_DIR}/qs-wallet.json"
-"${TMP_DIR}/noegesis-wallet" balance -node http://127.0.0.1:18090 -wallet "${TMP_DIR}/qs-wallet.json"
+"${TMP_DIR}/noegesis-wallet" balance -node "http://127.0.0.1:${E2E_PORT}" -wallet "${TMP_DIR}/qs-wallet.json"
 test -f "${TMP_DIR}/qs-devnet/node-identity.json"
 "${TMP_DIR}/noegesis-wallet" address -wallet "${TMP_DIR}/qs-devnet/node-identity.json"
-"${TMP_DIR}/noegesis-wallet" balance -node http://127.0.0.1:18090 -wallet "${TMP_DIR}/qs-devnet/node-identity.json"
+"${TMP_DIR}/noegesis-wallet" balance -node "http://127.0.0.1:${E2E_PORT}" -wallet "${TMP_DIR}/qs-devnet/node-identity.json"
 
-echo "[e2e] Verifying fair-launch genesis -> verify-genesis -> testnet genesis_anchor..."
+echo "[e2e] Verifying fair-launch genesis -> verify-genesis -> testnet genesis_anchor on 127.0.0.1:${E2E_TESTNET_PORT}..."
 "${TMP_DIR}/noegesis-node" genesis \
   -network testnet \
   -anchor "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | ci-test" \
@@ -132,22 +152,22 @@ echo "[e2e] Verifying fair-launch genesis -> verify-genesis -> testnet genesis_a
 "${TMP_DIR}/noegesis-node" \
   -genesis-file "${TMP_DIR}/qs-genesis.json" \
   -no-default-seeds \
-  -addr 127.0.0.1:18091 \
+  -addr "127.0.0.1:${E2E_TESTNET_PORT}" \
   -data-dir "${TMP_DIR}/qs-testnet" >"${TMP_DIR}/qs-tnode.log" 2>&1 &
 TNODE_PID=$!
 
 tready=0
 for _ in $(seq 1 30); do
-  if curl -sf http://127.0.0.1:18091/api/status >/dev/null; then
+  if curl -sf "http://127.0.0.1:${E2E_TESTNET_PORT}/api/status" >/dev/null; then
     tready=1
     break
   fi
   sleep 0.5
 done
 if [ "${tready}" -ne 1 ]; then
-  echo "ERROR: testnet node did not become ready on 127.0.0.1:18091" >&2
+  echo "ERROR: testnet node did not become ready on 127.0.0.1:${E2E_TESTNET_PORT}" >&2
   exit 1
 fi
-curl -sf http://127.0.0.1:18091/api/status | grep -q '"genesis_anchor":"btc:950000:'
+curl -sf "http://127.0.0.1:${E2E_TESTNET_PORT}/api/status" | grep -q '"genesis_anchor":"btc:950000:'
 
 echo "[e2e] PASS: simulator + Quick Start E2E verified."

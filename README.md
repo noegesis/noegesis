@@ -192,23 +192,21 @@ curl -s http://127.0.0.1:8090/api/status
 The commands below require building `noegesis-node` and `noegesis-wallet` from current **`main`** (Go `1.27+`, zero external dependencies). **Do not mix `main`'s Python SDK or `node-identity.json` / `stake` commands with `v0.9.0` binaries**—`v0.9.0` does not generate `node-identity.json` or support `noegesis-wallet stake/unstake`.
 
 - **Prerequisites**: Go `1.27+` (stdlib only) to build from source; Docker for local 3-node Compose demos.
-- **Prerequisite for Python scripts**: start a **`main`-built** local block-producing devnet node on `http://127.0.0.1:8090` first (`./noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet`) and export a local demo wallet (`./noegesis-wallet devnet-key -name Alice -out /tmp/alice.json`).
+- **Prerequisite for Python scripts**: build all binaries with `make build`, start a **`main`-built** local block-producing devnet node on `http://127.0.0.1:8090` (`./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet`), and export a local demo wallet (`./bin/noegesis-wallet devnet-key -name Alice -out /tmp/alice.json`).
 
 ```bash
-# Build current main binaries and run full cross-package race test suite
-go build -o ./noegesis-node ./cmd/noegesis-node
-go build -o ./noegesis-wallet ./cmd/noegesis-wallet
-go build -o ./noegesis-verify-proof ./cmd/noegesis-verify-proof
-go test -v -race ./...
+# Build all 7 cmd/* binaries into ./bin/ (with release ldflags & -trimpath) and run core CI
+make build
+make ci
 
 # Start a local single-validator block-producing devnet (2s BFT blocks; auto-persists 0600 ./data-devnet/node-identity.json)
-./noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet
+./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet
 
 # Export a local devnet demo wallet (all signing happens client-side via noegesis-wallet; zero keys over HTTP):
-./noegesis-wallet devnet-key -name Alice -out /tmp/alice.json
-./noegesis-wallet address -wallet /tmp/alice.json
-./noegesis-wallet balance -node http://127.0.0.1:8090 -wallet /tmp/alice.json
-# ./noegesis-wallet stake -node http://127.0.0.1:8090 -wallet /tmp/alice.json -amount 100
+./bin/noegesis-wallet devnet-key -name Alice -out /tmp/alice.json
+./bin/noegesis-wallet address -wallet /tmp/alice.json
+./bin/noegesis-wallet balance -node http://127.0.0.1:8090 -wallet /tmp/alice.json
+# ./bin/noegesis-wallet stake -node http://127.0.0.1:8090 -wallet /tmp/alice.json -amount 100
 
 # Option A: Train & submit a Neural SSM challenger against the local solo-validator devnet
 # (pure Python 3 takes ~2 min on Apple Silicon; optional `pip3 install torch` gives ~10-20x speedup)

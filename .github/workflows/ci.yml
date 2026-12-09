@@ -76,7 +76,7 @@ jobs:
         run: make gates
 
       - name: Run full race test suite and SPEC-001/SPEC-006 golden vectors
-        run: make test-race
+        run: make test-race GOTESTFLAGS=-v
 
       - name: Run concurrency stress test (-race -count=5 ./p2p ./sim ./ledger)
         if: github.event_name == 'workflow_dispatch' && inputs.stress_race
