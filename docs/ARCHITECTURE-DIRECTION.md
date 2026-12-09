@@ -1,8 +1,8 @@
 # Noegesis 架构方向与守则（Architecture North Star）
 
-> 维护者：架构负责人（Claude）。研发执行：Google Antigravity。
-> 本文是**方向文件**，不是功能清单。任何与本文冲突的 PR，先改本文再改代码。
-> 基线快照：`8dbbad1`（2026-12-08，v0.9.0）。
+> 维护者：架构负责人（Claude）。研发执行：Google Antigravity。  
+> 本文是**方向文件**，不是功能清单。任何与本文冲突的 PR，先改本文再改代码。  
+> 初始审计基线快照：`8dbbad1`（2026-12-08）；最近一次架构验收：`797cc82`（2026-12-09）；§5 状态表证据已同步至 `e06e4b3` 之后（状态列晋升仍待架构师复验）。
 
 ---
 
@@ -14,79 +14,94 @@ BFT 共识、抗量子账户、P2P、Explorer、SSE、发布签名——全部�
 
 判断任何一项工作值不值得做，只问一句：**它是否让"考卷更不可作弊 / 打分更可复验 / 棘轮更激励相容"？** 不是，就排到后面。
 
+### 面向外部参与者与贡献者说明
+
+- **当前阶段**：**Phase A 工程原型（`v0.9.x`，主网尚未启动）**。Phase B（考卷预言机 `SPEC-004` + 代币经济 `SPEC-005`）与 Phase C（乐观验证 `SPEC-006`）在 Phase A 验收关闭前保持冻结。
+- **测试网/开发网代币价值**：当前 `devnet` / `testnet` 上的 NOE **没有任何真实经济价值**，且在机制升级或重置创世时会随时清零。
+- **何时可参与**：现阶段欢迎安全研究、对抗测试与代码贡献（本地复现命令见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)）；面向外部矿工的公开测试网将于 **Phase D**（仅 Edge 档、且完成 E5-a 纪元 0 基线锦标赛后）开放。
+- **项目维护与安全联系**：由 Noegesis 开源维护组维护（仓库 `https://github.com/noegesis/noegesis`）；安全漏洞请严格通过 [`SECURITY.md`](../SECURITY.md) 私密渠道上报，切勿公开披露未修复漏洞。
+
 ---
 
-## 1. 现状诊断（基于 `8dbbad1` 的代码审计）
+## 1. 历史代码审计快照（基线 `8dbbad1`，2026-12-08）
+
+> **阅读提示**：本节记录 2026-12-08 对基线 `8dbbad1` 的原始审计结论，用于保留架构决策背景。每条问题已标注当前解决状态；实时进展以 **§5 实现状态表** 为准。
 
 ### 1.1 已经站住的部分（要保护）
 
-| 能力 | 证据 | 评价 |
+| 能力 | 稳定代码符号 / 证据 | 评价 |
 |---|---|---|
-| 纯整数确定性 VM（SPEC-001/002） | `evalvm/`，跨核数/ISA golden vector，CI 三平台 | ✅ 项目最硬的资产 |
-| HF → `.noe` 编译 | `miner/hf_import.go`，Qwen2.5-0.5B / SmolLM2 实跑 | ✅ 证明"吸收开源生态"可行 |
-| 七阶段状态机由区块高度驱动 | `ledger/chain.go:241-340, 535-640` | ✅ 框架正确 |
-| 全节点复算 canary、复算赢家全卷 | `protocol/epoch.go:571, 863` | ✅ 不信任矿工自报 |
-| 交易验签 + nonce 防重放 | `ledger/chain.go:680-690` | ✅ |
-| QC 验签/去重/门限 | `ledger/bft.go:221-253` | ✅ |
-| 工程健康 | go1.27.2：`go vet` 0 警告；`go test ./...` 全绿（~19s）；`-race -short` 无 data race | ✅ 测试绿 ≠ 机制成立，见 §1.2–1.4 |
+| 纯整数确定性 VM（SPEC-001/002） | `evalvm/`（`Evaluate`、`WeightRootV2`、跨核数/ISA golden vectors、CI 三平台） | ✅ 项目最硬的资产 |
+| HF → `.noe` 编译 | `miner/hf_import.go`（Qwen2.5-0.5B / SmolLM2 离线编译实跑） | ✅ 证明"吸收开源生态"可行 |
+| 七阶段状态机由区块高度驱动 | `ledger/chain.go`（`applyBlock`、`EpochSchedule.Bounds`） | ✅ 框架正确 |
+| 全节点复算 canary、复算赢家全卷 | `protocol/epoch.go`（`EpochEngine.RunCanaryScreening`、`FinalizeRatchetAndMint`） | ✅ 不信任矿工自报 |
+| 交易验签 + nonce 防重放 | `ledger/tx.go`（`VerifyTx`）、`ledger/chain.go`（`applyTx`） | ✅ |
+| QC 验签/去重/门限 | `ledger/bft.go`（`ValidatorSet.VerifyQC`） | ✅ |
+| 工程健康 | go1.27.2、零外部依赖（无 `go.sum`）、`go vet` 与 `go test -race ./...` 三平台 CI | ✅ 测试绿 ≠ 机制成立，见 §1.2–1.4 |
 
-### 1.2 宣称与实现的差距（白皮书/README 超前于代码）
+### 1.2 宣称与实现的差距（`8dbbad1` 基线发现与当前状态）
 
-| 白皮书宣称 | 实际 | 证据 |
-|---|---|---|
-| O(log T) 交互式二分欺诈挑战 | **桩**：链上 O(T) 全量重跑，再对本地数组二分；`TxChallenge` 无检查点载荷 | `epoch.go:719-780`, `chain.go:722` |
-| Layer 1 多源现实考卷，去中心化一致 | **由 proposer 单点决定**：分歧时直接采纳 proposer 的 bundle；artifact 无来源证明 | `p2p/bft_consensus.go:451-470` |
-| Layer 2 形式化真理题 | **未接共识**，仅展示/CLI；题目是一两位数算术，不构成智能门槛 | `miner/formal_exam.go:140-235` |
-| Layer 3 市场悬赏 | **绕过区块直接改本地账本** → 状态分叉 | `node/node.go:443`, `node/server.go:119` |
-| Merkle DAS 防扣留 | **本地自证**：刚 PutBrain 再自己抽样 | `protocol/epoch.go:555, 606` |
-| 数十 GB 模型分发 | 矿工提交路径把整个 Brain 塞进 `TxReveal`，帧上限 **16 MiB** | `p2p/wire.go:21`, `ledger/tx.go:143` |
+| 白皮书宣称 | `8dbbad1` 实际状态 | 稳定符号定位 | 当前状态（见 §5） |
+|---|---|---|---|
+| O(log T) 交互式二分欺诈挑战 | **桩**：链上 O(T) 全量重跑，再对本地数组二分；`TxChallenge` 无检查点载荷 | `protocol/epoch.go` (`ChallengeProvisionalWinner`) | 仍为 `桩`（Phase C `SPEC-006`） |
+| Layer 1 多源现实考卷，去中心化一致 | **由 proposer 单点决定**：分歧时采纳 proposer bundle；无来源证明 | `node/node.go` (`assembleExamPayloadOffConsensus`) | `部分`（Phase A2/P0 #5 移出共识 I/O 并启动期强制 feed；根治待 Phase B `SPEC-004`） |
+| Layer 2 形式化真理题 | **未接共识**，仅展示/CLI；题目难度过低 | `miner/formal_exam.go` | `部分`（待 Phase B `SPEC-004`） |
+| Layer 3 市场悬赏 | **绕过区块直接改本地账本** → 状态分叉 | 原 `node/` 悬赏 HTTP 端点 | **已止血**（Phase A1 已删除链下写端点；链上交易为 `仅设计`） |
+| Merkle DAS 防扣留 | **本地自证**：刚 `PutBrain` 再本地抽样 | `protocol/epoch.go` (`SubmitReveal`)、`storage/das.go` | 仍为 `桩`（Phase C `SPEC-006`；且 P1 #8 待绑定块号） |
+| 数十 GB 模型分发 | `TxReveal` 塞入完整 Brain，帧上限 **16 MiB** | `p2p/wire.go` (`MaxFrameBytes`)、`ledger/tx.go` | `仅设计`（Phase C `SPEC-006`） |
 
-### 1.3 共识层硬伤（P0，必须先修）
+### 1.3 共识层硬伤（`8dbbad1` P0 清单与关闭记录）
 
-1. **共识路径里有外部 HTTP**：`applyBlock` 在 `H_exam` 调 `ExamProvider`（`ledger/chain.go:660`），后者可能联网抓 Atom feed（`node/node.go:342+`）。
-2. **共识路径里有墙钟**：cutoff 兜底用 `time.Now()`（`node/node.go:337` 附近）。
-3. **状态改动绕过区块**：悬赏 HTTP API 直接改 `chain.Ledger`。
-4. **BFT 锁无解除路径**：单阶段投票 + `votedHeight` 锁，view change 不携带锁证明（无 Tendermint POL），proposer 崩溃/作恶可致该高度永久卡死。
+1. **共识路径里有外部 HTTP**（`applyBlock` 调 `ExamProvider`）→ **已解决**（Phase A2：`H_exam+1` 区块体嵌入 `BlockExamPayload`，`ledger/`/`protocol/` 零回调零 I/O）。
+2. **共识路径里有墙钟**（cutoff 兜底用 `time.Now()`）→ **已解决**（Phase A3/A9 + PBTS：时间锚定 `BlockHeader.TimestampUnix`，`TestA4ConsensusInvariantsASTGate` 静态封禁）。
+3. **状态改动绕过区块**（悬赏 HTTP API 直接改 `chain.Ledger`）→ **已解决**（Phase A1 + P0 #6 `e872126`：状态字段不导出 + 导出 getter 全量深拷贝）。
+4. **BFT 锁无解除路径**（无 Tendermint POL，崩溃可卡死）→ **已实现待复验**（Phase A5 Wire v8 + `b09d857` WAL 重启恢复 + `88a5374` CometBFT `ProposerPriority` + `5768855` 自动双签证据广播）。
 
-### 1.4 机制层的根本问题（决定项目成败）
+### 1.4 机制层的根本问题（决定项目成败，Phase B/C 核心目标）
 
-**A. 考卷预言机问题被"proposer 说了算"掩盖了。**
-proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模型**，可以向考卷里塞入"时间戳晚于 cutoff、但专门让自己模型压缩率高"的文本。这是**定向投毒**，比白皮书 §7.1 讨论的"往公网灌水"成本低几个数量级。只要这条路径存在，PoI 的"不可作弊"就不成立。
+**A. 考卷预言机问题被"proposer 说了算"掩盖了。**  
+proposer 同时可能是矿工。他在 `H_commit` 后已知自己锁定的模型，可向考卷注入偏袒自己模型的文本。只要这条路径存在，PoI 的"不可作弊"就不成立。（根治：`spec/SPEC-004-EXAM-ORACLE.md`）
 
-**B. ΔL 没有统计显著性。**
-现网考卷 1536 字节（`node/node.go:310`），突破门槛固定 0.02 nat/byte（`protocol/monetary.go:51`）。粗估：逐字节配对损失差的标准差在 ~1 nat 量级时，1536 字节的标准误 ≈ 0.026 nat/byte，**与门槛同量级**——等于用抛硬币决定铸币。门槛必须由考卷长度和配对方差推出，而不是常数。
+**B. ΔL 没有统计显著性。**  
+v0.9 过渡考卷仅 1,536 B（`InterimDevnetDesktopPolicy`），64 B 批短于字节自相关跨度；正式主网须满足 `SPEC-005 §3` 的 `4096 B × ≥32 批`（≥128 KiB）与 `Z=3` 批均值检验。
 
-**C. 验证成本决定了档位能否存在。**
-纯整数 CPU 评估 Qwen2.5-0.5B ≈ 49 tok/s。一份 1 MiB 考卷 ≈ 25 万 token ≈ 85 分钟（0.5B）；7B 约一天；旗舰档在"全节点复算"模式下不可能。**真实的乐观执行 + 交互式二分**不是锦上添花，而是 Desktop/Flagship 档存在的前提。
+**C. 验证成本决定了档位能否存在。**  
+纯整数 CPU 评估 Qwen2.5-0.5B ≈ 49 tok/s。1 MiB 考卷在 0.5B 模型上约 85 分钟、7B 约一天。**乐观执行 + 交互式二分（`SPEC-006`）**是 Desktop/Flagship 档开放的前提。
 
-**D. 赢家画像要想清楚。**
-后置现实考卷本质奖励的是"**知识新鲜度 × 压缩能力**"。最优策略是"截止前一刻用最新爬取数据持续训练"+"第一时间移植 HF 新模型"。这与"永续进化"的叙事一致，但要接受：早期铸币大部分会流向**移植者和数据管道**，而不是架构创新者。是否需要在考卷中提高 Layer 2（推理）的权重来平衡，是经济设计问题，要显式决策，不要默认。
+**D. 赢家画像要想清楚。**  
+后置现实考卷奖励"知识新鲜度 × 压缩能力"。早期铸币主要流向移植者与数据管道，必须通过 **E5-a 纪元 0 基线锦标赛**消除冷启动移植暴利，并在 Phase B 明确 Layer 2 权重。
 
 ---
 
 ## 2. 不可违反的共识不变量（硬规则）
 
-所有进入 `ledger/`、`protocol/`、`evalvm/`、以及被 `applyBlock` / `VerifyCandidateBlock` 调用的代码，必须满足：
+> **权威约定**：本节与 [`AGENTS.md`](../AGENTS.md) §2 保持一一同步；英文规范与豁免细则以 [`AGENTS.md`](../AGENTS.md) §2 为权威来源，由 `ledger/invariants_test.go` 在 CI 中强制门禁。
+
+所有进入 `ledger/`、`protocol/`、`evalvm/`、`crypto/`、`storage/`、`p2p/bft_*` 以及被 `applyBlock` / `applyTx` / `VerifyCandidateBlock*` 调用的代码，必须满足：
 
 1. **零 I/O**：不得联网、不得读写文件（持久化在共识外层做）。外部世界只能以**签名交易**的形式进入链。
 2. **零墙钟**：不得调用 `time.Now()`；时间只来自区块高度/区块头。
-3. **零浮点**：保持现有 AST 零浮点门禁，并扩展到 `ledger/`、`protocol/`。
-4. **确定性遍历**：不得依赖 map 迭代顺序；任何遍历先排序。
-5. **唯一状态入口**：账本状态只能由 `applyTx` / `applyBlock` 修改。HTTP API 只能构造并广播交易，不得直接改状态。
-6. **共识状态全进状态根**：epoch 内部状态（候选、阶段、挑战）要么进入状态根，要么证明可由区块重放唯一推出。
+3. **零浮点**：`float32` / `float64` / `complex*` / `math/big.Float` 在共识路径全面禁用。
+4. **确定性遍历**：不得依赖 map 迭代顺序；共识包内禁止直接 `for ... range <map>`，统一经 `crypto.SortedKeys*` 遍历。
+5. **唯一状态入口**：账本状态只能由 `applyTx` / `applyBlock` 修改；核心状态字段不导出，全部导出 getter 返回深拷贝或只读值类型。
+6. **共识状态全进状态根**：任何影响后续区块的状态（含 `ProposerPriority`、解绑队列、罚没记录、策略哈希等）必须进入状态根或可由区块重放唯一推出。
 7. **不自研共识算法**：BFT 采用已发表并有形式化分析的算法（Tendermint 含 POL / HotStuff），逐条对照论文实现，不做"简化版"。
+8. **HTTP 无托管签名**（适用于整个节点含 `node/` HTTP 层）：
+   - 节点绝不代 HTTP 调用方签名用户交易，绝不经 HTTP 接收私钥或种子；
+   - 所有用户交易均在客户端签名（如 `noegesis-wallet`）后经 `POST /api/tx/submit` 提交；
+   - 状态变更 `POST` 端点禁止通配 CORS，拒绝任何非 `application/json` 的 `Content-Type`。
 
-建议用测试固化 1–4：例如 `go vet` 自定义分析器或 import 白名单测试，禁止上述包在共识目录出现 `net/http`、`os`、`time.Now`、`float32/64`。
+**经文档登记的非账本豁免（`p2p/bft_*`）**：纯共识包（`ledger/`、`protocol/`、`evalvm/`、`crypto/`、`storage/`）零豁免；仅 `p2p/bft_sign_state.go`（本地防双签 WAL `fsync`）与 `p2p/bft_consensus.go`（`encoding/gob`、按 `package+receiver+funcName` 精确限定的 PBTS/轮次超时/投票 gossip `time.*` 与单个 gossip 循环）享有 `SPEC-003 §4.5.1 #6` 窄豁免，均不可从 `applyBlock` 到达。
 
 ---
 
 ## 3. 诚实原则（项目资产，不是公关问题）
 
-本项目对标比特币白皮书，**可信度是核心资产**。当前存在"版本号与宣称超前于实现"的问题（一天内 v0.1→v0.9；"100% 物理不可透题""已实现 O(log T) 二分"等措辞对应的是桩代码）。
+本项目对标比特币白皮书，**可信度是核心资产**。
 
-规则：
-- 白皮书 / README / SPEC 中每一条能力宣称，必须在 §5 的**实现状态表**里有一行，状态只能是 `已实现+有测试` / `部分` / `桩` / `仅设计`。
-- 状态不是 `已实现+有测试` 的能力，对外文案必须带限定词。
+规则（详见 [`AGENTS.md`](../AGENTS.md) §4）：
+- 白皮书 / README / SPEC 中每一条能力宣称，必须在 §5 的**实现状态表**里有一行，状态列**仅允许 4 个规范值**（CI 由 `TestStatusTableAllowedValues` 强制拦截非法值）：`已实现+有测试`（`implemented+tested`）、`部分`（`partial`）、`桩`（`stub`）、`仅设计`（`design-only`）。
+- 状态不是 `已实现+有测试` 的能力，对外文案必须带限定词；状态列晋升须经架构师验收，实现 PR 仅更新证据列。
 - 版本号：在满足 §4 "主网门槛"之前，冻结在 `0.x`，minor 版本只在**机制层**里程碑完成时递增，不因 UI/文案/基础设施递增。
 
 ---
@@ -94,166 +109,140 @@ proposer 同时可能是矿工。他在 `H_commit` 后**已知自己锁定的模
 ## 4. 路线图（按依赖排序，不按热度排序）
 
 ### Phase A — 共识卫生（先做，阻塞一切）
-- [x] 悬赏改为链上交易类型（`TxBountyCreate/Settle`），或暂时从节点移除。（Phase A1：已从节点移除链下改账本端点，`protocol/bounty.go` 保留作库）
-- [x] `ExamProvider` 移出共识路径：共识只校验"区块中已包含的考卷数据"，抓取/组装放到提议前的外层。（Phase A2：`H_exam+1` 区块体嵌入 `BlockExamPayload`，上限 `256 KiB`，`ledger/` 与 `protocol/` 零回调零 I/O）
-- [x] 去除共识路径中的 `time.Now()`。（Phase A3：已将考卷 cutoff 锚定到 `Block[H_commit].Header.TimestampUnix` 并加入区块头单调+步长上限校验）
-- [x] 加入 §2 的不变量门禁测试。（Phase A4：`ledger/invariants_test.go` 静态扫描 `ledger/`、`protocol/`、`evalvm/` 全部非测试源码，零白名单拒绝 `net*`/`os*`/`io/ioutil`/`time.Now`/`float32`/`float64`/浮点字面量/随机源）
-- [x] 建立 §5 实现状态表，修正白皮书 §9 中对桩能力的表述。（Phase A6：已同步 `README.md`、`WHITEPAPER.md` 中英 §9 与 §5 实现状态表，移除“物理不可背诵”等无论证绝对表述）
-- [x] 经济安全止血（§6）：`[x]` E1 所有赢家一律全量复算（Phase A7）；`[x]` E2 双签罚没加解绑期（Phase A8）；`[x]` E6 校验时间戳（Phase A3）与阶段最短时长（Phase A9）。
+- [x] 悬赏移出节点链下改账本端点（Phase A1）。
+- [x] `ExamProvider` 移出共识路径（Phase A2：`H_exam+1` 区块体嵌入 `BlockExamPayload`）。
+- [x] 去除共识路径 `time.Now()` 并引入时间戳/最短时长/PBTS（Phase A3、A9）。
+- [x] 加入 §2 共识不变量 AST 门禁并持续加固（Phase A4、P0 #6 `e872126`）。
+- [x] 建立 §5 实现状态表并接入 4 值 CI 门禁（Phase A6、`e06e4b3`）。
+- [x] 经济安全止血（§6）：E1 赢家全卷复算（Phase A7）、E2 双签罚没+解绑期（Phase A8）、E6 时间戳与阶段最短时长（Phase A3/A9）。
+- [ ] 关闭 Phase A 验收剩余 P1/P2 项（provenance Merkle 证明、DAS 块号绑定、节点 HTTP 加固、PolicyHash/WeightRootV2/SPEC 补齐）。
 
-### Phase B — 考卷预言机重新设计（项目成败所在）
-**规范已起草：`spec/SPEC-004-EXAM-ORACLE.md`（2026-12-08）。** 相对下列原始方向，有三处修正：
-- 来源证明不进共识。共识只能证明内容在截止**之后才上链**，不能证明内容在截止之后才**写成**；白皮书公理二要照此改写。
-- 防投毒不靠身份上限（可以开小号绕过），改靠**截尾配对比较**加上**按字节收取、全部销毁的数据费**。
-- 随机种子改为验证者先承诺后揭示的信标，不再用未来区块哈希，因为出块者可以免费挑选（研磨）区块哈希。
-
-原始方向：
-- **数据即交易**：在 `(H_commit, H_exam)` 窗口内，任何人可提交付费的"考卷素材承诺"（内容哈希 + 来源元数据 + 押金），内容本体走 DA。
-- **proposer 零裁量**：`H_exam` 的考卷 = 由 `blockhash(H_exam)` 对素材池**随机抽样**得出，proposer 不能挑选。
-- **单贡献者上限**：每地址/每来源占比封顶，定向投毒的影响有界且有成本。
-- **来源证明**：优先使用自带可验证时间与签名的来源（如带签名的 git commit、可校验的发布记录），无法证明的来源降权。
-- **Layer 2 提升为真正的智能题**：题目难度要随基线自适应提高；接入共识前先证明"小程序无法秒解"。
-- **显著性规则**：铸币条件改为"配对逐字节 ΔL 的置信下界 ≥ ΔL_min"，考卷长度由目标置信度反推。
-- **SPEC-005 代币经济**（§6 的 E3/E4/E5/E7）：评估费、免费席位分配、创世基线、相对改进奖励或自适应 ΔL_ref、验证者收入来源、单个验证者投票权上限。
+### Phase B — 考卷预言机与代币经济（项目成败所在）
+- 规范已起草：`spec/SPEC-004-EXAM-ORACLE.md`、`spec/SPEC-005-TOKENOMICS.md`。
+- 核心修正：来源证明不进共识（仅证截止后上链）；防投毒改靠截尾配对比较 + 按字节销毁的数据费；随机种子改用验证者提交-揭示信标；落实 E3/E4/E5-a/E7 经济机制。
 
 ### Phase C — 可扩展验证
-**规范已起草：`spec/SPEC-006-OPTIMISTIC-VERIFICATION.md`（2026-12-08）。** 要点：
-- 采用四级逐层分割挑战（token 步 → 指令 → 叶子 → 单个元素），每轮切 16 段，最多约 11 轮。链上最终只需复算一个输出元素，复算成本与模型大小无关。
-- `WeightRootV2` 支持按行打开权重；揭示交易只带清单，权重本身走 p2p 分块传输；增加强制数据可用性（DA）抽检。
-- 用三重机制破解"没人愿意花钱检查"的问题：排在后面的候选者有挑战赢家的动机、押金随奖励缩放、随机审计。截尾计分让小范围作假没有收益，所以抽检 8 批就能高概率发现有意义的作假。
-- Edge 档暂时保留全量复算；Desktop / Flagship 档必须采用乐观验证才能开放。
-- [ ] 真正的交互式二分：链上多轮 `TxBisect`（中点检查点承诺）+ 超时判负 + 单步重放裁决。验证者默认**不**复算全卷。
-- [ ] 大模型分块提交：`TxReveal` 只带 `ArchHash/WeightRoot/manifest`，权重走分块 DA；真正的网络侧 DAS 抽样（由非提交者节点通过 p2p 拉取被抽中的分片）。
+- 规范已起草：`spec/SPEC-006-OPTIMISTIC-VERIFICATION.md`。
+- 四级交互式二分挑战、`WeightRootV2` 按行打开与网络侧 P2P DA 抽样。Desktop / Flagship 档在 Phase C 完整落地前**不得开放**。
 
 ### Phase D — 只开 Edge 档的公开测试网
-- 只开放 Tier 0（≤2 GiB），跑真实多纪元，设置红队赏金。
-- Desktop / Flagship 档在 Phase C 的验证成本被实测证明可承受之前**不开放**。
+- 仅开放 Tier 0（Edge 档），跑真实多纪元并设红队赏金。
+- **硬前提**：**E5-a（纪元 0 基线锦标赛）未落地并写入创世之前，不得开放任何会产生真实经济价值的网络（包括带主网激励映射的公开测试网与主网）**，以彻底阻断从 8 bpb 均匀基线移植公开模型单期提取 3%–12%+ 储备的暴利（见 §6.1）。
 
 ### 明确降级 / 冻结的方向
-- Explorer、Synapse Pulse SSE、Cloudflare Worker、术语重命名、营销页：**冻结新功能**，只修 bug。
+- `site/`、`worker/`、Synapse Pulse SSE、品牌词重命名、营销文案：**冻结新功能**，只修 bug。
 - P2MR 三叶账户、发布清单签名：保持现状，不再扩展。
 
 ### 主网门槛（全部满足才允许讨论 1.0）
-1. §2 不变量门禁全绿；2. 考卷中 proposer 零裁量；3. ΔL 显著性规则上线；4. 交互式二分在链上跑通且有对抗测试；5. Edge 档公开测试网连续 ≥N 个纪元无分叉、无误铸；6. 第三方安全审计。
+1. §2 不变量门禁全绿且架构验收闭环；
+2. 考卷中 proposer 零裁量（`SPEC-004` 落地）；
+3. ΔL 统计显著性正式参数上线（`4096 B × ≥32 批`，`Z=3`）；
+4. 交互式二分在链上跑通且有对抗测试（`SPEC-006`）；
+5. **E5-a 纪元 0 基线锦标赛公开完成**，创世基线写入主网创世块（非 8 bpb 均匀模型）；
+6. Edge 档公开测试网**连续 ≥ 12 个完整纪元**（按 7 天/纪元计 ≥ 84 天，或等价连续 ≥ 12 个真实 Layer 1 考卷纪元）无分叉、无误铸、无未解释停链；
+7. 独立第三方安全审计。
 
 ---
 
-## 5. 实现状态表（每次 PR 更新；最近一次架构验收：`797cc82`，2026-12-09）
+## 5. 实现状态表（最近架构验收：`797cc82`，2026-12-09；证据持续同步）
 
-| 能力 | 状态 | 证据 / 备注 |
+> 表格保持速览篇幅；高密项的逐条提交记录、对抗测试名与历史验收细节归档于 [`docs/status/consensus-evidence.md`](status/consensus-evidence.md)。状态列仅允许 4 个规范值（`已实现+有测试` / `部分` / `桩` / `仅设计`），由 CI `TestStatusTableAllowedValues` 强制检查。
+
+| 能力 | 状态 | 证据 / 备注（含已知缺口数与详情链接） |
 |---|---|---|
-| SPEC-001/002 确定性 VM | 已实现+有测试 | `evalvm/`，golden vectors |
-| 共识不变量 AST 门禁 | 部分 | `e872126`（P0 #6，待架构验收）：`ledger/invariants_test.go` 升级为 `GOOS={linux,darwin,windows}` 传递闭包扫描并禁止共识包出现 `//go:build` / `// +build`；禁止共识包导出包级 `var`（全部哨兵错误改为不可变 `crypto.SentinelError` 常量，`evalvm.TierEdge/TierDesktop/TierFlagship` 改为返回值函数）；`p2p/bft_*.go` 豁免严格按 `package+receiver+funcName` 匹配并新增类型解析同包调用图扫描（审计全部 16 个被 `bft_*.go` 可达的 `p2p` 同包 helper）；白名单收紧为 `runtime` 仅放行 `NumCPU`、`sync` 仅放行 `Mutex/RWMutex/Once`（禁 `sync.Map`/`sync.WaitGroup`）、共识包禁 `go` 语句、`crypto/` 移除 `crypto/rand`、禁 `json.NewDecoder` 及经接口调 `Decode/Unmarshal` 解码到 `any`；共识包全面禁止直接 `for ... range <map>`（仅允许 `crypto.SortedKeys` / `crypto.SortedKeysFunc`）；不变量 #5 全部导出 getter（`Validators`/`Tip`/`BlockAt`/`BlocksSnapshot`/`MempoolSnapshot`/`EpochHistorySnapshot`/`ActiveEpochBaseline*`/`ActiveEpoch*Exam`/`Summary` 等）改为返回深拷贝并移除 `DAStore()`，附 `node/security_test.go` `TestP0_6_MutatingChainGetterReturnsDoesNotMutateChainState` 及 `ledger/invariants_test.go` 全部对抗回归测试 |
-| HF → .noe 编译 | 已实现+有测试 | `miner/hf_import.go` |
-| 七阶段状态机 | 部分 | 已实现（待补全端到端对抗测试）：`ledger/chain.go`, `protocol/epoch.go` |
-| canary 全节点复算 / 赢家全卷复算 | 部分 | 已实现（待补全独立对抗回归）：`epoch.go:571, 863` |
-| 交互式二分挑战 | 桩 | 规范已出（`SPEC-006`）；链上 O(T) 重跑 |
-| Layer 1 考卷去中心化一致 | 部分 | Phase A2 已将考卷字节移入 `H_exam+1` 区块体、移除共识 I/O 与 `ExamProvider`；P0 #3 删除 `CanonicalRealityCorpus` 作为出卷来源；`18291c2`（P0 #5，待架构验收）：`node/node.go` 在 `NewDevnetNodeWithConfig` 启动期即拒绝未配置 `-reality-feeds` 的 `testnet`/`mainnet` 验证者（返回 `ErrRealityFeedsRequired`，消除启动后到 `H_exam+1` 才停链的路径），附 `TestP0_5_ValidatorRefusesStartupWithoutRealityFeeds`；`docker-compose.yml` 与 `docker-compose.bft.yml` 切换为本地 `-network devnet` 演示模式。**已知缺口（Phase B `SPEC-004` 根治）**：仍由 proposer 本地拉取与判定，单个 proposer 仍可用空考卷（nil `ExamPayload`）否决整个纪元铸币，且素材时间戳与来源真实性未入共识 |
-| Layer 2 形式化题 | 部分 | 未接共识、难度过低 |
+| SPEC-001/002 确定性 VM | 已实现+有测试 | `evalvm/`，三平台 CI + golden vectors |
+| 共识不变量 AST 门禁 | 部分 | `e872126`（P0 #6，待验收）：多 GOOS 闭包、禁 build 标签/导出 var/`go`/`sync.Map`/`crypto/rand`/直接 map range/接口 json 解 any、`p2p` 同包调用图扫描、不变量 #5 getter 深拷贝；详见 [consensus-evidence.md §1](status/consensus-evidence.md#1-共识不变量-ast-门禁状态部分待架构验收) |
+| HF → .noe 编译 | 已实现+有测试 | `miner/hf_import.go`（离线编译器，非共识路径） |
+| 七阶段状态机 | 部分 | 已实现（待补全端到端对抗测试）：`ledger/chain.go`、`protocol/epoch.go` |
+| canary 全节点复算 / 赢家全卷复算 | 部分 | 已实现（待补全独立对抗回归）：`protocol/epoch.go`（`RunCanaryScreening`、`FinalizeRatchetAndMint`） |
+| 交互式二分挑战 | 桩 | 规范已出（`SPEC-006`）；当前仍为链上 O(T) 重跑（`ChallengeProvisionalWinner`） |
+| Layer 1 考卷去中心化一致 | 部分 | Phase A2 + P0 #3 + `18291c2`（P0 #5，启动期无 `-reality-feeds` 拒绝启动 + 双 Compose 改 `devnet`）；**1 项根本缺口**：仍由 proposer 本地拉取并可交空卷否决纪元（待 Phase B `SPEC-004`）；详见 [consensus-evidence.md §4](status/consensus-evidence.md#4-layer-1-考卷去中心化一致状态部分) |
+| Layer 2 形式化题 | 部分 | 未接共识、题目难度过低（`miner/formal_exam.go`） |
 | Layer 3 悬赏 | 仅设计 | Phase A1 已移除节点链下改账本端点；`protocol/bounty.go` 保留作库，上链交易待 SPEC |
-| DAS 防扣留 | 桩 | 本地自证（84b5d95 改为按需 4 KiB 块证明，仍只对本地 store 抽样）；`storage/das.go:100 VerifyChunkProof` 不绑定被请求的块号，拿块 0 可应答块 5；验收 `797cc82` 复现仍未修（块 0 的证明可应答块 68，`node/server.go:498` 对外暴露） |
-| 大模型提交/分发 | 仅设计 | 未实现：16 MiB 帧上限 |
-| ΔL 统计显著性 | 部分 | SPEC-005 Step 1：`evalvm` 4096 B 分批输出 + `protocol/monetary.go` 128 位批均值检验与路径无关对数相对奖励（含跨平台 golden vectors）；`protocol.PolicyForNetwork` 已统一单一策略来源，`NichePolicy.PolicyHash()` 已进入 `GenesisHash`、`genesis.json` 与 `MsgHello` 握手比对（`SPEC-003 §3.8 & §4.2`）。**缺口**：`devnet`/`testnet` 过渡期仍跑 `InterimDevnetDesktopPolicy`（`B=64, n_b≥16`），`SignificanceMinBatches=0` 仍可关闭门禁；计分集仍为未截尾全卷、按 token 步分批（SPEC-004 §6 未接入）；L 域拆分误差超出 §2.4 的 100 noets 界（相对误差约 1e-6）；`ComputeEpochReward` 仍读全局 `RMinQ16/RUnitQ16`、λ 按 TierID 写死，`WeightBps`/`AlphaDenom` 入哈希但无人读取（PolicyHash 承诺的参数 ≠ 实际执行的参数）；λ、`MaxFreeEntrySlots`、`SlashBurnBps`、冷却期、阶段时长、`ParamSetHash` 未入 PolicyHash；无 golden；改 HelloMsg/StateRoot 未升协议版本 |
-| BFT | 部分 | Phase A5 + `5768855`/`88a5374`/`b09d857`（P0 #1–#3，待架构验收）：Wire `v8` 按 Tendermint 2018（`arXiv:1807.04938v3` Algorithm 1）实现两阶段锁定/POL 解锁、`f+1` 跳轮、PBTS；① `b09d857` 实现 CometBFT 风格 WAL 重放恢复 `(height, round, step, lock)` 与周期性投票 gossip，附 `TestP0_1_AllValidatorsRestartAfterH1R2RecoversAndProducesBlocks`、`TestP0_1_QuorumMinorityFPlusOneRestartRecovers`；② `88a5374` 实现跨高度持久化且进入 `BlockHeader.StateRoot` 的 CometBFT `ProposerPriority` 加权轮转（与 `prevHash`/时间戳/交易集无关），附 `TestP0_2_ProposerSelectionIndependentOfBlockContent`；③ `5768855` 设 `DefaultMinPeerVersion = 8` 拒绝 v7 握手，并在收到同 `(h,r,step)` 冲突票时自动构造、入池并广播 `TxEquivocationEvidence`（免手续费），附 `p2p/p0_3_wire_v8_equivocation_test.go` |
+| DAS 防扣留 | 桩 | 本地自证（`storage/das.go` `DASModeLocalSelfCheck`）；**1 项待修（P1 #8）**：`VerifyChunkProof` 未绑定 `GlobalChunkIndex` |
+| 大模型提交/分发 | 仅设计 | 未实现：当前 `TxReveal` 塞入完整模型，P2P 帧上限 16 MiB（待 Phase C `SPEC-006`） |
+| ΔL 统计显著性 | 部分 | SPEC-005 Step 1（对数相对奖励 + 128 位批均值 + `PolicyHash` 入创世/握手）；**5 项缺口（待 P1 #10）**：过渡参数 `64B×16`、`SignificanceMinBatches=0` 未禁、`ComputeEpochReward` 读全局常量、`PolicyHash` 漏项无 golden、按 token 步分批；详见 [consensus-evidence.md §5](status/consensus-evidence.md#5-δl-统计显著性与-spec-005-参数状态部分) |
+| BFT | 部分 | Phase A5 Wire v8 + `5768855`/`88a5374`/`b09d857`/`66e8eff`（P0 #1–#3，待验收）：WAL 重启恢复+周期 vote gossip、CometBFT `ProposerPriority` 入 `StateRoot`、`DefaultMinPeerVersion=8` 与自动双签证据广播；详见 [consensus-evidence.md §2](status/consensus-evidence.md#2-bft状态部分待架构验收) |
 | 状态根 | 部分 | 扁平哈希，无 Merkle 证明；epoch 内部状态未入根 |
-| mempool / p2p 抗 DoS | 部分 | 0c90430/44f41bb + `e213931`（P0 #4，待架构验收）：`ledger/mempool.go` 重写为增量索引 `mempoolIndex`（缓存每笔交易 ID/大小/最大花费），入池与出块后按账户全部待处理交易累计花费校验余额（`list.Filter` 语义）、出块后将 nonce 缺口后的 pending 交易降级至 queued（`demoteUnexecutables` 语义）、满池驱逐排除提交者本人交易、queued RBF 不重置 `queuedAtHeight` TTL；`p2p/peer.go` 新增有界 `rejectedTxLRU` 去重缓存、按 peer `MsgTx` 令牌桶限速，并将 `ncrypto.ErrInvalidPublicKey` 计为客观无效扣分/封禁。对抗测试：`TestP0_4_ZombieTxCumulativeBalanceDemotionAndQueuedRBFTTL`、`TestP0_4_NoSelfEvictionOnFullPool`、`TestP0_4_FullPool4096SingleSubmitUnder1ms`（4096 满池单次提交 ~0.2ms）、`TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty` |
-| 引导委员会入创世 | 已实现+有测试 | 7ce0abe：委员会排序定长编码进 `GenesisHash`（`SPEC-003 §3.8`），加载时重算比对；仓库未钉死官方 `GenesisHash`，靠握手发现分叉 |
-| 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` Stage 7 对所有带押金与无押金赢家一律全量复算，作假者 100% 罚没并递补诚实亚军 |
-| 验证者罚没 / 解绑期 | 部分 | Phase A8（E2）+ P0 #1/2：`ledger/bft.go` 投票与提议签名均绑定 `GenesisHash`；`TxEquivocationEvidence`（`0x08`）按 Wire `v8` Tendermint 规则认定"同一 `(GenesisHash, Height, Round, VoteType)`、不同 `BlockHash`"（合法跨轮 POL 解锁不罚没），校验 `ev.Height` 当时委员会与公钥、禁自举报，100% 罚没质押与解绑中资金（90% 销毁 / 10% 赏举报者）；`p2p/bft_sign_state.go` 落盘 `fsync` 防双签与锁状态 WAL（WAL 缺失拒绝启动，须显式 `init-validator-state` 且跳过当前进行中高度；`DataDir` 为空禁止签名）。**残余缺口**：`ValidatorSetAtHeight` 尚未按解绑期裁剪 |
-| 评估费 / 防免费席位抢占 | 仅设计 | 未实现：§6 E4 |
-| 免费席位作弊冷却 | 部分 | 已实现（架构事后批准，2026-12-09），`1559724`：作弊地址 8 纪元禁用零押金席位，`FreeSlotBanUntilEpoch` 入状态根；仅为辅助摩擦（可换地址），主防线仍是 E4/E5 未实现项；流程违规：实现者自行写入 SPEC-005 |
-| Epoch 0 基线锦标赛（E5-a） | 仅设计 | 未实现：SPEC-005 §1.1 已批设计；WHITEPAPER/README 的 Epoch 0 表不得写 "Proof" / "windfall eliminated" |
-| 纪元时钟受共识约束 | 已实现+有测试 | Phase A3 + A9（E6）+ P0 #1：区块头时间戳严格单调递增（已删除多余的 `7200s` 单块步长上限以支持 >2h 停机恢复）、`H_commit` 截止锚点、四阶段共识最短时长门槛、`EpochSchedule.Validate` 校验，以及验证者侧严格 CometBFT PBTS 窗口检查（`proposalTime ∈ [now−PRECISION−MSGDELAY, now+PRECISION]`，仅在 `p2p/bft_consensus.go` 对 `ValidRound == -1` 的新提议生效，POL 重提议 `ValidRound >= 0` 豁免 PBTS，不进 `applyBlock`）（`SPEC-003 §3.5 & §4.5`）；实测通过锁定后旧时间戳 POL 恢复、3h 停机恢复、连续推进时间戳无法提前进入 `H_exam` 三项对抗测试（架构验收 `797cc82` 认可；活性依赖 BFT 行的阻断项） |
-| 考卷出块者零裁量 / 投毒有界 | 仅设计 | SPEC-004；`TxExamData`/信标交易格式已入 `SPEC-003 §3.7` 但缺 5 条校验规则（每发送者上限、最低费、每块字节上限、每纪元单次承诺、PowTicket 绑定 ContentHash），无代码 |
-| 逐文档评估 `EvaluateDocuments` | 部分 | SPEC-004 §10 Step 5：新鲜状态、ScoreMask、T10 并行一致已有测试；**按 token 步而非原始字节分批**（BPE 大脑无法配对比较），文档 TraceRoot 未绑定叶子数 |
-| `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go` 覆盖 §9 全部参数；漏子窗口/L2 生成器版本/采样常量/引导门槛，无 golden 值，无调用方 |
-| HTTP 无托管签名（不变量 #8） | 已实现+有测试 | b246d45 + P0 #5（`7531013`）+ P0 #6：全局中间件（跨域 POST 403、非 JSON 415、无通配 CORS、DNS rebinding 防护）；**零 devnet 例外**（已删全部 8 个节点代签/操控路由与 `n.Accounts` 私钥，所有交易统一 `noegesis-wallet` 客户端签名经 `POST /api/tx/submit` 广播；`Dockerfile` 默认仅绑 `127.0.0.1`）；`/api/brain/provenance` 不再用共识/节点密钥签名，改为返回链上 `BlockHeader`/承诺揭示交易/BFT `QC` 供客户端自验（`SPEC-003 §5.3`），SDK 已删 `node_attested_*` 标签，已回退 `site/` provenance 面板与 SSE `source_meta`（保留创世钉扎豁免）（架构验收 `797cc82` 认可：23 条路由无收种子/代签端点，CORS 与 Content-Type 由统一中间件实施，Dockerfile 默认绑 loopback） |
-| provenance 客户端可验证（P0 #6） | 部分 | 554a2dc：节点签名、SDK `node_attested_*` 标签、site 面板与 `source_meta` 已移除。但 QC DTO 缺 `round`，走 POL 时客户端无法重建签名载荷；commit/reveal 未附 TxRoot Merkle 路径和所在块头，节点可伪造；验证者集合变更无证明；SDK 自标 `qc_unverified` |
-| 节点 HTTP 加固 | 仅设计 | 未实现：`-validator-seed` 仍接受真实种子（`node/bft_runner.go:32`）；密钥文件不查 0600；`cmd/noegesis-node/main.go:745` 用裸 `http.ListenAndServe`，无 ReadHeaderTimeout/WriteTimeout；SSE 只有全局上限 64，无每 IP 上限和写超时 |
-| WeightRootV2（SPEC-006 §6.1） | 部分 | da18bd2/b5d8799：Go/Python/JS 三语言 golden 一致、行开证明对抗测试齐，已进入承诺/揭示与 `BaselineWeightRoot`；**空 Merkle 根 Go 用 `merkle-empty`、SPEC-003/Python/JS 用 `merkle-null`（b5d8799 回归）**；`.noe` v2 解码接受尾部多余字节；`.noe` v2 容器格式未入规范；`sim/adversarial_test.go` 解析炸弹仍写 v1，未覆盖 v2；行开证明尚无链上调用方。**阶段纪律**：Phase A 未关即实现 Phase C，未经批准 |
-| 考卷加权采样（SPEC-004 附录 A） | 仅设计 | 驳回待修（架构评审打回）：Q16 量化随池规模放大权重偏差，约 2⁻¹⁶ 概率 key=0；平局按可研磨的 ContentHash 打破；改为 Q62 log2 + 128 位交叉乘比较 + 种子相关平局键 |
+| mempool / p2p 抗 DoS | 部分 | `0c90430`/`44f41bb` + `e213931`（P0 #4，待验收）：增量 `mempoolIndex`、累计余额过滤、nonce 缺口降级、禁自驱逐、queued RBF 保 TTL、`rejectedTxLRU`、`MsgTx` 限速、`ErrInvalidPublicKey` 扣分（4096 满池单次提交 ~0.2ms）；详见 [consensus-evidence.md §3](status/consensus-evidence.md#3-mempool--p2p-抗-dos状态部分待架构验收) |
+| 引导委员会入创世 | 已实现+有测试 | `7ce0abe`：委员会排序定长编码进 `GenesisHash`（`SPEC-003 §3.8`），加载重算比对 |
+| 赢家 Loss 验真 | 已实现+有测试 | Phase A7（E1）：`protocol/epoch.go` `FinalizeRatchetAndMint` 对所有赢家全量复算，作假者 100% 罚没 |
+| 验证者罚没 / 解绑期 | 部分 | Phase A8（E2）+ Wire v8 + `5768855`：同 `(GenesisHash,H,R,Type)` 双签 100% 罚没（90% 销毁/10% 赏举报者，禁自举报），本地 WAL `fsync`；**1 项残余缺口**：`ValidatorSetAtHeight` 未按解绑期裁剪 |
+| 评估费 / 防免费席位抢占 | 仅设计 | 未实现：§6 E4（待 Phase B `SPEC-005`） |
+| 免费席位作弊冷却 | 部分 | 已实现（架构事后批准，2026-12-09），`1559724`：作弊地址 8 纪元禁用零押金席位并入状态根；仅为辅助摩擦，主防线仍是 E4/E5 |
+| Epoch 0 基线锦标赛（E5-a） | 仅设计 | 未实现：`SPEC-005 §1.1` 已批设计；未落地前禁止开放任何真币/主网价值网络 |
+| 纪元时钟受共识约束 | 已实现+有测试 | Phase A3 + A9（E6）+ PBTS（`797cc82` 认可）：区块头单调时间戳、阶段最短时长、`p2p/bft_consensus.go` PBTS 窗口检查与 POL 豁免 |
+| 考卷出块者零裁量 / 投毒有界 | 仅设计 | `SPEC-004`；`SPEC-003 §3.7` 尚缺 5 条校验规则（待 P1 #10），无代码 |
+| 逐文档评估 `EvaluateDocuments` | 部分 | `SPEC-004 §10 Step 5`：新鲜状态、ScoreMask 已有测试；**2 项缺口（待 P1 #10）**：按 token 步而非原始字节分批、TraceRoot 未绑定叶子序号与叶子数 |
+| `ParamSetHash` | 部分 | `protocol/exam_oracle_params.go`；**2 项缺口（待 P1 #10）**：漏子窗口/L2 版本/采样常量/引导门槛、无 golden 与调用方 |
+| HTTP 无托管签名（不变量 #8） | 已实现+有测试 | `b246d45`/`7531013`/`554a2dc`（`797cc82` 认可）：零代签端点与私钥、全局 CSRF/CORS/JSON 中间件、Dockerfile 默认绑 loopback；详见 [consensus-evidence.md §6](status/consensus-evidence.md#6-http-无托管签名不变量-8状态已实现有测试) |
+| provenance 客户端可验证（P0 #6） | 部分 | `554a2dc` + `c5c6b89`：已删节点签名，已补 `qcDTO.Round` 与离线验证器 `cmd/noegesis-verify-proof`；**2 项缺口（待 P1 #7）**：commit/reveal 缺 TxRoot Merkle 路径与所在块头、验证者集合变更缺链式证明 |
+| 节点 HTTP 加固 | 仅设计 | 未实现（待 P1 #9）：`-validator-seed` 仍接受真实种子（`node/bft_runner.go` `ValidatorKeyFromSeed`）；密钥文件未检 0600；`cmd/noegesis-node/main.go` `runNode` 仍用裸 `http.ListenAndServe` 无超时；SSE 缺每 IP 上限与写超时 |
+| WeightRootV2（SPEC-006 §6.1） | 部分 | `da18bd2`/`b5d8799`：Go/Python/JS 三语言 golden 一致，空根已统一为 `noegesis/v0/merkle-empty`（Go 常量已同步更名为 `DomainMerkleEmpty`）；**4 项缺口（待 P1 #10）**：`.noe` v2 解码接受尾部字节、容器格式未入规范、`sim` 解析炸弹未覆 v2、行开证明无链上调用方 |
+| 考卷加权采样（SPEC-004 附录 A） | 仅设计 | 驳回待修（待 P1 #10）：原 Q16 量化存在偏差且平局键可研磨，须改为 Q62 log2 + 128 位交叉乘 + `SHA256(Seed\|\|ContentHash)` 平局键 |
 
 ---
 
-## 6. 代币经济模型审计（2026-12-08，基线 `8dbbad1`）
+## 6. 代币经济模型审计（现行代码实况与 `8dbbad1` 遗留问题跟踪）
 
-### 6.1 现行参数（代码实况）
+### 6.1 现行参数与无封顶指数提取供给推演（按 `protocol/params.go`、`protocol/monetary.go` 现行公式）
 
-| 参数 | 值 | 位置 |
+| 参数 | 现行代码值 | 稳定符号定位 |
 |---|---|---|
-| 总量上限 | 21,000,000 NOE，1 NOE = 10^8 noets | `protocol/monetary.go:14-20` |
-| 每纪元释放上限 | 剩余储备 / 256 × 档位权重 | `monetary.go:69-107` |
-| 突破门槛 ΔL_min / 满额参考 ΔL_ref | 0.02 / 0.50 nat/byte（固定绝对值） | `monetary.go:51-52` |
-| 提交押金 / 挑战押金 | 100 / 50 NOE（固定名义值） | `monetary.go:54-55` |
-| 罚没分配 | 50% 销毁，50% 给挑战者 | `monetary.go:29` |
-| 手续费 | 50% 销毁，50% 给出块者 | `ledger/tx.go:48`, `chain.go:250` |
-| 验证者最低质押 | 100 NOE，按质押加权投票 | `ledger/tx.go:44` |
-| 免费席位 | 每纪元 8 席，基础 PoW 12 bit | `protocol/genesis.go`, `ledger/tx.go:40` |
-| 纪元长度 | 10,080 块（**假设** 60 秒/块 = 7 天） | `ledger/block.go:36-44` |
+| 总量上限 $U_0$ | `21,000,000 NOE`（1 NOE = $10^8$ noets） | `protocol/monetary.go` (`MaxSupplyNOE`) |
+| 发行公式（SPEC-005 §2.3，无单期封顶） | $R = U_t \cdot (1 - \beta^n)$，其中 $\beta = 1 - \alpha \cdot w_c$、$\alpha = 1/256$、$n = r / r_{\text{unit}}$、$r = \ln(L_{\text{base}} / L_{\text{new}})$ | `protocol/monetary.go` (`ComputeEpochReward`) |
+| 最小铸币门槛 $r_{\min}$ / 标准单位步长 $r_{\text{unit}}$ | `RMinQ16 = 328`（约降 0.50%）/ `RUnitQ16 = 3361`（约降 5.00%，$\ln(1/0.95) \approx 0.051285$） | `protocol/params.go` (`RMinQ16`, `RUnitQ16`) |
+| 档位权重 $w_c$ | Edge `25%`（`2500 bps`）/ Desktop `35%`（`3500 bps`）/ Flagship `40%`（`4000 bps`） | `protocol/monetary.go` (`LambdaQ48*`) |
+| 提交押金 / 挑战押金 | `100 NOE` / `50 NOE`（固定名义值，尚待 E4 缩放） | `protocol/params.go` (`BondFloorNoets`)、`monetary.go` |
+| 罚没分配 / 手续费分配 | 罚没 50% 销毁 + 50% 挑战者（双签为 90% 销毁 + 10% 举报者）；手续费 50% 销毁 + 50% 出块者 | `protocol/monetary.go`、`ledger/tx.go` |
+| 验证者最低质押 / 免费席位 | `100 NOE`；每纪元最多 8 免费席位，基础 PoW 12 bit | `ledger/tx.go`、`protocol/genesis.go` |
+| 纪元长度 | 主网 10,080 块（按 60s/块约 7 天）；测试网/开发网 10 块 | `ledger/block.go` (`DefaultMainnetSchedule`) |
 
-供给推演：当前只有 Edge 档在运行（权重 25%），**首纪元最多释放约 20,508 NOE**，按 7 天纪元算，释放一半总量的半衰期约 13.6 年；三档都开放时，首纪元约 82,031 NOE，半衰期约 3.4 年。
+**无单期封顶下的单纪元释放与"移植暴利"实算表**（$U_0 = 21{,}000{,}000\ \text{NOE}$，$\alpha = 1/256$，$r_{\text{unit}} = 3361/65536$）：
 
-### 6.2 问题清单（按严重度）
+| 场景（$L_{\text{base}} \to L_{\text{new}}$） | $r = \ln(L_0/L_1)$ | $n = r/r_{\text{unit}}$ | Edge（25%）铸币（占总量） | Desktop（35%）铸币（占总量） | Flagship（40%）铸币（占总量） |
+|---|---:|---:|---:|---:|---:|
+| 1 标准步（$n=1$，损失降 5%） | `0.0513` | `1.00` | `20,511 NOE`（`0.10%`） | `28,716 NOE`（`0.14%`） | `32,818 NOE`（`0.16%`） |
+| devnet 实测（`8.000 → 3.965 bpb`） | `0.7019` | `13.69` | `278,959 NOE`（`1.33%`） | `389,577 NOE`（`1.86%`） | `444,681 NOE`（`2.12%`） |
+| 开源小模型移植（`8.000 → 2.000 bpb`） | `1.3863` | `27.03` | `547,364 NOE`（`2.61%`） | `762,440 NOE`（`3.63%`） | `869,159 NOE`（`4.14%`） |
+| 强 Edge 模型移植（`8.000 → 1.500 bpb`） | `1.6740` | `32.64` | `659,152 NOE`（`3.14%`） | `917,158 NOE`（`4.37%`） | `1,044,969 NOE`（`4.98%`） |
+| 极端压缩（`8.000 → 0.500 bpb`） | `2.7726` | `54.06` | `1,080,460 NOE`（`5.15%`） | `1,497,198 NOE`（`7.13%`） | `1,702,345 NOE`（`8.11%`） |
+| 极限比值（$L_{\text{base}}/L_{\text{new}} = 1000$） | `6.9078` | `134.69` | `2,589,502 NOE`（`12.33%`） | `3,534,204 NOE`（`16.83%`） | `3,988,350 NOE`（`18.99%`） |
+| 成熟期真实进步（`1.684 → 1.650 bpb`） | `0.0204` | `0.40` | `8,159 NOE`（`0.04%`） | `11,423 NOE`（`0.05%`） | `13,056 NOE`（`0.06%`） |
 
-**E1 [P0] 押金与奖励差了两个数量级，带押金的赢家可以谎报 Loss**
-- 只有零押金的赢家会被全量复算（`protocol/epoch.go:857-872`）；带押金的赢家按自报的 `ClaimedFullLoss` 计算 ΔL 并铸币，揭示阶段只校验了约 1% 的 canary 子卷。
-- 账面上：谎报成功可获得最多约 20,508 NOE，失败只损失 100 NOE 押金；挑战者的收益是 50 NOE，却要付出全卷重算的成本。**只要被挑战的概率低于约 0.5%，作弊的期望收益就是正的。**
-- 根治方向：
-  - 交互式二分上线之前，**所有赢家一律全量复算**。
-  - 二分上线后，押金必须随奖励缩放：押金 ≥ β × 自报 ΔL 对应的奖励；挑战者按罚没额分成，并且分成要覆盖重算成本。
+> **关键风险结论**：取消单期封顶（E9）消除了"拆分藏私"套利，但也把**从 8 bpb 均匀创世基线移植公开模型**的冷启动暴利从旧规则的 `20,508 NOE`（`0.10%`）放大到 **`659,152 NOE`（Edge `3.14%`）至 `917,158 NOE`（Desktop `4.37%`）**，且走免费席位时零押金成本。因此 **E5-a（纪元 0 基线锦标赛）是唯一根本缓解，且已写入 §4 主网与公开激励网硬门槛**。
 
-**E2 [P0] 验证者质押不承担任何风险**
-- 双签（equivocation）没有罚没；`TxValidatorUnstake` 立即解锁（`ledger/chain.go:830-849`），没有解绑期。
-- 后果：作恶后立刻退出就没有任何损失，PoS 的安全预算实际为 0。
-- 根治方向：引入双签证据交易并罚没；设置解绑期，至少覆盖一个完整纪元（包括挑战窗口）。
+### 6.2 经济审计问题清单（基线 `8dbbad1` 发现 + 当前状态）
 
-**E3 [P0] "铸币 → 质押 → 出块权 → 控制考卷 → 再铸币"的中心化正反馈**
-- 早期第一个赢家几乎持有全部流通量，可以单独超过 2/3 的质押权重。
-- 当前考卷由出块者决定（§1.4-A），控制了出块就能定向投毒考卷，持续赢下铸币。创世验证者由运营者自己指定（`BootstrapValidators`），在第一枚 NOE 出现之前，共识实际掌握在创始方手里。
-- 根治方向：
-  - 根本解是 Phase B 的"出块者对考卷零裁量"，只要这一点没做到，其他措施都只是缓解。
-  - 辅助措施：限制单个验证者的投票权上限；公开创世验证者名单以及退出计划。
-
-**E4 [P0] 评估成本由全网承担，提交者几乎零成本**
-- 每个揭示的候选都要被所有节点复算 canary。诚实但没有胜出的提交者押金全额退还；判定为垃圾的阈值是"比基线差 0.05 nat 以上"，所以**直接复制基线提交可以零成本消耗全网算力**。
-- 8 个免费席位按先到先得分配，12 bit PoW 只需几毫秒，开局就可以被抢光，真正的零币研究者反而进不来。
-- 根治方向：
-  - 引入**不退还的评估费**，按 Gas 计价，支付给执行评估的验证者。这同时解决了 E7 的验证者收入问题。
-  - 免费席位的 PoW 难度要和评估成本挂钩，并改为"纪元内按最低哈希排序"分配，不再先到先得。
-
-**E5 [P1] 发行曲线高度前置，奖励的是"移植"而不是"进步"**
-- 创世基线是均匀分布 8 bpb（≈5.5 nat/byte）。第一个把 HuggingFace 模型移植过来的人能拿到约 4 nat/byte 的 ΔL，直接领满额；而成熟期一次真实进步（例如 1.684→1.65 bpb，ΔL≈0.024 nat/byte）只能领约 5% 的额度。
-- 结果：最大的一笔铸币归最先移植开源模型的人，通常是熟悉工具链的团队或内部人。**名义上零预挖，实际上接近预挖。**
-- 根治方向（需要决策）：
-  - 创世基线直接设为"上线时最强的公开 Edge 模型"，由公开流程编译，哈希写进创世块，去掉移植带来的意外红利。
-  - 奖励改为按**相对改进**计算（ΔL / L_baseline），或者用类似比特币难度调整的方式，让 ΔL_ref 随近 K 期赢家的 ΔL 自适应调整。ΔL_min 的显著性门槛保持不变，见 §1.4-B。
-
-**E6 [P1] 纪元时钟不受共识约束**
-- 出块间隔由本地参数 `-bft-interval` 决定，区块时间戳不做任何校验。纪元按块数计算，验证者可以加速出块：每单位真实时间的发行量变多，"截止之后的现实窗口"被压缩到接近 0，第一层考卷随之失效。
-- 根治方向：校验时间戳（单调递增、不超过父块时间加上限），并且阶段推进同时满足**块数和最短时长**两个条件，比如 H_exam 必须在 H_commit 区块时间之后至少 24 小时。
-
-**E7 [P1] 验证者没有可持续收入**
-- 验证者只拿 50% 手续费，没有出块奖励，却要承担繁重的评估工作。早期手续费接近 0，理性参与的只剩矿工和内部人，这又加重了 E3。
-- 根治方向：主要靠 E4 的评估费；是否从每次铸币里切一小部分给验证者（例如 10%），需要决策，因为这和"只有智能证明才能铸币"的叙事有张力。
-
-**E9 [P1] 单期封顶会鼓励藏私、分期释放（2026-12-08 发现，已修入 SPEC-005 §2.3）**
-- 原规则 `min(1, r/r_ref)` 把单期奖励封顶为 1 份额度。一个相当于 6 份额度的突破一次交出只能领 1 份；拆成 6 期每期交一点，能领约 6 份。白皮书说的"非凹奖励防藏私"只在单次改进小于封顶线时成立。
-- 修复：改为对储备做指数式提取 `R = U·(1 − β^n)`。这样怎么拆分领到的总额都一样，一次交出成为弱占优策略。n = 1 时与原规则完全一致，并且不需要再设封顶。
-
-**E8 [P2] 其他**
-- 每个档位每纪元只有一个赢家，回报方差大，必然出现"矿池"。这可以接受，但应提前设计开源合作分账的链上原语，而不是让中心化矿池自发形成。
-- "60% 铸币权留给小算力赛道"的说法目前没有兑现，因为只有 Edge 档在运行。未开放档位的额度留在储备里，不会消失，这点没问题，但对外表述要如实。
+- **E1 [P0] 押金与奖励差了两个数量级，带押金的赢家可以谎报 Loss** — **当前状态：已止血（Phase A7，`protocol/epoch.go` `FinalizeRatchetAndMint`）**
+  - 原风险：在无封顶公式下，若仅复算 1% canary，作弊者用 100 NOE 押金即可企图骗取数十万 NOE（较原 `20,508 NOE` 风险更大）。
+  - 现状：交互式二分上线前，**所有带押金与无押金赢家一律全量复算**，作假者 100% 罚没并递补诚实亚军。Phase C 乐观验证上线后须同步落实随奖励缩放的押金公式（`SPEC-006`）。
+- **E2 [P0] 验证者质押不承担任何风险** — **当前状态：核心已解决，1 项残余缺口（Phase A8 + `5768855`）**
+  - 现状：已实现 `TxEquivocationEvidence`（100% 罚没质押与解绑中资金，90% 销毁/10% 赏举报者，禁自举报）、解绑期队列、`priv_validator_state.json` 防双签 WAL 及冲突票自动生成证据广播。残余缺口：`ValidatorSetAtHeight` 尚未按解绑期裁剪。
+- **E3 [P0] "铸币 → 质押 → 出块权 → 控制考卷 → 再铸币"的中心化正反馈** — **当前状态：未解决（Phase B `SPEC-004` + `SPEC-005`）**
+  - 根本解是 Phase B 的出块者对考卷零裁量，辅助措施为单验证者投票权上限与创世委员会退出计划。
+- **E4 [P0] 评估成本由全网承担，提交者几乎零成本** — **当前状态：未解决（Phase B `SPEC-005`）**
+  - 1559724 已加 8 纪元作弊免费席位冷却作为辅助摩擦，但根治仍需不退还的按 Gas 评估费与按最低哈希排序的免费席位分配。
+- **E5 [P1] 发行曲线高度前置，奖励的是"移植"而不是"进步"** — **当前状态：E5-b 已实现，E5-a 未实现（Phase B `SPEC-005 §1.1`）**
+  - E5-b 对数相对改进公式已落地；E5-a 纪元 0 基线锦标赛尚未实现（已列为 §4 主网/公开激励网硬门槛）。
+- **E6 [P1] 纪元时钟不受共识约束** — **当前状态：已解决（Phase A3 + A9 + PBTS，架构验收 `797cc82` 认可）**
+  - 区块头时间戳严格单调、四阶段共识最短时长门槛及验证者侧 CometBFT PBTS 窗口检查均已落地并通过对抗测试。
+- **E7 [P1] 验证者没有可持续收入** — **当前状态：未解决（Phase B `SPEC-005`）**
+  - 依赖 E4 评估费机制。
+- **E9 [P1] 单期封顶会鼓励藏私、分期释放** — **当前状态：已解决（`SPEC-005 §2.3` + `protocol/monetary.go` `ComputeEpochReward`）**
+  - 已改为路径无关的指数式提取 $R = U \cdot (1 - \beta^n)$ 并取消单期封顶。
+- **E8 [P2] 其他（开源矿池分账、未开放档位透明表述）** — **当前状态：未实现（长期观察）**
 
 ### 6.3 已拍板的决策（2026-12-08，规范见 `spec/SPEC-005-TOKENOMICS.md`）
 
 | 编号 | 决策 |
 |---|---|
 | E5-a | 创世基线 = 上线时最强的公开 Edge 模型，通过"纪元 0 基线锦标赛"公开选出；锦标赛零奖励，提名需可复现编译 |
-| E5-b | 奖励按**对数相对改进** r = ln(L_base / L_new) 计算。它严格可加，拆开提交不会多拿；直接用 ΔL/L 会奖励拆分提交，所以弃用 |
+| E5-b | 奖励按**对数相对改进** $r = \ln(L_{\text{base}} / L_{\text{new}})$ 计算（严格可加，拆开提交不多拿） |
 | E7 | 验证者收入 = 评估费 + 手续费，**不从铸币中切分**；评估费不退还，进入按质押分配的验证者池 |
-| 显著性 | 铸币要求批均值法下置信下界 ≥ 0（Z=3，至少 32 批 × 4 KiB） |
+| 显著性 | 铸币要求批均值法下置信下界 ≥ 0（$Z=3$，至少 32 批 × 4 KiB） |
 | E9 | 铸币公式改为对储备的指数式提取，奖励与拆分方式无关，取消单期封顶 |
-| 数据分成 | 每次成功铸币的 5% 按计分字节分给考卷数据贡献者，被截尾的批不参与分成（SPEC-004 §7.2）；验证者仍不分铸币 |
+| 数据分成 | 每次成功铸币的 5% 按计分字节分给考卷数据贡献者，被截尾的批不参与分成（`SPEC-004 §7.2`）；验证者仍不分铸币 |
 
 ### 6.4 代币经济设计原则（以后的改动都要对照）
 1. **作恶的期望收益必须为负**：任何押金都要和它所担保的最大收益同一量级，不能用固定名义值。
