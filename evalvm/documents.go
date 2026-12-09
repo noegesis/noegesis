@@ -1,22 +1,33 @@
 package evalvm
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
+const (
+	// DomainDocTraceLeaf binds each document's positional index to its TraceRoot.
+	DomainDocTraceLeaf = "noegesis/v1/doc-trace-leaf"
+	// DomainDocTraceRoot binds the document count to the Merkle root of document trace leaves.
+	DomainDocTraceRoot = "noegesis/v1/doc-trace-root"
+)
+
 // ExamDocument is one self-contained document evaluated from a fresh VM state
 // per SPEC-004 §6.1 & §6.5 (zero cross-document context spill).
 type ExamDocument struct {
-	ContentHash ncrypto.Hash // Canonical document hash (derived from Tokens if zero)
-	Tokens      []uint32     // Token stream of length >= 2 (steps = len(Tokens)-1)
-	ScoreMask   []bool       // Optional Layer 2 scoring mask (len == len(Tokens)-1); nil scores all steps
-	BatchBytes  int          // Optional per-doc batch size (defaults to DefaultBatchBytes = 4096)
+	ContentHash  ncrypto.Hash // Canonical document hash (derived from Tokens if zero)
+	Tokens       []uint32     // Token stream of length >= 2 (steps = len(Tokens)-1)
+	StepByteLens []uint64     // Optional raw byte width of each predicted token step (len == len(Tokens)-1; nil => 1 byte/step)
+	ScoreMask    []bool       // Optional Layer 2 scoring mask (len == len(Tokens)-1); nil scores all steps
+	BatchBytes   int          // Optional per-doc raw-byte batch size (defaults to DefaultBatchBytes = 4096)
 }
 
 // DocBatchResult holds cumulative micro-nats for one consecutive within-document
-// batch (batches never cross document boundaries; trailing batch may be shorter).
+// raw-byte batch (batches never cross document boundaries; trailing batch may be shorter).
+// ByteCount counts strictly scored raw bytes (excluding unscored Layer 2 prompt bytes).
 type DocBatchResult struct {
 	DocIndex       int
 	BatchIndex     int
@@ -31,6 +42,7 @@ type DocEvalResult struct {
 	ContentHash    ncrypto.Hash
 	TotalMicroNats int64
 	ScoredSteps    uint64
+	ScoredBytes    uint64
 	LossInt64      int64
 	TotalGas       uint64
 	TraceRoot      ncrypto.Hash
@@ -38,30 +50,105 @@ type DocEvalResult struct {
 }
 
 // MultiDocEvalResult aggregates per-document and per-batch results in exact
-// exam document order with Merkle TraceRoot over document TraceRoots.
+// exam document order with index- and count-bound TraceRoot over document TraceRoots.
 type MultiDocEvalResult struct {
 	Docs             []DocEvalResult
 	Batches          []DocBatchResult
 	TotalMicroNats   int64
 	TotalScoredSteps uint64
+	TotalScoredBytes uint64
 	LossInt64        int64
 	TotalGas         uint64
 	TraceRoot        ncrypto.Hash
 }
 
-func validateExamDocument(doc ExamDocument, vocabSize uint32) (uint64, int, error) {
+// ComputeMultiDocTraceRoot computes the canonical multi-document TraceRoot by
+// binding each leaf to its document index and binding the final root to the
+// document leaf count:
+//
+//	leaf_i    = DomainHash("noegesis/v1/doc-trace-leaf", be32(i) || docRoots[i])
+//	TraceRoot = DomainHash("noegesis/v1/doc-trace-root", be32(len(docRoots)) || ComputeMerkleRoot(leaves))
+func ComputeMultiDocTraceRoot(docRoots []ncrypto.Hash) ncrypto.Hash {
+	leaves := make([]ncrypto.Hash, len(docRoots))
+	var idxBuf [4]byte
+	for i, dr := range docRoots {
+		binary.BigEndian.PutUint32(idxBuf[:], uint32(i))
+		leaves[i] = ncrypto.DomainHash(DomainDocTraceLeaf, idxBuf[:], dr[:])
+	}
+	merkle := ncrypto.ComputeMerkleRoot(leaves)
+	var cntBuf [4]byte
+	binary.BigEndian.PutUint32(cntBuf[:], uint32(len(docRoots)))
+	return ncrypto.DomainHash(DomainDocTraceRoot, cntBuf[:], merkle[:])
+}
+
+// BuildTokenizedExamDocument converts raw document bytes into an ExamDocument
+// using the exact same lossless BOS + greedy-longest encoding and raw-byte
+// span attribution as EvaluateRawBytes (SPEC-002 §4 / SPEC-004 §6.1).
+// When tok == nil, native 1-byte-per-token mode is used.
+func BuildTokenizedExamDocument(contentHash ncrypto.Hash, rawDoc []byte, tok *ByteTokenizer, batchBytes int) (ExamDocument, error) {
+	if len(rawDoc) < 2 {
+		return ExamDocument{}, ErrInvalidExam
+	}
+	if tok == nil {
+		tokens := make([]uint32, len(rawDoc))
+		for i, b := range rawDoc {
+			tokens[i] = uint32(b)
+		}
+		return ExamDocument{
+			ContentHash: contentHash,
+			Tokens:      tokens,
+			BatchBytes:  batchBytes,
+		}, nil
+	}
+	encoded := tok.EncodeGreedyLongest(rawDoc)
+	if len(encoded) == 0 {
+		return ExamDocument{}, ErrLossyTokenizer
+	}
+	decoded, err := tok.Decode(encoded)
+	if err != nil || !bytes.Equal(decoded, rawDoc) {
+		return ExamDocument{}, ErrLossyTokenizer
+	}
+	seq := make([]uint32, 0, len(encoded)+1)
+	seq = append(seq, tok.BOS)
+	seq = append(seq, encoded...)
+	stepLens := make([]uint64, len(encoded))
+	for i, tid := range encoded {
+		stepLens[i] = uint64(len(tok.Vocab[tid]))
+	}
+	return ExamDocument{
+		ContentHash:  contentHash,
+		Tokens:       seq,
+		StepByteLens: stepLens,
+		BatchBytes:   batchBytes,
+	}, nil
+}
+
+func validateExamDocument(doc ExamDocument, vocabSize uint32) (steps uint64, totalRawBytes uint64, batchSize int, err error) {
 	if len(doc.Tokens) < 2 {
-		return 0, 0, ErrInvalidExam
+		return 0, 0, 0, ErrInvalidExam
 	}
 	for i, tok := range doc.Tokens {
 		if tok >= vocabSize {
-			return 0, 0, fmt.Errorf("%w: token %d at pos %d >= vocab %d", ErrInvalidExam, tok, i, vocabSize)
+			return 0, 0, 0, fmt.Errorf("%w: token %d at pos %d >= vocab %d", ErrInvalidExam, tok, i, vocabSize)
 		}
 	}
-	steps := uint64(len(doc.Tokens) - 1)
+	steps = uint64(len(doc.Tokens) - 1)
+	if doc.StepByteLens != nil {
+		if uint64(len(doc.StepByteLens)) != steps {
+			return 0, 0, 0, fmt.Errorf("%w: step byte lens %d != steps %d", ErrInvalidExam, len(doc.StepByteLens), steps)
+		}
+		for i, bl := range doc.StepByteLens {
+			if bl == 0 {
+				return 0, 0, 0, fmt.Errorf("%w: step %d has zero byte length", ErrInvalidExam, i)
+			}
+			totalRawBytes += bl
+		}
+	} else {
+		totalRawBytes = steps
+	}
 	if doc.ScoreMask != nil {
 		if uint64(len(doc.ScoreMask)) != steps {
-			return 0, 0, fmt.Errorf("%w: score mask len %d != steps %d", ErrInvalidExam, len(doc.ScoreMask), steps)
+			return 0, 0, 0, fmt.Errorf("%w: score mask len %d != steps %d", ErrInvalidExam, len(doc.ScoreMask), steps)
 		}
 		hasScored := false
 		for _, ok := range doc.ScoreMask {
@@ -71,14 +158,14 @@ func validateExamDocument(doc ExamDocument, vocabSize uint32) (uint64, int, erro
 			}
 		}
 		if !hasScored {
-			return 0, 0, fmt.Errorf("%w: score mask has zero scored steps", ErrInvalidExam)
+			return 0, 0, 0, fmt.Errorf("%w: score mask has zero scored steps", ErrInvalidExam)
 		}
 	}
-	batchSize := doc.BatchBytes
+	batchSize = doc.BatchBytes
 	if batchSize <= 0 {
 		batchSize = DefaultBatchBytes
 	}
-	return steps, batchSize, nil
+	return steps, totalRawBytes, batchSize, nil
 }
 
 func evaluateSingleDocument(
@@ -86,6 +173,7 @@ func evaluateSingleDocument(
 	doc ExamDocument,
 	docIndex int,
 	gasPerToken uint64,
+	totalRawBytes uint64,
 	batchSize int,
 ) (DocEvalResult, error) {
 	p := brain.Program
@@ -105,7 +193,8 @@ func evaluateSingleDocument(
 	}
 
 	steps := uint64(len(doc.Tokens) - 1)
-	numBatches := (int(steps) + batchSize - 1) / batchSize
+	batchSizeU := uint64(batchSize)
+	numBatches := int((totalRawBytes + batchSizeU - 1) / batchSizeU)
 	batches := make([]DocBatchResult, numBatches)
 	for b := 0; b < numBatches; b++ {
 		batches[b].DocIndex = docIndex
@@ -115,6 +204,8 @@ func evaluateSingleDocument(
 	prevH := initCheckpoint(brain, docHash)
 	var runningMicroNats int64
 	var scoredSteps uint64
+	var scoredBytes uint64
+	var byteOff uint64
 	var stateBuf []byte
 	var tracker *stateMerkleTree
 	if useStateMerkle(p) {
@@ -127,8 +218,12 @@ func evaluateSingleDocument(
 		zeroTransientRegisters(regs, isState)
 		executeTokenStep(brain, regs, scratch, attnScratch, doc.Tokens[t], t, tracker)
 
-		bIdx := int(t) / batchSize
-		batches[bIdx].ByteCount++
+		stepBytes := uint64(1)
+		if doc.StepByteLens != nil {
+			stepBytes = doc.StepByteLens[t]
+		}
+		bIdx := int(byteOff / batchSizeU)
+		byteOff += stepBytes
 
 		scored := doc.ScoreMask == nil || doc.ScoreMask[t]
 		if scored {
@@ -138,8 +233,10 @@ func evaluateSingleDocument(
 			}
 			runningMicroNats += loss
 			scoredSteps++
+			scoredBytes += stepBytes
 			batches[bIdx].TotalMicroNats += loss
 			batches[bIdx].ScoredSteps++
+			batches[bIdx].ByteCount += stepBytes
 		}
 
 		var h ncrypto.Hash
@@ -157,7 +254,8 @@ func evaluateSingleDocument(
 		ContentHash:    docHash,
 		TotalMicroNats: runningMicroNats,
 		ScoredSteps:    scoredSteps,
-		LossInt64:      runningMicroNats / int64(scoredSteps),
+		ScoredBytes:    scoredBytes,
+		LossInt64:      runningMicroNats / int64(scoredBytes),
 		TotalGas:       gasPerToken * steps,
 		TraceRoot:      prevH,
 		Batches:        batches,
@@ -166,10 +264,12 @@ func evaluateSingleDocument(
 
 // EvaluateDocuments evaluates each document in docs from a fresh VM state
 // (zero cross-document context spill), splits each document into consecutive
-// batches of BatchBytes (default 4096; last batch may be shorter; never crossing
-// document boundaries), honors optional Layer 2 ScoreMask (prompt steps update
-// persistent state without contributing to loss), and aggregates results
-// deterministically in exact exam document order (bit-identical for GOMAXPROCS=1 vs N).
+// raw-byte batches of BatchBytes (default 4096 B, reusing EvaluateRawBytes's
+// byte-offset attribution; last batch may be shorter; never crossing document
+// boundaries), counts only scored raw bytes in Batch.ByteCount, honors optional
+// Layer 2 ScoreMask (prompt steps update persistent state without contributing
+// to loss or ByteCount), and aggregates results deterministically in exact exam
+// document order with an index- and count-bound TraceRoot.
 func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*MultiDocEvalResult, error) {
 	gasPerToken, err := brain.Validate(limits)
 	if err != nil {
@@ -179,12 +279,14 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 		return nil, ErrInvalidExam
 	}
 
+	rawTotals := make([]uint64, len(docs))
 	batchSizes := make([]int, len(docs))
 	for i, doc := range docs {
-		_, bs, err := validateExamDocument(doc, brain.Program.VocabSize)
+		_, totalBytes, bs, err := validateExamDocument(doc, brain.Program.VocabSize)
 		if err != nil {
 			return nil, fmt.Errorf("doc %d: %w", i, err)
 		}
+		rawTotals[i] = totalBytes
 		batchSizes[i] = bs
 	}
 
@@ -192,7 +294,7 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 	docErrs := make([]error, len(docs))
 
 	for i := range docs {
-		docResults[i], docErrs[i] = evaluateSingleDocument(brain, docs[i], i, gasPerToken, batchSizes[i])
+		docResults[i], docErrs[i] = evaluateSingleDocument(brain, docs[i], i, gasPerToken, rawTotals[i], batchSizes[i])
 	}
 
 	// Deterministic reduction strictly in exam document order 0..len(docs)-1.
@@ -200,6 +302,7 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 	var allBatches []DocBatchResult
 	var totalMicroNats int64
 	var totalScoredSteps uint64
+	var totalScoredBytes uint64
 	var totalGas uint64
 
 	for i := range docs {
@@ -211,6 +314,7 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 		allBatches = append(allBatches, res.Batches...)
 		totalMicroNats += res.TotalMicroNats
 		totalScoredSteps += res.ScoredSteps
+		totalScoredBytes += res.ScoredBytes
 		totalGas += res.TotalGas
 	}
 
@@ -219,8 +323,9 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 		Batches:          allBatches,
 		TotalMicroNats:   totalMicroNats,
 		TotalScoredSteps: totalScoredSteps,
-		LossInt64:        totalMicroNats / int64(totalScoredSteps),
+		TotalScoredBytes: totalScoredBytes,
+		LossInt64:        totalMicroNats / int64(totalScoredBytes),
 		TotalGas:         totalGas,
-		TraceRoot:        ncrypto.ComputeMerkleRoot(docRoots),
+		TraceRoot:        ComputeMultiDocTraceRoot(docRoots),
 	}, nil
 }

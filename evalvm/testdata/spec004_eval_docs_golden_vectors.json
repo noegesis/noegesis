@@ -4,7 +4,7 @@
   "total_scored_steps": 28063,
   "loss_int64": 2129285,
   "total_gas": 1013724,
-  "trace_root": "c4a3f67ebb57697a1087a97c74e3a845a533452090763d9a8bf7b34fa3419552",
+  "trace_root": "3a6d71ba710ef140fdb80e00c3cc9492aaa16bde1a4358b4f25862ce15aed027",
   "batch_totals": [
     8728819664,
     1924247850,

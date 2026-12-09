@@ -237,3 +237,118 @@ func TestSpec004EvaluateDocumentsIsolationMaskAndT10Parallelism(t *testing.T) {
 		}
 	}
 }
+
+// TestP1_10_EvaluateDocumentsRawByteBatchingScoredBytesAndTraceRootBinding
+// verifies Architect P1 #10c:
+//  1. Masked Layer 2 documents count ONLY scored bytes in Batch.ByteCount (unscored prompt = 0).
+//  2. Multi-byte tokenized documents slice 4096B batches by raw byte offset matching EvaluateRawBytes.
+//  3. Multi-document TraceRoot binds both leaf index be32(idx) and leaf count be32(len).
+func TestP1_10_EvaluateDocumentsRawByteBatchingScoredBytesAndTraceRootBinding(t *testing.T) {
+	brain := makeStatefulRecurrentTestBrain()
+	limits := TierEdge()
+
+	// 1. Masked L2 doc: 48 unscored prompt steps + 16 scored answer steps -> ByteCount MUST be 16 (not 64!).
+	toks := make([]uint32, 65)
+	mask := make([]bool, 64)
+	for i := 0; i < 65; i++ {
+		toks[i] = uint32(i % 4)
+	}
+	for i := 48; i < 64; i++ {
+		mask[i] = true
+	}
+	resMask, err := EvaluateDocuments(brain, []ExamDocument{{
+		ContentHash: ncrypto.DomainHash("p1-10-mask", []byte("l2")),
+		Tokens:      toks,
+		ScoreMask:   mask,
+	}}, limits)
+	if err != nil {
+		t.Fatalf("EvaluateDocuments masked: %v", err)
+	}
+	if len(resMask.Docs[0].Batches) != 1 || resMask.Docs[0].Batches[0].ByteCount != 16 || resMask.TotalScoredBytes != 16 {
+		t.Fatalf("expected ByteCount=16 (scored bytes only), got batch=%+v totalScoredBytes=%d",
+			resMask.Docs[0].Batches, resMask.TotalScoredBytes)
+	}
+
+	// 2. Multi-byte StepByteLens (4 bytes per token): 1200 steps * 4 B = 4800 raw bytes ->
+	//    Batch 0 covers byteOff in [0, 4096) => 1024 steps = 4096 bytes;
+	//    Batch 1 covers byteOff in [4096, 4800) => 176 steps = 704 bytes.
+	bpeToks := make([]uint32, 1201)
+	stepLens := make([]uint64, 1200)
+	for i := range bpeToks {
+		bpeToks[i] = uint32(i % 4)
+	}
+	for i := range stepLens {
+		stepLens[i] = 4
+	}
+	resBPE, err := EvaluateDocuments(brain, []ExamDocument{{
+		ContentHash:  ncrypto.DomainHash("p1-10-bpe", []byte("raw-4096")),
+		Tokens:       bpeToks,
+		StepByteLens: stepLens,
+	}}, limits)
+	if err != nil {
+		t.Fatalf("EvaluateDocuments multi-byte: %v", err)
+	}
+	if len(resBPE.Docs[0].Batches) != 2 ||
+		resBPE.Docs[0].Batches[0].ByteCount != 4096 || resBPE.Docs[0].Batches[0].ScoredSteps != 1024 ||
+		resBPE.Docs[0].Batches[1].ByteCount != 704 || resBPE.Docs[0].Batches[1].ScoredSteps != 176 {
+		t.Fatalf("expected raw-byte 4096+704 split for 4B/token doc, got %+v", resBPE.Docs[0].Batches)
+	}
+
+	// Cross-check BuildTokenizedExamDocument + EvaluateDocuments against EvaluateRawBytes
+	// using a real lossless multi-byte ByteTokenizer on a 5000-byte raw exam.
+	vocab := make([][]byte, 258)
+	for b := 0; b < 256; b++ {
+		vocab[b] = []byte{byte(b)}
+	}
+	vocab[256] = []byte("abcd") // 4-byte merged BPE token
+	vocab[257] = []byte{0x00}   // BOS
+	tok, err := newByteTokenizer(vocab, 257, true)
+	if err != nil {
+		t.Fatalf("newByteTokenizer: %v", err)
+	}
+	bpeBrain := &Brain{
+		Name: "bpe-uniform-258",
+		Program: &Program{
+			VocabSize:    258,
+			RegisterDims: []uint32{258},
+			OutputReg:    0,
+			Instructions: []Instruction{{Op: OpAddBias, Dst: 0, WeightID: 0}},
+		},
+		Weights: &Weights{
+			Tensors: []WeightTensor{{Rows: 1, Cols: 258, Format: TensorFormatDenseQ16, Values: make([]int32, 258)}},
+		},
+	}
+	rawExam := make([]byte, 5000)
+	for i := 0; i < 5000; i++ {
+		rawExam[i] = byte('a' + (i % 4))
+	}
+	rawRes, err := EvaluateRawBytes(bpeBrain, tok, rawExam, TierDesktop())
+	if err != nil {
+		t.Fatalf("EvaluateRawBytes: %v", err)
+	}
+	docTok, err := BuildTokenizedExamDocument(ncrypto.DomainHash("raw-parity", rawExam), rawExam, tok, DefaultBatchBytes)
+	if err != nil {
+		t.Fatalf("BuildTokenizedExamDocument: %v", err)
+	}
+	docRes, err := EvaluateDocuments(bpeBrain, []ExamDocument{docTok}, TierDesktop())
+	if err != nil {
+		t.Fatalf("EvaluateDocuments(tokenized): %v", err)
+	}
+	if docRes.Docs[0].Batches[0].TotalMicroNats != rawRes.BatchTotalsMicroNats[0] ||
+		docRes.Docs[0].Batches[0].ByteCount != 4096 ||
+		docRes.Docs[0].Batches[1].ByteCount != 904 ||
+		docRes.LossInt64 != rawRes.LossPerByteMicroNats {
+		t.Fatalf("EvaluateDocuments != EvaluateRawBytes parity: docBatch0=%+v rawBatch0=%d docLoss=%d rawLoss=%d",
+			docRes.Docs[0].Batches[0], rawRes.BatchTotalsMicroNats[0], docRes.LossInt64, rawRes.LossPerByteMicroNats)
+	}
+
+	// 3. TraceRoot leaf-index and leaf-count binding checks:
+	rA := ncrypto.DomainHash("doc-root", []byte("A"))
+	rB := ncrypto.DomainHash("doc-root", []byte("B"))
+	if ComputeMultiDocTraceRoot([]ncrypto.Hash{rA, rB}) == ComputeMultiDocTraceRoot([]ncrypto.Hash{rB, rA}) {
+		t.Fatal("ComputeMultiDocTraceRoot must distinguish swapped document order")
+	}
+	if ComputeMultiDocTraceRoot([]ncrypto.Hash{rA}) == ComputeMultiDocTraceRoot([]ncrypto.Hash{rA, rA}) {
+		t.Fatal("ComputeMultiDocTraceRoot must distinguish different leaf counts")
+	}
+}
