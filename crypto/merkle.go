@@ -100,76 +100,69 @@ func BuildMerkleProof(leaves []Hash, index int) (*MerkleProof, error) {
 	return proof, nil
 }
 
-// VerifyMerkleProof verifies that leaf belongs to the Merkle tree with root at
-// the exact position committed by proof.Index (binding Index to every left/right
-// sibling step under odd-node promotion, P1 #8).
-func VerifyMerkleProof(root, leaf Hash, proof *MerkleProof) bool {
-	if proof == nil || proof.Index < 0 || len(proof.Siblings) != len(proof.IsRight) {
+// VerifyMerkleProofAt verifies that leaf is included at exact expectedIndex in
+// a Merkle tree of verifier-committed size expectedLeafCount using the canonical
+// RFC 6962 §2.1.1 audit path algorithm (SPEC-003 §1.2, Round-5 P1 #7).
+//
+// The tree size MUST be supplied by the verifier from a committed header,
+// manifest, or fixed protocol constant (NEVER trusted from proof.LeafCount),
+// and there is zero LeafCount == 0 fallback. Every sibling direction is uniquely
+// determined by (expectedIndex, expectedLeafCount).
+func VerifyMerkleProofAt(root, leaf Hash, expectedIndex, expectedLeafCount int, proof *MerkleProof) bool {
+	if proof == nil || expectedLeafCount <= 0 || expectedIndex < 0 || expectedIndex >= expectedLeafCount {
 		return false
 	}
-	cur := HashMerkleLeaf(leaf)
-	if proof.LeafCount > 0 {
-		if proof.Index >= proof.LeafCount {
-			return false
-		}
-		levelLen := proof.LeafCount
-		idx := proof.Index
-		step := 0
-		for levelLen > 1 {
-			if idx%2 == 0 {
-				if idx+1 < levelLen {
-					if step >= len(proof.Siblings) || !proof.IsRight[step] {
-						return false
-					}
-					cur = HashMerkleNode(cur, proof.Siblings[step])
-					step++
-				}
-				// Odd trailing node promoted without a sibling.
-			} else {
-				if step >= len(proof.Siblings) || proof.IsRight[step] {
-					return false
-				}
-				cur = HashMerkleNode(proof.Siblings[step], cur)
-				step++
-			}
-			levelLen = (levelLen + 1) / 2
-			idx /= 2
-		}
-		if step != len(proof.Siblings) {
-			return false
-		}
-		return cur == root
+	if proof.Index != expectedIndex {
+		return false
+	}
+	if proof.LeafCount != 0 && proof.LeafCount != expectedLeafCount {
+		return false
+	}
+	if len(proof.IsRight) != 0 && len(proof.IsRight) != len(proof.Siblings) {
+		return false
 	}
 
-	// Fallback when LeafCount is omitted (0): bind proof.Index bits to IsRight
-	// directions while allowing odd trailing zero-bit promotions.
-	idx := uint64(proof.Index)
-	for i := range proof.Siblings {
-		for !proof.IsRight[i] && (idx&1) == 0 && idx > 0 {
-			idx >>= 1
+	// RFC 6962 §2.1.1 audit path walk (fn = index, sn = leafCount - 1):
+	// bottom-up odd-node promotion produces the exact same tree topology as MTH(D[n]).
+	fn := expectedIndex
+	sn := expectedLeafCount - 1
+	cur := HashMerkleLeaf(leaf)
+	step := 0
+	for sn > 0 {
+		if (fn & 1) == 1 {
+			if step >= len(proof.Siblings) {
+				return false
+			}
+			if len(proof.IsRight) > 0 && proof.IsRight[step] {
+				return false
+			}
+			cur = HashMerkleNode(proof.Siblings[step], cur)
+			step++
+		} else if fn < sn {
+			if step >= len(proof.Siblings) {
+				return false
+			}
+			if len(proof.IsRight) > 0 && !proof.IsRight[step] {
+				return false
+			}
+			cur = HashMerkleNode(cur, proof.Siblings[step])
+			step++
 		}
-		wantRight := (idx & 1) == 0
-		if proof.IsRight[i] != wantRight {
-			return false
-		}
-		if proof.IsRight[i] {
-			cur = HashMerkleNode(cur, proof.Siblings[i])
-		} else {
-			cur = HashMerkleNode(proof.Siblings[i], cur)
-		}
-		idx >>= 1
+		// Else: fn == sn and fn is even -> odd trailing node promoted without a sibling.
+		fn >>= 1
+		sn >>= 1
 	}
-	if idx != 0 {
+	if step != len(proof.Siblings) {
 		return false
 	}
 	return cur == root
 }
 
-// VerifyMerkleProofAt verifies that leaf is included at exact expectedIndex in
-// the Merkle tree with root.
-func VerifyMerkleProofAt(root, leaf Hash, expectedIndex int, proof *MerkleProof) bool {
-	if proof == nil || expectedIndex < 0 || proof.Index != expectedIndex {
+// VerifyMerkleProof verifies that leaf is included at proof.Index within a
+// Merkle tree of verifier-committed size expectedLeafCount via RFC 6962 §2.1.1.
+func VerifyMerkleProof(root, leaf Hash, expectedLeafCount int, proof *MerkleProof) bool {
+	if proof == nil {
 		return false
 	}
-	return VerifyMerkleProof(root, leaf, proof)
+	return VerifyMerkleProofAt(root, leaf, proof.Index, expectedLeafCount, proof)
 }
