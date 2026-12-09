@@ -18,7 +18,7 @@ var (
 )
 
 const (
-	brainFormatVersion        uint32 = 2 // V2: adds explicit 1-byte TensorFormat per tensor (SPEC-006 §6.1 WeightRootV2)
+	brainFormatVersion        uint32 = 2                      // V2: adds explicit 1-byte TensorFormat per tensor (SPEC-006 §6.1 WeightRootV2)
 	MaxBrainFileBytes                = 64 * 1024 * 1024       // 64 MiB hard cap for untrusted P2P/HTTP payloads
 	MaxFlagshipBrainFileBytes int64  = 2 * 1024 * 1024 * 1024 // 2 GiB cap for local flagship SPEC-002 models
 	MaxProgramBytes                  = 4 * 1024 * 1024        // 4 MiB max bytecode size

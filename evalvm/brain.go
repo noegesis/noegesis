@@ -45,14 +45,14 @@ const (
 )
 
 const (
-	ErrNilBrain         = ncrypto.SentinelError("evalvm: nil brain, program, or weights")
-	ErrInvalidProgram   = ncrypto.SentinelError("evalvm: invalid program definition")
-	ErrInvalidWeights   = ncrypto.SentinelError("evalvm: invalid weight tensor definition")
+	ErrNilBrain          = ncrypto.SentinelError("evalvm: nil brain, program, or weights")
+	ErrInvalidProgram    = ncrypto.SentinelError("evalvm: invalid program definition")
+	ErrInvalidWeights    = ncrypto.SentinelError("evalvm: invalid weight tensor definition")
 	ErrMemoryLimitExceed = ncrypto.SentinelError("evalvm: memory limit exceeded")
-	ErrGasLimitExceed   = ncrypto.SentinelError("evalvm: gas per token limit exceeded")
-	ErrProgramOpsExceed = ncrypto.SentinelError("evalvm: program instruction count limit exceeded")
-	ErrInvalidExam      = ncrypto.SentinelError("evalvm: exam must contain at least 2 tokens within vocab")
-	ErrInvalidStepIndex = ncrypto.SentinelError("evalvm: step index out of range")
+	ErrGasLimitExceed    = ncrypto.SentinelError("evalvm: gas per token limit exceeded")
+	ErrProgramOpsExceed  = ncrypto.SentinelError("evalvm: program instruction count limit exceeded")
+	ErrInvalidExam       = ncrypto.SentinelError("evalvm: exam must contain at least 2 tokens within vocab")
+	ErrInvalidStepIndex  = ncrypto.SentinelError("evalvm: step index out of range")
 )
 
 // TierLimits specifies the hard consensus resource envelope for a compute niche.

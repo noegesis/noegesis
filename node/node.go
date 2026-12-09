@@ -63,20 +63,20 @@ type PendingSubmission struct {
 
 // Config controls network mode, persistent disk storage, and multi-node TCP P2P sync.
 type Config struct {
-	Network         string   // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
-	GenesisAnchor   string   // Optional public external timestamp/Bitcoin-blockhash anchor for fair-launch Block #0
-	GenesisFile     string   // Optional verified genesis.json path (overrides Network & GenesisAnchor)
-	NodeID          string
-	DataDir         string
-	P2PAddr         string
-	P2PAdvertise       string            // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
-	Peers              []string
-	DNSSeeds           []string          // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
-	RealityFeeds       map[string]string // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
-	RealityCutoffHours int               // Optional Arrow-of-Time lookback window in hours for RealityFeeds (default 168)
-	ProtocolVersion    uint32            // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
-	MinPeerVersion     uint32            // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
-	ClientVersion      string            // Optional client version string ("" = p2p.CurrentClientVersion)
+	Network                string // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
+	GenesisAnchor          string // Optional public external timestamp/Bitcoin-blockhash anchor for fair-launch Block #0
+	GenesisFile            string // Optional verified genesis.json path (overrides Network & GenesisAnchor)
+	NodeID                 string
+	DataDir                string
+	P2PAddr                string
+	P2PAdvertise           string // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
+	Peers                  []string
+	DNSSeeds               []string            // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
+	RealityFeeds           map[string]string   // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
+	RealityCutoffHours     int                 // Optional Arrow-of-Time lookback window in hours for RealityFeeds (default 168)
+	ProtocolVersion        uint32              // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
+	MinPeerVersion         uint32              // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
+	ClientVersion          string              // Optional client version string ("" = p2p.CurrentClientVersion)
 	ValidatorKeyFile       string              // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
 	ValidatorSeed          string              // Optional deterministic validator seed label (devnet or testnet AllowInsecureDemoSeeds ONLY)
 	InitValidatorSignState bool                // Explicit operator opt-in to initialize a missing priv_validator_state.json WAL (P0 #2)
@@ -84,13 +84,13 @@ type Config struct {
 	GenesisCommittee       []ValidatorPubEntry // Internal/genesis.json BFT committee committed into GenesisHash (SPEC-003 §3.8)
 	BFTCommitteeFile       string              // Devnet-only public-key-only BFT committee JSON path (testnet/mainnet MUST embed in genesis.json)
 	BFTCommitteeSeeds      []string            // Optional deterministic BFT committee seed labels (devnet or testnet AllowInsecureDemoSeeds ONLY)
-	AllowInsecureDemoSeeds bool          // Explicit opt-in for local-only demo label seeds on testnet/mainnet (NEVER use in production)
-	BFTInterval            time.Duration // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
-	DynamicStakedBFT       bool          // Optional permissionless TxValidatorStake BFT activation
-	SynapseRelayURL    string            // Optional outbound Synapse Pulse relay URL (e.g. https://noegesis.com/synapse/ingest)
-	SynapseToken       string            // Optional Bearer token for Synapse Pulse relay publishing
-	CORSOrigins        []string          // Optional explicit CORS origin allowlist (default empty = cross-origin blocked; '*' is forbidden)
-	AllowedHosts       []string          // Optional extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)
+	AllowInsecureDemoSeeds bool                // Explicit opt-in for local-only demo label seeds on testnet/mainnet (NEVER use in production)
+	BFTInterval            time.Duration       // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
+	DynamicStakedBFT       bool                // Optional permissionless TxValidatorStake BFT activation
+	SynapseRelayURL        string              // Optional outbound Synapse Pulse relay URL (e.g. https://noegesis.com/synapse/ingest)
+	SynapseToken           string              // Optional Bearer token for Synapse Pulse relay publishing
+	CORSOrigins            []string            // Optional explicit CORS origin allowlist (default empty = cross-origin blocked; '*' is forbidden)
+	AllowedHosts           []string            // Optional extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)
 }
 
 // TxStatusRecord exposes the operational lifecycle of a transaction seen by
@@ -109,14 +109,14 @@ type TxStatusRecord struct {
 
 // DevnetNode runs a local Noegesis full node.
 type DevnetNode struct {
-	mu         sync.RWMutex
+	mu            sync.RWMutex
 	Network       NetworkSpec
 	GenesisAnchor string // Public external anchor (if configured via -genesis-anchor or -genesis-file)
 	CorpusRoot    ncrypto.Hash
-	Chain        *ledger.Chain
-	Proposer     *ncrypto.KeyPair
-	AccountAddrs map[string]ncrypto.Address // Public-only devnet genesis address labels (ZERO user private keys held by node)
-	AccOrder     []string
+	Chain         *ledger.Chain
+	Proposer      *ncrypto.KeyPair
+	AccountAddrs  map[string]ncrypto.Address // Public-only devnet genesis address labels (ZERO user private keys held by node)
+	AccOrder      []string
 
 	// Real-world byte corpora: TrainCorpus for built-in miners, RealityCorpus for
 	// post-cutoff exams (strictly held-out and sliced by blockhash(H_exam)).

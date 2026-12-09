@@ -1,20 +1,20 @@
 // Command noegesis-verify-proof performs standalone offline cryptographic
 // verification of a Noegesis HuggingFace export bundle (`noegesis_proof.json`
 // + `model.noe`) per SPEC-003 §5.3:
-//   1. Decodes canonical BlockHeader from finalized_header_hex and verifies
-//      BlockHash, Height, BaselineArchHash, and BaselineWeightRoot.
-//   2. Verifies model.noe SHA-256, ArchHash, and WeightRoot (when present).
-//   3. Decodes commit_tx_base64 and reveal_tx_base64, verifies ML-DSA-65
-//      transaction signatures, pre-cutoff blind commitment binding, and
-//      index-bound TxRoot Merkle inclusion proofs against their block headers.
-//   4. When validator_set_chain_proof is present, verifies every block header
-//      and BFT QC sequentially from Genesis committee V_0 through H_final,
-//      applying Merkle-proven TxValidatorStake / TxValidatorUnstake /
-//      TxEquivocationEvidence transitions to derive V_{H_final} and confirming
-//      commit, reveal, and finalized block hashes are anchored in the chain.
-//   5. Verifies finalized_qc ML-DSA-65 votes (>=2/3+ quorum power) against the
-//      derived (or caller-trusted) validator committee (-genesis-file,
-//      -bft-committee, or devnet -bft-committee-seeds).
+//  1. Decodes canonical BlockHeader from finalized_header_hex and verifies
+//     BlockHash, Height, BaselineArchHash, and BaselineWeightRoot.
+//  2. Verifies model.noe SHA-256, ArchHash, and WeightRoot (when present).
+//  3. Decodes commit_tx_base64 and reveal_tx_base64, verifies ML-DSA-65
+//     transaction signatures, pre-cutoff blind commitment binding, and
+//     index-bound TxRoot Merkle inclusion proofs against their block headers.
+//  4. When validator_set_chain_proof is present, verifies every block header
+//     and BFT QC sequentially from Genesis committee V_0 through H_final,
+//     applying Merkle-proven TxValidatorStake / TxValidatorUnstake /
+//     TxEquivocationEvidence transitions to derive V_{H_final} and confirming
+//     commit, reveal, and finalized block hashes are anchored in the chain.
+//  5. Verifies finalized_qc ML-DSA-65 votes (>=2/3+ quorum power) against the
+//     derived (or caller-trusted) validator committee (-genesis-file,
+//     -bft-committee, or devnet -bft-committee-seeds).
 package main
 
 import (
@@ -448,21 +448,24 @@ func verifyValidatorSetChainProof(
 }
 
 // reorderFlagsFirst allows callers to invoke either:
-//   noegesis-verify-proof noegesis_proof.json -genesis-file genesis.json
+//
+//	noegesis-verify-proof noegesis_proof.json -genesis-file genesis.json
+//
 // or:
-//   noegesis-verify-proof -genesis-file genesis.json noegesis_proof.json
+//
+//	noegesis-verify-proof -genesis-file genesis.json noegesis_proof.json
 func reorderFlagsFirst(args []string) []string {
 	valueFlags := map[string]bool{
-		"-proof":               true,
-		"--proof":              true,
-		"-genesis-file":        true,
-		"--genesis-file":       true,
-		"-bft-committee":       true,
-		"--bft-committee":      true,
-		"-bft-committee-seeds": true,
+		"-proof":                true,
+		"--proof":               true,
+		"-genesis-file":         true,
+		"--genesis-file":        true,
+		"-bft-committee":        true,
+		"--bft-committee":       true,
+		"-bft-committee-seeds":  true,
 		"--bft-committee-seeds": true,
-		"-brain":               true,
-		"--brain":              true,
+		"-brain":                true,
+		"--brain":               true,
 	}
 	var flags, positional []string
 	for i := 0; i < len(args); i++ {
@@ -617,7 +620,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// 3. Verify ML-DSA-65 signatures and index-bound TxRoot Merkle inclusion
 	// proofs on commit_tx and reveal_tx (when bundled).
 	var (
-		commitTx, revealTx            *ledger.Tx
+		commitTx, revealTx               *ledger.Tx
 		commitBlkHeight, revealBlkHeight uint64
 		commitBlkHash, revealBlkHash     ncrypto.Hash
 	)

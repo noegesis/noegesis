@@ -106,12 +106,12 @@ type MarketBounty struct {
 	SuiteCommitment  ncrypto.Hash
 	Signature        []byte
 
-	Status         BountyStatus
-	Suite          *BountySuite
-	Winner         *ncrypto.Address
-	WinnerBrain    string
-	WinnerLoss     int64
-	WinnerGas      uint64
+	Status      BountyStatus
+	Suite       *BountySuite
+	Winner      *ncrypto.Address
+	WinnerBrain string
+	WinnerLoss  int64
+	WinnerGas   uint64
 }
 
 func (b *MarketBounty) signBytes() []byte {
@@ -187,7 +187,7 @@ type BountyCandidate struct {
 
 // BountyMarket manages Layer 3 NOE-escrowed market bounties on top of a protocol.Ledger.
 type BountyMarket struct {
-	Ledger  *Ledger
+	Ledger   *Ledger
 	Bounties map[uint64]*MarketBounty
 }
 

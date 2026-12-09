@@ -13,11 +13,11 @@ import (
 // Mempool & block DoS-protection bounds (P0 #4: go-ethereum txpool semantics).
 // All limits use pure integer math and block-height TTLs (zero floats, zero wall clock).
 const (
-	DefaultMaxMempoolSize         = 4096 // Max total executable (pending) transactions
-	DefaultMaxQueuedMempoolSize   = 1024 // Separate cap for non-executable (future-nonce) queued txs
-	DefaultMaxMempoolPerSender    = 64   // Per-sender executable (pending) cap
-	DefaultMaxQueuedPerSender     = 16   // Per-sender non-executable (queued) cap
-	DefaultMaxNonceGap            = 64   // Max nonce distance ahead of account head nonce
+	DefaultMaxMempoolSize                = 4096            // Max total executable (pending) transactions
+	DefaultMaxQueuedMempoolSize          = 1024            // Separate cap for non-executable (future-nonce) queued txs
+	DefaultMaxMempoolPerSender           = 64              // Per-sender executable (pending) cap
+	DefaultMaxQueuedPerSender            = 16              // Per-sender non-executable (queued) cap
+	DefaultMaxNonceGap                   = 64              // Max nonce distance ahead of account head nonce
 	DefaultMinMempoolFeeNoets     uint64 = 1_000           // 0.00001 NOE floor (free-slot bootstrap/reveal/equivocation exempt)
 	DefaultQueuedTxLifetimeBlocks uint64 = 64              // Block-height TTL for future-nonce queued txs
 	DefaultRBFPriceBumpBps        uint64 = 1_000           // +10% minimum fee bump for same-(Sender, Nonce) RBF

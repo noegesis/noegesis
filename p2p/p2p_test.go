@@ -7,10 +7,10 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
-	"github.com/noegesis/noegesis/internal/testfixtures"
 	"github.com/noegesis/noegesis/storage"
 )
 

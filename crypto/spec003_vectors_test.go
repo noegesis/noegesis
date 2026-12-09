@@ -19,13 +19,13 @@ type spec003VectorFile struct {
 		FourLeafDupRoot string   `json:"four_leaf_dup_root"`
 	} `json:"merkle"`
 	P2MR struct {
-		MasterSeedHex           string `json:"master_seed_hex"`
-		HashTreeHeight          uint8  `json:"hash_tree_height"`
-		ExpectedMLDSAAddress    string `json:"expected_mldsa_address"`
-		ExpectedHashRoot        string `json:"expected_hash_root"`
-		ExpectedP2MRAddress     string `json:"expected_p2mr_address"`
-		HashOnlySignMsg         string `json:"hash_only_sign_msg"`
-		ExpectedHashSigLeafIdx  uint32 `json:"expected_hash_sig_leaf_index"`
+		MasterSeedHex          string `json:"master_seed_hex"`
+		HashTreeHeight         uint8  `json:"hash_tree_height"`
+		ExpectedMLDSAAddress   string `json:"expected_mldsa_address"`
+		ExpectedHashRoot       string `json:"expected_hash_root"`
+		ExpectedP2MRAddress    string `json:"expected_p2mr_address"`
+		HashOnlySignMsg        string `json:"hash_only_sign_msg"`
+		ExpectedHashSigLeafIdx uint32 `json:"expected_hash_sig_leaf_index"`
 	} `json:"p2mr"`
 	WireFrameHeader struct {
 		MsgTypeHex        string `json:"msg_type_hex"`

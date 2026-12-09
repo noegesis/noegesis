@@ -21,12 +21,12 @@ const (
 	SignatureSize = mldsa.MLDSA65SignatureSize
 
 	// Domain separation prefixes.
-	DomainAddress    = "noegesis/v0/addr"
-	DomainCommit     = "noegesis/v0/commit"
-	DomainCommitTx   = "noegesis/v0/commit-tx"
-	DomainRevealTx   = "noegesis/v0/reveal-tx"
-	DomainChallenge  = "noegesis/v0/challenge-tx"
-	DomainMerkleLeaf = "noegesis/v0/merkle-leaf"
+	DomainAddress     = "noegesis/v0/addr"
+	DomainCommit      = "noegesis/v0/commit"
+	DomainCommitTx    = "noegesis/v0/commit-tx"
+	DomainRevealTx    = "noegesis/v0/reveal-tx"
+	DomainChallenge   = "noegesis/v0/challenge-tx"
+	DomainMerkleLeaf  = "noegesis/v0/merkle-leaf"
 	DomainMerkleNode  = "noegesis/v0/merkle-node"
 	DomainMerkleEmpty = "noegesis/v0/merkle-empty"
 

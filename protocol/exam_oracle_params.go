@@ -60,34 +60,34 @@ type ExamOracleParams struct {
 func DefaultExamOracleParams() ExamOracleParams {
 	return ExamOracleParams{
 		ParamSetVersion:                ExamParamSetVersionV1,
-		DataWindowBlocks:               1_200,                        // 20 h @ 60 s/block
-		DataWindowMinSeconds:           20 * 3600,                    // 72,000 s
-		BeaconRevealBlocks:             240,                          // 4 h @ 60 s/block
-		BeaconRevealMinSeconds:         4 * 3600,                     // 14,400 s
-		L2GeneratorVersion:             Spec004L2GeneratorVersionV1,  // v1 generator registry
-		SamplingFracBits:               Spec004SamplingFracBits,      // Q62 (Turner 2010)
+		DataWindowBlocks:               1_200,                       // 20 h @ 60 s/block
+		DataWindowMinSeconds:           20 * 3600,                   // 72,000 s
+		BeaconRevealBlocks:             240,                         // 4 h @ 60 s/block
+		BeaconRevealMinSeconds:         4 * 3600,                    // 14,400 s
+		L2GeneratorVersion:             Spec004L2GeneratorVersionV1, // v1 generator registry
+		SamplingFracBits:               Spec004SamplingFracBits,     // Q62 (Turner 2010)
 		GenesisBootstrapThresholdNoets: GenesisBootstrapThresholdNoets,
-		MinDocBytes:                    1024,                         // 1 KiB
-		MaxDocBytes:                    64 * 1024,                    // 64 KiB
-		MaxDocsPerSender:               64,                           // 64 docs/epoch/sender
-		DedupEpochs:                    8,                            // 8-epoch rolling exact dedup
-		DataFeePerKiB:                  100_000,                      // 0.001 NOE/KiB (*calibrate* 待测试网校准)
-		DataPowBitsPerKiB:              10,                           // bootstrap PoW bits/KiB (*calibrate* 待测试网校准)
-		TargetL1Bytes:                  512 * 1024,                   // 512 KiB
-		MinL1Bytes:                     128 * 1024,                   // 128 KiB (32 batches * 4 KiB)
-		TargetCanaryBytes:              16 * 1024,                    // 16 KiB
-		MaxSenderShareBps:              1_000,                        // 10%
-		MinDistinctSenders:             16,                           // 16 distinct senders
-		BatchBytes:                     4096,                         // 4 KiB
-		TrimBps:                        1_000,                        // 10% trimmed each side
-		L2WeightBps:                    2_500,                        // 25% Layer 2 weight
-		TargetL2AnswerBytes:            32 * 1024,                    // 32 KiB Layer 2 answer bytes
-		L2RegressionToleranceMicroNats: 10_000,                       // 0.01 nat/B (*calibrate* 待测试网校准)
-		L2BandLowMicroNats:             300_000,                      // 0.30 nat/B (*calibrate* 待测试网校准)
-		L2BandHighMicroNats:            1_500_000,                    // 1.50 nat/B (*calibrate* 待测试网校准)
-		BeaconSlashNoets:               10 * NoetsPerNOE,             // 10 NOE (*calibrate* 待测试网校准)
-		DataShareBps:                   500,                          // 5% to untrimmed scored data contributors
-		MaxExamDataBytesPerBlock:       1024 * 1024,                  // 1 MiB/block
+		MinDocBytes:                    1024,             // 1 KiB
+		MaxDocBytes:                    64 * 1024,        // 64 KiB
+		MaxDocsPerSender:               64,               // 64 docs/epoch/sender
+		DedupEpochs:                    8,                // 8-epoch rolling exact dedup
+		DataFeePerKiB:                  100_000,          // 0.001 NOE/KiB (*calibrate* 待测试网校准)
+		DataPowBitsPerKiB:              10,               // bootstrap PoW bits/KiB (*calibrate* 待测试网校准)
+		TargetL1Bytes:                  512 * 1024,       // 512 KiB
+		MinL1Bytes:                     128 * 1024,       // 128 KiB (32 batches * 4 KiB)
+		TargetCanaryBytes:              16 * 1024,        // 16 KiB
+		MaxSenderShareBps:              1_000,            // 10%
+		MinDistinctSenders:             16,               // 16 distinct senders
+		BatchBytes:                     4096,             // 4 KiB
+		TrimBps:                        1_000,            // 10% trimmed each side
+		L2WeightBps:                    2_500,            // 25% Layer 2 weight
+		TargetL2AnswerBytes:            32 * 1024,        // 32 KiB Layer 2 answer bytes
+		L2RegressionToleranceMicroNats: 10_000,           // 0.01 nat/B (*calibrate* 待测试网校准)
+		L2BandLowMicroNats:             300_000,          // 0.30 nat/B (*calibrate* 待测试网校准)
+		L2BandHighMicroNats:            1_500_000,        // 1.50 nat/B (*calibrate* 待测试网校准)
+		BeaconSlashNoets:               10 * NoetsPerNOE, // 10 NOE (*calibrate* 待测试网校准)
+		DataShareBps:                   500,              // 5% to untrimmed scored data contributors
+		MaxExamDataBytesPerBlock:       1024 * 1024,      // 1 MiB/block
 	}
 }
 

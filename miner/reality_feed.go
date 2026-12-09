@@ -173,12 +173,12 @@ func normalizeArtifactBytes(raw []byte, maxBytes int) []byte {
 }
 
 type rankedArtifact struct {
-	source   string
-	id       string
-	pubUnix  int64
-	content  []byte
-	cHash    ncrypto.Hash
-	rankKey  ncrypto.Hash
+	source  string
+	id      string
+	pubUnix int64
+	content []byte
+	cHash   ncrypto.Hash
+	rankKey ncrypto.Hash
 }
 
 // AssembleLayer1RealityBundle deterministically filters, deduplicates,

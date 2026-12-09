@@ -44,33 +44,33 @@ type TxRejection struct {
 type Chain struct {
 	schedule                EpochSchedule
 	policy                  protocol.NichePolicy
-	validators              *ValidatorSet                   // Active BFT committee for height H+1 (nil = single-proposer devnet mode)
-	nextValidators          *ValidatorSet                   // Pre-committed BFT committee for height H+2 (CometBFT H+2 pipeline delay)
-	bootstrapValidators     *ValidatorSet                   // Optional genesis bootstrap committee (non-spendable bootstrap weight)
-	stakedValidators        *ValidatorSet                   // Live committee derived from on-chain TxValidatorStake/Unstake
-	autoSyncValidators      bool                            // When true, StakedValidators activates as Validators on the next block
-	validatorStakes         map[ncrypto.Address]uint64      // Active bonded stake per validator address
-	validatorPubKeys        map[ncrypto.Address][]byte      // Registered ML-DSA-65 pubkey per bonded validator
-	validatorSetAtHeight    map[uint64]*ValidatorSet        // Historical committee snapshot governing each block height
-	unbondingQueue          []UnbondingEntry                // Validator unstake entries locked for 1 full epoch (slashable)
-	slashedEquivocations    map[EquivocationKey]bool        // Deduplicates processed TxEquivocationEvidence per (offender, height)
-	freeSlotBanUntilEpoch   map[ncrypto.Address]uint64      // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
-	totalProposerFees       uint64                          // Cumulative Fast Layer fees awarded to block proposers (50% share)
+	validators              *ValidatorSet              // Active BFT committee for height H+1 (nil = single-proposer devnet mode)
+	nextValidators          *ValidatorSet              // Pre-committed BFT committee for height H+2 (CometBFT H+2 pipeline delay)
+	bootstrapValidators     *ValidatorSet              // Optional genesis bootstrap committee (non-spendable bootstrap weight)
+	stakedValidators        *ValidatorSet              // Live committee derived from on-chain TxValidatorStake/Unstake
+	autoSyncValidators      bool                       // When true, StakedValidators activates as Validators on the next block
+	validatorStakes         map[ncrypto.Address]uint64 // Active bonded stake per validator address
+	validatorPubKeys        map[ncrypto.Address][]byte // Registered ML-DSA-65 pubkey per bonded validator
+	validatorSetAtHeight    map[uint64]*ValidatorSet   // Historical committee snapshot governing each block height
+	unbondingQueue          []UnbondingEntry           // Validator unstake entries locked for 1 full epoch (slashable)
+	slashedEquivocations    map[EquivocationKey]bool   // Deduplicates processed TxEquivocationEvidence per (offender, height)
+	freeSlotBanUntilEpoch   map[ncrypto.Address]uint64 // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
+	totalProposerFees       uint64                     // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	ledger                  *protocol.Ledger
 	nonces                  map[ncrypto.Address]uint64
 	blocks                  []*Block
-	mp                      *mempoolIndex                   // Incremental O(1)/O(log S) pending+queued mempool index
-	MaxMempoolSize          int                             // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
-	MaxQueuedMempoolSize    int                             // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
-	MaxMempoolPerSender     int                             // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
-	MaxQueuedPerSender      int                             // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
-	MinMempoolFeeNoets      uint64                          // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
-	QueuedTxLifetimeBlocks  uint64                          // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
-	LastDroppedTxs          []TxRejection                   // Non-consensus operational log of txs dropped/evicted on the last block
+	mp                      *mempoolIndex // Incremental O(1)/O(log S) pending+queued mempool index
+	MaxMempoolSize          int           // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxQueuedMempoolSize    int           // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
+	MaxMempoolPerSender     int           // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
+	MaxQueuedPerSender      int           // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
+	MinMempoolFeeNoets      uint64        // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
+	QueuedTxLifetimeBlocks  uint64        // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
+	LastDroppedTxs          []TxRejection // Non-consensus operational log of txs dropped/evicted on the last block
 	activeEpoch             *protocol.EpochEngine
 	epochHistory            []*protocol.EpochSummary
 	daStore                 *storage.CASStore
-	daSamples              int
+	daSamples               int
 	bootstrapDifficultyBits uint8
 
 	// Immutable genesis inputs retained so VerifyChain() can deterministically
@@ -1024,7 +1024,7 @@ func (c *Chain) CloneForProposal() *Chain {
 		activeEpoch:             clonedEpoch,
 		epochHistory:            append([]*protocol.EpochSummary(nil), c.epochHistory...),
 		daStore:                 dryStore,
-		daSamples:              c.daSamples,
+		daSamples:               c.daSamples,
 		bootstrapDifficultyBits: c.bootstrapDifficultyBits,
 		genesisBalances:         c.genesisBalances,
 		genesisBaseline:         c.genesisBaseline,

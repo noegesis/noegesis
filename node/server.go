@@ -11,33 +11,36 @@
 //     exclusively via client-signed transactions on POST /api/tx/submit.
 //
 // Read-Only Endpoints (node/server.go, node/openai.go, node/synapse.go — zero ledger/state side effects):
-//   GET  /                      Embedded Studio dashboard HTML
-//   GET  /api/status            Node sync, network, epoch, genesis, mempool, and upgrade status
-//   GET  /api/blocks            Recent finalized blocks (up to 15)
-//   GET  /api/epochs            Historical epoch summaries
-//   GET  /api/accounts          Tracked public account addresses & balances (zero private keys)
-//   GET  /api/balance           Single account liquid/locked balance & nonce
-//   GET  /api/brain/lineage     Evolutionary lineage of open-sourced champion brains
-//   GET  /api/brain/download    Download compiled .noe brain binary
-//   GET  /api/brain/provenance  On-chain provenance metadata for a brain generation
-//   GET  /api/exam/current      Post-cutoff exam bytes (available only after H_exam)
-//   GET  /api/exam/bundle       Layer 1 RealityBundle provenance metadata
-//   GET  /api/exam/formal       Layer 2 formal math/logic exam tasks (after H_exam)
-//   GET  /api/storage/stats     CAS chunk deduplication & GC statistics
-//   GET  /api/storage/proof     On-demand 4 KiB WeightRootV2 chunk opening proof
-//   GET  /api/bounties          Read-only placeholder list (off-consensus mutations removed in Phase A1)
-//   GET  /api/tx                Transaction lifecycle status (?id=<64-hex>) or mempool summary
-//   GET  /api/validators        Active/staked BFT validator committee & voting power
-//   GET  /v1/models             OpenAI-compatible model catalog (node/openai.go)
-//   GET  /synapse/pulse         Sanitized JSON Synapse Pulse snapshot (node/synapse.go)
-//   GET  /synapse/stream        Bounded SSE stream (max DefaultMaxSSEClients concurrent; node/synapse.go)
+//
+//	GET  /                      Embedded Studio dashboard HTML
+//	GET  /api/status            Node sync, network, epoch, genesis, mempool, and upgrade status
+//	GET  /api/blocks            Recent finalized blocks (up to 15)
+//	GET  /api/epochs            Historical epoch summaries
+//	GET  /api/accounts          Tracked public account addresses & balances (zero private keys)
+//	GET  /api/balance           Single account liquid/locked balance & nonce
+//	GET  /api/brain/lineage     Evolutionary lineage of open-sourced champion brains
+//	GET  /api/brain/download    Download compiled .noe brain binary
+//	GET  /api/brain/provenance  On-chain provenance metadata for a brain generation
+//	GET  /api/exam/current      Post-cutoff exam bytes (available only after H_exam)
+//	GET  /api/exam/bundle       Layer 1 RealityBundle provenance metadata
+//	GET  /api/exam/formal       Layer 2 formal math/logic exam tasks (after H_exam)
+//	GET  /api/storage/stats     CAS chunk deduplication & GC statistics
+//	GET  /api/storage/proof     On-demand 4 KiB WeightRootV2 chunk opening proof
+//	GET  /api/bounties          Read-only placeholder list (off-consensus mutations removed in Phase A1)
+//	GET  /api/tx                Transaction lifecycle status (?id=<64-hex>) or mempool summary
+//	GET  /api/validators        Active/staked BFT validator committee & voting power
+//	GET  /v1/models             OpenAI-compatible model catalog (node/openai.go)
+//	GET  /synapse/pulse         Sanitized JSON Synapse Pulse snapshot (node/synapse.go)
+//	GET  /synapse/stream        Bounded SSE stream (max DefaultMaxSSEClients concurrent; node/synapse.go)
 //
 // Compute-Only Inference Endpoints (node/openai.go — CPU work, zero ledger mutation; Host+Origin+JSON guarded):
-//   POST /api/brain/infer       Pure-integer greedy inference (max_tokens capped at 160)
-//   POST /v1/chat/completions   OpenAI-compatible chat inference (max_tokens capped at 256)
+//
+//	POST /api/brain/infer       Pure-integer greedy inference (max_tokens capped at 160)
+//	POST /v1/chat/completions   OpenAI-compatible chat inference (max_tokens capped at 256)
 //
 // Client-Signed State-Changing Endpoint (node/server_miner.go — uniform across devnet/testnet/mainnet):
-//   POST /api/tx/submit         Admits client-signed ML-DSA-65 tx (p2p.EncodeTx) to mempool & gossips via P2P
+//
+//	POST /api/tx/submit         Admits client-signed ML-DSA-65 tx (p2p.EncodeTx) to mempool & gossips via P2P
 package node
 
 import (
@@ -413,14 +416,19 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		ValidatorAddress:    valAddr,
 		ValidatorAddressHex: valAddrHex,
 		IdentityFile:        n.IdentityPath,
-		DataDir:             func() string { if n.Disk != nil { return n.Disk.Dir }; return "" }(),
-		P2PAddr:             n.P2PAddr(),
-		PeerCount:           peers,
-		KnownPeers:          knownPeers,
-		Isolated:            isolated,
-		SyncWarning:         syncWarn,
-		Upgrade:             upgrade,
-		ChainVerified:       verified,
+		DataDir: func() string {
+			if n.Disk != nil {
+				return n.Disk.Dir
+			}
+			return ""
+		}(),
+		P2PAddr:       n.P2PAddr(),
+		PeerCount:     peers,
+		KnownPeers:    knownPeers,
+		Isolated:      isolated,
+		SyncWarning:   syncWarn,
+		Upgrade:       upgrade,
+		ChainVerified: verified,
 	})
 }
 
@@ -458,14 +466,14 @@ func (n *DevnetNode) handleStorageStats(w http.ResponseWriter, _ *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"live_chunks":             n.Store.ChunkCount(),
-		"live_bytes":              n.Store.TotalBytes(),
-		"baseline_chunk_root":     chunkRoot,
-		"baseline_chunk_hashes":   chunkHashes,
-		"cumulative_dedup_bytes":  totalDedupSaved,
-		"cumulative_gc_chunks":    totalGCChunks,
-		"cumulative_gc_bytes":     totalGCBytes,
-		"das_samples_per_epoch":   n.Chain.DASSamples(),
+		"live_chunks":            n.Store.ChunkCount(),
+		"live_bytes":             n.Store.TotalBytes(),
+		"baseline_chunk_root":    chunkRoot,
+		"baseline_chunk_hashes":  chunkHashes,
+		"cumulative_dedup_bytes": totalDedupSaved,
+		"cumulative_gc_chunks":   totalGCChunks,
+		"cumulative_gc_bytes":    totalGCBytes,
+		"das_samples_per_epoch":  n.Chain.DASSamples(),
 	})
 }
 

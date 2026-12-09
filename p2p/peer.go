@@ -382,15 +382,15 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 // PeerNode wraps a local ledger.Chain with a zero-dependency TCP gossip and
 // block/brain synchronization server.
 type PeerNode struct {
-	ID              string
-	NetworkID       string
-	ProtocolVersion uint32
-	MinPeerVersion  uint32
-	ClientVersion   string
-	AdvertiseAddr   string // Optional public/service host:port advertised in HelloMsg for PEX behind 0.0.0.0/NAT
-	Chain           *ledger.Chain
-	chainMu         *sync.RWMutex
-	ln              net.Listener
+	ID                string
+	NetworkID         string
+	ProtocolVersion   uint32
+	MinPeerVersion    uint32
+	ClientVersion     string
+	AdvertiseAddr     string // Optional public/service host:port advertised in HelloMsg for PEX behind 0.0.0.0/NAT
+	Chain             *ledger.Chain
+	chainMu           *sync.RWMutex
+	ln                net.Listener
 	peersMu           sync.RWMutex
 	peers             map[*peerConn]struct{}
 	knownAddrs        map[string]struct{}
@@ -428,27 +428,27 @@ type PeerNode struct {
 	VoteGossipInterval time.Duration
 	DisableAutoTimers  bool // Test-only opt-out to drive OnTimeout* deterministically
 
-	seenMu   sync.Mutex
-	seen       *boundedHashSet
-	seenTxMu   sync.Mutex
-	seenTx     *boundedHashSet
-	rejectedTx *rejectedTxLRU
-	TxBurst        int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
-	TxRefillPerSec int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
-	rejected   int
-	examMu                 sync.RWMutex
-	examBundles            map[uint64]*miner.RealityBundle
-	examCandidates         map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
-	rejectedExams          int
-	bftMu                  sync.Mutex
-	bft                    bftState
-	OnBlockApplied         func(*ledger.Block)                                                                      // Optional hook invoked after a remote block is verified & applied
-	OnTxDropped            func([]ledger.TxRejection)                                                               // Optional hook invoked when mempool txs are rejected or dropped
-	OnExamBundle           func(*miner.RealityBundle)                                                               // Optional hook invoked after a verified Layer 1 RealityBundle arrives
-	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
-	OnUpgradeSignal        func(UpgradeStatus)                                                                      // Optional hook invoked when peers signal a newer protocol version
-	closed          chan struct{}
-	wg              sync.WaitGroup
+	seenMu           sync.Mutex
+	seen             *boundedHashSet
+	seenTxMu         sync.Mutex
+	seenTx           *boundedHashSet
+	rejectedTx       *rejectedTxLRU
+	TxBurst          int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
+	TxRefillPerSec   int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
+	rejected         int
+	examMu           sync.RWMutex
+	examBundles      map[uint64]*miner.RealityBundle
+	examCandidates   map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
+	rejectedExams    int
+	bftMu            sync.Mutex
+	bft              bftState
+	OnBlockApplied   func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
+	OnTxDropped      func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
+	OnExamBundle     func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
+	BuildExamPayload func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
+	OnUpgradeSignal  func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
+	closed           chan struct{}
+	wg               sync.WaitGroup
 }
 
 // NewPeerNode initializes a P2P node around an existing ledger.Chain.

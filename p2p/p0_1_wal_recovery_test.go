@@ -265,16 +265,16 @@ func TestP0_1_QuorumMinorityFPlusOneRestartRecovers(t *testing.T) {
 }
 
 // TestAuditR5AllRestartAfterLockMustNotHalt verifies Round-5 Architect P0 #1:
-//   1. f+1 (2 of 4) validators lock on candidate block v at (h=1, r=0), persisting
-//      the full proposal block body (lockedValue + validValue + validPOL) to WAL,
-//      while height #1 has NOT yet committed.
-//   2. ALL 4 validators crash/restart simultaneously from disk WAL.
-//   3. The wall clock advances > 3s (+30s, beyond PBTS PRECISION+MSGDELAY=15s so
-//      v's timestamp would fail PBTS on any fresh proposal).
-//   4. After restart, the f+1 locked validators restore lockedValue, validValue,
-//      and validPOL from WAL, advance past r=0 via vote gossip, re-propose v
-//      with ValidRound=0 + POLPrevotes (bypassing PBTS), finalize height #1 with
-//      exact block v (preserving Tendermint safety & liveness), and continue to #2.
+//  1. f+1 (2 of 4) validators lock on candidate block v at (h=1, r=0), persisting
+//     the full proposal block body (lockedValue + validValue + validPOL) to WAL,
+//     while height #1 has NOT yet committed.
+//  2. ALL 4 validators crash/restart simultaneously from disk WAL.
+//  3. The wall clock advances > 3s (+30s, beyond PBTS PRECISION+MSGDELAY=15s so
+//     v's timestamp would fail PBTS on any fresh proposal).
+//  4. After restart, the f+1 locked validators restore lockedValue, validValue,
+//     and validPOL from WAL, advance past r=0 via vote gossip, re-propose v
+//     with ValidRound=0 + POLPrevotes (bypassing PBTS), finalize height #1 with
+//     exact block v (preserving Tendermint safety & liveness), and continue to #2.
 func TestAuditR5AllRestartAfterLockMustNotHalt(t *testing.T) {
 	const t0 int64 = 1_800_000_000
 	const tAfterCrash int64 = t0 + 30 // > 3s and > PBTS PRECISION(5s)+MSGDELAY(10s)

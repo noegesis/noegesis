@@ -269,8 +269,8 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 	for pos := 0; pos < 16; pos++ {
 		for k := 0; k < D; k += 2 {
 			if (pos+k/2)%2 == 0 {
-				ropeTable[pos*D+k] = Scale   // cos = 1
-				ropeTable[pos*D+k+1] = 0     // sin = 0
+				ropeTable[pos*D+k] = Scale // cos = 1
+				ropeTable[pos*D+k+1] = 0   // sin = 0
 			} else {
 				ropeTable[pos*D+k] = 46341   // cos(45 deg) ~= 0.7071
 				ropeTable[pos*D+k+1] = 46341 // sin(45 deg) ~= 0.7071
@@ -327,32 +327,32 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 			Instructions: []Instruction{
 				{Op: OpEmbedLookup, Dst: 0, WeightID: 0},
 				{Op: OpRMSNormQ16, Dst: 1, SrcA: 0, WeightID: 1, MinQ16: 1},
-				{Op: OpQMatVecQ8, Dst: 2, SrcA: 1, WeightID: 2},          // Q
-				{Op: OpRoPEQ16, Dst: 2, SrcA: 2, WeightID: 3},            // RoPE(Q)
-				{Op: OpQMatVecQ8, Dst: 3, SrcA: 1, WeightID: 4},          // K
-				{Op: OpRoPEQ16, Dst: 3, SrcA: 3, WeightID: 3},            // RoPE(K)
-				{Op: OpRingWrite, Dst: 5, SrcA: 3},                       // KV cache write K
-				{Op: OpQMatVecQ8, Dst: 4, SrcA: 1, WeightID: 5},          // V
-				{Op: OpRingWrite, Dst: 6, SrcA: 4},                       // KV cache write V
+				{Op: OpQMatVecQ8, Dst: 2, SrcA: 1, WeightID: 2}, // Q
+				{Op: OpRoPEQ16, Dst: 2, SrcA: 2, WeightID: 3},   // RoPE(Q)
+				{Op: OpQMatVecQ8, Dst: 3, SrcA: 1, WeightID: 4}, // K
+				{Op: OpRoPEQ16, Dst: 3, SrcA: 3, WeightID: 3},   // RoPE(K)
+				{Op: OpRingWrite, Dst: 5, SrcA: 3},              // KV cache write K
+				{Op: OpQMatVecQ8, Dst: 4, SrcA: 1, WeightID: 5}, // V
+				{Op: OpRingWrite, Dst: 6, SrcA: 4},              // KV cache write V
 				{Op: OpCausalAttnQ16, Dst: 7, SrcA: 2, SrcB: 5, MinQ16: 6, MaxQ16: invSqrt32},
 				{Op: OpSiLULUT, Dst: 7},
-				{Op: OpVecAdd, Dst: 0, SrcA: 0, SrcB: 7},                 // Residual
-				{Op: OpQMatVecQ8, Dst: 8, SrcA: 0, WeightID: 6},          // MoE router logits (4)
-				{Op: OpTopKRoute, Dst: 8, SrcA: 8, Shift: 2},             // Top-2 sparse MoE weights
-				{Op: OpQMatVecQ4, Dst: 9, SrcA: 0, WeightID: 7},          // Q4 LM Head
-				{Op: OpVecAdd, Dst: 9, SrcA: 9, SrcB: 8},                 // Combine router bias
+				{Op: OpVecAdd, Dst: 0, SrcA: 0, SrcB: 7},        // Residual
+				{Op: OpQMatVecQ8, Dst: 8, SrcA: 0, WeightID: 6}, // MoE router logits (4)
+				{Op: OpTopKRoute, Dst: 8, SrcA: 8, Shift: 2},    // Top-2 sparse MoE weights
+				{Op: OpQMatVecQ4, Dst: 9, SrcA: 0, WeightID: 7}, // Q4 LM Head
+				{Op: OpVecAdd, Dst: 9, SrcA: 9, SrcB: 8},        // Combine router bias
 			},
 		},
 		Weights: &Weights{
 			Tensors: []WeightTensor{
 				{Rows: V, Cols: D, Format: TensorFormatDenseQ16, Values: embedVals}, // W0
 				{Rows: 1, Cols: D, Format: TensorFormatDenseQ16, Values: rmsGain},   // W1
-				makeQ8(D, D, 1),                       // W2: Wq
+				makeQ8(D, D, 1), // W2: Wq
 				{Rows: 16, Cols: D, Format: TensorFormatDenseQ16, Values: ropeTable}, // W3: RoPE
-				makeQ8(D, D, 2),                       // W4: Wk
-				makeQ8(D, D, 3),                       // W5: Wv
-				makeQ8(4, D, 4),                       // W6: MoE router
-				wHeadQ4,                               // W7: Q4 lm_head
+				makeQ8(D, D, 2), // W4: Wk
+				makeQ8(D, D, 3), // W5: Wv
+				makeQ8(4, D, 4), // W6: MoE router
+				wHeadQ4,         // W7: Q4 lm_head
 			},
 		},
 	}

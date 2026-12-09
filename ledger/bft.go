@@ -249,7 +249,7 @@ func (vs *ValidatorSet) rescaleAndCenter() {
 //  2. Repeat `times` steps:
 //     a. Add each validator's VotingPower to its ProposerPriority.
 //     b. Select the validator with highest ProposerPriority (tie-breaking by
-//        ascending canonical Address, which is slice index order).
+//     ascending canonical Address, which is slice index order).
 //     c. Subtract TotalPower from the selected validator's ProposerPriority.
 //
 // Selection depends strictly on committed ValidatorSet state (VotingPower and

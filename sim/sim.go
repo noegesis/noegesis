@@ -4,12 +4,12 @@
 //     A fixed 3-epoch scripted regression suite using toy VocabSize=4 models
 //     (from internal/testfixtures) and pre-funded test accounts (6,000 NOE
 //     genesis balances) to verify protocol invariants end to end:
-//       - Breakthrough & NOE minting
-//       - Irreversible Open-Source Baseline Ratchet (M_0 -> M_1 -> M_2)
-//       - Architectural evolution without hard forks (Linear -> Recurrent Gated)
-//       - Plagiarism / front-running zero reward
-//       - Garbage/spam Canary bond slashing & O(log T) bisection fraud slashing
-//       - Stagnation epoch with strictly zero issuance & net deflation
+//     - Breakthrough & NOE minting
+//     - Irreversible Open-Source Baseline Ratchet (M_0 -> M_1 -> M_2)
+//     - Architectural evolution without hard forks (Linear -> Recurrent Gated)
+//     - Plagiarism / front-running zero reward
+//     - Garbage/spam Canary bond slashing & O(log T) bisection fraud slashing
+//     - Stagnation epoch with strictly zero issuance & net deflation
 //     NOTE: RunFullScenario is a fixed-script regression scenario, NOT a
 //     game-theoretic equilibrium proof.
 //
