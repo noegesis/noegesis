@@ -5,37 +5,25 @@ consensus invariants, honesty rules, and terminology rules) and
 [`docs/ARCHITECTURE-DIRECTION.md`](docs/ARCHITECTURE-DIRECTION.md) (Phase A/B/C/D
 priorities and §5 implementation status table).
 
-## Local CI Verification (Matches `.github/workflows/ci.yml`)
+## Local CI Verification (Shares Scripts with `.github/workflows/ci.yml`)
 
-Noegesis uses **Go 1.27+** with **zero external Go dependencies** (no `go.sum`). Run the
-exact CI checks locally before opening a pull request using `make ci` (or step by step):
+Noegesis uses **Go 1.27+** with **zero external Go dependencies** (no `go.sum`), plus Python 3.12 and Node.js 22 for cross-language and E2E checks. Both `Makefile` and `.github/workflows/ci.yml` execute the exact same targets and scripts (`scripts/ci/e2e_quickstart.sh` and `scripts/ci/docker_e2e.sh`):
 
 ```bash
-# Single command matching CI:
+# Core local CI (no Docker required: zero-deps, gofmt, go vet, AST/status/glossary gates, race tests, Python/JS vectors, cross-builds):
 make ci
 
-# Or step by step:
-# 1. Verify zero external Go dependencies & gofmt cleanliness
-test ! -f go.sum
-[ "$(go list -m all | wc -l | tr -d ' ')" = "1" ]
-test -z "$(gofmt -l .)"
+# Closed-loop simulator + README Quick Start end-to-end (runs scripts/ci/e2e_quickstart.sh; also run by release.yml):
+make e2e
 
-# 2. Static analysis, status-table value gate & terminology discipline (AGENTS.md §4 & §6)
-go vet ./...
-go test -v -count=1 -run "TestA4|TestStatusTableAllowedValues|TestGlossaryAndTerminologyDiscipline" ./ledger/
+# Docker scratch image + 3-node PEX & Wire v9 BFT Compose clusters (runs scripts/ci/docker_e2e.sh; requires Docker):
+make docker-e2e
 
-# 3. Full race test suite
-go test -race -count=1 ./...
+# Exact full parity with .github/workflows/ci.yml (linux/amd64):
+make ci-full
 
-# 4. Cross-language WeightRootV2 golden vectors & worker tests
-python3 sdk/python/test_weight_root_v2.py
-node --test worker/synapse_test.mjs
-
-# 5. Cross-architecture builds
-GOOS=linux GOARCH=amd64 go build ./...
-GOOS=linux GOARCH=arm64 go build ./...
-GOOS=linux GOARCH=riscv64 go build ./...
-GOOS=windows GOARCH=amd64 go build ./...
+# Stress-check concurrency-sensitive packages under -race:
+make stress-race
 ```
 
 ## Pull Request Rules
