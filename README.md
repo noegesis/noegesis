@@ -67,7 +67,7 @@ Compiled directly from HuggingFace Safetensors (`BF16/F16/F32`) via zero-depende
   - `noegesis-devnet-1` & `noegesis-testnet-1` (`v0.9` interim): `InterimDevnetDesktopPolicy()` + `miner.DefaultRealityPolicy` (`1,536 B` full / `192 B` canary, `MaxBytesPerArtifact = 1,024 B`, `64 B × 16` batches, `Z = 3`). *Honest statistical caveat*: 64-byte chunks are shorter than typical byte autocorrelation spans in text/code, so `1,536 B` (`64 B × 16`) underestimates true standard error and inflates false positives; this profile is strictly an engineering transition and MUST NOT be used for mainnet issuance.
   - `noegesis-mainnet-1` (minimum statistical gate): `DefaultEdgePolicy()` + `miner.MainnetRealityPolicy` — **Edge tier (`25%` weight)**, **`≥ 128 KiB`** full exam (`4,096 B × 32` batches, `16 KiB` canary, `MaxBytesPerArtifact = 4,096 B`, `MinDistinctSources = 3`), `Z = 3` (`SPEC-005 §3`).
   - Phase B target (`SPEC-004 §6`): scales Layer 1 + Layer 2 to **`544 KiB`** (`512 KiB` `TxExamData` Layer 1 + `32 KiB` beacon-seeded Layer 2 formal items, `4,096 B × 128` batches, `10%` trimmed paired comparison).
-- **Zero External Go Dependencies**: `go.mod` uses Go `1.27` standard library only (`test ! -f go.sum`).
+- **Zero External Go Dependencies**: [`go.mod`](go.mod) uses Go `1.27.0+` standard library only (`toolchain go1.27.2` pinned for CI/release reproducibility; `test ! -f go.sum`).
 
 ---
 
@@ -190,9 +190,9 @@ curl -s http://127.0.0.1:8090/api/status
 
 ## Unreleased (`main`) — Build From Source (Target `v0.9.1`)
 
-The commands below require building `noegesis-node` and `noegesis-wallet` from current **`main`** (Go `1.27+`, zero external dependencies). **Do not mix `main`'s Python SDK or `node-identity.json` / `stake` commands with `v0.9.0` binaries**—`v0.9.0` does not generate `node-identity.json` or support `noegesis-wallet stake/unstake`.
+The commands below require building `noegesis-node` and `noegesis-wallet` from current **`main`** (Go `1.27.0+` minimum, `toolchain go1.27.2` pinned in [`go.mod`](go.mod), zero external dependencies). **Do NOT use `go install github.com/noegesis/noegesis/...@latest`**—until `v0.9.1` is tagged (which activates `retract [v0.1.0, v0.9.0]` in `go.mod`), `@latest` still resolves to archived/EOL `v0.9.0` with known P0 vulnerabilities; build from `main` via `make build`. **Do not mix `main`'s Python SDK or `node-identity.json` / `stake` commands with `v0.9.0` binaries**—`v0.9.0` does not generate `node-identity.json` or support `noegesis-wallet stake/unstake`.
 
-- **Prerequisites**: Go `1.27+` (stdlib only) to build from source; Docker for local 3-node Compose demos.
+- **Prerequisites**: Go `1.27.0+` (`toolchain go1.27.2` pinned in `go.mod`; under default `GOTOOLCHAIN=auto`, older Go versions automatically download `go1.27.2`; offline or `GOTOOLCHAIN=local` environments require Go `1.27.0+` installed locally, and exact `go1.27.2` to reproduce CI/release binary checksums); Docker for local 3-node Compose demos.
 - **Prerequisite for Python scripts**: build all binaries with `make build`, start a **`main`-built** local block-producing devnet node on `http://127.0.0.1:8090` (`./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet`), and export a local demo wallet (`./bin/noegesis-wallet devnet-key -name Alice -out /tmp/alice.json`).
 
 ```bash
