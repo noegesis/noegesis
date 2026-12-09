@@ -92,6 +92,8 @@ var p2pBFTExemptions = map[string]fileExemption{
 			"schedulePrecommitTimerLocked":    true,
 			"ProposeBFTBlockOverP2P":          true,
 			"ProposeBFTBlockOverP2PForRound":  true,
+			"voteGossipInterval":              true,
+			"startBFTVoteGossipLoop":          true,
 		},
 		rationale: "SPEC-003 §3.5 & §4.5 CometBFT PBTS timeliness & Algorithm 1 round timeouts (function-scoped, never on applyBlock)",
 	},

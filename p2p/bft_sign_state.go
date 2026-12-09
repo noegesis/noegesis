@@ -36,15 +36,17 @@ var (
 // ValidatorSignState is the on-disk JSON schema for crash-safe Tendermint Wire v8
 // anti-equivocation & Proof-of-Lock persistence (SPEC-003 §3.6 & §4.5.3).
 type ValidatorSignState struct {
-	GenesisHashHex  string          `json:"genesis_hash"`
-	LastHeight      uint64          `json:"last_height"`
-	LastRound       uint32          `json:"last_round"`
-	LastStep        ledger.VoteType `json:"last_step"`
-	LastBlockHash   string          `json:"last_block_hash,omitempty"`
-	LockedHeight    uint64          `json:"locked_height,omitempty"`
-	LockedRound     int64           `json:"locked_round"`
-	LockedBlockHash string          `json:"locked_block_hash,omitempty"`
-	SkippedHeight   bool            `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
+	GenesisHashHex       string          `json:"genesis_hash"`
+	LastHeight           uint64          `json:"last_height"`
+	LastRound            uint32          `json:"last_round"`
+	LastStep             ledger.VoteType `json:"last_step"`
+	LastBlockHash        string          `json:"last_block_hash,omitempty"`
+	LastPrevoteRound     uint32          `json:"last_prevote_round,omitempty"`
+	LastPrevoteBlockHash string          `json:"last_prevote_block_hash,omitempty"`
+	LockedHeight         uint64          `json:"locked_height,omitempty"`
+	LockedRound          int64           `json:"locked_round"`
+	LockedBlockHash      string          `json:"locked_block_hash,omitempty"`
+	SkippedHeight        bool            `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
 }
 
 // SignStateStore persists the validator's last signed (Height, Round, Step, BlockHash)
@@ -140,6 +142,14 @@ func (s *SignStateStore) State() ValidatorSignState {
 	return s.state
 }
 
+// GenesisHash returns the chain genesis hash this WAL is bound to.
+func (s *SignStateStore) GenesisHash() ncrypto.Hash {
+	if s == nil {
+		return ncrypto.Hash{}
+	}
+	return s.genesisHash
+}
+
 // CheckAndPersistVote checks whether signing (height, round, step, blockHash)
 // is safe under Tendermint Wire v8 anti-equivocation rules, and if safe, fsyncs
 // the new high-water mark to disk BEFORE returning nil so the caller may sign.
@@ -191,20 +201,31 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 	}
 
 	next := ValidatorSignState{
-		GenesisHashHex:  s.genesisHash.Hex(),
-		LastHeight:      height,
-		LastRound:       round,
-		LastStep:        step,
-		LastBlockHash:   hashHex,
-		LockedHeight:    cur.LockedHeight,
-		LockedRound:     cur.LockedRound,
-		LockedBlockHash: cur.LockedBlockHash,
-		SkippedHeight:   false,
+		GenesisHashHex:       s.genesisHash.Hex(),
+		LastHeight:           height,
+		LastRound:            round,
+		LastStep:             step,
+		LastBlockHash:        hashHex,
+		LastPrevoteRound:     cur.LastPrevoteRound,
+		LastPrevoteBlockHash: cur.LastPrevoteBlockHash,
+		LockedHeight:         cur.LockedHeight,
+		LockedRound:          cur.LockedRound,
+		LockedBlockHash:      cur.LockedBlockHash,
+		SkippedHeight:        false,
 	}
 	if height > cur.LastHeight {
 		next.LockedHeight = 0
 		next.LockedRound = -1
 		next.LockedBlockHash = ""
+		next.LastPrevoteRound = 0
+		next.LastPrevoteBlockHash = ""
+	}
+	if step == ledger.VoteTypePrevote {
+		next.LastPrevoteRound = round
+		next.LastPrevoteBlockHash = hashHex
+	} else if round > cur.LastRound {
+		next.LastPrevoteRound = 0
+		next.LastPrevoteBlockHash = ""
 	}
 	if err := atomicWriteSyncJSON(s.path, next); err != nil {
 		return fmt.Errorf("p2p: fsync sign state %s: %w", s.path, err)

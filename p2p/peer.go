@@ -244,11 +244,12 @@ type PeerNode struct {
 	DisablePBTSClock bool             // Test-only opt-out for historical fixed-timestamp fixtures
 
 	// Tendermint Algorithm 1 liveness timeouts (strictly in p2p/, 0 = Default*).
-	TimeoutPropose    time.Duration
-	TimeoutPrevote    time.Duration
-	TimeoutPrecommit  time.Duration
-	TimeoutDelta      time.Duration
-	DisableAutoTimers bool // Test-only opt-out to drive OnTimeout* deterministically
+	TimeoutPropose     time.Duration
+	TimeoutPrevote     time.Duration
+	TimeoutPrecommit   time.Duration
+	TimeoutDelta       time.Duration
+	VoteGossipInterval time.Duration
+	DisableAutoTimers  bool // Test-only opt-out to drive OnTimeout* deterministically
 
 	seenMu   sync.Mutex
 	seen     *boundedHashSet
@@ -424,6 +425,7 @@ func (p *PeerNode) Start(listenAddr string) error {
 		return fmt.Errorf("p2p: listen %s: %w", listenAddr, err)
 	}
 	p.ln = ln
+	p.startBFTVoteGossipLoop()
 	p.wg.Add(1)
 	go p.acceptLoop()
 	return nil

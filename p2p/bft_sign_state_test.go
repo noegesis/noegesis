@@ -260,10 +260,13 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 	}
 	voterNode2.handleProposal(nil, bufB.Bytes())
 	voterNode2.bftMu.Lock()
-	_, votedB := voterNode2.bft.prevotes[hrKey{Height: 1, Round: 0}][voterKP.Address]
+	vote, hasVote := voterNode2.bft.prevotes[hrKey{Height: 1, Round: 0}][voterKP.Address]
 	voterNode2.bftMu.Unlock()
-	if votedB {
+	if hasVote && vote.BlockHash == candB.Hash() {
 		t.Fatalf("restarted voter signed conflicting proposal candB despite persisted WAL!")
+	}
+	if !hasVote || vote.BlockHash != candA.Hash() {
+		t.Fatalf("expected WAL replay to preserve original vote for candA, got hasVote=%v hash=%s", hasVote, vote.BlockHash.Short())
 	}
 	if voterNode2.RejectedProposals() == 0 {
 		t.Fatalf("expected restarted voter to record WAL rejection of conflicting proposal")
