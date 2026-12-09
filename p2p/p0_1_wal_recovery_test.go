@@ -353,8 +353,10 @@ func TestAuditR5AllRestartAfterLockMustNotHalt(t *testing.T) {
 				idx, lr, lh.Short(), vr, vh.Short())
 		}
 		st := nodes[idx].bft.signState.State()
-		if st.LockedBlockHex == "" || st.ValidBlockHex == "" || len(st.ValidPOLPrevotes) < 3 {
-			t.Fatalf("v%d WAL missing persisted block body or POL: lockedHexLen=%d validHexLen=%d pol=%d",
+		// Round-7 P1 #4: when LockedBlockHash == ValidBlockHash, the WAL stores a single
+		// copy in LockedBlockHex and omits duplicate ValidBlockHex.
+		if st.LockedBlockHex == "" || st.ValidBlockHex != "" || len(st.ValidPOLPrevotes) < 3 {
+			t.Fatalf("v%d WAL expected single-copy LockedBlockHex (ValidBlockHex empty) and POL>=3: lockedHexLen=%d validHexLen=%d pol=%d",
 				idx, len(st.LockedBlockHex), len(st.ValidBlockHex), len(st.ValidPOLPrevotes))
 		}
 	}
