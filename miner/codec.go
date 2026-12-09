@@ -187,7 +187,7 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 	}
 
 	numTensors, err := readU32()
-	if err != nil || numTensors > MaxBrainTensors || int64(numTensors)*13 > rem {
+	if err != nil || numTensors == 0 || numTensors > MaxBrainTensors || int64(numTensors)*13 > rem {
 		return nil, fmt.Errorf("%w: invalid tensor count", ErrBadBrainBin)
 	}
 	tensors := make([]evalvm.WeightTensor, numTensors)

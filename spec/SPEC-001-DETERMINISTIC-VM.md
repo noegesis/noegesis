@@ -73,13 +73,8 @@ All domain-separated SHA-256 digests follow `DomainHash(domain, parts...) = SHA2
        uint8(Op) || be16(Dst) || be16(SrcA) || be16(SrcB) || be16(WeightID) ||
        le32(uint32(MinQ16)) || le32(uint32(MaxQ16)) || uint8(Shift)
    ```
-2. **`Weights` (`weight_merkle_root = ComputeMerkleRoot([LeafHash(0), ..., LeafHash(k-1)])`)**:
-   Each tensor leaf `idx` (`0 .. k-1`) is hashed as (`evalvm/brain.go:170-181`):
-   ```text
-   LeafHash(idx) = DomainHash("noegesis/v0/weight",
-       be32(idx) || be32(Rows) || be32(Cols) || le32(uint32(Values[0])) || ... )
-   ```
-   Because `idx` is committed inside every leaf hash, `WeightRoot` is immune to odd-leaf trailing duplication ambiguity (see `SPEC-003 §1.2`).
+2. **`Weights` (`WeightRootV2`, `evalvm/weight_root_v2.go`, normative definition in `SPEC-006 §6.1`)**:
+   Each weight tensor is partitioned into 4,096-byte little-endian `int32` payload chunks (final chunk unpadded) hashed with `DomainHash("noegesis/v1/wchunk", be64(c), Chunk_c)` into `ChunkRoot(tensor)`, and committed into `TensorLeaf(idx) = DomainHash("noegesis/v1/tensor", be32(idx) || be32(rows) || be32(cols) || uint8(format) || be64(byte_len) || ChunkRoot)`. `WeightRootV2 = ComputeMerkleRoot([TensorLeaf(0), ..., TensorLeaf(k-1)])` per `SPEC-003 §1.2` (empty root `"noegesis/v0/merkle-empty"`; empty brains `k == 0` and empty tensors are invalid). Canonical `.noe` v2 container serialization (including strict rejection of trailing bytes) is specified in `SPEC-006 §6.1.1`.
 
 ---
 

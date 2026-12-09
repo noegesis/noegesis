@@ -287,28 +287,51 @@ majority. The first of them to reveal plays.
 
 ### 6.1 `WeightRootV2`
 
-The v0.9 `WeightRoot` hashes each tensor as **one** leaf (`evalvm/brain.go:170`), so a
-single row cannot be opened. It is replaced:
+The v0.9 `WeightRoot` hashed each tensor as a single leaf, preventing single-row openings. It is replaced by `WeightRootV2`, using `DomainHash(tag, parts...) = SHA256(UTF8(tag) || 0x00 || parts...)` (`SPEC-003 §1.1`) and domain-separated, odd-promotion Merkle trees (`SPEC-003 §1.2`, empty root `DomainHash("noegesis/v0/merkle-empty")`):
 
-```
-Payload(tensor)    = row-major Values as LE int32 words, no header (byte_len = 4·len(Values))
-Chunk_c            = Payload[c·4096 : min((c+1)·4096, byte_len)]   // final chunk may be short, never padded
-ChunkLeaf(c)       = SHA256("noegesis/v1/wchunk" ‖ be64(c) ‖ Chunk_c)
-ChunkRoot(tensor)  = Merkle over ChunkLeaf(0..⌈byte_len/4096⌉-1)          (SPEC-003 §1.2 tree rules)
-TensorLeaf(idx)    = SHA256("noegesis/v1/tensor" ‖ be32(idx) ‖ be32(rows) ‖ be32(cols)
-                            ‖ be8(format) ‖ be64(byte_len) ‖ ChunkRoot)
-WeightRootV2       = Merkle over TensorLeaf(0..n-1)
+```text
+Payload(tensor)    = row-major Values as LE int32 words, no header (byte_len = 4 * rows * cols)
+Chunk_c            = Payload[c*4096 : min((c+1)*4096, byte_len)]   // final chunk may be short, never padded
+ChunkLeaf(c)       = DomainHash("noegesis/v1/wchunk", be64(c) || Chunk_c)
+ChunkRoot(tensor)  = ComputeMerkleRoot([ChunkLeaf(0), ..., ChunkLeaf(ceil(byte_len/4096) - 1)])
+TensorLeaf(idx)    = DomainHash("noegesis/v1/tensor",
+                         be32(idx) || be32(rows) || be32(cols) || uint8(format) || be64(byte_len) || ChunkRoot)
+WeightRootV2       = ComputeMerkleRoot([TensorLeaf(0), ..., TensorLeaf(numTensors - 1)])
 format             ∈ {0x01 DENSE_Q16, 0x02 Q8_B32, 0x03 Q4_B32}
 ```
 
+- **Storage-word `cols` semantics**: For `DENSE_Q16 (0x01)`, `cols` is the number of `Q16.16` `int32` elements per row. For block-quantized tensors `Q8_B32 (0x02)` and `Q4_B32 (0x03)`, `cols` is the **packed storage word (`int32`) count per row** (i.e., `9 * (logical_cols / 32)` for `Q8_B32` and `5 * (logical_cols / 32)` for `Q4_B32`). Across all three formats, `len(Values) == rows * cols` and `RowBytes = 4 * cols`.
 - The header lives only in `TensorLeaf`. The chunk stream is pure payload, so row `r`
-  occupies exactly `[r·RowBytes, (r+1)·RowBytes)`, where `RowBytes = 4·(Values per row)`.
-- A row opening is the chunks covering that byte range, plus their Merkle paths. That is
-  `⌈RowBytes/4096⌉ + 1` chunks at most.
-- Empty tensors (`byte_len = 0`) are invalid.
+  occupies exactly `[r*RowBytes, (r+1)*RowBytes)`.
+- A row opening is the chunks covering that byte range, plus their index-bound Merkle paths (`crypto.VerifyMerkleProofAt`). That is `ceil(RowBytes/4096) + 1` chunks at most.
+- Empty brains (`numTensors == 0`) and empty tensors (`rows == 0 || cols == 0 || byte_len == 0`) are invalid.
 - `format` is now explicit. `Brain.Validate` must reject any instruction whose opcode
   does not match the format of the tensor it reads. For example, `QMATVEC_Q8` may only
-  read `Q8_B32` tensors.
+  reference `Q8_B32 (0x02)` tensors.
+
+#### 6.1.1 Canonical `.noe` v2 Binary Container Format (`miner/codec.go`, `sdk/python/noegesis_miner.py`, `site/vm.js`)
+
+All `.noe` brain binaries MUST conform to the canonical v2 byte layout (legacy v1 containers are rejected):
+
+```text
+Magic       : 8 bytes   = ASCII "NOEBRAIN"
+Version     : be32      = 2 (version 1 rejected; any version != 2 rejected)
+NameLen     : be32      (<= 1024)
+Name        : [NameLen]byte (UTF-8)
+ProgLen     : be32      (1 <= ProgLen <= MaxProgramBytes = 4 MiB)
+Program     : [ProgLen]byte (canonical SPEC-001 §3 bytecode; zero trailing bytes permitted)
+NumTensors  : be32      (1 <= NumTensors <= MaxBrainTensors = 65536; 0 rejected)
+For i = 0 .. NumTensors - 1:
+    Rows    : be32      (>= 1)
+    Cols    : be32      (>= 1; storage int32 words per row)
+    Format  : uint8     ∈ {0x01 DENSE_Q16, 0x02 Q8_B32, 0x03 Q4_B32}
+    ValLen  : be32      (MUST equal Rows * Cols, checked without uint32 overflow, > 0)
+    Values  : [ValLen]le32 (little-endian int32 words)
+EOF         : EXACT END OF STREAM — trailing bytes MUST be rejected by all decoders
+```
+
+Cross-language Go, Python, and JavaScript decoders MUST enforce identical rejection on: (a) bad magic or `version != 2`, (b) `NumTensors == 0`, (c) invalid `Format`, (d) `ValLen == 0 || ValLen != Rows * Cols`, (e) trailing bytes inside `Program`, and (f) trailing bytes after the last tensor. Normative golden vectors (including per-chunk leaf hashes and canonical `.noe` v2 bytes SHA-256) live in [`evalvm/testdata/weight_root_v2_golden_vectors.json`](../evalvm/testdata/weight_root_v2_golden_vectors.json).
+
 `WeightRootV2` changes every commitment hash, and it also changes the SPEC-005 Epoch 0
 baseline hashing. **It must land before any public genesis.**
 

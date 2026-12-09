@@ -92,6 +92,9 @@
     off += nameLen;
 
     const progLen = dv.getUint32(off, false); off += 4;
+    if (progLen === 0 || off + progLen > bytes.length) {
+      throw new Error("Invalid .noe program length " + progLen);
+    }
     const progBytes = bytes.slice(off, off + progLen);
     off += progLen;
 
@@ -123,9 +126,15 @@
       const shift = pdv.getUint8(po); po += 1;
       instructions.push({ op, dst, srcA, srcB, weightID, minQ16, maxQ16, shift });
     }
+    if (po !== progBytes.length) {
+      throw new Error("Unexpected trailing program bytes in .noe: " + (progBytes.length - po));
+    }
 
     // Decode V2 WeightTensors (with explicit 1-byte SPEC-006 §6.1 TensorFormat)
     const numTensors = dv.getUint32(off, false); off += 4;
+    if (numTensors === 0) {
+      throw new Error("Brain must contain at least 1 tensor");
+    }
     const tensors = [];
     let totalWeightBytes = 0;
     for (let i = 0; i < numTensors; i++) {
@@ -139,6 +148,9 @@
       if (valLen === 0 || valLen !== rows * cols) {
         throw new Error("Tensor " + i + " shape mismatch or empty");
       }
+      if (off + valLen * 4 > bytes.length) {
+        throw new Error("Tensor " + i + " payload truncated");
+      }
       const values = new Int32Array(valLen);
       for (let j = 0; j < valLen; j++) {
         values[j] = dv.getInt32(off, true);
@@ -146,6 +158,9 @@
       }
       totalWeightBytes += valLen * 4;
       tensors.push({ rows, cols, format, values });
+    }
+    if (off !== bytes.length) {
+      throw new Error("Unexpected trailing bytes in .noe: " + (bytes.length - off));
     }
 
     // Compute exact SPEC-001 Gas/Token

@@ -11,17 +11,18 @@ import (
 )
 
 type weightRootV2GoldenTensorSpec struct {
-	ID         string `json:"id"`
-	Index      uint32 `json:"index"`
-	Rows       uint32 `json:"rows"`
-	Cols       uint32 `json:"cols"`
-	Format     uint8  `json:"format"`
-	FormatName string `json:"format_name"`
-	ByteLen    uint64 `json:"byte_len"`
-	NumChunks  int    `json:"num_chunks"`
-	Seed       uint32 `json:"seed"`
-	ChunkRoot  string `json:"chunk_root"`
-	TensorLeaf string `json:"tensor_leaf"`
+	ID          string   `json:"id"`
+	Index       uint32   `json:"index"`
+	Rows        uint32   `json:"rows"`
+	Cols        uint32   `json:"cols"`
+	Format      uint8    `json:"format"`
+	FormatName  string   `json:"format_name"`
+	ByteLen     uint64   `json:"byte_len"`
+	NumChunks   int      `json:"num_chunks"`
+	Seed        uint32   `json:"seed"`
+	ChunkLeaves []string `json:"chunk_leaves"`
+	ChunkRoot   string   `json:"chunk_root"`
+	TensorLeaf  string   `json:"tensor_leaf"`
 }
 
 type weightRootV2GoldenFile struct {
@@ -105,6 +106,15 @@ func TestWeightRootV2GoldenVectorsAndRowOpenings(t *testing.T) {
 		}
 		if wt.NumChunks() != spec.NumChunks {
 			t.Fatalf("tensor %d numChunks got %d want %d", i, wt.NumChunks(), spec.NumChunks)
+		}
+		gotLeaves := wt.ChunkLeaves()
+		if len(gotLeaves) != len(spec.ChunkLeaves) {
+			t.Fatalf("tensor %d chunk_leaves len got %d want %d", i, len(gotLeaves), len(spec.ChunkLeaves))
+		}
+		for c, leaf := range gotLeaves {
+			if leaf.Hex() != spec.ChunkLeaves[c] {
+				t.Fatalf("tensor %d chunk %d leaf mismatch: got %s want %s", i, c, leaf.Hex(), spec.ChunkLeaves[c])
+			}
 		}
 		if wt.ChunkRoot().Hex() != spec.ChunkRoot {
 			t.Fatalf("tensor %d ChunkRoot mismatch: got %s want %s", i, wt.ChunkRoot().Hex(), spec.ChunkRoot)

@@ -1,9 +1,16 @@
 {
   "spec": "SPEC-006-WeightRootV2",
   "version": "v1",
-  "description": "Cross-platform & cross-language (Go/Python/JS) golden vectors for SPEC-006 §6.1 WeightRootV2 covering DENSE_Q16 (exact 4096 B), Q8_B32 (cross-boundary row + short final chunk), and Q4_B32 (cross-boundary row + short final chunk).",
+  "description": "Cross-platform & cross-language (Go/Python/JS) golden vectors for SPEC-006 §6.1 WeightRootV2 and §6.1.1 .noe v2 container covering DENSE_Q16 (exact 4096 B), Q8_B32 (cross-boundary row + short final chunk), and Q4_B32 (cross-boundary row + short final chunk).",
   "value_rule": "val[i] = int32((uint32(seed)*2654435761 + uint32(i)*2246822519) & 0xFFFFFFFF)",
   "weight_root_v2": "dbc7dc4fa4ab1dcdf4400454caf923514c3de9605e047038dc4c2e16dc6f1af8",
+  "golden_noe_v2": {
+    "name": "golden-v2",
+    "arch_hash": "5bedee479b88b0560548cfae630c1eb129cafa4edcf8934e8baba0255e209dc0",
+    "byte_len": 18608,
+    "sha256": "9df24e07f15134d6aaf709df4feccec0879d3ac2980f8aedd7126ddcbff20e9c",
+    "header_hex": "4e4f45425241494e0000000200000009676f6c64656e2d763200000028000000040000000100000004000000000000000000010300000000000000000000000000000000000000000300000010000000"
+  },
   "tensors": [
     {
       "id": "dense-q16-exact-4096",
@@ -15,6 +22,9 @@
       "byte_len": 4096,
       "num_chunks": 1,
       "seed": 101,
+      "chunk_leaves": [
+        "329c1b7ee8adf95f524ca1d88b75fdf2ffff9a1a56f3e30cd6078990b0d9bf9a"
+      ],
       "chunk_root": "1f932e83f04e032b548aba8a078a75d4fd86b2bef756d88218849ef08e7dfe13",
       "tensor_leaf": "72fe776392ce37a51dfdb330d7d5138d0d5de727a62f21c6cb3494c5b244cef7"
     },
@@ -28,6 +38,11 @@
       "byte_len": 9000,
       "num_chunks": 3,
       "seed": 202,
+      "chunk_leaves": [
+        "a41cb73aaef649f6fe5300dccd52f0964b2fef0f5c79360f4a7effa210b19f4e",
+        "c90f8535c7ba11d300c4935341c3bfe38f83837cca2ca74b67c849f120192bab",
+        "6879bd66192ec5373f9ac894932a21be9a78e88f402cf1ca946625b53aaee073"
+      ],
       "chunk_root": "fa4890c66c1d6f1b6e69de8d707cf4b2ac9ff8c4367f4bd2bf44ed1fe11c3524",
       "tensor_leaf": "6514b55df6d9b7976c6b0d576f93813d206254a86b6677a0e911bca31487c04c"
     },
@@ -41,6 +56,10 @@
       "byte_len": 5400,
       "num_chunks": 2,
       "seed": 303,
+      "chunk_leaves": [
+        "78df1a6ef4bc40fd1f01051394eb8e0583fff57fe86877795422ffdc389e4165",
+        "859fc9ea77ce9c0fe2cc3cb62fb092c85b19de66e5550a448be30b1c6c070cda"
+      ],
       "chunk_root": "0206be4da916f166ae46d9b7bce3068175ed6dee969d5a1be2fb7bf1a928d165",
       "tensor_leaf": "2f88c595f12cf095b88e8a5c612a2b01810c97ef4448691bf20f928b22894534"
     }

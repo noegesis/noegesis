@@ -26,72 +26,149 @@ func redKey(t *testing.T, label string) *ncrypto.KeyPair {
 	return kp
 }
 
-// TestRedTeamHostileNOEAllocationBombs verifies that crafted tiny .noe binaries
-// claiming 0xFFFFFFFF progLen / numTensors / valLen / regCount / instCount
-// fail safely with ErrBadBrainBin and NEVER panic or trigger OOM allocations.
+// TestRedTeamHostileNOEAllocationBombs verifies that crafted tiny .noe v2
+// binaries claiming 0xFFFFFFFF progLen / numTensors / valLen / regCount /
+// instCount, zero tensors, or trailing bytes fail safely with ErrBadBrainBin
+// at the exact targeted bounds check (not short-circuiting on legacy v1) and
+// NEVER panic or trigger OOM allocations.
 func TestRedTeamHostileNOEAllocationBombs(t *testing.T) {
-	makeBomb := func(nameLen, progLen uint32, extra []byte) []byte {
+	makeBombV2 := func(nameLen, progLen uint32, extra []byte) []byte {
 		b := make([]byte, 0, 64)
 		b = append(b, []byte("NOEBRAIN")...)
-		b = binary.BigEndian.AppendUint32(b, 1) // version
+		b = binary.BigEndian.AppendUint32(b, 2) // canonical .noe v2 header
 		b = binary.BigEndian.AppendUint32(b, nameLen)
 		b = append(b, extra...)
 		b = binary.BigEndian.AppendUint32(b, progLen)
 		return b
 	}
 
-	bombs := [][]byte{
-		// 1. Huge progLen (4 GiB)
-		makeBomb(4, 0xFFFFFFFF, []byte("evil")),
-		// 2. Huge nameLen (1000) on 20-byte truncated file
-		makeBomb(1000, 10, []byte("hi")),
-		// 3. Valid program header with huge regCount = 0xFFFFFFFF
-		func() []byte {
-			prog := make([]byte, 0, 12)
-			prog = binary.BigEndian.AppendUint32(prog, 4)          // vocab
-			prog = binary.BigEndian.AppendUint32(prog, 0xFFFFFFFF) // regCount OOM bomb
-			b := append([]byte("NOEBRAIN"), 0, 0, 0, 1, 0, 0, 0, 1, 'x')
-			b = binary.BigEndian.AppendUint32(b, uint32(len(prog)))
-			b = append(b, prog...)
-			return b
-		}(),
-		// 4. Valid minimal program with huge numTensors = 0xFFFFFFFF
-		func() []byte {
-			valid := NewGenesisUniformBrain()
-			raw, _ := miner.EncodeBrain(valid)
-			// Overwrite numTensors just before the first tensor with 0xFFFFFFFF
-			// Build fresh with valid prog and malicious numTensors
-			progBytes := valid.Program.Encode()
-			b := append([]byte("NOEBRAIN"), 0, 0, 0, 1, 0, 0, 0, 1, 'x')
-			b = binary.BigEndian.AppendUint32(b, uint32(len(progBytes)))
-			b = append(b, progBytes...)
-			b = binary.BigEndian.AppendUint32(b, 0xFFFFFFFF) // numTensors bomb
-			_ = raw
-			return b
-		}(),
-		// 5. Valid program + 1 tensor claiming 65535 x 65537 = ~4B int32s
-		func() []byte {
-			valid := NewGenesisUniformBrain()
-			progBytes := valid.Program.Encode()
-			b := append([]byte("NOEBRAIN"), 0, 0, 0, 1, 'x')
-			b = binary.BigEndian.AppendUint32(b, uint32(len(progBytes)))
-			b = append(b, progBytes...)
-			b = binary.BigEndian.AppendUint32(b, 1)      // 1 tensor
-			b = binary.BigEndian.AppendUint32(b, 65535)  // rows
-			b = binary.BigEndian.AppendUint32(b, 65537)  // cols
-			b = binary.BigEndian.AppendUint32(b, 65535*65537) // valLen overflow/OOM bomb
-			return b
-		}(),
-		// 6. Empty / garbage bytes
-		{},
-		[]byte("NOT_A_BRAIN"),
+	valid := NewGenesisUniformBrain()
+	validRaw, err := miner.EncodeBrain(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progBytes := valid.Program.Encode()
+
+	bombs := []struct {
+		name    string
+		payload []byte
+		wantSub string
+	}{
+		{
+			name:    "huge-progLen-4GiB",
+			payload: makeBombV2(4, 0xFFFFFFFF, []byte("evil")),
+			wantSub: "invalid program len",
+		},
+		{
+			name:    "huge-nameLen-truncated",
+			payload: makeBombV2(1000, 10, []byte("hi")),
+			wantSub: "invalid name len",
+		},
+		{
+			name: "huge-regCount-0xFFFFFFFF",
+			payload: func() []byte {
+				prog := make([]byte, 0, 12)
+				prog = binary.BigEndian.AppendUint32(prog, 4)          // vocab
+				prog = binary.BigEndian.AppendUint32(prog, 0xFFFFFFFF) // regCount OOM bomb
+				b := append([]byte("NOEBRAIN"), 0, 0, 0, 2, 0, 0, 0, 1, 'x')
+				b = binary.BigEndian.AppendUint32(b, uint32(len(prog)))
+				b = append(b, prog...)
+				return b
+			}(),
+			wantSub: "reg count",
+		},
+		{
+			name: "huge-numTensors-0xFFFFFFFF",
+			payload: func() []byte {
+				b := append([]byte("NOEBRAIN"), 0, 0, 0, 2, 0, 0, 0, 1, 'x')
+				b = binary.BigEndian.AppendUint32(b, uint32(len(progBytes)))
+				b = append(b, progBytes...)
+				b = binary.BigEndian.AppendUint32(b, 0xFFFFFFFF) // numTensors bomb
+				return b
+			}(),
+			wantSub: "invalid tensor count",
+		},
+		{
+			name: "zero-numTensors-rejected",
+			payload: func() []byte {
+				b := append([]byte("NOEBRAIN"), 0, 0, 0, 2, 0, 0, 0, 1, 'x')
+				b = binary.BigEndian.AppendUint32(b, uint32(len(progBytes)))
+				b = append(b, progBytes...)
+				b = binary.BigEndian.AppendUint32(b, 0) // illegal 0 tensors
+				return b
+			}(),
+			wantSub: "invalid tensor count",
+		},
+		{
+			name: "huge-valLen-uint32-overflow-v2",
+			payload: func() []byte {
+				b := append([]byte("NOEBRAIN"), 0, 0, 0, 2, 0, 0, 0, 1, 'x')
+				b = binary.BigEndian.AppendUint32(b, uint32(len(progBytes)))
+				b = append(b, progBytes...)
+				b = binary.BigEndian.AppendUint32(b, 1)                                // 1 tensor
+				b = binary.BigEndian.AppendUint32(b, 65537)                            // rows
+				b = binary.BigEndian.AppendUint32(b, 65537)                            // cols (65537*65537 = 2^32+131073 overflows uint32!)
+				b = append(b, byte(evalvm.TensorFormatDenseQ16))                       // explicit v2 format byte
+				b = binary.BigEndian.AppendUint32(b, uint32((65537*65537)&0xFFFFFFFF)) // wrapped valLen = 131073 != rows*cols
+				return b
+			}(),
+			wantSub: "shape mismatch",
+		},
+		{
+			name: "huge-valLen-truncated-v2",
+			payload: func() []byte {
+				b := append([]byte("NOEBRAIN"), 0, 0, 0, 2, 0, 0, 0, 1, 'x')
+				b = binary.BigEndian.AppendUint32(b, uint32(len(progBytes)))
+				b = append(b, progBytes...)
+				b = binary.BigEndian.AppendUint32(b, 1)           // 1 tensor
+				b = binary.BigEndian.AppendUint32(b, 10000)       // rows
+				b = binary.BigEndian.AppendUint32(b, 10000)       // cols = 100M words = 400 MB
+				b = append(b, byte(evalvm.TensorFormatDenseQ16))  // explicit v2 format byte
+				b = binary.BigEndian.AppendUint32(b, 100_000_000) // valLen matches rows*cols but truncated
+				return b
+			}(),
+			wantSub: "payload truncated",
+		},
+		{
+			name:    "trailing-bytes-rejected",
+			payload: append(append([]byte(nil), validRaw...), 0x00),
+			wantSub: "trailing bytes",
+		},
+		{
+			name:    "empty-input",
+			payload: []byte{},
+			wantSub: "bad magic",
+		},
+		{
+			name:    "garbage-magic",
+			payload: []byte("NOT_A_BRAIN"),
+			wantSub: "bad magic",
+		},
 	}
 
-	for i, bomb := range bombs {
-		if _, err := miner.DecodeBrain(bomb); !errors.Is(err, miner.ErrBadBrainBin) {
-			t.Fatalf("bomb #%d must fail with ErrBadBrainBin, got %v", i, err)
+	for _, tc := range bombs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := miner.DecodeBrain(tc.payload)
+			if !errors.Is(err, miner.ErrBadBrainBin) {
+				t.Fatalf("bomb %s must fail with ErrBadBrainBin, got %v", tc.name, err)
+			}
+			if tc.wantSub != "" && !containsSubstr(err.Error(), tc.wantSub) {
+				t.Fatalf("bomb %s error %q missing expected reason %q", tc.name, err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
 		}
 	}
+	return false
 }
 
 // TestRedTeamVMOverflowBoundsAndHostileBytecode verifies pure-integer saturation,
