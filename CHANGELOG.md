@@ -1,39 +1,298 @@
 # Changelog
 
-All notable releases of Noegesis are documented in this file. Release tags `v*`
-triggered via `.github/workflows/release.yml` MUST have a matching `## [vX.Y.Z]`
-section declaring the exact `protocol_version` from `p2p/wire.go`.
+All notable changes to Noegesis are documented in this file following
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) conventions.
+Release tags `v*` published via `.github/workflows/release.yml` MUST include a
+matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
+`p2p/wire.go`.
+
+> **Implementation honesty note**: Noegesis is an `0.x` engineering prototype
+> (mainnet not launched). For the current module-by-module acceptance status and
+> remaining Phase A/B/C gaps, see
+> [`docs/ARCHITECTURE-DIRECTION.md §5`](docs/ARCHITECTURE-DIRECTION.md#5-实现状态表每次-pr-更新).
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 9`)
 
-- **Consensus & BFT**:
-  - Atomic clone-and-swap `ApplyBlock`, non-BFT proposer enforcement, Wire `v8`
-    Tendermint Algorithm 1 with POL, CometBFT PBTS timeliness window, CometBFT
-    weighted round-robin `ProposerPriority` (Euclidean centering, `H+2` delay),
-    full-block WAL persistence (`lockedValue`/`validValue`/`validPOL`),
-    CometBFT `PeerState` vote gossip + pre-verify dedup, CometBFT evidence pool
-    admission/dedup/caps, and Bitcoin-style `wtxid` mempool rejection cache.
-  - Consensus Invariant #8 (zero custodial HTTP signing, strict CSRF/CORS/JSON
-    middleware), `go/types` transitive-closure AST invariant gate.
-- **Cryptography & Verification**:
-  - RFC 6962-style Merkle leaf/node domain separation + odd-node promotion,
-    BIP-350 Bech32m checksummed addresses (`noe1...`), offline
-    `noegesis-verify-proof` CLI, and WeightRootV2 / `.noe` v2 cross-language
-    parity (Go, Python, JS).
-- **Release Engineering**:
-  - Reproducible pinned-toolchain (`go 1.27.2`, `-trimpath -buildvcs=false
-    -ldflags="-s -w -buildid=..."`) tag-only GitHub Release workflow with
-    `make ci` gate, SHA-pinned Actions, and `gh attestation verify` provenance.
+> **What this means for users**: This is the active Phase A security-hardening
+> branch that closes the critical consensus, HTTP non-custodial, P2P, and
+> address-checksum vulnerabilities present in archived `v0.9.0`. **Build from
+> `main` using `make build`** (produces all 7 binaries under `./bin/`; requires
+> Go `1.27+`, zero external Go dependencies).
+
+### Breaking / Migration (`v0.9.0` → `main` / `v0.9.1`)
+
+All compatibility statements below were **empirically tested** between tag
+`v0.9.0` (`6d13e82`) and `main` (`4e806a8`):
+
+1. **Can `v0.9.0` and `main` nodes peer?**
+   **No.** `main` enforces `CurrentProtocolVersion = 9` and
+   `DefaultMinPeerVersion = 9` (hard pre-genesis cutover; `v0.9.0` speaks
+   `protocol_version = 7`). Empirically verified: a `v0.9.0` node dialing a
+   `main` node is rejected at `MsgHello` (`peer_count = 0`).
+2. **Can an existing `v0.9.0` `-data-dir` be reused?**
+   **No.** Empirically verified: starting `main`'s `noegesis-node` against a
+   `v0.9.0` `-data-dir` containing persisted `blocks.log` (height #2, genesis
+   `115c0d61...`) immediately exits with code `1`:
+   `noegesis-node init error: node: replay persisted block 1: ledger: block prev hash or height mismatch: prev hash mismatch at height 1`.
+   Start `main` with a **fresh `-data-dir`** (or archive/remove old `v0.9.0`
+   `blocks.log`).
+3. **How do old `v0.9.0` wallets and addresses migrate?**
+   - **ML-DSA-65 account seed (`master_seed_hex`)**: Empirically verified —
+     `main`'s `noegesis-wallet address -wallet <v090-wallet.json>` and
+     `noegesis-wallet balance -node ... -wallet <v090-wallet.json>` **succeed**,
+     re-deriving the same 32-byte ML-DSA-65 account in canonical BIP-350
+     Bech32m (`noe1...`).
+   - **Legacy hex address strings rejected**: `main` HTTP APIs reject unchecksummed
+     `noe1_<64hex>` / 64-hex addresses with `HTTP 400 invalid checksummed address
+     (expected Bech32m noe1...)`. Because `v0.9.0` wrote a legacy `mldsa_address`
+     string into `wallet.json`, Python SDK scripts reading `mldsa_address`
+     directly from a `v0.9.0` wallet JSON must either re-export a fresh wallet
+     via `main`'s `noegesis-wallet keygen` / `devnet-key` or query the Bech32m
+     address via `noegesis-wallet address`.
+   - **P2MR / WOTS+ root changed**: Empirically verified — for the same
+     `master_seed_hex`, `SHA-256 Hash Root` and `P2MR Address` differ between
+     `v0.9.0` and `main` because RFC 6962 Merkle leaf/node domain separation
+     changed WOTS+ tree hashing. P2MR is currently wallet-layer only (not yet
+     active on-chain).
+4. **Does testnet / genesis reset?**
+   **Yes.** Wire `v9` header fields (`TxCount`, `ValidatorsHash`,
+   `NextValidatorsHash`, `EvidenceHash`), on-chain `PolicyHash` commitment, and
+   RFC 6962 Merkle domain separation change the genesis hash (`devnet`:
+   `115c0d61da127d84...` → `820be1090c255296...`). Fresh genesis is required.
+   All pre-mainnet tokens have zero monetary value and never carry over.
+5. **Removed custodial HTTP endpoints & client-side replacements** (Consensus Invariant #8):
+
+   | Removed `v0.9.0` Endpoint | Replacement on `main` / `v0.9.1` |
+   | :--- | :--- |
+   | `POST /api/tx/transfer` | `noegesis-wallet send` (client-signed → `POST /api/tx/submit`) |
+   | `POST /api/validator/stake` | `noegesis-wallet stake` (client-signed → `POST /api/tx/submit`) |
+   | `POST /api/validator/unstake` | `noegesis-wallet unstake` (client-signed → `POST /api/tx/submit`) |
+   | `POST /api/miner/commit` | `noegesis-wallet commit` or `sdk/python/noegesis_miner.py --wallet ...` |
+   | `POST /api/miner/bootstrap_commit` | `noegesis-wallet bootstrap-commit` or `sdk/python/noegesis_miner.py --wallet ...` |
+   | `POST /api/miner/reveal` | `noegesis-wallet reveal` or `sdk/python/noegesis_miner.py --wallet ...` |
+   | `POST /api/miner/train_epoch` | Off-chain training via `sdk/python/` or `cmd/noegesis-miner` |
+   | `POST /api/block/produce` | Autonomous BFT (`-dev-solo-validator` or BFT committee) |
+   | `POST /api/bounties/create`, `POST /api/bounties/settle` | Removed (violated Invariant #5; deferred to on-chain tx design) |
+
+### Added
+
+- **Wire `v9` independent equivocation evidence & sequential light-client headers**
+  ([#8](https://github.com/noegesis/noegesis/pull/8), [`07ea3b9`](https://github.com/noegesis/noegesis/commit/07ea3b9), [`09b29f5`](https://github.com/noegesis/noegesis/commit/09b29f5)):
+  Added `Block.Evidence`, independent `EvidencePool`, `MsgEvidence (0x12)`,
+  block-header `TxCount` / `ValidatorsHash` / `NextValidatorsHash` /
+  `EvidenceHash`, CometBFT sequential light-client verification in
+  `cmd/noegesis-verify-proof`, and verifier-committed `-hash-height` in
+  `noegesis-wallet verify-p2mr` ([`5432d0d`](https://github.com/noegesis/noegesis/commit/5432d0d)).
+  *(Note: several Wire `v9` / light-client polish items remain tracked as `部分` in
+  `docs/ARCHITECTURE-DIRECTION.md §5`.)*
+- **Lock-free immutable HTTP snapshot & `txID → height` index**
+  ([#11](https://github.com/noegesis/noegesis/pull/11), [`d0988f7`](https://github.com/noegesis/noegesis/commit/d0988f7)):
+  Published an `atomic.Pointer` read-only snapshot on block commit so HTTP read
+  handlers no longer take the consensus lock or call per-request `VerifyHeaders`;
+  added commit-maintained `txID` lookup and bounded `Chain.BlockRange`
+  ([#6](https://github.com/noegesis/noegesis/pull/6), [`f0a9ca2`](https://github.com/noegesis/noegesis/commit/f0a9ca2)).
+- **5-platform deterministic `StateRoot` replay CI & nightly stress-race**
+  ([#13](https://github.com/noegesis/noegesis/pull/13), [`82b629d`](https://github.com/noegesis/noegesis/commit/82b629d)):
+  Added `ledger/testdata/deterministic_replay_golden.json` and cross-platform
+  block-by-block `StateRoot` comparison across `linux/amd64`, `linux/arm64`,
+  `darwin/arm64`, `darwin/amd64`, and `windows/amd64`, plus scheduled nightly
+  `go test -race -count=5 ./p2p ./sim ./ledger`.
+- **Developer & build ergonomics**
+  ([#10](https://github.com/noegesis/noegesis/pull/10), [`559cafe`](https://github.com/noegesis/noegesis/commit/559cafe);
+  [#7](https://github.com/noegesis/noegesis/pull/7), [`cf4b095`](https://github.com/noegesis/noegesis/commit/cf4b095)):
+  Added `make build` (all 7 `cmd/*` binaries with ldflags and `-trimpath`),
+  `make help` (default target), `make clean`, `make e2e`, `make docker-e2e`,
+  `E2E_PORT` override, tool preflight checks, POSIX gate count guard, shared
+  `scripts/ci/*.sh` entrypoints, and `scripts/ci/check_changelog.sh` PR/version gate.
+- **Cryptography, addresses & cross-language `.noe` v2**
+  ([`73c51a2`](https://github.com/noegesis/noegesis/commit/73c51a2),
+  [`16d08c8`](https://github.com/noegesis/noegesis/commit/16d08c8)):
+  Added BIP-350 Bech32m checksummed addresses (`noe1...`), RFC 6962-style Merkle
+  leaf/node domain separation with odd-node promotion, offline
+  `cmd/noegesis-verify-proof`, and WeightRootV2 cross-language golden tests
+  (Go, Python, JS).
+- **Local solo-validator devnet shortcut & Python SDK alignment**
+  ([`c5c6b89`](https://github.com/noegesis/noegesis/commit/c5c6b89)):
+  Added `-dev-solo-validator` for single-command local BFT devnet block
+  production and updated `sdk/python/` to Bech32m addresses and client-signed
+  BFT commit/reveal flow.
+
+### Changed
+
+- **BFT consensus & wire protocol upgraded to Wire `v9`**
+  ([`88a5374`](https://github.com/noegesis/noegesis/commit/88a5374),
+  [`07ea3b9`](https://github.com/noegesis/noegesis/commit/07ea3b9)):
+  Moved from legacy `v7` BFT to Tendermint Algorithm 1 with POL, CometBFT PBTS
+  proposal-timeliness window, weighted round-robin `ProposerPriority` (Euclidean
+  centering, `H+2` activation), full-block WAL persistence, and Bitcoin-style
+  `wtxid` mempool rejection cache. *(Open BFT/WAL/gossip polish items remain
+  tracked in `docs/ARCHITECTURE-DIRECTION.md §5`.)*
+- **Unstamped source `BuildVersion` updated to `0.9.1-dev`** (`p2p/wire.go`) so
+  `main` source builds are clearly distinguished from archived `v0.9.0`.
+- **Release workflow (`release.yml`)**
+  ([`02d0b0e`](https://github.com/noegesis/noegesis/commit/02d0b0e),
+  [`a03748f`](https://github.com/noegesis/noegesis/commit/a03748f)):
+  Switched to tag-only workflow triggers with pinned Go toolchain (`go 1.27.2`),
+  `-trimpath -buildvcs=false`, SHA-pinned Actions, `make ci` + `make e2e` gate,
+  and GitHub Build Provenance attestation. *(Split build/publish least-privilege
+  jobs and CI double-build reproducibility check remain tracked as Phase A P1 #12.)*
+
+### Fixed
+
+- **PEX duplicate-dial race & handshake-vs-broadcast sync race**
+  ([#17](https://github.com/noegesis/noegesis/pull/17), [`4bb1592`](https://github.com/noegesis/noegesis/commit/4bb1592), [`def08d1`](https://github.com/noegesis/noegesis/commit/def08d1)):
+  Added atomic pre-dial guard under `peersMu`, deterministic `PeerID`
+  deduplication for simultaneous mutual dials, idempotent duplicate outbound
+  attach, and post-`helloSeen` catch-up push for blocks committed mid-handshake;
+  restored strict `== 2` PEX assertions.
+- **Windows Winsock TCP RST in P2P tests**
+  ([#13](https://github.com/noegesis/noegesis/pull/13), [`2fbb43c`](https://github.com/noegesis/noegesis/commit/2fbb43c)):
+  Deferred client `conn.Close()` until after server frame processing so Winsock
+  does not discard unread server buffers on early socket close.
+- **CI `! grep -q` silent-pass bug**
+  ([#7](https://github.com/noegesis/noegesis/pull/7), [`cf4b095`](https://github.com/noegesis/noegesis/commit/cf4b095)):
+  Replaced `! grep -q` under `set -e` (where bash disables `errexit` on negated
+  commands) with explicit `if grep -q ...; then exit 1; fi`.
+
+### Security
+
+> Cross-reference: see [`SECURITY.md` Supported Versions & EOL table](SECURITY.md#supported-versions)
+> for the full list of known `v0.9.0` vulnerabilities closed on `main`.
+
+- **Atomic `ApplyBlock`, non-BFT proposer enforcement, and Invariant #5 write-aliasing closure**
+  ([`1559724`](https://github.com/noegesis/noegesis/commit/1559724);
+  [#15](https://github.com/noegesis/noegesis/pull/15), [`6f58113`](https://github.com/noegesis/noegesis/commit/6f58113)):
+  `ApplyBlock` executes on a cloned chain before committing, clones inbound
+  blocks, `ProduceBlock*` returns defensive clones, `EnableBFT` rejects calls
+  above height 0, and `node.store` is unexported.
+- **Non-custodial HTTP boundary, Slowloris `ReadTimeout`, and key-file `open + fstat` check**
+  ([`554a2dc`](https://github.com/noegesis/noegesis/commit/554a2dc);
+  [#16](https://github.com/noegesis/noegesis/pull/16), [`d2e0044`](https://github.com/noegesis/noegesis/commit/d2e0044)):
+  Enforced Consensus Invariant #8 (no custodial signing, no wildcard CORS on
+  state-changing `POST`, strict `application/json`), added `http.Server`
+  `ReadHeaderTimeout`/`ReadTimeout`/`WriteTimeout` plus per-request body read
+  deadlines, and switched validator key loading to `open`-then-`fstat` verifying
+  regular file, `0600` mode, and matching UID.
+- **P2P handshake gate, bounded `GetBlocks`, and `MsgEvidence` exact-hash dedup**
+  ([`88a5374`](https://github.com/noegesis/noegesis/commit/88a5374);
+  [#12](https://github.com/noegesis/noegesis/pull/12), [`7ad8bfd`](https://github.com/noegesis/noegesis/commit/7ad8bfd)):
+  Blocked all non-`MsgHello` messages prior to handshake completion, capped
+  `GetBlocks` to `128` blocks with per-peer rate limits and connection/IP caps,
+  and keyed pre-verify `MsgEvidence` dedup strictly by exact evidence hash with
+  objective-only peer penalties.
+- **Narrowed `go/types` transitive-closure AST consensus invariant gate**
+  ([#14](https://github.com/noegesis/noegesis/pull/14), [`635c431`](https://github.com/noegesis/noegesis/commit/635c431)):
+  Removed `crypto.SortedKeysFunc`, banned `// +build` / platform filename
+  suffixes / all function-typed package `var`s / generic map `range` in
+  consensus packages, expanded `p2p` helper call-graph tracing across function
+  values, and added 7 adversarial bypass regression tests.
+
+### Removed
+
+- Removed `TxEquivocationEvidence` from the account mempool in favor of
+  independent `Block.Evidence` / `EvidencePool` with 90% burn + 10% proposer
+  inclusion reward ([#8](https://github.com/noegesis/noegesis/pull/8), [`07ea3b9`](https://github.com/noegesis/noegesis/commit/07ea3b9)).
+- Removed server-side custodial HTTP signing endpoints, `UseNodeIdentity` /
+  `MinerSeedHex` shortcuts, and `POST /api/block/produce`
+  ([`554a2dc`](https://github.com/noegesis/noegesis/commit/554a2dc)).
+- Removed `crypto.SortedKeysFunc` ([#14](https://github.com/noegesis/noegesis/pull/14), [`635c431`](https://github.com/noegesis/noegesis/commit/635c431))
+  and the static built-in corpus fallback on live exam assembly
+  ([`1559724`](https://github.com/noegesis/noegesis/commit/1559724)).
+
+---
 
 ## [v0.9.0] — 2026-12-08 (`protocol_version = 7`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Archived early engineering prototype with known
+> P0 security vulnerabilities (see [`SECURITY.md`](SECURITY.md#supported-versions));
+> **do not run on exposed networks** — build from `main` instead.
 
 > [!WARNING]
 > **`v0.9.0` is archived and UNSUPPORTED (see [SECURITY.md](SECURITY.md)).**
 > It predates all Phase A security fixes on `main` and has **no GitHub Build
-> Provenance attestation** (built manually from `6d13e8274fa5` before
-> `.github/workflows/release.yml` existed).
+> Provenance attestation** (built manually from [`6d13e82`](https://github.com/noegesis/noegesis/commit/6d13e8274fa5)
+> before `.github/workflows/release.yml` existed).
 
-- Initial Phase 0 prototype binaries (`noegesis-node`, `noegesis-wallet`,
-  `noegesis-import`, `noegesis-eval`) built manually with `go1.27.2`,
-  `CGO_ENABLED=0`, `-trimpath`, `-ldflags="-s -w"` prior to tagging `v0.9.0`
-  (embedding module pseudo-version `v0.8.2-0.20261208103024-6d13e8274fa5`).
+- **Added / Changed**: 3.59× faster `SPEC-002` incremental 4 KiB-leaf State
+  Merkle VM, offline `Qwen2.5-0.5B` CLI evaluation preset, and Synapse Pulse
+  observatory updates ([`6d13e82`](https://github.com/noegesis/noegesis/commit/6d13e8274fa5)).
+- **Build record**: Initial prototype binaries (`noegesis-node`,
+  `noegesis-wallet`, `noegesis-import`, `noegesis-eval`) built manually with
+  `go1.27.2`, `CGO_ENABLED=0`, `-trimpath`, `-ldflags="-s -w"` prior to tagging
+  `v0.9.0` (embedding module pseudo-version `v0.8.2-0.20261208103024-6d13e8274fa5`).
+
+---
+
+## Historical Pre-`v0.9.0` Prototypes (**ARCHIVED / UNSUPPORTED**)
+
+All tags below are historical Phase 0 engineering milestones archived on
+[GitHub Releases](https://github.com/noegesis/noegesis/releases) and are
+**unsupported** ([`SECURITY.md`](SECURITY.md#supported-versions)).
+
+## [v0.8.1] — 2026-12-08 (`protocol_version = 7`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Early prototype adding Layer 1 BFT `ExamRoot` convergence and transaction gossip.
+
+- Added `MsgTx (0x0F)` mempool gossip, Layer 1 BFT `ExamRoot` convergence, and Synapse Pulse SSE relay ([`6c8554d`](https://github.com/noegesis/noegesis/commit/6c8554d)).
+
+## [v0.8.0] — 2026-12-08 (`protocol_version = 7`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Introduced multi-validator ML-DSA-65 BFT consensus prototypes.
+
+- Added autonomous post-quantum BFT committee, view-change prototypes, and consensus `ExamRoot` anchoring ([`7070a13`](https://github.com/noegesis/noegesis/commit/7070a13)).
+
+## [v0.7.0] — 2026-12-08 (`protocol_version = 5`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Added parallel `SPEC-002` evaluation and HuggingFace safetensors import CLI.
+
+- Added parallel `SPEC-002` VM execution, flagship HF safetensors import (`noegesis-import`), and Wire `v5` exam sync ([`a24261e`](https://github.com/noegesis/noegesis/commit/a24261e)).
+
+## [v0.6.0] — 2026-12-08 (`protocol_version = 4`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Added live Atom feed fetching for Layer 1 reality exams.
+
+- Added multi-source Layer 1 reality exam fetching, offline exam WAL persistence, and `SPEC-002` HF verification ([`f20a255`](https://github.com/noegesis/noegesis/commit/f20a255)).
+
+## [v0.5.0] — 2026-12-08 (`protocol_version = 4`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Added genesis ceremony tooling, `SPEC-003` draft, and Docker PEX cluster demo.
+
+- Added fair-launch genesis ceremony commands, `SPEC-003`, zero-NOE RSI agent prototype, and Docker PEX cluster ([`bf7c25f`](https://github.com/noegesis/noegesis/commit/bf7c25f)).
+
+## [v0.4.0] — 2026-12-08 (`protocol_version = 4`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Added peer discovery (PEX), free-entry slots, and ML-DSA-65 `check-update`.
+
+- Added decentralized PEX peer discovery, bounded 0-NOE bootstrap slots, and post-quantum release manifest verification ([`7b8ce77`](https://github.com/noegesis/noegesis/commit/7b8ce77)).
+
+## [v0.3.0] — 2026-12-08 (`protocol_version = n/a`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Added zero-premine genesis, P2MR CLI wallet prototype, and local OpenAI-compatible inference API.
+
+- Added zero-premine genesis, P2MR post-quantum wallet (`noegesis-wallet`), OpenAI-compatible `/v1/chat/completions`, and offline PWA ([`8a8a3b7`](https://github.com/noegesis/noegesis/commit/8a8a3b7)).
+
+## [v0.2.0] — 2026-12-08 (`protocol_version = n/a`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Added `SPEC-002` HuggingFace bridge, tensor CAS storage, and P2P delta sync prototypes.
+
+- Added `SPEC-002` HF bridge, in-memory CAS/DAS storage prototype, P2P delta sync, and Python RSI agent ([`92b5920`](https://github.com/noegesis/noegesis/commit/92b5920)).
+
+## [v0.1.0] — 2026-12-07 (`protocol_version = n/a`, **ARCHIVED / UNSUPPORTED**)
+
+> **What this means for users**: Initial Proof-of-Intelligence pure-integer `SPEC-001` VM and local dashboard prototype.
+
+- Initial Proof of Intelligence prototype with pure-integer `SPEC-001` VM, epoch ratchet state machine, and local web dashboard ([`5c4baf0`](https://github.com/noegesis/noegesis/commit/5c4baf0)).
+
+---
+
+[Unreleased]: https://github.com/noegesis/noegesis/compare/v0.9.0...HEAD
+[v0.9.0]: https://github.com/noegesis/noegesis/compare/v0.8.1...v0.9.0
+[v0.8.1]: https://github.com/noegesis/noegesis/compare/v0.8.0...v0.8.1
+[v0.8.0]: https://github.com/noegesis/noegesis/compare/v0.7.0...v0.8.0
+[v0.7.0]: https://github.com/noegesis/noegesis/compare/v0.6.0...v0.7.0
+[v0.6.0]: https://github.com/noegesis/noegesis/compare/v0.5.0...v0.6.0
+[v0.5.0]: https://github.com/noegesis/noegesis/compare/v0.4.0...v0.5.0
+[v0.4.0]: https://github.com/noegesis/noegesis/compare/v0.3.0...v0.4.0
+[v0.3.0]: https://github.com/noegesis/noegesis/compare/v0.2.0...v0.3.0
+[v0.2.0]: https://github.com/noegesis/noegesis/compare/v0.1.0...v0.2.0
+[v0.1.0]: https://github.com/noegesis/noegesis/releases/tag/v0.1.0

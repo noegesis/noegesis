@@ -4,7 +4,7 @@
 #
 # Build with traceable version & commit metadata:
 #   docker build \
-#     --build-arg VERSION=0.9.0-dev \
+#     --build-arg VERSION=0.9.1-dev \
 #     --build-arg COMMIT=$(git rev-parse --short=12 HEAD) \
 #     -t noegesis:local .
 #
@@ -34,7 +34,7 @@
 # Pinned multi-arch OCI index digest for golang:1.27-alpine (reproducible builder)
 FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
-ARG VERSION=0.9.0-dev
+ARG VERSION=0.9.1-dev
 ARG COMMIT=unknown
 
 WORKDIR /src
@@ -60,7 +60,7 @@ RUN LDFLAGS="-s -w -X github.com/noegesis/noegesis/p2p.BuildVersion=${VERSION} -
 
 FROM scratch
 
-ARG VERSION=0.9.0-dev
+ARG VERSION=0.9.1-dev
 ARG COMMIT=unknown
 
 LABEL org.opencontainers.image.title="Noegesis Node & Wallet" \

@@ -12,7 +12,7 @@ command -v python3 >/dev/null 2>&1 || { echo "docker-e2e requires python3" >&2; 
 
 VERSION="$(sed -nE 's/^[[:space:]]*BuildVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' p2p/wire.go | head -n 1)"
 if [ -z "${VERSION}" ]; then
-  VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo "0.9.0-dev")"
+  VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo "0.9.1-dev")"
 fi
 COMMIT="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 

@@ -14,7 +14,7 @@ The historical **`v0.9.0`** binary release predates Phase A security hardening a
 
 | Version / Branch | Supported | Security Notes |
 | :--- | :---: | :--- |
-| **`main`** (build from source, target `v0.9.1`) | **Yes** | Active security fixes, non-custodial HTTP boundary, Bech32m checksummed addresses (`noe1...`), atomic `ApplyBlock`, P2P handshake & rate-limit guards, Wire v8 Tendermint POL + PBTS. |
+| **`main`** (build from source, target `v0.9.1`) | **Yes** | Active security fixes, non-custodial HTTP boundary, Bech32m checksummed addresses (`noe1...`), atomic `ApplyBlock`, P2P handshake & rate-limit guards, Wire `v9` Tendermint POL + PBTS + independent `EvidencePool`. |
 | **`v0.9.0`** (archived release) | **No (EOL)** | **Known P0 vulnerabilities fixed on `main`**: wildcard CORS & custodial HTTP signing endpoints (cross-origin CSRF), non-atomic `ApplyBlock` state mutation, missing P2P handshake/timeout limits, unchecksummed `noe1_<64hex>` addresses, legacy single-phase BFT without WAL. Do **not** run on exposed networks; build from `main` until `v0.9.1` is published. |
 | `< v0.9.0` | **No** | Historical prototypes; unsupported. |
 
@@ -28,7 +28,7 @@ Security reports are welcome across the entire stack:
 - **Proof-of-Intelligence mechanism**: exam gaming, commit-reveal forgery, scoring
   manipulation, or reward-curve split/inflation attacks.
 - **Cryptography & BFT**: ML-DSA-65 verification bugs, Merkle malleability, equivocation
-  bypass, WAL double-sign regressions, or Wire v8 DoS.
+  bypass, WAL double-sign regressions, or Wire `v9` DoS.
 - **Node HTTP / non-custodial boundary** (`node/`, `cmd/noegesis-node/`): CSRF, DNS
   rebinding, slowloris/timeout DoS, private-key exposure, or validator key file permission bugs.
 - **Client wallet, offline verifier & Python SDK** (`cmd/noegesis-wallet/`,

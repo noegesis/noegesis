@@ -17,6 +17,7 @@
     - Genesis or testnet reset required? `[ ] Yes` / `[ ] No`
 - [ ] **Invariant #8 (HTTP — `node/`)**: If touching `node/` HTTP handlers/middleware, confirms zero custodial signing, zero private keys/seeds accepted over HTTP, no wildcard CORS on state-changing `POST`, and strict `application/json` `Content-Type` enforcement.
 - [ ] **Cross-Language Parity**: If touching `WeightRoot`, `Merkle`, or `.noe` codec, confirms Go, `sdk/python/`, and `site/vm.js` are updated in lockstep and cross-language golden vectors pass.
+- [ ] **CHANGELOG `[Unreleased]` updated**: If touching consensus, wire protocol, HTTP API, or CLI (`ledger/`, `protocol/`, `evalvm/`, `crypto/`, `storage/`, `p2p/`, `node/`, `cmd/` non-test Go files), confirms `CHANGELOG.md` `## [Unreleased]` is updated (enforced on PRs by `scripts/ci/check_changelog.sh`).
 
 ## Breaking Changes & Migration Notes
 

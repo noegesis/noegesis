@@ -59,9 +59,9 @@ const (
 var (
 	// BuildVersion is injected at link time via:
 	//   -ldflags "-X github.com/noegesis/noegesis/p2p.BuildVersion=0.9.1 -X github.com/noegesis/noegesis/p2p.BuildCommit=<sha>"
-	// Unstamped source builds default to "0.9.0-dev" so main builds are never
-	// confused with the published v0.9.0 release binary.
-	BuildVersion = "0.9.0-dev"
+	// Unstamped source builds default to "0.9.1-dev" so main builds are never
+	// confused with the archived v0.9.0 release binary.
+	BuildVersion = "0.9.1-dev"
 	// BuildCommit is the git commit SHA injected via -ldflags -X or populated
 	// automatically from Go's embedded VCS build info (debug.ReadBuildInfo).
 	BuildCommit = "unknown"
@@ -125,11 +125,11 @@ func shortCommitString(commit string) string {
 }
 
 // FormatClientVersion formats the wire/status client version string with
-// traceable commit metadata when available (e.g. "noegesis-node/0.9.0-dev+7ce0abe").
+// traceable commit metadata when available (e.g. "noegesis-node/0.9.1-dev+7ce0abe").
 func FormatClientVersion(version, commit string) string {
 	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if v == "" {
-		v = "0.9.0-dev"
+		v = "0.9.1-dev"
 	}
 	sc := shortCommitString(commit)
 	if sc == "unknown" {
