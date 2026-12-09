@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      stress_race:
+        description: 'Run go test -race -count=5 ./p2p ./sim ./ledger stress verification'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -17,6 +24,7 @@ jobs:
   verify:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -24,176 +32,66 @@ jobs:
           - name: linux/amd64
             os: ubuntu-latest
             cross_build: true
+            docker_e2e: true
           - name: linux/arm64
             os: ubuntu-24.04-arm
             cross_build: false
+            docker_e2e: true
           - name: darwin/arm64
             os: macos-latest
             cross_build: false
+            docker_e2e: false
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Go from go.mod
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: false
 
-      - name: Verify Go version and zero external dependencies
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Verify toolchains and zero external Go dependencies
         run: |
           go version
-          test ! -f go.sum
-          MODS="$(go list -m all)"
-          echo "$MODS"
-          test "$(echo "$MODS" | wc -l | tr -d ' ')" -eq 1
+          python3 --version
+          node --version
+          make zero-deps
 
       - name: Run gofmt and go vet
-        run: |
-          UNFORMATTED="$(gofmt -l .)"
-          if [ -n "$UNFORMATTED" ]; then
-            echo "Unformatted Go files (run 'gofmt -w .'):"
-            echo "$UNFORMATTED"
-            exit 1
-          fi
-          go vet ./...
+        run: make fmt-check vet
 
-      - name: Verify docs/ARCHITECTURE-DIRECTION.md §5 status table & GLOSSARY.md terminology (AGENTS.md §4 & §6)
-        run: go test -v -count=1 -run "TestStatusTableAllowedValues|TestGlossaryAndTerminologyDiscipline" ./ledger/
+      - name: Verify AST consensus invariants, §5 status table & GLOSSARY.md terminology (AGENTS.md §2, §4 & §6)
+        run: make gates
 
       - name: Run full race test suite and SPEC-001/SPEC-006 golden vectors
-        run: go test -v -race -count=1 ./...
+        run: make test-race
+
+      - name: Run concurrency stress test (-race -count=5 ./p2p ./sim ./ledger)
+        if: github.event_name == 'workflow_dispatch' && inputs.stress_race
+        run: make stress-race
 
       - name: Verify cross-language WeightRootV2 golden vectors (Python & JS)
-        run: |
-          python3 sdk/python/test_weight_root_v2.py
-          node --test worker/synapse_test.mjs
+        run: make cross-lang
 
-      - name: Run Phase 0 closed-loop simulator CLI
-        run: go run ./cmd/noegesis-sim -mode scenario
-
-      - name: Verify README Quick Start end-to-end (solo-validator devnet + wallet + SDK + verify-proof)
-        run: |
-          go build -o /tmp/noegesis-node ./cmd/noegesis-node
-          go build -o /tmp/noegesis-wallet ./cmd/noegesis-wallet
-          go build -o /tmp/noegesis-verify-proof ./cmd/noegesis-verify-proof
-          /tmp/noegesis-node -network devnet -dev-solo-validator -bft-interval 2s -addr 127.0.0.1:18090 -data-dir /tmp/qs-devnet >/tmp/qs-node.log 2>&1 &
-          NODE_PID=$!
-          trap 'kill $NODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-wallet.json /tmp/qs-alice.json /tmp/qs-pending.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/noegesis-verify-proof /tmp/qs-node.log' EXIT
-          for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:18090/api/status >/dev/null; then break; fi
-            sleep 0.5
-          done
-          curl -sf http://127.0.0.1:18090/api/status | grep -q '"network":"devnet"'
-          /tmp/noegesis-node healthcheck -url http://127.0.0.1:18090/api/status
-          /tmp/noegesis-node version
-          /tmp/noegesis-wallet version
-          # Verify Python SDK docstring examples, unit tests, client-signed mining, honest HF export & offline QC verification
-          for s in noegesis_miner.py train_ssm_miner.py rsi_agent.py hf_to_noe.py export_hf_card.py; do
-            python3 "sdk/python/$s" --help >/dev/null
-          done
-          python3 sdk/python/hf_to_noe.py --demo-export /tmp/qs-hf-demo.noe
-          /tmp/noegesis-wallet devnet-key -name Alice -out /tmp/qs-alice.json
-          python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:18090 --wallet /tmp/qs-alice.json --wallet-bin /tmp/noegesis-wallet --train WHITEPAPER.md --state-file /tmp/qs-pending.json --wait-timeout 45
-          python3 sdk/python/export_hf_card.py --node http://127.0.0.1:18090 --out /tmp/qs-hf-bundle
-          test -f /tmp/qs-hf-bundle/exam.bin
-          grep -q "DEVNET EXPORT" /tmp/qs-hf-bundle/README.md
-          ! grep -q "^license: mit$" /tmp/qs-hf-bundle/README.md
-          python3 -c 'import json; p=json.load(open("/tmp/qs-hf-bundle/noegesis_proof.json")); assert p["network_id"] and p["genesis_hash"] and p["verification_status"]=="header_hash_verified_qc_unverified" and p["finalized_qc"] and len(p["finalized_qc"]["votes"])>=1 and p["license"]=="unknown"'
-          /tmp/noegesis-verify-proof /tmp/qs-hf-bundle/noegesis_proof.json -bft-committee-seeds devnet-solo-validator
-          go run ./cmd/noegesis-eval -brain /tmp/qs-hf-bundle/model.noe -exam-file /tmp/qs-hf-bundle/exam.bin -tier desktop
-          rm -rf /tmp/qs-hf-demo.noe /tmp/qs-hf-demo.noe.meta.json /tmp/qs-hf-bundle
-          # Run full Python SDK unit + single-validator devnet E2E test suite
-          NOEGESIS_TEST_NODE_BIN=/tmp/noegesis-node NOEGESIS_TEST_WALLET_BIN=/tmp/noegesis-wallet NOEGESIS_TEST_VERIFY_BIN=/tmp/noegesis-verify-proof python3 -m unittest discover -s sdk/python -p "test_*.py" -v
-          # Verify published Quick Start wallet path (keygen -> address -> balance)
-          /tmp/noegesis-wallet keygen -out /tmp/qs-wallet.json
-          /tmp/noegesis-wallet address -wallet /tmp/qs-wallet.json
-          /tmp/noegesis-wallet balance -node http://127.0.0.1:18090 -wallet /tmp/qs-wallet.json
-          # Verify main auto-persisted node-identity.json path (target v0.9.1)
-          test -f /tmp/qs-devnet/node-identity.json
-          /tmp/noegesis-wallet address -wallet /tmp/qs-devnet/node-identity.json
-          /tmp/noegesis-wallet balance -node http://127.0.0.1:18090 -wallet /tmp/qs-devnet/node-identity.json
-          # Verify PUBLIC-TESTNET fair-launch genesis -> verify-genesis -> genesis_anchor in /api/status
-          /tmp/noegesis-node genesis -network testnet -anchor "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | ci-test" -out /tmp/qs-genesis.json
-          /tmp/noegesis-node verify-genesis -file /tmp/qs-genesis.json | grep -q "file integrity only"
-          /tmp/noegesis-node -genesis-file /tmp/qs-genesis.json -no-default-seeds -addr 127.0.0.1:18091 -data-dir /tmp/qs-testnet >/tmp/qs-tnode.log 2>&1 &
-          TNODE_PID=$!
-          trap 'kill $NODE_PID $TNODE_PID 2>/dev/null || true; rm -rf /tmp/qs-devnet /tmp/qs-testnet /tmp/qs-wallet.json /tmp/qs-alice.json /tmp/qs-pending.json /tmp/qs-genesis.json /tmp/noegesis-node /tmp/noegesis-wallet /tmp/noegesis-verify-proof /tmp/qs-node.log /tmp/qs-tnode.log' EXIT
-          for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:18091/api/status >/dev/null; then break; fi
-            sleep 0.5
-          done
-          curl -sf http://127.0.0.1:18091/api/status | grep -q '"genesis_anchor":"btc:950000:'
+      - name: Run Phase 0 simulator & README Quick Start end-to-end (shared scripts/ci/e2e_quickstart.sh)
+        run: make e2e
 
       - name: Verify cross-architecture builds
         if: matrix.cross_build
-        run: |
-          GOOS=linux GOARCH=amd64 go build ./...
-          GOOS=linux GOARCH=arm64 go build ./...
-          GOOS=linux GOARCH=riscv64 go build ./...
-          GOOS=windows GOARCH=amd64 go build ./...
+        run: make cross-build
 
-      - name: Verify Docker scratch image and 3-node devnet PEX Compose cluster
-        if: matrix.cross_build
-        run: |
-          docker build --build-arg VERSION=0.9.0-dev --build-arg COMMIT="${GITHUB_SHA}" -t noegesis:ci-check .
-          docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' noegesis:ci-check | grep -q "0.9.0-dev ${GITHUB_SHA}"
-          docker compose up --build -d
-          trap 'docker compose logs; docker compose down -v' EXIT
-          python3 - <<'PY'
-          import json, time, urllib.request
-          ports = [8090, 8091, 8092]
-          deadline = time.time() + 25
-          while time.time() < deadline:
-              try:
-                  states = []
-                  for p in ports:
-                      with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=2) as r:
-                          states.append(json.loads(r.read()))
-                  if all(s["network"] == "devnet" and s["peer_count"] >= 2 and s["chain_verified"] for s in states):
-                      assert len({s["genesis_hash"] for s in states}) == 1
-                      print("DOCKER 3-NODE PEX CLUSTER VERIFIED:", [(s["network_id"], s["peer_count"], s["known_peers"]) for s in states])
-                      raise SystemExit(0)
-              except SystemExit:
-                  raise
-              except Exception:
-                  pass
-              time.sleep(0.5)
-          raise SystemExit("Timed out waiting for 3-node Docker PEX mesh")
-          PY
-          docker compose down -v
-          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -n 5
-
-      - name: Verify 3-node autonomous BFT validator Compose cluster (MsgProposal/MsgVote/MsgViewChange)
-        if: matrix.cross_build
-        run: |
-          docker compose -f docker-compose.bft.yml up --build -d
-          trap 'docker compose -f docker-compose.bft.yml logs; docker compose -f docker-compose.bft.yml down -v' EXIT
-          python3 - <<'PY'
-          import json, time, urllib.request
-          ports = [8090, 8091, 8092]
-          deadline = time.time() + 35
-          while time.time() < deadline:
-              try:
-                  states = []
-                  vals = []
-                  for p in ports:
-                      with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=2) as r:
-                          states.append(json.loads(r.read()))
-                      with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/validators", timeout=2) as r:
-                          vals.append(json.loads(r.read()))
-                  if (
-                      all(s["height"] >= 3 and s["chain_verified"] and s["network"] == "devnet" for s in states)
-                      and all(v["bft_active"] and v["validator_count"] == 3 and v["fee_proposer_share_bps"] == 5000 for v in vals)
-                  ):
-                      assert len({s["genesis_hash"] for s in states}) == 1
-                      print("DOCKER 3-NODE AUTONOMOUS BFT CLUSTER VERIFIED:", [(s["height"], s["tip_hash"][:12], v["validator_count"]) for s, v in zip(states, vals)])
-                      raise SystemExit(0)
-              except SystemExit:
-                  raise
-              except Exception:
-                  pass
-              time.sleep(0.5)
-          raise SystemExit("Timed out waiting for 3-node Docker autonomous BFT cluster")
-          PY
+      - name: Verify Docker scratch image and 3-node PEX & Wire v9 BFT Compose clusters (shared scripts/ci/docker_e2e.sh)
+        if: matrix.docker_e2e
+        run: make docker-e2e
