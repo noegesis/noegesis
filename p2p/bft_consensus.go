@@ -331,9 +331,13 @@ func decodeBlockFromWAL(raw []byte) (*ledger.Block, error) {
 	if len(raw) == 0 {
 		return nil, errors.New("p2p: empty WAL block payload")
 	}
+	r := bytes.NewReader(raw)
 	var wb WireBlock
-	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&wb); err != nil {
+	if err := gob.NewDecoder(r).Decode(&wb); err != nil {
 		return nil, err
+	}
+	if r.Len() != 0 {
+		return nil, fmt.Errorf("p2p: WAL block payload has %d trailing bytes", r.Len())
 	}
 	return fromWireBlock(&wb)
 }
@@ -580,8 +584,11 @@ func (p *PeerNode) SetValidatorKey(kp *ncrypto.KeyPair) {
 }
 
 // SetSignStatePath strictly loads an existing crash-safe priv_validator_state.json
-// WAL bound to this chain's genesis hash. Returns ErrSignStateMissing if absent
-// (validators must explicitly initialize the WAL before signing, P0 #2).
+// WAL bound to this chain's genesis hash, verifies all persisted block bodies
+// (proposer sig, TxRoot, EvidenceHash, ExamRoot, schedule bounds) and
+// cryptographically verifies persisted ValidPOLPrevotes against the active
+// validator set before attaching (Round-8 P1 #6). Returns ErrSignStateMissing if
+// absent or ErrSignStateCorrupt on any integrity/signature violation.
 func (p *PeerNode) SetSignStatePath(path string) error {
 	p.chainMu.RLock()
 	if p.Chain.BlockCount() == 0 {
@@ -590,11 +597,24 @@ func (p *PeerNode) SetSignStatePath(path string) error {
 	}
 	genesisHash := p.Chain.GenesisHash()
 	nextH := p.Chain.Height() + 1
+	sched := p.Chain.Schedule()
+	activeVS := p.Chain.Validators()
 	p.chainMu.RUnlock()
 
 	store, err := OpenSignStateStore(path, genesisHash)
 	if err != nil {
 		return err
+	}
+	vsForHeight := func(h uint64) *ledger.ValidatorSet {
+		if h == nextH {
+			return activeVS
+		}
+		p.chainMu.RLock()
+		defer p.chainMu.RUnlock()
+		return p.Chain.ValidatorSetAtHeight(h)
+	}
+	if err := store.VerifyConsensusContext(nextH, &sched, vsForHeight); err != nil {
+		return fmt.Errorf("p2p: sign state %s: %w", path, err)
 	}
 	p.bftMu.Lock()
 	p.bft.signState = store
@@ -1013,11 +1033,37 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 		return
 	}
 	h := blk.Header.Height
+	nextH := h + 1
+
+	// If WAL had persisted state for nextH ahead of an earlier chain tip,
+	// verify its consensus context (POL signatures & schedule) before replay.
+	p.bftMu.Lock()
+	signState := p.bft.signState
+	p.bftMu.Unlock()
+	if signState != nil {
+		st := signState.State()
+		if st.ValidHeight == nextH || st.LockedHeight == nextH {
+			p.chainMu.RLock()
+			sched := p.Chain.Schedule()
+			activeVS := p.Chain.Validators()
+			p.chainMu.RUnlock()
+			if err := signState.VerifyConsensusContext(nextH, &sched, func(vh uint64) *ledger.ValidatorSet {
+				if vh == nextH {
+					return activeVS
+				}
+				return nil
+			}); err != nil {
+				p.triggerFatalConsensusStop(err)
+				return
+			}
+		}
+	}
+
 	p.bftMu.Lock()
 	waiters := p.bft.commitWaiters[h]
 	delete(p.bft.commitWaiters, h)
 	if p.bft.height <= h {
-		p.resetHeightLocked(h + 1)
+		p.resetHeightLocked(nextH)
 	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
@@ -1470,14 +1516,20 @@ func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
 	}
 }
 
-// BuildSignedProposalMsg constructs and signs a Wire v8 ProposalMsg using this
-// peer's local validator key.
+// BuildSignedProposalMsg atomically fsyncs the proposal high-water mark to
+// priv_validator_state.json (CometBFT write-WAL-before-broadcast, Round-8 P1 #6)
+// and then constructs and signs a Wire v8+ ProposalMsg using this peer's local
+// validator key.
 func (p *PeerNode) BuildSignedProposalMsg(round uint32, validRound int64, blk *ledger.Block, pol []ledger.CommitVote) (*ProposalMsg, error) {
 	p.bftMu.Lock()
 	kp := p.bft.validatorKey
+	signState := p.bft.signState
 	p.bftMu.Unlock()
 	if kp == nil {
 		return nil, ErrNoValidatorKey
+	}
+	if signState == nil {
+		return nil, ErrSignStateRequired
 	}
 	if blk == nil {
 		return nil, ledger.ErrInvalidBlock
@@ -1491,6 +1543,9 @@ func (p *PeerNode) BuildSignedProposalMsg(round uint32, validRound int64, blk *l
 
 	wb, err := toWireBlock(blk)
 	if err != nil {
+		return nil, err
+	}
+	if err := signState.CheckAndPersistProposal(blk.Header.Height, round, blk.Hash()); err != nil {
 		return nil, err
 	}
 	sig, err := ledger.SignProposal(kp, genesisHash, blk.Header.Height, round, validRound, blk.Hash())

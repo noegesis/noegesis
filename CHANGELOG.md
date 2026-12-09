@@ -249,6 +249,20 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Fail-closed BFT WAL block-body, POL, trailing-byte, and write-before-broadcast hardening**
+  (Round-8 P1 #6, pending architect re-verification):
+  Hardened `p2p/bft_sign_state.go` and `p2p/bft_consensus.go` so WAL load
+  (`OpenSignStateStore` / `SetSignStatePath`) strictly rejects trailing gob
+  bytes in `LockedBlockHex`/`ValidBlockHex`, performs full stateless block-body
+  validation (`ProposerPubKey`/`Header.Proposer` binding, ML-DSA-65
+  `ProposerSig` over `Header.Encode()`, `TxCount`/`TxRoot`, `EvidenceHash`,
+  size caps, and `ExamPayload`/`ExamRoot` + schedule bounds), mandates a
+  verified block body whenever `LockedHeight > 0`, and cryptographically
+  verifies `ValidPOLPrevotes` (`ledger.VerifyPOLPrevotes` + committee
+  membership) before startup; added CometBFT `SignStepPropose` WAL persistence
+  (`CheckAndPersistProposal`) inside `BuildSignedProposalMsg` so proposals are
+  atomically fsynced to `priv_validator_state.json` BEFORE signing or
+  broadcasting `MsgProposal` (`p2p/r8_p1_6_wal_fail_closed_test.go`).
 - **BFT `commitWithQC` dropped `Block.Evidence` & CometBFT fatal-stop on committed-block apply failure**
   (Round-8 P0 #1, pending architect re-verification):
   Replaced manual field-by-field block reconstruction in

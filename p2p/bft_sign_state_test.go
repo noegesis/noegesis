@@ -73,15 +73,42 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("Tendermint v8 WAL must refuse round regression, got %v", err)
 	}
-	// PersistLock survives crash-restart and is cleared when advancing to height 6.
-	if err := st2.PersistLock(5, 1, hashB); err != nil {
+	// PersistLock requires a valid signed block body (Round-8 P1 #6), survives
+	// crash-restart, and is cleared when advancing to height 6.
+	if err := st2.PersistLock(5, 1, hashB, nil); !errors.Is(err, ErrSignStateCorrupt) {
+		t.Fatalf("PersistLock without block body must fail with ErrSignStateCorrupt, got %v", err)
+	}
+	lockKP := p2pKey(t, "wal-lock-proposer")
+	lockHdr := ledger.BlockHeader{
+		Height:        5,
+		Epoch:         1,
+		TimestampUnix: 1_800_000_005,
+		TxRoot:        ledger.ComputeTxRoot(nil),
+		EvidenceHash:  ledger.ComputeEvidenceRoot(nil),
+		Round:         1,
+		Proposer:      lockKP.Address,
+	}
+	lockSig, err := lockKP.SignDeterministic(ledger.ContextBlock, lockHdr.Encode())
+	if err != nil {
+		t.Fatalf("sign lockHdr: %v", err)
+	}
+	lockBlk := &ledger.Block{
+		Header:         lockHdr,
+		ProposerPubKey: lockKP.PublicKeyBytes(),
+		ProposerSig:    lockSig,
+	}
+	lockWire, err := encodeBlockForWAL(lockBlk)
+	if err != nil {
+		t.Fatalf("encode lockBlk: %v", err)
+	}
+	if err := st2.PersistLock(5, 1, lockBlk.Hash(), lockWire); err != nil {
 		t.Fatalf("PersistLock: %v", err)
 	}
 	stLockReload, err := OpenSignStateStore(walPath, genesisA)
 	if err != nil {
 		t.Fatalf("reload lock WAL: %v", err)
 	}
-	if got := stLockReload.State(); got.LockedHeight != 5 || got.LockedRound != 1 || got.LockedBlockHash == "" {
+	if got := stLockReload.State(); got.LockedHeight != 5 || got.LockedRound != 1 || got.LockedBlockHash == "" || got.LockedBlockHex == "" {
 		t.Fatalf("persisted Tendermint lock not restored after restart: %+v", got)
 	}
 	// 5. Advancing height succeeds and clears the previous height's lock.
