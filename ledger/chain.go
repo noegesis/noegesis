@@ -38,6 +38,19 @@ type TxRejection struct {
 	Reason string
 }
 
+// TxLocation records the finalized block height and metadata for an included
+// transaction in the O(1) txID -> height read index maintained on block commit
+// (non-consensus read index; derived strictly from finalized blocks).
+type TxLocation struct {
+	Height    uint64
+	TxIndex   int
+	BlockHash ncrypto.Hash
+	Epoch     uint64
+	Type      TxType
+	Sender    ncrypto.Address
+	Nonce     uint64
+}
+
 // Chain couples Noegesis's Fast Layer post-quantum blockchain with the Slow Layer
 // seven-stage evolutionary EpochEngine. All state transitions are pure functions
 // of block data (zero I/O, zero callbacks, zero wall clock).
@@ -59,15 +72,16 @@ type Chain struct {
 	ledger                  *protocol.Ledger
 	nonces                  map[ncrypto.Address]uint64
 	blocks                  []*Block
-	mp                      *mempoolIndex // Incremental O(1)/O(log S) pending+queued mempool index
-	evPool                  *evidencePool // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
-	MaxMempoolSize          int           // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
-	MaxQueuedMempoolSize    int           // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
-	MaxMempoolPerSender     int           // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
-	MaxQueuedPerSender      int           // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
-	MinMempoolFeeNoets      uint64        // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
-	QueuedTxLifetimeBlocks  uint64        // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
-	LastDroppedTxs          []TxRejection // Non-consensus operational log of txs dropped/evicted on the last block
+	txIndex                 map[ncrypto.Hash]TxLocation // O(1) txID -> height index maintained incrementally on block commit (nil on dry-run clones)
+	mp                      *mempoolIndex               // Incremental O(1)/O(log S) pending+queued mempool index
+	evPool                  *evidencePool               // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
+	MaxMempoolSize          int                         // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxQueuedMempoolSize    int                         // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
+	MaxMempoolPerSender     int                         // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
+	MaxQueuedPerSender      int                         // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
+	MinMempoolFeeNoets      uint64                      // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
+	QueuedTxLifetimeBlocks  uint64                      // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
+	LastDroppedTxs          []TxRejection               // Non-consensus operational log of txs dropped/evicted on the last block
 	activeEpoch             *protocol.EpochEngine
 	epochHistory            []*protocol.EpochSummary
 	daStore                 *storage.CASStore
@@ -149,6 +163,7 @@ func NewChainWithCommittee(
 		freeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
 		ledger:                  led,
 		nonces:                  make(map[ncrypto.Address]uint64),
+		txIndex:                 make(map[ncrypto.Hash]TxLocation),
 		mp:                      newMempoolIndex(),
 		evPool:                  newEvidencePool(),
 		activeEpoch:             ep1,
@@ -913,9 +928,16 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.slashedEquivocations = dry.slashedEquivocations
 	c.freeSlotBanUntilEpoch = dry.freeSlotBanUntilEpoch
 	c.totalProposerFees = dry.totalProposerFees
+	oldBlockCount := len(c.blocks)
 	c.ledger = dry.ledger
 	c.nonces = dry.nonces
 	c.blocks = dry.blocks
+	if c.txIndex == nil {
+		c.txIndex = make(map[ncrypto.Hash]TxLocation)
+	}
+	for i := oldBlockCount; i < len(c.blocks); i++ {
+		c.indexBlockTxs(c.blocks[i])
+	}
 	c.mp = dry.mp
 	c.evPool = dry.evPool
 	c.LastDroppedTxs = dry.LastDroppedTxs
@@ -1270,6 +1292,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 
 	c.blocks = append(c.blocks, blk)
+	if c.txIndex != nil {
+		c.indexBlockTxs(blk)
+	}
 	c.LastDroppedTxs = nil
 	if c.MempoolCount() > 0 {
 		includedIDs := make(map[ncrypto.Hash]struct{}, len(blk.Txs))

@@ -280,6 +280,7 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	}
 	defer dynNode.Close()
 	dynNode.Chain.EnableBFT(bootVS)
+	dynNode.PublishSnapshot()
 	dynSrv := httptest.NewServer(dynNode.Handler())
 	defer dynSrv.Close()
 

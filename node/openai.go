@@ -16,8 +16,7 @@ import (
 // handleOpenAIModels serves GET /v1/models so any OpenAI-compatible SDK, IDE,
 // or autonomous AI Agent can discover the live evolving Noegesis baseline.
 func (n *DevnetNode) handleOpenAIModels(w http.ResponseWriter, _ *http.Request) {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
+	snap := n.loadSnapshot()
 
 	type modelObj struct {
 		ID      string `json:"id"`
@@ -26,14 +25,14 @@ func (n *DevnetNode) handleOpenAIModels(w http.ResponseWriter, _ *http.Request) 
 		OwnedBy string `json:"owned_by"`
 	}
 
-	models := make([]modelObj, 0, len(n.Lineage)+1)
+	models := make([]modelObj, 0, len(snap.Lineage)+1)
 	models = append(models, modelObj{
 		ID:      "noegesis-latest",
 		Object:  "model",
 		Created: n.BaseTime,
 		OwnedBy: "noegesis-open-ratchet",
 	})
-	for _, g := range n.Lineage {
+	for _, g := range snap.Lineage {
 		models = append(models, modelObj{
 			ID:      fmt.Sprintf("noegesis-gen%d", g.Generation),
 			Object:  "model",
@@ -87,25 +86,24 @@ func (n *DevnetNode) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.
 		req.MaxTokens = 256
 	}
 
-	n.mu.RLock()
-	genIdx := len(n.Lineage) - 1
+	snap := n.loadSnapshot()
+	genIdx := len(snap.Lineage) - 1
 	if strings.HasPrefix(req.Model, "noegesis-gen") {
-		if parsed, err := strconv.Atoi(strings.TrimPrefix(req.Model, "noegesis-gen")); err == nil && parsed >= 0 && parsed < len(n.Lineage) {
+		if parsed, err := strconv.Atoi(strings.TrimPrefix(req.Model, "noegesis-gen")); err == nil && parsed >= 0 && parsed < len(snap.Lineage) {
 			genIdx = parsed
 		}
 	} else if req.Model != "" && req.Model != "noegesis-latest" {
-		for i, g := range n.Lineage {
+		for i, g := range snap.Lineage {
 			if g.Name == req.Model {
 				genIdx = i
 				break
 			}
 		}
 	}
-	gen := n.Lineage[genIdx]
-	limits := n.Chain.Policy().Tier
+	gen := snap.Lineage[genIdx]
+	limits := snap.TierLimits
 	peers := n.PeerCount()
 	netMode := n.Network.Mode
-	n.mu.RUnlock()
 
 	if gen.Generation == 0 {
 		msg := fmt.Sprintf(
@@ -195,14 +193,13 @@ func (n *DevnetNode) handleBrainInfer(w http.ResponseWriter, r *http.Request) {
 		req.MaxTokens = 160
 	}
 
-	n.mu.RLock()
-	genIdx := len(n.Lineage) - 1
-	if req.Generation != nil && *req.Generation >= 0 && *req.Generation < len(n.Lineage) {
+	snap := n.loadSnapshot()
+	genIdx := len(snap.Lineage) - 1
+	if req.Generation != nil && *req.Generation >= 0 && *req.Generation < len(snap.Lineage) {
 		genIdx = *req.Generation
 	}
-	gen := n.Lineage[genIdx]
-	limits := n.Chain.Policy().Tier
-	n.mu.RUnlock()
+	gen := snap.Lineage[genIdx]
+	limits := snap.TierLimits
 
 	promptBytes := []byte(req.Prompt)
 	toks := make([]uint32, len(promptBytes))

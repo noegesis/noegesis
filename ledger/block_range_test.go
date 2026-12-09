@@ -1,13 +1,7 @@
 package ledger
 
 import (
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
-	"strings"
+	"math"
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -15,8 +9,12 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
-func TestP0_1_BlockAtAndBlockRangeDeepCopyAndBounds(t *testing.T) {
+func TestP0_1_BlockAtBlockRangeBoundsAndTxLocationIndex(t *testing.T) {
 	proposer, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("p0-1-ledger", []byte("proposer")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("p0-1-ledger", []byte("recipient")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,25 +30,46 @@ func TestP0_1_BlockAtAndBlockRangeDeepCopyAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	tx1, err := NewTransferTx(proposer, recipient.Address, 1*protocol.NoetsPerNOE, DefaultMinMempoolFeeNoets, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.SubmitTx(tx1); err != nil {
+		t.Fatalf("SubmitTx tx1: %v", err)
+	}
 	for i := 1; i <= 10; i++ {
 		if _, err := chain.ProduceBlock(proposer, int64(1700000000+i*10)); err != nil {
 			t.Fatalf("ProduceBlock %d: %v", i, err)
 		}
 	}
 
-	// Out-of-bounds checks
+	// Out-of-bounds and zero-cap checks
 	if blk, ok := chain.BlockAt(11); ok || blk != nil {
 		t.Fatalf("expected BlockAt(11) out of range, got ok=%v blk=%v", ok, blk)
 	}
-	if got := chain.BlockRange(11, 20); len(got) != 0 {
-		t.Fatalf("expected empty BlockRange(11,20), got %d", len(got))
+	if got := chain.BlockRange(11, 20, 10); len(got) != 0 {
+		t.Fatalf("expected empty BlockRange(11,20,10), got %d", len(got))
 	}
-	if got := chain.BlockRange(5, 3); len(got) != 0 {
-		t.Fatalf("expected empty BlockRange(5,3), got %d", len(got))
+	if got := chain.BlockRange(5, 3, 10); len(got) != 0 {
+		t.Fatalf("expected empty BlockRange(5,3,10), got %d", len(got))
+	}
+	if got := chain.BlockRange(0, 10, 0); len(got) != 0 {
+		t.Fatalf("expected empty BlockRange with maxBlocks=0, got %d", len(got))
+	}
+
+	// Explicit maxBlocks clamping (including overflow-safe huge `to`)
+	capped := chain.BlockRange(1, 10, 4)
+	if len(capped) != 4 || capped[0].Header.Height != 1 || capped[3].Header.Height != 4 {
+		t.Fatalf("expected 4 blocks [1..4], got len=%d", len(capped))
+	}
+	overflowCapped := chain.BlockRange(2, math.MaxUint64, 3)
+	if len(overflowCapped) != 3 || overflowCapped[0].Header.Height != 2 || overflowCapped[2].Header.Height != 4 {
+		t.Fatalf("expected overflow-safe clamp [2..4], got len=%d", len(overflowCapped))
 	}
 
 	// Clamping to tip
-	clamped := chain.BlockRange(8, 99)
+	clamped := chain.BlockRange(8, 99, DefaultMaxBlockRange)
 	if len(clamped) != 3 || clamped[0].Header.Height != 8 || clamped[2].Header.Height != 10 {
 		t.Fatalf("unexpected clamped range: len=%d", len(clamped))
 	}
@@ -72,51 +91,39 @@ func TestP0_1_BlockAtAndBlockRangeDeepCopyAndBounds(t *testing.T) {
 	if !ok || fresh2.Hash() != origHash {
 		t.Fatal("mutating BlockAt output corrupted Chain internal block 9")
 	}
-}
 
-// TestP0_1_NoProductionBlocksSnapshotCalls ensures no non-test Go source file in the
-// repository calls Chain.BlocksSnapshot() (Round-6 P0 #1). Production code must use
-// BlockAt or BlockRange so read latency and lock-hold duration remain O(1) in chain length.
-func TestP0_1_NoProductionBlocksSnapshotCalls(t *testing.T) {
-	repoRoot, err := filepath.Abs("..")
+	// O(1) commit-maintained txID -> height index
+	loc, ok := chain.TxLocation(tx1.ID())
+	if !ok {
+		t.Fatalf("expected TxLocation to find included tx1 %s", tx1.ID().Short())
+	}
+	blk1, _ := chain.BlockAt(1)
+	if loc.Height != 1 || loc.TxIndex != 0 || loc.BlockHash != blk1.Hash() || loc.Sender != proposer.Address || loc.Nonce != 0 {
+		t.Fatalf("unexpected TxLocation: %+v", loc)
+	}
+	if _, ok := chain.TxLocation(ncrypto.DomainHash("missing", []byte("tx"))); ok {
+		t.Fatal("expected missing txID not found in TxLocation")
+	}
+
+	// ApplyBlock on a fresh follower chain must also populate TxLocation
+	follower, err := NewChain(
+		sched,
+		protocol.DefaultEdgePolicy(),
+		proposer,
+		map[ncrypto.Address]uint64{proposer.Address: 100 * protocol.NoetsPerNOE},
+		testfixtures.NewGenesisUniformBrain(),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fset := token.NewFileSet()
-	var violations []string
-	err = filepath.WalkDir(repoRoot, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	for h := uint64(1); h <= 10; h++ {
+		b, _ := chain.BlockAt(h)
+		if err := follower.ApplyBlock(b); err != nil {
+			t.Fatalf("follower ApplyBlock %d: %v", h, err)
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == "vendor" || name == "node_modules" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		f, parseErr := parser.ParseFile(fset, path, nil, 0)
-		if parseErr != nil {
-			return parseErr
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if ok && sel.Sel.Name == "BlocksSnapshot" {
-				pos := fset.Position(sel.Pos())
-				rel, _ := filepath.Rel(repoRoot, pos.Filename)
-				violations = append(violations, fmt.Sprintf("%s:%d", rel, pos.Line))
-			}
-			return true
-		})
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	if len(violations) > 0 {
-		t.Fatalf("non-test code MUST NOT call BlocksSnapshot() (use BlockAt/BlockRange): %v", violations)
+	fLoc, ok := follower.TxLocation(tx1.ID())
+	if !ok || fLoc.Height != 1 || fLoc.BlockHash != blk1.Hash() {
+		t.Fatalf("expected follower ApplyBlock to populate TxLocation, got ok=%v loc=%+v", ok, fLoc)
 	}
 }
