@@ -178,6 +178,7 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer conn.Close()
 	if err := completeClientHello(conn, "byzantine-bft-attacker"); err != nil {
 		t.Fatalf("attacker hello: %v", err)
 	}
@@ -203,7 +204,6 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 		ProposerPubKey: outsiderKP.PublicKeyBytes(),
 		ProposerSig:    badPropSig,
 	})
-	_ = conn.Close()
 
 	waitExamCond(t, 2*time.Second, func() bool {
 		return target.RejectedVotes() >= 1 && target.RejectedProposals() >= 1
@@ -367,6 +367,7 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer conn.Close()
 	if err := completeClientHello(conn, "byzantine-vc-attacker"); err != nil {
 		t.Fatalf("attacker hello: %v", err)
 	}
@@ -378,7 +379,6 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 		BlockHash: ncrypto.Hash{},
 		Vote:      badPV,
 	})
-	_ = conn.Close()
 	waitExamCond(t, 2*time.Second, func() bool {
 		return observer.RejectedVotes() >= 1
 	}, "honest peer rejected forged outsider MsgPrevote")

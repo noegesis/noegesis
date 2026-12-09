@@ -121,6 +121,7 @@ func TestP2PExamBundleGossipFetchAndByzantineDefense(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer conn.Close()
 	if err := completeClientHello(conn, "byzantine-exam-attacker"); err != nil {
 		t.Fatalf("attacker hello: %v", err)
 	}
@@ -140,7 +141,6 @@ func TestP2PExamBundleGossipFetchAndByzantineDefense(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = writeFrame(conn, MsgExamBundle, ExamBundleMsg{Bundle: wbEquiv})
-	_ = conn.Close()
 
 	waitExamCond(t, 2*time.Second, func() bool {
 		return nodeB.RejectedExamBundles() >= 3
