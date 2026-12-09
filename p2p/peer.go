@@ -183,27 +183,28 @@ type peerVoteKey struct {
 }
 
 type peerConn struct {
-	conn          net.Conn
-	wmu           sync.Mutex
-	inbound       bool
-	remoteIP      string
-	helloSeen     bool
-	remoteID      string
-	remoteNetID   string
-	remoteProto   uint32
-	remoteMin     uint32
-	remoteClient  string
-	remoteListen  string
-	remoteHeight  uint64
-	score         int
-	gbTokensMilli int64
-	gbLastRefill  time.Time
-	txTokensMilli int64
-	txLastRefill  time.Time
-	writeTimeout  time.Duration
-	voteMu        sync.Mutex
-	voteHeight    uint64
-	knownVotes    map[peerVoteKey]struct{}
+	conn            net.Conn
+	wmu             sync.Mutex
+	inbound         bool
+	remoteIP        string
+	helloSeen       bool
+	helloSentHeight uint64
+	remoteID        string
+	remoteNetID     string
+	remoteProto     uint32
+	remoteMin       uint32
+	remoteClient    string
+	remoteListen    string
+	remoteHeight    uint64
+	score           int
+	gbTokensMilli   int64
+	gbLastRefill    time.Time
+	txTokensMilli   int64
+	txLastRefill    time.Time
+	writeTimeout    time.Duration
+	voteMu          sync.Mutex
+	voteHeight      uint64
+	knownVotes      map[peerVoteKey]struct{}
 }
 
 func voteKeyFromMsg(vm BFTVoteMsg) peerVoteKey {
@@ -1089,8 +1090,14 @@ func (p *PeerNode) connectReserved(remoteAddr string, timeout time.Duration) err
 	if err != nil {
 		return fmt.Errorf("p2p: dial %s: %w", remoteAddr, err)
 	}
-	if !p.attachConn(conn, remoteAddr, false) {
+	attached, dup := p.attachConnStatus(conn, remoteAddr, false)
+	if !attached {
 		_ = conn.Close()
+		if dup {
+			// Another connection (e.g. PEX auto-dial or inbound mutual dial) already
+			// connected to this peer while DialTimeout was in flight; treat Connect as idempotent.
+			return nil
+		}
 		return fmt.Errorf("p2p: connection to %s rejected by local peer limits", remoteAddr)
 	}
 	return nil
@@ -1284,6 +1291,11 @@ func (p *PeerNode) acceptLoop() {
 }
 
 func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string, inbound bool) bool {
+	attached, _ := p.attachConnStatus(conn, dialedAddr, inbound)
+	return attached
+}
+
+func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bool) (attached bool, duplicate bool) {
 	ip := remoteIPFromConn(conn)
 	pc := &peerConn{
 		conn:         conn,
@@ -1301,7 +1313,7 @@ func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string, inbound bool) bo
 			if now.Before(until) {
 				p.rejectedPeers++
 				p.peersMu.Unlock()
-				return false
+				return false, false
 			}
 			delete(p.bannedIPs, ip)
 		}
@@ -1326,12 +1338,12 @@ func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string, inbound bool) bo
 		if inCount >= maxIn || (ip != "" && ipCount >= maxPerIP) {
 			p.rejectedPeers++
 			p.peersMu.Unlock()
-			return false
+			return false, false
 		}
 	} else if pc.remoteListen != "" && p.isConnectedToLocked(pc.remoteListen) {
 		// Another connection to this listen address completed while dialing.
 		p.peersMu.Unlock()
-		return false
+		return false, true
 	}
 	p.peers[pc] = struct{}{}
 	if pc.remoteListen != "" && len(p.knownAddrs) < MaxKnownPeers {
@@ -1358,11 +1370,12 @@ func (p *PeerNode) attachConn(conn net.Conn, dialedAddr string, inbound bool) bo
 		Height:          p.Chain.Height(),
 	}
 	p.chainMu.RUnlock()
+	pc.helloSentHeight = hello.Height
 	_ = pc.send(MsgHello, hello)
 
 	p.wg.Add(1)
 	go p.readLoop(pc)
-	return true
+	return true, false
 }
 
 func (p *PeerNode) readLoop(pc *peerConn) {
@@ -1530,6 +1543,30 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			} else {
 				// Proactively sync any cached Layer 1 exam bundles from equal-height peers
 				_ = pc.send(MsgGetExamBundle, GetExamBundleMsg{Epoch: 0})
+			}
+			// Close the handshake-vs-BroadcastBlock race window: if local blocks were
+			// committed AFTER we sent our initial Hello(helloSentHeight) and BEFORE we
+			// set pc.helloSeen=true (so BroadcastBlock skipped pc while handshake was
+			// still in flight), push those missed blocks now.
+			p.chainMu.RLock()
+			curHeight := p.Chain.Height()
+			startH := pc.helloSentHeight
+			if h.Height > startH {
+				startH = h.Height
+			}
+			var missedBlocks []*ledger.Block
+			if curHeight > startH {
+				endH := curHeight
+				if maxEnd := startH + MaxBlocksPerResponse; endH > maxEnd {
+					endH = maxEnd
+				}
+				missedBlocks = p.Chain.BlockRange(startH+1, endH, MaxBlocksPerResponse)
+			}
+			p.chainMu.RUnlock()
+			for _, blk := range missedBlocks {
+				if err := pc.send(MsgBlock, blk); err != nil {
+					break
+				}
 			}
 
 		case MsgGetBlocks:
