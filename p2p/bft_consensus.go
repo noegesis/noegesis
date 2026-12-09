@@ -161,15 +161,24 @@ type bftState struct {
 	precommitTimer *time.Timer
 
 	// Per-height message logs
-	proposalsByHR map[hrKey]*storedProposal
-	blocksByHash  map[ncrypto.Hash]*ledger.Block
-	prevotes      map[hrKey]map[ncrypto.Address]BFTVoteMsg
-	precommits    map[hrKey]map[ncrypto.Address]BFTVoteMsg
-	roundSenders  map[hrKey]map[ncrypto.Address]bool
-	commitWaiters map[uint64][]chan *ledger.Block
+	proposalsByHR         map[hrKey]*storedProposal
+	blocksByHash          map[ncrypto.Hash]*ledger.Block
+	prevotes              map[hrKey]map[ncrypto.Address]BFTVoteMsg
+	precommits            map[hrKey]map[ncrypto.Address]BFTVoteMsg
+	roundSenders          map[hrKey]map[ncrypto.Address]bool
+	commitWaiters         map[uint64][]chan *ledger.Block
+	reportedEquivocations map[equivocationReportKey]struct{}
 
-	rejectedProposals int
-	rejectedVotes     int
+	rejectedProposals     int
+	rejectedVotes         int
+	detectedEquivocations int
+}
+
+type equivocationReportKey struct {
+	Height   uint64
+	Round    uint32
+	VoteType ledger.VoteType
+	Offender ncrypto.Address
 }
 
 func newBFTState() bftState {
@@ -186,7 +195,103 @@ func newBFTState() bftState {
 		precommits:                make(map[hrKey]map[ncrypto.Address]BFTVoteMsg),
 		roundSenders:              make(map[hrKey]map[ncrypto.Address]bool),
 		commitWaiters:             make(map[uint64][]chan *ledger.Block),
+		reportedEquivocations:     make(map[equivocationReportKey]struct{}),
 	}
+}
+
+// DetectedEquivocations returns the number of distinct BFT vote equivocations
+// observed by this node's consensus engine.
+func (p *PeerNode) DetectedEquivocations() int {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	return p.bft.detectedEquivocations
+}
+
+func validatorPubKeyFromSet(vs *ledger.ValidatorSet, addr ncrypto.Address) []byte {
+	if vs == nil {
+		return nil
+	}
+	for _, v := range vs.Validators {
+		if v.Address == addr {
+			return append([]byte(nil), v.PubKey...)
+		}
+	}
+	return nil
+}
+
+func (p *PeerNode) recordEquivocationLocked(vs *ledger.ValidatorSet, genesisHash ncrypto.Hash, existing, incoming BFTVoteMsg) *ledger.EquivocationEvidence {
+	if existing.BlockHash == incoming.BlockHash {
+		return nil
+	}
+	if existing.Height != incoming.Height || existing.Round != incoming.Round || existing.VoteType != incoming.VoteType {
+		return nil
+	}
+	offender := incoming.Vote.ValidatorAddr
+	if existing.Vote.ValidatorAddr != offender {
+		return nil
+	}
+	rk := equivocationReportKey{
+		Height:   incoming.Height,
+		Round:    incoming.Round,
+		VoteType: incoming.VoteType,
+		Offender: offender,
+	}
+	if p.bft.reportedEquivocations == nil {
+		p.bft.reportedEquivocations = make(map[equivocationReportKey]struct{})
+	}
+	if _, dup := p.bft.reportedEquivocations[rk]; dup {
+		return nil
+	}
+	pub := validatorPubKeyFromSet(vs, offender)
+	if len(pub) == 0 {
+		return nil
+	}
+	p.bft.reportedEquivocations[rk] = struct{}{}
+	p.bft.detectedEquivocations++
+	return &ledger.EquivocationEvidence{
+		GenesisHash:    genesisHash,
+		Height:         incoming.Height,
+		Round:          incoming.Round,
+		VoteType:       incoming.VoteType,
+		OffenderPubKey: pub,
+		BlockHashA:     existing.BlockHash,
+		VoteA:          existing.Vote,
+		BlockHashB:     incoming.BlockHash,
+		VoteB:          incoming.Vote,
+	}
+}
+
+func (p *PeerNode) submitAndBroadcastEquivocation(ev *ledger.EquivocationEvidence) {
+	if ev == nil {
+		return
+	}
+	p.bftMu.Lock()
+	reporter := p.bft.validatorKey
+	p.bftMu.Unlock()
+	if reporter == nil || reporter.Address == ev.VoteA.ValidatorAddr {
+		return
+	}
+
+	p.chainMu.Lock()
+	nonce := p.Chain.NextNonce(reporter.Address)
+	// Account for any already-pending txs from the reporter in the mempool.
+	for _, mtx := range p.Chain.MempoolSnapshot() {
+		if mtx.Sender == reporter.Address && mtx.Nonce >= nonce {
+			nonce = mtx.Nonce + 1
+		}
+	}
+	tx, err := ledger.NewEquivocationEvidenceTx(reporter, ev, 0, nonce)
+	if err != nil {
+		p.chainMu.Unlock()
+		return
+	}
+	if err := p.Chain.SubmitTx(tx); err != nil {
+		p.chainMu.Unlock()
+		return
+	}
+	p.chainMu.Unlock()
+
+	p.BroadcastTx(tx, nil)
 }
 
 func (p *PeerNode) stopBFTTimersLocked() {
@@ -1277,6 +1382,7 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	var commitBlk *ledger.Block
 	var commitQC *ledger.QuorumCertificate
 	var gossipProp bool
+	var polEquivocations []*ledger.EquivocationEvidence
 
 	p.bftMu.Lock()
 	p.resetHeightLocked(pm.Height)
@@ -1287,13 +1393,18 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 			p.bft.prevotes[polKey] = make(map[ncrypto.Address]BFTVoteMsg, len(verifiedPOL))
 		}
 		for _, cv := range verifiedPOL {
-			if _, exists := p.bft.prevotes[polKey][cv.ValidatorAddr]; !exists {
-				p.bft.prevotes[polKey][cv.ValidatorAddr] = BFTVoteMsg{
-					Height:    pm.Height,
-					Round:     uint32(pm.ValidRound),
-					VoteType:  ledger.VoteTypePrevote,
-					BlockHash: blkHash,
-					Vote:      cv,
+			incoming := BFTVoteMsg{
+				Height:    pm.Height,
+				Round:     uint32(pm.ValidRound),
+				VoteType:  ledger.VoteTypePrevote,
+				BlockHash: blkHash,
+				Vote:      cv,
+			}
+			if existing, exists := p.bft.prevotes[polKey][cv.ValidatorAddr]; !exists {
+				p.bft.prevotes[polKey][cv.ValidatorAddr] = incoming
+			} else if existing.BlockHash != blkHash {
+				if ev := p.recordEquivocationLocked(vs, genesisHash, existing, incoming); ev != nil {
+					polEquivocations = append(polEquivocations, ev)
 				}
 			}
 		}
@@ -1321,6 +1432,9 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 
 	if gossipProp {
 		p.BroadcastProposalMsg(pm, pc)
+	}
+	for _, ev := range polEquivocations {
+		p.submitAndBroadcastEquivocation(ev)
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
@@ -1381,6 +1495,7 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) {
 	var outbound []outboundBFTMsg
 	var commitBlk *ledger.Block
 	var commitQC *ledger.QuorumCertificate
+	var equivocation *ledger.EquivocationEvidence
 
 	key := hrKey{Height: vm.Height, Round: vm.Round}
 	p.bftMu.Lock()
@@ -1394,14 +1509,19 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) {
 	if targetMap[key] == nil {
 		targetMap[key] = make(map[ncrypto.Address]BFTVoteMsg)
 	}
-	if _, exists := targetMap[key][vm.Vote.ValidatorAddr]; !exists {
+	if existing, exists := targetMap[key][vm.Vote.ValidatorAddr]; !exists {
 		targetMap[key][vm.Vote.ValidatorAddr] = vm
 		isNew = true
+	} else if existing.BlockHash != vm.BlockHash {
+		equivocation = p.recordEquivocationLocked(vs, genesisHash, existing, vm)
 	}
 	p.recordRoundSenderLocked(vm.Height, vm.Round, vm.Vote.ValidatorAddr)
 	outbound, commitBlk, commitQC, _ = p.advanceBFTStateLocked(vs, genesisHash)
 	p.bftMu.Unlock()
 
+	if equivocation != nil {
+		p.submitAndBroadcastEquivocation(equivocation)
+	}
 	if isNew {
 		p.BroadcastBFTVote(msgType, vm, pc)
 	}

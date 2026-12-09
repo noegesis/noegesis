@@ -1145,8 +1145,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.peersMu.Unlock()
 				return
 			}
-			// Enforce local MinPeerVersion if peer explicitly advertises an older version
-			if h.ProtocolVersion > 0 && h.ProtocolVersion < myMinVer {
+			// Enforce local MinPeerVersion unconditionally (rejects legacy/v7 and zero versions).
+			if h.ProtocolVersion < myMinVer {
 				p.peersMu.Lock()
 				p.rejectedPeers++
 				if pc.remoteListen != "" {

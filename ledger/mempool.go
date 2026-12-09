@@ -120,7 +120,7 @@ func (c *Chain) isZeroFeeExempt(tx *Tx) bool {
 	if tx == nil {
 		return false
 	}
-	if tx.Type == TxBootstrapCommit {
+	if tx.Type == TxBootstrapCommit || tx.Type == TxEquivocationEvidence {
 		return true
 	}
 	if tx.Type == TxReveal && c.activeEpoch != nil {

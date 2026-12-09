@@ -31,8 +31,9 @@ const (
 	// Wire v8 upgrades BFT from single-phase v7 to Tendermint Algorithm 1 with POL
 	// (MsgProposal+POLPrevotes, MsgPrevote, MsgPrecommit) and CometBFT PBTS.
 	CurrentProtocolVersion uint32 = 8
-	// DefaultMinPeerVersion is the minimum compatible peer protocol version.
-	DefaultMinPeerVersion uint32 = 1
+	// DefaultMinPeerVersion enforces a hard pre-genesis Wire v8 cutover (v7 peers
+	// are unconditionally rejected at handshake with no coexistence window).
+	DefaultMinPeerVersion uint32 = 8
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
 	DefaultNetworkID = "noegesis-devnet-1"
 
