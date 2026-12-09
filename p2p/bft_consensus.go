@@ -1398,8 +1398,8 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		_, hCommit, hExam, _, _ := p.Chain.Schedule().Bounds(curEp)
 		curTipHash := p.Chain.Tip().Hash()
 		var hCommitTs int64
-		if int(hCommit) < p.Chain.BlockCount() {
-			hCommitTs = p.Chain.BlocksSnapshot()[hCommit].Header.TimestampUnix
+		if b, ok := p.Chain.BlockAt(hCommit); ok {
+			hCommitTs = b.Header.TimestampUnix
 		}
 		builder := p.BuildExamPayload
 		p.chainMu.RUnlock()
@@ -1505,8 +1505,7 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 
 	// Check if height already committed concurrently
 	p.chainMu.RLock()
-	if int(nextH) < p.Chain.BlockCount() {
-		blk := p.Chain.BlocksSnapshot()[nextH]
+	if blk, ok := p.Chain.BlockAt(nextH); ok {
 		p.chainMu.RUnlock()
 		return blk, nil
 	}

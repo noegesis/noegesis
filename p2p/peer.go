@@ -463,8 +463,14 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		mu = &sync.RWMutex{}
 	}
 	seen := newBoundedHashSet(DefaultMaxSeenBlocks)
-	for _, b := range chain.BlocksSnapshot() {
-		seen.Add(b.Hash())
+	if cnt := chain.BlockCount(); cnt > 0 {
+		from := uint64(0)
+		if cnt > DefaultMaxSeenBlocks {
+			from = uint64(cnt - DefaultMaxSeenBlocks)
+		}
+		for _, b := range chain.BlockRange(from, uint64(cnt-1)) {
+			seen.Add(b.Hash())
+		}
 	}
 	return &PeerNode{
 		ID:                id,
@@ -1009,8 +1015,8 @@ func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix 
 	_, hCommit, hExam, _, _ := p.Chain.Schedule().Bounds(curEp)
 	tipHash := p.Chain.Tip().Hash()
 	var hCommitTs int64
-	if int(hCommit) < p.Chain.BlockCount() {
-		hCommitTs = p.Chain.BlocksSnapshot()[hCommit].Header.TimestampUnix
+	if b, ok := p.Chain.BlockAt(hCommit); ok {
+		hCommitTs = b.Header.TimestampUnix
 	}
 	builder := p.BuildExamPayload
 	p.chainMu.RUnlock()
@@ -1426,18 +1432,17 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
 				endH = maxEnd
 			}
-			toSend := make([]*ledger.Block, 0, endH-req.FromHeight+1)
+			toSend := p.Chain.BlockRange(req.FromHeight, endH)
+			p.chainMu.RUnlock()
+
 			epochSet := make(map[uint64]struct{})
 			var reqEpochs []uint64
-			for h := req.FromHeight; h <= endH; h++ {
-				blk := p.Chain.BlocksSnapshot()[h]
-				toSend = append(toSend, blk)
+			for _, blk := range toSend {
 				if _, seenEp := epochSet[blk.Header.Epoch]; !seenEp {
 					epochSet[blk.Header.Epoch] = struct{}{}
 					reqEpochs = append(reqEpochs, blk.Header.Epoch)
 				}
 			}
-			p.chainMu.RUnlock()
 
 			sort.Slice(reqEpochs, func(i, j int) bool { return reqEpochs[i] < reqEpochs[j] })
 			sentBundles := 0

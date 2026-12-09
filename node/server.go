@@ -734,11 +734,9 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		winnerAddr             ncrypto.Address
 		hasWinnerAddr          bool
 	)
-	blocks := n.Chain.BlocksSnapshot()
 	if gen.Epoch > 0 {
-		_, _, _, _, hFinal := n.Chain.Schedule().Bounds(gen.Epoch)
-		if int(hFinal) < len(blocks) {
-			fBlk := blocks[hFinal]
+		hStart, _, _, _, hFinal := n.Chain.Schedule().Bounds(gen.Epoch)
+		if fBlk, ok := n.Chain.BlockAt(hFinal); ok {
 			finalizedBlockHeight = fBlk.Header.Height
 			finalizedBlockHash = fBlk.Hash().Hex()
 			finalizedHeaderHex = hex.EncodeToString(fBlk.Header.Encode())
@@ -752,8 +750,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			if fBlk.QC != nil {
 				chainSteps := make([]valSetChainStepDTO, 0, hFinal)
 				completeQCs := true
-				for h := uint64(1); h <= hFinal; h++ {
-					b := blocks[h]
+				for _, b := range n.Chain.BlockRange(1, hFinal) {
 					if b.QC == nil {
 						completeQCs = false
 						break
@@ -780,8 +777,9 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 				}
 			}
 		}
+		epochBlocks := n.Chain.BlockRange(hStart, hFinal)
 		// Locate the exact winning TxReveal matching gen.ArchHash and gen.WeightRoot in gen.Epoch.
-		for _, blk := range blocks {
+		for _, blk := range epochBlocks {
 			if blk.Header.Epoch != gen.Epoch {
 				continue
 			}
@@ -809,7 +807,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		}
 		// Locate the matching pre-cutoff TxCommit / TxBootstrapCommit by winnerAddr in gen.Epoch.
 		if hasWinnerAddr {
-			for _, blk := range blocks {
+			for _, blk := range epochBlocks {
 				if blk.Header.Epoch != gen.Epoch {
 					continue
 				}
@@ -840,8 +838,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			}
 			examBase64 = base64.StdEncoding.EncodeToString(raw)
 		}
-	} else {
-		g0 := blocks[0]
+	} else if g0, ok := n.Chain.BlockAt(0); ok {
 		finalizedBlockHeight = 0
 		finalizedBlockHash = g0.Hash().Hex()
 		finalizedHeaderHex = hex.EncodeToString(g0.Header.Encode())
@@ -1051,13 +1048,17 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	blocks := n.Chain.BlocksSnapshot()
-	start := 0
-	if len(blocks) > 15 {
-		start = len(blocks) - 15
+	cnt := n.Chain.BlockCount()
+	var blocks []*ledger.Block
+	if cnt > 0 {
+		start := uint64(0)
+		if cnt > 15 {
+			start = uint64(cnt - 15)
+		}
+		blocks = n.Chain.BlockRange(start, uint64(cnt-1))
 	}
-	out := make([]BlockDTO, 0, len(blocks)-start)
-	for i := len(blocks) - 1; i >= start; i-- {
+	out := make([]BlockDTO, 0, len(blocks))
+	for i := len(blocks) - 1; i >= 0; i-- {
 		b := blocks[i]
 		var examRootShort string
 		if !b.Header.ExamRoot.IsZero() {
@@ -1146,7 +1147,10 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for i := n.Chain.BlockCount() - 1; i >= 0; i-- {
-			blk := n.Chain.BlocksSnapshot()[i]
+			blk, ok := n.Chain.BlockAt(uint64(i))
+			if !ok {
+				continue
+			}
 			for _, tx := range blk.Txs {
 				if tx.ID() == txID {
 					writeJSON(w, http.StatusOK, TxStatusRecord{
