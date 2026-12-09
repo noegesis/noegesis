@@ -95,8 +95,19 @@ type rejectedTxItem struct {
 	atHeight uint64 // ^uint64(0) for permanent objective invalidity, else chain height
 }
 
+// DomainWireTxID is the domain-separation tag for Bitcoin-style wtxid keying
+// of the P2P mempool rejection cache over full wire MsgTx payload bytes
+// (covering SenderPubKey, Signature, and framing; SPEC-003 §4.5.6).
+const DomainWireTxID = "noegesis/v0/wtxid"
+
+func wireTxHash(payload []byte) ncrypto.Hash {
+	return ncrypto.DomainHash(DomainWireTxID, payload)
+}
+
 // rejectedTxLRU is a bounded O(1) LRU cache deduplicating recently rejected
-// MsgTx payloads so repeated spam does not re-run ML-DSA-65 verification.
+// MsgTx wire payloads (keyed by wtxid = DomainHash("noegesis/v0/wtxid", payload))
+// so repeated spam does not re-run gob decode or ML-DSA-65 verification.
+// Cache hits are silently dropped without penalizing honest relayers.
 // Objectively invalid txs are cached permanently (until LRU eviction); state-
 // raced txs expire automatically as soon as the chain height advances.
 type rejectedTxLRU struct {
@@ -1681,8 +1692,32 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if !pc.allowTx(time.Now(), p.TxBurst, p.TxRefillPerSec) {
 				continue
 			}
+			// Round-5 P0 #5 (Bitcoin wtxid semantics, SPEC-003 §4.5.6):
+			// Key rejectedTxLRU by the hash of the full wire payload bytes
+			// (covering SenderPubKey, Signature, and framing) before gob decode
+			// or ML-DSA-65 verify. Cache hits drop silently with ZERO penalty
+			// so pubkey-substitution poisoning cannot censor genuine txs or
+			// punish honest relayers.
+			wtxid := wireTxHash(payload)
+			p.chainMu.RLock()
+			curHCheck := p.Chain.Height()
+			p.chainMu.RUnlock()
+			p.seenTxMu.Lock()
+			wasRej := false
+			if p.rejectedTx != nil {
+				wasRej, _ = p.rejectedTx.IsRejected(wtxid, curHCheck)
+			}
+			p.seenTxMu.Unlock()
+			if wasRej {
+				continue
+			}
 			var tm TxMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&tm); err != nil || tm.Tx == nil {
+				p.seenTxMu.Lock()
+				if p.rejectedTx != nil {
+					p.rejectedTx.Add(wtxid, curHCheck, true)
+				}
+				p.seenTxMu.Unlock()
 				if p.penalizePeer(pc, 20) {
 					return
 				}
@@ -1690,33 +1725,23 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			tx, err := fromWireTx(tm.Tx)
 			if err != nil {
+				p.seenTxMu.Lock()
+				if p.rejectedTx != nil {
+					p.rejectedTx.Add(wtxid, curHCheck, true)
+				}
+				p.seenTxMu.Unlock()
 				if p.penalizePeer(pc, 20) {
 					return
 				}
 				continue
 			}
 			txID := tx.ID()
-			p.chainMu.RLock()
-			curHCheck := p.Chain.Height()
-			p.chainMu.RUnlock()
-			// P0 #4: Check read-only seenTx and rejectedTx LRU BEFORE invoking SubmitTx/ML-DSA verify;
+			// P0 #4: Check read-only seenTx BEFORE invoking SubmitTx/ML-DSA verify;
 			// ONLY mark seenTx AFTER SubmitTx succeeds so state-raced txs stay retryable on next height.
 			p.seenTxMu.Lock()
 			already := p.seenTx.Has(txID)
-			wasRej, wasObj := false, false
-			if !already && p.rejectedTx != nil {
-				wasRej, wasObj = p.rejectedTx.IsRejected(txID, curHCheck)
-			}
 			p.seenTxMu.Unlock()
 			if already {
-				continue
-			}
-			if wasRej {
-				if wasObj {
-					if p.penalizePeer(pc, 20) {
-						return
-					}
-				}
 				continue
 			}
 			p.chainMu.Lock()
@@ -1728,7 +1753,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				objInvalid := isObjectiveInvalidTxError(err)
 				p.seenTxMu.Lock()
 				if p.rejectedTx != nil {
-					p.rejectedTx.Add(txID, curH, objInvalid)
+					p.rejectedTx.Add(wtxid, curH, objInvalid)
 				}
 				p.seenTxMu.Unlock()
 				if cb := p.OnTxDropped; cb != nil {
@@ -1742,8 +1767,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 						Reason: err.Error(),
 					}})
 				}
-				// P0 #4: Penalize peer ONLY on objective cryptographic/structural invalidity,
-				// never on state/nonce/window/balance/fee/mempool-capacity races!
+				// P0 #4: Penalize peer ONLY on first-seen objective cryptographic/structural invalidity,
+				// never on state/nonce/window/balance/fee/mempool-capacity races or wtxid cache hits!
 				if objInvalid {
 					if p.penalizePeer(pc, 20) {
 						return

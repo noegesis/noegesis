@@ -111,17 +111,18 @@ func TestP0_4TxSeenOnlyAfterAdmissionAndHonestRaceNoBan(t *testing.T) {
 		return node.Chain.PendingMempoolCount() == 1
 	}, "previously raced bobTx admitted cleanly once sender funded")
 
-	// Objective invalidity: tampered ML-DSA signature MUST penalize and ban!
-	forgedTx, err := ledger.NewTransferTx(alice, charlie.Address, 1*protocol.NoetsPerNOE, 1_000, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forgedTx.Signature[0] ^= 0xFF
-	wForged, err := toWireTx(forgedTx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Objective invalidity: distinct tampered ML-DSA signatures MUST penalize and ban!
+	// (Re-sending identical cached wtxid bytes silently drops without penalty per P0 #5.)
 	for i := 0; i < 4; i++ {
+		forgedTx, err := ledger.NewTransferTx(alice, charlie.Address, 1*protocol.NoetsPerNOE, 1_000, uint64(1+i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		forgedTx.Signature[i] ^= 0xFF
+		wForged, err := toWireTx(forgedTx)
+		if err != nil {
+			t.Fatal(err)
+		}
 		_ = writeFrame(conn, MsgTx, TxMsg{Tx: wForged})
 	}
 	waitExamCond(t, 2*time.Second, func() bool {
@@ -373,16 +374,21 @@ func TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var bad1Buf bytes.Buffer
+	if err := gob.NewEncoder(&bad1Buf).Encode(TxMsg{Tx: wBad1}); err != nil {
+		t.Fatal(err)
+	}
+	bad1WTxID := wireTxHash(bad1Buf.Bytes())
 	if err := writeFrame(connBad, MsgTx, TxMsg{Tx: wBad1}); err != nil {
 		t.Fatal(err)
 	}
-	// Verify badTx1 is cached in rejectedTxLRU as permanent objective invalidity!
+	// Verify badTx1 is cached in rejectedTxLRU by wtxid as permanent objective invalidity!
 	waitExamCond(t, 2*time.Second, func() bool {
 		node2.seenTxMu.Lock()
 		defer node2.seenTxMu.Unlock()
-		rej, obj := node2.rejectedTx.IsRejected(badTx1.ID(), 999999)
+		rej, obj := node2.rejectedTx.IsRejected(bad1WTxID, 999999)
 		return rej && obj
-	}, "badTx1 cached permanently in rejectedTxLRU")
+	}, "badTx1 cached permanently in rejectedTxLRU by wtxid")
 
 	// Send a second distinct invalid-pubkey tx to cross BanThreshold=40 and ban the peer.
 	badTx2, err := ledger.NewTransferTx(alice, bob.Address, 1_000, ledger.DefaultMinMempoolFeeNoets, 11)
@@ -399,4 +405,156 @@ func TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty(t *testing.T) {
 	waitExamCond(t, 2*time.Second, func() bool {
 		return node2.BannedCount() >= 1
 	}, "peer sending ErrInvalidPublicKey txs gets penalized and banned")
+}
+
+// TestP0_5_WtxidRejectCacheBlocksPubkeyPoisoningAndProtectsHonestRelayer verifies
+// Round-5 Architect P0 #5 (Bitcoin wtxid rejection cache, SPEC-003 §4.5.6):
+//  1. Attacker clones a genuine signed transaction realTx and swaps ONLY
+//     SenderPubKey (producing poisonTx with identical tx.ID() but distinct wire
+//     bytes / wtxid). Attacker sends poisonTx -> rejected and cached by wtxid.
+//  2. Honest relayer #1 forwards the exact poisoned bytes 5 times -> hits
+//     rejectedTxLRU and is silently dropped with ZERO penalty (not disconnected
+//     or banned, even with BanThreshold = 20).
+//  3. Honest relayer #2 forwards the genuine realTx -> wtxid misses the cache,
+//     realTx is admitted to the mempool, and honest relayer #2 incurs ZERO penalty.
+func TestP0_5_WtxidRejectCacheBlocksPubkeyPoisoningAndProtectsHonestRelayer(t *testing.T) {
+	proposer := p2pSecKey(t, "p05-wtxid-prop")
+	alice := p2pSecKey(t, "p05-wtxid-alice")
+	bob := p2pSecKey(t, "p05-wtxid-bob")
+	mallory := p2pSecKey(t, "p05-wtxid-mallory")
+
+	ch, err := ledger.NewChain(
+		ledger.DefaultTestnetSchedule(),
+		protocol.DefaultEdgePolicy(),
+		proposer,
+		map[ncrypto.Address]uint64{
+			alice.Address: 100 * protocol.NoetsPerNOE,
+		},
+		testfixtures.NewGenesisUniformBrain(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target := NewPeerNode("p05-wtxid-target", ch)
+	target.BanThreshold = 40 // 2 objective penalties (20 each) ban a peer
+	if err := target.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+
+	// Build genuine tx and pubkey-swapped poison tx sharing the EXACT same tx.ID()!
+	realTx, err := ledger.NewTransferTx(alice, bob.Address, 5_000, ledger.DefaultMinMempoolFeeNoets, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poisonTx := *realTx
+	poisonTx.SenderPubKey = mallory.PublicKeyBytes() // swapped pubkey; Sender & Signature unchanged
+	if poisonTx.ID() != realTx.ID() {
+		t.Fatalf("expected poisonTx.ID() == realTx.ID() to reproduce pubkey-swap poisoning")
+	}
+
+	wReal, err := toWireTx(realTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wPoison, err := toWireTx(&poisonTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var realBuf, poisonBuf bytes.Buffer
+	if err := gob.NewEncoder(&realBuf).Encode(TxMsg{Tx: wReal}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gob.NewEncoder(&poisonBuf).Encode(TxMsg{Tx: wPoison}); err != nil {
+		t.Fatal(err)
+	}
+	realWTxID := wireTxHash(realBuf.Bytes())
+	poisonWTxID := wireTxHash(poisonBuf.Bytes())
+	if realWTxID == poisonWTxID {
+		t.Fatalf("expected distinct wtxid for realTx vs poisonTx")
+	}
+
+	// 1. Attacker sends poisonTx -> rejected and cached under poisonWTxID ONLY.
+	connAttacker, err := net.DialTimeout("tcp", target.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connAttacker.Close()
+	if err := completeClientHello(connAttacker, "p05-attacker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(connAttacker, MsgTx, TxMsg{Tx: wPoison}); err != nil {
+		t.Fatal(err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		target.seenTxMu.Lock()
+		defer target.seenTxMu.Unlock()
+		rej, obj := target.rejectedTx.IsRejected(poisonWTxID, 0)
+		return rej && obj
+	}, "poisonTx cached permanently by wtxid")
+
+	// 2. Honest relayer #1 forwards the exact poisoned bytes 5 times -> cache hit MUST drop
+	//    silently with ZERO penalty (not banned, stays connected)!
+	connHonest1, err := net.DialTimeout("tcp", target.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connHonest1.Close()
+	if err := completeClientHello(connHonest1, "p05-honest-relayer-1"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := writeFrame(connHonest1, MsgTx, TxMsg{Tx: wPoison}); err != nil {
+			t.Fatalf("honest relayer #1 write %d: %v", i, err)
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	if target.BannedCount() != 0 {
+		t.Fatalf("honest relayer hit cached wtxid and was wrongly banned: banned=%d", target.BannedCount())
+	}
+	target.peersMu.RLock()
+	var honest1Score int = -1
+	for pc := range target.peers {
+		if pc.remoteID == "p05-honest-relayer-1" {
+			honest1Score = pc.score
+		}
+	}
+	target.peersMu.RUnlock()
+	if honest1Score != 0 {
+		t.Fatalf("honest relayer #1 score = %d, want 0 on wtxid cache hit", honest1Score)
+	}
+
+	// 3. Honest relayer #2 forwards genuine realTx -> MUST NOT be censored by poisonTx!
+	connHonest2, err := net.DialTimeout("tcp", target.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connHonest2.Close()
+	if err := completeClientHello(connHonest2, "p05-honest-relayer-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(connHonest2, MsgTx, TxMsg{Tx: wReal}); err != nil {
+		t.Fatal(err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		target.chainMu.RLock()
+		defer target.chainMu.RUnlock()
+		return target.Chain.PendingMempoolCount() == 1
+	}, "genuine realTx admitted despite prior pubkey-substitution poisoning")
+
+	if target.BannedCount() != 0 {
+		t.Fatalf("unexpected ban after genuine tx relay: banned=%d", target.BannedCount())
+	}
+	target.peersMu.RLock()
+	var honest2Score int = -1
+	for pc := range target.peers {
+		if pc.remoteID == "p05-honest-relayer-2" {
+			honest2Score = pc.score
+		}
+	}
+	target.peersMu.RUnlock()
+	if honest2Score != 0 {
+		t.Fatalf("honest relayer #2 score = %d, want 0", honest2Score)
+	}
 }
