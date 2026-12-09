@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -24,7 +24,12 @@ var (
 	// ErrInsecureKeyFilePermissions is returned when a validator key file is
 	// readable/writable/executable by group or others (must be 0600 or 0400).
 	ErrInsecureKeyFilePermissions = errors.New("node: validator key file permissions too permissive (require 0600)")
+	// ErrInsecureKeyFileOwner is returned when a validator key file is not owned
+	// by the current process effective UID or is not a regular file (Round-5 #10).
+	ErrInsecureKeyFileOwner = errors.New("node: validator key file must be a regular file owned by current user")
 )
+
+const maxValidatorKeyFileBytes = 64 * 1024
 
 // ValidatorPubEntry is the public, secret-free JSON descriptor exchanged by
 // independent node operators to assemble a BFT committee file (-bft-committee).
@@ -71,21 +76,32 @@ func ValidatorKeyFromSeed(seedStr string) (*ncrypto.KeyPair, error) {
 }
 
 // ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from a 0600 (or 0400)
-// noegesis-wallet JSON file (master_seed_hex), a generic {"seed_hex":"..."} JSON
-// file, or a plain-text 64-char hex seed file (P1 #9).
+// regular file owned by the current effective UID. Opens the file first, runs
+// fstat on the open descriptor (eliminating stat-then-read TOCTOU races), and
+// reads strictly from that same descriptor (Round-5 #10).
 func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
-	st, err := os.Stat(path)
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("node: stat validator key %s: %w", path, err)
+		return nil, fmt.Errorf("node: open validator key %s: %w", path, err)
 	}
-	if runtime.GOOS != "windows" {
-		if perm := st.Mode().Perm(); perm&0o077 != 0 {
-			return nil, fmt.Errorf("%w: %s has mode %04o (run chmod 600 %s)", ErrInsecureKeyFilePermissions, path, perm, path)
-		}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("node: fstat validator key %s: %w", path, err)
 	}
-	raw, err := os.ReadFile(path)
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInsecureKeyFileOwner, path)
+	}
+	if err := checkKeyFileOwnershipAndPerms(st, path); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxValidatorKeyFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("node: read validator key %s: %w", path, err)
+	}
+	if len(raw) > maxValidatorKeyFileBytes {
+		return nil, fmt.Errorf("node: validator key %s exceeds %d-byte limit", path, maxValidatorKeyFileBytes)
 	}
 	return ValidatorKeyFromBytes(raw, path)
 }

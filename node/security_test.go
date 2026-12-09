@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -944,6 +945,61 @@ func TestP1_9_ValidatorSeedRejectsRawHexAndKeyFileRequires0600(t *testing.T) {
 	}
 	if kp, err := ValidatorKeyFromFile(securePath); err != nil || kp == nil {
 		t.Fatalf("ValidatorKeyFromFile(0600) failed: kp=%v err=%v", kp, err)
+	}
+
+	// Round-5 #10: fstat rejects non-regular files (directories) and mismatched owner UID.
+	if _, err := ValidatorKeyFromFile(dir); !errors.Is(err, ErrInsecureKeyFileOwner) {
+		t.Fatalf("ValidatorKeyFromFile(directory) = %v, want ErrInsecureKeyFileOwner", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := checkKeyFileUID(uint32(os.Geteuid())+1, os.Geteuid(), securePath); !errors.Is(err, ErrInsecureKeyFileOwner) {
+			t.Fatalf("checkKeyFileUID(mismatched) = %v, want ErrInsecureKeyFileOwner", err)
+		}
+		if err := checkKeyFileUID(uint32(os.Geteuid()), os.Geteuid(), securePath); err != nil {
+			t.Fatalf("checkKeyFileUID(matching) failed: %v", err)
+		}
+	}
+}
+
+// TestP1_10_SlowlorisBodyReadTimeoutTerminatesStalledPOST verifies Round-5 #10:
+// the node HTTP middleware sets a read deadline on POST request bodies so a
+// Slowloris attacker who sends headers and stalls mid-body is terminated promptly.
+func TestP1_10_SlowlorisBodyReadTimeoutTerminatesStalledPOST(t *testing.T) {
+	dn, err := NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+	dn.bodyReadTimeout = 250 * time.Millisecond
+
+	srv := httptest.NewServer(dn.Handler())
+	defer srv.Close()
+
+	hostAddr := strings.TrimPrefix(srv.URL, "http://")
+	conn, err := net.DialTimeout("tcp", hostAddr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	req := "POST /api/tx/submit HTTP/1.1\r\n" +
+		"Host: " + hostAddr + "\r\n" +
+		"Content-Type: application/json\r\n" +
+		"Content-Length: 2048\r\n" +
+		"\r\n{\"tx_base64\":\""
+	if _, err := conn.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 1024)
+	start := time.Now()
+	n, rerr := conn.Read(buf)
+	elapsed := time.Since(start)
+	if rerr != nil && elapsed >= 1800*time.Millisecond {
+		t.Fatalf("Slowloris POST body was not terminated by bodyReadTimeout (elapsed=%v, err=%v)", elapsed, rerr)
+	}
+	if n > 0 && !strings.Contains(string(buf[:n]), "400 Bad Request") {
+		t.Fatalf("expected 400 Bad Request on body read timeout, got %q", string(buf[:n]))
 	}
 }
 

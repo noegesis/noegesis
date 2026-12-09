@@ -160,6 +160,7 @@ type DevnetNode struct {
 	sseClientsByIP     map[string]int
 	maxSSEClientsPerIP int           // defaults to DefaultMaxSSEClientsPerIP when <= 0
 	sseWriteTimeout    time.Duration // defaults to DefaultSSEWriteTimeout when <= 0
+	bodyReadTimeout    time.Duration // defaults to DefaultBodyReadTimeout when <= 0
 
 	// Operational transaction lifecycle tracker for GET /api/tx
 	txStatuses    map[ncrypto.Hash]*TxStatusRecord

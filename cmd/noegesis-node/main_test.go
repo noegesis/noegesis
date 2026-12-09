@@ -5,10 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/node"
@@ -222,18 +225,67 @@ func TestInitValidatorStateCommitteeParityAndDevSolo(t *testing.T) {
 	}
 }
 
-// TestP1_9_HTTPServerConfiguresTimeouts verifies Architect P1 #9:
-// noegesis-node MUST configure explicit ReadHeaderTimeout, WriteTimeout, and
-// IdleTimeout on its http.Server instead of calling bare http.ListenAndServe.
+// TestP1_9_HTTPServerConfiguresTimeouts verifies Architect Round-5 #10:
+// noegesis-node MUST configure explicit ReadHeaderTimeout, ReadTimeout,
+// WriteTimeout, and IdleTimeout on its http.Server and terminate Slowloris
+// request-body stalls promptly.
 func TestP1_9_HTTPServerConfiguresTimeouts(t *testing.T) {
 	srv := newNodeHTTPServer("127.0.0.1:0", nil)
 	if srv.ReadHeaderTimeout <= 0 {
 		t.Fatalf("http.Server ReadHeaderTimeout must be > 0, got %v", srv.ReadHeaderTimeout)
+	}
+	if srv.ReadTimeout <= 0 {
+		t.Fatalf("http.Server ReadTimeout must be > 0, got %v", srv.ReadTimeout)
 	}
 	if srv.WriteTimeout <= 0 {
 		t.Fatalf("http.Server WriteTimeout must be > 0, got %v", srv.WriteTimeout)
 	}
 	if srv.IdleTimeout <= 0 {
 		t.Fatalf("http.Server IdleTimeout must be > 0, got %v", srv.IdleTimeout)
+	}
+
+	// Adversarial Slowloris body-stall test against real TCP http.Server
+	dn, err := node.NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	liveSrv := newNodeHTTPServer(ln.Addr().String(), dn.Handler())
+	liveSrv.ReadTimeout = 250 * time.Millisecond
+	liveSrv.WriteTimeout = 2 * time.Second
+	go func() { _ = liveSrv.Serve(ln) }()
+	defer liveSrv.Close()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	// Send complete HTTP headers declaring a 1024-byte JSON body, then send 1 byte and stall!
+	req := "POST /api/tx/submit HTTP/1.1\r\n" +
+		"Host: " + ln.Addr().String() + "\r\n" +
+		"Content-Type: application/json\r\n" +
+		"Content-Length: 1024\r\n" +
+		"\r\n{"
+	if _, err := conn.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	start := time.Now()
+	respBytes, readErr := io.ReadAll(conn)
+	elapsed := time.Since(start)
+	if readErr != nil && elapsed >= 1800*time.Millisecond {
+		t.Fatalf("Slowloris POST body stalled past ReadTimeout (elapsed=%v, err=%v)", elapsed, readErr)
+	}
+	if len(respBytes) > 0 && !strings.Contains(string(respBytes), "400 Bad Request") && !strings.Contains(string(respBytes), "408 Request Timeout") {
+		t.Fatalf("unexpected response to Slowloris body stall: %q", string(respBytes))
 	}
 }
