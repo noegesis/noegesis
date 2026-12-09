@@ -797,13 +797,15 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// newNodeHTTPServer constructs the node HTTP server with explicit header, write,
-// and idle timeouts to defend against Slowloris and stalled-reader DoS (P1 #9).
+// newNodeHTTPServer constructs the node HTTP server with explicit header, body
+// read, write, and idle timeouts to defend against Slowloris header/body stalls
+// and stalled-reader DoS (Round-5 #10).
 func newNodeHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

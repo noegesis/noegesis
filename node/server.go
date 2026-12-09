@@ -54,6 +54,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
@@ -63,6 +64,10 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
+
+// DefaultBodyReadTimeout caps how long a client may take to finish transmitting
+// a POST/PUT/PATCH/DELETE request body (defends against body Slowloris stalls).
+const DefaultBodyReadTimeout = 15 * time.Second
 
 // StatusResponse is returned by GET /api/status.
 type StatusResponse struct {
@@ -233,6 +238,15 @@ func (n *DevnetNode) Handler() http.Handler {
 				writeErr(w, http.StatusUnsupportedMediaType, errors.New("state-changing requests require Content-Type: application/json"))
 				return
 			}
+			rt := n.bodyReadTimeout
+			if rt <= 0 {
+				rt = DefaultBodyReadTimeout
+			}
+			// Never extend a tighter http.Server.ReadTimeout already enforced by the server.
+			if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv != nil && srv.ReadTimeout > 0 && srv.ReadTimeout < rt {
+				rt = srv.ReadTimeout
+			}
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(rt))
 		}
 
 		if r.Body != nil {
