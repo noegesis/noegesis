@@ -21,7 +21,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -77,6 +76,7 @@ type proofFile struct {
 	NetworkID              string                `json:"network_id"`
 	GenesisHash            string                `json:"genesis_hash"`
 	PolicyHash             string                `json:"policy_hash"`
+	CommitteeMode          string                `json:"committee_mode"`
 	Height                 uint64                `json:"height"`
 	Epoch                  uint64                `json:"epoch"`
 	Generation             int                   `json:"generation"`
@@ -121,6 +121,7 @@ type verifyReport struct {
 	ChainStepsVerified int    `json:"chain_steps_verified"`
 	QCVerified         bool   `json:"qc_verified"`
 	QCVoteCount        int    `json:"qc_vote_count"`
+	CommitteeMode      string `json:"committee_mode"`
 	CommitteeSource    string `json:"committee_source"`
 	FinalizedHeight    uint64 `json:"finalized_block_height"`
 	FinalizedHash      string `json:"finalized_block_hash"`
@@ -131,44 +132,9 @@ type verifyReport struct {
 func decodeBlockHeaderHex(h string) (ledger.BlockHeader, error) {
 	raw, err := hex.DecodeString(strings.TrimSpace(h))
 	if err != nil {
-		return ledger.BlockHeader{}, fmt.Errorf("decode finalized_header_hex: %w", err)
+		return ledger.BlockHeader{}, fmt.Errorf("decode block header hex: %w", err)
 	}
-	if len(raw) != 216 && len(raw) != 221 && len(raw) != 248 && len(raw) != 253 {
-		return ledger.BlockHeader{}, fmt.Errorf("unexpected canonical BlockHeader length %d (expected 216/221/248/253)", len(raw))
-	}
-	var hdr ledger.BlockHeader
-	hdr.Height = binary.BigEndian.Uint64(raw[0:8])
-	copy(hdr.PrevHash[:], raw[8:40])
-	hdr.Epoch = binary.BigEndian.Uint64(raw[40:48])
-	hdr.TimestampUnix = int64(binary.BigEndian.Uint64(raw[48:56]))
-	copy(hdr.TxRoot[:], raw[56:88])
-	copy(hdr.StateRoot[:], raw[88:120])
-	copy(hdr.BaselineArchHash[:], raw[120:152])
-	copy(hdr.BaselineWeightRoot[:], raw[152:184])
-	copy(hdr.Proposer[:], raw[184:216])
-
-	rest := raw[216:]
-	if len(rest) == 32 || len(rest) == 37 {
-		copy(hdr.ExamRoot[:], rest[0:32])
-		if hdr.ExamRoot.IsZero() {
-			return ledger.BlockHeader{}, errors.New("non-canonical header: explicit zero ExamRoot")
-		}
-		rest = rest[32:]
-	}
-	if len(rest) == 5 {
-		if rest[0] != 0xFF {
-			return ledger.BlockHeader{}, fmt.Errorf("non-canonical header round marker 0x%02x (expected 0xFF)", rest[0])
-		}
-		hdr.Round = binary.BigEndian.Uint32(rest[1:5])
-		if hdr.Round == 0 {
-			return ledger.BlockHeader{}, errors.New("non-canonical header: explicit zero Round")
-		}
-		rest = rest[5:]
-	}
-	if len(rest) != 0 {
-		return ledger.BlockHeader{}, fmt.Errorf("unexpected trailing %d bytes in finalized_header_hex", len(rest))
-	}
-	return hdr, nil
+	return ledger.DecodeBlockHeader(raw)
 }
 
 func parseHashHex(s, label string) (ncrypto.Hash, error) {
@@ -185,10 +151,10 @@ func parseMerkleProof(p *merkleProofJSON, label string) (*ncrypto.MerkleProof, e
 	if p == nil {
 		return nil, fmt.Errorf("missing %s", label)
 	}
-	if p.Index < 0 || p.LeafCount < 1 || p.Index >= p.LeafCount {
-		return nil, fmt.Errorf("%s invalid index/leaf_count (%d/%d)", label, p.Index, p.LeafCount)
+	if p.Index < 0 {
+		return nil, fmt.Errorf("%s invalid negative index %d", label, p.Index)
 	}
-	if len(p.Siblings) != len(p.IsRight) {
+	if len(p.IsRight) != 0 && len(p.Siblings) != len(p.IsRight) {
 		return nil, fmt.Errorf("%s siblings/is_right length mismatch (%d != %d)", label, len(p.Siblings), len(p.IsRight))
 	}
 	sibs := make([]ncrypto.Hash, len(p.Siblings))
@@ -250,12 +216,14 @@ func lookupValidatorPubKey(vs *ledger.ValidatorSet, addr ncrypto.Address) ([]byt
 	return nil, false
 }
 
-// verifyValidatorSetChainProof replays block headers, BFT QCs, and Merkle-proven
-// validator-set change transactions (TxValidatorStake, TxValidatorUnstake,
-// TxEquivocationEvidence) from Genesis committee V_0 through H_final, returning
-// the verified governing ValidatorSet at H_final.
+// verifyValidatorSetChainProof replays block headers, CometBFT light-client
+// validator-set hashes (ValidatorsHash, NextValidatorsHash), BFT QCs, and
+// RFC 6962 Merkle-proven validator-set change transactions (TxValidatorStake,
+// TxValidatorUnstake, TxEquivocationEvidence) from Genesis committee V_0
+// through H_final, returning the verified governing ValidatorSet at H_final.
 func verifyValidatorSetChainProof(
 	bootstrapVS *ledger.ValidatorSet,
+	committeeMode string,
 	genesisHash ncrypto.Hash,
 	steps []valSetChainStepJSON,
 	finalizedHdr ledger.BlockHeader,
@@ -268,6 +236,9 @@ func verifyValidatorSetChainProof(
 ) (*ledger.ValidatorSet, error) {
 	if bootstrapVS == nil {
 		return nil, errors.New("missing trusted genesis validator committee for validator_set_chain_proof")
+	}
+	if committeeMode != "static" && committeeMode != "dynamic" {
+		return nil, fmt.Errorf("invalid or missing committee_mode %q (expected \"static\" or \"dynamic\")", committeeMode)
 	}
 	if uint64(len(steps)) != finalizedHdr.Height {
 		return nil, fmt.Errorf("validator_set_chain_proof length %d != finalized_block_height %d", len(steps), finalizedHdr.Height)
@@ -282,6 +253,7 @@ func verifyValidatorSetChainProof(
 	validatorStakes := make(map[ncrypto.Address]uint64)
 	validatorPubKeys := make(map[ncrypto.Address][]byte)
 	valSetHistory := make(map[uint64]*ledger.ValidatorSet, len(steps))
+	seenTxIDs := make(map[ncrypto.Hash]bool)
 	commitAnchored := !hasCommit
 	revealAnchored := !hasReveal
 
@@ -299,6 +271,15 @@ func verifyValidatorSetChainProof(
 		}
 		if stepHdr.PrevHash != prevHash {
 			return nil, fmt.Errorf("validator_set_chain_proof[%d] prev_hash %s != parent %s", i, stepHdr.PrevHash.Short(), prevHash.Short())
+		}
+		// CometBFT light-client invariant (P1 #6): every block header commits
+		// ValidatorsHash == V_h.Hash() AND NextValidatorsHash == V_{h+1}.Hash(),
+		// defeating omitted TxValidatorUnstake / TxEquivocationEvidence attacks!
+		if stepHdr.ValidatorsHash != curVS.Hash() {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] header ValidatorsHash %s != expected V_%d %s", i, stepHdr.ValidatorsHash.Short(), wantHeight, curVS.Hash().Short())
+		}
+		if stepHdr.NextValidatorsHash != nextVS.Hash() {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] header NextValidatorsHash %s != expected V_%d %s (omitted validator change or forged transition)", i, stepHdr.NextValidatorsHash.Short(), wantHeight+1, nextVS.Hash().Short())
 		}
 		expectedProp := curVS.ProposerForRound(wantHeight, stepHdr.Round, prevHash)
 		if stepHdr.Proposer != expectedProp.Address {
@@ -327,6 +308,16 @@ func verifyValidatorSetChainProof(
 			revealAnchored = true
 		}
 
+		if committeeMode == "static" {
+			if len(step.ValidatorChangeTxs) > 0 {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] static committee mode forbids validator_change_txs", i)
+			}
+			curVS = nextVS
+			nextVS = curVS.CopyIncrementProposerPriority(1)
+			prevHash = stepHash
+			continue
+		}
+
 		seenIdx := make(map[int]bool, len(step.ValidatorChangeTxs))
 		for j, vtx := range step.ValidatorChangeTxs {
 			rawTx, err := base64.StdEncoding.DecodeString(strings.TrimSpace(vtx.TxBase64))
@@ -340,6 +331,11 @@ func verifyValidatorSetChainProof(
 			if err := ledger.VerifyTx(tx); err != nil {
 				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] signature: %w", i, j, err)
 			}
+			txID := tx.ID()
+			if seenTxIDs[txID] {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] duplicate validator_change_tx txID %s", i, txID.Short())
+			}
+			seenTxIDs[txID] = true
 			mp, err := parseMerkleProof(vtx.TxProof, fmt.Sprintf("validator_set_chain_proof[%d].validator_change_txs[%d].tx_proof", i, j))
 			if err != nil {
 				return nil, err
@@ -348,8 +344,8 @@ func verifyValidatorSetChainProof(
 				return nil, fmt.Errorf("validator_set_chain_proof[%d] duplicate validator_change_tx merkle index %d", i, mp.Index)
 			}
 			seenIdx[mp.Index] = true
-			if !ncrypto.VerifyMerkleProofAt(stepHdr.TxRoot, tx.ID(), mp.Index, mp) {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] TxRoot merkle inclusion proof failed", i, j)
+			if !ncrypto.VerifyMerkleProofAt(stepHdr.TxRoot, txID, mp.Index, int(stepHdr.TxCount), mp) {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] RFC 6962 TxRoot merkle inclusion proof failed (committed tx_count=%d)", i, j, stepHdr.TxCount)
 			}
 
 			switch tx.Type {
@@ -677,8 +673,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
 			return 1
 		}
-		if !ncrypto.VerifyMerkleProofAt(commitHdr.TxRoot, commitTx.ID(), commitMP.Index, commitMP) {
-			fmt.Fprintf(stderr, "VERIFY FAILED: commit_tx_proof does not verify against commit block Header.TxRoot\n")
+		if !ncrypto.VerifyMerkleProofAt(commitHdr.TxRoot, commitTx.ID(), commitMP.Index, int(commitHdr.TxCount), commitMP) {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit_tx_proof does not verify against commit block Header.TxRoot (tx_count=%d)\n", commitHdr.TxCount)
 			return 1
 		}
 		commitBlkHeight = commitHdr.Height
@@ -742,8 +738,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
 			return 1
 		}
-		if !ncrypto.VerifyMerkleProofAt(revealHdr.TxRoot, revealTx.ID(), revealMP.Index, revealMP) {
-			fmt.Fprintf(stderr, "VERIFY FAILED: reveal_tx_proof does not verify against reveal block Header.TxRoot\n")
+		if !ncrypto.VerifyMerkleProofAt(revealHdr.TxRoot, revealTx.ID(), revealMP.Index, int(revealHdr.TxCount), revealMP) {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal_tx_proof does not verify against reveal block Header.TxRoot (tx_count=%d)\n", revealHdr.TxCount)
 			return 1
 		}
 		revealBlkHeight = revealHdr.Height
@@ -774,7 +770,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		report.BindingVerified = true
 	}
 
-	// 4. Load trusted genesis & validator committee.
+	// 4. Load trusted genesis & validator committee. If BOTH -genesis-file (with
+	//    GenesisCommittee) AND -bft-committee / -bft-committee-seeds are supplied,
+	//    any disagreement MUST error immediately (never silently override, P1 #6).
 	var vs *ledger.ValidatorSet
 	if strings.TrimSpace(*genesisFile) != "" {
 		spec, err := node.LoadGenesisFile(strings.TrimSpace(*genesisFile))
@@ -803,9 +801,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "VERIFY FAILED: load bft-committee: %v\n", err)
 			return 1
 		}
-		vs = parsedVS
-		report.CommitteeSource = "bft_committee_file"
-	} else if strings.TrimSpace(*committeeSeedsCSV) != "" {
+		if vs != nil && parsedVS.Hash() != vs.Hash() {
+			fmt.Fprintf(stderr, "VERIFY FAILED: -bft-committee (%s) disagrees with genesis.json committee (%s); refusing silent override\n", parsedVS.Hash().Short(), vs.Hash().Short())
+			return 1
+		}
+		if vs == nil {
+			vs = parsedVS
+			report.CommitteeSource = "bft_committee_file"
+		}
+	}
+	if strings.TrimSpace(*committeeSeedsCSV) != "" {
 		var seeds []string
 		for _, s := range strings.Split(*committeeSeedsCSV, ",") {
 			if s = strings.TrimSpace(s); s != "" {
@@ -817,11 +822,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "VERIFY FAILED: derive committee from seeds: %v\n", err)
 			return 1
 		}
-		vs = parsedVS
-		report.CommitteeSource = "demo_committee_seeds"
+		if vs != nil && parsedVS.Hash() != vs.Hash() {
+			fmt.Fprintf(stderr, "VERIFY FAILED: -bft-committee-seeds (%s) disagrees with configured committee (%s); refusing silent override\n", parsedVS.Hash().Short(), vs.Hash().Short())
+			return 1
+		}
+		if vs == nil {
+			vs = parsedVS
+			report.CommitteeSource = "demo_committee_seeds"
+		}
 	}
 
-	// 5. Verify validator-set transition chain (when present) and finalized BFT QC.
+	// 5. Verify MANDATORY validator-set transition chain (CometBFT light client)
+	//    and finalized BFT QC.
 	if pf.FinalizedQC == nil {
 		if len(pf.ValidatorSetChainProof) > 0 {
 			fmt.Fprintln(stderr, "VERIFY FAILED: validator_set_chain_proof present but finalized_qc is null")
@@ -837,10 +849,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "VERIFY FAILED: proof contains finalized_qc but no trusted validator committee was provided (pass -genesis-file <genesis.json>, -bft-committee <committee.json>, or devnet -bft-committee-seeds <csv>)")
 			return 1
 		}
+		mode := strings.TrimSpace(pf.CommitteeMode)
+		if mode != "static" && mode != "dynamic" {
+			fmt.Fprintf(stderr, "VERIFY FAILED: finalized_qc requires explicit committee_mode (\"static\" or \"dynamic\"), got %q\n", pf.CommitteeMode)
+			return 1
+		}
+		report.CommitteeMode = mode
 		vsAtFinal := vs
-		if len(pf.ValidatorSetChainProof) > 0 {
+		if hdr.Height > 0 {
+			if len(pf.ValidatorSetChainProof) == 0 {
+				fmt.Fprintf(stderr, "VERIFY FAILED: finalized_qc at height #%d requires mandatory validator_set_chain_proof covering heights 1..%d (SPEC-003 §5.3)\n", hdr.Height, hdr.Height)
+				return 1
+			}
 			derivedVS, err := verifyValidatorSetChainProof(
 				vs,
+				mode,
 				genesisHash,
 				pf.ValidatorSetChainProof,
 				hdr,

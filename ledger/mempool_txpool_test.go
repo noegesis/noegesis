@@ -209,6 +209,7 @@ func TestP0_4MempoolFeePerByteEvictionRBFAndBlockCaps(t *testing.T) {
 		Epoch:         chain.ActiveEpochNumber(),
 		TimestampUnix: blk.Header.TimestampUnix + 1,
 		TxRoot:        ComputeTxRoot(oversizedTxs),
+		TxCount:       uint32(len(oversizedTxs)),
 		Proposer:      proposer.Address,
 	}
 	sig, _ := proposer.SignDeterministic(ContextBlock, hdr.Encode())

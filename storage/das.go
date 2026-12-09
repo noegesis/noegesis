@@ -138,7 +138,12 @@ func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAv
 	if p.TensorProof == nil || p.TensorProof.Index != int(wantTensorIdx) {
 		return false
 	}
-	return evalvm.VerifyChunkOpening(m.WeightRoot, p.Tensor, p.Chunk, p.TensorProof) == nil
+	if err := evalvm.VerifyChunkOpening(m.WeightRoot, p.Tensor, p.Chunk, p.TensorProof); err != nil {
+		return false
+	}
+	// Also enforce RFC 6962 verifier-committed tensor leaf count (len(m.ChunkHashes))
+	// against m.WeightRoot so prover-supplied LeafCount is never trusted (Round-5 P1 #7).
+	return ncrypto.VerifyMerkleProofAt(m.WeightRoot, m.ChunkHashes[wantTensorIdx], int(wantTensorIdx), len(m.ChunkHashes), p.TensorProof)
 }
 
 // RunDASAudit executes a randomized Data Availability Sampling audit of k

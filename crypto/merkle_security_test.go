@@ -25,7 +25,7 @@ func TestMerkleOddPromotionDefeatsCVE2012_2459(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildMerkleProof(3, %d): %v", i, err)
 		}
-		if !VerifyMerkleProof(r3, leaves3[i], p) {
+		if !VerifyMerkleProof(r3, leaves3[i], len(leaves3), p) {
 			t.Fatalf("VerifyMerkleProof failed for 3-leaf index %d", i)
 		}
 	}
@@ -46,13 +46,13 @@ func TestP1_8_VerifyMerkleProofBindsIndexAndRejectsSpoofedPositions(t *testing.T
 			if err != nil {
 				t.Fatalf("BuildMerkleProof(%d, %d): %v", n, i, err)
 			}
-			if !VerifyMerkleProofAt(root, leaves[i], i, p) {
+			if !VerifyMerkleProofAt(root, leaves[i], i, n, p) {
 				t.Fatalf("honest proof failed for n=%d i=%d", n, i)
 			}
 			// Negative index MUST fail.
 			neg := *p
 			neg.Index = -1
-			if VerifyMerkleProof(root, leaves[i], &neg) {
+			if VerifyMerkleProof(root, leaves[i], n, &neg) {
 				t.Fatalf("n=%d i=%d accepted negative proof.Index", n, i)
 			}
 			// Presenting leaf i's proof under ANY other index j != i MUST fail!
@@ -62,21 +62,69 @@ func TestP1_8_VerifyMerkleProofBindsIndexAndRejectsSpoofedPositions(t *testing.T
 				}
 				spoof := *p
 				spoof.Index = j
-				if VerifyMerkleProof(root, leaves[i], &spoof) {
+				if VerifyMerkleProof(root, leaves[i], n, &spoof) {
 					t.Fatalf("n=%d leaf %d proof verified under forged Index=%d!", n, i, j)
 				}
-				if VerifyMerkleProofAt(root, leaves[i], j, p) {
+				if VerifyMerkleProofAt(root, leaves[i], j, n, p) {
 					t.Fatalf("n=%d leaf %d proof accepted by VerifyMerkleProofAt(%d)!", n, i, j)
 				}
 			}
-			// Also test legacy LeafCount=0 path rejects flipped parity / out-of-range index.
-			legacy := *p
-			legacy.LeafCount = 0
-			legacy.Index = i ^ 1
-			if VerifyMerkleProof(root, leaves[i], &legacy) {
-				t.Fatalf("legacy LeafCount=0 accepted flipped parity index for n=%d i=%d", n, i)
+			// Verifier expectedLeafCount <= 0 MUST ALWAYS fail (zero LeafCount==0 fallback!).
+			if VerifyMerkleProofAt(root, leaves[i], i, 0, p) {
+				t.Fatalf("expectedLeafCount=0 must be rejected (no fallback) for n=%d i=%d", n, i)
 			}
 		}
+	}
+}
+
+// TestP1_7_RFC6962AuditPathRejectsProverLeafCountAndIndexEquivalences verifies
+// Round-5 Architect P1 #7:
+//   - Under odd-node promotion / RFC 6962, leaf 4 of a 5-leaf tree has a single
+//     left sibling (root of leaves 0..3). If a verifier trusted prover-supplied
+//     LeafCount, that SAME proof could pass under 3 different (Index, LeafCount)
+//     pairs: (4, 5), (2, 3), and (1, 2).
+//   - With verifier-committed expectedLeafCount and RFC 6962 audit path, ONLY
+//     (expectedIndex=4, expectedLeafCount=5) passes; (2, 3), (1, 2), lying
+//     proof.LeafCount, and expectedLeafCount=0 are ALL strictly rejected!
+func TestP1_7_RFC6962AuditPathRejectsProverLeafCountAndIndexEquivalences(t *testing.T) {
+	leaves := make([]Hash, 5)
+	for i := range leaves {
+		leaves[i] = Hash(sha256.Sum256([]byte{0x55, byte(i)}))
+	}
+	root := ComputeMerkleRoot(leaves)
+	p4, err := BuildMerkleProof(leaves, 4)
+	if err != nil {
+		t.Fatalf("BuildMerkleProof(5, 4): %v", err)
+	}
+	// Legitimate verification against committed leafCount=5 at index=4 MUST pass.
+	if !VerifyMerkleProofAt(root, leaves[4], 4, 5, p4) {
+		t.Fatal("honest RFC 6962 audit path for (index=4, leafCount=5) failed")
+	}
+	// Forged Index=2 with prover-claimed LeafCount=3 against verifier's committed leafCount=5 MUST FAIL!
+	forged2 := *p4
+	forged2.Index = 2
+	forged2.LeafCount = 3
+	if VerifyMerkleProofAt(root, leaves[4], 2, 5, &forged2) {
+		t.Fatal("RFC 6962 audit path accepted forged (index=2, proverLeafCount=3) against committed leafCount=5")
+	}
+	// Forged Index=1 with prover-claimed LeafCount=2 against verifier's committed leafCount=5 MUST FAIL!
+	forged1 := *p4
+	forged1.Index = 1
+	forged1.LeafCount = 2
+	if VerifyMerkleProofAt(root, leaves[4], 1, 5, &forged1) {
+		t.Fatal("RFC 6962 audit path accepted forged (index=1, proverLeafCount=2) against committed leafCount=5")
+	}
+	// Even with correct Index=4, lying prover LeafCount != committed leafCount=5 MUST FAIL!
+	lyingCount := *p4
+	lyingCount.LeafCount = 7
+	if VerifyMerkleProofAt(root, leaves[4], 4, 5, &lyingCount) {
+		t.Fatal("RFC 6962 audit path accepted lying prover LeafCount=7 against committed leafCount=5")
+	}
+	// expectedLeafCount == 0 MUST FAIL (no fallback branch).
+	zeroCount := *p4
+	zeroCount.LeafCount = 0
+	if VerifyMerkleProofAt(root, leaves[4], 4, 0, &zeroCount) {
+		t.Fatal("RFC 6962 audit path must reject expectedLeafCount=0")
 	}
 }
 

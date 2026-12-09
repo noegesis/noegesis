@@ -162,7 +162,10 @@ func NewChainWithCommittee(
 		Epoch:              0,
 		TimestampUnix:      0,
 		TxRoot:             ComputeTxRoot(nil),
+		TxCount:            0,
 		StateRoot:          c.ComputeStateRoot(),
+		ValidatorsHash:     validatorSetHash(c.validators),
+		NextValidatorsHash: validatorSetHash(c.nextValidators),
 		BaselineArchHash:   genesisBaseline.ArchHash(),
 		BaselineWeightRoot: genesisBaseline.WeightRoot(),
 		Proposer:           genesisProposer.Address,
@@ -425,6 +428,13 @@ func (c *Chain) effectiveValidators() (*ValidatorSet, error) {
 		return nil, fmt.Errorf("ledger: merge effective validators: %w", err)
 	}
 	return vs, nil
+}
+
+func validatorSetHash(vs *ValidatorSet) ncrypto.Hash {
+	if vs == nil {
+		return ncrypto.Hash{}
+	}
+	return vs.Hash()
 }
 
 func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
@@ -778,9 +788,11 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	if err := c.ledger.CheckConservation(); err != nil {
 		return nil, err
 	}
+	curValHash := validatorSetHash(c.validators)
 	if err := c.advanceValidatorsForNextHeight(nextHeight); err != nil {
 		return nil, fmt.Errorf("height %d: %w", nextHeight, err)
 	}
+	nextValHash := validatorSetHash(c.validators)
 
 	header := BlockHeader{
 		Height:             nextHeight,
@@ -788,7 +800,10 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		Epoch:              epoch,
 		TimestampUnix:      timestampUnix,
 		TxRoot:             ComputeTxRoot(included),
+		TxCount:            uint32(len(included)),
 		StateRoot:          c.ComputeStateRoot(),
+		ValidatorsHash:     curValHash,
+		NextValidatorsHash: nextValHash,
 		BaselineArchHash:   c.activeEpoch.Baseline().ArchHash(),
 		BaselineWeightRoot: c.activeEpoch.Baseline().WeightRoot(),
 		ExamRoot:           headerExamRoot,
@@ -1113,6 +1128,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
 		return fmt.Errorf("%w: tx root mismatch", ErrInvalidBlock)
 	}
+	if blk.Header.TxCount != uint32(len(blk.Txs)) {
+		return fmt.Errorf("%w: header TxCount %d != len(Txs) %d", ErrInvalidBlock, blk.Header.TxCount, len(blk.Txs))
+	}
 	if len(blk.Txs) > MaxBlockTxs {
 		return fmt.Errorf("%w: %d txs > MaxBlockTxs %d", ErrBlockTooLarge, len(blk.Txs), MaxBlockTxs)
 	}
@@ -1260,13 +1278,21 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	if err := c.ledger.CheckConservation(); err != nil {
 		return err
 	}
+	expectedCurValHash := validatorSetHash(c.validators)
 	if err := c.advanceValidatorsForNextHeight(expectedHeight); err != nil {
 		return fmt.Errorf("apply height %d: %w", expectedHeight, err)
 	}
+	expectedNextValHash := validatorSetHash(c.validators)
 
 	localStateRoot := c.ComputeStateRoot()
 	if localStateRoot != blk.Header.StateRoot {
 		return fmt.Errorf("%w: local state root %s != header %s", ErrStateRootMismatch, localStateRoot.Short(), blk.Header.StateRoot.Short())
+	}
+	if blk.Header.ValidatorsHash != expectedCurValHash {
+		return fmt.Errorf("%w: local ValidatorsHash %s != header %s", ErrStateRootMismatch, expectedCurValHash.Short(), blk.Header.ValidatorsHash.Short())
+	}
+	if blk.Header.NextValidatorsHash != expectedNextValHash {
+		return fmt.Errorf("%w: local NextValidatorsHash %s != header %s", ErrStateRootMismatch, expectedNextValHash.Short(), blk.Header.NextValidatorsHash.Short())
 	}
 	if c.activeEpoch.Baseline().ArchHash() != blk.Header.BaselineArchHash {
 		return fmt.Errorf("%w: local baseline arch %s != header %s", ErrStateRootMismatch, c.activeEpoch.Baseline().ArchHash().Short(), blk.Header.BaselineArchHash.Short())

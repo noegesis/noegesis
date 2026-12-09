@@ -102,30 +102,13 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Build containing commit/reveal headers + Merkle proofs for commitTx and revealTx.
-	commitHdr := ledger.BlockHeader{
-		Height:        2,
-		Epoch:         1,
-		TimestampUnix: 1700000020,
-		TxRoot:        ledger.ComputeTxRoot([]*ledger.Tx{commitTx}),
-		Proposer:      valKPs[0].Address,
-	}
-	commitMP, err := ncrypto.BuildMerkleProof([]ncrypto.Hash{commitTx.ID()}, 0)
+	// Build a real 10-block static-committee chain with Wire v9 headers
+	// (committing TxCount, ValidatorsHash, NextValidatorsHash) and 3/3 QCs,
+	// including commitTx at h=2, revealTx at h=6, and Round=2 at h=10.
+	bootstrapVS, err := node.ParseBFTCommittee(spec.GenesisCommittee)
 	if err != nil {
 		t.Fatal(err)
 	}
-	revealHdr := ledger.BlockHeader{
-		Height:        6,
-		Epoch:         1,
-		TimestampUnix: 1700000060,
-		TxRoot:        ledger.ComputeTxRoot([]*ledger.Tx{revealTx}),
-		Proposer:      valKPs[1].Address,
-	}
-	revealMP, err := ncrypto.BuildMerkleProof([]ncrypto.Hash{revealTx.ID()}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	toMPJSON := func(mp *ncrypto.MerkleProof) *merkleProofJSON {
 		sibs := make([]string, len(mp.Siblings))
 		for i, s := range mp.Siblings {
@@ -138,62 +121,117 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 			IsRight:   append([]bool(nil), mp.IsRight...),
 		}
 	}
-
-	// Build finalized BlockHeader (with non-zero Round=2 to also verify round handling!) and 3/3 ML-DSA-65 QC.
-	hdr := ledger.BlockHeader{
-		Height:             10,
-		Epoch:              1,
-		TimestampUnix:      1700000100,
-		BaselineArchHash:   brain.ArchHash(),
-		BaselineWeightRoot: brain.WeightRoot(),
-		Round:              2,
-		Proposer:           valKPs[0].Address,
+	commitMP, err := ncrypto.BuildMerkleProof([]ncrypto.Hash{commitTx.ID()}, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	votes := make([]qcVoteJSON, 0, len(valKPs))
-	for _, vkp := range valKPs {
-		v, err := ledger.SignCommitVote(vkp, genHash, hdr)
-		if err != nil {
-			t.Fatal(err)
+	revealMP, err := ncrypto.BuildMerkleProof([]ncrypto.Hash{revealTx.ID()}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	curVS := bootstrapVS.Clone()
+	nextVS := bootstrapVS.CopyIncrementProposerPriority(1)
+	prevHash := genHash
+	staticSteps := make([]valSetChainStepJSON, 0, 10)
+	var commitHdr, revealHdr, hdr ledger.BlockHeader
+	var votes []qcVoteJSON
+
+	for h := uint64(1); h <= 10; h++ {
+		var txs []*ledger.Tx
+		switch h {
+		case 2:
+			txs = []*ledger.Tx{commitTx}
+		case 6:
+			txs = []*ledger.Tx{revealTx}
 		}
-		votes = append(votes, qcVoteJSON{
-			ValidatorAddr: v.ValidatorAddr.String(),
-			SignatureHex:  hex.EncodeToString(v.Signature),
+		round := uint32(0)
+		if h == 10 {
+			round = 2 // Exercise non-zero POL round handling on finalized header
+		}
+		prop := curVS.ProposerForRound(h, round, prevHash)
+		bh := ledger.BlockHeader{
+			Height:             h,
+			PrevHash:           prevHash,
+			Epoch:              1,
+			TimestampUnix:      1700000000 + int64(h*10),
+			TxRoot:             ledger.ComputeTxRoot(txs),
+			TxCount:            uint32(len(txs)),
+			ValidatorsHash:     curVS.Hash(),
+			NextValidatorsHash: nextVS.Hash(),
+			Round:              round,
+			Proposer:           prop.Address,
+		}
+		if h == 10 {
+			bh.BaselineArchHash = brain.ArchHash()
+			bh.BaselineWeightRoot = brain.WeightRoot()
+		}
+		stepVotes := make([]qcVoteJSON, 0, len(valKPs))
+		for _, vkp := range valKPs {
+			v, err := ledger.SignCommitVote(vkp, genHash, bh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stepVotes = append(stepVotes, qcVoteJSON{
+				ValidatorAddr: v.ValidatorAddr.String(),
+				SignatureHex:  hex.EncodeToString(v.Signature),
+			})
+		}
+		stepQC := &qcJSON{
+			Height:    bh.Height,
+			Round:     bh.Round,
+			BlockHash: bh.Hash().Hex(),
+			Votes:     stepVotes,
+		}
+		staticSteps = append(staticSteps, valSetChainStepJSON{
+			Height:    h,
+			HeaderHex: hex.EncodeToString(bh.Encode()),
+			QC:        stepQC,
 		})
+		switch h {
+		case 2:
+			commitHdr = bh
+		case 6:
+			revealHdr = bh
+		case 10:
+			hdr = bh
+			votes = stepVotes
+		}
+		curVS = nextVS
+		nextVS = curVS.CopyIncrementProposerPriority(1)
+		prevHash = bh.Hash()
 	}
 
 	pf := proofFile{
-		VerificationStatus:   "header_hash_verified_qc_unverified",
-		Network:              "testnet",
-		NetworkID:            spec.NetworkID,
-		GenesisHash:          spec.GenesisHash,
-		Height:               10,
-		Epoch:                1,
-		Generation:           1,
-		BrainName:            brain.Name,
-		ArchHash:             brain.ArchHash().Hex(),
-		WeightRoot:           brain.WeightRoot().Hex(),
-		ModelNOESHA256:       hex.EncodeToString(brainSum[:]),
-		CommitTxID:           commitTx.ID().Hex(),
-		CommitBlockHeight:    commitHdr.Height,
-		CommitBlockHash:      commitHdr.Hash().Hex(),
-		CommitBlockHeaderHex: hex.EncodeToString(commitHdr.Encode()),
-		CommitTxBase64:       base64.StdEncoding.EncodeToString(commitRaw),
-		CommitTxProof:        toMPJSON(commitMP),
-		RevealTxID:           revealTx.ID().Hex(),
-		RevealBlockHeight:    revealHdr.Height,
-		RevealBlockHash:      revealHdr.Hash().Hex(),
-		RevealBlockHeaderHex: hex.EncodeToString(revealHdr.Encode()),
-		RevealTxBase64:       base64.StdEncoding.EncodeToString(revealRaw),
-		RevealTxProof:        toMPJSON(revealMP),
-		FinalizedBlockHeight: hdr.Height,
-		FinalizedBlockHash:   hdr.Hash().Hex(),
-		FinalizedHeaderHex:   hex.EncodeToString(hdr.Encode()),
-		FinalizedQC: &qcJSON{
-			Height:    hdr.Height,
-			Round:     hdr.Round,
-			BlockHash: hdr.Hash().Hex(),
-			Votes:     votes,
-		},
+		VerificationStatus:     "header_hash_verified_qc_unverified",
+		Network:                "testnet",
+		NetworkID:              spec.NetworkID,
+		GenesisHash:            spec.GenesisHash,
+		CommitteeMode:          "static",
+		Height:                 10,
+		Epoch:                  1,
+		Generation:             1,
+		BrainName:              brain.Name,
+		ArchHash:               brain.ArchHash().Hex(),
+		WeightRoot:             brain.WeightRoot().Hex(),
+		ModelNOESHA256:         hex.EncodeToString(brainSum[:]),
+		CommitTxID:             commitTx.ID().Hex(),
+		CommitBlockHeight:      commitHdr.Height,
+		CommitBlockHash:        commitHdr.Hash().Hex(),
+		CommitBlockHeaderHex:   hex.EncodeToString(commitHdr.Encode()),
+		CommitTxBase64:         base64.StdEncoding.EncodeToString(commitRaw),
+		CommitTxProof:          toMPJSON(commitMP),
+		RevealTxID:             revealTx.ID().Hex(),
+		RevealBlockHeight:      revealHdr.Height,
+		RevealBlockHash:        revealHdr.Hash().Hex(),
+		RevealBlockHeaderHex:   hex.EncodeToString(revealHdr.Encode()),
+		RevealTxBase64:         base64.StdEncoding.EncodeToString(revealRaw),
+		RevealTxProof:          toMPJSON(revealMP),
+		FinalizedBlockHeight:   hdr.Height,
+		FinalizedBlockHash:     hdr.Hash().Hex(),
+		FinalizedHeaderHex:     hex.EncodeToString(hdr.Encode()),
+		FinalizedQC:            staticSteps[9].QC,
+		ValidatorSetChainProof: staticSteps,
 	}
 	proofPath := filepath.Join(dir, "noegesis_proof.json")
 	pfRaw, _ := json.MarshalIndent(pf, "", "  ")
@@ -448,12 +486,15 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	for _, bs := range blockSpecs {
 		prop := curVS.ProposerForRound(bs.height, 0, prevHash)
 		hdr := ledger.BlockHeader{
-			Height:        bs.height,
-			PrevHash:      prevHash,
-			Epoch:         1,
-			TimestampUnix: 1700000000 + int64(bs.height*10),
-			TxRoot:        ledger.ComputeTxRoot(bs.txs),
-			Proposer:      prop.Address,
+			Height:             bs.height,
+			PrevHash:           prevHash,
+			Epoch:              1,
+			TimestampUnix:      1700000000 + int64(bs.height*10),
+			TxRoot:             ledger.ComputeTxRoot(bs.txs),
+			TxCount:            uint32(len(bs.txs)),
+			ValidatorsHash:     curVS.Hash(),
+			NextValidatorsHash: nextVS.Hash(),
+			Proposer:           prop.Address,
 		}
 		if bs.isFinal {
 			hdr.BaselineArchHash = brain.ArchHash()
@@ -506,6 +547,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		Network:                "testnet",
 		NetworkID:              spec.NetworkID,
 		GenesisHash:            spec.GenesisHash,
+		CommitteeMode:          "dynamic",
 		Height:                 5,
 		Epoch:                  1,
 		Generation:             1,
@@ -589,5 +631,344 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "prev_hash") {
 		t.Fatalf("expected prev_hash mismatch error, got: %s", errBuf.String())
+	}
+}
+
+// TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride verifies
+// ALL 4 forged provenance scenarios from Round-5 Architect P1 #6 plus strict
+// refusal of silent -bft-committee override:
+//  1. Omitting validator_set_chain_proof even on a static committee signed by V_0 -> REJECTED.
+//  2. Static vs dynamic committee confusion (missing committee_mode OR supplying
+//     validator_change_txs in static mode) -> REJECTED.
+//  3. Omitting TxValidatorUnstake (long-range attack): block header commits
+//     ValidatorsHash & NextValidatorsHash, so omitting an unstake tx causes
+//     header NextValidatorsHash != computed V_{h+1} -> REJECTED.
+//  4. Double-counting the same TxValidatorStake via two prover-chosen Merkle
+//     indices -> REJECTED by txID deduplication AND RFC 6962 committed TxCount.
+//  5. Passing -bft-committee (or -bft-committee-seeds) that disagrees with
+//     -genesis-file committee -> REJECTED (never silently overrides).
+func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testing.T) {
+	dir := t.TempDir()
+
+	// Build 4 validator keys: val0..val2 in V_0 (100 NOE each), val3 joins then unstakes.
+	valKPs := make([]*ncrypto.KeyPair, 4)
+	for i := range valKPs {
+		var seed [32]byte
+		seed[0] = byte(40 + i)
+		kp, err := ncrypto.KeyPairFromSeed(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valKPs[i] = kp
+	}
+	genEntries := make([]node.ValidatorPubEntry, 3)
+	for i := 0; i < 3; i++ {
+		genEntries[i] = node.FormatValidatorPubEntry(valKPs[i], 100*protocol.NoetsPerNOE)
+	}
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950002:p1-6-forgeries", 1700000000, genEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genPath := filepath.Join(dir, "genesis.json")
+	genRaw, _ := json.MarshalIndent(spec, "", "  ")
+	if err := os.WriteFile(genPath, genRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	genHash, err := parseHashHex(spec.GenesisHash, "genesis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapVS, err := node.ParseBFTCommittee(spec.GenesisCommittee)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	brain := sim.NewGenesisUniformBrain()
+	brainRaw, err := miner.EncodeBrain(brain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model.noe"), brainRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	brainSum := sha256.Sum256(brainRaw)
+
+	encodeTxB64 := func(tx *ledger.Tx) string {
+		raw, err := p2p.EncodeTx(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(raw)
+	}
+	mkProofJSON := func(txs []*ledger.Tx, idx int) *merkleProofJSON {
+		leaves := make([]ncrypto.Hash, len(txs))
+		for i, tx := range txs {
+			leaves[i] = tx.ID()
+		}
+		mp, err := ncrypto.BuildMerkleProof(leaves, idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sibs := make([]string, len(mp.Siblings))
+		for i, s := range mp.Siblings {
+			sibs[i] = s.Hex()
+		}
+		return &merkleProofJSON{
+			Index:     mp.Index,
+			LeafCount: mp.LeafCount,
+			Siblings:  sibs,
+			IsRight:   append([]bool(nil), mp.IsRight...),
+		}
+	}
+	signQC := func(hdr ledger.BlockHeader, signers []*ncrypto.KeyPair) *qcJSON {
+		votes := make([]qcVoteJSON, 0, len(signers))
+		for _, kp := range signers {
+			v, err := ledger.SignCommitVote(kp, genHash, hdr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			votes = append(votes, qcVoteJSON{
+				ValidatorAddr: v.ValidatorAddr.String(),
+				SignatureHex:  hex.EncodeToString(v.Signature),
+			})
+		}
+		return &qcJSON{
+			Height:    hdr.Height,
+			Round:     hdr.Round,
+			BlockHash: hdr.Hash().Hex(),
+			Votes:     votes,
+		}
+	}
+	writePF := func(name string, p proofFile) string {
+		path := filepath.Join(dir, name)
+		raw, _ := json.MarshalIndent(p, "", "  ")
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	// Build a 4-block dynamic chain where val3 stakes 400 NOE at h=1 (active at h=3),
+	// and unstakes all 400 NOE at h=2 (exits at h=4 -> hdr3.NextValidatorsHash == V_0!).
+	stakeTx, err := ledger.NewValidatorStakeTx(valKPs[3], 400*protocol.NoetsPerNOE, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unstakeTx, err := ledger.NewValidatorUnstakeTx(valKPs[3], 400*protocol.NoetsPerNOE, 1000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Extra dummy transfer txs in block 1 so block 1 has 5 txs (triggering odd-promotion
+	// RFC 6962 index equivalence on leaf 4 if LeafCount were untrusted!).
+	padTxs := make([]*ledger.Tx, 4)
+	for i := range padTxs {
+		tx, err := ledger.NewTransferTx(valKPs[0], valKPs[1].Address, 100, 1000, uint64(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		padTxs[i] = tx
+	}
+	blk1Txs := append(append([]*ledger.Tx(nil), padTxs...), stakeTx) // stakeTx at index 4 of 5!
+
+	mergedWithVal3Vals := append([]ledger.Validator(nil), bootstrapVS.Validators...)
+	mergedWithVal3Vals = append(mergedWithVal3Vals, ledger.Validator{
+		Address:     valKPs[3].Address,
+		PubKey:      append([]byte(nil), valKPs[3].PublicKey.Bytes()...),
+		VotingPower: 400 * protocol.NoetsPerNOE,
+	})
+	withVal3VS, err := ledger.NewValidatorSet(mergedWithVal3Vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	curVS := bootstrapVS.Clone()
+	nextVS := bootstrapVS.CopyIncrementProposerPriority(1)
+	prevHash := genHash
+	var steps []valSetChainStepJSON
+	var hdr4 ledger.BlockHeader
+
+	for h := uint64(1); h <= 4; h++ {
+		var txs []*ledger.Tx
+		signers := valKPs[:3]
+		var changeTxs []txInclusionJSON
+		var eff *ledger.ValidatorSet
+		switch h {
+		case 1:
+			txs = blk1Txs
+			changeTxs = []txInclusionJSON{{TxBase64: encodeTxB64(stakeTx), TxProof: mkProofJSON(blk1Txs, 4)}}
+			eff = withVal3VS
+		case 2:
+			txs = []*ledger.Tx{unstakeTx}
+			changeTxs = []txInclusionJSON{{TxBase64: encodeTxB64(unstakeTx), TxProof: mkProofJSON(txs, 0)}}
+			eff = bootstrapVS
+		case 3:
+			signers = []*ncrypto.KeyPair{valKPs[0], valKPs[3]} // V_3 includes val3
+			eff = bootstrapVS
+		case 4:
+			signers = valKPs[:3] // V_4 has removed val3 after h=2 unstake!
+			eff = bootstrapVS
+		}
+		prop := curVS.ProposerForRound(h, 0, prevHash)
+		hdr := ledger.BlockHeader{
+			Height:             h,
+			PrevHash:           prevHash,
+			Epoch:              1,
+			TimestampUnix:      1700000000 + int64(h*10),
+			TxRoot:             ledger.ComputeTxRoot(txs),
+			TxCount:            uint32(len(txs)),
+			ValidatorsHash:     curVS.Hash(),
+			NextValidatorsHash: nextVS.Hash(),
+			Proposer:           prop.Address,
+		}
+		if h == 4 {
+			hdr.BaselineArchHash = brain.ArchHash()
+			hdr.BaselineWeightRoot = brain.WeightRoot()
+			hdr4 = hdr
+		}
+		steps = append(steps, valSetChainStepJSON{
+			Height:             h,
+			HeaderHex:          hex.EncodeToString(hdr.Encode()),
+			QC:                 signQC(hdr, signers),
+			ValidatorChangeTxs: changeTxs,
+		})
+		curVS = nextVS
+		nextVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
+		prevHash = hdr.Hash()
+	}
+
+	basePF := proofFile{
+		VerificationStatus:     "header_hash_verified_qc_unverified",
+		Network:                "testnet",
+		NetworkID:              spec.NetworkID,
+		GenesisHash:            spec.GenesisHash,
+		CommitteeMode:          "dynamic",
+		Height:                 4,
+		Epoch:                  1,
+		Generation:             1,
+		BrainName:              brain.Name,
+		ArchHash:               brain.ArchHash().Hex(),
+		WeightRoot:             brain.WeightRoot().Hex(),
+		ModelNOESHA256:         hex.EncodeToString(brainSum[:]),
+		FinalizedBlockHeight:   4,
+		FinalizedBlockHash:     hdr4.Hash().Hex(),
+		FinalizedHeaderHex:     hex.EncodeToString(hdr4.Encode()),
+		FinalizedQC:            steps[3].QC,
+		ValidatorSetChainProof: steps,
+	}
+
+	// Sanity check: honest dynamic proof with Stake(h=1) + Unstake(h=2) passes!
+	var out, errBuf bytes.Buffer
+	goodPath := writePF("p1_6_good.json", basePF)
+	if code := run([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("honest P1 #6 dynamic stake+unstake proof failed: code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// Forgery #1: Omit validator_set_chain_proof completely -> MUST BE REJECTED even
+	// though V_0 alone can cryptographically verify hdr4's QC (signed by val0..val2)!
+	omitChain := basePF
+	omitChain.CommitteeMode = "static"
+	omitChain.ValidatorSetChainProof = nil
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("forgery1_omit_chain.json", omitChain), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #1 FAILED: omitted validator_set_chain_proof was accepted!")
+	}
+	if !strings.Contains(errBuf.String(), "mandatory validator_set_chain_proof") {
+		t.Fatalf("FORGERY #1 expected mandatory chain proof error, got: %s", errBuf.String())
+	}
+
+	// Forgery #2a: Missing committee_mode -> MUST BE REJECTED!
+	missingMode := basePF
+	missingMode.CommitteeMode = ""
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("forgery2a_no_mode.json", missingMode), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #2a FAILED: missing committee_mode was accepted!")
+	}
+	if !strings.Contains(errBuf.String(), "committee_mode") {
+		t.Fatalf("FORGERY #2a expected committee_mode error, got: %s", errBuf.String())
+	}
+
+	// Forgery #2b: Claim committee_mode="static" on a chain containing validator_change_txs -> MUST BE REJECTED!
+	wrongStatic := basePF
+	wrongStatic.CommitteeMode = "static"
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("forgery2b_static_with_changes.json", wrongStatic), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #2b FAILED: static committee_mode accepted validator_change_txs!")
+	}
+	if !strings.Contains(errBuf.String(), "static committee mode forbids validator_change_txs") {
+		t.Fatalf("FORGERY #2b expected static committee refusal, got: %s", errBuf.String())
+	}
+
+	// Forgery #3 (Long-range attack): Omit TxValidatorUnstake from step 2 (h=2).
+	// Because hdr3 commits NextValidatorsHash == V_4 (without val3), the verifier's
+	// derived V_4 (which still has val3) disagrees with hdr3.NextValidatorsHash -> MUST BE REJECTED!
+	omittedUnstakeSteps := make([]valSetChainStepJSON, len(steps))
+	copy(omittedUnstakeSteps, steps)
+	omittedUnstakeSteps[1].ValidatorChangeTxs = nil
+	omittedUnstake := basePF
+	omittedUnstake.ValidatorSetChainProof = omittedUnstakeSteps
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("forgery3_omitted_unstake.json", omittedUnstake), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #3 FAILED: omitted TxValidatorUnstake long-range attack was accepted!")
+	}
+	if !strings.Contains(errBuf.String(), "NextValidatorsHash") {
+		t.Fatalf("FORGERY #3 expected NextValidatorsHash mismatch, got: %s", errBuf.String())
+	}
+
+	// Forgery #4: Double-count the same TxValidatorStake in step 1 by presenting it
+	// twice with a forged Merkle index (index=2, LeafCount=3 — which previously passed
+	// on leaf 4 of a 5-leaf tree!) -> MUST BE REJECTED by txID dedup & RFC 6962!
+	dupStakeSteps := make([]valSetChainStepJSON, len(steps))
+	copy(dupStakeSteps, steps)
+	forgedProof := *steps[0].ValidatorChangeTxs[0].TxProof
+	forgedProof.Index = 2
+	forgedProof.LeafCount = 3
+	dupStakeSteps[0].ValidatorChangeTxs = []txInclusionJSON{
+		steps[0].ValidatorChangeTxs[0],
+		{
+			TxBase64: steps[0].ValidatorChangeTxs[0].TxBase64,
+			TxProof:  &forgedProof,
+		},
+	}
+	dupStake := basePF
+	dupStake.ValidatorSetChainProof = dupStakeSteps
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("forgery4_dup_stake_txid.json", dupStake), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #4 FAILED: duplicate TxValidatorStake double-count was accepted!")
+	}
+	if !strings.Contains(errBuf.String(), "duplicate validator_change_tx txID") {
+		t.Fatalf("FORGERY #4 expected duplicate txID rejection, got: %s", errBuf.String())
+	}
+
+	// Forgery #5: Passing -bft-committee (or -bft-committee-seeds) that disagrees
+	// with -genesis-file's genesis_committee -> MUST ERROR (never silently override)!
+	evilCommPath := filepath.Join(dir, "evil-committee.json")
+	evilEntries := []node.ValidatorPubEntry{node.FormatValidatorPubEntry(valKPs[3], 100*protocol.NoetsPerNOE)}
+	evilRaw, _ := json.MarshalIndent(evilEntries, "", "  ")
+	if err := os.WriteFile(evilCommPath, evilRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{goodPath, "-genesis-file", genPath, "-bft-committee", evilCommPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #5 FAILED: mismatched -bft-committee silently overrode genesis.json committee!")
+	}
+	if !strings.Contains(errBuf.String(), "disagrees with genesis.json committee") {
+		t.Fatalf("FORGERY #5 expected committee disagreement error, got: %s", errBuf.String())
+	}
+	// Passing the EXACT SAME committee in -bft-committee alongside -genesis-file MUST succeed!
+	sameCommPath := filepath.Join(dir, "same-committee.json")
+	sameRaw, _ := json.MarshalIndent(genEntries, "", "  ")
+	if err := os.WriteFile(sameCommPath, sameRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{goodPath, "-genesis-file", genPath, "-bft-committee", sameCommPath, "-json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("matching -bft-committee + -genesis-file should pass, got code=%d stderr=%s", code, errBuf.String())
 	}
 }

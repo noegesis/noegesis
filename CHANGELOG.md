@@ -4,7 +4,7 @@ All notable releases of Noegesis are documented in this file. Release tags `v*`
 triggered via `.github/workflows/release.yml` MUST have a matching `## [vX.Y.Z]`
 section declaring the exact `protocol_version` from `p2p/wire.go`.
 
-## [Unreleased] (target `v0.9.1`, `protocol_version = 8`)
+## [Unreleased] (target `v0.9.1`, `protocol_version = 9`)
 
 - **Consensus & BFT**:
   - Atomic clone-and-swap `ApplyBlock`, non-BFT proposer enforcement, Wire `v8`
