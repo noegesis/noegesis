@@ -40,7 +40,7 @@ services:
       - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-val-1
     command:
       - "-network"
-      - "testnet"
+      - "devnet"
       - "-genesis-anchor"
       - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-bft}"
       - "-allow-insecure-demo-seeds"
@@ -75,7 +75,7 @@ services:
       - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-val-2
     command:
       - "-network"
-      - "testnet"
+      - "devnet"
       - "-genesis-anchor"
       - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-bft}"
       - "-allow-insecure-demo-seeds"
@@ -113,7 +113,7 @@ services:
       - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-val-3
     command:
       - "-network"
-      - "testnet"
+      - "devnet"
       - "-genesis-anchor"
       - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-bft}"
       - "-allow-insecure-demo-seeds"

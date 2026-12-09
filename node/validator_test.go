@@ -301,6 +301,10 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 			BFTCommitteeSeeds:      seeds,
 			AllowInsecureDemoSeeds: true,
 			BFTInterval:            120 * time.Millisecond,
+			RealityFeeds: map[string]string{
+				"arxiv":  "https://export.arxiv.org/api/query",
+				"github": "https://github.com/noegesis/noegesis/commits.atom",
+			},
 		})
 		if err != nil {
 			t.Fatalf("boot surviving validator %d: %v", i, err)

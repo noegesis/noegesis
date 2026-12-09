@@ -232,6 +232,10 @@ func TestP0MainnetUnconditionallyForbidsDemoSeedsAndSeparatesIdentity(t *testing
 		ValidatorSeed:          "demo-val-1",
 		BFTCommitteeSeeds:      []string{"demo-val-1", "demo-val-2", "demo-val-3"},
 		AllowInsecureDemoSeeds: true,
+		RealityFeeds: map[string]string{
+			"arxiv":  "https://export.arxiv.org/api/query",
+			"github": "https://github.com/noegesis/noegesis/commits.atom",
+		},
 	})
 	if err != nil {
 		t.Fatalf("init testnet demo validator: %v", err)

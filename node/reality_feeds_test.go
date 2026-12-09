@@ -654,3 +654,79 @@ func TestP0_3TestnetAndMainnetProposerWithoutFeedsRefusesToProposeExam(t *testin
 		})
 	}
 }
+
+// TestP0_5_ValidatorRefusesStartupWithoutRealityFeeds verifies P0 #5:
+// Testnet and mainnet validators MUST fail-fast at startup (NewDevnetNodeWithConfig)
+// when -reality-feeds is not configured, instead of booting and stalling at H_exam+1.
+// Non-validator followers on testnet/mainnet and devnet validators remain allowed.
+func TestP0_5_ValidatorRefusesStartupWithoutRealityFeeds(t *testing.T) {
+	// Write a temporary 0600 ML-DSA-65 validator key file so mainnet is also tested
+	// (mainnet unconditionally rejects ValidatorSeed labels).
+	keyDir := t.TempDir()
+	keyPath := filepath.Join(keyDir, "val.key")
+	kp, err := ncrypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte(fmt.Sprintf("%x\n", kp.Seed())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mode := range []string{NetworkTestnet, NetworkMainnet} {
+		t.Run(mode+"_validator_no_feeds_rejected", func(t *testing.T) {
+			nd, err := NewDevnetNodeWithConfig(Config{
+				Network:          mode,
+				NodeID:           "p05-val-" + mode,
+				DataDir:          t.TempDir(),
+				ValidatorKeyFile: keyPath,
+			})
+			if nd != nil {
+				_ = nd.Close()
+			}
+			if !errors.Is(err, ErrRealityFeedsRequired) {
+				t.Fatalf("%s validator without RealityFeeds: err=%v, want ErrRealityFeedsRequired", mode, err)
+			}
+		})
+
+		t.Run(mode+"_follower_no_feeds_allowed", func(t *testing.T) {
+			nd, err := NewDevnetNodeWithConfig(Config{
+				Network: mode,
+				NodeID:  "p05-follower-" + mode,
+				DataDir: t.TempDir(),
+			})
+			if err != nil {
+				t.Fatalf("%s non-validator follower without feeds should boot cleanly: %v", mode, err)
+			}
+			_ = nd.Close()
+		})
+	}
+
+	// Testnet validator WITH configured RealityFeeds boots cleanly.
+	tnVal, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkTestnet,
+		NodeID:           "p05-val-with-feeds",
+		DataDir:          t.TempDir(),
+		ValidatorKeyFile: keyPath,
+		RealityFeeds: map[string]string{
+			"arxiv":  "https://export.arxiv.org/api/query",
+			"github": "https://github.com/noegesis/noegesis/commits.atom",
+		},
+	})
+	if err != nil {
+		t.Fatalf("testnet validator with RealityFeeds should boot cleanly: %v", err)
+	}
+	_ = tnVal.Close()
+
+	// Devnet validator without RealityFeeds boots cleanly for local dev/testing.
+	dvVal, err := NewDevnetNodeWithConfig(Config{
+		Network:                NetworkDevnet,
+		NodeID:                 "p05-devnet-val",
+		DataDir:                t.TempDir(),
+		ValidatorSeed:          "p05-devnet-solo",
+		InitValidatorSignState: true,
+	})
+	if err != nil {
+		t.Fatalf("devnet validator without RealityFeeds should boot cleanly: %v", err)
+	}
+	_ = dvVal.Close()
+}

@@ -124,7 +124,7 @@ jobs:
           GOOS=linux GOARCH=riscv64 go build ./...
           GOOS=windows GOARCH=amd64 go build ./...
 
-      - name: Verify Docker scratch image and 3-node zero-premine PEX Compose cluster
+      - name: Verify Docker scratch image and 3-node devnet PEX Compose cluster
         if: matrix.cross_build
         run: |
           docker build --build-arg VERSION=0.9.0-dev --build-arg COMMIT="${GITHUB_SHA}" -t noegesis:ci-check .
@@ -141,7 +141,7 @@ jobs:
                   for p in ports:
                       with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=2) as r:
                           states.append(json.loads(r.read()))
-                  if all(s["zero_premine"] and s["network"] == "testnet" and s["peer_count"] >= 2 and s["chain_verified"] for s in states):
+                  if all(s["network"] == "devnet" and s["peer_count"] >= 2 and s["chain_verified"] for s in states):
                       assert len({s["genesis_hash"] for s in states}) == 1
                       print("DOCKER 3-NODE PEX CLUSTER VERIFIED:", [(s["network_id"], s["peer_count"], s["known_peers"]) for s in states])
                       raise SystemExit(0)
@@ -174,7 +174,7 @@ jobs:
                       with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/validators", timeout=2) as r:
                           vals.append(json.loads(r.read()))
                   if (
-                      all(s["height"] >= 3 and s["chain_verified"] and s["zero_premine"] for s in states)
+                      all(s["height"] >= 3 and s["chain_verified"] and s["network"] == "devnet" for s in states)
                       and all(v["bft_active"] and v["validator_count"] == 3 and v["fee_proposer_share_bps"] == 5000 for v in vals)
                   ):
                       assert len({s["genesis_hash"] for s in states}) == 1

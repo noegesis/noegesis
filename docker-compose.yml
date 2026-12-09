@@ -1,4 +1,4 @@
-# LOCAL SINGLE-MACHINE DEMO ONLY — 3-Node Zero-Premine Autonomous BFT + PEX Cluster
+# LOCAL SINGLE-MACHINE DEMO ONLY — 3-Node Devnet Autonomous BFT + PEX Cluster
 #
 # SECURITY WARNING:
 #   This Compose file is strictly a LOCAL SINGLE-MACHINE DEMO (NOT a public testnet).
@@ -36,7 +36,7 @@ services:
       - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-seed-1
     command:
       - "-network"
-      - "testnet"
+      - "devnet"
       - "-genesis-anchor"
       - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
       - "-allow-insecure-demo-seeds"
@@ -71,7 +71,7 @@ services:
       - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-peer-b
     command:
       - "-network"
-      - "testnet"
+      - "devnet"
       - "-genesis-anchor"
       - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
       - "-allow-insecure-demo-seeds"
@@ -108,7 +108,7 @@ services:
       - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-peer-c
     command:
       - "-network"
-      - "testnet"
+      - "devnet"
       - "-genesis-anchor"
       - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
       - "-allow-insecure-demo-seeds"

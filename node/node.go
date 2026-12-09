@@ -422,6 +422,11 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	if node.ValidatorKey != nil && cfg.DataDir == "" {
 		return nil, fmt.Errorf("node: validator mode requires non-empty -data-dir for crash-safe WAL: %w", p2p.ErrSignStateRequired)
 	}
+	// P0 #5: Fail-fast at startup if a testnet/mainnet validator has no Layer 1
+	// -reality-feeds configured, rather than booting and stalling later at H_exam+1.
+	if node.ValidatorKey != nil && netSpec.Mode != NetworkDevnet && len(cfg.RealityFeeds) == 0 {
+		return nil, fmt.Errorf("node: %s validator refuses to start without configured -reality-feeds: %w", netSpec.Mode, ErrRealityFeedsRequired)
+	}
 	if cfg.P2PAdvertise != "" {
 		node.AllowedHosts = append(node.AllowedHosts, cfg.P2PAdvertise)
 	}
