@@ -3,10 +3,8 @@ package ledger
 import (
 	"errors"
 	"fmt"
-	"runtime"
-	"sort"
+	"math/bits"
 	"testing"
-	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/internal/testfixtures"
@@ -359,87 +357,182 @@ func TestP0_4_NoSelfEvictionOnFullPool(t *testing.T) {
 	}
 }
 
-// TestP0_4_FullPool4096SingleSubmitUnder1ms verifies Architect P0 #4: with a full
-// 4096-tx pending mempool, incremental indexes + cached tx IDs allow a single
-// evicting SubmitTx to complete in < 1ms (no full-pool rebuild/rehash).
-func TestP0_4_FullPool4096SingleSubmitUnder1ms(t *testing.T) {
-	proposer := chainKey(t, "p04-perf-prop")
-	recipient := chainKey(t, "p04-perf-rcpt")
+func seedSyntheticPendingPool(t testing.TB, poolCap, numSenders, txsPerSender int) (*Chain, *ncrypto.KeyPair, *ncrypto.KeyPair, []ncrypto.Hash) {
+	t.Helper()
+	proposer := chainKeyTB(t, fmt.Sprintf("p18-prop-%d-%d", poolCap, numSenders))
+	recipient := chainKeyTB(t, fmt.Sprintf("p18-rcpt-%d-%d", poolCap, numSenders))
+	whale := chainKeyTB(t, fmt.Sprintf("p18-whale-%d-%d", poolCap, numSenders))
 
-	const numSenders = 64
-	const txsPerSender = 64 // 64 * 64 = 4096 full pending pool
-	senders := make([]*ncrypto.KeyPair, numSenders+1)
-	balances := make(map[ncrypto.Address]uint64, numSenders+1)
-	for i := 0; i <= numSenders; i++ {
-		senders[i] = chainKey(t, fmt.Sprintf("p04-perf-s%d", i))
-		balances[senders[i].Address] = 100 * protocol.NoetsPerNOE
+	balances := make(map[ncrypto.Address]uint64, numSenders+2)
+	balances[proposer.Address] = 100 * protocol.NoetsPerNOE
+	balances[whale.Address] = 100 * protocol.NoetsPerNOE
+
+	senderAddrs := make([]ncrypto.Address, numSenders)
+	for s := 0; s < numSenders; s++ {
+		h := ncrypto.DomainHash("p18-synth-sender", []byte(fmt.Sprintf("%d-%d", poolCap, s)))
+		var addr ncrypto.Address
+		copy(addr[:], h[:])
+		senderAddrs[s] = addr
+		balances[addr] = 100 * protocol.NoetsPerNOE
 	}
 
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	chain, err := NewChain(
+		DefaultTestnetSchedule(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
+		proposer,
+		balances,
+		testfixtures.NewGenesisUniformBrain(),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
+	chain.MaxMempoolSize = poolCap
 
-	// Pre-populate 4096 valid pending transactions directly into the incremental mempool index
-	// (avoids 4096 ML-DSA-65 signs in test setup while exercising the exact 4096-entry index).
+	// Pre-populate poolCap valid pending entries with synthetic cached entry.id != entry.tx.ID()
+	// so any accidental Tx.ID() recomputation on existing entries fails to match mp.byID[victim.id].
+	cachedIDs := make([]ncrypto.Hash, 0, poolCap)
 	for s := 0; s < numSenders; s++ {
-		for n := uint64(0); n < txsPerSender; n++ {
+		for n := uint64(0); n < uint64(txsPerSender); n++ {
 			fee := DefaultMinMempoolFeeNoets + uint64(s+1)
 			tx := &Tx{
 				Type:   TxTransfer,
-				Sender: senders[s].Address,
+				Sender: senderAddrs[s],
 				Nonce:  n,
 				Fee:    fee,
 				To:     recipient.Address,
 				Amount: 1_000,
 			}
-			id := ncrypto.DomainHash("p04-perf-id", senders[s].Address[:], []byte(fmt.Sprintf("%d", n)))
+			id := ncrypto.DomainHash("p18-cached-id", senderAddrs[s][:], []byte(fmt.Sprintf("%d", n)))
 			chain.ensureMempool().addPending(&mempoolEntry{
 				tx:   tx,
 				id:   id,
 				size: 3500,
 				cost: fee + 1_000,
 			})
+			cachedIDs = append(cachedIDs, id)
 		}
 	}
-	if chain.PendingMempoolCount() != DefaultMaxMempoolSize {
-		t.Fatalf("expected full pending pool %d, got %d", DefaultMaxMempoolSize, chain.PendingMempoolCount())
+	if chain.PendingMempoolCount() != poolCap {
+		t.Fatalf("expected full pending pool %d, got %d", poolCap, chain.PendingMempoolCount())
+	}
+	return chain, recipient, whale, cachedIDs
+}
+
+func chainKeyTB(t testing.TB, label string) *ncrypto.KeyPair {
+	t.Helper()
+	seed := ncrypto.DomainHash("ledger/test-key", []byte(label))
+	kp, err := ncrypto.KeyPairFromSeed(seed)
+	if err != nil {
+		t.Fatalf("KeyPairFromSeed(%s): %v", label, err)
+	}
+	return kp
+}
+
+// TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds replaces the wall-clock
+// 1ms gate with deterministic, hardware-independent work assertions (Round-8 P1 #8):
+//  1. Every evicting SubmitTx executes EXACTLY 1 ML-DSA-65 verification.
+//  2. Zero existing mempool entries recompute Tx.ID() (verified both via counter
+//     and behaviorally via synthetic cached entry.id != entry.tx.ID() so any
+//     recomputation leaks mp.byID).
+//  3. Heap eviction & admission touches <= c*log2(N) entries at both N=512
+//     (512 distinct senders) and N=4096 (4096 distinct senders AND 64x64),
+//     proving sublinear O(log N) scaling (NOT 8x linear growth).
+func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
+	const samples = 16
+	const logFactor = 4 // strict O(log2 N) envelope covering find + remove + siftDown/Up + insert
+
+	measure := func(t *testing.T, poolCap, numSenders, txsPerSender int) uint64 {
+		t.Helper()
+		chain, recipient, whale, _ := seedSyntheticPendingPool(t, poolCap, numSenders, txsPerSender)
+		log2N := uint64(bits.Len(uint(poolCap)))
+		maxAllowedTouched := logFactor * log2N
+
+		var maxTouched uint64
+		for i := 0; i < samples; i++ {
+			tx, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000+uint64(i), uint64(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := chain.SubmitTx(tx); err != nil {
+				t.Fatalf("N=%d SubmitTx #%d failed: %v", poolCap, i, err)
+			}
+			stats := chain.LastSubmitTxStats()
+			if stats.VerifySigCalls != 1 {
+				t.Fatalf("N=%d sample #%d: expected exactly 1 ML-DSA verify, got %d", poolCap, i, stats.VerifySigCalls)
+			}
+			if stats.IncomingIDComputes != 1 {
+				t.Fatalf("N=%d sample #%d: expected exactly 1 incoming Tx.ID() compute, got %d", poolCap, i, stats.IncomingIDComputes)
+			}
+			if stats.ExistingIDRecomputes != 0 {
+				t.Fatalf("N=%d sample #%d: expected 0 existing Tx.ID() recomputations, got %d", poolCap, i, stats.ExistingIDRecomputes)
+			}
+			// Behavioral proof of 0 existing Tx.ID() recomputations: mp.byID length
+			// MUST stay strictly == poolCap because synthetic cached entry.id != entry.tx.ID().
+			if gotByID := len(chain.ensureMempool().byID); gotByID != poolCap {
+				t.Fatalf("N=%d sample #%d: mp.byID leaked to %d (want %d) — eviction did not use cached entry.id", poolCap, i, gotByID, poolCap)
+			}
+			if chain.PendingMempoolCount() != poolCap {
+				t.Fatalf("N=%d sample #%d: expected pool size %d, got %d", poolCap, i, poolCap, chain.PendingMempoolCount())
+			}
+			if stats.EvictionTouched > maxAllowedTouched {
+				t.Fatalf("N=%d sample #%d: eviction touched %d entries > %d (%d*log2(%d))",
+					poolCap, i, stats.EvictionTouched, maxAllowedTouched, logFactor, poolCap)
+			}
+			if stats.EvictionTouched > maxTouched {
+				maxTouched = stats.EvictionTouched
+			}
+		}
+		t.Logf("N=%d (%d senders x %d txs): VerifySigCalls=1, ExistingIDRecomputes=0, maxEvictionTouched=%d (bound=%d)",
+			poolCap, numSenders, txsPerSender, maxTouched, maxAllowedTouched)
+		return maxTouched
 	}
 
-	// Build 9 real ML-DSA-65 signed high-fee transactions from sender #64 to trigger
-	// 9 consecutive full-pool evictions and assert on median latency (immune to
-	// single-sample stop-the-world GC or CI VM preemption spikes under -race).
-	const samples = 9
-	whaleTxs := make([]*Tx, samples)
-	for i := 0; i < samples; i++ {
-		tx, err := NewTransferTx(senders[numSenders], recipient.Address, 1_000, 1_000_000, uint64(i))
+	// Compare N=512 (512 distinct senders) vs N=4096 (4096 distinct senders):
+	// 8x larger N must NOT scale touched entries linearly!
+	touched512 := measure(t, 512, 512, 1)
+	touched4096Distinct := measure(t, 4096, 4096, 1)
+	touched4096Grouped := measure(t, 4096, 64, 64)
+
+	if touched4096Distinct > 2*touched512 {
+		t.Fatalf("eviction work scaled super-logarithmically from N=512 (%d) to N=4096 (%d); expected <= 2x (O(log N), not 8x linear)",
+			touched512, touched4096Distinct)
+	}
+	if touched4096Grouped > 2*touched512 {
+		t.Fatalf("grouped 64x64 eviction work scaled super-logarithmically from N=512 (%d) to N=4096 (%d)",
+			touched512, touched4096Grouped)
+	}
+}
+
+// BenchmarkFullPool4096SubmitTx measures wall-clock SubmitTx latency (including
+// real ML-DSA-65 signature verification and full-pool heap eviction) for the
+// non-blocking CI benchmark job (Round-8 P1 #8).
+func BenchmarkFullPool4096SubmitTx(b *testing.B) {
+	chain, recipient, whale, _ := seedSyntheticPendingPool(b, DefaultMaxMempoolSize, 64, 64)
+	txs := make([]*Tx, b.N)
+	for i := 0; i < b.N; i++ {
+		tx, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000+uint64(i), uint64(i))
 		if err != nil {
-			t.Fatal(err)
+			b.Fatal(err)
 		}
-		whaleTxs[i] = tx
+		txs[i] = tx
 	}
-	// Warm up one-time crypto/runtime setup and clear setup garbage outside timed window.
-	if err := VerifyTx(whaleTxs[0]); err != nil {
-		t.Fatal(err)
-	}
-	runtime.GC()
-
-	durations := make([]time.Duration, samples)
-	for i, tx := range whaleTxs {
-		start := time.Now()
-		if err := chain.SubmitTx(tx); err != nil {
-			t.Fatalf("full-pool evicting SubmitTx #%d failed: %v", i, err)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		// Keep whale within per-sender cap across large b.N by rotating nonces via reset if needed.
+		if i > 0 && i%DefaultMaxMempoolPerSender == 0 {
+			b.StopTimer()
+			chain, recipient, whale, _ = seedSyntheticPendingPool(b, DefaultMaxMempoolSize, 64, 64)
+			for j := i; j < b.N && j < i+DefaultMaxMempoolPerSender; j++ {
+				tx, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000+uint64(j), uint64(j-i))
+				if err != nil {
+					b.Fatal(err)
+				}
+				txs[j] = tx
+			}
+			b.StartTimer()
 		}
-		durations[i] = time.Since(start)
-	}
-	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
-	median := durations[samples/2]
-	t.Logf("full-pool (4096 txs) SubmitTx with ML-DSA-65 verify + eviction: median=%v min=%v max=%v",
-		median, durations[0], durations[samples-1])
-	if chain.PendingMempoolCount() != DefaultMaxMempoolSize {
-		t.Fatalf("expected pool size %d after eviction, got %d", DefaultMaxMempoolSize, chain.PendingMempoolCount())
-	}
-	if median >= fullPoolSubmitMedianLimit {
-		t.Fatalf("full-pool 4096 SubmitTx median too slow: %v (limit %v)", median, fullPoolSubmitMedianLimit)
+		if err := chain.SubmitTx(txs[i]); err != nil {
+			b.Fatalf("BenchmarkFullPool4096SubmitTx iter %d: %v", i, err)
+		}
 	}
 }

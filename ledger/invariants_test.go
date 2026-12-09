@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -38,7 +39,6 @@ var consensusStdlibAllowlist = map[string]bool{
 	"fmt":             true, // Sprintf/Errorf only; Print*/Fprint* forbidden
 	"math/big":        true, // Int only; Float/NewFloat/ParseFloat forbidden
 	"math/bits":       true,
-	"runtime":         true, // ONLY runtime.NumCPU permitted (all other runtime.* forbidden)
 	"slices":          true,
 	"sort":            true,
 	"strconv":         true, // integer formatting/parsing only; *Float forbidden
@@ -354,6 +354,146 @@ func containsEmptyInterface(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
+func typeChanViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil || seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	switch ty := t.(type) {
+	case *types.Alias:
+		return typeChanViolation(types.Unalias(ty), seen)
+	case *types.Named:
+		return typeChanViolation(ty.Underlying(), seen)
+	case *types.Chan:
+		return fmt.Sprintf("forbidden channel type %q", ty.String()), true
+	case *types.Pointer:
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Slice:
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Array:
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Map:
+		if r, bad := typeChanViolation(ty.Key(), seen); bad {
+			return r, true
+		}
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < ty.NumFields(); i++ {
+			if r, bad := typeChanViolation(ty.Field(i).Type(), seen); bad {
+				return r, true
+			}
+		}
+	case *types.Tuple:
+		for i := 0; i < ty.Len(); i++ {
+			if r, bad := typeChanViolation(ty.At(i).Type(), seen); bad {
+				return r, true
+			}
+		}
+	case *types.Signature:
+		if r, bad := typeChanViolation(ty.Params(), seen); bad {
+			return r, true
+		}
+		return typeChanViolation(ty.Results(), seen)
+	}
+	return "", false
+}
+
+func formatStringHasVerbP(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		i++
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '%' {
+			continue
+		}
+		// Skip flags, width, precision, and argument index [n]
+		for i < len(s) {
+			c := s[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				if c == 'p' {
+					return true
+				}
+				break
+			}
+			i++
+		}
+	}
+	return false
+}
+
+func implementsErrorOrStringer(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	ms := types.NewMethodSet(t)
+	for i := 0; i < ms.Len(); i++ {
+		fn, ok := ms.At(i).Obj().(*types.Func)
+		if !ok {
+			continue
+		}
+		sig, ok := fn.Type().(*types.Signature)
+		if !ok || sig.Params().Len() != 0 || sig.Results().Len() != 1 {
+			continue
+		}
+		if b, ok := sig.Results().At(0).Type().(*types.Basic); ok && b.Kind() == types.String {
+			if fn.Name() == "Error" || fn.Name() == "String" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func typeFmtNonDeterministicViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil || seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	switch ty := t.(type) {
+	case *types.Alias:
+		return typeFmtNonDeterministicViolation(types.Unalias(ty), seen)
+	case *types.Basic:
+		if ty.Kind() == types.UnsafePointer {
+			return "forbidden fmt formatting of unsafe.Pointer", true
+		}
+	case *types.Pointer:
+		return fmt.Sprintf("forbidden fmt formatting of pointer type %q (prints non-deterministic memory address)", ty.String()), true
+	case *types.Chan:
+		return fmt.Sprintf("forbidden fmt formatting of chan type %q (prints non-deterministic memory address)", ty.String()), true
+	case *types.Signature:
+		return fmt.Sprintf("forbidden fmt formatting of func type %q (prints non-deterministic code pointer)", ty.String()), true
+	case *types.Named:
+		switch ty.Underlying().(type) {
+		case *types.Pointer, *types.Chan, *types.Signature:
+			return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
+		}
+		if implementsErrorOrStringer(ty) {
+			return "", false
+		}
+		return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
+	case *types.Slice:
+		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
+	case *types.Array:
+		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
+	case *types.Map:
+		if r, bad := typeFmtNonDeterministicViolation(ty.Key(), seen); bad {
+			return r, true
+		}
+		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < ty.NumFields(); i++ {
+			if r, bad := typeFmtNonDeterministicViolation(ty.Field(i).Type(), seen); bad {
+				return r, true
+			}
+		}
+	}
+	return "", false
+}
+
 func resolveCalledObject(call *ast.CallExpr, info *types.Info) types.Object {
 	switch fn := call.Fun.(type) {
 	case *ast.Ident:
@@ -419,6 +559,18 @@ func inspectTypedASTNodes(
 				addViolation(node.Pos(), fmt.Sprintf("forbidden goroutine launch `go` statement in %q (Architect P0 #6)", curFuncKey))
 			}
 
+		case *ast.SelectStmt:
+			// Round-8 P1 #8: Forbid `select` statements in consensus packages (pseudo-random branch selection).
+			if !isP2P {
+				addViolation(node.Pos(), fmt.Sprintf("forbidden select statement in consensus package %q (Round-8 P1 #8)", curFuncKey))
+			}
+
+		case *ast.ChanType:
+			// Round-8 P1 #8: Forbid `chan` types in consensus packages.
+			if !isP2P {
+				addViolation(node.Pos(), fmt.Sprintf("forbidden chan type in consensus package %q (Round-8 P1 #8)", curFuncKey))
+			}
+
 		case *ast.RangeStmt:
 			// P0 #6 / Round-5 #8: Forbid direct `for ... range <map>` AND generic
 			// type parameters constrained to map types across ALL consensus packages
@@ -458,10 +610,20 @@ func inspectTypedASTNodes(
 				if reason, bad := typeFloatViolation(obj.Type(), map[types.Type]bool{}); bad {
 					addViolation(node.Pos(), fmt.Sprintf("definition %q uses %s", node.Name, reason))
 				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(obj.Type(), map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("definition %q uses %s (Round-8 P1 #8)", node.Name, reason))
+					}
+				}
 			}
 			if obj := info.Uses[node]; obj != nil {
 				if reason, bad := typeFloatViolation(obj.Type(), map[types.Type]bool{}); bad {
 					addViolation(node.Pos(), fmt.Sprintf("identifier %q uses %s", node.Name, reason))
+				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(obj.Type(), map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("identifier %q uses %s (Round-8 P1 #8)", node.Name, reason))
+					}
 				}
 				if b, isBuiltin := obj.(*types.Builtin); isBuiltin {
 					if b.Name() == "print" || b.Name() == "println" {
@@ -473,10 +635,8 @@ func inspectTypedASTNodes(
 					name := obj.Name()
 					switch pkgPath {
 					case "runtime":
-						// P0 #6: runtime ONLY permits runtime.NumCPU.
-						if name != "NumCPU" {
-							addViolation(node.Pos(), fmt.Sprintf("forbidden runtime.%s (P0 #6: only runtime.NumCPU is allowed)", name))
-						}
+						// Round-8 P1 #8: runtime is completely removed from the consensus allowlist.
+						addViolation(node.Pos(), fmt.Sprintf("forbidden runtime.%s (Round-8 P1 #8: runtime removed from allowlist)", name))
 					case "sync":
 						// P0 #6 / Round-5 #8: sync ONLY permits Mutex, RWMutex, Once.
 						// sync.WaitGroup is narrowed strictly to allowlisted p2p background
@@ -543,8 +703,47 @@ func inspectTypedASTNodes(
 				if reason, bad := typeFloatViolation(tv.Type, map[types.Type]bool{}); bad {
 					addViolation(node.Pos(), fmt.Sprintf("call expression produces %s", reason))
 				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(tv.Type, map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("call expression produces %s (Round-8 P1 #8)", reason))
+					}
+				}
 			}
 			obj := resolveCalledObject(node, info)
+			if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "fmt" {
+				// Round-8 P1 #8: Forbid formatting pointer, chan, or func values (or %p) via fmt.*.
+				fmtName := obj.Name()
+				valArgStart := -1
+				fmtStrIdx := -1
+				switch fmtName {
+				case "Sprintf", "Errorf":
+					fmtStrIdx = 0
+					valArgStart = 1
+				case "Sprint", "Sprintln":
+					valArgStart = 0
+				case "Appendf":
+					fmtStrIdx = 1
+					valArgStart = 2
+				case "Append", "Appendln":
+					valArgStart = 1
+				}
+				if fmtStrIdx >= 0 && fmtStrIdx < len(node.Args) {
+					if tv, ok := info.Types[node.Args[fmtStrIdx]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+						if formatStringHasVerbP(constant.StringVal(tv.Value)) {
+							addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %%p pointer format verb in fmt.%s (Round-8 P1 #8)", fmtName))
+						}
+					}
+				}
+				if valArgStart >= 0 {
+					for _, arg := range node.Args[valArgStart:] {
+						if argType := info.TypeOf(arg); argType != nil {
+							if reason, bad := typeFmtNonDeterministicViolation(argType, map[types.Type]bool{}); bad {
+								addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: %s (Round-8 P1 #8)", fmtName, reason))
+							}
+						}
+					}
+				}
+			}
 			if isJSONDecodeOrUnmarshalObj(obj) {
 				var targetArg ast.Expr
 				if obj.Name() == "Unmarshal" && len(node.Args) >= 2 {
@@ -585,6 +784,11 @@ func inspectTypedASTNodes(
 			if tv, exists := info.Types[expr]; exists {
 				if reason, bad := typeFloatViolation(tv.Type, map[types.Type]bool{}); bad {
 					addViolation(expr.Pos(), fmt.Sprintf("expression has %s", reason))
+				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(tv.Type, map[types.Type]bool{}); bad {
+						addViolation(expr.Pos(), fmt.Sprintf("expression has %s (Round-8 P1 #8)", reason))
+					}
 				}
 			}
 		}
@@ -1387,6 +1591,43 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 			src:  "package evil\nimport \"runtime\"\nfunc f() int { return runtime.GOMAXPROCS(0) }\n",
 		},
 		{
+			name: "r8_p18_runtime_numcpu_forbidden",
+			src:  "package evil\nimport \"runtime\"\nfunc f() int { return runtime.NumCPU() }\n",
+		},
+		{
+			name: "r8_p18_select_statement_forbidden",
+			src:  "package evil\nfunc f() { select { default: } }\n",
+		},
+		{
+			name: "r8_p18_chan_type_forbidden",
+			src:  "package evil\nfunc f() int { ch := make(chan int, 1); ch <- 1; return <-ch }\n",
+		},
+		{
+			name: "r8_p18_struct_with_chan_field_forbidden",
+			src:  "package evil\ntype box struct { c chan struct{} }\nfunc f(b box) bool { return b.c == nil }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_pointer_v_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f(x int) string { p := &x; return fmt.Sprintf(\"%v\", p) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_pointer_p_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f(x int) string { return fmt.Sprintf(\"%p\", &x) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_func_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc g() {}\nfunc f() string { return fmt.Sprintf(\"%v\", g) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_struct_with_pointer_forbidden",
+			src:  "package evil\nimport \"fmt\"\ntype wrap struct { p *int }\nfunc f(x int) string { return fmt.Sprintf(\"%+v\", wrap{p: &x}) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_chan_forbidden_even_in_p2p",
+			src:  "package p2p\nimport \"fmt\"\nfunc f(ch chan int) string { return fmt.Sprintf(\"%v\", ch) }\n",
+			ex:   bftConsensusEx(),
+		},
+		{
 			name: "p06_sync_map_forbidden",
 			src:  "package evil\nimport \"sync\"\nfunc f() { var m sync.Map; m.Store(\"k\", 1) }\n",
 		},
@@ -1490,7 +1731,7 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 		t.Fatalf("bypass #8: structural Invariant #5 check failed to catch exported Balances field!")
 	}
 
-	// Clean pure-integer consensus code (allowlisted imports, runtime.NumCPU, sync.Mutex,
+	// Clean pure-integer consensus code (allowlisted imports, sync.Mutex,
 	// typed json.Unmarshal, crypto.SortedKeys) MUST pass with zero violations!
 	cleanSrc := `package ok
 
@@ -1498,7 +1739,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/bits"
-	"runtime"
 	"sync"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -1521,7 +1761,7 @@ func f(raw []byte, m map[string]uint64) (string, error) {
 	for _, k := range ncrypto.SortedKeys(m) {
 		acc += uint64(bits.LeadingZeros64(m[k]))
 	}
-	return fmt.Sprintf("%d:%d:%d", c.Count, acc, runtime.NumCPU()), nil
+	return fmt.Sprintf("%d:%d", c.Count, acc), nil
 }
 `
 	violations, err := inspectSingleSourceForTest("clean.go", cleanSrc, nil)

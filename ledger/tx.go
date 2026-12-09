@@ -334,52 +334,64 @@ func NewValidatorUnstakeTx(kp *ncrypto.KeyPair, amount, fee, nonce uint64) (*Tx,
 
 // VerifyTx validates the outer ML-DSA-65 transaction signature and inner payload integrity.
 func VerifyTx(tx *Tx) error {
+	_, err := verifyTxWithSigCount(tx)
+	return err
+}
+
+// verifyTxWithSigCount validates tx and returns the exact count of ML-DSA-65
+// signature verifications executed (used by mempool deterministic work assertions,
+// Round-8 P1 #8).
+func verifyTxWithSigCount(tx *Tx) (uint64, error) {
 	if tx == nil {
-		return ErrNilTx
+		return 0, ErrNilTx
 	}
 	if ncrypto.AddressFromPublicKey(tx.SenderPubKey) != tx.Sender {
-		return ncrypto.ErrAddressMismatch
+		return 0, ncrypto.ErrAddressMismatch
 	}
+	var sigChecks uint64 = 1
 	if err := ncrypto.Verify(tx.SenderPubKey, ContextTx, tx.signBytes(), tx.Signature); err != nil {
-		return err
+		return sigChecks, err
 	}
 
 	switch tx.Type {
 	case TxTransfer:
 		if tx.Amount == 0 {
-			return fmt.Errorf("%w: transfer amount must be > 0", ErrInvalidTxPayload)
+			return sigChecks, fmt.Errorf("%w: transfer amount must be > 0", ErrInvalidTxPayload)
 		}
 	case TxCommit:
 		if tx.Commitment == nil || tx.Commitment.MinerAddr != tx.Sender {
-			return fmt.Errorf("%w: commit sender mismatch or nil", ErrInvalidTxPayload)
+			return sigChecks, fmt.Errorf("%w: commit sender mismatch or nil", ErrInvalidTxPayload)
 		}
+		sigChecks++
 		if err := ncrypto.VerifySignedCommitment(tx.Commitment); err != nil {
-			return err
+			return sigChecks, err
 		}
 	case TxBootstrapCommit:
 		if tx.Commitment == nil || tx.GenesisTicket == nil || tx.Commitment.MinerAddr != tx.Sender || tx.GenesisTicket.MinerAddr != tx.Sender {
-			return fmt.Errorf("%w: bootstrap commit sender/ticket mismatch or nil", ErrInvalidTxPayload)
+			return sigChecks, fmt.Errorf("%w: bootstrap commit sender/ticket mismatch or nil", ErrInvalidTxPayload)
 		}
+		sigChecks++
 		if err := ncrypto.VerifySignedCommitment(tx.Commitment); err != nil {
-			return err
+			return sigChecks, err
 		}
 	case TxReveal:
 		if tx.Reveal == nil || tx.Reveal.MinerAddr != tx.Sender {
-			return fmt.Errorf("%w: reveal sender mismatch or nil", ErrInvalidTxPayload)
+			return sigChecks, fmt.Errorf("%w: reveal sender mismatch or nil", ErrInvalidTxPayload)
 		}
+		sigChecks++
 		if err := protocol.VerifyRevealSignature(tx.Reveal); err != nil {
-			return err
+			return sigChecks, err
 		}
 	case TxChallenge:
 		if tx.ChallengeEpoch == 0 {
-			return fmt.Errorf("%w: challenge epoch must be >= 1", ErrInvalidTxPayload)
+			return sigChecks, fmt.Errorf("%w: challenge epoch must be >= 1", ErrInvalidTxPayload)
 		}
 	case TxValidatorStake, TxValidatorUnstake:
 		if tx.Amount == 0 {
-			return fmt.Errorf("%w: validator stake/unstake amount must be > 0", ErrInvalidTxPayload)
+			return sigChecks, fmt.Errorf("%w: validator stake/unstake amount must be > 0", ErrInvalidTxPayload)
 		}
 	default:
-		return fmt.Errorf("%w: unknown tx type 0x%02x", ErrInvalidTxPayload, uint8(tx.Type))
+		return sigChecks, fmt.Errorf("%w: unknown tx type 0x%02x", ErrInvalidTxPayload, uint8(tx.Type))
 	}
-	return nil
+	return sigChecks, nil
 }

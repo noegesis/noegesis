@@ -214,6 +214,20 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Changed
 
+- **Independent 5-platform CI replay matrix, tightened AST gate, and O(log N) mempool deterministic work assertions**
+  (Round-8 P1 #8, pending architect re-verification):
+  Split deterministic cross-platform replay in `.github/workflows/ci.yml` into a
+  dedicated fast 5-platform `replay` matrix job (decoupled from the full `-race`
+  suite) with `compare-state-roots` running under `needs: replay` + `if: always()`
+  so any missing platform report fails CI; tightened `ledger/invariants_test.go`
+  to remove `runtime` from the allowlist, forbid `select` statements and `chan`
+  types in consensus packages, and forbid `fmt` formatting of pointers, `chan`,
+  `func`, or `%p` verbs; upgraded `ledger/mempool.go` eviction to indexed binary
+  min-heaps (`pendingTailHeap`/`queuedHeap`) and replaced the wall-clock `1ms`
+  test with `TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds` (exact 1 ML-DSA
+  verify, 0 existing ID recomputations, `<= 4*log2(N)` eviction touches across
+  `N=512` and `N=4096`) plus a non-blocking warn-only `mempool-benchmark` CI job
+  running `BenchmarkFullPool4096SubmitTx`.
 - **`go.mod` toolchain split, EOL retraction, and `Dockerfile` version lock** (`go.mod` review):
   Separated minimum language version (`go 1.27.0`) from pinned reproducible
   toolchain (`toolchain go1.27.2`) in `go.mod` and documented the policy in
