@@ -69,3 +69,9 @@ self-merge through PRs once CI passes). To inspect or re-apply via admin CLI:
 ```bash
 gh api repos/noegesis/noegesis/branches/main/protection
 ```
+
+## License & Patent-Grant Policy
+
+- **Repository code (`LICENSE`)**: Noegesis source code is currently licensed under the [MIT License](LICENSE) for maximal simplicity and broad ecosystem compatibility.
+- **Patent-grant trade-off**: Unlike `Apache-2.0` (or dual `MIT OR Apache-2.0`), the MIT License does not include an express patent-grant clause. Evaluating a move to `Apache-2.0` or dual `MIT OR Apache-2.0` requires explicit maintainer/author approval and legal review (all contributors would need to agree, so any change should be decided before accepting broad external contributions). Until such a decision is recorded in a dedicated PR, all contributions are accepted under `MIT`.
+- **On-chain model weights**: Model weights submitted to the network are governed by [`docs/CONTENT-LICENSE.md`](docs/CONTENT-LICENSE.md) (must permit unrestricted public redistribution).

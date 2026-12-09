@@ -210,6 +210,23 @@ const NoegesisVM = ctx.window.NoegesisVM;
         ]
         assert sdk.compute_weight_root_v2(demo_tensors).hex() == demo_wroot
 
+    # Verify site/brains/gen{0,1,2}.noe.meta.json license & provenance sidecars match exact .noe bytes and hashes.
+    for gen in (0, 1, 2):
+        noe_p = os.path.join(REPO_ROOT, "site", "brains", f"gen{gen}.noe")
+        meta_p = noe_p + ".meta.json"
+        assert os.path.isfile(meta_p), f"missing license/provenance sidecar: {meta_p}"
+        with open(meta_p, "r", encoding="utf-8") as mf:
+            meta = json.load(mf)
+        raw_noe = open(noe_p, "rb").read()
+        b_name, b_prog, b_tensors = sdk.decode_brain_noe(raw_noe)
+        b_arch, b_wroot = sdk.compute_brain_hashes(b_prog, b_tensors)
+        assert meta["name"] == b_name, f"gen{gen} meta name mismatch"
+        assert meta["byte_len"] == len(raw_noe), f"gen{gen} meta byte_len mismatch"
+        assert meta["sha256"] == hashlib.sha256(raw_noe).hexdigest(), f"gen{gen} meta sha256 mismatch"
+        assert meta["arch_hash"] == b_arch, f"gen{gen} meta arch_hash mismatch"
+        assert meta["weight_root_v2"] == b_wroot, f"gen{gen} meta weight_root_v2 mismatch"
+        assert meta["license"] == "MIT", f"gen{gen} meta license mismatch: {meta['license']}"
+
     print(f"PYTHON WEIGHTROOT_V2 GOLDEN OK: {got_root}")
 
 

@@ -43,12 +43,23 @@ docker build \
   --build-arg "COMMIT=${COMMIT}" \
   -t noegesis:ci-check .
 
-LABELS="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' noegesis:ci-check)"
+LABELS="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.licenses"}}' noegesis:ci-check)"
 echo "[docker-e2e] Image OCI labels: ${LABELS}"
-if [ "${LABELS}" != "${VERSION} ${COMMIT}" ]; then
-  echo "ERROR: expected OCI labels '${VERSION} ${COMMIT}', got '${LABELS}'" >&2
+if [ "${LABELS}" != "${VERSION} ${COMMIT} MIT" ]; then
+  echo "ERROR: expected OCI labels '${VERSION} ${COMMIT} MIT', got '${LABELS}'" >&2
   exit 1
 fi
+CID="$(docker create noegesis:ci-check)"
+TMP_LIC="$(mktemp)"
+docker cp "${CID}:/usr/share/doc/noegesis/LICENSE" "${TMP_LIC}"
+docker rm -f "${CID}" >/dev/null
+if ! cmp -s LICENSE "${TMP_LIC}"; then
+  rm -f "${TMP_LIC}"
+  echo "ERROR: /usr/share/doc/noegesis/LICENSE inside scratch image does not match repository LICENSE" >&2
+  exit 1
+fi
+rm -f "${TMP_LIC}"
+echo "[docker-e2e] Verified /usr/share/doc/noegesis/LICENSE matches repository MIT LICENSE."
 
 echo "[docker-e2e] Verifying 3-node devnet PEX Compose cluster..."
 ACTIVE_COMPOSE="docker-compose.yml"

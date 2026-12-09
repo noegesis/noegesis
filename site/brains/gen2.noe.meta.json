@@ -1,0 +1,17 @@
+{
+  "schema": "noegesis-brain-meta/v1",
+  "file": "gen2.noe",
+  "name": "NeuralSSM-RecurrentResidual-d32",
+  "generation": 2,
+  "epoch": 12,
+  "network": "noegesis-testnet-1",
+  "format_version": 2,
+  "byte_len": 328995,
+  "sha256": "44a83ea3c64b701939ab9e1727dbdc8ddf49f6e76e315445bc88170f8eb76244",
+  "arch_hash": "323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c",
+  "weight_root_v2": "589bd61b211025a92eb9a35060d952b817ded441331e524cfff34730d555e252",
+  "license": "MIT",
+  "license_url": "https://github.com/noegesis/noegesis/blob/main/LICENSE",
+  "generation_method": "Recurrent-residual d=32 Neural SSM quantized to Q16.16 via sdk/python/train_ssm_miner.py during the 2026-12-08 noegesis-testnet-1 Epoch 12 engineering run; re-encoded to canonical .noe v2 in commit b5d8799.",
+  "training_data": "Project-authored repository documentation/devnet text (WHITEPAPER.md / README.md / testnet demo corpus). Note: exact raw byte snapshots of the 2026-12-08 testnet-1 training invocation were not archived separately; only the compiled .noe weights and hashes are preserved."
+}

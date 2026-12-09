@@ -131,7 +131,7 @@ jobs:
             echo ""
             echo "- **Source commit**: \`${COMMIT}\`"
             echo "- **Toolchain**: \`$(go version)\` (\`CGO_ENABLED=0\`, \`-trimpath -buildvcs=false -ldflags=\"-s -w -buildid= ...\"\`)"
-            echo "- **CI Double-Build Check**: Passed — all 30 binaries produced identical \`SHA256SUMS.txt\` across two independent builds in distinct source paths and clean \`GOCACHE\`s (\`scripts/ci/build_release.sh\`)."
+            echo "- **CI Double-Build Check**: Passed — all 30 binaries and \`LICENSE\` produced identical \`SHA256SUMS.txt\` across two independent builds in distinct source paths and clean \`GOCACHE\`s (\`scripts/ci/build_release.sh\`)."
             echo "- **GitHub Build Provenance**: Attested via \`actions/attest-build-provenance\` — verify any downloaded asset with \`gh attestation verify <file> --owner noegesis\`."
             echo "- **Post-Quantum ML-DSA-65 Manifest**: \`release-manifest-${TAG}.json\` is signed offline by the release maintainer (never in CI) against the CI-attested \`SHA256SUMS.txt\`."
             echo ""
@@ -179,6 +179,7 @@ jobs:
         with:
           subject-path: |
             dist/noegesis-*
+            dist/LICENSE
             dist/SHA256SUMS.txt
 
   publish:

@@ -1,0 +1,17 @@
+{
+  "schema": "noegesis-brain-meta/v1",
+  "file": "gen0.noe",
+  "name": "ByteM0-Genesis-Uniform",
+  "generation": 0,
+  "epoch": 0,
+  "network": "noegesis-testnet-1",
+  "format_version": 2,
+  "byte_len": 1123,
+  "sha256": "972f1c2458c475ca58f1857621124f7f9640bb2232baa5f52a1fb7e498f2b88e",
+  "arch_hash": "c09861a2c22e138bff8f2d24ff81d6db52bb69d814211bd91b47b559d445ddc8",
+  "weight_root_v2": "fd56ec725d24483fae6af0a9db4004db6a5815ff18fb28786c9d8874dd2ac651",
+  "license": "MIT",
+  "license_url": "https://github.com/noegesis/noegesis/blob/main/LICENSE",
+  "generation_method": "Deterministic zero-weight uniform byte prior (8.000 bpb) constructed by evalvm/node genesis initialization; re-encoded to canonical .noe v2 in commit b5d8799.",
+  "training_data": "None (analytic uniform prior over 256 byte symbols)."
+}

@@ -76,6 +76,19 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
+  (`LICENSE` review):
+  Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight
+  licenses, restricted/non-commercial handling, submitter responsibility, and a
+  design-only proposal for a declarative `LicenseSPDX` field in `TxReveal` (no
+  consensus code changes prior to review); bundled `LICENSE` into
+  `scripts/ci/build_release.sh` (`dist/LICENSE`, `SHA256SUMS.txt`),
+  `.github/workflows/release.yml` (`attest-build-provenance`), and `Dockerfile`
+  (`/usr/share/doc/noegesis/LICENSE` + `org.opencontainers.image.licenses="MIT"`,
+  verified by `scripts/ci/docker_e2e.sh`); added `site/brains/gen{0,1,2}.noe.meta.json`
+  sidecars, website footer `MIT License` links, mining license reminders in
+  `README.md`/`docs/PUBLIC-TESTNET.md`, and patent-grant rationale in
+  `CONTRIBUTING.md`.
 - **Complete official BIP-350 Bech32m test vectors & `SPEC-003 §5.2` address alignment**
   (Round-7 P2 #13):
   Expanded `crypto/bech32m_bip350_test.go` to cover all 5 official BIP-350 valid
