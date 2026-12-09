@@ -81,7 +81,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 	nodes := make([]*PeerNode, len(kps))
 	nodeByAddr := make(map[ncrypto.Address]*PeerNode, len(kps))
 	for i, kp := range kps {
-		ch, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+		ch, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 	}
 
 	// 5. Offline ApplyBlock on a fresh chain succeeds deterministically with zero wall clock!
-	offlineReplay, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+	offlineReplay, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
 	if err != nil {
 		t.Fatal(err)
 	}

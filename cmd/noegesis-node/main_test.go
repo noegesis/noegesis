@@ -317,31 +317,31 @@ func TestP1_6_MinPeerFloorEnforcedAtWireV9(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. sign-release -min-peer 8 MUST fail.
+	// 1. sign-release -min-peer 9 MUST fail (Wire v10 floor).
 	var out, errBuf bytes.Buffer
 	code := runCLI([]string{
 		"sign-release",
 		"-key", "-",
 		"-version", "0.9.1",
-		"-min-peer", "8",
+		"-min-peer", "9",
 		"-sha256sums", sumsPath,
 	}, bytes.NewReader(walletJSON), &out, &errBuf)
-	if code == 0 || !strings.Contains(errBuf.String(), "must be >= 9") {
-		t.Fatalf("expected sign-release -min-peer 8 to fail with >= 9 error, got code=%d stderr=%s", code, errBuf.String())
+	if code == 0 || !strings.Contains(errBuf.String(), "must be >= 10") {
+		t.Fatalf("expected sign-release -min-peer 9 to fail with >= 10 error, got code=%d stderr=%s", code, errBuf.String())
 	}
 
-	// 2. node.NewDevnetNodeWithConfig with MinPeerVersion=8 MUST fail.
+	// 2. node.NewDevnetNodeWithConfig with MinPeerVersion=9 MUST fail.
 	if _, err := node.NewDevnetNodeWithConfig(node.Config{
 		Network:        node.NetworkDevnet,
-		MinPeerVersion: 8,
+		MinPeerVersion: 9,
 		P2PAddr:        "127.0.0.1:0",
-	}); err == nil || !strings.Contains(err.Error(), "must be >= 9") {
-		t.Fatalf("expected NewDevnetNodeWithConfig(MinPeerVersion=8) to fail, got err=%v", err)
+	}); err == nil || !strings.Contains(err.Error(), "must be >= 10") {
+		t.Fatalf("expected NewDevnetNodeWithConfig(MinPeerVersion=9) to fail, got err=%v", err)
 	}
 
-	// 3. p2p.PeerNode.SetProtocolIdentity refuses lowering MinPeerVersion below 9.
-	if p2p.DefaultMinPeerVersion != 9 {
-		t.Fatalf("DefaultMinPeerVersion = %d, want 9", p2p.DefaultMinPeerVersion)
+	// 3. p2p.PeerNode.SetProtocolIdentity refuses lowering MinPeerVersion below 10.
+	if p2p.DefaultMinPeerVersion != 10 {
+		t.Fatalf("DefaultMinPeerVersion = %d, want 10", p2p.DefaultMinPeerVersion)
 	}
 	dn, err := node.NewDevnetNode()
 	if err != nil {
@@ -349,7 +349,7 @@ func TestP1_6_MinPeerFloorEnforcedAtWireV9(t *testing.T) {
 	}
 	defer dn.Close()
 	peer := p2p.NewPeerNode("test-peer", dn.Chain)
-	peer.SetProtocolIdentity("noegesis-devnet-0", p2p.CurrentProtocolVersion, 8, "test/0.9.1")
+	peer.SetProtocolIdentity("noegesis-devnet-0", p2p.CurrentProtocolVersion, 9, "test/0.9.1")
 	if peer.MinPeerVersion < p2p.DefaultMinPeerVersion {
 		t.Fatalf("SetProtocolIdentity lowered MinPeerVersion to %d (< %d)", peer.MinPeerVersion, p2p.DefaultMinPeerVersion)
 	}

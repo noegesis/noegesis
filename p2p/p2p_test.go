@@ -63,7 +63,7 @@ func waitHeight(t *testing.T, node *PeerNode, target uint64) {
 //     MsgGetBlocks, and independently reaches the exact same StateRoot & TipHash.
 func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 	schedule := ledger.DefaultTestnetSchedule()
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	policy.SignificanceBatchBytes = 4
 	policy.SignificanceMinBatches = 2
 
@@ -246,7 +246,7 @@ func TestThreeNodeTCPSyncAndIndependentReplay(t *testing.T) {
 
 func TestByzantineForgedStateRootRejectedOverTCP(t *testing.T) {
 	schedule := ledger.DefaultTestnetSchedule()
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	proposer := p2pKey(t, "byz-proposer")
 	alice := p2pKey(t, "byz-alice")
 	genesisBalances := map[ncrypto.Address]uint64{
@@ -327,7 +327,7 @@ func TestCrossGenerationDeltaChunkSyncOverTCP(t *testing.T) {
 	gen2 := miner.TrainByteRecurrentResidual("DeltaGen2-Recurrent", corpus, cfg)
 
 	schedule := ledger.DefaultTestnetSchedule()
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	policy.Tier = evalvm.TierDesktop()
 	proposer := p2pKey(t, "delta-proposer")
 	alice := p2pKey(t, "delta-alice")

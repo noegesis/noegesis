@@ -22,7 +22,7 @@ func TestNewbiePoC_RejectedBlockMutatesState(t *testing.T) {
 		alice.Address: 100_000_000_000,
 	}
 	schedule := DefaultTestnetSchedule()
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 
 	producer, err := NewChain(schedule, policy, proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
@@ -86,7 +86,7 @@ func TestNewbiePoC_AnyoneCanProposeWithoutBFT(t *testing.T) {
 	balances := map[ncrypto.Address]uint64{
 		proposer.Address: 100 * protocol.NoetsPerNOE,
 	}
-	victim, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	victim, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestNewbiePoC_OutOfOrderNonceDropped(t *testing.T) {
 	balances := map[ncrypto.Address]uint64{
 		alice.Address: 100 * protocol.NoetsPerNOE,
 	}
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 	balances := map[ncrypto.Address]uint64{
 		alice.Address: 10 * protocol.NoetsPerNOE,
 	}
-	victim, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, balances, testfixtures.NewGenesisUniformBrain(), vs)
+	victim, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, balances, testfixtures.NewGenesisUniformBrain(), vs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestMempoolBoundsDedupAndIngressValidation(t *testing.T) {
 		alice.Address: 100 * protocol.NoetsPerNOE,
 		bob.Address:   100 * protocol.NoetsPerNOE,
 	}
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestVerifyChainFullReplayDetectsStateTampering(t *testing.T) {
 	balances := map[ncrypto.Address]uint64{
 		alice.Address: 100 * protocol.NoetsPerNOE,
 	}
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}

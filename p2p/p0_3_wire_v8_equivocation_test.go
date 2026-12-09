@@ -10,41 +10,41 @@ import (
 )
 
 // TestP0_3_DefaultMinPeerVersionRejectsV7Handshake verifies the hard pre-genesis
-// Wire v9 cutover: DefaultMinPeerVersion == 9 unconditionally rejects legacy v8
-// peers during the MsgHello handshake with no coexistence window.
+// Wire v10 cutover: DefaultMinPeerVersion == 10 unconditionally rejects legacy v9
+// and earlier peers during the MsgHello handshake with no coexistence window.
 func TestP0_3_DefaultMinPeerVersionRejectsV7Handshake(t *testing.T) {
-	if DefaultMinPeerVersion != 9 {
-		t.Fatalf("DefaultMinPeerVersion = %d, want 9", DefaultMinPeerVersion)
+	if DefaultMinPeerVersion != 10 {
+		t.Fatalf("DefaultMinPeerVersion = %d, want 10", DefaultMinPeerVersion)
 	}
 	chainA := newUpgradeTestChain(t)
 	chainB := newUpgradeTestChain(t)
 
-	v9Node := NewPeerNode("v9-node", chainA)
-	if err := v9Node.Start("127.0.0.1:0"); err != nil {
-		t.Fatalf("start v9Node: %v", err)
+	v10Node := NewPeerNode("v10-node", chainA)
+	if err := v10Node.Start("127.0.0.1:0"); err != nil {
+		t.Fatalf("start v10Node: %v", err)
 	}
-	defer v9Node.Close()
+	defer v10Node.Close()
 
-	legacyNode := NewPeerNode("legacy-v8", chainB)
-	legacyNode.SetProtocolIdentity(DefaultNetworkID, 8, 1, "noegesis-node/0.8.0")
+	legacyNode := NewPeerNode("legacy-v9", chainB)
+	legacyNode.SetProtocolIdentity(DefaultNetworkID, 9, 1, "noegesis-node/0.9.0")
 	if err := legacyNode.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start legacyNode: %v", err)
 	}
 	defer legacyNode.Close()
 
-	if err := legacyNode.Connect(v9Node.Addr()); err != nil {
+	if err := legacyNode.Connect(v10Node.Addr()); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if v9Node.RejectedPeers() >= 1 && v9Node.PeerCount() == 0 {
+		if v10Node.RejectedPeers() >= 1 && v10Node.PeerCount() == 0 {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("expected v9 node to reject legacy v8 handshake: rejected=%d peers=%d",
-		v9Node.RejectedPeers(), v9Node.PeerCount())
+	t.Fatalf("expected v10 node to reject legacy v9 handshake: rejected=%d peers=%d",
+		v10Node.RejectedPeers(), v10Node.PeerCount())
 }
 
 // TestP0_3_AutoEquivocationEvidenceOnConflictingVotes verifies that observing

@@ -375,7 +375,7 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 
 	chain, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{alice.Address: 500 * protocol.NoetsPerNOE},
 		NewGenesisUniformBrain(),

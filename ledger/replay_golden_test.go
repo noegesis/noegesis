@@ -85,11 +85,12 @@ func buildCanonicalReplayFixture(t *testing.T) (*Chain, []*Block) {
 	}
 
 	sched := DefaultTestnetSchedule()
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
 	policy.Tier = evalvm.TierEdge()
 	policy.SignificanceBatchBytes = 64
 	policy.SignificanceMinBatches = 4
 	policy.MinBondNoets = 10 * protocol.NoetsPerNOE
+	policy.BootstrapDifficultyBits = 4
 
 	genBalances := map[ncrypto.Address]uint64{
 		val1.Address:   500 * protocol.NoetsPerNOE,
@@ -108,9 +109,6 @@ func buildCanonicalReplayFixture(t *testing.T) (*Chain, []*Block) {
 		c.EnableDynamicStakedBFT()
 		if err := c.EnableDAS(storage.NewCASStore(), 4); err != nil {
 			t.Fatalf("EnableDAS: %v", err)
-		}
-		if err := c.SetGenesisBootstrapDifficultyBits(4); err != nil {
-			t.Fatalf("SetGenesisBootstrapDifficultyBits: %v", err)
 		}
 		return c
 	}

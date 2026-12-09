@@ -29,7 +29,7 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 			Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 4)}},
 		},
 	}
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain)
+	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, nil, genesisBrain)
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 
 	// 4. Follower ApplyBlock MUST accept the 3-hour outage recovery block and reject
 	// backdated timestamps deterministically with zero wall clock.
-	follower, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, nil, genesisBrain)
+	follower, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, nil, genesisBrain)
 	if err != nil {
 		t.Fatalf("follower NewChain: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestA9AdversarialRushedEpochPhasesRejected(t *testing.T) {
 		MinRevealDurationSec:    1200,
 		MinChallengeDurationSec: 900,
 	}
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
 	chain, err := NewChain(sched, policy, proposer, nil, baseBrain)
 	if err != nil {
 		t.Fatal(err)

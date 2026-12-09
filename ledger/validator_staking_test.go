@@ -35,11 +35,11 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainA, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain(), bootVS)
+	chainA, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, genBalances, testfixtures.NewGenesisUniformBrain(), bootVS)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain(), bootVS)
+	chainB, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, genBalances, testfixtures.NewGenesisUniformBrain(), bootVS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,11 +242,11 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 	}
 
 	// Build two chains sharing the same genesis + bootstrap committee + dynamic BFT.
-	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, testfixtures.NewGenesisUniformBrain())
+	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, nil, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, testfixtures.NewGenesisUniformBrain())
+	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, nil, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestP0_4_SelfStakeCannotHijackNextHeightProposerAndEuclideanCenter(t *testi
 		v1.Address: 10_000 * protocol.NoetsPerNOE,
 		v2.Address: 10_000 * protocol.NoetsPerNOE,
 	}
-	chain, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, balances, testfixtures.NewGenesisUniformBrain(), vs)
+	chain, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, balances, testfixtures.NewGenesisUniformBrain(), vs)
 	if err != nil {
 		t.Fatal(err)
 	}

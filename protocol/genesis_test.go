@@ -47,16 +47,19 @@ func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Forged ticket without PoW must be rejected
+	// Forged ticket without PoW must be rejected (find a nonce that fails policy.BootstrapDifficultyBits)
 	badTicket := GenesisTicket{MinerAddr: user1.Address, Epoch: 1, Tier: policy.Tier.TierID, CommitHash: cHash1, PowNonce: 0}
-	if err := eng1.SubmitBootstrapCommitment(sc1, badTicket, 24); !errors.Is(err, ErrInvalidGenesisTicket) {
+	for VerifyGenesisTicket(badTicket, policy.BootstrapDifficultyBits) {
+		badTicket.PowNonce++
+	}
+	if err := eng1.SubmitBootstrapCommitment(sc1, badTicket); !errors.Is(err, ErrInvalidGenesisTicket) {
 		t.Fatalf("expected ErrInvalidGenesisTicket for insufficient PoW, got %v", err)
 	}
 
 	// Honest User #1 solves lightweight 12-bit CPU micro-PoW anti-spam ticket
-	const diffBits uint8 = 12
+	const diffBits uint8 = DefaultBootstrapDifficultyBits
 	ticket1 := MineGenesisTicket(user1.Address, 1, policy.Tier.TierID, cHash1, diffBits)
-	if err := eng1.SubmitBootstrapCommitment(sc1, ticket1, diffBits); err != nil {
+	if err := eng1.SubmitBootstrapCommitment(sc1, ticket1); err != nil {
 		t.Fatalf("SubmitBootstrapCommitment failed: %v", err)
 	}
 
@@ -100,7 +103,7 @@ func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req2, rem2, err := eng2.RequiredFreeEntryDifficulty(diffBits)
+	req2, rem2, err := eng2.RequiredFreeEntryDifficulty()
 	if err != nil {
 		t.Fatalf("RequiredFreeEntryDifficulty: %v", err)
 	}
@@ -111,7 +114,7 @@ func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 	cHash2 := ncrypto.DomainHash("ep2-c", []byte("u2"))
 	sc2, _ := ncrypto.SignCommitment(user2, policy.Tier.TierID, 2, 0, cHash2)
 	ticket2 := MineGenesisTicket(user2.Address, 2, policy.Tier.TierID, cHash2, req2)
-	if err := eng2.SubmitBootstrapCommitment(sc2, ticket2, diffBits); err != nil {
+	if err := eng2.SubmitBootstrapCommitment(sc2, ticket2); err != nil {
 		t.Fatalf("expected 0-NOE User #2 to enter post-genesis free slot at %d bits, got %v", req2, err)
 	}
 
@@ -154,10 +157,11 @@ func makeTestSpamBrain() *evalvm.Brain {
 }
 
 func TestFreeEntryAdversarialActors(t *testing.T) {
+	const baseBits uint8 = 6 // fast deterministic PoW for testing all 8+ escalation steps
 	policy := DefaultEdgePolicy()
 	policy.SignificanceBatchBytes = 2
 	policy.SignificanceMinBatches = 2
-	const baseBits uint8 = 6 // fast deterministic PoW for testing all 8+ escalation steps
+	policy.BootstrapDifficultyBits = baseBits
 
 	// --- Scenario 1 & 2: Sybil Flood + Replay + Duplicate + Bonded Immunity ---
 	t.Run("SybilFlood_Replay_Duplicate_And_BondedImmunity", func(t *testing.T) {
@@ -173,7 +177,7 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 		var firstTicket GenesisTicket
 		for slot := 0; slot < MaxFreeEntrySlotsPerEpoch; slot++ {
 			sybil := testKey(t, byte(0x10+slot))
-			reqBits, rem, err := eng.RequiredFreeEntryDifficulty(baseBits)
+			reqBits, rem, err := eng.RequiredFreeEntryDifficulty()
 			if err != nil {
 				t.Fatalf("slot %d req diff: %v", slot, err)
 			}
@@ -188,7 +192,7 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 
 			// Actor 2a: Replay slot 0's ticket under a different miner address -> rejected!
 			if slot == 1 {
-				if err := eng.SubmitBootstrapCommitment(sc, firstTicket, baseBits); !errors.Is(err, ErrGenesisTicketMismatch) {
+				if err := eng.SubmitBootstrapCommitment(sc, firstTicket); !errors.Is(err, ErrGenesisTicketMismatch) {
 					t.Fatalf("expected ErrGenesisTicketMismatch on ticket replay, got %v", err)
 				}
 			}
@@ -198,7 +202,7 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 			for VerifyGenesisTicket(forged, reqBits) {
 				forged.PowNonce++
 			}
-			if err := eng.SubmitBootstrapCommitment(sc, forged, baseBits); !errors.Is(err, ErrInvalidGenesisTicket) {
+			if err := eng.SubmitBootstrapCommitment(sc, forged); !errors.Is(err, ErrInvalidGenesisTicket) {
 				t.Fatalf("slot %d: expected ErrInvalidGenesisTicket for under-difficulty ticket, got %v", slot, err)
 			}
 
@@ -207,13 +211,13 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 			if slot == 0 {
 				firstTicket = valid
 			}
-			if err := eng.SubmitBootstrapCommitment(sc, valid, baseBits); err != nil {
+			if err := eng.SubmitBootstrapCommitment(sc, valid); err != nil {
 				t.Fatalf("slot %d valid ticket failed: %v", slot, err)
 			}
 
 			// Actor 2c: Duplicate commit from same address -> rejected!
 			if slot == 0 {
-				if err := eng.SubmitBootstrapCommitment(sc, valid, baseBits); !errors.Is(err, ErrDuplicateCommitment) {
+				if err := eng.SubmitBootstrapCommitment(sc, valid); !errors.Is(err, ErrDuplicateCommitment) {
 					t.Fatalf("expected ErrDuplicateCommitment, got %v", err)
 				}
 			}
@@ -225,7 +229,7 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 			cHash := ncrypto.DomainHash("sybil-extra", []byte{byte(extra)})
 			sc, _ := ncrypto.SignCommitment(sybilExtra, policy.Tier.TierID, 2, 0, cHash)
 			ticket := MineGenesisTicket(sybilExtra.Address, 2, policy.Tier.TierID, cHash, 16)
-			if err := eng.SubmitBootstrapCommitment(sc, ticket, baseBits); !errors.Is(err, ErrFreeSlotsExhausted) {
+			if err := eng.SubmitBootstrapCommitment(sc, ticket); !errors.Is(err, ErrFreeSlotsExhausted) {
 				t.Fatalf("extra sybil %d: expected ErrFreeSlotsExhausted, got %v", extra, err)
 			}
 		}
@@ -265,13 +269,13 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 				MinerAddr: kp.Address, Tier: policy.Tier.TierID, Epoch: 3,
 				ArchHash: b.ArchHash(), WeightRoot: b.WeightRoot(), Nonce: nonce,
 			})
-			reqBits, _, err := eng.RequiredFreeEntryDifficulty(baseBits)
+			reqBits, _, err := eng.RequiredFreeEntryDifficulty()
 			if err != nil {
 				t.Fatalf("%s reqBits: %v", label, err)
 			}
 			sc, _ := ncrypto.SignCommitment(kp, policy.Tier.TierID, 3, 0, cHash)
 			ticket := MineGenesisTicket(kp.Address, 3, policy.Tier.TierID, cHash, reqBits)
-			if err := eng.SubmitBootstrapCommitment(sc, ticket, baseBits); err != nil {
+			if err := eng.SubmitBootstrapCommitment(sc, ticket); err != nil {
 				t.Fatalf("%s commit failed: %v", label, err)
 			}
 			return nonce
@@ -377,7 +381,7 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 		})
 		sc, _ := ncrypto.SignCommitment(withholder, policy.Tier.TierID, 1, 0, cHash)
 		ticket := MineGenesisTicket(withholder.Address, 1, policy.Tier.TierID, cHash, baseBits)
-		if err := eng.SubmitBootstrapCommitment(sc, ticket, baseBits); err != nil {
+		if err := eng.SubmitBootstrapCommitment(sc, ticket); err != nil {
 			t.Fatal(err)
 		}
 

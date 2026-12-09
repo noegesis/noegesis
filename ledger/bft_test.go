@@ -40,11 +40,11 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 		kps[0].Address: 1_000 * protocol.NoetsPerNOE,
 	}
 
-	producerChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
+	producerChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifierChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
+	verifierChain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,15 +220,15 @@ func TestP0_2_ProposerSelectionIndependentOfBlockContent(t *testing.T) {
 		alice.Address: 500 * protocol.NoetsPerNOE,
 	}
 
-	chainA, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+	chainA, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+	chainB, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainC, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+	chainC, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
 	if err != nil {
 		t.Fatal(err)
 	}

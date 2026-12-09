@@ -52,7 +52,7 @@ func newA5Cluster(t *testing.T, tag string, sched ledger.EpochSchedule, startUni
 	nodes := make([]*PeerNode, 4)
 	nodeByAddr := make(map[ncrypto.Address]*PeerNode, 4)
 	for i, kp := range kps {
-		ch, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+		ch, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
 		if err != nil {
 			t.Fatal(err)
 		}

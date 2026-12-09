@@ -11,7 +11,7 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 > remaining Phase A/B/C gaps, see
 > [`docs/ARCHITECTURE-DIRECTION.md §5`](docs/ARCHITECTURE-DIRECTION.md#5-实现状态表每次-pr-更新).
 
-## [Unreleased] (target `v0.9.1`, `protocol_version = 9`)
+## [Unreleased] (target `v0.9.1`, `protocol_version = 10`)
 
 > **What this means for users**: This is the active Phase A security-hardening
 > branch that closes the critical consensus, HTTP non-custodial, P2P, and
@@ -25,8 +25,8 @@ All compatibility statements below were **empirically tested** between tag
 `v0.9.0` (`6d13e82`) and `main` (`4e806a8`):
 
 1. **Can `v0.9.0` and `main` nodes peer?**
-   **No.** `main` enforces `CurrentProtocolVersion = 9` and
-   `DefaultMinPeerVersion = 9` (hard pre-genesis cutover; `v0.9.0` speaks
+   **No.** `main` enforces `CurrentProtocolVersion = 10` and
+   `DefaultMinPeerVersion = 10` (hard pre-genesis cutover; `v0.9.0` speaks
    `protocol_version = 7`). Empirically verified: a `v0.9.0` node dialing a
    `main` node is rejected at `MsgHello` (`peer_count = 0`).
 2. **Can an existing `v0.9.0` `-data-dir` be reused?**
@@ -76,6 +76,19 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **PolicyHash v2 hardening & Wire `v10` cutover**
+  (`SPEC-003 §3.8`, Round-7 P1 #7):
+  Bumped `PolicyVersion` (`1 → 2`) and `CurrentProtocolVersion` /
+  `DefaultMinPeerVersion` (`9 → 10`); `PolicyHash` now serializes
+  `SignificanceBatchBytes`, `SignificanceMinBatches`, and `MaxFreeEntrySlots` as
+  big-endian `uint64` (with strict upper bounds in `Validate()`); moved
+  `GenesisBootstrapThresholdNoets`, `PostGenesisFreeDifficultyStep`, and
+  `BootstrapDifficultyBits` into `NichePolicy` and `PolicyHash` so runtime
+  execution reads strictly from policy (deleting mutable
+  `Chain.SetGenesisBootstrapDifficultyBits`); deleted the `LambdaQ48 == 0`
+  fallback in `ComputeEpochReward`; embedded `ExamOracleParams` in `NichePolicy`
+  with `InterimExamOracleParams()` and strict `Validate()` cross-checks against
+  `PhaseDurations.FutureDelayBlocks` and `NewChainWithCommittee` schedule parity.
 - **Compact Wire `v9` light-client proofs, `VerifyMerkleProofAt` WeightRootV2 & `-min-peer >= 9` floor**
   (`SPEC-003 §5.3`, Round-7 P1 #6):
   `node/snapshot.go` and `cmd/noegesis-verify-proof` now omit unchanged `V_h`

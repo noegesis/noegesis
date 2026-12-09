@@ -128,7 +128,7 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	sched := ledger.DefaultTestnetSchedule()
-	pol := protocol.DefaultEdgePolicy()
+	pol := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
 
 	makeChain := func() *ledger.Chain {
 		ch, err := ledger.NewChain(sched, pol, kps[0], balances, testfixtures.NewGenesisUniformBrain())

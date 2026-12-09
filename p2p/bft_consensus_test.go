@@ -74,7 +74,7 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	nodes := make([]*PeerNode, 4)
 	nodeByAddr := make(map[ncrypto.Address]*PeerNode, 4)
 	for i := 0; i < 4; i++ {
-		ch, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
+		ch, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), kps[0], genBalances, testfixtures.NewGenesisUniformBrain())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	nodes := make([]*PeerNode, 4)
 	nodeByAddr := make(map[ncrypto.Address]*PeerNode, 4)
 	for i := 0; i < 4; i++ {
-		ch, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], nil, testfixtures.NewGenesisUniformBrain())
+		ch, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), kps[0], nil, testfixtures.NewGenesisUniformBrain())
 		if err != nil {
 			t.Fatal(err)
 		}
