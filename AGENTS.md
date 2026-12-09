@@ -163,6 +163,13 @@ reuse proven designs. Every new component is unreviewed attack surface.
    user-facing narrative.** Each one must have exactly one entry in
    `docs/GLOSSARY.md`, mapping it to its standard term. No brand term may be introduced
    without a glossary entry.
-4. **Do not spread brand terms into `ledger/`, `protocol/`, `evalvm/`, `crypto/`, `p2p/`
-   comments or identifiers, or into normative SPEC sections.** Where such terms already
-   exist, replace them when the file is next touched.
+4. **Do not spread brand terms into any Go source package (`ledger/`, `protocol/`,
+   `evalvm/`, `crypto/`, `storage/`, `p2p/`, `miner/`, `node/`, `cmd/`) comments or
+   identifiers, or into normative SPEC sections.** Enforced in CI by
+   `TestGlossaryAndTerminologyDiscipline`.
+   - **Documented frozen-API exemption (`node/synapse.go`):** existing `Synapse*`
+     identifiers (`SynapsePulse`, `BuildSynapsePulse`, `StartSynapseRelay`,
+     `handleSynapsePulse`, `handleSynapseStream`, etc.) and `/synapse/pulse` /
+     `/synapse/stream` routes are grandfathered while Synapse Pulse SSE is frozen
+     (§1); **no new `Synapse*` identifiers** may be added, and new code must use
+     `telemetry*` / standard terms.

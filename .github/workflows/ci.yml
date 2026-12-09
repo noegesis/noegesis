@@ -52,8 +52,8 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
-      - name: Verify docs/ARCHITECTURE-DIRECTION.md §5 status table values (AGENTS.md §4)
-        run: go test -v -count=1 -run TestStatusTableAllowedValues ./ledger/
+      - name: Verify docs/ARCHITECTURE-DIRECTION.md §5 status table & GLOSSARY.md terminology (AGENTS.md §4 & §6)
+        run: go test -v -count=1 -run "TestStatusTableAllowedValues|TestGlossaryAndTerminologyDiscipline" ./ledger/
 
       - name: Run full race test suite and SPEC-001/SPEC-006 golden vectors
         run: go test -v -race -count=1 ./...

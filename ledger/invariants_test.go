@@ -1530,3 +1530,208 @@ func TestStatusTableAllowedValues(t *testing.T) {
 		t.Fatalf("adversarial status-table check expected 5/5 rejections, got rows=%d violations=%v", badRows, badViolations)
 	}
 }
+
+type glossaryTables struct {
+	brandTerms    map[string]string // lower(brand term) -> standard term
+	protocolTerms map[string]bool   // lower(term) -> true
+}
+
+func parseAndValidateGlossary(md string) (glossaryTables, []string) {
+	res := glossaryTables{
+		brandTerms:    make(map[string]string),
+		protocolTerms: make(map[string]bool),
+	}
+	var violations []string
+	section := ""
+	inTable := false
+	for idx, raw := range strings.Split(md, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "## ") {
+			inTable = false
+			low := strings.ToLower(line)
+			if strings.Contains(low, "protocol-native") {
+				section = "protocol"
+			} else if strings.Contains(low, "brand terms") {
+				section = "brand"
+			} else {
+				section = ""
+			}
+			continue
+		}
+		if section == "" || !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cols := strings.Split(strings.Trim(line, "|"), "|")
+		if len(cols) < 4 {
+			violations = append(violations, fmt.Sprintf("glossary line %d: expected >= 4 columns, got %d", idx+1, len(cols)))
+			continue
+		}
+		c0 := strings.TrimSpace(cols[0])
+		c1 := strings.TrimSpace(cols[1])
+		c2 := strings.TrimSpace(cols[2])
+		c3 := strings.TrimSpace(cols[3])
+		if c0 == "Brand term" || c0 == "Term" || strings.HasPrefix(c0, "---") {
+			inTable = true
+			continue
+		}
+		if !inTable {
+			continue
+		}
+		switch section {
+		case "brand":
+			if c0 == "" || c1 == "" || c2 == "" {
+				violations = append(violations, fmt.Sprintf("glossary line %d (%q): brand row missing term, 中文, or standard term", idx+1, c0))
+			}
+			if strings.Contains(c0, " / ") || strings.Contains(c2, " / ") {
+				violations = append(violations, fmt.Sprintf("glossary line %d (%q -> %q): brand term must map strictly 1:1 (no ' / ' multi-mapping)", idx+1, c0, c2))
+			}
+			res.brandTerms[strings.ToLower(c0)] = c2
+		case "protocol":
+			if c0 == "" || c1 == "" || c2 == "" || c3 == "" {
+				violations = append(violations, fmt.Sprintf("glossary line %d (%q): protocol row must have Term, 中文, Definition, and Spec/Code Ref", idx+1, c0))
+			}
+			res.protocolTerms[strings.ToLower(c0)] = true
+		}
+	}
+	return res, violations
+}
+
+func isWordBoundary(b byte) bool {
+	return !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_')
+}
+
+func containsWholeTerm(text, term string) bool {
+	if term == "" || len(term) > len(text) {
+		return false
+	}
+	start := 0
+	for {
+		idx := strings.Index(text[start:], term)
+		if idx < 0 {
+			return false
+		}
+		abs := start + idx
+		leftOK := abs == 0 || isWordBoundary(text[abs-1])
+		rightPos := abs + len(term)
+		rightOK := rightPos == len(text) || isWordBoundary(text[rightPos])
+		if leftOK && rightOK {
+			return true
+		}
+		start = abs + 1
+	}
+}
+
+func checkUnregisteredNarrativeTerms(filename, content string, registered map[string]string) []string {
+	var violations []string
+	// Known narrative brand terms + suspect capitalized brand prefixes that must be registered in GLOSSARY.md.
+	tracked := []string{
+		"Neuron", "Cortex", "Evolver", "Synapse Pulse",
+		"Superintelligence Observatory", "Superintelligence",
+		"Arrow of Time", "Studio",
+		"HyperCortex", "Synapse Matrix", "Neural Pulse",
+	}
+	for _, term := range tracked {
+		if containsWholeTerm(content, term) {
+			if _, ok := registered[strings.ToLower(term)]; !ok {
+				violations = append(violations, fmt.Sprintf("%s: unregistered narrative brand term %q (must be registered 1:1 in docs/GLOSSARY.md)", filename, term))
+			}
+		}
+	}
+	return violations
+}
+
+// TestGlossaryAndTerminologyDiscipline enforces AGENTS.md §6 and docs/GLOSSARY.md
+// review requirements in CI:
+//  1. docs/GLOSSARY.md brand terms map strictly 1:1 with 中文 + standard term,
+//     and protocol-native concepts include 中文 + Spec/Code references.
+//  2. Zero brand terms (Neuron, Cortex, Evolver, Superintelligence) appear in
+//     non-test Go source files across all Go packages or in spec/*.md.
+//  3. Narrative brand terms appearing in README.md and site/ are registered in
+//     docs/GLOSSARY.md.
+func TestGlossaryAndTerminologyDiscipline(t *testing.T) {
+	glossaryBytes, err := os.ReadFile(filepath.Join("..", "docs", "GLOSSARY.md"))
+	if err != nil {
+		t.Fatalf("read docs/GLOSSARY.md: %v", err)
+	}
+	tables, gViolations := parseAndValidateGlossary(string(glossaryBytes))
+	for _, v := range gViolations {
+		t.Errorf("GLOSSARY STRUCTURE VIOLATION: %s", v)
+	}
+	if len(tables.brandTerms) < 7 {
+		t.Fatalf("expected >= 7 brand terms in docs/GLOSSARY.md, got %d", len(tables.brandTerms))
+	}
+	if len(tables.protocolTerms) < 20 {
+		t.Fatalf("expected >= 20 protocol-native concepts in docs/GLOSSARY.md, got %d", len(tables.protocolTerms))
+	}
+
+	// 2. Scan all non-test Go files across all packages for disallowed brand terms.
+	goDirs := []string{"ledger", "protocol", "evalvm", "crypto", "storage", "p2p", "miner", "node", "cmd"}
+	coreNoSynapse := map[string]bool{
+		"ledger": true, "protocol": true, "evalvm": true, "crypto": true,
+		"storage": true, "p2p": true, "miner": true,
+	}
+	forbiddenGoTerms := []string{"Neuron", "Cortex", "Evolver", "Superintelligence"}
+	for _, dir := range goDirs {
+		root := filepath.Join("..", dir)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			raw, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return rerr
+			}
+			src := string(raw)
+			for _, term := range forbiddenGoTerms {
+				if containsWholeTerm(src, term) {
+					t.Errorf("TERMINOLOGY VIOLATION in %s: brand term %q forbidden in Go source (AGENTS.md §6)", path, term)
+				}
+			}
+			if coreNoSynapse[dir] && containsWholeTerm(src, "Synapse") {
+				t.Errorf("TERMINOLOGY VIOLATION in %s: brand term \"Synapse\" forbidden in core package %s/ (AGENTS.md §6)", path, dir)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
+		}
+	}
+
+	// 3. Scan README.md and site/ narrative files to verify every used brand term is registered.
+	narrativeFiles := []string{
+		filepath.Join("..", "README.md"),
+		filepath.Join("..", "site", "index.html"),
+		filepath.Join("..", "site", "explorer.html"),
+		filepath.Join("..", "site", "explorer.js"),
+	}
+	for _, nf := range narrativeFiles {
+		raw, rerr := os.ReadFile(nf)
+		if rerr != nil {
+			t.Fatalf("read %s: %v", nf, rerr)
+		}
+		for _, v := range checkUnregisteredNarrativeTerms(nf, string(raw), tables.brandTerms) {
+			t.Errorf("NARRATIVE GLOSSARY VIOLATION: %s", v)
+		}
+	}
+
+	// 4. Adversarial self-tests: verify 1:2 mappings, missing 中文/SPEC, and unregistered terms are rejected!
+	badGlossary := `## Brand terms
+| Brand term | 中文 | Standard term | Notes |
+|---|---|---|---|
+| Foo / Bar | 甲 / 乙 | alpha / beta | bad multi-mapping |
+## Protocol-native concepts
+| Term | 中文 | Definition | Spec / Code Ref |
+|---|---|---|---|
+| Baz | | missing zh | |
+`
+	_, badGV := parseAndValidateGlossary(badGlossary)
+	if len(badGV) < 2 {
+		t.Fatalf("expected adversarial bad glossary to fail >= 2 checks, got %v", badGV)
+	}
+	if unreg := checkUnregisteredNarrativeTerms("evil.md", "Welcome to HyperCortex and Synapse Matrix!", tables.brandTerms); len(unreg) != 2 {
+		t.Fatalf("expected adversarial unregistered narrative check to catch 2 terms, got %v", unreg)
+	}
+}
