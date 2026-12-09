@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strings"
 )
 
 const (
@@ -95,7 +96,7 @@ func (a Address) String() string {
 // hex strings are rejected to prevent silent typo loss of funds.
 func ParseAddress(s string) (Address, error) {
 	var a Address
-	hrp, raw, err := DecodeBech32m(s)
+	hrp, raw, err := DecodeBech32m(strings.TrimSpace(s))
 	if err != nil {
 		return a, fmt.Errorf("crypto: invalid address %q: %w", s, err)
 	}

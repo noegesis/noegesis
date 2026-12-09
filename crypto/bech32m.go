@@ -114,10 +114,11 @@ func EncodeBech32m(hrp string, raw []byte) (string, error) {
 	return b.String(), nil
 }
 
-// DecodeBech32m decodes and checksum-verifies a BIP-350 Bech32m string,
-// rejecting mixed-case encodings, invalid characters, and checksum mismatches.
-func DecodeBech32m(s string) (string, []byte, error) {
-	s = strings.TrimSpace(s)
+// decodeBech32mRaw decodes and checksum-verifies a BIP-350 Bech32m string into
+// (hrp, 5-bit data values without checksum), rejecting out-of-range ASCII
+// characters (including whitespace), mixed case, invalid characters, and
+// checksum mismatches strictly per BIP-350.
+func decodeBech32mRaw(s string) (string, []byte, error) {
 	if len(s) < 8 || len(s) > 90 {
 		return "", nil, fmt.Errorf("%w: invalid length %d", ErrInvalidAddress, len(s))
 	}
@@ -154,7 +155,17 @@ func DecodeBech32m(s string) (string, []byte, error) {
 	if !bech32mVerifyChecksum(hrp, data5) {
 		return "", nil, fmt.Errorf("%w: checksum mismatch", ErrInvalidAddress)
 	}
-	payload5 := data5[:len(data5)-6]
+	return hrp, data5[:len(data5)-6], nil
+}
+
+// DecodeBech32m decodes and checksum-verifies a BIP-350 Bech32m string into
+// (hrp, raw 8-bit payload), rejecting mixed-case encodings, invalid characters,
+// invalid 5-to-8 padding, and checksum mismatches.
+func DecodeBech32m(s string) (string, []byte, error) {
+	hrp, payload5, err := decodeBech32mRaw(s)
+	if err != nil {
+		return "", nil, err
+	}
 	raw, err := convertBits(payload5, 5, 8, false)
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: invalid 5-to-8 padding", ErrInvalidAddress)

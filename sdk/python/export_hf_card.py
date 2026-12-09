@@ -19,7 +19,7 @@ Usage:
   # Recommended: export directly from a live node with on-chain provenance & exam.bin:
   python3 sdk/python/export_hf_card.py --node http://127.0.0.1:8090 --out ./hf-bundle --license apache-2.0
 
-  # Export a local .noe file (marked UNVERIFIED — no node/chain attestation):
+  # Export a local .noe file (marked UNVERIFIED — no on-chain proof):
   python3 sdk/python/export_hf_card.py --brain /tmp/hf_demo.noe --out ./hf-bundle --license apache-2.0
 """
 

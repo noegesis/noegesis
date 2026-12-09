@@ -213,6 +213,7 @@ test("P0-2: Signer channel discloses same-origin trust scope honestly", async ()
   const body = await res.text();
   assert.doesNotMatch(body, /Independent HTTPS Channel/i);
   assert.match(body, /trust_scope=same_origin_website_mirror/);
+  assert.match(body, /signer_address=noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal/);
   assert.match(body, /signer_hex=f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995/);
 
   const secHtml = fs.readFileSync(path.join(repoRoot, "site", "security.html"), "utf8");

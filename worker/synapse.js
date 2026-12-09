@@ -793,7 +793,7 @@ export default {
         "# It is NOT independent of repo/website admin compromise. Cross-verify with GitHub Release SHA256SUMS.txt,",
         "# GitHub OIDC build attestations (gh attestation verify), signed Git tags, and planned DNSSEC DNS TXT.",
         "algorithm=FIPS-204-ML-DSA-65",
-        "signer_address=noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995",
+        "signer_address=noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal",
         "signer_hex=f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995",
         "derivation=SHA256(\"noegesis/v0/addr\\0\" || ml_dsa_65_pubkey_1952B)",
         "trust_scope=same_origin_website_mirror",
