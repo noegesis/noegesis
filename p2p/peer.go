@@ -298,6 +298,46 @@ func (pc *peerConn) shouldSendVote(vm BFTVoteMsg) bool {
 	return true
 }
 
+// tryClaimVoteSend atomically checks that pc is at vm.Height and has not yet
+// been sent vm, then marks vm in pc.knownVotes before transmission so concurrent
+// gossip goroutines (e.g. MsgHello catch-up vs GossipCurrentBFTVotes) cannot
+// double-send the same vote frame. Callers MUST call unclaimVoteSend if send fails.
+func (pc *peerConn) tryClaimVoteSend(vm BFTVoteMsg) bool {
+	if pc == nil {
+		return false
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.prsHeight != vm.Height {
+		return false
+	}
+	k := voteKeyFromMsg(vm)
+	if pc.knownVotes != nil && pc.voteHeight == vm.Height {
+		if _, ok := pc.knownVotes[k]; ok {
+			return false
+		}
+	} else {
+		pc.voteHeight = vm.Height
+		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
+	}
+	if len(pc.knownVotes) < 4096 {
+		pc.knownVotes[k] = struct{}{}
+	}
+	return true
+}
+
+// unclaimVoteSend rolls back a claimed vote send when pc.send fails.
+func (pc *peerConn) unclaimVoteSend(vm BFTVoteMsg) {
+	if pc == nil {
+		return
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.knownVotes != nil && pc.voteHeight == vm.Height {
+		delete(pc.knownVotes, voteKeyFromMsg(vm))
+	}
+}
+
 // markVoteSent records that vm was transmitted to pc ONLY if pc is still at
 // pc.prsHeight == vm.Height (never marking votes sent to a lagging or ahead peer).
 func (pc *peerConn) markVoteSent(vm BFTVoteMsg) {
