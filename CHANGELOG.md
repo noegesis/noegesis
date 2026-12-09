@@ -76,6 +76,16 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **`SPEC-004` Appendix A pure weighted-sampling library & multi-select distribution tests**
+  (`SPEC-004 Appendix A`, Round-7 P1 #9):
+  Moved Turner (2010) Q62 `log2` + 128-bit cross-multiplication weighted
+  sampling into pure library functions in `protocol/exam_sampling.go`
+  (`NegLog2Q62`, `CompareWeightedKeys`, `RankWeightedDocs`, `SelectWeightedDocs`,
+  not wired into ledger while Phase B stays frozen); enforced `MaxDocBytes < 2^60`
+  in `ExamOracleParams.Validate()` and sampling helpers; removed `"ungrindable"`
+  wording in `SPEC-004` Appendix A (documenting the last-revealer 1-bit
+  withholding bias) and added full without-replacement Plackett–Luce
+  permutation goodness-of-fit tests.
 - **Unified trailing short-batch handling & `StepByteLens`-bound `TraceRoot`**
   (`SPEC-004 §6.1`, Round-7 P1 #8):
   `EvaluateRawBytes` (both native 256-byte and BPE modes) and `EvaluateDocuments`

@@ -1,79 +1,14 @@
 package protocol
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"math"
-	"math/bits"
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
-
-// spec004NegLog2Q62 computes E_i = 64 - log2(u_i) in unsigned Q62 fixed point
-// as a 128-bit pair (eHi, eLo) = E_i * 2^62 using Turner (2010) bit-by-bit
-// squaring ("A fast binary logarithm algorithm", IEEE Signal Processing
-// Magazine, 27(5), 2010). Pure integer, zero floats.
-//
-// Precondition: u >= 1 (guaranteed by u_i = be64(h[0:8]) | 1).
-func spec004NegLog2Q62(u uint64) (eHi, eLo uint64) {
-	lz := uint64(bits.LeadingZeros64(u)) // lz in [0, 63], intPart(log2(u)) = 63 - lz
-	// Normalize m = u << lz into [2^63, 2^64 - 1], representing M = m / 2^63 in [1, 2).
-	m := u << lz
-	var fracQ62 uint64
-	for i := 0; i < 62; i++ {
-		hi, lo := bits.Mul64(m, m) // m^2 in [2^126, 2^128)
-		fracQ62 <<= 1
-		if hi>>63 == 1 {
-			// M^2 >= 2 => next binary digit of log2(M) is 1, M <- M^2 / 2.
-			fracQ62 |= 1
-			m = hi
-		} else {
-			// M^2 < 2 => next binary digit is 0, M <- M^2.
-			m = (hi << 1) | (lo >> 63)
-		}
-	}
-	// E = 64 - log2(u) = (lz + 1) - fracQ62 / 2^62.
-	// In Q62: ((lz + 1) << 62) - fracQ62.
-	intPart := lz + 1 // in [1, 64]
-	hi := intPart >> 2
-	lo := intPart << 62
-	var borrow uint64
-	eLo, borrow = bits.Sub64(lo, fracQ62, 0)
-	eHi = hi - borrow
-	return eHi, eLo
-}
-
-// spec004CompareWeightedKey compares E_a / w_a vs E_b / w_b via exact 128-bit
-// cross-multiplication (E_a * w_b vs E_b * w_a), tie-breaking on
-// h_i = SHA256(Seed || ContentHash_i) ascending (SPEC-004 Appendix A).
-func spec004CompareWeightedKey(
-	eHiA, eLoA, wA uint64, tieA [32]byte,
-	eHiB, eLoB, wB uint64, tieB [32]byte,
-) int {
-	// Since eHi <= 16 and w <= MaxDocBytes = 65536 (safe up to w < 2^59),
-	// eHi * w never overflows uint64 and (pHi, pLo) is exact 128-bit E * w.
-	pHiA, pLoA := bits.Mul64(eLoA, wB)
-	pHiA += eHiA * wB
-
-	pHiB, pLoB := bits.Mul64(eLoB, wA)
-	pHiB += eHiB * wA
-
-	if pHiA < pHiB {
-		return -1
-	}
-	if pHiA > pHiB {
-		return 1
-	}
-	if pLoA < pLoB {
-		return -1
-	}
-	if pLoA > pLoB {
-		return 1
-	}
-	return bytes.Compare(tieA[:], tieB[:])
-}
 
 func TestExamOracleParamSetHashSensitivityAndGolden(t *testing.T) {
 	base := DefaultExamOracleParams()
@@ -147,7 +82,7 @@ func TestSpec004AppendixAQ62AccuracyAndTieBreak(t *testing.T) {
 	}
 	scale := math.Ldexp(1, 62)
 	for _, u := range boundaryInputs {
-		eHi, eLo := spec004NegLog2Q62(u)
+		eHi, eLo := NegLog2Q62(u)
 		got := (float64(eHi)*math.Ldexp(1, 64) + float64(eLo)) / scale
 		want := 64.0 - math.Log2(float64(u))
 		// IEEE-754 float64 has 53 bits of significand; Q62 agrees to < 1e-14.
@@ -159,24 +94,52 @@ func TestSpec004AppendixAQ62AccuracyAndTieBreak(t *testing.T) {
 	// Tie-break check: identical E and w => strictly ordered by tieKey = SHA256(Seed || ContentHash).
 	tieLow := [32]byte{0x01}
 	tieHigh := [32]byte{0x02}
-	if cmp := spec004CompareWeightedKey(0, 12345, 4096, tieLow, 0, 12345, 4096, tieHigh); cmp >= 0 {
+	if cmp := CompareWeightedKeys(0, 12345, 4096, tieLow, 0, 12345, 4096, tieHigh); cmp >= 0 {
 		t.Fatalf("expected tieLow < tieHigh, got %d", cmp)
 	}
 	// Exact ratio tie across different weights: E_a=2, w_a=1024 vs E_b=4, w_b=2048 -> E_a*w_b == E_b*w_a.
-	if cmp := spec004CompareWeightedKey(0, 2, 1024, tieHigh, 0, 4, 2048, tieLow); cmp <= 0 {
+	if cmp := CompareWeightedKeys(0, 2, 1024, tieHigh, 0, 4, 2048, tieLow); cmp <= 0 {
 		t.Fatalf("expected exact ratio tie to break on tieKey (tieHigh > tieLow), got %d", cmp)
+	}
+
+	// MaxDocBytes < 2^60 overflow bound check in ExamOracleParams.Validate() and RankWeightedDocs().
+	pOK := DefaultExamOracleParams()
+	pOK.MaxDocBytes = MaxExamDocBytesBound // 2^60 - 1
+	if err := pOK.Validate(); err != nil {
+		t.Fatalf("MaxDocBytes = 2^60-1 should pass Validate(), got %v", err)
+	}
+	pOver := DefaultExamOracleParams()
+	pOver.MaxDocBytes = uint64(1) << 60 // 2^60 -> overflows 16*w in uint64!
+	if err := pOver.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("MaxDocBytes = 2^60 MUST fail Validate() with ErrInvalidPolicy, got %v", err)
+	}
+
+	seed := ncrypto.DomainHash("spec004-bounds", []byte("seed"))
+	docA := ncrypto.DomainHash("spec004-bounds", []byte("docA"))
+	if _, err := RankWeightedDocs(seed, []WeightedDocCandidate{{ContentHash: docA, Weight: 0}}); !errors.Is(err, ErrInvalidSamplingWeight) {
+		t.Fatalf("Weight=0 must fail RankWeightedDocs with ErrInvalidSamplingWeight, got %v", err)
+	}
+	if _, err := RankWeightedDocs(seed, []WeightedDocCandidate{{ContentHash: docA, Weight: uint64(1) << 60}}); !errors.Is(err, ErrInvalidSamplingWeight) {
+		t.Fatalf("Weight=2^60 must fail RankWeightedDocs with ErrInvalidSamplingWeight, got %v", err)
+	}
+	// Maximum safe weight 2^60 - 1 succeeds cleanly without overflow even when eHi=16 (u=1).
+	eHiMax, eLoMax := NegLog2Q62(1)
+	if eHiMax != 16 || eLoMax != 0 {
+		t.Fatalf("NegLog2Q62(1) = (%d, %d), want (16, 0)", eHiMax, eLoMax)
+	}
+	if cmp := CompareWeightedKeys(eHiMax, eLoMax, MaxExamDocBytesBound, tieLow, eHiMax, eLoMax, MaxExamDocBytesBound, tieHigh); cmp >= 0 {
+		t.Fatalf("CompareWeightedKeys at max safe weight 2^60-1 overflowed or misordered: cmp=%d", cmp)
+	}
+	if _, err := SelectWeightedDocs(seed, []WeightedDocCandidate{{ContentHash: docA, Weight: MaxExamDocBytesBound}}, 1); err != nil {
+		t.Fatalf("SelectWeightedDocs at max safe weight 2^60-1 failed: %v", err)
 	}
 }
 
-// TestSpec004AppendixAChiSquaredMillionDocs runs a 1,000,000-document weighted
-// sampling goodness-of-fit test for SPEC-004 Appendix A (Q62 Turner 2010 log2 +
-// 128-bit cross-multiplication + SHA256(Seed || ContentHash) tie-break).
-//
-// 1,000,000 documents are partitioned into 250,000 independent 4-document pools
-// with weights [1024, 4096, 16384, 65536] bytes (ratio 1:4:16:64, total 87,040).
-// Under unbiased Efraimidis-Spirakis exponential sampling, each pool's minimum
-// key E_i/w_i must select class k with probability p_k = w_k / sum(w).
-// We assert Pearson chi-squared (df=3) < 16.266 (alpha = 0.001).
+// TestSpec004AppendixAChiSquaredMillionDocs runs a first-draw marginal
+// goodness-of-fit test across 250,000 independent 4-document pools (1,000,000
+// document draws) for SPEC-004 Appendix A. Note: this checks only first-draw
+// marginal class frequencies; full multi-select without-replacement ordering is
+// verified separately in TestSpec004AppendixAMultiSelectWithoutReplacementDistribution.
 func TestSpec004AppendixAChiSquaredMillionDocs(t *testing.T) {
 	weights := [4]uint64{1024, 4096, 16384, 65536}
 	totalWeight := float64(weights[0] + weights[1] + weights[2] + weights[3])
@@ -196,8 +159,8 @@ func TestSpec004AppendixAChiSquaredMillionDocs(t *testing.T) {
 			binary.BigEndian.PutUint64(buf[32:40], docID)
 			h := sha256.Sum256(buf[:])
 			u := binary.BigEndian.Uint64(h[0:8]) | 1
-			eHi, eLo := spec004NegLog2Q62(u)
-			if k == 0 || spec004CompareWeightedKey(eHi, eLo, weights[k], h, bestEHi, bestELo, bestW, bestTie) < 0 {
+			eHi, eLo := NegLog2Q62(u)
+			if k == 0 || CompareWeightedKeys(eHi, eLo, weights[k], h, bestEHi, bestELo, bestW, bestTie) < 0 {
 				bestIdx = k
 				bestEHi, bestELo, bestW, bestTie = eHi, eLo, weights[k], h
 			}
@@ -213,8 +176,124 @@ func TestSpec004AppendixAChiSquaredMillionDocs(t *testing.T) {
 		t.Logf("weight=%5d B: observed=%6d expected=%9.1f ratio=%.5f (want %.5f)",
 			weights[k], wins[k], expected, float64(wins[k])/float64(numPools), float64(weights[k])/totalWeight)
 	}
-	t.Logf("1,000,000-doc Efraimidis-Spirakis Q62 chi-squared (df=3) = %.4f (critical alpha=0.001: 16.266)", chi2)
+	t.Logf("250k-pool (1M docs) first-draw marginal chi-squared (df=3) = %.4f (critical alpha=0.001: 16.266)", chi2)
 	if chi2 >= 16.266 {
-		t.Fatalf("chi-squared goodness-of-fit failed: chi2=%.4f >= 16.266", chi2)
+		t.Fatalf("first-draw marginal chi-squared failed: chi2=%.4f >= 16.266", chi2)
+	}
+}
+
+// TestSpec004AppendixAMultiSelectWithoutReplacementDistribution verifies
+// Round-7 P1 #9: multi-document weighted sampling WITHOUT replacement via
+// protocol.SelectWeightedDocs matches the exact Plackett-Luce joint permutation
+// distribution across all 4! = 24 complete orderings (df=23) and all 12 ordered
+// k=2 prefix pairs (df=11).
+func TestSpec004AppendixAMultiSelectWithoutReplacementDistribution(t *testing.T) {
+	weights := [4]uint64{1024, 2048, 4096, 8192}
+	docs := make([]WeightedDocCandidate, 4)
+	idByHash := make(map[ncrypto.Hash]int, 4)
+	for i := 0; i < 4; i++ {
+		h := ncrypto.DomainHash("spec004-wo-repl-doc", []byte{byte(i)})
+		docs[i] = WeightedDocCandidate{ContentHash: h, Weight: weights[i]}
+		idByHash[h] = i
+	}
+
+	// Enumerate all 24 full permutations of {0,1,2,3} and compute exact
+	// Plackett-Luce without-replacement probabilities:
+	//   P(a,b,c,d) = (w_a/W) * (w_b/(W-w_a)) * (w_c/(W-w_a-w_b))
+	var perms [][4]int
+	permIndex := make(map[[4]int]int, 24)
+	for a := 0; a < 4; a++ {
+		for b := 0; b < 4; b++ {
+			if b == a {
+				continue
+			}
+			for c := 0; c < 4; c++ {
+				if c == a || c == b {
+					continue
+				}
+				d := 6 - a - b - c
+				p := [4]int{a, b, c, d}
+				permIndex[p] = len(perms)
+				perms = append(perms, p)
+			}
+		}
+	}
+	if len(perms) != 24 {
+		t.Fatalf("expected 24 permutations, got %d", len(perms))
+	}
+
+	const numTrials = 120_000
+	permObs := make([]uint64, 24)
+	pairObs := make(map[[2]int]uint64, 12)
+	var seedBuf [8]byte
+
+	for trial := uint64(0); trial < numTrials; trial++ {
+		binary.BigEndian.PutUint64(seedBuf[:], trial)
+		seed := ncrypto.DomainHash("spec004-wo-repl-seed", seedBuf[:])
+		selected, err := SelectWeightedDocs(seed, docs, 4)
+		if err != nil {
+			t.Fatalf("trial %d SelectWeightedDocs: %v", trial, err)
+		}
+		if len(selected) != 4 {
+			t.Fatalf("trial %d expected 4 selected docs, got %d", trial, len(selected))
+		}
+		var order [4]int
+		for i, d := range selected {
+			order[i] = idByHash[d.ContentHash]
+		}
+		permObs[permIndex[order]]++
+		pairObs[[2]int{order[0], order[1]}]++
+	}
+
+	// Check 1: Full 24-permutation without-replacement chi-squared (df=23, alpha=0.001 crit = 49.728).
+	totalW := float64(weights[0] + weights[1] + weights[2] + weights[3])
+	var chi2Perm float64
+	for idx, p := range perms {
+		wa := float64(weights[p[0]])
+		wb := float64(weights[p[1]])
+		wc := float64(weights[p[2]])
+		prob := (wa / totalW) * (wb / (totalW - wa)) * (wc / (totalW - wa - wb))
+		exp := float64(numTrials) * prob
+		diff := float64(permObs[idx]) - exp
+		chi2Perm += (diff * diff) / exp
+	}
+	t.Logf("Multi-select without-replacement full 4-perm chi-squared (%d trials, df=23) = %.4f (critical alpha=0.001: 49.728)", numTrials, chi2Perm)
+	if chi2Perm >= 49.728 {
+		t.Fatalf("full 4-permutation without-replacement chi-squared failed: %.4f >= 49.728", chi2Perm)
+	}
+
+	// Check 2: Ordered k=2 prefix without-replacement chi-squared (df=11, alpha=0.001 crit = 31.264).
+	var chi2Pair float64
+	for a := 0; a < 4; a++ {
+		for b := 0; b < 4; b++ {
+			if a == b {
+				continue
+			}
+			wa := float64(weights[a])
+			wb := float64(weights[b])
+			prob := (wa / totalW) * (wb / (totalW - wa))
+			exp := float64(numTrials) * prob
+			diff := float64(pairObs[[2]int{a, b}]) - exp
+			chi2Pair += (diff * diff) / exp
+		}
+	}
+	t.Logf("Multi-select without-replacement k=2 ordered-pair chi-squared (%d trials, df=11) = %.4f (critical alpha=0.001: 31.264)", numTrials, chi2Pair)
+	if chi2Pair >= 31.264 {
+		t.Fatalf("k=2 ordered-pair without-replacement chi-squared failed: %.4f >= 31.264", chi2Pair)
+	}
+
+	// Verify k < len(docs) returns exact prefix without mutating input.
+	seedCheck := ncrypto.DomainHash("spec004-wo-repl-prefix", []byte("check"))
+	origFirst := docs[0]
+	top2, err := SelectWeightedDocs(seedCheck, docs, 2)
+	if err != nil || len(top2) != 2 {
+		t.Fatalf("SelectWeightedDocs(k=2) failed: len=%d err=%v", len(top2), err)
+	}
+	all4, err := RankWeightedDocs(seedCheck, docs)
+	if err != nil || top2[0] != all4[0] || top2[1] != all4[1] {
+		t.Fatalf("SelectWeightedDocs(k=2) must equal prefix of RankWeightedDocs")
+	}
+	if docs[0] != origFirst {
+		t.Fatalf("RankWeightedDocs/SelectWeightedDocs mutated caller's input slice")
 	}
 }
