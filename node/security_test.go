@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -784,16 +785,18 @@ func TestP1_9_ValidatorSeedRejectsRawHexAndKeyFileRequires0600(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	insecurePath := filepath.Join(dir, "insecure.key")
-	if err := os.WriteFile(insecurePath, []byte(rawHex+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Ensure exact 0644 regardless of umask.
-	if err := os.Chmod(insecurePath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ValidatorKeyFromFile(insecurePath); !errors.Is(err, ErrInsecureKeyFilePermissions) {
-		t.Fatalf("ValidatorKeyFromFile(0644) = %v, want ErrInsecureKeyFilePermissions", err)
+	if runtime.GOOS != "windows" {
+		insecurePath := filepath.Join(dir, "insecure.key")
+		if err := os.WriteFile(insecurePath, []byte(rawHex+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Ensure exact 0644 regardless of umask.
+		if err := os.Chmod(insecurePath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ValidatorKeyFromFile(insecurePath); !errors.Is(err, ErrInsecureKeyFilePermissions) {
+			t.Fatalf("ValidatorKeyFromFile(0644) = %v, want ErrInsecureKeyFilePermissions", err)
+		}
 	}
 
 	securePath := filepath.Join(dir, "secure.key")

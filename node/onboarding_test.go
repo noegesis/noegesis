@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -41,8 +42,10 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat %s: %v", idPath, err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("expected node-identity.json mode 0600, got %#o", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected node-identity.json mode 0600, got %#o", perm)
+		}
 	}
 	firstAddr := n1.Identity.LatticeKey.Address.String()
 	firstHex := n1.Identity.LatticeKey.Address.Hex()
