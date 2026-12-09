@@ -93,9 +93,9 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 		// Determine scheduled rotating proposer from current tip
 		nodes[0].chainMu.RLock()
 		tipHash := nodes[0].Chain.Tip().Hash()
+		sched := nodes[0].Chain.Validators().ProposerForHeight(h, tipHash)
 		nodes[0].chainMu.RUnlock()
 
-		sched := vs.ProposerForHeight(h, tipHash)
 		propNode := nodeByAddr[sched.Address]
 		seenProposers[sched.Address] = true
 
@@ -140,8 +140,8 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	// 2. Real BFT Fault Tolerance: take 1 non-scheduled validator COMPLETELY OFFLINE (3 of 4 remain -> 300 >= 267 quorum!)
 	nodes[0].chainMu.RLock()
 	tip6 := nodes[0].Chain.Tip().Hash()
+	sched7 := nodes[0].Chain.Validators().ProposerForHeight(7, tip6)
 	nodes[0].chainMu.RUnlock()
-	sched7 := vs.ProposerForHeight(7, tip6)
 	offlineIdx := -1
 	for i := 0; i < 4; i++ {
 		if kps[i].Address != sched7.Address {
@@ -509,7 +509,7 @@ func TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds(t *testing.T) {
 	findProposer := func(h uint64) *PeerNode {
 		nodes[0].chainMu.RLock()
 		tip := nodes[0].Chain.Tip().Hash()
-		sched := vs.ProposerForHeight(h, tip)
+		sched := nodes[0].Chain.Validators().ProposerForHeight(h, tip)
 		nodes[0].chainMu.RUnlock()
 		for i, kp := range vals {
 			if kp.Address == sched.Address {

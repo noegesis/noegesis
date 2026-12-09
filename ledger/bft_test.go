@@ -54,7 +54,7 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 	// 1. Fault Tolerance: 1 of 4 validators is offline; remaining 3 (power 300 >= 267) finalize 4 rotating blocks!
 	seenProposers := make(map[ncrypto.Address]bool)
 	for h := uint64(1); h <= 4; h++ {
-		sched := vs.ProposerForHeight(h, producerChain.Tip().Hash())
+		sched := producerChain.Validators().ProposerForHeight(h, producerChain.Tip().Hash())
 		proposerKP := kpByAddr[sched.Address]
 		seenProposers[sched.Address] = true
 
@@ -81,7 +81,7 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 
 	// 2. Adversarial check: wrong-turn proposer MUST be rejected
 	nextH := producerChain.Height() + 1
-	sched := vs.ProposerForHeight(nextH, producerChain.Tip().Hash())
+	sched := producerChain.Validators().ProposerForHeight(nextH, producerChain.Tip().Hash())
 	var wrongProposer *ncrypto.KeyPair
 	for _, kp := range kps {
 		if kp.Address != sched.Address {
@@ -187,5 +187,108 @@ func TestWeightedRoundRobinProposerPriorityAndPOLQC(t *testing.T) {
 	hdrR3.Round = 3
 	if err := VerifyQuorumCertificate(vs, genHash, hdrR3, &QuorumCertificate{Height: hdrR3.Height, Round: 2, BlockHash: hdrR3.Hash(), Votes: votes}); err == nil {
 		t.Fatalf("expected error when QC.Round < Header.Round")
+	}
+}
+
+// TestP0_2_ProposerSelectionIndependentOfBlockContent verifies Architect P0 #2:
+// CometBFT ProposerPriority WRR is persisted across heights, committed inside
+// BlockHeader.StateRoot, and strictly independent of block content. A malicious
+// proposer grinding block timestamps or transaction sets cannot alter the
+// scheduled proposer for the next height (or any backup round).
+func TestP0_2_ProposerSelectionIndependentOfBlockContent(t *testing.T) {
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]Validator, 4)
+	kpByAddr := make(map[ncrypto.Address]*ncrypto.KeyPair, 4)
+	powers := []uint64{
+		300 * protocol.NoetsPerNOE,
+		200 * protocol.NoetsPerNOE,
+		150 * protocol.NoetsPerNOE,
+		100 * protocol.NoetsPerNOE,
+	}
+	for i := 0; i < 4; i++ {
+		kps[i] = chainKey(t, fmt.Sprintf("p0-2-grind-val-%d", i))
+		kpByAddr[kps[i].Address] = kps[i]
+		vals[i] = Validator{Address: kps[i].Address, PubKey: kps[i].PublicKeyBytes(), VotingPower: powers[i]}
+	}
+	vs, err := NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := chainKey(t, "p0-2-alice")
+	bob := chainKey(t, "p0-2-bob")
+	balances := map[ncrypto.Address]uint64{
+		alice.Address: 500 * protocol.NoetsPerNOE,
+	}
+
+	chainA, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainB, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainC, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), kps[0], balances, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prop1 := chainA.Validators().ProposerForHeight(1, chainA.Tip().Hash())
+	prop1KP := kpByAddr[prop1.Address]
+
+	// Variant A: baseline timestamp T=5000, empty tx set.
+	blkA, err := chainA.ProduceBFTBlock(prop1KP, kps, 5000)
+	if err != nil {
+		t.Fatalf("chainA block 1: %v", err)
+	}
+
+	// Variant B: malicious proposer grinds block timestamp to T=5777.
+	blkB, err := chainB.ProduceBFTBlock(prop1KP, kps, 5777)
+	if err != nil {
+		t.Fatalf("chainB block 1: %v", err)
+	}
+
+	// Variant C: malicious proposer grinds transaction set (adds transfer tx) at T=5000.
+	tx, err := NewTransferTx(alice, bob.Address, 10*protocol.NoetsPerNOE, DefaultMinMempoolFeeNoets, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chainC.SubmitTx(tx); err != nil {
+		t.Fatalf("submit tx: %v", err)
+	}
+	blkC, err := chainC.ProduceBFTBlock(prop1KP, kps, 5000)
+	if err != nil {
+		t.Fatalf("chainC block 1: %v", err)
+	}
+
+	if blkA.Hash() == blkB.Hash() || blkA.Hash() == blkC.Hash() || blkB.Hash() == blkC.Hash() {
+		t.Fatalf("expected distinct block hashes across timestamp/tx variations")
+	}
+
+	// Next-height proposer (and all backup rounds 0..15) MUST be bit-identical across A, B, C!
+	for r := uint32(0); r <= 15; r++ {
+		pA := chainA.Validators().ProposerForRound(2, r, blkA.Hash()).Address
+		pB := chainB.Validators().ProposerForRound(2, r, blkB.Hash()).Address
+		pC := chainC.Validators().ProposerForRound(2, r, blkC.Hash()).Address
+		if pA != pB || pA != pC {
+			t.Fatalf("grinding changed height-2 round-%d proposer: A=%s B=%s C=%s", r, pA.Short(), pB.Short(), pC.Short())
+		}
+	}
+
+	// Verify ProposerPriority is committed inside StateRoot: altering a single validator's
+	// priority changes ComputeStateRoot() immediately.
+	srBefore := chainA.ComputeStateRoot()
+	chainA.validators.Validators[0].ProposerPriority += 1
+	srAfter := chainA.ComputeStateRoot()
+	if srBefore == srAfter {
+		t.Fatalf("ProposerPriority mutation did not change StateRoot")
+	}
+	chainA.validators.Validators[0].ProposerPriority -= 1
+
+	if err := chainA.VerifyChain(); err != nil {
+		t.Fatalf("chainA VerifyChain: %v", err)
+	}
+	if err := chainC.VerifyChain(); err != nil {
+		t.Fatalf("chainC VerifyChain: %v", err)
 	}
 }

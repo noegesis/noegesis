@@ -35,16 +35,19 @@ var (
 
 // Validator represents one bonded member of the Fast Layer post-quantum BFT committee.
 type Validator struct {
-	Address     ncrypto.Address
-	PubKey      []byte
-	VotingPower uint64
+	Address          ncrypto.Address
+	PubKey           []byte
+	VotingPower      uint64
+	ProposerPriority int64
 }
 
 // ValidatorSet is a canonical, address-sorted committee with deterministic
-// Weighted Round-Robin proposer priority and exact integer BFT quorum accounting.
+// CometBFT Weighted Round-Robin ProposerPriority (spec/consensus/proposer-selection.md)
+// and exact integer BFT quorum accounting.
 type ValidatorSet struct {
 	Validators []Validator
 	TotalPower uint64
+	proposer   int
 	byAddr     map[ncrypto.Address]Validator
 }
 
@@ -54,7 +57,14 @@ func NewValidatorSet(vals []Validator) (*ValidatorSet, error) {
 		return nil, ErrEmptyValidatorSet
 	}
 	cp := make([]Validator, len(vals))
-	copy(cp, vals)
+	for i, v := range vals {
+		cp[i] = Validator{
+			Address:          v.Address,
+			PubKey:           append([]byte(nil), v.PubKey...),
+			VotingPower:      v.VotingPower,
+			ProposerPriority: v.ProposerPriority,
+		}
+	}
 	sort.Slice(cp, func(i, j int) bool {
 		return bytes.Compare(cp[i].Address[:], cp[j].Address[:]) < 0
 	})
@@ -80,8 +90,34 @@ func NewValidatorSet(vals []Validator) (*ValidatorSet, error) {
 	return &ValidatorSet{
 		Validators: cp,
 		TotalPower: total,
+		proposer:   -1,
 		byAddr:     byAddr,
 	}, nil
+}
+
+// Clone returns a deep copy of vs (including all Validator PubKeys and ProposerPriorities).
+func (vs *ValidatorSet) Clone() *ValidatorSet {
+	if vs == nil {
+		return nil
+	}
+	cp := make([]Validator, len(vs.Validators))
+	byAddr := make(map[ncrypto.Address]Validator, len(vs.Validators))
+	for i, v := range vs.Validators {
+		vc := Validator{
+			Address:          v.Address,
+			PubKey:           append([]byte(nil), v.PubKey...),
+			VotingPower:      v.VotingPower,
+			ProposerPriority: v.ProposerPriority,
+		}
+		cp[i] = vc
+		byAddr[vc.Address] = vc
+	}
+	return &ValidatorSet{
+		Validators: cp,
+		TotalPower: vs.TotalPower,
+		proposer:   vs.proposer,
+		byAddr:     byAddr,
+	}
 }
 
 // QuorumPower returns the exact integer 2/3+ BFT finality threshold: floor(2*Total/3) + 1.
@@ -104,93 +140,216 @@ func (vs *ValidatorSet) HasValidator(addr ncrypto.Address) bool {
 	return ok
 }
 
-// ProposerForHeight deterministically selects the primary (Round 0) block
-// proposer for (height, prevHash) weighted by VotingPower.
-func (vs *ValidatorSet) ProposerForHeight(height uint64, prevHash ncrypto.Hash) Validator {
-	return vs.ProposerForRound(height, 0, prevHash)
+// WithPrioritiesFrom returns a deep copy of vs carrying over ProposerPriority
+// from prev for continuing validators and initializing newly added validators
+// to -floor(9 * TotalPower / 8) = -1.125 * TotalPower per CometBFT
+// UpdateWithChangeSet (spec/consensus/proposer-selection.md), followed by
+// centering around zero average.
+func (vs *ValidatorSet) WithPrioritiesFrom(prev *ValidatorSet) *ValidatorSet {
+	if vs == nil {
+		return nil
+	}
+	out := vs.Clone()
+	if prev == nil {
+		return out
+	}
+	// CometBFT new-validator penalty: -1.125 * TotalPower = -(9 * TotalPower) / 8 (pure integer).
+	newValPrio := computeNewValidatorPriority(out.TotalPower)
+	hasNew := false
+	for i := range out.Validators {
+		addr := out.Validators[i].Address
+		if old, ok := prev.byAddr[addr]; ok {
+			out.Validators[i].ProposerPriority = old.ProposerPriority
+		} else {
+			out.Validators[i].ProposerPriority = newValPrio
+			hasNew = true
+		}
+		out.byAddr[addr] = out.Validators[i]
+	}
+	if hasNew || len(out.Validators) != len(prev.Validators) {
+		out.rescaleAndCenter()
+	}
+	return out
 }
 
-// ProposerForRound deterministically selects the rotating block proposer for
-// (height, round, prevHash) using stake-weighted Round-0 selection followed by
-// Tendermint Weighted Round-Robin Proposer Priority (SPEC-003 §4.5.1):
-//   - Round 0 selects primaryIdx proportionally to VotingPower via DomainHash.
-//   - Each backup round r >= 1 steps Weighted Round-Robin starting from
-//     prio[primaryIdx] = -TotalPower, prio[other] = 0, adding VotingPower[i]
-//     to every validator, selecting max prio (tie-breaking by ascending Address),
-//     and subtracting TotalPower from the selected winner.
+func computeNewValidatorPriority(totalPower uint64) int64 {
+	// Exact integer -floor(9 * totalPower / 8), clamped safely within int64.
+	totalBig := new(big.Int).SetUint64(totalPower)
+	num := new(big.Int).Mul(totalBig, big.NewInt(9))
+	num.Quo(num, big.NewInt(8))
+	num.Neg(num)
+	maxInt := big.NewInt(1<<62 - 1)
+	minInt := new(big.Int).Neg(maxInt)
+	if num.Cmp(minInt) < 0 {
+		return minInt.Int64()
+	}
+	return num.Int64()
+}
+
+func (vs *ValidatorSet) rescaleAndCenter() {
+	n := len(vs.Validators)
+	if n == 0 {
+		return
+	}
+	// CometBFT PriorityWindowSizeFactor = 2: scale priorities into [-diffMax, diffMax]
+	// where diffMax = 2 * TotalPower (capped within safe int64 range).
+	const maxSafeDiff uint64 = 1 << 60
+	diffMax := new(big.Int).SetUint64(vs.TotalPower)
+	diffMax.Mul(diffMax, big.NewInt(2))
+	if diffMax.Cmp(new(big.Int).SetUint64(maxSafeDiff)) > 0 {
+		diffMax.SetUint64(maxSafeDiff)
+	}
+	if diffMax.Sign() <= 0 {
+		diffMax.SetInt64(1)
+	}
+
+	minP := big.NewInt(vs.Validators[0].ProposerPriority)
+	maxP := big.NewInt(vs.Validators[0].ProposerPriority)
+	for i := 1; i < n; i++ {
+		p := big.NewInt(vs.Validators[i].ProposerPriority)
+		if p.Cmp(minP) < 0 {
+			minP.Set(p)
+		}
+		if p.Cmp(maxP) > 0 {
+			maxP.Set(p)
+		}
+	}
+	diff := new(big.Int).Sub(maxP, minP)
+	if diff.Cmp(diffMax) > 0 {
+		// ratio = ceil(diff / diffMax) = (diff + diffMax - 1) / diffMax
+		ratio := new(big.Int).Add(diff, diffMax)
+		ratio.Sub(ratio, big.NewInt(1))
+		ratio.Quo(ratio, diffMax)
+		if ratio.Sign() > 0 {
+			for i := range vs.Validators {
+				p := big.NewInt(vs.Validators[i].ProposerPriority)
+				p.Quo(p, ratio)
+				vs.Validators[i].ProposerPriority = p.Int64()
+			}
+		}
+	}
+
+	// Center around zero average (integer truncation toward zero, matching CometBFT).
+	sum := new(big.Int)
+	for _, v := range vs.Validators {
+		sum.Add(sum, big.NewInt(v.ProposerPriority))
+	}
+	avg := new(big.Int).Quo(sum, big.NewInt(int64(n)))
+	avgI64 := avg.Int64()
+	for i := range vs.Validators {
+		vs.Validators[i].ProposerPriority -= avgI64
+		vs.byAddr[vs.Validators[i].Address] = vs.Validators[i]
+	}
+}
+
+// CopyIncrementProposerPriority returns a deep copy of vs after executing
+// `times` steps of CometBFT Weighted Round-Robin ProposerPriority selection
+// (CometBFT spec/consensus/proposer-selection.md):
+//  1. Rescale priorities to within 2*TotalPower and shift by average priority.
+//  2. Repeat `times` steps:
+//     a. Add each validator's VotingPower to its ProposerPriority.
+//     b. Select the validator with highest ProposerPriority (tie-breaking by
+//        ascending canonical Address, which is slice index order).
+//     c. Subtract TotalPower from the selected validator's ProposerPriority.
 //
-// Guarantees Round 1 != Round 0 whenever len(Validators) >= 2 and resists
-// low-stake Sybil round-stalling without requiring mutable StateRoot fields.
-func (vs *ValidatorSet) ProposerForRound(height uint64, round uint32, prevHash ncrypto.Hash) Validator {
+// Selection depends strictly on committed ValidatorSet state (VotingPower and
+// persisted ProposerPriority) and NEVER on block content (prevHash, timestamp,
+// or transactions).
+func (vs *ValidatorSet) CopyIncrementProposerPriority(times int32) *ValidatorSet {
+	if vs == nil || len(vs.Validators) == 0 {
+		return nil
+	}
+	out := vs.Clone()
+	if times <= 0 {
+		return out
+	}
+	n := len(out.Validators)
+	if n == 1 {
+		out.proposer = 0
+		return out
+	}
+	out.rescaleAndCenter()
+
+	const maxSafeInt64TotalPower uint64 = 1 << 60
+	if out.TotalPower <= maxSafeInt64TotalPower {
+		total := int64(out.TotalPower)
+		winner := 0
+		for step := int32(0); step < times; step++ {
+			winner = 0
+			for i := 0; i < n; i++ {
+				out.Validators[i].ProposerPriority += int64(out.Validators[i].VotingPower)
+				if out.Validators[i].ProposerPriority > out.Validators[winner].ProposerPriority {
+					winner = i
+				}
+			}
+			out.Validators[winner].ProposerPriority -= total
+		}
+		out.proposer = winner
+		for i := range out.Validators {
+			out.byAddr[out.Validators[i].Address] = out.Validators[i]
+		}
+		return out
+	}
+
+	// Arbitrary-precision integer fallback for extreme uint64 voting powers.
+	totalBig := new(big.Int).SetUint64(out.TotalPower)
+	prios := make([]*big.Int, n)
+	pows := make([]*big.Int, n)
+	for i, v := range out.Validators {
+		prios[i] = big.NewInt(v.ProposerPriority)
+		pows[i] = new(big.Int).SetUint64(v.VotingPower)
+	}
+	winner := 0
+	for step := int32(0); step < times; step++ {
+		winner = 0
+		for i := 0; i < n; i++ {
+			prios[i].Add(prios[i], pows[i])
+			if prios[i].Cmp(prios[winner]) > 0 {
+				winner = i
+			}
+		}
+		prios[winner].Sub(prios[winner], totalBig)
+	}
+	out.proposer = winner
+	maxInt := big.NewInt(1<<62 - 1)
+	minInt := new(big.Int).Neg(maxInt)
+	for i := range out.Validators {
+		p := prios[i]
+		if p.Cmp(maxInt) > 0 {
+			p = maxInt
+		} else if p.Cmp(minInt) < 0 {
+			p = minInt
+		}
+		out.Validators[i].ProposerPriority = p.Int64()
+		out.byAddr[out.Validators[i].Address] = out.Validators[i]
+	}
+	return out
+}
+
+// ProposerForHeight deterministically selects the primary (Round 0) block
+// proposer from the committed ProposerPriority state. The prevHash parameter
+// is accepted for API compatibility and intentionally ignored (CometBFT WRR
+// is strictly independent of block content).
+func (vs *ValidatorSet) ProposerForHeight(height uint64, _ ncrypto.Hash) Validator {
+	return vs.ProposerForRound(height, 0, ncrypto.Hash{})
+}
+
+// ProposerForRound deterministically selects the block proposer for backup
+// round r >= 0 using CometBFT Weighted Round-Robin ProposerPriority
+// (spec/consensus/proposer-selection.md). Both prevHash and height are
+// intentionally ignored: proposer selection depends solely on the committed
+// ValidatorSet (VotingPower + persisted ProposerPriority) and the round offset.
+func (vs *ValidatorSet) ProposerForRound(_ uint64, round uint32, _ ncrypto.Hash) Validator {
 	n := len(vs.Validators)
 	if n == 1 {
 		return vs.Validators[0]
 	}
-	var hBuf [8]byte
-	binary.BigEndian.PutUint64(hBuf[:], height)
-	seed := ncrypto.DomainHash("noegesis/v0/bft-proposer", hBuf[:], prevHash[:])
-	slot := binary.BigEndian.Uint64(seed[0:8]) % vs.TotalPower
-	primaryIdx := n - 1
-	var acc uint64
-	for i, v := range vs.Validators {
-		acc += v.VotingPower
-		if slot < acc {
-			primaryIdx = i
-			break
-		}
-	}
-	if round == 0 {
-		return vs.Validators[primaryIdx]
-	}
 	steps := round
 	if steps > MaxBFTRound {
-		steps = (steps % MaxBFTRound) + 1
+		steps = steps % (MaxBFTRound + 1)
 	}
-
-	// Fast exact int64 path (safe whenever TotalPower <= 1<<61; invariant:
-	// sum(prio) == -TotalPower and every prio[i] remains inside [-TotalPower, +TotalPower]).
-	const maxSafeInt64TotalPower uint64 = 1 << 61
-	if vs.TotalPower <= maxSafeInt64TotalPower {
-		total := int64(vs.TotalPower)
-		prio := make([]int64, n)
-		prio[primaryIdx] = -total
-		winner := primaryIdx
-		for step := uint32(0); step < steps; step++ {
-			winner = 0
-			for i, v := range vs.Validators {
-				prio[i] += int64(v.VotingPower)
-				if prio[i] > prio[winner] {
-					winner = i
-				}
-			}
-			prio[winner] -= total
-		}
-		return vs.Validators[winner]
-	}
-
-	// Arbitrary-precision integer fallback for extreme uint64 voting powers.
-	totalBig := new(big.Int).SetUint64(vs.TotalPower)
-	prio := make([]*big.Int, n)
-	for i := range prio {
-		prio[i] = new(big.Int)
-	}
-	prio[primaryIdx].Neg(totalBig)
-	powBig := make([]*big.Int, n)
-	for i, v := range vs.Validators {
-		powBig[i] = new(big.Int).SetUint64(v.VotingPower)
-	}
-	winner := primaryIdx
-	for step := uint32(0); step < steps; step++ {
-		winner = 0
-		for i := 0; i < n; i++ {
-			prio[i].Add(prio[i], powBig[i])
-			if prio[i].Cmp(prio[winner]) > 0 {
-				winner = i
-			}
-		}
-		prio[winner].Sub(prio[winner], totalBig)
-	}
-	return vs.Validators[winner]
+	stepped := vs.CopyIncrementProposerPriority(int32(steps) + 1)
+	return stepped.Validators[stepped.proposer]
 }
 
 // Hash computes the canonical SHA-256 commitment over the entire committee.

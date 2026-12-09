@@ -565,7 +565,7 @@ func TestA5PBTSThreeHourOutageRecovery(t *testing.T) {
 	cl := newA5Cluster(t, "a5-outage-3h", ledger.DefaultTestnetSchedule(), t1, true, false)
 
 	// Block #1 at T1.
-	p1 := cl.vs.ProposerForHeight(1, cl.nodes[0].Chain.Tip().Hash())
+	p1 := cl.nodes[0].Chain.Validators().ProposerForHeight(1, cl.nodes[0].Chain.Tip().Hash())
 	blk1, err := cl.nodeByAddr[p1.Address].ProposeBFTBlockOverP2P(t1, 3*time.Second)
 	if err != nil {
 		t.Fatalf("block #1 failed: %v", err)
@@ -584,7 +584,7 @@ func TestA5PBTSThreeHourOutageRecovery(t *testing.T) {
 	t2 := cl.simNow.Load()
 
 	// Block #2 at T1 + 10,800s MUST pass PBTS AND ledger.ValidateBlockTimestamp!
-	p2 := cl.vs.ProposerForHeight(2, blk1.Hash())
+	p2 := cl.nodes[0].Chain.Validators().ProposerForHeight(2, blk1.Hash())
 	blk2, err := cl.nodeByAddr[p2.Address].ProposeBFTBlockOverP2P(t2, 3*time.Second)
 	if err != nil {
 		t.Fatalf("3-hour outage recovery block #2 failed: %v", err)
@@ -636,7 +636,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	for h := uint64(1); h <= 2; h++ {
 		cl.simNow.Store(t0 + int64(h))
 		tipHash := cl.nodes[0].Chain.Tip().Hash()
-		prop := cl.vs.ProposerForHeight(h, tipHash)
+		prop := cl.nodes[0].Chain.Validators().ProposerForHeight(h, tipHash)
 		if _, err := cl.nodeByAddr[prop.Address].ProposeBFTBlockOverP2P(cl.simNow.Load(), 3*time.Second); err != nil {
 			t.Fatalf("honest block #%d failed: %v", h, err)
 		}
@@ -653,7 +653,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	// Attempt 1 (height 3): Byzantine proposer tries +7200s jump -> blocked by PBTS!
 	cl.simNow.Add(1)
 	tip2 := cl.nodes[0].Chain.Tip().Hash()
-	p3 := cl.vs.ProposerForHeight(3, tip2)
+	p3 := cl.nodes[0].Chain.Validators().ProposerForHeight(3, tip2)
 	if _, err := cl.nodeByAddr[p3.Address].ProposeBFTBlockOverP2P(cl.simNow.Load()+7200, 500*time.Millisecond); !errors.Is(err, ErrQuorumTimeout) {
 		t.Fatalf("expected PBTS rejection on +7200s jump at height 3, got %v", err)
 	}
@@ -669,7 +669,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	}, "all 4 nodes rotated to Round >= 1 after PBTS rejection at height 3")
 
 	r3 := cl.nodes[0].CurrentRoundForHeight(3)
-	p3r1 := cl.vs.ProposerForRound(3, r3, tip2)
+	p3r1 := cl.nodes[0].Chain.Validators().ProposerForRound(3, r3, tip2)
 	if _, err := cl.nodeByAddr[p3r1.Address].ProposeBFTBlockOverP2PForRound(r3, cl.simNow.Load()+int64(DefaultPBTSPrecision/time.Second), 3*time.Second); err != nil {
 		t.Fatalf("PBTS-bounded height 3 failed: %v", err)
 	}
@@ -685,7 +685,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	for h := uint64(4); h <= 7; h++ {
 		cl.simNow.Add(1) // Only +1s real time per block
 		tip := cl.nodes[0].Chain.Tip().Hash()
-		prop := cl.vs.ProposerForHeight(h, tip)
+		prop := cl.nodes[0].Chain.Validators().ProposerForHeight(h, tip)
 		// Even pushing right up to simNow + PRECISION on every block:
 		maxTimelyTs := cl.simNow.Load() + int64(DefaultPBTSPrecision/time.Second)
 		if _, err := cl.nodeByAddr[prop.Address].ProposeBFTBlockOverP2P(maxTimelyTs, 3*time.Second); err != nil {
@@ -708,7 +708,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	cl.simNow.Add(1)
 	tip7 := cl.nodes[0].Chain.Tip().Hash()
 	hCommitTs := cl.nodes[0].Chain.BlocksSnapshot()[2].Header.TimestampUnix
-	p8 := cl.vs.ProposerForHeight(8, tip7)
+	p8 := cl.nodes[0].Chain.Validators().ProposerForHeight(8, tip7)
 	p8Node := cl.nodeByAddr[p8.Address]
 
 	if _, err := p8Node.ProposeBFTBlockOverP2P(cl.simNow.Load()+int64(DefaultPBTSPrecision/time.Second), 500*time.Millisecond); !errors.Is(err, ledger.ErrPhaseDurationTooShort) {

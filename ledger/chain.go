@@ -242,6 +242,17 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		buf = append(buf, 0x01)
 		buf = append(buf, bvh[:]...)
 	}
+	// P0 #2 (CometBFT ProposerPriority WRR): Commit active validator set and
+	// persisted ProposerPriority vector into StateRoot (Consensus Invariant #6).
+	if c.validators != nil {
+		buf = append(buf, 0x03)
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.validators.Validators)))
+		for _, v := range c.validators.Validators {
+			buf = append(buf, v.Address[:]...)
+			buf = binary.BigEndian.AppendUint64(buf, v.VotingPower)
+			buf = binary.BigEndian.AppendUint64(buf, uint64(v.ProposerPriority))
+		}
+	}
 	// Commit Phase A8 UnbondingQueue and SlashedEquivocations deterministically (Invariants #4 & #6).
 	if len(c.unbondingQueue) > 0 {
 		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.unbondingQueue)))
@@ -284,6 +295,35 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		}
 	}
 	return ncrypto.DomainHash(DomainStateRoot, buf)
+}
+
+// advanceValidatorsForNextHeight snapshots the governing committee for
+// nextHeight, applies any dynamic stake changes while preserving CometBFT
+// ProposerPriority across heights, and increments ProposerPriority by 1 step
+// before StateRoot is computed so the next-height proposer schedule is
+// committed in BlockHeader.StateRoot and strictly independent of block content.
+func (c *Chain) advanceValidatorsForNextHeight(nextHeight uint64) error {
+	blockVS := c.validators
+	c.validatorSetAtHeight[nextHeight] = blockVS
+
+	var nextVS *ValidatorSet
+	if c.autoSyncValidators {
+		eff, err := c.effectiveValidators()
+		if err != nil {
+			return err
+		}
+		if eff != nil {
+			nextVS = eff.WithPrioritiesFrom(blockVS)
+		}
+	} else if blockVS != nil {
+		nextVS = blockVS.Clone()
+	}
+
+	if nextVS != nil {
+		nextVS = nextVS.CopyIncrementProposerPriority(1)
+	}
+	c.validators = nextVS
+	return nil
 }
 
 func (c *Chain) releaseMaturedUnbondings(height uint64) error {
@@ -678,6 +718,9 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	if err := c.ledger.CheckConservation(); err != nil {
 		return nil, err
 	}
+	if err := c.advanceValidatorsForNextHeight(nextHeight); err != nil {
+		return nil, fmt.Errorf("height %d: %w", nextHeight, err)
+	}
 
 	header := BlockHeader{
 		Height:             nextHeight,
@@ -703,31 +746,19 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		ProposerPubKey: proposer.PublicKeyBytes(),
 		ProposerSig:    sig,
 	}
-	var nextValidators *ValidatorSet
-	if c.autoSyncValidators {
-		eff, err := c.effectiveValidators()
-		if err != nil {
-			return nil, fmt.Errorf("height %d: %w", nextHeight, err)
-		}
-		nextValidators = eff
-	}
 
 	c.blocks = append(c.blocks, blk)
-	c.validatorSetAtHeight[nextHeight] = c.validators
-	if c.autoSyncValidators && nextValidators != nil {
-		c.validators = nextValidators
-	}
 
 	return blk, nil
 }
 
 // EnableBFT activates multi-validator rotating-proposer & 2/3+ ML-DSA-65 BFT finality.
 func (c *Chain) EnableBFT(vs *ValidatorSet) {
-	c.bootstrapValidators = vs
-	c.validators = vs
+	c.bootstrapValidators = vs.Clone()
+	c.validators = vs.Clone()
 	if c.autoSyncValidators {
 		if eff, err := c.effectiveValidators(); err == nil && eff != nil {
-			c.validators = eff
+			c.validators = eff.WithPrioritiesFrom(c.validators)
 		}
 	}
 }
@@ -908,9 +939,9 @@ func (c *Chain) CloneForProposal() *Chain {
 	return &Chain{
 		schedule:                c.schedule,
 		policy:                  c.policy,
-		validators:              c.validators,
-		bootstrapValidators:     c.bootstrapValidators,
-		stakedValidators:        c.stakedValidators,
+		validators:              c.validators.Clone(),
+		bootstrapValidators:     c.bootstrapValidators.Clone(),
+		stakedValidators:        c.stakedValidators.Clone(),
 		autoSyncValidators:      c.autoSyncValidators,
 		validatorStakes:         clonedStakes,
 		validatorPubKeys:        clonedPubs,
@@ -1159,6 +1190,9 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	if err := c.ledger.CheckConservation(); err != nil {
 		return err
 	}
+	if err := c.advanceValidatorsForNextHeight(expectedHeight); err != nil {
+		return fmt.Errorf("apply height %d: %w", expectedHeight, err)
+	}
 
 	localStateRoot := c.ComputeStateRoot()
 	if localStateRoot != blk.Header.StateRoot {
@@ -1171,15 +1205,6 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		return fmt.Errorf("%w: local baseline weight root %s != header %s", ErrStateRootMismatch, c.activeEpoch.Baseline().WeightRoot().Short(), blk.Header.BaselineWeightRoot.Short())
 	}
 
-	var nextValidators *ValidatorSet
-	if c.autoSyncValidators {
-		eff, err := c.effectiveValidators()
-		if err != nil {
-			return fmt.Errorf("apply height %d: %w", expectedHeight, err)
-		}
-		nextValidators = eff
-	}
-
 	c.blocks = append(c.blocks, blk)
 	c.LastDroppedTxs = nil
 	if len(c.pendingMempool) > 0 || len(c.queuedMempool) > 0 {
@@ -1188,10 +1213,6 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			includedIDs[tx.ID()] = struct{}{}
 		}
 		c.pruneMempoolAfterBlock(includedIDs, expectedHeight)
-	}
-	c.validatorSetAtHeight[expectedHeight] = c.validators
-	if c.autoSyncValidators && nextValidators != nil {
-		c.validators = nextValidators
 	}
 
 	return nil
@@ -1533,8 +1554,8 @@ func (c *Chain) VerifyChain() error {
 	replay := &Chain{
 		schedule:                c.schedule,
 		policy:                  c.policy,
-		validators:              c.bootstrapValidators,
-		bootstrapValidators:     c.bootstrapValidators,
+		validators:              c.bootstrapValidators.Clone(),
+		bootstrapValidators:     c.bootstrapValidators.Clone(),
 		autoSyncValidators:      c.autoSyncValidators,
 		validatorStakes:         make(map[ncrypto.Address]uint64),
 		validatorPubKeys:        make(map[ncrypto.Address][]byte),
