@@ -309,6 +309,15 @@ All compatibility statements below were **empirically tested** between tag
 > Cross-reference: see [`SECURITY.md` Supported Versions & EOL table](SECURITY.md#supported-versions)
 > for the full list of known `v0.9.0` vulnerabilities closed on `main`.
 
+- **Remove unauthenticated `PeerID` eviction/blocking eclipse primitive**
+  (Round-8 P0 #4 Part 1, pending architect acceptance):
+  Removed all pre-authentication `HelloMsg.PeerID`-based peer disconnection,
+  eviction, and rejection in `p2p/peer.go` (defeating PEX identity-spoofing
+  eclipse attacks prior to Wire `v11` mutual ML-DSA-65 challenge-response
+  authentication specified in PR #35), and isolated outbound `dialedAddr` from
+  unauthenticated inbound `remoteListen` so spoofed inbound `ListenAddr`
+  advertisements cannot block outbound `Connect` or persistent-peer reconnects.
+  Added `TestR8_P0_4_ImpersonatingHonestPeerIDCannotEvictOrBlockHonestPeer`.
 - **Atomic `ApplyBlock`, non-BFT proposer enforcement, and Invariant #5 write-aliasing closure**
   ([`1559724`](https://github.com/noegesis/noegesis/commit/1559724);
   [#15](https://github.com/noegesis/noegesis/pull/15), [`6f58113`](https://github.com/noegesis/noegesis/commit/6f58113)):

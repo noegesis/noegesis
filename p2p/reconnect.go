@@ -27,13 +27,20 @@ func (p *PeerNode) AddPersistentPeers(addrs []string) {
 	}
 }
 
-func (p *PeerNode) isConnectedToLocked(addr string) bool {
+// isOutboundConnectedToLocked reports whether this node already holds an
+// outbound connection it initiated to addr. Unauthenticated inbound connections
+// claiming addr in HelloMsg.ListenAddr NEVER satisfy this check (Round-8 P0 #4).
+func (p *PeerNode) isOutboundConnectedToLocked(addr string) bool {
 	for pc := range p.peers {
-		if pc.remoteListen == addr {
+		if !pc.inbound && pc.dialedAddr == addr {
 			return true
 		}
 	}
 	return false
+}
+
+func (p *PeerNode) isConnectedToLocked(addr string) bool {
+	return p.isOutboundConnectedToLocked(addr)
 }
 
 // StartReconnectLoop launches a background self-healing reconnect loop that dials
