@@ -203,13 +203,19 @@ All compatibility statements below were **empirically tested** between tag
   tracked in `docs/ARCHITECTURE-DIRECTION.md §5`.)*
 - **Unstamped source `BuildVersion` updated to `0.9.1-dev`** (`p2p/wire.go`) so
   `main` source builds are clearly distinguished from archived `v0.9.0`.
-- **Release workflow (`release.yml`)**
+- **Release workflow (`release.yml`) least-privilege split & CI double-build verification**
   ([`02d0b0e`](https://github.com/noegesis/noegesis/commit/02d0b0e),
-  [`a03748f`](https://github.com/noegesis/noegesis/commit/a03748f)):
+  [`a03748f`](https://github.com/noegesis/noegesis/commit/a03748f), Round-7 P1 #12):
   Switched to tag-only workflow triggers with pinned Go toolchain (`go 1.27.2`),
   `-trimpath -buildvcs=false`, SHA-pinned Actions, `make ci` + `make e2e` gate,
-  and GitHub Build Provenance attestation. *(Split build/publish least-privilege
-  jobs and CI double-build reproducibility check remain tracked as Phase A P1 #12.)*
+  and least-privilege job separation: workflow-level `permissions: {}`, `build`
+  (`contents: read`, `persist-credentials: false`, running
+  `scripts/ci/build_release.sh` twice across distinct source paths and fresh
+  `GOCACHE`s and diffing `SHA256SUMS.txt`), `attest` (`attestations: write`,
+  `id-token: write`, `contents: read`, no repo checkout), and `publish`
+  (`contents: write`, no repo checkout, refusing to overwrite an existing
+  release — `--clobber` removed). *(All Round-7 PRs remain pending architect
+  re-verification until the next formal acceptance pass.)*
 
 ### Fixed
 

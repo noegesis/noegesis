@@ -20,16 +20,20 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+# Default-deny workflow permissions; each job requests only the minimum scope it needs.
+permissions: {}
 
 jobs:
-  build-and-attest:
-    name: Build Reproducible Binaries, Attest & Publish Release
+  build:
+    name: Build, Verify & Double-Build Reproducibility Check
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      release_commit: ${{ steps.meta.outputs.release_commit }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
@@ -45,17 +49,22 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout repository (full history for main ancestry check)
+      - name: Checkout repository (full history, no persisted credentials)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/tags/${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify tag ancestry on main, CHANGELOG entry, and protocol version alignment
+        id: meta
         run: |
           git fetch --no-tags origin main:refs/remotes/origin/main
           COMMIT="$(git rev-parse "${RELEASE_TAG}^{commit}")"
           echo "RELEASE_COMMIT=${COMMIT}" >> "$GITHUB_ENV"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
           if ! git merge-base --is-ancestor "${COMMIT}" origin/main; then
             echo "ERROR: tag ${RELEASE_TAG} (${COMMIT}) is NOT an ancestor of origin/main."
             exit 1
@@ -104,62 +113,25 @@ jobs:
           make ci
           make e2e
 
-      - name: Build bit-for-bit reproducible static release binaries
+      - name: Build release binaries twice in distinct directories and verify identical SHA256SUMS.txt
         env:
           TAG: ${{ env.RELEASE_TAG }}
           COMMIT: ${{ env.RELEASE_COMMIT }}
         run: |
-          mkdir -p dist
-          VER="${TAG#v}"
-          LDFLAGS="-s -w -buildid= -X github.com/noegesis/noegesis/p2p.BuildVersion=${VER} -X github.com/noegesis/noegesis/p2p.BuildCommit=${COMMIT}"
-          for target in "linux amd64" "linux arm64" "darwin arm64" "darwin amd64" "windows amd64"; do
-            set -- $target
-            GOOS="$1" GOARCH="$2"
-            EXT=""
-            if [ "$GOOS" = "windows" ]; then
-              EXT=".exe"
-            fi
-            for bin in noegesis-node noegesis-wallet noegesis-verify-proof noegesis-miner noegesis-import noegesis-eval; do
-              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-                go build -trimpath -buildvcs=false -ldflags="${LDFLAGS}" \
-                -o "dist/${bin}-${TAG}-${GOOS}-${GOARCH}${EXT}" "./cmd/${bin}"
-            done
-          done
-          (cd dist && LC_ALL=C sha256sum noegesis-* | sort -k2 > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
+          ./scripts/ci/build_release.sh "${TAG}" "${COMMIT}" dist
 
-      - name: Generate GitHub Artifact Build Provenance Attestations
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
-        with:
-          subject-path: |
-            dist/noegesis-*
-            dist/SHA256SUMS.txt
-
-      - name: Upload release artifacts (CI retention)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: noegesis-release-dist-${{ env.RELEASE_TAG }}
-          path: dist/
-
-      - name: Create or update GitHub Release and upload dist/*
-        if: env.DRY_RUN != 'true'
+      - name: Generate release notes metadata artifact
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ env.RELEASE_TAG }}
           COMMIT: ${{ env.RELEASE_COMMIT }}
         run: |
-          # Offline ML-DSA-65 signing policy: the release signer's private key NEVER
-          # enters GitHub Actions. After this workflow publishes the CI-attested
-          # binaries and SHA256SUMS.txt, the maintainer verifies SHA256SUMS.txt
-          # locally, signs release-manifest-${TAG}.json offline with the air-gapped
-          # ML-DSA-65 key (Bech32m noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal),
-          # and uploads ONLY release-manifest-${TAG}.json to this release.
-          NOTES_FILE="$(mktemp)"
+          mkdir -p release-meta
           {
             echo "## Noegesis ${TAG}"
             echo ""
             echo "- **Source commit**: \`${COMMIT}\`"
             echo "- **Toolchain**: \`$(go version)\` (\`CGO_ENABLED=0\`, \`-trimpath -buildvcs=false -ldflags=\"-s -w -buildid= ...\"\`)"
+            echo "- **CI Double-Build Check**: Passed — all 30 binaries produced identical \`SHA256SUMS.txt\` across two independent builds in distinct source paths and clean \`GOCACHE\`s (\`scripts/ci/build_release.sh\`)."
             echo "- **GitHub Build Provenance**: Attested via \`actions/attest-build-provenance\` — verify any downloaded asset with \`gh attestation verify <file> --owner noegesis\`."
             echo "- **Post-Quantum ML-DSA-65 Manifest**: \`release-manifest-${TAG}.json\` is signed offline by the release maintainer (never in CI) against the CI-attested \`SHA256SUMS.txt\`."
             echo ""
@@ -168,13 +140,87 @@ jobs:
               in_sec && /^## \[/ { exit }
               in_sec { print }
             ' CHANGELOG.md
-          } > "${NOTES_FILE}"
+          } > release-meta/RELEASE_NOTES.md
+
+      - name: Upload release binaries artifact (CI retention)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: noegesis-release-dist-${{ env.RELEASE_TAG }}
+          path: dist/
+
+      - name: Upload release metadata artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: noegesis-release-meta-${{ env.RELEASE_TAG }}
+          path: release-meta/
+
+  attest:
+    name: Attest Build Provenance
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release binaries artifact (no repo checkout)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: noegesis-release-dist-${{ needs.build.outputs.release_tag }}
+          path: dist
+
+      - name: Verify artifact checksums before attestation
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Generate GitHub Artifact Build Provenance Attestations
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/noegesis-*
+            dist/SHA256SUMS.txt
+
+  publish:
+    name: Publish Immutable GitHub Release
+    needs: [build, attest]
+    if: needs.build.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.build.outputs.release_tag }}
+    steps:
+      - name: Download release binaries artifact (no repo checkout)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: noegesis-release-dist-${{ needs.build.outputs.release_tag }}
+          path: dist
+
+      - name: Download release metadata artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: noegesis-release-meta-${{ needs.build.outputs.release_tag }}
+          path: release-meta
+
+      - name: Verify artifact checksums before publishing
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Create immutable GitHub Release (refuse overwrite)
+        run: |
+          # Offline ML-DSA-65 signing policy: the release signer's private key NEVER
+          # enters GitHub Actions. After this workflow publishes the CI-attested
+          # binaries and SHA256SUMS.txt, the maintainer verifies SHA256SUMS.txt
+          # locally, signs release-manifest-${TAG}.json offline with the air-gapped
+          # ML-DSA-65 key (Bech32m noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal),
+          # and uploads ONLY release-manifest-${TAG}.json to this release.
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" dist/* --clobber
-            gh release edit "${TAG}" --notes-file "${NOTES_FILE}"
-          else
-            gh release create "${TAG}" dist/* \
-              --title "Noegesis ${TAG}" \
-              --notes-file "${NOTES_FILE}"
+            echo "ERROR: GitHub Release ${TAG} already exists; refusing to overwrite published release assets."
+            exit 1
           fi
-          rm -f "${NOTES_FILE}"
+          gh release create "${TAG}" dist/* \
+            --title "Noegesis ${TAG}" \
+            --notes-file release-meta/RELEASE_NOTES.md
