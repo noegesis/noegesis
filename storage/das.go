@@ -65,8 +65,8 @@ func SampleIndices(challengeSeed ncrypto.Hash, numChunks, k int) []int {
 // ProveChunk builds a 4 KiB chunk availability proof on demand from the stored
 // tensor covering globalChunkIdx (chunks are never stored separately).
 func (s *CASStore) ProveChunk(m *BrainManifest, globalChunkIdx int) (*ChunkAvailabilityProof, error) {
-	if m == nil {
-		return nil, ncrypto.ErrMerkleIndexOutOfRange
+	if err := m.Validate(); err != nil {
+		return nil, err
 	}
 	tensorIdx, localChunkIdx, ok := m.LocateDataChunk(globalChunkIdx)
 	if !ok || int(tensorIdx) >= len(m.ChunkHashes) {
@@ -119,12 +119,11 @@ func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAv
 	if m == nil || p == nil || expectedGlobalChunkIndex < 0 {
 		return false
 	}
-	if len(m.ChunkHashes) == 0 || len(m.ChunkHashes) != len(m.TensorMeta) {
-		return false
-	}
-	// Round-7 P2 #15: verify manifest WeightRoot matches the Merkle root of all
-	// committed TensorLeaf hashes so tampered manifests cannot pass proof checks.
-	if m.WeightRoot != ncrypto.ComputeMerkleRoot(m.ChunkHashes) {
+	// Round-7 P2 #15 & Round-8 P2 #11: verify full manifest integrity across ALL
+	// tensors (binding every TensorMeta[i] + TensorChunkRoots[i] to ChunkHashes[i],
+	// WeightRoot == Merkle(ChunkHashes), and ChunkMerkleRoot == WeightRoot) so
+	// unsampled tensors cannot be shrunk to reduce the DAS sampling space.
+	if err := m.Validate(); err != nil {
 		return false
 	}
 	if p.GlobalChunkIndex != expectedGlobalChunkIndex {
@@ -164,8 +163,8 @@ func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAv
 // only reachable in unit tests that delete chunks directly). True network DAS
 // over P2P chunked reveal lands in Phase C (SPEC-006).
 func RunDASAudit(store *CASStore, m *BrainManifest, challengeSeed ncrypto.Hash, samples int) error {
-	if m == nil {
-		return ErrDataWithholding
+	if err := m.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrDataWithholding, err)
 	}
 	totalChunks := m.TotalDataChunks()
 	if totalChunks == 0 {

@@ -192,14 +192,30 @@ Output: an ordered list of exam **documents**, the canary subset, Layer 2 items,
 - Within a document, the byte stream is split into consecutive **batches** of
   `BatchBytes` (default `4096 B`), assigning each step `t` to batch index
   `floor(byteOff_t / BatchBytes)` where `byteOff_t = sum_{j < t} stepBytes_j`.
-  **Trailing short-batch rule (unified across `EvaluateDocuments` and
-  `EvaluateRawBytes`)**: the final trailing batch of fewer than `BatchBytes`
-  raw bytes is **preserved** (`numBatches = ceil(totalRawBytes / BatchBytes)`),
-  so short documents (`MinDocBytes = 1 KiB < 4 KiB` and Layer 2 items) never
-  collapse to zero batches. Both `EvaluateDocuments` and `EvaluateRawBytes`
-  emit per-batch `TotalMicroNats(batch)` and exact `ByteCount(batch)` (counting
-  strictly scored raw bytes when a Layer 2 `ScoreMask` is present). Batches
-  never cross document boundaries, so every batch belongs to exactly one sender.
+  **Trailing short-batch & non-empty batch rule (unified across `EvaluateDocuments`
+  and `EvaluateRawBytes`)**: the final trailing batch of fewer than `BatchBytes`
+  raw bytes is **preserved**, so short documents (`MinDocBytes = 1 KiB < 4 KiB`
+  and Layer 2 items) never collapse to zero batches. Whenever a multi-byte token
+  straddles a `BatchBytes` boundary (e.g. starting at byte `4095` with width `>= 2`)
+  or a Layer 2 `ScoreMask` masks every step in a bucket, any resulting bucket with
+  `ByteCount == 0` MUST be omitted and remaining batches compacted sequentially
+  (`BatchIndex = 0, 1, ...`) so EVERY emitted batch strictly satisfies
+  `ByteCount > 0` (preventing division by zero in §6.2). Both `EvaluateDocuments`
+  and `EvaluateRawBytes` emit per-batch `TotalMicroNats(batch)` and exact
+  `ByteCount(batch)` (counting strictly scored raw bytes when a Layer 2
+  `ScoreMask` is present). Batches never cross document boundaries, so every
+  batch belongs to exactly one sender.
+- **Native 256-byte vs BPE first-byte convention**: In BPE mode (`tok != nil`),
+  the VM prepends `tok.BOS`, so all `len(rawDoc)` raw bytes (including byte `0`)
+  are predicted (`sum(StepByteLens) == len(rawDoc)`). In native 256-byte mode
+  (`tok == nil`), there is **no BOS token**: byte `0` serves as initial context
+  and is **not** predicted (`steps = len(rawDoc) - 1`, `totalRawBytes = len(rawDoc) - 1`).
+  Both `EvaluateRawBytes` and `BuildTokenizedExamDocument`/`EvaluateDocuments`
+  MUST follow this exact convention.
+- **Document byte cap (`MaxDocBytes`)**: Every `StepByteLens[t]` MUST be `>= 1`,
+  and the overflow-checked sum `sum(StepByteLens)` MUST NOT exceed `MaxDocBytes`
+  (`64 KiB` default, §9; `evalvm.MaxDocBytes`), preventing integer wraparound
+  or unbounded batch allocation panics.
 - Required VM API addition: `EvaluateDocuments(brain, docs, limits)`. It returns
   per-batch totals and byte counts, per-document totals, and a `TraceRoot` over
   the document trace roots in exam order. To prevent byte-attribution fraud

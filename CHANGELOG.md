@@ -249,6 +249,19 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
+  (Round-8 P2 #11, pending architect re-verification):
+  Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and
+  `aggregateRawByteBatches` so cross-batch multi-byte tokens or fully masked
+  Layer 2 buckets can never trigger `SPEC-004 §6.2` division by zero; added
+  overflow-checked `evalvm.MaxDocBytes` (`64 KiB`) validation on `StepByteLens`
+  sums and `BuildTokenizedExamDocument` to prevent wraparound/allocation panics;
+  documented the native 256-byte unpredicted first-byte rule, `MaxDocBytes`,
+  and non-empty batch invariant in `spec/SPEC-004-EXAM-ORACLE.md §6.1`; added
+  `BrainManifest.TensorChunkRoots` and `BrainManifest.Validate()` in
+  `storage/` verifying `ComputeTensorLeaf(TensorMeta[i], TensorChunkRoots[i]) == ChunkHashes[i]`
+  for every tensor (including unsampled tensors) and `ChunkMerkleRoot == WeightRoot`
+  in `ProveChunk`, `VerifyChunkProof`, and `RunDASAudit`.
 - **BFT `commitWithQC` dropped `Block.Evidence` & CometBFT fatal-stop on committed-block apply failure**
   (Round-8 P0 #1, pending architect re-verification):
   Replaced manual field-by-field block reconstruction in

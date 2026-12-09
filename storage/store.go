@@ -34,16 +34,60 @@ const (
 )
 
 // BrainManifest is the compact metadata descriptor referencing a brain's
-// architecture bytecode, SPEC-006 §6.1 TensorLeaf hashes, and per-tensor
-// metadata for on-demand 4 KiB chunk addressing without storing chunks separately.
+// architecture bytecode, SPEC-006 §6.1 TensorLeaf hashes, per-tensor chunk
+// roots, and per-tensor metadata for on-demand 4 KiB chunk addressing without
+// storing chunks separately.
 type BrainManifest struct {
-	Name            string
-	ArchHash        ncrypto.Hash
-	WeightRoot      ncrypto.Hash // SPEC-006 §6.1 WeightRootV2 == Merkle(ChunkHashes)
-	ChunkMerkleRoot ncrypto.Hash // Identical to WeightRoot (Merkle root over TensorLeaf hashes)
-	Program         *evalvm.Program
-	ChunkHashes     []ncrypto.Hash            // Ordered SPEC-006 §6.1 TensorLeaf(idx) hashes
-	TensorMeta      []evalvm.TensorLeafFields // Per-tensor shape, format, and byte_len metadata
+	Name             string
+	ArchHash         ncrypto.Hash
+	WeightRoot       ncrypto.Hash // SPEC-006 §6.1 WeightRootV2 == Merkle(ChunkHashes)
+	ChunkMerkleRoot  ncrypto.Hash // Identical to WeightRoot (Merkle root over TensorLeaf hashes)
+	Program          *evalvm.Program
+	ChunkHashes      []ncrypto.Hash            // Ordered SPEC-006 §6.1 TensorLeaf(idx) hashes
+	TensorChunkRoots []ncrypto.Hash            // Per-tensor 4 KiB ChunkRoot_i binding TensorMeta[i] to ChunkHashes[i]
+	TensorMeta       []evalvm.TensorLeafFields // Per-tensor shape, format, and byte_len metadata
+}
+
+// Validate verifies full manifest integrity across ALL tensors (both sampled
+// and unsampled, Round-8 P2 #11):
+//  1. Non-empty ChunkHashes, matching lengths of TensorMeta & TensorChunkRoots.
+//  2. WeightRoot == ComputeMerkleRoot(ChunkHashes) AND ChunkMerkleRoot == WeightRoot.
+//  3. For every tensor i, TensorMeta[i] has valid index/shape/format/ByteLen
+//     AND evalvm.ComputeTensorLeaf(TensorMeta[i], TensorChunkRoots[i]) == ChunkHashes[i],
+//     preventing unsampled TensorMeta tampering to shrink the DAS sampling space.
+func (m *BrainManifest) Validate() error {
+	if m == nil {
+		return ErrManifestMismatch
+	}
+	n := len(m.ChunkHashes)
+	if n == 0 || len(m.TensorMeta) != n || len(m.TensorChunkRoots) != n {
+		return fmt.Errorf("%w: manifest tensor count mismatch (chunks=%d meta=%d chunkRoots=%d)",
+			ErrManifestMismatch, n, len(m.TensorMeta), len(m.TensorChunkRoots))
+	}
+	if m.WeightRoot != ncrypto.ComputeMerkleRoot(m.ChunkHashes) {
+		return fmt.Errorf("%w: WeightRoot does not match Merkle(ChunkHashes)", ErrManifestMismatch)
+	}
+	if m.ChunkMerkleRoot != m.WeightRoot {
+		return fmt.Errorf("%w: ChunkMerkleRoot does not match WeightRoot", ErrManifestMismatch)
+	}
+	for i := 0; i < n; i++ {
+		meta := m.TensorMeta[i]
+		if meta.Index != uint32(i) {
+			return fmt.Errorf("%w: TensorMeta[%d].Index=%d != %d", ErrManifestMismatch, i, meta.Index, i)
+		}
+		if !meta.Format.Valid() || meta.Rows == 0 || meta.Cols == 0 || meta.ByteLen == 0 {
+			return fmt.Errorf("%w: invalid TensorMeta[%d] shape/format/byteLen", ErrManifestMismatch, i)
+		}
+		elems := uint64(meta.Rows) * uint64(meta.Cols)
+		if elems/uint64(meta.Rows) != uint64(meta.Cols) || elems > (^uint64(0))/4 || elems*4 != meta.ByteLen {
+			return fmt.Errorf("%w: TensorMeta[%d] ByteLen %d != Rows*Cols*4", ErrManifestMismatch, i, meta.ByteLen)
+		}
+		if got := evalvm.ComputeTensorLeaf(meta, m.TensorChunkRoots[i]); got != m.ChunkHashes[i] {
+			return fmt.Errorf("%w: TensorMeta[%d] + TensorChunkRoots[%d] hash %s != ChunkHashes[%d] %s",
+				ErrManifestMismatch, i, i, got.Short(), i, m.ChunkHashes[i].Short())
+		}
+	}
+	return nil
 }
 
 // Clone returns a deep copy of BrainManifest so callers cannot mutate
@@ -56,6 +100,9 @@ func (m *BrainManifest) Clone() *BrainManifest {
 	cp.Program = m.Program.Clone()
 	if m.ChunkHashes != nil {
 		cp.ChunkHashes = append([]ncrypto.Hash(nil), m.ChunkHashes...)
+	}
+	if m.TensorChunkRoots != nil {
+		cp.TensorChunkRoots = append([]ncrypto.Hash(nil), m.TensorChunkRoots...)
 	}
 	if m.TensorMeta != nil {
 		cp.TensorMeta = append([]evalvm.TensorLeafFields(nil), m.TensorMeta...)
@@ -265,6 +312,7 @@ func (s *CASStore) PutBrain(brain *evalvm.Brain) (*BrainManifest, PutStats, erro
 
 	n := len(brain.Weights.Tensors)
 	tensorLeaves := make([]ncrypto.Hash, n)
+	tensorChunkRoots := make([]ncrypto.Hash, n)
 	tensorMeta := make([]evalvm.TensorLeafFields, n)
 	stats := PutStats{TotalChunks: n}
 
@@ -276,10 +324,13 @@ func (s *CASStore) PutBrain(brain *evalvm.Brain) (*BrainManifest, PutStats, erro
 			return nil, PutStats{}, fmt.Errorf("%w: tensor %d", evalvm.ErrEmptyTensor, i)
 		}
 		idx := uint32(i)
-		leafH := HashTensorLeaf(idx, t)
+		meta := t.LeafFields(idx)
+		chunkRoot := t.ChunkRoot()
+		leafH := evalvm.ComputeTensorLeaf(meta, chunkRoot)
 		contentH := HashTensorContent(t)
 		tensorLeaves[i] = leafH
-		tensorMeta[i] = t.LeafFields(idx)
+		tensorChunkRoots[i] = chunkRoot
+		tensorMeta[i] = meta
 		sz := t.ByteSize()
 		stats.TotalWeightBytes += sz
 
@@ -306,13 +357,14 @@ func (s *CASStore) PutBrain(brain *evalvm.Brain) (*BrainManifest, PutStats, erro
 
 	wroot := ncrypto.ComputeMerkleRoot(tensorLeaves)
 	manifest := &BrainManifest{
-		Name:            brain.Name,
-		ArchHash:        brain.ArchHash(),
-		WeightRoot:      wroot,
-		ChunkMerkleRoot: wroot,
-		Program:         brain.Program,
-		ChunkHashes:     tensorLeaves,
-		TensorMeta:      tensorMeta,
+		Name:             brain.Name,
+		ArchHash:         brain.ArchHash(),
+		WeightRoot:       wroot,
+		ChunkMerkleRoot:  wroot,
+		Program:          brain.Program,
+		ChunkHashes:      tensorLeaves,
+		TensorChunkRoots: tensorChunkRoots,
+		TensorMeta:       tensorMeta,
 	}
 	return manifest, stats, nil
 }
