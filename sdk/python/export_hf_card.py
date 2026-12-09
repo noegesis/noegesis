@@ -343,15 +343,20 @@ def main():
     commit_tx_id = ""
     commit_block_height = 0
     commit_block_hash = ""
+    commit_block_header_hex = ""
     commit_tx_base64 = ""
+    commit_tx_proof: Optional[Dict] = None
     reveal_tx_id = ""
     reveal_block_height = 0
     reveal_block_hash = ""
+    reveal_block_header_hex = ""
     reveal_tx_base64 = ""
+    reveal_tx_proof: Optional[Dict] = None
     finalized_block_height = 0
     finalized_block_hash = ""
     finalized_header_hex = ""
     finalized_qc: Optional[Dict] = None
+    validator_set_chain_proof: Optional[List[Dict]] = None
     exam_root = ""
     exam_hash = ""
     exam_bytes: Optional[bytes] = None
@@ -375,15 +380,20 @@ def main():
         commit_tx_id = str(prov.get("commit_tx_id", ""))
         commit_block_height = int(prov.get("commit_block_height", 0))
         commit_block_hash = str(prov.get("commit_block_hash", ""))
+        commit_block_header_hex = str(prov.get("commit_block_header_hex", ""))
         commit_tx_base64 = str(prov.get("commit_tx_base64", ""))
+        commit_tx_proof = prov.get("commit_tx_proof")
         reveal_tx_id = str(prov.get("reveal_tx_id", ""))
         reveal_block_height = int(prov.get("reveal_block_height", 0))
         reveal_block_hash = str(prov.get("reveal_block_hash", ""))
+        reveal_block_header_hex = str(prov.get("reveal_block_header_hex", ""))
         reveal_tx_base64 = str(prov.get("reveal_tx_base64", ""))
+        reveal_tx_proof = prov.get("reveal_tx_proof")
         finalized_block_height = int(prov.get("finalized_block_height", 0))
         finalized_block_hash = str(prov.get("finalized_block_hash", ""))
         finalized_header_hex = str(prov.get("finalized_header_hex", ""))
         finalized_qc = prov.get("finalized_qc")
+        validator_set_chain_proof = prov.get("validator_set_chain_proof")
         exam_root = str(prov.get("exam_root", ""))
         exam_hash = str(prov.get("exam_hash", ""))
         if prov.get("exam_base64"):
@@ -476,15 +486,20 @@ def main():
         "commit_tx_id": commit_tx_id,
         "commit_block_height": commit_block_height,
         "commit_block_hash": commit_block_hash,
+        "commit_block_header_hex": commit_block_header_hex,
         "commit_tx_base64": commit_tx_base64,
+        "commit_tx_proof": commit_tx_proof,
         "reveal_tx_id": reveal_tx_id,
         "reveal_block_height": reveal_block_height,
         "reveal_block_hash": reveal_block_hash,
+        "reveal_block_header_hex": reveal_block_header_hex,
         "reveal_tx_base64": reveal_tx_base64,
+        "reveal_tx_proof": reveal_tx_proof,
         "finalized_block_height": finalized_block_height,
         "finalized_block_hash": finalized_block_hash,
         "finalized_header_hex": finalized_header_hex,
         "finalized_qc": finalized_qc,
+        "validator_set_chain_proof": validator_set_chain_proof,
         "exam_root": exam_root,
         "exam_hash": exam_hash,
         "exam_bundled": has_exam_bin,

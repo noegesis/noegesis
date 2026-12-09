@@ -4,14 +4,21 @@
 //   1. Decodes canonical BlockHeader from finalized_header_hex and verifies
 //      BlockHash, Height, BaselineArchHash, and BaselineWeightRoot.
 //   2. Verifies model.noe SHA-256, ArchHash, and WeightRoot (when present).
-//   3. Decodes commit_tx_base64 and reveal_tx_base64 and verifies ML-DSA-65
-//      transaction signatures and pre-cutoff blind commitment binding.
-//   4. Verifies finalized_qc ML-DSA-65 votes (>=2/3+ quorum power) against a
-//      caller-trusted validator committee (-genesis-file, -bft-committee, or
-//      devnet -bft-committee-seeds).
+//   3. Decodes commit_tx_base64 and reveal_tx_base64, verifies ML-DSA-65
+//      transaction signatures, pre-cutoff blind commitment binding, and
+//      index-bound TxRoot Merkle inclusion proofs against their block headers.
+//   4. When validator_set_chain_proof is present, verifies every block header
+//      and BFT QC sequentially from Genesis committee V_0 through H_final,
+//      applying Merkle-proven TxValidatorStake / TxValidatorUnstake /
+//      TxEquivocationEvidence transitions to derive V_{H_final} and confirming
+//      commit, reveal, and finalized block hashes are anchored in the chain.
+//   5. Verifies finalized_qc ML-DSA-65 votes (>=2/3+ quorum power) against the
+//      derived (or caller-trusted) validator committee (-genesis-file,
+//      -bft-committee, or devnet -bft-committee-seeds).
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -45,48 +52,80 @@ type qcJSON struct {
 	Votes     []qcVoteJSON `json:"votes"`
 }
 
+type merkleProofJSON struct {
+	Index     int      `json:"index"`
+	LeafCount int      `json:"leaf_count"`
+	Siblings  []string `json:"siblings"`
+	IsRight   []bool   `json:"is_right"`
+}
+
+type txInclusionJSON struct {
+	TxBase64 string           `json:"tx_base64"`
+	TxProof  *merkleProofJSON `json:"tx_proof"`
+}
+
+type valSetChainStepJSON struct {
+	Height             uint64            `json:"height"`
+	HeaderHex          string            `json:"header_hex"`
+	QC                 *qcJSON           `json:"qc"`
+	ValidatorChangeTxs []txInclusionJSON `json:"validator_change_txs,omitempty"`
+}
+
 type proofFile struct {
-	VerificationStatus   string  `json:"verification_status"`
-	Network              string  `json:"network"`
-	NetworkID            string  `json:"network_id"`
-	GenesisHash          string  `json:"genesis_hash"`
-	PolicyHash           string  `json:"policy_hash"`
-	Height               uint64  `json:"height"`
-	Epoch                uint64  `json:"epoch"`
-	Generation           int     `json:"generation"`
-	BrainName            string  `json:"brain_name"`
-	ArchHash             string  `json:"arch_hash"`
-	WeightRoot           string  `json:"weight_root"`
-	ModelNOESHA256       string  `json:"model_noe_sha256"`
-	CommitTxID           string  `json:"commit_tx_id"`
-	CommitTxBase64       string  `json:"commit_tx_base64"`
-	RevealTxID           string  `json:"reveal_tx_id"`
-	RevealTxBase64       string  `json:"reveal_tx_base64"`
-	FinalizedBlockHeight uint64  `json:"finalized_block_height"`
-	FinalizedBlockHash   string  `json:"finalized_block_hash"`
-	FinalizedHeaderHex   string  `json:"finalized_header_hex"`
-	FinalizedQC          *qcJSON `json:"finalized_qc"`
+	VerificationStatus     string                `json:"verification_status"`
+	Network                string                `json:"network"`
+	NetworkID              string                `json:"network_id"`
+	GenesisHash            string                `json:"genesis_hash"`
+	PolicyHash             string                `json:"policy_hash"`
+	Height                 uint64                `json:"height"`
+	Epoch                  uint64                `json:"epoch"`
+	Generation             int                   `json:"generation"`
+	BrainName              string                `json:"brain_name"`
+	ArchHash               string                `json:"arch_hash"`
+	WeightRoot             string                `json:"weight_root"`
+	ModelNOESHA256         string                `json:"model_noe_sha256"`
+	CommitTxID             string                `json:"commit_tx_id"`
+	CommitBlockHeight      uint64                `json:"commit_block_height"`
+	CommitBlockHash        string                `json:"commit_block_hash"`
+	CommitBlockHeaderHex   string                `json:"commit_block_header_hex"`
+	CommitTxBase64         string                `json:"commit_tx_base64"`
+	CommitTxProof          *merkleProofJSON      `json:"commit_tx_proof"`
+	RevealTxID             string                `json:"reveal_tx_id"`
+	RevealBlockHeight      uint64                `json:"reveal_block_height"`
+	RevealBlockHash        string                `json:"reveal_block_hash"`
+	RevealBlockHeaderHex   string                `json:"reveal_block_header_hex"`
+	RevealTxBase64         string                `json:"reveal_tx_base64"`
+	RevealTxProof          *merkleProofJSON      `json:"reveal_tx_proof"`
+	FinalizedBlockHeight   uint64                `json:"finalized_block_height"`
+	FinalizedBlockHash     string                `json:"finalized_block_hash"`
+	FinalizedHeaderHex     string                `json:"finalized_header_hex"`
+	FinalizedQC            *qcJSON               `json:"finalized_qc"`
+	ValidatorSetChainProof []valSetChainStepJSON `json:"validator_set_chain_proof"`
 }
 
 type verifyReport struct {
-	OK                bool   `json:"ok"`
-	ProofPath         string `json:"proof_path"`
-	Network           string `json:"network"`
-	NetworkID         string `json:"network_id"`
-	GenesisHash       string `json:"genesis_hash"`
-	GenesisVerified   bool   `json:"genesis_verified"`
-	HeaderVerified    bool   `json:"header_verified"`
-	BrainVerified     bool   `json:"brain_verified"`
-	CommitTxVerified  bool   `json:"commit_tx_verified"`
-	RevealTxVerified  bool   `json:"reveal_tx_verified"`
-	BindingVerified   bool   `json:"commitment_binding_verified"`
-	QCVerified        bool   `json:"qc_verified"`
-	QCVoteCount       int    `json:"qc_vote_count"`
-	CommitteeSource   string `json:"committee_source"`
-	FinalizedHeight   uint64 `json:"finalized_block_height"`
-	FinalizedHash     string `json:"finalized_block_hash"`
-	ArchHash          string `json:"arch_hash"`
-	WeightRoot        string `json:"weight_root"`
+	OK                 bool   `json:"ok"`
+	ProofPath          string `json:"proof_path"`
+	Network            string `json:"network"`
+	NetworkID          string `json:"network_id"`
+	GenesisHash        string `json:"genesis_hash"`
+	GenesisVerified    bool   `json:"genesis_verified"`
+	HeaderVerified     bool   `json:"header_verified"`
+	BrainVerified      bool   `json:"brain_verified"`
+	CommitTxVerified   bool   `json:"commit_tx_verified"`
+	CommitTxIncluded   bool   `json:"commit_tx_included"`
+	RevealTxVerified   bool   `json:"reveal_tx_verified"`
+	RevealTxIncluded   bool   `json:"reveal_tx_included"`
+	BindingVerified    bool   `json:"commitment_binding_verified"`
+	ChainProofVerified bool   `json:"chain_proof_verified"`
+	ChainStepsVerified int    `json:"chain_steps_verified"`
+	QCVerified         bool   `json:"qc_verified"`
+	QCVoteCount        int    `json:"qc_vote_count"`
+	CommitteeSource    string `json:"committee_source"`
+	FinalizedHeight    uint64 `json:"finalized_block_height"`
+	FinalizedHash      string `json:"finalized_block_hash"`
+	ArchHash           string `json:"arch_hash"`
+	WeightRoot         string `json:"weight_root"`
 }
 
 func decodeBlockHeaderHex(h string) (ledger.BlockHeader, error) {
@@ -140,6 +179,269 @@ func parseHashHex(s, label string) (ncrypto.Hash, error) {
 	var out ncrypto.Hash
 	copy(out[:], b)
 	return out, nil
+}
+
+func parseMerkleProof(p *merkleProofJSON, label string) (*ncrypto.MerkleProof, error) {
+	if p == nil {
+		return nil, fmt.Errorf("missing %s", label)
+	}
+	if p.Index < 0 || p.LeafCount < 1 || p.Index >= p.LeafCount {
+		return nil, fmt.Errorf("%s invalid index/leaf_count (%d/%d)", label, p.Index, p.LeafCount)
+	}
+	if len(p.Siblings) != len(p.IsRight) {
+		return nil, fmt.Errorf("%s siblings/is_right length mismatch (%d != %d)", label, len(p.Siblings), len(p.IsRight))
+	}
+	sibs := make([]ncrypto.Hash, len(p.Siblings))
+	for i, s := range p.Siblings {
+		h, err := parseHashHex(s, fmt.Sprintf("%s.siblings[%d]", label, i))
+		if err != nil {
+			return nil, err
+		}
+		sibs[i] = h
+	}
+	return &ncrypto.MerkleProof{
+		Index:     p.Index,
+		LeafCount: p.LeafCount,
+		Siblings:  sibs,
+		IsRight:   append([]bool(nil), p.IsRight...),
+	}, nil
+}
+
+func parseQC(q *qcJSON, label string) (*ledger.QuorumCertificate, error) {
+	if q == nil {
+		return nil, fmt.Errorf("missing %s", label)
+	}
+	qcBlockHash, err := parseHashHex(q.BlockHash, label+".block_hash")
+	if err != nil {
+		return nil, err
+	}
+	votes := make([]ledger.CommitVote, 0, len(q.Votes))
+	for i, v := range q.Votes {
+		addr, err := ncrypto.ParseAddress(v.ValidatorAddr)
+		if err != nil {
+			return nil, fmt.Errorf("%s.votes[%d] invalid validator_addr %q: %w", label, i, v.ValidatorAddr, err)
+		}
+		sig, err := hex.DecodeString(strings.TrimSpace(v.SignatureHex))
+		if err != nil {
+			return nil, fmt.Errorf("%s.votes[%d] invalid signature_hex: %w", label, i, err)
+		}
+		votes = append(votes, ledger.CommitVote{
+			ValidatorAddr: addr,
+			Signature:     sig,
+		})
+	}
+	return &ledger.QuorumCertificate{
+		Height:    q.Height,
+		Round:     q.Round,
+		BlockHash: qcBlockHash,
+		Votes:     votes,
+	}, nil
+}
+
+func lookupValidatorPubKey(vs *ledger.ValidatorSet, addr ncrypto.Address) ([]byte, bool) {
+	if vs == nil {
+		return nil, false
+	}
+	for _, v := range vs.Validators {
+		if v.Address == addr {
+			return v.PubKey, true
+		}
+	}
+	return nil, false
+}
+
+// verifyValidatorSetChainProof replays block headers, BFT QCs, and Merkle-proven
+// validator-set change transactions (TxValidatorStake, TxValidatorUnstake,
+// TxEquivocationEvidence) from Genesis committee V_0 through H_final, returning
+// the verified governing ValidatorSet at H_final.
+func verifyValidatorSetChainProof(
+	bootstrapVS *ledger.ValidatorSet,
+	genesisHash ncrypto.Hash,
+	steps []valSetChainStepJSON,
+	finalizedHdr ledger.BlockHeader,
+	hasCommit bool,
+	commitHeight uint64,
+	commitBlockHash ncrypto.Hash,
+	hasReveal bool,
+	revealHeight uint64,
+	revealBlockHash ncrypto.Hash,
+) (*ledger.ValidatorSet, error) {
+	if bootstrapVS == nil {
+		return nil, errors.New("missing trusted genesis validator committee for validator_set_chain_proof")
+	}
+	if uint64(len(steps)) != finalizedHdr.Height {
+		return nil, fmt.Errorf("validator_set_chain_proof length %d != finalized_block_height %d", len(steps), finalizedHdr.Height)
+	}
+	if finalizedHdr.Height == 0 {
+		return bootstrapVS.Clone(), nil
+	}
+
+	curVS := bootstrapVS.Clone()
+	prevHash := genesisHash
+	validatorStakes := make(map[ncrypto.Address]uint64)
+	validatorPubKeys := make(map[ncrypto.Address][]byte)
+	valSetHistory := make(map[uint64]*ledger.ValidatorSet, len(steps))
+	commitAnchored := !hasCommit
+	revealAnchored := !hasReveal
+
+	for i, step := range steps {
+		wantHeight := uint64(i + 1)
+		if step.Height != wantHeight {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] height %d != expected %d", i, step.Height, wantHeight)
+		}
+		stepHdr, err := decodeBlockHeaderHex(step.HeaderHex)
+		if err != nil {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] header: %w", i, err)
+		}
+		if stepHdr.Height != wantHeight {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] header height %d != %d", i, stepHdr.Height, wantHeight)
+		}
+		if stepHdr.PrevHash != prevHash {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] prev_hash %s != parent %s", i, stepHdr.PrevHash.Short(), prevHash.Short())
+		}
+		expectedProp := curVS.ProposerForRound(wantHeight, stepHdr.Round, prevHash)
+		if stepHdr.Proposer != expectedProp.Address {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] proposer %s != scheduled %s", i, stepHdr.Proposer.Short(), expectedProp.Address.Short())
+		}
+		stepQC, err := parseQC(step.QC, fmt.Sprintf("validator_set_chain_proof[%d].qc", i))
+		if err != nil {
+			return nil, err
+		}
+		if err := ledger.VerifyQuorumCertificate(curVS, genesisHash, stepHdr, stepQC); err != nil {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] QC verification failed: %w", i, err)
+		}
+
+		valSetHistory[wantHeight] = curVS
+		stepHash := stepHdr.Hash()
+		if hasCommit && wantHeight == commitHeight {
+			if stepHash != commitBlockHash {
+				return nil, fmt.Errorf("commit_block_hash %s != verified chain block #%d hash %s", commitBlockHash.Short(), wantHeight, stepHash.Short())
+			}
+			commitAnchored = true
+		}
+		if hasReveal && wantHeight == revealHeight {
+			if stepHash != revealBlockHash {
+				return nil, fmt.Errorf("reveal_block_hash %s != verified chain block #%d hash %s", revealBlockHash.Short(), wantHeight, stepHash.Short())
+			}
+			revealAnchored = true
+		}
+
+		seenIdx := make(map[int]bool, len(step.ValidatorChangeTxs))
+		for j, vtx := range step.ValidatorChangeTxs {
+			rawTx, err := base64.StdEncoding.DecodeString(strings.TrimSpace(vtx.TxBase64))
+			if err != nil {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] base64: %w", i, j, err)
+			}
+			tx, err := p2p.DecodeTx(rawTx)
+			if err != nil {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] decode: %w", i, j, err)
+			}
+			if err := ledger.VerifyTx(tx); err != nil {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] signature: %w", i, j, err)
+			}
+			mp, err := parseMerkleProof(vtx.TxProof, fmt.Sprintf("validator_set_chain_proof[%d].validator_change_txs[%d].tx_proof", i, j))
+			if err != nil {
+				return nil, err
+			}
+			if seenIdx[mp.Index] {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] duplicate validator_change_tx merkle index %d", i, mp.Index)
+			}
+			seenIdx[mp.Index] = true
+			if !ncrypto.VerifyMerkleProofAt(stepHdr.TxRoot, tx.ID(), mp.Index, mp) {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] TxRoot merkle inclusion proof failed", i, j)
+			}
+
+			switch tx.Type {
+			case ledger.TxValidatorStake:
+				newStake := validatorStakes[tx.Sender] + tx.Amount
+				if newStake < tx.Amount || newStake < ledger.MinValidatorStakeNoets {
+					return nil, fmt.Errorf("validator_set_chain_proof[%d] invalid stake amount %d", i, tx.Amount)
+				}
+				validatorStakes[tx.Sender] = newStake
+				validatorPubKeys[tx.Sender] = append([]byte(nil), tx.SenderPubKey...)
+			case ledger.TxValidatorUnstake:
+				curStake := validatorStakes[tx.Sender]
+				if curStake < tx.Amount {
+					return nil, fmt.Errorf("validator_set_chain_proof[%d] unstake %d exceeds tracked stake %d", i, tx.Amount, curStake)
+				}
+				rem := curStake - tx.Amount
+				if rem > 0 && rem < ledger.MinValidatorStakeNoets {
+					return nil, fmt.Errorf("validator_set_chain_proof[%d] remaining stake %d < min %d", i, rem, ledger.MinValidatorStakeNoets)
+				}
+				if rem == 0 {
+					delete(validatorStakes, tx.Sender)
+					delete(validatorPubKeys, tx.Sender)
+				} else {
+					validatorStakes[tx.Sender] = rem
+				}
+			case ledger.TxEquivocationEvidence:
+				ev := tx.Evidence
+				if ev == nil || ev.Height == 0 || ev.Height > wantHeight || ev.GenesisHash != genesisHash {
+					return nil, fmt.Errorf("validator_set_chain_proof[%d] invalid equivocation evidence bounds/genesis", i)
+				}
+				offender := ev.VoteA.ValidatorAddr
+				if tx.Sender == offender {
+					return nil, fmt.Errorf("validator_set_chain_proof[%d] self-reported equivocation forbidden", i)
+				}
+				vsAtEv := valSetHistory[ev.Height]
+				pk, ok := lookupValidatorPubKey(vsAtEv, offender)
+				if !ok || !bytes.Equal(pk, ev.OffenderPubKey) {
+					return nil, fmt.Errorf("validator_set_chain_proof[%d] equivocation offender %s not in committee at height %d", i, offender.Short(), ev.Height)
+				}
+				delete(validatorStakes, offender)
+				delete(validatorPubKeys, offender)
+			default:
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] unexpected tx type %s in validator_change_txs", i, tx.Type)
+			}
+		}
+
+		// Mirror ledger.Chain.effectiveValidators + advanceValidatorsForNextHeight.
+		var eff *ledger.ValidatorSet
+		if len(validatorStakes) == 0 {
+			eff = bootstrapVS
+		} else {
+			merged := make(map[ncrypto.Address]ledger.Validator, len(bootstrapVS.Validators)+len(validatorStakes))
+			for _, bv := range bootstrapVS.Validators {
+				merged[bv.Address] = ledger.Validator{
+					Address:     bv.Address,
+					PubKey:      append([]byte(nil), bv.PubKey...),
+					VotingPower: bv.VotingPower,
+				}
+			}
+			for _, addr := range ncrypto.SortedAddressKeys(validatorStakes) {
+				stake := validatorStakes[addr]
+				if stake == 0 {
+					continue
+				}
+				merged[addr] = ledger.Validator{
+					Address:     addr,
+					PubKey:      append([]byte(nil), validatorPubKeys[addr]...),
+					VotingPower: stake,
+				}
+			}
+			vals := make([]ledger.Validator, 0, len(merged))
+			for _, addr := range ncrypto.SortedAddressKeys(merged) {
+				vals = append(vals, merged[addr])
+			}
+			eff, err = ledger.NewValidatorSet(vals)
+			if err != nil {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] rebuild validator set: %w", i, err)
+			}
+		}
+		curVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
+		prevHash = stepHash
+	}
+
+	if prevHash != finalizedHdr.Hash() {
+		return nil, fmt.Errorf("validator_set_chain_proof final hash %s != finalized_block_hash %s", prevHash.Short(), finalizedHdr.Hash().Short())
+	}
+	if !commitAnchored {
+		return nil, fmt.Errorf("commit_block_height %d not anchored in validator_set_chain_proof (1..%d)", commitHeight, finalizedHdr.Height)
+	}
+	if !revealAnchored {
+		return nil, fmt.Errorf("reveal_block_height %d not anchored in validator_set_chain_proof (1..%d)", revealHeight, finalizedHdr.Height)
+	}
+	return valSetHistory[finalizedHdr.Height], nil
 }
 
 // reorderFlagsFirst allows callers to invoke either:
@@ -309,8 +611,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		report.BrainVerified = true
 	}
 
-	// 3. Verify ML-DSA-65 signatures on commit_tx and reveal_tx (when bundled).
-	var commitTx, revealTx *ledger.Tx
+	// 3. Verify ML-DSA-65 signatures and index-bound TxRoot Merkle inclusion
+	// proofs on commit_tx and reveal_tx (when bundled).
+	var (
+		commitTx, revealTx            *ledger.Tx
+		commitBlkHeight, revealBlkHeight uint64
+		commitBlkHash, revealBlkHash     ncrypto.Hash
+	)
 	if strings.TrimSpace(pf.CommitTxBase64) != "" {
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pf.CommitTxBase64))
 		if err != nil {
@@ -336,6 +643,41 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		commitTx = tx
 		report.CommitTxVerified = true
+
+		if strings.TrimSpace(pf.CommitBlockHeaderHex) == "" || pf.CommitTxProof == nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit_tx_base64 requires commit_block_header_hex and commit_tx_proof (SPEC-003 §5.3)\n")
+			return 1
+		}
+		commitHdr, err := decodeBlockHeaderHex(pf.CommitBlockHeaderHex)
+		if err != nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit_block_header_hex: %v\n", err)
+			return 1
+		}
+		if pf.CommitBlockHeight == 0 || commitHdr.Height != pf.CommitBlockHeight {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit block header height %d != commit_block_height %d\n", commitHdr.Height, pf.CommitBlockHeight)
+			return 1
+		}
+		wantCommitBlkHash, err := parseHashHex(pf.CommitBlockHash, "commit_block_hash")
+		if err != nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
+			return 1
+		}
+		if commitHdr.Hash() != wantCommitBlkHash {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit block header hash %s != commit_block_hash %s\n", commitHdr.Hash().Hex(), wantCommitBlkHash.Hex())
+			return 1
+		}
+		commitMP, err := parseMerkleProof(pf.CommitTxProof, "commit_tx_proof")
+		if err != nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
+			return 1
+		}
+		if !ncrypto.VerifyMerkleProofAt(commitHdr.TxRoot, commitTx.ID(), commitMP.Index, commitMP) {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit_tx_proof does not verify against commit block Header.TxRoot\n")
+			return 1
+		}
+		commitBlkHeight = commitHdr.Height
+		commitBlkHash = commitHdr.Hash()
+		report.CommitTxIncluded = true
 	}
 	if strings.TrimSpace(pf.RevealTxBase64) != "" {
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pf.RevealTxBase64))
@@ -366,8 +708,47 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		revealTx = tx
 		report.RevealTxVerified = true
+
+		if strings.TrimSpace(pf.RevealBlockHeaderHex) == "" || pf.RevealTxProof == nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal_tx_base64 requires reveal_block_header_hex and reveal_tx_proof (SPEC-003 §5.3)\n")
+			return 1
+		}
+		revealHdr, err := decodeBlockHeaderHex(pf.RevealBlockHeaderHex)
+		if err != nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal_block_header_hex: %v\n", err)
+			return 1
+		}
+		if pf.RevealBlockHeight == 0 || revealHdr.Height != pf.RevealBlockHeight {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal block header height %d != reveal_block_height %d\n", revealHdr.Height, pf.RevealBlockHeight)
+			return 1
+		}
+		wantRevealBlkHash, err := parseHashHex(pf.RevealBlockHash, "reveal_block_hash")
+		if err != nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
+			return 1
+		}
+		if revealHdr.Hash() != wantRevealBlkHash {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal block header hash %s != reveal_block_hash %s\n", revealHdr.Hash().Hex(), wantRevealBlkHash.Hex())
+			return 1
+		}
+		revealMP, err := parseMerkleProof(pf.RevealTxProof, "reveal_tx_proof")
+		if err != nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
+			return 1
+		}
+		if !ncrypto.VerifyMerkleProofAt(revealHdr.TxRoot, revealTx.ID(), revealMP.Index, revealMP) {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal_tx_proof does not verify against reveal block Header.TxRoot\n")
+			return 1
+		}
+		revealBlkHeight = revealHdr.Height
+		revealBlkHash = revealHdr.Hash()
+		report.RevealTxIncluded = true
 	}
 	if commitTx != nil && revealTx != nil {
+		if commitBlkHeight >= revealBlkHeight || revealBlkHeight > hdr.Height {
+			fmt.Fprintf(stderr, "VERIFY FAILED: invalid commit/reveal/finalized block ordering (%d / %d / %d)\n", commitBlkHeight, revealBlkHeight, hdr.Height)
+			return 1
+		}
 		if commitTx.Sender != revealTx.Sender {
 			fmt.Fprintf(stderr, "VERIFY FAILED: commit tx sender != reveal tx sender\n")
 			return 1
@@ -434,8 +815,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		report.CommitteeSource = "demo_committee_seeds"
 	}
 
-	// 5. Verify BFT QuorumCertificate (ML-DSA-65 >=2/3+ votes).
+	// 5. Verify validator-set transition chain (when present) and finalized BFT QC.
 	if pf.FinalizedQC == nil {
+		if len(pf.ValidatorSetChainProof) > 0 {
+			fmt.Fprintln(stderr, "VERIFY FAILED: validator_set_chain_proof present but finalized_qc is null")
+			return 1
+		}
 		if !*allowNoQC {
 			fmt.Fprintln(stderr, "VERIFY FAILED: finalized_qc is null (pass -allow-no-qc only for non-BFT/devnet exports without BFT consensus)")
 			return 1
@@ -446,40 +831,39 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "VERIFY FAILED: proof contains finalized_qc but no trusted validator committee was provided (pass -genesis-file <genesis.json>, -bft-committee <committee.json>, or devnet -bft-committee-seeds <csv>)")
 			return 1
 		}
-		qcBlockHash, err := parseHashHex(pf.FinalizedQC.BlockHash, "finalized_qc.block_hash")
+		vsAtFinal := vs
+		if len(pf.ValidatorSetChainProof) > 0 {
+			derivedVS, err := verifyValidatorSetChainProof(
+				vs,
+				genesisHash,
+				pf.ValidatorSetChainProof,
+				hdr,
+				commitTx != nil,
+				commitBlkHeight,
+				commitBlkHash,
+				revealTx != nil,
+				revealBlkHeight,
+				revealBlkHash,
+			)
+			if err != nil {
+				fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
+				return 1
+			}
+			vsAtFinal = derivedVS
+			report.ChainProofVerified = true
+			report.ChainStepsVerified = len(pf.ValidatorSetChainProof)
+		}
+		qc, err := parseQC(pf.FinalizedQC, "finalized_qc")
 		if err != nil {
 			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
 			return 1
 		}
-		votes := make([]ledger.CommitVote, 0, len(pf.FinalizedQC.Votes))
-		for i, v := range pf.FinalizedQC.Votes {
-			addr, err := ncrypto.ParseAddress(v.ValidatorAddr)
-			if err != nil {
-				fmt.Fprintf(stderr, "VERIFY FAILED: finalized_qc.votes[%d] invalid validator_addr %q: %v\n", i, v.ValidatorAddr, err)
-				return 1
-			}
-			sig, err := hex.DecodeString(strings.TrimSpace(v.SignatureHex))
-			if err != nil {
-				fmt.Fprintf(stderr, "VERIFY FAILED: finalized_qc.votes[%d] invalid signature_hex: %v\n", i, err)
-				return 1
-			}
-			votes = append(votes, ledger.CommitVote{
-				ValidatorAddr: addr,
-				Signature:     sig,
-			})
-		}
-		qc := &ledger.QuorumCertificate{
-			Height:    pf.FinalizedQC.Height,
-			Round:     pf.FinalizedQC.Round,
-			BlockHash: qcBlockHash,
-			Votes:     votes,
-		}
-		if err := ledger.VerifyQuorumCertificate(vs, genesisHash, hdr, qc); err != nil {
+		if err := ledger.VerifyQuorumCertificate(vsAtFinal, genesisHash, hdr, qc); err != nil {
 			fmt.Fprintf(stderr, "VERIFY FAILED: finalized_qc ML-DSA-65 quorum verification failed: %v\n", err)
 			return 1
 		}
 		report.QCVerified = true
-		report.QCVoteCount = len(votes)
+		report.QCVoteCount = len(qc.Votes)
 	}
 
 	report.OK = true
@@ -494,8 +878,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  GenesisHash : %s (genesis_file_checked=%v)\n", report.GenesisHash, report.GenesisVerified)
 	fmt.Fprintf(stdout, "  Header      : VERIFIED (height=#%d, hash=%s)\n", report.FinalizedHeight, report.FinalizedHash[:16]+"...")
 	fmt.Fprintf(stdout, "  Brain (.noe): verified=%v (ArchHash=%s, WeightRoot=%s)\n", report.BrainVerified, report.ArchHash[:16]+"...", report.WeightRoot[:16]+"...")
-	fmt.Fprintf(stdout, "  Commit/Rev  : commit_sig=%v, reveal_sig=%v, pre_cutoff_binding=%v\n",
-		report.CommitTxVerified, report.RevealTxVerified, report.BindingVerified)
+	fmt.Fprintf(stdout, "  Commit/Rev  : commit_sig=%v (txroot=%v), reveal_sig=%v (txroot=%v), pre_cutoff_binding=%v\n",
+		report.CommitTxVerified, report.CommitTxIncluded, report.RevealTxVerified, report.RevealTxIncluded, report.BindingVerified)
+	if report.ChainProofVerified {
+		fmt.Fprintf(stdout, "  Chain Proof : VERIFIED (heights 1..#%d, genesis-to-final validator set transitions)\n", report.ChainStepsVerified)
+	}
 	if report.QCVerified {
 		fmt.Fprintf(stdout, "  BFT QC      : VERIFIED (ML-DSA-65 quorum, votes=%d, committee=%s)\n", report.QCVoteCount, report.CommitteeSource)
 	} else {

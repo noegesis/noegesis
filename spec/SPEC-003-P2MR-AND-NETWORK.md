@@ -441,19 +441,23 @@ Where `lenStr(s) = be32(len(s)) || UTF8(s)`.
 
 ### 5.3 Client-Verifiable On-Chain Brain Provenance (`GET /api/brain/provenance`)
 
-Per Consensus Invariant #8 (`AGENTS.md §2.8`), HTTP endpoints MUST NEVER sign arbitrary or on-demand responses with a validator consensus key or node identity key. Accordingly, `GET /api/brain/provenance` performs **zero cryptographic signing** and instead serves raw on-chain consensus artifacts for the requested winning brain generation `gen`:
+Per Consensus Invariant #8 (`AGENTS.md §2.8`), HTTP endpoints MUST NEVER sign arbitrary or on-demand responses with a validator consensus key or node identity key. Accordingly, `GET /api/brain/provenance` performs **zero cryptographic signing**, labels its raw response `verification_status = "unverified_node_response"`, and serves self-contained on-chain consensus artifacts for the requested winning brain generation `gen`:
 
 1. **Returned Consensus Artifacts**:
-   - Chain anchor: `network`, `network_id`, `genesis_hash`, `policy_hash`.
+   - Chain anchor: `network`, `network_id`, `genesis_hash`, `policy_hash`, `verification_status`.
    - Winning brain roots: `generation`, `epoch`, `arch_hash`, `weight_root`, `loss_micro_nats`.
-   - On-chain transactions: `commit_tx_id`, `commit_block_height`, `commit_block_hash`, `commit_tx_base64` (winning miner's pre-cutoff `TxCommit`/`TxBootstrapCommit` encoded via `p2p.EncodeTx`), plus `reveal_tx_id`, `reveal_block_height`, `reveal_block_hash`, `reveal_tx_base64` (`TxReveal`).
-   - Finalized block proof: `finalized_block_height` (`H_final`), `finalized_block_hash`, `finalized_header_hex` (canonical `BlockHeader.Encode()` bytes), and `finalized_qc` (the BFT `QuorumCertificate` carrying `>= QuorumPower` ML-DSA-65 `CommitVote` signatures when BFT is active).
-2. **Normative Client Verification Steps** (without trusting the HTTP node):
+   - On-chain commitment & reveal inclusion proofs:
+     - `commit_tx_id`, `commit_block_height`, `commit_block_hash`, `commit_block_header_hex` (canonical `BlockHeader.Encode()` of the commit block), `commit_tx_base64` (`p2p.EncodeTx`), and `commit_tx_proof` (`{index, leaf_count, siblings, is_right}` — `crypto.MerkleProof` opening `commit_tx.ID()` against `commit_block_header.TxRoot`).
+     - `reveal_tx_id`, `reveal_block_height`, `reveal_block_hash`, `reveal_block_header_hex`, `reveal_tx_base64`, and `reveal_tx_proof` (opening `reveal_tx.ID()` against `reveal_block_header.TxRoot`).
+   - Finalized block proof: `finalized_block_height` (`H_final`), `finalized_block_hash`, `finalized_header_hex`, and `finalized_qc` (`{height, round, block_hash, votes: [{validator_addr, signature_hex}]}` — carrying `round` so POL-finalized blocks reconstruct the exact signed vote payload).
+   - Block-by-block validator-set transition chain (`validator_set_chain_proof`, when BFT QCs are present): ordered list of steps for `h = 1..H_final`, each carrying `{height, header_hex, qc, validator_change_txs: [{tx_base64, tx_proof}]}` for every `TxValidatorStake`, `TxValidatorUnstake`, or `TxEquivocationEvidence` transaction included in block `h`.
+2. **Normative Offline Verification Steps (`cmd/noegesis-verify-proof`)**:
    - Recompute `ArchHash(model.noe)` and `WeightRoot(model.noe)` locally and assert equality with `arch_hash` and `weight_root`.
    - Decode `finalized_header_hex`, verify `DomainHash("noegesis/v0/block-header", headerBytes) == finalized_block_hash`, and assert `header.BaselineArchHash == arch_hash` and `header.BaselineWeightRoot == weight_root`.
-   - Decode `commit_tx_base64` and `reveal_tx_base64`, verify their ML-DSA-65 transaction signatures (`ledger.VerifyTx`), and verify that `reveal_tx`'s brain roots and nonce match `commit_tx`'s pre-cutoff blind commitment `C_i`.
-   - In BFT mode, verify `ledger.VerifyQuorumCertificate(committee, genesis_hash, finalized_header, finalized_qc)` against the client's trusted genesis/committee state.
-   - Any exporter that does not cryptographically verify `finalized_qc` locally MUST NOT label an export as attested or verified (legacy `node_attested_*` labels are forbidden).
+   - Decode `commit_tx_base64` and `reveal_tx_base64`, verify their ML-DSA-65 transaction signatures (`ledger.VerifyTx`), verify pre-cutoff blind commitment binding `C_i`, decode `commit_block_header_hex` / `reveal_block_header_hex`, and verify both `commit_tx_proof` and `reveal_tx_proof` against their containing header `TxRoot` using index-bound `crypto.VerifyMerkleProofAt`.
+   - Starting from the caller-trusted Genesis committee `V_0` (`-genesis-file` or `-bft-committee`), when `validator_set_chain_proof` is present, verify every block `h = 1..H_final` sequentially: check `Header_h.PrevHash == Header_{h-1}.Hash()`, verify `QC_h` under active committee `V_h`, verify every `validator_change_tx` signature and `TxRoot` Merkle inclusion proof to derive `V_{h+1}`, and confirm `commit_block_hash`, `reveal_block_hash`, and `finalized_block_hash` appear at their claimed heights in the verified chain.
+   - Verify `ledger.VerifyQuorumCertificate(V_{H_final}, genesis_hash, finalized_header, finalized_qc)`.
+   - Any API response or exporter that does not run full offline cryptographic verification MUST remain labeled unverified (e.g. `unverified_node_response`, `header_hash_verified_qc_unverified`, or `unverified_local_export`); legacy `node_attested_*` labels are forbidden.
 
 ---
 

@@ -436,7 +436,14 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 		t.Fatalf("P0 #6 violated: GET /api/brain/provenance MUST NOT return node-signed attestation")
 	}
 
+	type mpDTO struct {
+		Index     int      `json:"index"`
+		LeafCount int      `json:"leaf_count"`
+		Siblings  []string `json:"siblings"`
+		IsRight   []bool   `json:"is_right"`
+	}
 	var out struct {
+		VerificationStatus   string `json:"verification_status"`
 		Network              string `json:"network"`
 		NetworkID            string `json:"network_id"`
 		GenesisHash          string `json:"genesis_hash"`
@@ -444,9 +451,17 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 		ArchHash             string `json:"arch_hash"`
 		WeightRoot           string `json:"weight_root"`
 		CommitTxID           string `json:"commit_tx_id"`
+		CommitBlockHeight    uint64 `json:"commit_block_height"`
+		CommitBlockHash      string `json:"commit_block_hash"`
+		CommitBlockHeaderHex string `json:"commit_block_header_hex"`
 		CommitTxBase64       string `json:"commit_tx_base64"`
+		CommitTxProof        *mpDTO `json:"commit_tx_proof"`
 		RevealTxID           string `json:"reveal_tx_id"`
+		RevealBlockHeight    uint64 `json:"reveal_block_height"`
+		RevealBlockHash      string `json:"reveal_block_hash"`
+		RevealBlockHeaderHex string `json:"reveal_block_header_hex"`
 		RevealTxBase64       string `json:"reveal_tx_base64"`
+		RevealTxProof        *mpDTO `json:"reveal_tx_proof"`
 		FinalizedBlockHeight uint64 `json:"finalized_block_height"`
 		FinalizedBlockHash   string `json:"finalized_block_hash"`
 		FinalizedHeaderHex   string `json:"finalized_header_hex"`
@@ -454,12 +469,16 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
+	if out.VerificationStatus != "unverified_node_response" {
+		t.Fatalf("expected verification_status=unverified_node_response, got %q", out.VerificationStatus)
+	}
 	if out.Network != NetworkDevnet || out.NetworkID == "" || out.GenesisHash == "" || out.PolicyHash == "" {
 		t.Fatalf("missing chain anchor fields: %+v", out)
 	}
-	if out.CommitTxBase64 == "" || out.RevealTxBase64 == "" || out.FinalizedHeaderHex == "" {
-		t.Fatalf("missing client-verifiable chain proof artifacts: commit=%d reveal=%d hdr=%d",
-			len(out.CommitTxBase64), len(out.RevealTxBase64), len(out.FinalizedHeaderHex))
+	if out.CommitTxBase64 == "" || out.RevealTxBase64 == "" || out.FinalizedHeaderHex == "" ||
+		out.CommitBlockHeaderHex == "" || out.CommitTxProof == nil ||
+		out.RevealBlockHeaderHex == "" || out.RevealTxProof == nil {
+		t.Fatalf("missing client-verifiable chain proof artifacts (including commit/reveal TxRoot proofs): %+v", out)
 	}
 
 	// Client-side Step 1: Verify BlockHeader hash and baseline roots from raw finalized_header_hex.
@@ -475,8 +494,39 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 		t.Fatalf("client header baseline roots do not match reported ArchHash/WeightRoot")
 	}
 
-	// Client-side Step 2: Decode and cryptographically verify both on-chain ML-DSA-65 transactions
+	// Client-side Step 2: Decode and cryptographically verify both on-chain ML-DSA-65 transactions,
+	// verify their TxRoot Merkle inclusion proofs against commit/reveal block headers,
 	// and assert the reveal's brain + nonce match the pre-cutoff blind commitment C_i.
+	verifyTxInclusion := func(label, hdrHex, blkHash string, txID ncrypto.Hash, proof *mpDTO) {
+		t.Helper()
+		hb, err := hex.DecodeString(hdrHex)
+		if err != nil {
+			t.Fatalf("%s decode header hex: %v", label, err)
+		}
+		if ncrypto.DomainHash(ledger.DomainBlockHeader, hb).Hex() != blkHash {
+			t.Fatalf("%s header hash mismatch", label)
+		}
+		var txRoot ncrypto.Hash
+		copy(txRoot[:], hb[56:88])
+		sibs := make([]ncrypto.Hash, len(proof.Siblings))
+		for i, s := range proof.Siblings {
+			sb, err := hex.DecodeString(s)
+			if err != nil || len(sb) != 32 {
+				t.Fatalf("%s bad sibling[%d]: %v", label, i, err)
+			}
+			copy(sibs[i][:], sb)
+		}
+		mp := &ncrypto.MerkleProof{
+			Index:     proof.Index,
+			LeafCount: proof.LeafCount,
+			Siblings:  sibs,
+			IsRight:   proof.IsRight,
+		}
+		if !ncrypto.VerifyMerkleProofAt(txRoot, txID, mp.Index, mp) {
+			t.Fatalf("%s TxRoot Merkle inclusion proof failed", label)
+		}
+	}
+
 	rawCommit, err := base64.StdEncoding.DecodeString(out.CommitTxBase64)
 	if err != nil {
 		t.Fatal(err)
@@ -491,6 +541,7 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 	if commitTx.ID().Hex() != out.CommitTxID {
 		t.Fatalf("commit_tx ID mismatch: %s != %s", commitTx.ID().Hex(), out.CommitTxID)
 	}
+	verifyTxInclusion("commit", out.CommitBlockHeaderHex, out.CommitBlockHash, commitTx.ID(), out.CommitTxProof)
 
 	rawReveal, err := base64.StdEncoding.DecodeString(out.RevealTxBase64)
 	if err != nil {
@@ -506,6 +557,7 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 	if revealTx.ID().Hex() != out.RevealTxID {
 		t.Fatalf("reveal_tx ID mismatch: %s != %s", revealTx.ID().Hex(), out.RevealTxID)
 	}
+	verifyTxInclusion("reveal", out.RevealBlockHeaderHex, out.RevealBlockHash, revealTx.ID(), out.RevealTxProof)
 	expectedCommit := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
 		MinerAddr:  revealTx.Reveal.MinerAddr,
 		Tier:       revealTx.Reveal.Tier,

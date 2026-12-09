@@ -19,6 +19,12 @@ func (c *Chain) Policy() protocol.NichePolicy         { return c.policy }
 func (c *Chain) Validators() *ValidatorSet            { return c.validators.Clone() }
 func (c *Chain) BootstrapValidators() *ValidatorSet   { return c.bootstrapValidators.Clone() }
 func (c *Chain) StakedValidators() *ValidatorSet      { return c.stakedValidators.Clone() }
+func (c *Chain) ValidatorSetAtHeight(height uint64) *ValidatorSet {
+	if vs, ok := c.validatorSetAtHeight[height]; ok && vs != nil {
+		return vs.Clone()
+	}
+	return nil
+}
 func (c *Chain) AutoSyncValidators() bool             { return c.autoSyncValidators }
 func (c *Chain) TotalProposerFees() uint64            { return c.totalProposerFees }
 func (c *Chain) GetDAChunkWithIndex(h ncrypto.Hash) (uint32, evalvm.WeightTensor, bool) {

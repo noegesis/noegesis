@@ -643,64 +643,149 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		BlockHash string      `json:"block_hash"`
 		Votes     []qcVoteDTO `json:"votes"`
 	}
+	type merkleProofDTO struct {
+		Index     int      `json:"index"`
+		LeafCount int      `json:"leaf_count"`
+		Siblings  []string `json:"siblings"`
+		IsRight   []bool   `json:"is_right"`
+	}
+	type txInclusionDTO struct {
+		TxBase64 string          `json:"tx_base64"`
+		TxProof  *merkleProofDTO `json:"tx_proof"`
+	}
+	type valSetChainStepDTO struct {
+		Height             uint64           `json:"height"`
+		HeaderHex          string           `json:"header_hex"`
+		QC                 *qcDTO           `json:"qc,omitempty"`
+		ValidatorChangeTxs []txInclusionDTO `json:"validator_change_txs,omitempty"`
+	}
+
+	buildQCDTO := func(qc *ledger.QuorumCertificate) *qcDTO {
+		if qc == nil {
+			return nil
+		}
+		votes := make([]qcVoteDTO, 0, len(qc.Votes))
+		for _, v := range qc.Votes {
+			votes = append(votes, qcVoteDTO{
+				ValidatorAddr: v.ValidatorAddr.String(),
+				SignatureHex:  hex.EncodeToString(v.Signature),
+			})
+		}
+		return &qcDTO{
+			Height:    qc.Height,
+			Round:     qc.Round,
+			BlockHash: qc.BlockHash.Hex(),
+			Votes:     votes,
+		}
+	}
+	buildTxMerkleProofDTO := func(blk *ledger.Block, txIdx int) *merkleProofDTO {
+		if blk == nil || txIdx < 0 || txIdx >= len(blk.Txs) {
+			return nil
+		}
+		leaves := make([]ncrypto.Hash, len(blk.Txs))
+		for i, tx := range blk.Txs {
+			leaves[i] = tx.ID()
+		}
+		mp, err := ncrypto.BuildMerkleProof(leaves, txIdx)
+		if err != nil {
+			return nil
+		}
+		sibs := make([]string, len(mp.Siblings))
+		for i, s := range mp.Siblings {
+			sibs[i] = s.Hex()
+		}
+		return &merkleProofDTO{
+			Index:     mp.Index,
+			LeafCount: mp.LeafCount,
+			Siblings:  sibs,
+			IsRight:   append([]bool(nil), mp.IsRight...),
+		}
+	}
 
 	var (
-		commitTxID           string
-		commitBlockHeight    uint64
-		commitBlockHash      string
-		commitTxBase64       string
-		revealTxID           string
-		revealBlockHeight    uint64
-		revealBlockHash      string
-		revealTxBase64       string
-		finalizedBlockHeight uint64
-		finalizedBlockHash   string
-		finalizedHeaderHex   string
-		finalizedQC          *qcDTO
-		examRoot             string
-		examHash             string
-		examBase64           string
-		winnerAddr           ncrypto.Address
-		hasWinnerAddr        bool
+		commitTxID             string
+		commitBlockHeight      uint64
+		commitBlockHash        string
+		commitBlockHeaderHex   string
+		commitTxBase64         string
+		commitTxProof          *merkleProofDTO
+		revealTxID             string
+		revealBlockHeight      uint64
+		revealBlockHash        string
+		revealBlockHeaderHex   string
+		revealTxBase64         string
+		revealTxProof          *merkleProofDTO
+		finalizedBlockHeight   uint64
+		finalizedBlockHash     string
+		finalizedHeaderHex     string
+		finalizedQC            *qcDTO
+		validatorSetChainProof []valSetChainStepDTO
+		examRoot               string
+		examHash               string
+		examBase64             string
+		winnerAddr             ncrypto.Address
+		hasWinnerAddr          bool
 	)
+	blocks := n.Chain.BlocksSnapshot()
 	if gen.Epoch > 0 {
 		_, _, _, _, hFinal := n.Chain.Schedule().Bounds(gen.Epoch)
-		if int(hFinal) < n.Chain.BlockCount() {
-			fBlk := n.Chain.BlocksSnapshot()[hFinal]
+		if int(hFinal) < len(blocks) {
+			fBlk := blocks[hFinal]
 			finalizedBlockHeight = fBlk.Header.Height
 			finalizedBlockHash = fBlk.Hash().Hex()
 			finalizedHeaderHex = hex.EncodeToString(fBlk.Header.Encode())
 			if !fBlk.Header.ExamRoot.IsZero() {
 				examRoot = fBlk.Header.ExamRoot.Hex()
 			}
+			finalizedQC = buildQCDTO(fBlk.QC)
+
+			// Build block-by-block header + QC + Merkle-proven validator-change chain
+			// from height 1..hFinal whenever BFT QCs are present (SPEC-003 §5.3, P1 #7).
 			if fBlk.QC != nil {
-				votes := make([]qcVoteDTO, 0, len(fBlk.QC.Votes))
-				for _, v := range fBlk.QC.Votes {
-					votes = append(votes, qcVoteDTO{
-						ValidatorAddr: v.ValidatorAddr.String(),
-						SignatureHex:  hex.EncodeToString(v.Signature),
-					})
+				chainSteps := make([]valSetChainStepDTO, 0, hFinal)
+				completeQCs := true
+				for h := uint64(1); h <= hFinal; h++ {
+					b := blocks[h]
+					if b.QC == nil {
+						completeQCs = false
+						break
+					}
+					step := valSetChainStepDTO{
+						Height:    b.Header.Height,
+						HeaderHex: hex.EncodeToString(b.Header.Encode()),
+						QC:        buildQCDTO(b.QC),
+					}
+					for txIdx, tx := range b.Txs {
+						if tx.Type == ledger.TxValidatorStake || tx.Type == ledger.TxValidatorUnstake || tx.Type == ledger.TxEquivocationEvidence {
+							if raw, err := p2p.EncodeTx(tx); err == nil {
+								step.ValidatorChangeTxs = append(step.ValidatorChangeTxs, txInclusionDTO{
+									TxBase64: base64.StdEncoding.EncodeToString(raw),
+									TxProof:  buildTxMerkleProofDTO(b, txIdx),
+								})
+							}
+						}
+					}
+					chainSteps = append(chainSteps, step)
 				}
-				finalizedQC = &qcDTO{
-					Height:    fBlk.QC.Height,
-					Round:     fBlk.QC.Round,
-					BlockHash: fBlk.QC.BlockHash.Hex(),
-					Votes:     votes,
+				if completeQCs {
+					validatorSetChainProof = chainSteps
 				}
 			}
 		}
 		// Locate the exact winning TxReveal matching gen.ArchHash and gen.WeightRoot in gen.Epoch.
-		for _, blk := range n.Chain.BlocksSnapshot() {
+		for _, blk := range blocks {
 			if blk.Header.Epoch != gen.Epoch {
 				continue
 			}
-			for _, tx := range blk.Txs {
+			for txIdx, tx := range blk.Txs {
 				if tx.Type == ledger.TxReveal && tx.Reveal != nil && tx.Reveal.Brain != nil {
 					if tx.Reveal.Brain.ArchHash().Hex() == gen.ArchHash &&
 						tx.Reveal.Brain.WeightRoot().Hex() == gen.WeightRoot {
 						revealTxID = tx.ID().Hex()
 						revealBlockHeight = blk.Header.Height
 						revealBlockHash = blk.Hash().Hex()
+						revealBlockHeaderHex = hex.EncodeToString(blk.Header.Encode())
+						revealTxProof = buildTxMerkleProofDTO(blk, txIdx)
 						winnerAddr = tx.Sender
 						hasWinnerAddr = true
 						if raw, err := p2p.EncodeTx(tx); err == nil {
@@ -716,16 +801,18 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		}
 		// Locate the matching pre-cutoff TxCommit / TxBootstrapCommit by winnerAddr in gen.Epoch.
 		if hasWinnerAddr {
-			for _, blk := range n.Chain.BlocksSnapshot() {
+			for _, blk := range blocks {
 				if blk.Header.Epoch != gen.Epoch {
 					continue
 				}
-				for _, tx := range blk.Txs {
+				for txIdx, tx := range blk.Txs {
 					if (tx.Type == ledger.TxCommit || tx.Type == ledger.TxBootstrapCommit) &&
 						tx.Commitment != nil && tx.Sender == winnerAddr {
 						commitTxID = tx.ID().Hex()
 						commitBlockHeight = blk.Header.Height
 						commitBlockHash = blk.Hash().Hex()
+						commitBlockHeaderHex = hex.EncodeToString(blk.Header.Encode())
+						commitTxProof = buildTxMerkleProofDTO(blk, txIdx)
 						if raw, err := p2p.EncodeTx(tx); err == nil {
 							commitTxBase64 = base64.StdEncoding.EncodeToString(raw)
 						}
@@ -746,7 +833,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			examBase64 = base64.StdEncoding.EncodeToString(raw)
 		}
 	} else {
-		g0 := n.Chain.BlocksSnapshot()[0]
+		g0 := blocks[0]
 		finalizedBlockHeight = 0
 		finalizedBlockHash = g0.Hash().Hex()
 		finalizedHeaderHex = hex.EncodeToString(g0.Header.Encode())
@@ -754,39 +841,46 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 
 	// SPEC-003 §5.3 & AGENTS.md §2.8: NEVER sign GET /api/brain/provenance with
 	// the node's validator or identity key. Clients independently verify the
-	// returned header, commitment/reveal transactions, and BFT QuorumCertificate.
+	// returned header, TxRoot Merkle proofs, commitment/reveal transactions,
+	// validator-set chain proof, and BFT QuorumCertificate offline.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"network":                n.Network.Mode,
-		"network_id":             n.Network.NetworkID,
-		"genesis_hash":           genesisHash,
-		"policy_hash":            policyHash,
-		"genesis_anchor":         n.GenesisAnchor,
-		"height":                 curHeight,
-		"tip_hash":               tipHash,
-		"generation":             gen.Generation,
-		"epoch":                  gen.Epoch,
-		"brain_name":             gen.Name,
-		"winner":                 gen.Winner,
-		"loss_micro_nats":        gen.LossMicroNats,
-		"bits_per_byte":          gen.BitsPerByte,
-		"minted_noe":             gen.MintedNOE,
-		"arch_hash":              gen.ArchHash,
-		"weight_root":            gen.WeightRoot,
-		"commit_tx_id":           commitTxID,
-		"commit_block_height":    commitBlockHeight,
-		"commit_block_hash":      commitBlockHash,
-		"commit_tx_base64":       commitTxBase64,
-		"reveal_tx_id":           revealTxID,
-		"reveal_block_height":    revealBlockHeight,
-		"reveal_block_hash":      revealBlockHash,
-		"reveal_tx_base64":       revealTxBase64,
-		"finalized_block_height": finalizedBlockHeight,
-		"finalized_block_hash":   finalizedBlockHash,
-		"finalized_header_hex":   finalizedHeaderHex,
-		"finalized_qc":           finalizedQC,
-		"exam_root":              examRoot,
-		"exam_hash":              examHash,
-		"exam_base64":            examBase64,
+		"verification_status":       "unverified_node_response",
+		"network":                   n.Network.Mode,
+		"network_id":                n.Network.NetworkID,
+		"genesis_hash":              genesisHash,
+		"policy_hash":               policyHash,
+		"genesis_anchor":            n.GenesisAnchor,
+		"height":                    curHeight,
+		"tip_hash":                  tipHash,
+		"generation":                gen.Generation,
+		"epoch":                     gen.Epoch,
+		"brain_name":                gen.Name,
+		"winner":                    gen.Winner,
+		"loss_micro_nats":           gen.LossMicroNats,
+		"bits_per_byte":             gen.BitsPerByte,
+		"minted_noe":                gen.MintedNOE,
+		"arch_hash":                 gen.ArchHash,
+		"weight_root":               gen.WeightRoot,
+		"commit_tx_id":              commitTxID,
+		"commit_block_height":       commitBlockHeight,
+		"commit_block_hash":         commitBlockHash,
+		"commit_block_header_hex":   commitBlockHeaderHex,
+		"commit_tx_base64":          commitTxBase64,
+		"commit_tx_proof":           commitTxProof,
+		"reveal_tx_id":              revealTxID,
+		"reveal_block_height":       revealBlockHeight,
+		"reveal_block_hash":         revealBlockHash,
+		"reveal_block_header_hex":   revealBlockHeaderHex,
+		"reveal_tx_base64":          revealTxBase64,
+		"reveal_tx_proof":           revealTxProof,
+		"finalized_block_height":    finalizedBlockHeight,
+		"finalized_block_hash":      finalizedBlockHash,
+		"finalized_header_hex":      finalizedHeaderHex,
+		"finalized_qc":              finalizedQC,
+		"validator_set_chain_proof": validatorSetChainProof,
+		"exam_root":                 examRoot,
+		"exam_hash":                 examHash,
+		"exam_base64":               examBase64,
 	})
 }
 
