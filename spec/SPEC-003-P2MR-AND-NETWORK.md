@@ -1,6 +1,6 @@
 # SPEC-003: Post-Quantum Cryptography, Free-Entry Slots, P2P Wire Protocol & Release Signing
 
-**Status**: Reference Specification v0.7 (`protocol_version = 7`, aligned with `p2p/wire.go` & `main` Prototype `v0.9.x`)  
+**Status**: Reference Specification v0.8 (`protocol_version = 8`, aligned with `p2p/wire.go` & `main` Prototype `v0.9.x`)  
 **Supersession Notice**:
 - **§3.2** (v0.9 first-come-first-served free slots) is **superseded in Phase B by `SPEC-005 §4.4`** (best-work lowest-hash selection + canary-gas difficulty floor).
 - **§4.4** (v0.9 proposer-mediated `MsgExamBundle` Layer 1 sync) is **superseded in Phase B by `SPEC-004`** (on-chain `TxExamData` + commit-reveal beacon + proposer-neutral trimmed scoring).
@@ -36,6 +36,14 @@ Because leaves use `"noegesis/v0/merkle-leaf"` and internal nodes use `"noegesis
 1. `ComputeMerkleRoot([A, B, C]) != ComputeMerkleRoot([A, B, C, C])` (defeats `CVE-2012-2459` trailing-leaf duplication on `TxRoot`, `WeightRootV2`, `TraceRoot`, and `P2MR`).
 2. `ComputeMerkleRoot([A, B, C, D]) != ComputeMerkleRoot([N(L(A), L(B)), N(L(C), L(D))])` and `ComputeMerkleRoot([A, B, C]) != ComputeMerkleRoot([N(L(A), L(B)), C])` (defeats internal-node second-preimage forgery).
 3. `ComputeMerkleRoot([A]) = HashMerkleLeaf(A) != A`.
+
+#### Inclusion Proof Verification (`VerifyMerkleProof`, `VerifyMerkleProofAt`)
+
+Merkle inclusion proofs (`crypto.MerkleProof`) carry `Index`, `LeafCount`, `Siblings[]`, and `IsLeft[]` and enforce position binding (introduced in `37acc38`):
+- **Index & position binding**: `VerifyMerkleProof(leaf, proof, root)` walks each level `i` starting from `cur = HashMerkleLeaf(leaf)` and `idx = proof.Index`. At every level where a sibling is present, the sibling side MUST agree with `idx & 1` (if `idx` is even, sibling MUST be on the right, `IsLeft[i] == false`; if `idx` is odd, sibling MUST be on the left, `IsLeft[i] == true`) — preventing a valid proof for leaf `i` from verifying as leaf `j != i`.
+- **Expected-index & bound check**: `VerifyMerkleProofAt(leaf, expectedIndex, proof, root)` additionally requires `proof.Index == expectedIndex` and, when `LeafCount > 0`, `expectedIndex < LeafCount`. Callers with fixed-size trees (such as P2MR 3-leaf accounts and WOTS+ `2^H`-leaf trees in `crypto/p2mr.go`, and `storage/das.go` `VerifyChunkProof` binding `GlobalChunkIndex` to `(Tensor.Index, ChunkIndex)`) MUST call `VerifyMerkleProofAt` so leaf substitution across indices is rejected.
+- **Compatibility note (`37acc38`)**: Tightening `VerifyMerkleProof` / `VerifyMerkleProofAt` does NOT change `ComputeMerkleRoot` hashes or existing genesis/state roots, so no genesis reset is required; however, proofs produced by pre-`37acc38` clients with inconsistent `Index`/`IsLeft` metadata are rejected.
+- **Open Round-5 P1 #7 hardening (pending)**: In the current prototype (`37acc38`), `LeafCount` is still carried inside the prover-supplied `MerkleProof` and `LeafCount == 0` falls back to omitting promoted-level validation. Before mainnet (Round-5 P1 #7), `VerifyMerkleProofAt` will switch to canonical RFC 6962 audit-path verification taking `leafCount` strictly from a committed header/manifest field (removing the `LeafCount == 0` fallback).
 
 ---
 
