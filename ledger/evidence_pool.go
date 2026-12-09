@@ -323,6 +323,9 @@ func (c *Chain) SubmitEvidence(ev *EquivocationEvidence) error {
 			return fmt.Errorf("%w: %s", ErrNothingToSlash, offender.Short())
 		}
 	}
+	if c.wouldEmptyValidatorsOnRemoval(offender) {
+		return fmt.Errorf("%w: slashing last validator %s would empty committee", ErrEmptyValidatorSet, offender.Short())
+	}
 	ep.add(ev)
 	return nil
 }
@@ -415,6 +418,11 @@ func (c *Chain) applyEvidence(ev *EquivocationEvidence, proposerAddr ncrypto.Add
 	}
 	if totalSlashable == 0 {
 		return fmt.Errorf("%w: %s", ErrNothingToSlash, offender.Short())
+	}
+	// Round-7 P1 #5: Reject any mutation (including slashing the last validator)
+	// that would leave the BFT validator set empty.
+	if c.wouldEmptyValidatorsOnRemoval(offender) {
+		return fmt.Errorf("%w: slashing last validator %s would empty committee", ErrEmptyValidatorSet, offender.Short())
 	}
 	// 90% burned, 10% awarded to the block proposer (100% burned if proposer == offender).
 	if proposerAddr != offender {

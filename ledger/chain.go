@@ -319,15 +319,21 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 // executedHeight, promotes the already-committed V_{executedHeight+1} into
 // c.validators, and computes V_{executedHeight+2} incorporating any dynamic
 // stake/unstake/slash mutations from executedHeight (CometBFT H+2 delay,
-// SPEC-003 §4.5.1 #4). Because V_{H+1} was fixed before block H executed, a
-// proposer cannot self-stake in block H to retain proposer priority at H+1.
+// SPEC-003 §4.5.1 #4). In BFT mode, neither V_{H+1} nor V_{H+2} may ever be
+// nil or empty (Round-7 P1 #5: vNext==nil fallback branches deleted).
 func (c *Chain) advanceValidatorsForNextHeight(executedHeight uint64) error {
 	blockVS := c.validators
+	if blockVS == nil {
+		if c.autoSyncValidators {
+			return ErrEmptyValidatorSet
+		}
+		return nil
+	}
 	c.validatorSetAtHeight[executedHeight] = blockVS
 
 	vNext := c.nextValidators
-	if vNext == nil && blockVS != nil && !c.autoSyncValidators {
-		vNext = blockVS.CopyIncrementProposerPriority(1)
+	if vNext == nil || len(vNext.Validators) == 0 {
+		return ErrEmptyValidatorSet
 	}
 
 	var vPlus2 *ValidatorSet
@@ -336,20 +342,57 @@ func (c *Chain) advanceValidatorsForNextHeight(executedHeight uint64) error {
 		if err != nil {
 			return err
 		}
-		if eff != nil {
-			if vNext != nil {
-				vPlus2 = eff.WithPrioritiesFrom(vNext).CopyIncrementProposerPriority(1)
-			} else {
-				vPlus2 = eff.Clone()
-			}
+		if eff == nil || len(eff.Validators) == 0 {
+			return ErrEmptyValidatorSet
 		}
-	} else if vNext != nil {
+		vPlus2 = eff.WithPrioritiesFrom(vNext).CopyIncrementProposerPriority(1)
+	} else {
 		vPlus2 = vNext.CopyIncrementProposerPriority(1)
+	}
+	if vPlus2 == nil || len(vPlus2.Validators) == 0 {
+		return ErrEmptyValidatorSet
 	}
 
 	c.validators = vNext
 	c.nextValidators = vPlus2
 	return nil
+}
+
+// wouldEmptyValidatorsOnRemoval reports whether removing addr from active
+// consensus membership would leave the BFT validator set empty (Round-7 P1 #5).
+func (c *Chain) wouldEmptyValidatorsOnRemoval(addr ncrypto.Address) bool {
+	if c.validators == nil && !c.autoSyncValidators {
+		return false
+	}
+	if !c.autoSyncValidators {
+		if c.validators == nil || len(c.validators.Validators) == 0 {
+			return true
+		}
+		return len(c.validators.Validators) == 1 && c.validators.HasValidator(addr)
+	}
+	remaining := 0
+	seen := make(map[ncrypto.Address]struct{})
+	if c.bootstrapValidators != nil {
+		for _, bv := range c.bootstrapValidators.Validators {
+			if bv.Address == addr {
+				continue
+			}
+			if _, ok := seen[bv.Address]; !ok {
+				seen[bv.Address] = struct{}{}
+				remaining++
+			}
+		}
+	}
+	for _, k := range ncrypto.SortedAddressKeys(c.validatorStakes) {
+		if k == addr || c.validatorStakes[k] == 0 {
+			continue
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			remaining++
+		}
+	}
+	return remaining == 0
 }
 
 func (c *Chain) releaseMaturedUnbondings(height uint64) error {
@@ -826,12 +869,32 @@ func (c *Chain) EnableBFT(vs *ValidatorSet) error {
 
 // EnableDynamicStakedBFT enables permissionless on-chain TxValidatorStake/Unstake
 // committee activation under CometBFT's H+2 validator-set pipeline delay.
-func (c *Chain) EnableDynamicStakedBFT() {
-	c.autoSyncValidators = true
-	if eff, err := c.effectiveValidators(); err == nil && eff != nil {
-		c.validators = eff.Clone()
-		c.nextValidators = eff.CopyIncrementProposerPriority(1)
+// Per Round-7 P1 #5, BFT mode MUST start at height 0 with a non-empty genesis
+// committee (configured via NewChainWithCommittee or EnableBFT); calling
+// EnableDynamicStakedBFT without an active genesis committee returns ErrEmptyValidatorSet.
+func (c *Chain) EnableDynamicStakedBFT() error {
+	if c.Height() > 0 {
+		return fmt.Errorf("%w: EnableDynamicStakedBFT is only permitted at height 0 (current height=%d)", ErrInvalidBlock, c.Height())
 	}
+	if c.validators == nil || len(c.validators.Validators) == 0 {
+		return ErrEmptyValidatorSet
+	}
+	if c.bootstrapValidators == nil || len(c.bootstrapValidators.Validators) == 0 {
+		c.bootstrapValidators = c.validators.Clone()
+	}
+	c.autoSyncValidators = true
+	eff, err := c.effectiveValidators()
+	if err != nil {
+		c.autoSyncValidators = false
+		return err
+	}
+	if eff == nil || len(eff.Validators) == 0 {
+		c.autoSyncValidators = false
+		return ErrEmptyValidatorSet
+	}
+	c.validators = eff.WithPrioritiesFrom(c.validators)
+	c.nextValidators = c.validators.CopyIncrementProposerPriority(1)
+	return nil
 }
 
 // EnableDAS attaches a persistent content-addressed store to the chain for
@@ -854,7 +917,10 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 	}
 	blockVS := c.validators // Committee governing this block height (before any in-block stake changes take effect at H+1)
 	nextHeight := c.Height() + 1
-	expected := blockVS.ProposerForHeight(nextHeight, c.Tip().Hash())
+	expected, err := blockVS.ProposerForHeight(nextHeight, c.Tip().Hash())
+	if err != nil {
+		return nil, err
+	}
 	if proposer.Address != expected.Address {
 		return nil, fmt.Errorf("%w: got %s, scheduled %s", ErrUnexpectedProposer, proposer.Address.Short(), expected.Address.Short())
 	}
@@ -1051,7 +1117,10 @@ func (c *Chain) BuildCandidateBlockForRoundWithExam(proposer *ncrypto.KeyPair, r
 func (c *Chain) BuildCandidateBlockForRoundWithExamReport(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, []TxRejection, error) {
 	if c.validators != nil {
 		nextHeight := c.Height() + 1
-		expected := c.validators.ProposerForRound(nextHeight, round, c.Tip().Hash())
+		expected, err := c.validators.ProposerForRound(nextHeight, round, c.Tip().Hash())
+		if err != nil {
+			return nil, nil, err
+		}
 		if proposer.Address != expected.Address {
 			return nil, nil, fmt.Errorf("%w: round %d got %s, scheduled %s", ErrUnexpectedProposer, round, proposer.Address.Short(), expected.Address.Short())
 		}
@@ -1142,7 +1211,10 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		if blk.Header.Round > MaxBFTRound {
 			return fmt.Errorf("%w: header round %d exceeds MaxBFTRound %d", ErrInvalidBlock, blk.Header.Round, MaxBFTRound)
 		}
-		expectedProp := c.validators.ProposerForRound(expectedHeight, blk.Header.Round, c.Tip().Hash())
+		expectedProp, err := c.validators.ProposerForRound(expectedHeight, blk.Header.Round, c.Tip().Hash())
+		if err != nil {
+			return err
+		}
 		if blk.Header.Proposer != expectedProp.Address {
 			return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 		}
@@ -1460,7 +1532,7 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		if rem > 0 && rem < MinValidatorStakeNoets {
 			return fmt.Errorf("%w: remaining stake %d < min %d (unstake full amount to exit)", ErrInsufficientStake, rem, MinValidatorStakeNoets)
 		}
-		if rem == 0 && len(c.validatorStakes) == 1 && (c.validators != nil || c.autoSyncValidators) {
+		if rem == 0 && c.wouldEmptyValidatorsOnRemoval(tx.Sender) {
 			return ErrLastValidatorCannotLeave
 		}
 		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
@@ -1526,7 +1598,10 @@ func (c *Chain) VerifyHeaders() error {
 				vs = c.validators
 			}
 			if vs != nil {
-				expectedProp := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, c.blocks[i-1].Hash())
+				expectedProp, err := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, c.blocks[i-1].Hash())
+				if err != nil {
+					return fmt.Errorf("height %d: %w", i, err)
+				}
 				if blk.Header.Proposer != expectedProp.Address {
 					return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 				}

@@ -701,12 +701,32 @@ func TestP0_5_ValidatorRefusesStartupWithoutRealityFeeds(t *testing.T) {
 		})
 	}
 
-	// Testnet validator WITH configured RealityFeeds boots cleanly.
+	// Testnet validator WITH configured RealityFeeds & genesis-committed committee boots cleanly.
+	genSpec, err := BuildFairLaunchGenesisWithCommittee(NetworkTestnet, "p05-testnet-anchor", 1770000000, []ValidatorPubEntry{
+		{
+			Address:     kp.Address.String(),
+			PubKeyHex:   fmt.Sprintf("%x", kp.PublicKeyBytes()),
+			VotingPower: 10_000_000_000,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesisPath := filepath.Join(t.TempDir(), "genesis.json")
+	rawGen, err := json.MarshalIndent(genSpec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(genesisPath, rawGen, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tnVal, err := NewDevnetNodeWithConfig(Config{
-		Network:          NetworkTestnet,
-		NodeID:           "p05-val-with-feeds",
-		DataDir:          t.TempDir(),
-		ValidatorKeyFile: keyPath,
+		Network:                NetworkTestnet,
+		NodeID:                 "p05-val-with-feeds",
+		DataDir:                t.TempDir(),
+		GenesisFile:            genesisPath,
+		ValidatorKeyFile:       keyPath,
+		InitValidatorSignState: true,
 		RealityFeeds: map[string]string{
 			"arxiv":  "https://export.arxiv.org/api/query",
 			"github": "https://github.com/noegesis/noegesis/commits.atom",
@@ -723,6 +743,7 @@ func TestP0_5_ValidatorRefusesStartupWithoutRealityFeeds(t *testing.T) {
 		NodeID:                 "p05-devnet-val",
 		DataDir:                t.TempDir(),
 		ValidatorSeed:          "p05-devnet-solo",
+		BFTCommitteeSeeds:      []string{"p05-devnet-solo"},
 		InitValidatorSignState: true,
 	})
 	if err != nil {

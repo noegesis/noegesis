@@ -61,22 +61,32 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 		reporter.Address: 10 * protocol.NoetsPerNOE,
 	}
 
-	chainA, err := NewChain(schedule, policy, v0, balances, makeA8Brain())
+	bootVS, err := NewValidatorSet([]Validator{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChain(schedule, policy, v0, balances, makeA8Brain())
+	chainA, err := NewChainWithCommittee(schedule, policy, v0, balances, makeA8Brain(), bootVS)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainA.EnableDynamicStakedBFT()
-	chainB.EnableDynamicStakedBFT()
+	chainB, err := NewChainWithCommittee(schedule, policy, v0, balances, makeA8Brain(), bootVS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chainA.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
+	if err := chainB.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
 
 	fee := uint64(1_000)
 
 	// Block 1: v0, v1, v2 each stake 100 NOE. Under CometBFT H+2 delay, the
 	// 3-validator BFT committee activates at height 1+2 = 3 (Block 2 is the
-	// transition bootstrap block).
+	// transition block under genesis committee {v0}).
 	for _, kp := range kps {
 		stx, err := NewValidatorStakeTx(kp, 100*protocol.NoetsPerNOE, fee, 0)
 		if err != nil {
@@ -86,14 +96,14 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	blk1, err := chainA.ProduceBlock(v0, 1770000001)
+	blk1, err := chainA.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000001)
 	if err != nil {
 		t.Fatalf("block 1: %v", err)
 	}
 	if err := chainB.ApplyBlock(blk1); err != nil {
 		t.Fatalf("chainB block 1: %v", err)
 	}
-	blk2Boot, err := chainA.ProduceBlock(v0, 1770000002)
+	blk2Boot, err := chainA.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000002)
 	if err != nil {
 		t.Fatalf("block 2 (H+2 transition): %v", err)
 	}
@@ -103,7 +113,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 
 	// Block 3: first BFT block under {v0, v1, v2}; simultaneously, Byzantine v2
 	// double-signs two conflicting headers at height 3!
-	sched3 := chainA.validators.ProposerForHeight(3, chainA.Tip().Hash())
+	sched3 := mustProposerForHeight(t, chainA.validators, 3, chainA.Tip().Hash())
 	blk3, err := chainA.ProduceBFTBlock(kpByAddr[sched3.Address], kps, 1770000003)
 	if err != nil {
 		t.Fatalf("block 3: %v", err)
@@ -167,7 +177,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	if err := chainA.SubmitTx(unstakeV2); err != nil {
 		t.Fatal(err)
 	}
-	sched4 := chainA.validators.ProposerForHeight(4, chainA.Tip().Hash())
+	sched4 := mustProposerForHeight(t, chainA.validators, 4, chainA.Tip().Hash())
 	blk4Unstake, err := chainA.ProduceBFTBlock(kpByAddr[sched4.Address], kps, 1770000004)
 	if err != nil {
 		t.Fatalf("block 4: %v", err)
@@ -186,7 +196,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	// (no sender, no nonce, no fee). Block 5 proposer includes it in Block.Evidence:
 	// 90% burned, 10% awarded to the block proposer (or 100% burned if proposer == offender).
 	burnedBefore := chainA.TotalBurned()
-	sched5 := chainA.validators.ProposerForHeight(5, chainA.Tip().Hash())
+	sched5 := mustProposerForHeight(t, chainA.validators, 5, chainA.Tip().Hash())
 	prop5BalBefore := chainA.BalanceOf(sched5.Address)
 	_ = reporter
 	if err := chainA.SubmitEvidence(validEvidence); err != nil {
@@ -241,7 +251,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	if err := chainA.SubmitEvidence(validEvidence); !errors.Is(err, ErrDuplicateEvidence) {
 		t.Fatalf("duplicate equivocation evidence must fail SubmitEvidence with ErrDuplicateEvidence, got %v", err)
 	}
-	sched6 := chainA.validators.ProposerForHeight(6, chainA.Tip().Hash())
+	sched6 := mustProposerForHeight(t, chainA.validators, 6, chainA.Tip().Hash())
 	blk6Dup, err := chainA.ProduceBFTBlockWithExam(kpByAddr[sched6.Address], activeSigners, 1770000006, makeA8ExamPayload())
 	if err != nil {
 		t.Fatalf("block 6: %v", err)
@@ -268,7 +278,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 		if h <= 8 {
 			signers = activeSigners // v1 remains in V_7 and V_8 under H+2 delay, exits at V_9
 		}
-		sched := chainA.validators.ProposerForHeight(h, chainA.Tip().Hash())
+		sched := mustProposerForHeight(t, chainA.validators, h, chainA.Tip().Hash())
 		if h == 7 && sched.Address == v1.Address {
 			v1FeeEarned += fee - (fee*FeeBurnBps)/protocol.BasisPoints
 		}
@@ -359,11 +369,19 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 		reporter.Address: 10 * protocol.NoetsPerNOE,
 	}
 
-	chain, err := NewChain(schedule, policy, v0, balances, makeA8Brain())
+	bootVS, err := NewValidatorSet([]Validator{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain.EnableDynamicStakedBFT()
+	chain, err := NewChainWithCommittee(schedule, policy, v0, balances, makeA8Brain(), bootVS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
 	fee := uint64(1_000)
 
 	// Block 1: v0 and v1 stake 100 NOE (under H+2 delay, committee {v0, v1} activates at height 3).
@@ -376,15 +394,15 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := chain.ProduceBlock(v0, 1770000001); err != nil {
+	if _, err := chain.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000001); err != nil {
 		t.Fatalf("block 1: %v", err)
 	}
-	if _, err := chain.ProduceBlock(v0, 1770000002); err != nil {
+	if _, err := chain.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000002); err != nil {
 		t.Fatalf("block 2 (H+2 transition): %v", err)
 	}
 
 	// Block 3: committee is {v0, v1}.
-	sched3 := chain.validators.ProposerForHeight(3, chain.Tip().Hash())
+	sched3 := mustProposerForHeight(t, chain.validators, 3, chain.Tip().Hash())
 	blk3, err := chain.ProduceBFTBlock(kpByAddr[sched3.Address], []*ncrypto.KeyPair{v0, v1}, 1770000003)
 	if err != nil {
 		t.Fatalf("block 3: %v", err)
@@ -398,7 +416,7 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	if err := chain.SubmitTx(lateStake); err != nil {
 		t.Fatal(err)
 	}
-	sched4 := chain.validators.ProposerForHeight(4, chain.Tip().Hash())
+	sched4 := mustProposerForHeight(t, chain.validators, 4, chain.Tip().Hash())
 	if _, err := chain.ProduceBFTBlock(kpByAddr[sched4.Address], []*ncrypto.KeyPair{v0, v1}, 1770000004); err != nil {
 		t.Fatalf("block 4: %v", err)
 	}
@@ -603,11 +621,19 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 		balances[s.Address] = 10 * protocol.NoetsPerNOE
 	}
 
-	chain, err := NewChain(schedule, policy, v0, balances, makeA8Brain())
+	bootVS, err := NewValidatorSet([]Validator{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain.EnableDynamicStakedBFT()
+	chain, err := NewChainWithCommittee(schedule, policy, v0, balances, makeA8Brain(), bootVS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
 	fee := uint64(1_000)
 
 	// Block 1: v0 and v1 stake -> H+2 activates BFT committee {v0, v1} at height 3.
@@ -620,13 +646,13 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := chain.ProduceBlock(v0, 1770000001); err != nil {
+	if _, err := chain.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000001); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := chain.ProduceBlock(v0, 1770000002); err != nil {
+	if _, err := chain.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000002); err != nil {
 		t.Fatal(err)
 	}
-	sched3 := chain.validators.ProposerForHeight(3, chain.Tip().Hash())
+	sched3 := mustProposerForHeight(t, chain.validators, 3, chain.Tip().Hash())
 	blk3, err := chain.ProduceBFTBlock(kpByAddr[sched3.Address], []*ncrypto.KeyPair{v0, v1}, 1770000003)
 	if err != nil {
 		t.Fatal(err)
@@ -713,7 +739,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 	//     the evidence MUST REMAIN in EvidencePool across blocks until included or expired!
 	emptyEvClone := chain.CloneForProposal()
 	emptyEvClone.evPool = newEvidencePool() // simulate a censoring proposer that omits evidence
-	sched4 := chain.validators.ProposerForHeight(4, chain.Tip().Hash())
+	sched4 := mustProposerForHeight(t, chain.validators, 4, chain.Tip().Hash())
 	blk4Censored, err := emptyEvClone.ProduceBFTBlock(kpByAddr[sched4.Address], []*ncrypto.KeyPair{v0, v1}, 1770000004)
 	if err != nil {
 		t.Fatalf("censored block 4: %v", err)
@@ -729,7 +755,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 		t.Fatalf("evidence MUST remain in EvidencePool after a block omits it, got count=%d", persistChain.EvidencePoolCount())
 	}
 	// Next honest proposer at Block #5 automatically picks up the persisted evidence and slashes v1!
-	sched5 := persistChain.validators.ProposerForHeight(5, persistChain.Tip().Hash())
+	sched5 := mustProposerForHeight(t, persistChain.validators, 5, persistChain.Tip().Hash())
 	blk5Honest, err := persistChain.ProduceBFTBlock(kpByAddr[sched5.Address], []*ncrypto.KeyPair{v0, v1}, 1770000005)
 	if err != nil {
 		t.Fatalf("honest block 5: %v", err)
@@ -751,7 +777,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 		// Apply blocks built without evidence to verify persistence all the way to age 9!
 		censor := chain.CloneForProposal()
 		censor.evPool = newEvidencePool()
-		sched := censor.validators.ProposerForHeight(h, censor.Tip().Hash())
+		sched := mustProposerForHeight(t, censor.validators, h, censor.Tip().Hash())
 		_, _, hExam, _, _ := censor.schedule.Bounds(censor.ActiveEpochNumber())
 		var blk *Block
 		if h == hExam+1 {
@@ -779,7 +805,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 	// pool MUST automatically prune expired evidence AND reject re-submission with ErrStaleEvidence!
 	censor12 := chain.CloneForProposal()
 	censor12.evPool = newEvidencePool()
-	sched12 := censor12.validators.ProposerForHeight(12, censor12.Tip().Hash())
+	sched12 := mustProposerForHeight(t, censor12.validators, 12, censor12.Tip().Hash())
 	blk12, err := censor12.ProduceBFTBlock(kpByAddr[sched12.Address], []*ncrypto.KeyPair{v0, v1}, 1770000012)
 	if err != nil {
 		t.Fatalf("block 12: %v", err)
@@ -801,7 +827,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 	// 4. Per-block evidence count cap (MaxBlockEvidenceCount = 16) + EvidenceHash commitment:
 	//    a block with 17 Block.Evidence entries MUST be rejected by applyBlock with ErrBlockTooLarge;
 	//    and tampering EvidenceHash MUST be rejected with ErrInvalidBlock.
-	sched13 := chain.validators.ProposerForHeight(13, chain.Tip().Hash())
+	sched13 := mustProposerForHeight(t, chain.validators, 13, chain.Tip().Hash())
 	prop13 := kpByAddr[sched13.Address]
 	overCapEvs := make([]*EquivocationEvidence, MaxBlockEvidenceCount+1)
 	for i := range overCapEvs {

@@ -1544,7 +1544,10 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	genesisHash := p.Chain.GenesisHash()
 	p.chainMu.RUnlock()
 
-	expectedProp := vs.ProposerForRound(nextH, round, tipHash)
+	expectedProp, propErr := vs.ProposerForRound(nextH, round, tipHash)
+	if propErr != nil {
+		return nil, propErr
+	}
 	if kp.Address != expectedProp.Address {
 		return nil, fmt.Errorf("%w: round %d got %s, scheduled %s", ledger.ErrUnexpectedProposer, round, kp.Address.Short(), expectedProp.Address.Short())
 	}
@@ -1755,8 +1758,8 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	}
 
 	// Authenticate ProposalMsg envelope against scheduled proposer for (Height, Round).
-	expectedProp := vs.ProposerForRound(pm.Height, pm.Round, tipHash)
-	if pm.Proposer != expectedProp.Address || ncrypto.AddressFromPublicKey(pm.ProposerPubKey) != pm.Proposer {
+	expectedProp, propErr := vs.ProposerForRound(pm.Height, pm.Round, tipHash)
+	if propErr != nil || pm.Proposer != expectedProp.Address || ncrypto.AddressFromPublicKey(pm.ProposerPubKey) != pm.Proposer {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()

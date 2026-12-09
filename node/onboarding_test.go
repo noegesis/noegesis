@@ -270,19 +270,15 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	}
 
 	// 8. P0-2: Client-signed TxValidatorStake via POST /api/tx/submit joins a -dynamic-bft genesis committee (3 -> 4)!
-	bootVS, err := BuildBFTCommitteeFromSeeds([]string{"boot-1", "boot-2", "boot-3"}, 100*protocol.NoetsPerNOE)
-	if err != nil {
-		t.Fatal(err)
-	}
 	dynNode, err := NewDevnetNodeWithConfig(Config{
-		Network:          NetworkDevnet,
-		DynamicStakedBFT: true,
+		Network:           NetworkDevnet,
+		BFTCommitteeSeeds: []string{"boot-1", "boot-2", "boot-3"},
+		DynamicStakedBFT:  true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dynNode.Close()
-	dynNode.Chain.EnableBFT(bootVS)
 	dynNode.PublishSnapshot()
 	dynSrv := httptest.NewServer(dynNode.Handler())
 	defer dynSrv.Close()
@@ -326,7 +322,7 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	b2, _ := ValidatorKeyFromSeed("boot-2")
 	b3, _ := ValidatorKeyFromSeed("boot-3")
 	signers := []*ncrypto.KeyPair{b1, b2, b3}
-	sched := dynNode.Chain.Validators().ProposerForHeight(1, dynNode.Chain.Tip().Hash())
+	sched := mustProposerForHeight(t, dynNode.Chain.Validators(), 1, dynNode.Chain.Tip().Hash())
 	var propKP *ncrypto.KeyPair
 	for _, s := range signers {
 		if s.Address == sched.Address {
@@ -345,7 +341,7 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	if got := len(dynNode.Chain.NextValidators().Validators); got != 4 {
 		t.Fatalf("expected NextValidators (H+2) to grow 3 -> 4 after Alice TxValidatorStake, got %d", got)
 	}
-	sched2 := dynNode.Chain.Validators().ProposerForHeight(2, dynNode.Chain.Tip().Hash())
+	sched2 := mustProposerForHeight(t, dynNode.Chain.Validators(), 2, dynNode.Chain.Tip().Hash())
 	var propKP2 *ncrypto.KeyPair
 	for _, s := range signers {
 		if s.Address == sched2.Address {

@@ -343,8 +343,8 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 				n.Peer.EnsureBFTHeight(nextH)
 				curRound := n.Peer.CurrentRoundForHeight(nextH)
 
-				sched := vs.ProposerForRound(nextH, curRound, tipHash)
-				if sched.Address != valKey.Address {
+				sched, err := vs.ProposerForRound(nextH, curRound, tipHash)
+				if err != nil || sched.Address != valKey.Address {
 					continue
 				}
 				ts := time.Now().Unix()

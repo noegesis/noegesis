@@ -468,7 +468,13 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		node.AllowedHosts = append(node.AllowedHosts, cfg.NodeID)
 	}
 	if cfg.DynamicStakedBFT {
-		chain.EnableDynamicStakedBFT()
+		if err := chain.EnableDynamicStakedBFT(); err != nil {
+			return nil, fmt.Errorf("node: -dynamic-bft requires a non-empty genesis committee: %w", err)
+		}
+	}
+	// Round-7 P1 #5: BFT validator mode MUST start with a non-empty genesis committee.
+	if (node.ValidatorKey != nil || cfg.BFTInterval > 0) && !chain.HasValidators() {
+		return nil, fmt.Errorf("node: BFT validator mode requires a non-empty genesis committee: %w", ledger.ErrEmptyValidatorSet)
 	}
 
 	// Deterministically replay any prior persisted blocks from Genesis
@@ -1052,7 +1058,10 @@ func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPa
 func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockExamPayload) (*ledger.Block, error) {
 	vs := n.Chain.Validators()
 	nextH := n.Chain.Height() + 1
-	sched := vs.ProposerForHeight(nextH, n.Chain.Tip().Hash())
+	sched, err := vs.ProposerForHeight(nextH, n.Chain.TipHash())
+	if err != nil {
+		return nil, err
+	}
 	propKP := n.keyPairByAddressLocked(sched.Address)
 	if propKP == nil {
 		return nil, fmt.Errorf("node: scheduled BFT proposer %s not held locally", sched.Address.Short())

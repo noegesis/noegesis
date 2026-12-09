@@ -18,6 +18,15 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
+func mustProposerForHeight(t *testing.T, vs *ledger.ValidatorSet, h uint64, prev ncrypto.Hash) ledger.Validator {
+	t.Helper()
+	v, err := vs.ProposerForHeight(h, prev)
+	if err != nil {
+		t.Fatalf("ProposerForHeight(h=%d): %v", h, err)
+	}
+	return v
+}
+
 // TestMonteCarloEconomicMetricsAndReproducibility verifies that the
 // parameterized Monte Carlo economic simulation is deterministic for a fixed
 // seed, exercises zero-premine cold start, enforces SPEC-005 supply bounds,
@@ -687,7 +696,7 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 
 	// Gossip TxBootstrapCommit from a peer that is NOT the height-1 proposer so
 	// the height-1 proposer receives it over real TCP MsgTx gossip into its mempool!
-	h1PropAddr := curVS.ProposerForHeight(1, tipHash).Address
+	h1PropAddr := mustProposerForHeight(t, curVS, 1, tipHash).Address
 	senderIdx := (idxByAddr[h1PropAddr] + 1) % 3
 	nodes[senderIdx].BroadcastTx(bootTx, nil)
 	time.Sleep(120 * time.Millisecond)
@@ -714,13 +723,13 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h7PropAddr := curVS.ProposerForHeight(7, tipHash).Address
+			h7PropAddr := mustProposerForHeight(t, curVS, 7, tipHash).Address
 			revSender := (idxByAddr[h7PropAddr] + 1) % 3
 			nodes[revSender].BroadcastTx(revTx, nil)
 			time.Sleep(120 * time.Millisecond)
 		}
 
-		schedProp := curVS.ProposerForHeight(h, tipHash)
+		schedProp := mustProposerForHeight(t, curVS, h, tipHash)
 		propNode := nodeByAddr[schedProp.Address]
 		blk, err := propNode.ProposeBFTBlockOverP2P(int64(1770000000+h), 5*time.Second)
 		if err != nil {

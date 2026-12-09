@@ -141,9 +141,11 @@ func (vs *ValidatorSet) HasValidator(addr ncrypto.Address) bool {
 
 // WithPrioritiesFrom returns a deep copy of vs carrying over ProposerPriority
 // from prev for continuing validators and initializing newly added validators
-// to -floor(9 * TotalPower / 8) = -1.125 * TotalPower per CometBFT
-// UpdateWithChangeSet (spec/consensus/proposer-selection.md), followed by
-// centering around zero average.
+// to -floor(9 * totalPowerBeforeRemovals / 8) = -1.125 * totalPowerBeforeRemovals
+// per CometBFT UpdateWithChangeSet (spec/consensus/proposer-selection.md), where
+// totalPowerBeforeRemovals is the total voting power AFTER adding new validators
+// and applying power updates, BEFORE removing departing validators, followed by
+// rescaling and Euclidean centering on the post-removal set.
 func (vs *ValidatorSet) WithPrioritiesFrom(prev *ValidatorSet) *ValidatorSet {
 	if vs == nil {
 		return nil
@@ -152,8 +154,17 @@ func (vs *ValidatorSet) WithPrioritiesFrom(prev *ValidatorSet) *ValidatorSet {
 	if prev == nil {
 		return out
 	}
-	// CometBFT new-validator penalty: -1.125 * TotalPower = -(9 * TotalPower) / 8 (pure integer).
-	newValPrio := computeNewValidatorPriority(out.TotalPower)
+	// CometBFT UpdateWithChangeSet: total voting power AFTER additions/updates
+	// and BEFORE removals = out.TotalPower + sum(old.VotingPower for removed).
+	totalBeforeRemovals := new(big.Int).SetUint64(out.TotalPower)
+	hasRemoved := false
+	for _, old := range prev.Validators {
+		if !out.HasValidator(old.Address) {
+			totalBeforeRemovals.Add(totalBeforeRemovals, new(big.Int).SetUint64(old.VotingPower))
+			hasRemoved = true
+		}
+	}
+	newValPrio := computeNewValidatorPriorityBig(totalBeforeRemovals)
 	hasNew := false
 	for i := range out.Validators {
 		addr := out.Validators[i].Address
@@ -165,15 +176,18 @@ func (vs *ValidatorSet) WithPrioritiesFrom(prev *ValidatorSet) *ValidatorSet {
 		}
 		out.byAddr[addr] = out.Validators[i]
 	}
-	if hasNew || len(out.Validators) != len(prev.Validators) {
+	if hasNew || hasRemoved || len(out.Validators) != len(prev.Validators) {
 		out.rescaleAndCenter()
 	}
 	return out
 }
 
 func computeNewValidatorPriority(totalPower uint64) int64 {
+	return computeNewValidatorPriorityBig(new(big.Int).SetUint64(totalPower))
+}
+
+func computeNewValidatorPriorityBig(totalBig *big.Int) int64 {
 	// Exact integer -floor(9 * totalPower / 8), clamped safely within int64.
-	totalBig := new(big.Int).SetUint64(totalPower)
 	num := new(big.Int).Mul(totalBig, big.NewInt(9))
 	num.Quo(num, big.NewInt(8))
 	num.Neg(num)
@@ -327,29 +341,36 @@ func (vs *ValidatorSet) CopyIncrementProposerPriority(times int32) *ValidatorSet
 }
 
 // ProposerForHeight deterministically selects the primary (Round 0) block
-// proposer from the committed ProposerPriority state. The prevHash parameter
-// is accepted for API compatibility and intentionally ignored (CometBFT WRR
-// is strictly independent of block content).
-func (vs *ValidatorSet) ProposerForHeight(height uint64, _ ncrypto.Hash) Validator {
+// proposer from the committed ProposerPriority state. Returns ErrEmptyValidatorSet
+// if vs is nil or empty. The prevHash parameter is accepted for API compatibility
+// and intentionally ignored (CometBFT WRR is strictly independent of block content).
+func (vs *ValidatorSet) ProposerForHeight(height uint64, _ ncrypto.Hash) (Validator, error) {
 	return vs.ProposerForRound(height, 0, ncrypto.Hash{})
 }
 
 // ProposerForRound deterministically selects the block proposer for backup
 // round r >= 0 using CometBFT Weighted Round-Robin ProposerPriority
-// (spec/consensus/proposer-selection.md). Both prevHash and height are
-// intentionally ignored: proposer selection depends solely on the committed
-// ValidatorSet (VotingPower + persisted ProposerPriority) and the round offset.
-func (vs *ValidatorSet) ProposerForRound(_ uint64, round uint32, _ ncrypto.Hash) Validator {
+// (spec/consensus/proposer-selection.md). Returns ErrEmptyValidatorSet if vs is
+// nil or empty. Both prevHash and height are intentionally ignored: proposer
+// selection depends solely on the committed ValidatorSet (VotingPower +
+// persisted ProposerPriority) and the round offset.
+func (vs *ValidatorSet) ProposerForRound(_ uint64, round uint32, _ ncrypto.Hash) (Validator, error) {
+	if vs == nil || len(vs.Validators) == 0 {
+		return Validator{}, ErrEmptyValidatorSet
+	}
 	n := len(vs.Validators)
 	if n == 1 {
-		return vs.Validators[0]
+		return vs.Validators[0], nil
 	}
 	steps := round
 	if steps > MaxBFTRound {
 		steps = steps % (MaxBFTRound + 1)
 	}
 	stepped := vs.CopyIncrementProposerPriority(int32(steps) + 1)
-	return stepped.Validators[stepped.proposer]
+	if stepped == nil || len(stepped.Validators) == 0 || stepped.proposer < 0 || stepped.proposer >= len(stepped.Validators) {
+		return Validator{}, ErrEmptyValidatorSet
+	}
+	return stepped.Validators[stepped.proposer], nil
 }
 
 // Hash computes the canonical CometBFT-style SHA-256 commitment over the entire

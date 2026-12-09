@@ -135,7 +135,7 @@ func TestA5TendermintSafetyNoConflictingCommits(t *testing.T) {
 	const t0 int64 = 1_800_000_000
 	cl := newA5Cluster(t, "a5-safety", ledger.DefaultTestnetSchedule(), t0, false, true)
 	genHash := cl.nodes[0].Chain.GenesisHash()
-	prop0Val := cl.vs.ProposerForRound(1, 0, genHash)
+	prop0Val := mustProposerForRound(t, cl.vs, 1, 0, genHash)
 	prop0KP := cl.kpByAddr[prop0Val.Address]
 	prop0Node := cl.nodeByAddr[prop0Val.Address]
 
@@ -214,7 +214,7 @@ func TestA5TendermintSafetyNoConflictingCommits(t *testing.T) {
 		h.OnTimeoutPrevote(1, 0)
 		h.OnTimeoutPrecommit(1, 0)
 	}
-	r1Prop := cl.vs.ProposerForRound(1, 1, genHash)
+	r1Prop := mustProposerForRound(t, cl.vs, 1, 1, genHash)
 	r1Node := cl.nodeByAddr[r1Prop.Address]
 	if _, err := r1Node.ProposeBFTBlockOverP2PForRound(1, t0+2, 3*time.Second); err != nil {
 		// If already committed in Round 0, height is already 1 -> check below.
@@ -254,11 +254,11 @@ func TestA5TendermintLivenessAfterLockedProposerCrash(t *testing.T) {
 	cl := newA5Cluster(t, "a5-lock-crash", ledger.DefaultTestnetSchedule(), t0, false, true)
 	genHash := cl.nodes[0].Chain.GenesisHash()
 
-	prop0Val := cl.vs.ProposerForRound(1, 0, genHash)
+	prop0Val := mustProposerForRound(t, cl.vs, 1, 0, genHash)
 	prop0KP := cl.kpByAddr[prop0Val.Address]
 	prop0Node := cl.nodeByAddr[prop0Val.Address]
 
-	prop1Val := cl.vs.ProposerForRound(1, 1, genHash)
+	prop1Val := mustProposerForRound(t, cl.vs, 1, 1, genHash)
 	if prop1Val.Address == prop0Val.Address {
 		t.Fatalf("Round 1 proposer must differ from Round 0 proposer")
 	}
@@ -402,9 +402,9 @@ func TestA5TendermintPOLUnlockOverridesStaleLock(t *testing.T) {
 	cl := newA5Cluster(t, "a5-pol-unlock", ledger.DefaultTestnetSchedule(), t0, false, true)
 	genHash := cl.nodes[0].Chain.GenesisHash()
 
-	prop0KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 0, genHash).Address]
-	prop1KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 1, genHash).Address]
-	prop2KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 2, genHash).Address]
+	prop0KP := cl.kpByAddr[mustProposerForRound(t, cl.vs, 1, 0, genHash).Address]
+	prop1KP := cl.kpByAddr[mustProposerForRound(t, cl.vs, 1, 1, genHash).Address]
+	prop2KP := cl.kpByAddr[mustProposerForRound(t, cl.vs, 1, 2, genHash).Address]
 
 	cand0, err := cl.nodes[0].Chain.BuildCandidateBlockForRound(prop0KP, 0, t0)
 	if err != nil {
@@ -496,9 +496,9 @@ func TestA5AdversarialFakePOLRejected(t *testing.T) {
 	cl := newA5Cluster(t, "a5-fake-pol", ledger.DefaultTestnetSchedule(), t0, false, true)
 	genHash := cl.nodes[0].Chain.GenesisHash()
 
-	prop0KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 0, genHash).Address]
-	prop1KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 1, genHash).Address]
-	prop2KP := cl.kpByAddr[cl.vs.ProposerForRound(1, 2, genHash).Address]
+	prop0KP := cl.kpByAddr[mustProposerForRound(t, cl.vs, 1, 0, genHash).Address]
+	prop1KP := cl.kpByAddr[mustProposerForRound(t, cl.vs, 1, 1, genHash).Address]
+	prop2KP := cl.kpByAddr[mustProposerForRound(t, cl.vs, 1, 2, genHash).Address]
 
 	cand0, err := cl.nodes[0].Chain.BuildCandidateBlockForRound(prop0KP, 0, t0)
 	if err != nil {
@@ -565,7 +565,7 @@ func TestA5PBTSThreeHourOutageRecovery(t *testing.T) {
 	cl := newA5Cluster(t, "a5-outage-3h", ledger.DefaultTestnetSchedule(), t1, true, false)
 
 	// Block #1 at T1.
-	p1 := cl.nodes[0].Chain.Validators().ProposerForHeight(1, cl.nodes[0].Chain.Tip().Hash())
+	p1 := mustProposerForHeight(t, cl.nodes[0].Chain.Validators(), 1, cl.nodes[0].Chain.Tip().Hash())
 	blk1, err := cl.nodeByAddr[p1.Address].ProposeBFTBlockOverP2P(t1, 3*time.Second)
 	if err != nil {
 		t.Fatalf("block #1 failed: %v", err)
@@ -584,7 +584,7 @@ func TestA5PBTSThreeHourOutageRecovery(t *testing.T) {
 	t2 := cl.simNow.Load()
 
 	// Block #2 at T1 + 10,800s MUST pass PBTS AND ledger.ValidateBlockTimestamp!
-	p2 := cl.nodes[0].Chain.Validators().ProposerForHeight(2, blk1.Hash())
+	p2 := mustProposerForHeight(t, cl.nodes[0].Chain.Validators(), 2, blk1.Hash())
 	blk2, err := cl.nodeByAddr[p2.Address].ProposeBFTBlockOverP2P(t2, 3*time.Second)
 	if err != nil {
 		t.Fatalf("3-hour outage recovery block #2 failed: %v", err)
@@ -636,7 +636,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	for h := uint64(1); h <= 2; h++ {
 		cl.simNow.Store(t0 + int64(h))
 		tipHash := cl.nodes[0].Chain.Tip().Hash()
-		prop := cl.nodes[0].Chain.Validators().ProposerForHeight(h, tipHash)
+		prop := mustProposerForHeight(t, cl.nodes[0].Chain.Validators(), h, tipHash)
 		if _, err := cl.nodeByAddr[prop.Address].ProposeBFTBlockOverP2P(cl.simNow.Load(), 3*time.Second); err != nil {
 			t.Fatalf("honest block #%d failed: %v", h, err)
 		}
@@ -653,7 +653,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	// Attempt 1 (height 3): Byzantine proposer tries +7200s jump -> blocked by PBTS!
 	cl.simNow.Add(1)
 	tip2 := cl.nodes[0].Chain.Tip().Hash()
-	p3 := cl.nodes[0].Chain.Validators().ProposerForHeight(3, tip2)
+	p3 := mustProposerForHeight(t, cl.nodes[0].Chain.Validators(), 3, tip2)
 	if _, err := cl.nodeByAddr[p3.Address].ProposeBFTBlockOverP2P(cl.simNow.Load()+7200, 500*time.Millisecond); !errors.Is(err, ErrQuorumTimeout) {
 		t.Fatalf("expected PBTS rejection on +7200s jump at height 3, got %v", err)
 	}
@@ -669,7 +669,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	}, "all 4 nodes rotated to Round >= 1 after PBTS rejection at height 3")
 
 	r3 := cl.nodes[0].CurrentRoundForHeight(3)
-	p3r1 := cl.nodes[0].Chain.Validators().ProposerForRound(3, r3, tip2)
+	p3r1 := mustProposerForRound(t, cl.nodes[0].Chain.Validators(), 3, r3, tip2)
 	if _, err := cl.nodeByAddr[p3r1.Address].ProposeBFTBlockOverP2PForRound(r3, cl.simNow.Load()+int64(DefaultPBTSPrecision/time.Second), 3*time.Second); err != nil {
 		t.Fatalf("PBTS-bounded height 3 failed: %v", err)
 	}
@@ -685,7 +685,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	for h := uint64(4); h <= 7; h++ {
 		cl.simNow.Add(1) // Only +1s real time per block
 		tip := cl.nodes[0].Chain.Tip().Hash()
-		prop := cl.nodes[0].Chain.Validators().ProposerForHeight(h, tip)
+		prop := mustProposerForHeight(t, cl.nodes[0].Chain.Validators(), h, tip)
 		// Even pushing right up to simNow + PRECISION on every block:
 		maxTimelyTs := cl.simNow.Load() + int64(DefaultPBTSPrecision/time.Second)
 		if _, err := cl.nodeByAddr[prop.Address].ProposeBFTBlockOverP2P(maxTimelyTs, 3*time.Second); err != nil {
@@ -708,7 +708,7 @@ func TestA5PBTSFastForwardCannotReachHExamEarly(t *testing.T) {
 	cl.simNow.Add(1)
 	tip7 := cl.nodes[0].Chain.Tip().Hash()
 	hCommitTs := cl.nodes[0].Chain.BlocksSnapshot()[2].Header.TimestampUnix
-	p8 := cl.nodes[0].Chain.Validators().ProposerForHeight(8, tip7)
+	p8 := mustProposerForHeight(t, cl.nodes[0].Chain.Validators(), 8, tip7)
 	p8Node := cl.nodeByAddr[p8.Address]
 
 	if _, err := p8Node.ProposeBFTBlockOverP2P(cl.simNow.Load()+int64(DefaultPBTSPrecision/time.Second), 500*time.Millisecond); !errors.Is(err, ledger.ErrPhaseDurationTooShort) {

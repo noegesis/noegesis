@@ -17,20 +17,52 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
+func mustProposerForRound(t *testing.T, vs *ledger.ValidatorSet, h uint64, r uint32, prev ncrypto.Hash) ledger.Validator {
+	t.Helper()
+	v, err := vs.ProposerForRound(h, r, prev)
+	if err != nil {
+		t.Fatalf("ProposerForRound(h=%d, r=%d): %v", h, r, err)
+	}
+	return v
+}
+
+func mustProposerForHeight(t *testing.T, vs *ledger.ValidatorSet, h uint64, prev ncrypto.Hash) ledger.Validator {
+	t.Helper()
+	v, err := vs.ProposerForHeight(h, prev)
+	if err != nil {
+		t.Fatalf("ProposerForHeight(h=%d): %v", h, err)
+	}
+	return v
+}
+
 func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
+	aliceKP := clientMustDemoKey(t, "Alice")
+	bobKP := clientMustDemoKey(t, "VerifierBob")
+
 	dn, err := NewDevnetNode()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dn.Close()
 	dn.BaseTime = 1770000000
-	dn.Chain.EnableDynamicStakedBFT()
+	bootVS, err := ledger.NewValidatorSet([]ledger.Validator{
+		{Address: aliceKP.Address, PubKey: aliceKP.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dn.Chain.EnableBFT(bootVS); err != nil {
+		t.Fatal(err)
+	}
+	if err := dn.Chain.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
+	dn.ValidatorKey = aliceKP
+	dn.PublishSnapshot()
 	srv := httptest.NewServer(dn.Handler())
 	defer srv.Close()
 
 	// 1. Client-signed TxValidatorStake for Alice (200 NOE) and VerifierBob (200 NOE) via POST /api/tx/submit!
-	aliceKP := clientMustDemoKey(t, "Alice")
-	bobKP := clientMustDemoKey(t, "VerifierBob")
 	for _, kp := range []*ncrypto.KeyPair{aliceKP, bobKP} {
 		tx, err := ledger.NewValidatorStakeTx(kp, 200*protocol.NoetsPerNOE, DefaultBaseFee, 0)
 		if err != nil {
@@ -38,7 +70,7 @@ func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
 		}
 		clientSubmitTxOverHTTP(t, srv.URL, tx)
 	}
-	// Seal stake block (H=1) + transition block (H=2) so H+2 validator set activates at height 3.
+	// Seal stake block (H=1) + transition block (H=2) under genesis BFT committee {Alice} so H+2 committee {Alice, Bob} activates at height 3.
 	if _, err := dn.ProduceBlocks(2); err != nil {
 		t.Fatalf("seal stake + H+2 transition blocks: %v", err)
 	}
@@ -69,7 +101,7 @@ func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
 	kpByAddr := map[ncrypto.Address]*ncrypto.KeyPair{aliceKP.Address: aliceKP, bobKP.Address: bobKP}
 	for i := 0; i < 4; i++ {
 		nextH := dn.Chain.Height() + 1
-		sched := dn.Chain.Validators().ProposerForHeight(nextH, dn.Chain.Tip().Hash())
+		sched := mustProposerForHeight(t, dn.Chain.Validators(), nextH, dn.Chain.Tip().Hash())
 		blk, err := dn.Chain.ProduceBFTBlock(kpByAddr[sched.Address], signers, dn.BaseTime+int64(nextH))
 		if err != nil {
 			t.Fatalf("ProduceBFTBlock height %d: %v", nextH, err)
@@ -273,7 +305,7 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 	genHash := probe.Chain.GenesisHash()
 	_ = probe.Close()
 
-	deadPrimary := vs.ProposerForRound(1, 0, genHash)
+	deadPrimary := mustProposerForRound(t, vs, 1, 0, genHash)
 
 	// Boot ONLY the 3 surviving validators (leaving the scheduled Round-0 primary leader
 	// completely crashed/offline!) with autonomous BFT ticker = 120ms (view-change at 350ms).
@@ -387,19 +419,39 @@ func TestP0_2ValidatorRefusesMissingWALAndEmptyDataDirAndSkipsHeightOnInit(t *te
 	// 2. Non-empty DataDir with missing WAL -> ErrSignStateMissing
 	dir := t.TempDir()
 	if _, err := NewDevnetNodeWithConfig(Config{
-		Network:       NetworkDevnet,
-		DataDir:       dir,
-		ValidatorSeed: "val-missing-wal",
-		P2PAddr:       "127.0.0.1:0",
+		Network:           NetworkDevnet,
+		DataDir:           dir,
+		ValidatorSeed:     "val-missing-wal",
+		BFTCommitteeSeeds: []string{"val-missing-wal"},
+		P2PAddr:           "127.0.0.1:0",
 	}); !errors.Is(err, p2p.ErrSignStateMissing) {
 		t.Fatalf("expected ErrSignStateMissing when WAL absent without explicit init, got %v", err)
+	}
+
+	// 2b. Round-7 P1 #5: BFT validator mode or DynamicStakedBFT without genesis committee MUST fail startup.
+	if _, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		DynamicStakedBFT: true,
+	}); !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+		t.Fatalf("expected ErrEmptyValidatorSet for -dynamic-bft without genesis committee, got %v", err)
+	}
+	if _, err := NewDevnetNodeWithConfig(Config{
+		Network:                NetworkDevnet,
+		DataDir:                t.TempDir(),
+		ValidatorSeed:          "val-no-committee",
+		InitValidatorSignState: true,
+	}); !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+		t.Fatalf("expected ErrEmptyValidatorSet for validator without genesis committee, got %v", err)
 	}
 
 	// 3. Advance a devnet chain to height 2, delete WAL (simulating WAL loss),
 	//    then explicitly init -> MUST record LastHeight=3 (tip+1) with SkippedHeight=true!
 	n0, err := NewDevnetNodeWithConfig(Config{
-		Network: NetworkDevnet,
-		DataDir: dir,
+		Network:                NetworkDevnet,
+		DataDir:                dir,
+		BFTCommitteeSeeds:      []string{"val-recover"},
+		ValidatorSeed:          "val-recover",
+		InitValidatorSignState: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -409,11 +461,13 @@ func TestP0_2ValidatorRefusesMissingWALAndEmptyDataDirAndSkipsHeightOnInit(t *te
 	}
 	genHash := n0.Chain.GenesisHash()
 	n0.Close()
+	_ = os.Remove(filepath.Join(dir, "priv_validator_state.json"))
 
 	n1, err := NewDevnetNodeWithConfig(Config{
 		Network:                NetworkDevnet,
 		DataDir:                dir,
 		ValidatorSeed:          "val-recover",
+		BFTCommitteeSeeds:      []string{"val-recover"},
 		InitValidatorSignState: true,
 		P2PAddr:                "127.0.0.1:0",
 	})

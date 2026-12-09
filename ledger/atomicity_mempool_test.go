@@ -218,7 +218,7 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 	// tx0 succeeds (spends 6 NOE); tx1 overspends (tries to spend 6 more NOE when only ~4 remains).
 	tx0, _ := NewTransferTx(alice, bob.Address, 6*protocol.NoetsPerNOE, 1_000, 0)
 	tx1, _ := NewTransferTx(alice, bob.Address, 6*protocol.NoetsPerNOE, 1_000, 1)
-	sched := vs.ProposerForHeight(1, victim.Tip().Hash())
+	sched := mustProposerForHeight(t, vs, 1, victim.Tip().Hash())
 	prop := kpByAddr[sched.Address]
 
 	hdr := BlockHeader{

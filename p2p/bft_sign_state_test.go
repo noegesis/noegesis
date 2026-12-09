@@ -141,7 +141,7 @@ func TestA8RestartedValidatorPeerRefusesConflictingProposal(t *testing.T) {
 
 	// Determine the Round-0 proposer for height 1 so both candA and candB are valid proposals.
 	baseChain := makeChain()
-	propVal := vs.ProposerForRound(1, 0, baseChain.Tip().Hash())
+	propVal := mustProposerForRound(t, vs, 1, 0, baseChain.Tip().Hash())
 	var propIdx int
 	for i, kp := range kps {
 		if kp.Address == propVal.Address {

@@ -18,8 +18,8 @@ func buildDistinctHeight1BlocksForWALTest(t *testing.T) (*a5Cluster, *ledger.Blo
 	c := newA5Cluster(t, "p1-4-wal", ledger.DefaultTestnetSchedule(), 1_800_000_000, false, true)
 	vs := c.nodes[0].Chain.Validators()
 	tipHash := c.nodes[0].Chain.TipHash()
-	prop0Addr := vs.ProposerForRound(1, 0, tipHash).Address
-	prop1Addr := vs.ProposerForRound(1, 1, tipHash).Address
+	prop0Addr := mustProposerForRound(t, vs, 1, 0, tipHash).Address
+	prop1Addr := mustProposerForRound(t, vs, 1, 1, tipHash).Address
 	var prop0, prop1 *ncrypto.KeyPair
 	for _, kp := range c.kps {
 		if kp.Address == prop0Addr {
