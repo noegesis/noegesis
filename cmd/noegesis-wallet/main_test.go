@@ -145,8 +145,16 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	if _, err := dn.ProduceBlocks(1); err != nil {
 		t.Fatalf("produce block after client-signed stake: %v", err)
 	}
+	// Under CometBFT H+2 delay, stake in block H is queued in NextValidators (V_{H+2})
+	// and activates in Validators() after one additional transition block (H+1).
+	if dn.Chain.NextValidators() == nil || len(dn.Chain.NextValidators().Validators) != 1 || dn.Chain.NextValidators().Validators[0].Address != acc.LatticeKey.Address {
+		t.Fatalf("expected local wallet queued in NextValidators (H+2) immediately after stake block")
+	}
+	if _, err := dn.ProduceBlocks(1); err != nil {
+		t.Fatalf("produce H+2 transition block after client-signed stake: %v", err)
+	}
 	if dn.Chain.Validators() == nil || len(dn.Chain.Validators().Validators) != 1 || dn.Chain.Validators().Validators[0].Address != acc.LatticeKey.Address {
-		t.Fatalf("expected local wallet to activate in dynamic BFT committee after stake")
+		t.Fatalf("expected local wallet to activate in dynamic BFT committee at H+2 after stake")
 	}
 }
 
