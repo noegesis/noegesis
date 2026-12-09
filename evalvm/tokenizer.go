@@ -36,7 +36,8 @@ type ByteEvalResult struct {
 	EncodedTokens        int
 	LossPerByteMicroNats int64        // Canonical SPEC-002 §4 score: TotalMicroNats / RawBytes
 	BatchBytes           int          // Batch size B used for BatchTotalsMicroNats (4096)
-	BatchTotalsMicroNats []int64      // Consecutive full B-byte cumulative micro-nats (SPEC-005 §3)
+	BatchTotalsMicroNats []int64      // Consecutive raw-byte batches (preserving trailing short batch; SPEC-004 §6.1)
+	BatchByteCounts      []uint64     // Exact raw byte count per batch matching BatchTotalsMicroNats
 	TokenizerHash        ncrypto.Hash // Zero hash if native 256-byte mode
 }
 
@@ -348,13 +349,15 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 		if err != nil {
 			return nil, err
 		}
+		batchTotals, batchCounts := aggregateRawByteBatches(res.StepLosses, nil, DefaultBatchBytes)
 		return &ByteEvalResult{
 			Eval:                 res,
 			RawBytes:             len(rawExam),
 			EncodedTokens:        len(tokens),
 			LossPerByteMicroNats: res.LossInt64,
 			BatchBytes:           DefaultBatchBytes,
-			BatchTotalsMicroNats: res.BatchTotalsMicroNats,
+			BatchTotalsMicroNats: batchTotals,
+			BatchByteCounts:      batchCounts,
 		}, nil
 	}
 
@@ -387,20 +390,13 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 		return nil, err
 	}
 
-	// Aggregate per-token losses into consecutive 4096-byte raw-byte batches
-	// deterministically so baseline and BPE candidate batch vectors align 1:1.
-	var batchTotals []int64
-	if numBatches := len(rawExam) / DefaultBatchBytes; numBatches > 0 {
-		batchTotals = make([]int64, numBatches)
-		byteOff := 0
-		for i, tokID := range encoded {
-			bIdx := byteOff / DefaultBatchBytes
-			if bIdx < numBatches {
-				batchTotals[bIdx] += res.StepLosses[i]
-			}
-			byteOff += len(tok.Vocab[tokID])
-		}
+	// Aggregate per-token losses into consecutive 4096-byte raw-byte batches,
+	// preserving the trailing short batch identically to EvaluateDocuments (SPEC-004 §6.1).
+	stepLens := make([]uint64, len(encoded))
+	for i, tokID := range encoded {
+		stepLens[i] = uint64(len(tok.Vocab[tokID]))
 	}
+	batchTotals, batchCounts := aggregateRawByteBatches(res.StepLosses, stepLens, DefaultBatchBytes)
 
 	return &ByteEvalResult{
 		Eval:                 res,
@@ -409,6 +405,7 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 		LossPerByteMicroNats: res.TotalMicroNats / int64(len(rawExam)),
 		BatchBytes:           DefaultBatchBytes,
 		BatchTotalsMicroNats: batchTotals,
+		BatchByteCounts:      batchCounts,
 		TokenizerHash:        tok.Hash(),
 	}, nil
 }

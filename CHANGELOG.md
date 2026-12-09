@@ -76,6 +76,14 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Unified trailing short-batch handling & `StepByteLens`-bound `TraceRoot`**
+  (`SPEC-004 §6.1`, Round-7 P1 #8):
+  `EvaluateRawBytes` (both native 256-byte and BPE modes) and `EvaluateDocuments`
+  now share `aggregateRawByteBatches` to preserve trailing short batches
+  (`ceil(totalRawBytes / BatchBytes)`) and emit exact per-batch `BatchByteCounts`;
+  `HashStepByteLens` (`nil` canonicalized identically to all-`1`) is now bound
+  into both `DocEvalResult.TraceRoot` and multi-document `TraceRoot` Merkle
+  leaves (`be32(i) || docRoot_i || stepLensHash_i`).
 - **PolicyHash v2 hardening & Wire `v10` cutover**
   (`SPEC-003 §3.8`, Round-7 P1 #7):
   Bumped `PolicyVersion` (`1 → 2`) and `CurrentProtocolVersion` /

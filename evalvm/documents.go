@@ -9,7 +9,12 @@ import (
 )
 
 const (
-	// DomainDocTraceLeaf binds each document's positional index to its TraceRoot.
+	// DomainDocStepByteLens commits a document's canonical per-step raw byte widths
+	// into both DocEvalResult.TraceRoot and MultiDocEvalResult.TraceRoot leaves.
+	DomainDocStepByteLens = "noegesis/v1/doc-step-byte-lens"
+	// DomainDocTrace binds a document's final step checkpoint to its StepByteLens digest.
+	DomainDocTrace = "noegesis/v1/doc-trace"
+	// DomainDocTraceLeaf binds each document's positional index, trace root, and StepByteLens digest.
 	DomainDocTraceLeaf = "noegesis/v1/doc-trace-leaf"
 	// DomainDocTraceRoot binds the document count to the Merkle root of document trace leaves.
 	DomainDocTraceRoot = "noegesis/v1/doc-trace-root"
@@ -38,15 +43,16 @@ type DocBatchResult struct {
 
 // DocEvalResult holds deterministic evaluation output for a single ExamDocument.
 type DocEvalResult struct {
-	DocIndex       int
-	ContentHash    ncrypto.Hash
-	TotalMicroNats int64
-	ScoredSteps    uint64
-	ScoredBytes    uint64
-	LossInt64      int64
-	TotalGas       uint64
-	TraceRoot      ncrypto.Hash
-	Batches        []DocBatchResult
+	DocIndex         int
+	ContentHash      ncrypto.Hash
+	TotalMicroNats   int64
+	ScoredSteps      uint64
+	ScoredBytes      uint64
+	LossInt64        int64
+	TotalGas         uint64
+	StepByteLensHash ncrypto.Hash
+	TraceRoot        ncrypto.Hash
+	Batches          []DocBatchResult
 }
 
 // MultiDocEvalResult aggregates per-document and per-batch results in exact
@@ -62,18 +68,76 @@ type MultiDocEvalResult struct {
 	TraceRoot        ncrypto.Hash
 }
 
+// HashStepByteLens computes the canonical domain-separated SHA-256 commitment
+// over a document's per-step raw-byte attribution (treating nil stepByteLens
+// identically to explicit all-1 byte widths so native 1-byte/step documents
+// commit identically regardless of representation; SPEC-004 §6.1).
+func HashStepByteLens(steps uint64, stepByteLens []uint64) ncrypto.Hash {
+	buf := make([]byte, 8+steps*8)
+	binary.BigEndian.PutUint64(buf[0:8], steps)
+	for t := uint64(0); t < steps; t++ {
+		w := uint64(1)
+		if stepByteLens != nil {
+			w = stepByteLens[t]
+		}
+		binary.BigEndian.PutUint64(buf[8+t*8:16+t*8], w)
+	}
+	return ncrypto.DomainHash(DomainDocStepByteLens, buf)
+}
+
+// aggregateRawByteBatches splits per-step micro-nats into consecutive raw-byte
+// batches of batchBytes, preserving the trailing short batch (ceil(totalBytes /
+// batchBytes)) and attributing each step t to floor(byteOff_t / batchBytes).
+// Shared identically by EvaluateRawBytes and EvaluateDocuments (SPEC-004 §6.1).
+func aggregateRawByteBatches(stepLosses []int64, stepByteLens []uint64, batchBytes int) (totals []int64, byteCounts []uint64) {
+	if batchBytes <= 0 || len(stepLosses) == 0 {
+		return nil, nil
+	}
+	var totalRawBytes uint64
+	if stepByteLens != nil {
+		for _, w := range stepByteLens {
+			totalRawBytes += w
+		}
+	} else {
+		totalRawBytes = uint64(len(stepLosses))
+	}
+	if totalRawBytes == 0 {
+		return nil, nil
+	}
+	batchSizeU := uint64(batchBytes)
+	numBatches := int((totalRawBytes + batchSizeU - 1) / batchSizeU)
+	totals = make([]int64, numBatches)
+	byteCounts = make([]uint64, numBatches)
+	var byteOff uint64
+	for i, loss := range stepLosses {
+		stepBytes := uint64(1)
+		if stepByteLens != nil {
+			stepBytes = stepByteLens[i]
+		}
+		bIdx := int(byteOff / batchSizeU)
+		byteOff += stepBytes
+		totals[bIdx] += loss
+		byteCounts[bIdx] += stepBytes
+	}
+	return totals, byteCounts
+}
+
 // ComputeMultiDocTraceRoot computes the canonical multi-document TraceRoot by
-// binding each leaf to its document index and binding the final root to the
-// document leaf count:
+// binding each leaf to its document index, document TraceRoot, and canonical
+// StepByteLens digest, and binding the final root to the document leaf count:
 //
-//	leaf_i    = DomainHash("noegesis/v1/doc-trace-leaf", be32(i) || docRoots[i])
+//	leaf_i    = DomainHash("noegesis/v1/doc-trace-leaf", be32(i) || docRoots[i] || stepLensHashes[i])
 //	TraceRoot = DomainHash("noegesis/v1/doc-trace-root", be32(len(docRoots)) || ComputeMerkleRoot(leaves))
-func ComputeMultiDocTraceRoot(docRoots []ncrypto.Hash) ncrypto.Hash {
+func ComputeMultiDocTraceRoot(docRoots []ncrypto.Hash, stepLensHashes []ncrypto.Hash) ncrypto.Hash {
 	leaves := make([]ncrypto.Hash, len(docRoots))
 	var idxBuf [4]byte
 	for i, dr := range docRoots {
 		binary.BigEndian.PutUint32(idxBuf[:], uint32(i))
-		leaves[i] = ncrypto.DomainHash(DomainDocTraceLeaf, idxBuf[:], dr[:])
+		var slh ncrypto.Hash
+		if i < len(stepLensHashes) {
+			slh = stepLensHashes[i]
+		}
+		leaves[i] = ncrypto.DomainHash(DomainDocTraceLeaf, idxBuf[:], dr[:], slh[:])
 	}
 	merkle := ncrypto.ComputeMerkleRoot(leaves)
 	var cntBuf [4]byte
@@ -249,16 +313,20 @@ func evaluateSingleDocument(
 		prevH = h
 	}
 
+	stepLensHash := HashStepByteLens(steps, doc.StepByteLens)
+	docTraceRoot := ncrypto.DomainHash(DomainDocTrace, prevH[:], stepLensHash[:])
+
 	return DocEvalResult{
-		DocIndex:       docIndex,
-		ContentHash:    docHash,
-		TotalMicroNats: runningMicroNats,
-		ScoredSteps:    scoredSteps,
-		ScoredBytes:    scoredBytes,
-		LossInt64:      runningMicroNats / int64(scoredBytes),
-		TotalGas:       gasPerToken * steps,
-		TraceRoot:      prevH,
-		Batches:        batches,
+		DocIndex:         docIndex,
+		ContentHash:      docHash,
+		TotalMicroNats:   runningMicroNats,
+		ScoredSteps:      scoredSteps,
+		ScoredBytes:      scoredBytes,
+		LossInt64:        runningMicroNats / int64(scoredBytes),
+		TotalGas:         gasPerToken * steps,
+		StepByteLensHash: stepLensHash,
+		TraceRoot:        docTraceRoot,
+		Batches:          batches,
 	}, nil
 }
 
@@ -299,6 +367,7 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 
 	// Deterministic reduction strictly in exam document order 0..len(docs)-1.
 	docRoots := make([]ncrypto.Hash, len(docs))
+	stepLensHashes := make([]ncrypto.Hash, len(docs))
 	var allBatches []DocBatchResult
 	var totalMicroNats int64
 	var totalScoredSteps uint64
@@ -311,6 +380,7 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 		}
 		res := docResults[i]
 		docRoots[i] = res.TraceRoot
+		stepLensHashes[i] = res.StepByteLensHash
 		allBatches = append(allBatches, res.Batches...)
 		totalMicroNats += res.TotalMicroNats
 		totalScoredSteps += res.ScoredSteps
@@ -326,6 +396,6 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 		TotalScoredBytes: totalScoredBytes,
 		LossInt64:        totalMicroNats / int64(totalScoredBytes),
 		TotalGas:         totalGas,
-		TraceRoot:        ComputeMultiDocTraceRoot(docRoots),
+		TraceRoot:        ComputeMultiDocTraceRoot(docRoots, stepLensHashes),
 	}, nil
 }
