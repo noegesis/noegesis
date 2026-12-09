@@ -83,18 +83,62 @@ def test_weight_root_v2_golden_vectors():
     except ValueError as exc:
         assert "trailing" in str(exc).lower(), str(exc)
 
-    # Reject numTensors == 0 in .noe v2
-    zero_tensor_noe = (
-        b"NOEBRAIN"
-        + struct.pack(">II", 2, 1) + b"x"
-        + struct.pack(">I", len(prog)) + prog
-        + struct.pack(">I", 0)
+    # Helper to construct raw .noe v2 containers for SPEC-006 §6.1.1 cross-language parity tests.
+    valid_tensor_sec = (
+        struct.pack(">IIBI", 1, 4, sdk.TENSOR_FORMAT_DENSE_Q16, 4)
+        + struct.pack("<4i", 1, 2, 3, 4)
     )
+
+    def raw_noe_v2(name_b: bytes, prog_b: bytes, n_tensors: int, tensor_sec: bytes) -> bytes:
+        return (
+            b"NOEBRAIN"
+            + struct.pack(">II", 2, len(name_b))
+            + name_b
+            + struct.pack(">I", len(prog_b))
+            + prog_b
+            + struct.pack(">I", n_tensors)
+            + tensor_sec
+        )
+
+    # Exact boundary: 1024-byte valid UTF-8 name MUST be accepted across Python & JS.
+    max_name_noe = raw_noe_v2(b"a" * sdk.MAX_BRAIN_NAME_BYTES, prog, 1, valid_tensor_sec)
+    dec_max_name, _, _ = sdk.decode_brain_noe(max_name_noe)
+    assert len(dec_max_name) == sdk.MAX_BRAIN_NAME_BYTES
+
+    # Reject numTensors == 0 in .noe v2
+    zero_tensor_noe = raw_noe_v2(b"x", prog, 0, b"")
     try:
         sdk.decode_brain_noe(zero_tensor_noe)
         raise AssertionError("numTensors=0 in .noe v2 should have raised ValueError")
     except ValueError as exc:
         assert "at least 1 tensor" in str(exc).lower(), str(exc)
+
+    # SPEC-006 §6.1.1 parity vectors that MUST be rejected identically by Go, Python, and JS.
+    overflow_tensor_sec = (
+        struct.pack(">IIBI", 65536, 65537, sdk.TENSOR_FORMAT_DENSE_Q16, 65536)
+        + (b"\x00" * (65536 * 4))
+    )
+    bad_format_sec = (
+        struct.pack(">IIBI", 1, 4, 0x04, 4)
+        + struct.pack("<4i", 1, 2, 3, 4)
+    )
+    illegal_vectors = {
+        "zero-tensors": zero_tensor_noe,
+        "trailing-bytes": noe_bytes + b"\x00",
+        "program-trailing-bytes": raw_noe_v2(b"ok", prog + b"\x00\xff", 1, valid_tensor_sec),
+        "program-truncated": raw_noe_v2(b"ok", prog[:-1], 1, valid_tensor_sec),
+        "program-empty": raw_noe_v2(b"ok", b"", 1, valid_tensor_sec),
+        "name-too-long-1025": raw_noe_v2(b"a" * (sdk.MAX_BRAIN_NAME_BYTES + 1), prog, 1, valid_tensor_sec),
+        "name-invalid-utf8": raw_noe_v2(b"a\xff\xfe\x80", prog, 1, valid_tensor_sec),
+        "invalid-format": raw_noe_v2(b"ok", prog, 1, bad_format_sec),
+        "val-len-u32-overflow": raw_noe_v2(b"ok", prog, 1, overflow_tensor_sec),
+    }
+    for label, payload in illegal_vectors.items():
+        try:
+            sdk.decode_brain_noe(payload)
+            raise AssertionError(f"Python decode_brain_noe accepted illegal {label}")
+        except ValueError:
+            pass
 
     # Legacy v1 .noe MUST be rejected with explicit recompile error
     legacy_v1 = b"NOEBRAIN" + struct.pack(">II", 1, 1) + b"x"
@@ -105,15 +149,20 @@ def test_weight_root_v2_golden_vectors():
         assert "v0 .noe 需要用 noegesis-import 重新编译" in str(exc), str(exc)
 
     # Verify JS site/vm.js matches the exact same .noe v2 golden bytes, WeightRootV2,
-    # and rejects numTensors==0 & trailing bytes when Node.js is available.
+    # accepts exact 1024B UTF-8 name, and rejects every SPEC-006 §6.1.1 illegal vector.
     if shutil.which("node"):
         with tempfile.TemporaryDirectory() as jtd:
             noe_path = os.path.join(jtd, "golden.noe")
-            zero_path = os.path.join(jtd, "zero.noe")
-            trail_path = os.path.join(jtd, "trail.noe")
+            max_name_path = os.path.join(jtd, "max_name.noe")
             open(noe_path, "wb").write(noe_bytes)
-            open(zero_path, "wb").write(zero_tensor_noe)
-            open(trail_path, "wb").write(noe_bytes + b"\x00")
+            open(max_name_path, "wb").write(max_name_noe)
+            bad_manifest = {}
+            for label, payload in illegal_vectors.items():
+                p = os.path.join(jtd, f"bad_{label}.noe")
+                open(p, "wb").write(payload)
+                bad_manifest[label] = p
+            manifest_path = os.path.join(jtd, "bad_manifest.json")
+            open(manifest_path, "w", encoding="utf-8").write(json.dumps(bad_manifest))
             js_script = r"""
 const fs = require("fs");
 const vm = require("vm");
@@ -127,18 +176,22 @@ const NoegesisVM = ctx.window.NoegesisVM;
   const wroot = Buffer.from(wrootBytes).toString("hex");
   const want = process.argv[5];
   if (wroot !== want) throw new Error("JS WeightRootV2 mismatch: " + wroot + " != " + want);
-  for (const [label, p] of [["zero-tensors", process.argv[3]], ["trailing-bytes", process.argv[4]]]) {
+  const maxBuf = fs.readFileSync(process.argv[3]);
+  const maxB = NoegesisVM.decodeBrainNOE(maxBuf.buffer.slice(maxBuf.byteOffset, maxBuf.byteOffset + maxBuf.byteLength));
+  if (maxB.name.length !== 1024) throw new Error("JS 1024B name mismatch: " + maxB.name.length);
+  const badMap = JSON.parse(fs.readFileSync(process.argv[4], "utf8"));
+  for (const [label, p] of Object.entries(badMap)) {
     const raw = fs.readFileSync(p);
     let threw = false;
     try { NoegesisVM.decodeBrainNOE(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)); }
     catch (_) { threw = true; }
     if (!threw) throw new Error("JS decodeBrainNOE accepted illegal " + label);
   }
-  console.log("JS SITE/VM.JS WEIGHTROOT_V2 + .NOE V2 GOLDEN OK:", wroot);
+  console.log("JS SITE/VM.JS WEIGHTROOT_V2 + .NOE V2 PARITY GOLDEN OK:", wroot, "rejected=" + Object.keys(badMap).length);
 })().catch(e => { console.error(e); process.exit(1); });
 """
             subprocess.run(
-                ["node", "-e", js_script, os.path.join(REPO_ROOT, "site", "vm.js"), noe_path, zero_path, trail_path, gf["weight_root_v2"]],
+                ["node", "-e", js_script, os.path.join(REPO_ROOT, "site", "vm.js"), noe_path, max_name_path, manifest_path, gf["weight_root_v2"]],
                 check=True,
             )
 

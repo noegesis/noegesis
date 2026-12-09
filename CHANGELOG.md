@@ -76,6 +76,15 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Cross-language `.noe` v2 decoder parity across Go, Python, and JavaScript**
+  (`SPEC-006 §6.1.1`, Round-7 P1 #10):
+  Unified strict `.noe` v2 container validation across `miner/codec.go`,
+  `sdk/python/noegesis_miner.py`, and `site/vm.js`: enforced `NameLen <= 1024`
+  and strict valid UTF-8 names (`utf8.Valid`, Python `utf-8`, JS
+  `TextDecoder("utf-8", { fatal: true })`), added full `decode_program`
+  bytecode validation in Python (rejecting truncated or trailing bytes inside
+  `Program`), and aligned `ProgLen` / `NumTensors` / `uint32` shape-overflow
+  bounds across all three decoders with shared parity tests.
 - **`SPEC-004` Appendix A pure weighted-sampling library & multi-select distribution tests**
   (`SPEC-004 Appendix A`, Round-7 P1 #9):
   Moved Turner (2010) Q62 `log2` + 128-bit cross-multiplication weighted
