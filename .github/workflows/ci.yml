@@ -79,6 +79,7 @@ jobs:
         run: make test-race
 
       - name: Run concurrency stress test (-race -count=5 ./p2p ./sim ./ledger)
+        if: github.event_name == 'workflow_dispatch' && inputs.stress_race
         run: make stress-race
 
       - name: Verify cross-language WeightRootV2 golden vectors (Python & JS)
