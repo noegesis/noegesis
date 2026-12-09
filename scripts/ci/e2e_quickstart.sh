@@ -84,8 +84,6 @@ python3 sdk/python/export_hf_card.py \
 
 test -f "${TMP_DIR}/qs-hf-bundle/exam.bin"
 grep -q "DEVNET EXPORT" "${TMP_DIR}/qs-hf-bundle/README.md"
-# TEMPORARY NEGATIVE TEST (P1 #1): deliberately inject license: mit to prove CI turns RED.
-echo "license: mit" >> "${TMP_DIR}/qs-hf-bundle/README.md"
 # Note: never use `! grep -q` under `set -e` (bash exempts negated commands from errexit).
 if grep -q "^license: mit$" "${TMP_DIR}/qs-hf-bundle/README.md"; then
   echo "ERROR: HF card README.md must not claim 'license: mit' when license is unknown" >&2
