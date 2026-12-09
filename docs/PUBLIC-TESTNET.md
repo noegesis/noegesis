@@ -31,14 +31,16 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 chmod +x "./${BIN}" "./${WALLET}"
 
 # 3. Layer-2 read-only post-quantum ML-DSA-65 manifest verification (never auto-executes remote code)
-# Independent signer fingerprint channels:
-#   https://noegesis.com/security
+# Website HTTPS mirror channels (see https://noegesis.com/security.html for trust boundaries):
+#   https://noegesis.com/security.html
 #   https://noegesis.com/.well-known/noegesis-signer.txt
-# Canonical Trusted Signer address:
-#   noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995
+# Canonical Trusted Signer address (`main` / `v0.9.1+`, BIP-350 Bech32m):
+#   noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal
+# (Note: archived v0.9.0 is UNSUPPORTED per SECURITY.md and accepted legacy noe1_<64hex>;
+#  on main / v0.9.1+, pass the Bech32m address above.)
 "./${BIN}" check-update \
   -manifest "./release-manifest-${VER}.json" \
-  -trusted-signer noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995 \
+  -trusted-signer noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal \
   -verify-file "./${BIN}"
 ```
 

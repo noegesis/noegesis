@@ -19,6 +19,8 @@
         <a href="/">← 首页 / Home</a>
         <a href="explorer.html">观测台 / Explorer</a>
         <a href="/.well-known/noegesis-signer.txt">Plaintext Fingerprint</a>
+        <a href="/.well-known/security.txt">security.txt</a>
+        <a href="https://github.com/noegesis/noegesis/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md ↗</a>
         <a href="https://github.com/noegesis/noegesis/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
       </nav>
     </div>
@@ -35,8 +37,8 @@
       <h2 style="margin-top: 0;">1. 受信任官方发布签发者指纹（Trusted Release Signer）</h2>
       <div style="font-family: var(--mono); font-size: 0.84rem; line-height: 1.8; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 0.9rem 1rem; word-break: break-all;">
         <div><strong>Algorithm</strong> : FIPS 204 ML-DSA-65 (NIST post-quantum)</div>
-        <div><strong>Canonical Address</strong>: <code>noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995</code></div>
-        <div><strong>Raw 64-Hex</strong>       : <code>f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995</code></div>
+        <div><strong>Canonical Address (`main` / `v0.9.1+`, BIP-350 Bech32m)</strong>: <code>noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal</code></div>
+        <div><strong>Raw 64-Hex</strong> (32B digest; archived <code>v0.9.0</code> used legacy <code>noe1_&lt;hex&gt;</code>): <code>f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995</code></div>
         <div><strong>Derivation</strong>: <code>SHA256("noegesis/v0/addr\0" || ml_dsa_65_pubkey_1952B)</code></div>
         <div><strong>Mirrors</strong>   : <a href="/.well-known/noegesis-signer.txt">noegesis.com/.well-known/noegesis-signer.txt</a> (website HTTPS mirror) · <a href="https://github.com/noegesis/noegesis/blob/main/README.md" target="_blank" rel="noopener">GitHub README.md</a></div>
       </div>
@@ -87,10 +89,13 @@
     <div class="card" style="margin-top: 1.25rem;">
       <h2 style="margin-top: 0;">3. 正确的两步验签流程（消除「用未验证二进制自验」循环）</h2>
       <p style="color: var(--ink-muted); font-size: 0.92rem;">
+        <strong>版本安全提醒：</strong>已归档的 <code>v0.9.0</code> 存在多项已在 <code>main</code> 修复的 P0 漏洞（通配 CORS / 节点代签端点 / 非原子状态转换 / 无校验和旧地址），<strong>不再受支持</strong>；请在 <code>v0.9.1</code> 发布前优先从 <code>main</code> 源码编译（详见 <a href="https://github.com/noegesis/noegesis/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>）。
+      </p>
+      <p style="color: var(--ink-muted); font-size: 0.92rem;">
         <strong>第一步必须先用操作系统自带工具（<code>shasum</code> / <code>sha256sum</code> 或 <code>gh attestation verify</code>）校验下载文件，确认哈希无误后再执行二进制做第二层 ML-DSA-65 抗量子签名校验。</strong>
       </p>
-      <pre style="background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 0.9rem 1rem; font-family: var(--mono); font-size: 0.78rem; overflow-x: auto; line-height: 1.6;"><code># 自动识别当前平台（macOS / Linux, arm64 / amd64）
-VER=v0.9.0
+      <pre style="background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 0.9rem 1rem; font-family: var(--mono); font-size: 0.78rem; overflow-x: auto; line-height: 1.6;"><code># 自动识别当前平台（macOS / Linux, arm64 / amd64；v0.9.1+ 使用 Bech32m signer_address）
+VER=v0.9.1
 OS=$(uname -s | tr 'A-Z' 'a-z')
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 BIN="noegesis-node-${VER}-${OS}-${ARCH}"
@@ -108,8 +113,9 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 # sha256sum -c --ignore-missing SHA256SUMS.txt
 # gh attestation verify "./${BIN}" --owner noegesis
 
-# 3. 核对官网 HTTPS 镜像的签发者指纹后，再执行第二层 ML-DSA-65 抗量子清单验签
-SIGNER=$(curl -fsSL https://noegesis.com/.well-known/noegesis-signer.txt | awk -F= '/^signer_hex=/{print $2}')
+# 3. 核对官网 HTTPS 镜像的 Bech32m 签发者指纹后，再执行第二层 ML-DSA-65 抗量子清单验签
+#    （注：main / v0.9.1+ 强制使用 BIP-350 Bech32m signer_address=noe1lrhgmz...）
+SIGNER=$(curl -fsSL https://noegesis.com/.well-known/noegesis-signer.txt | awk -F= '/^signer_address=/{print $2}')
 chmod +x "./${BIN}"
 "./${BIN}" check-update \
   -manifest "./release-manifest-${VER}.json" \
@@ -123,6 +129,13 @@ chmod +x "./${BIN}"
         <li>普通桌面/笔记本用户<strong>无需传 <code>-p2p-addr 0.0.0.0:9090</code></strong>：省略 <code>-p2p-addr</code>（仅出站连接）或使用 <code>-p2p-addr 127.0.0.1:9090</code> 即可避免暴露局域网/公网端口并避免 macOS 弹出传入连接防火墙提示。</li>
         <li>本地 HTTP 接口默认仅监听 <code>127.0.0.1:8090</code> 且不返回通配符 CORS；若希望从 <code>https://noegesis.com/explorer.html</code> 跨域接入本机只读观测，请显式传入 <code>-cors-origin https://noegesis.com</code>。</li>
         <li>最新 <code>main</code> 节点<strong>不再通过 HTTP 代签任何用户交易</strong>，所有转账、挖矿、质押均需使用 <code>noegesis-wallet</code> 本地签名后经 <code>POST /api/tx/submit</code> 广播。</li>
+      </ul>
+    </div>
+    <div class="card" style="margin-top: 1.25rem;">
+      <h2 style="margin-top: 0;">5. 漏洞披露与安全报告（Vulnerability Reporting）</h2>
+      <ul style="color: var(--ink-muted); font-size: 0.92rem; line-height: 1.75; margin: 0; padding-left: 1.2rem;">
+        <li><strong>请勿在公开 Issue 中披露未修复漏洞。</strong>请通过已启用的 <a href="https://github.com/noegesis/noegesis/security/advisories/new" target="_blank" rel="noopener">GitHub Private Vulnerability Reporting ↗</a> 提交私密安全报告。</li>
+        <li>完整支持版本表、范围、已知缺口处理原则与维护响应说明请见 <a href="https://github.com/noegesis/noegesis/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md ↗</a>；机器可读发现文件见 <a href="/.well-known/security.txt">/.well-known/security.txt</a>（RFC 9116）。</li>
       </ul>
     </div>
   </main>

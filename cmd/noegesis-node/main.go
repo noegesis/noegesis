@@ -550,7 +550,7 @@ Subcommands:
 Quick Examples:
   noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet
   noegesis-node run -network devnet -dev-solo-validator -data-dir ./data-devnet
-  noegesis-node check-update -manifest release-manifest.json -trusted-signer <noe1_...> -verify-file ./noegesis-node
+  noegesis-node check-update -manifest release-manifest.json -trusted-signer <noe1...> -verify-file ./noegesis-node
 
 Node Runtime Flags (for 'run' or flag-first startup):`)
 	fs, _ := newNodeFlagSet(w)

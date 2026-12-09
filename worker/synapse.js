@@ -775,7 +775,8 @@ export default {
       request.method === "OPTIONS" &&
       (url.pathname === "/synapse/pulse" ||
         url.pathname === "/synapse/stream" ||
-        url.pathname === "/.well-known/noegesis-signer.txt")
+        url.pathname === "/.well-known/noegesis-signer.txt" ||
+        url.pathname === "/.well-known/security.txt")
     ) {
       return new Response(null, {
         status: 204,
@@ -798,6 +799,26 @@ export default {
         "derivation=SHA256(\"noegesis/v0/addr\\0\" || ml_dsa_65_pubkey_1952B)",
         "trust_scope=same_origin_website_mirror",
         "security_page=https://noegesis.com/security.html",
+        "",
+      ].join("\n");
+      return new Response(body, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          ...SECURITY_HEADERS,
+          ...READ_CORS_HEADERS,
+        },
+      });
+    }
+
+    if (url.pathname === "/.well-known/security.txt" && request.method === "GET") {
+      const body = [
+        "Contact: https://github.com/noegesis/noegesis/security/advisories/new",
+        "Expires: 2027-06-01T00:00:00.000Z",
+        "Preferred-Languages: zh, en",
+        "Canonical: https://noegesis.com/.well-known/security.txt",
+        "Policy: https://github.com/noegesis/noegesis/blob/main/SECURITY.md",
         "",
       ].join("\n");
       return new Response(body, {

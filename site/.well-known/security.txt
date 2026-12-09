@@ -1,0 +1,5 @@
+Contact: https://github.com/noegesis/noegesis/security/advisories/new
+Expires: 2027-06-01T00:00:00.000Z
+Preferred-Languages: zh, en
+Canonical: https://noegesis.com/.well-known/security.txt
+Policy: https://github.com/noegesis/noegesis/blob/main/SECURITY.md

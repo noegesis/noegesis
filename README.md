@@ -135,11 +135,15 @@ All 6 CLIs follow uniform conventions: invoking with **no arguments** prints usa
 - **Exam Oracle Redesign (Phase B Design)**: [spec/SPEC-004-EXAM-ORACLE.md](spec/SPEC-004-EXAM-ORACLE.md)
 - **Tokenomics & Significance Gate**: [spec/SPEC-005-TOKENOMICS.md](spec/SPEC-005-TOKENOMICS.md)
 - **Optimistic Verification & Bisection (Phase C Design)**: [spec/SPEC-006-OPTIMISTIC-VERIFICATION.md](spec/SPEC-006-OPTIMISTIC-VERIFICATION.md)
+- **Security Policy & Vulnerability Reporting**: [SECURITY.md](SECURITY.md) (GitHub Private Vulnerability Reporting enabled; see Supported Versions before running archived `v0.9.0`)
 - **Public Testnet & Fair-Launch Operator Guide**: [docs/PUBLIC-TESTNET.md](docs/PUBLIC-TESTNET.md)
 
-## Quick Start (Published Release `v0.9.0` Prebuilt Binaries — Zero Dependencies)
+## Quick Start (Archived Release `v0.9.0` — **UNSUPPORTED**, Prefer Building From `main`)
 
-> **Release Alignment Rule**: This Quick Start documents **only** commands verified against the latest published binary release (`v0.9.0`). Features added on `main` after `v0.9.0` (auto-persisted `node-identity.json`, `noegesis-wallet stake/unstake`, updated `sdk/python` `bootstrap_commit`, Phase A consensus hygiene, `SPEC-005` Step 1) live in the **[Unreleased (`main` — Target `v0.9.1`)](#unreleased-main--build-from-source-target-v091)** section below until `v0.9.1` is released.
+> [!WARNING]
+> **`v0.9.0` is archived and UNSUPPORTED (see [SECURITY.md](SECURITY.md)).** It predates all Phase A security hardening fixes on `main` (CSRF/CORS, non-custodial HTTP boundary, atomic `ApplyBlock`, P2P handshake & rate limits, Wire v8 Tendermint POL + PBTS, and BIP-350 Bech32m checksummed addresses). **Do not run `v0.9.0` on exposed networks**—use the **[Build From Source (`main`)](#unreleased-main--build-from-source-target-v091)** section below until `v0.9.1` is published.
+
+> **Release Alignment Rule**: The commands below match the archived `v0.9.0` binary CLI (which accepted legacy `noe1_<64hex>` signer addresses). On `main` / `v0.9.1+`, `check-update -trusted-signer` requires canonical BIP-350 Bech32m **`noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal`**.
 
 Verify downloads with your OS tool (`shasum` / `sha256sum`) **before** executing any downloaded binary, then run second-layer FIPS 204 ML-DSA-65 verification against the website HTTPS mirror (`https://noegesis.com/security.html` · `https://noegesis.com/.well-known/noegesis-signer.txt` — note that this mirror shares the repository/website deployment trust root; see `security.html` for the full trust-boundary matrix and cross-check with `gh attestation verify`):
 
@@ -158,7 +162,8 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 # 3. Layer-2 post-quantum ML-DSA-65 manifest check (read-only, never auto-executes remote code)
 # Website HTTPS mirror (see https://noegesis.com/security.html for trust boundaries): https://noegesis.com/.well-known/noegesis-signer.txt
-# Trusted Signer (canonical full address): noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995
+# Canonical Bech32m Trusted Signer (`main` / `v0.9.1+`): noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal
+# Archived `v0.9.0` legacy hex format (unsupported; rejected on `main`): noe1_f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995
 chmod +x "./${BIN}" "./${WALLET}"
 "./${BIN}" check-update \
   -manifest "./release-manifest-${VER}.json" \

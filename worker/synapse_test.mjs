@@ -71,7 +71,7 @@ test("P0-3: Worker applies strict security headers to static assets, API, well-k
     SYNAPSE_INGEST_TOKEN: "test-secret-token",
   };
 
-  for (const pathname of ["/", "/brains/gen2.noe", "/.well-known/noegesis-signer.txt", "/synapse/pulse", "/missing"]) {
+  for (const pathname of ["/", "/brains/gen2.noe", "/.well-known/noegesis-signer.txt", "/.well-known/security.txt", "/synapse/pulse", "/missing"]) {
     const res = await worker.fetch(new Request(`https://noegesis.com${pathname}`), env, {});
     assertSecurityHeaders(res, pathname);
     if (pathname === "/brains/gen2.noe") {
@@ -215,6 +215,15 @@ test("P0-2: Signer channel discloses same-origin trust scope honestly", async ()
   assert.match(body, /trust_scope=same_origin_website_mirror/);
   assert.match(body, /signer_address=noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal/);
   assert.match(body, /signer_hex=f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995/);
+
+  const secTxtRes = await worker.fetch(new Request("https://noegesis.com/.well-known/security.txt"), env, {});
+  assert.equal(secTxtRes.status, 200);
+  assertSecurityHeaders(secTxtRes, "security.txt");
+  const secTxtBody = await secTxtRes.text();
+  assert.match(secTxtBody, /^Contact: https:\/\/github\.com\/noegesis\/noegesis\/security\/advisories\/new/m);
+  assert.match(secTxtBody, /^Expires: \d{4}-\d{2}-\d{2}T/m);
+  assert.match(secTxtBody, /^Canonical: https:\/\/noegesis\.com\/\.well-known\/security\.txt/m);
+  assert.match(secTxtBody, /^Policy: https:\/\/github\.com\/noegesis\/noegesis\/blob\/main\/SECURITY\.md/m);
 
   const secHtml = fs.readFileSync(path.join(repoRoot, "site", "security.html"), "utf8");
   assert.doesNotMatch(secHtml, /INDEPENDENT TRUST CHANNEL/);
