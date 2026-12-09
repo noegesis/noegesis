@@ -174,6 +174,21 @@ func (s EpochSchedule) EpochDuration() uint64 {
 	return s.CommitBlocks + s.FutureDelayBlocks + s.RevealBlocks + s.ChallengeBlocks
 }
 
+// ToPhaseDurations converts this EpochSchedule into the canonical protocol.PhaseDurations
+// committed inside NichePolicy.PolicyHash (SPEC-003 §3.8).
+func (s EpochSchedule) ToPhaseDurations() protocol.PhaseDurations {
+	return protocol.PhaseDurations{
+		CommitBlocks:            s.CommitBlocks,
+		FutureDelayBlocks:       s.FutureDelayBlocks,
+		RevealBlocks:            s.RevealBlocks,
+		ChallengeBlocks:         s.ChallengeBlocks,
+		MinCommitDurationSec:    s.MinCommitDurationSec,
+		MinExamDurationSec:      s.MinExamDurationSec,
+		MinRevealDurationSec:    s.MinRevealDurationSec,
+		MinChallengeDurationSec: s.MinChallengeDurationSec,
+	}
+}
+
 // Bounds returns exact consensus heights (H_start, H_commit, H_exam, H_reveal, H_final) for epoch >= 1.
 func (s EpochSchedule) Bounds(epoch uint64) (hStart, hCommit, hExam, hReveal, hFinal uint64) {
 	dur := s.EpochDuration()

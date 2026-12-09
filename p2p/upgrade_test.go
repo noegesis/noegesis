@@ -6,7 +6,6 @@ import (
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
-	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
@@ -15,20 +14,8 @@ import (
 func newUpgradeTestChain(t *testing.T) *ledger.Chain {
 	t.Helper()
 	proposer := p2pKey(t, "upgrade-proposer")
-	policy := protocol.NichePolicy{
-		Tier:                      evalvm.TierDesktop(),
-		WeightBps:                 3_500,
-		AlphaDenom:                protocol.DefaultAlphaDenom,
-		RMinQ16:                   protocol.RMinQ16,
-		RUnitQ16:                  protocol.RUnitQ16,
-		SignificanceBatchBytes:    64,
-		SignificanceMinBatches:    8,
-		SignificanceZ:             protocol.SignificanceZ,
-		CanarySpamMarginMicroNats: 150_000,
-		MinBondNoets:              protocol.BondFloorNoets,
-		ChallengeBondNoets:        50 * protocol.NoetsPerNOE,
-		NonRevealPenaltyBps:       5_000,
-	}
+	policy := protocol.InterimDevnetDesktopPolicy()
+	policy.SignificanceMinBatches = 8
 	ch, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
 		policy,

@@ -322,7 +322,16 @@ func RunMonteCarlo(cfg MonteCarloConfig) (*MonteCarloReport, error) {
 		}
 
 		if winnerIdx >= 0 {
-			minted := protocol.ComputeEpochReward(remainingReserve, tierID, winnerRQ16)
+			var simPol protocol.NichePolicy
+			switch tierID {
+			case evalvm.TierDesktop().TierID:
+				simPol = protocol.InterimDevnetDesktopPolicy()
+			case evalvm.TierFlagship().TierID:
+				simPol = protocol.DefaultFlagshipPolicy()
+			default:
+				simPol = protocol.DefaultEdgePolicy()
+			}
+			minted := protocol.ComputeEpochReward(remainingReserve, simPol, winnerRQ16)
 			if minted > 0 {
 				rep.BreakthroughEpochs++
 				if rep.FirstMintEpoch == 0 {

@@ -129,8 +129,21 @@ func TestSpec005Step1RewardGoldenVectors(t *testing.T) {
 		}
 	}
 
+	policyForTierID := func(tierID uint32) NichePolicy {
+		switch tierID {
+		case evalvm.TierEdge().TierID:
+			return DefaultEdgePolicy()
+		case evalvm.TierDesktop().TierID:
+			return InterimDevnetDesktopPolicy()
+		case evalvm.TierFlagship().TierID:
+			return DefaultFlagshipPolicy()
+		default:
+			return NichePolicy{}
+		}
+	}
+
 	for _, tc := range doc.RewardCases {
-		got := ComputeEpochReward(tc.ReserveNoets, tc.TierID, tc.RQ16)
+		got := ComputeEpochReward(tc.ReserveNoets, policyForTierID(tc.TierID), tc.RQ16)
 		if got != tc.WantRewardNoets {
 			t.Fatalf("reward case %s: ComputeEpochReward(%d, tier=%d, r=%d) = %d, want %d",
 				tc.Name, tc.ReserveNoets, tc.TierID, tc.RQ16, got, tc.WantRewardNoets)
@@ -153,18 +166,18 @@ func TestSpec005Step1RewardGoldenVectors(t *testing.T) {
 //     niche envelope floor(w_c * floor(U / 256)) within <= 8 noets (Q48 ULP).
 func TestSpec005Step1AdversarialSplitNeutrality(t *testing.T) {
 	tiers := []struct {
-		id   uint32
+		pol  NichePolicy
 		wBps uint64
 		name string
 	}{
-		{evalvm.TierEdge().TierID, 2500, "Edge"},
-		{evalvm.TierDesktop().TierID, 3500, "Desktop"},
-		{evalvm.TierFlagship().TierID, 4000, "Flagship"},
+		{DefaultEdgePolicy(), 2500, "Edge"},
+		{InterimDevnetDesktopPolicy(), 3500, "Desktop"},
+		{DefaultFlagshipPolicy(), 4000, "Flagship"},
 	}
 
 	// 1. Verify n = 1 reproduces v0.9 envelope within Q48 resolution (<= 8 noets).
 	for _, tier := range tiers {
-		got := ComputeEpochReward(MaxSupplyNoets, tier.id, RUnitQ16)
+		got := ComputeEpochReward(MaxSupplyNoets, tier.pol, RUnitQ16)
 		v09Env := ((MaxSupplyNoets / DefaultAlphaDenom) * tier.wBps) / BasisPoints
 		var diff uint64
 		if got >= v09Env {
@@ -194,7 +207,7 @@ func TestSpec005Step1AdversarialSplitNeutrality(t *testing.T) {
 	var maxGain int64 = -1 << 60
 	for _, tier := range tiers {
 		for _, um := range unitMultiples {
-			oneShot := ComputeEpochReward(MaxSupplyNoets, tier.id, um.totalR)
+			oneShot := ComputeEpochReward(MaxSupplyNoets, tier.pol, um.totalR)
 			for parts := 2; parts <= 20; parts++ {
 				if um.totalR/int64(parts) < RMinQ16 {
 					continue
@@ -234,7 +247,7 @@ func TestSpec005Step1AdversarialSplitNeutrality(t *testing.T) {
 					u := MaxSupplyNoets
 					var splitSum uint64
 					for _, ch := range chunks {
-						rew := ComputeEpochReward(u, tier.id, ch)
+						rew := ComputeEpochReward(u, tier.pol, ch)
 						splitSum += rew
 						u -= rew
 					}
@@ -430,7 +443,7 @@ func TestSpec005Step1AdversarialNoiseOnlyRequantizedFailsSignificanceGate(t *tes
 		t.Fatal(err)
 	}
 	wantR, _ := ComputeLogRelativeGainQ16(baseEval.LossInt64, genFull.LossInt64)
-	wantReward := ComputeEpochReward(MaxSupplyNoets, policy.Tier.TierID, wantR)
+	wantReward := ComputeEpochReward(MaxSupplyNoets, policy, wantR)
 	if !sum2.Breakthrough || !sum2.SignificancePassed || sum2.WinnerRQ16 != wantR || sum2.MintedNoets != wantReward {
 		t.Fatalf("genuine 128 KiB breakthrough failed or reward mismatch: got %+v, want r=%d reward=%d", sum2, wantR, wantReward)
 	}

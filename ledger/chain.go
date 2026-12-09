@@ -105,6 +105,12 @@ func NewChainWithCommittee(
 	if err := schedule.Validate(); err != nil {
 		return nil, err
 	}
+	// Commit the exact active EpochSchedule into NichePolicy.PhaseDurations so
+	// PolicyHash and Block #0 GenesisHash always match the executed phase timings.
+	policy.PhaseDurations = schedule.ToPhaseDurations()
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 
 	led := protocol.NewLedger()
 	// Deterministic sorted genesis seeding
@@ -472,7 +478,7 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 		if c.activeEpoch.HasCandidate(tx.Sender) {
 			return protocol.ErrDuplicateCommitment
 		}
-		if c.activeEpoch.FreeSlotsUsed() >= protocol.MaxFreeEntrySlotsPerEpoch {
+		if c.activeEpoch.FreeSlotsUsed() >= c.policy.MaxFreeEntrySlots {
 			return protocol.ErrFreeSlotsExhausted
 		}
 	case TxReveal:
@@ -670,7 +676,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 			return nil, fmt.Errorf("height %d finalize ratchet: %w", nextHeight, err)
 		}
 		for _, bannedAddr := range summary.SlashedFreeSlotMiners {
-			until := epoch + protocol.FreeSlotFraudCooldownEpochs
+			until := epoch + c.policy.FreeSlotFraudCooldownEpochs
 			if until > c.freeSlotBanUntilEpoch[bannedAddr] {
 				c.freeSlotBanUntilEpoch[bannedAddr] = until
 			}
@@ -1132,7 +1138,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			return fmt.Errorf("apply height %d finalize ratchet: %w", expectedHeight, err)
 		}
 		for _, bannedAddr := range summary.SlashedFreeSlotMiners {
-			until := epoch + protocol.FreeSlotFraudCooldownEpochs
+			until := epoch + c.policy.FreeSlotFraudCooldownEpochs
 			if until > c.freeSlotBanUntilEpoch[bannedAddr] {
 				c.freeSlotBanUntilEpoch[bannedAddr] = until
 			}
@@ -1201,7 +1207,7 @@ func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, 
 			if c.activeEpoch.HasCandidate(tx.Sender) {
 				return protocol.ErrDuplicateCommitment.Error()
 			}
-			if tx.Type == TxBootstrapCommit && c.activeEpoch.FreeSlotsUsed() >= protocol.MaxFreeEntrySlotsPerEpoch {
+			if tx.Type == TxBootstrapCommit && c.activeEpoch.FreeSlotsUsed() >= c.policy.MaxFreeEntrySlots {
 				return protocol.ErrFreeSlotsExhausted.Error()
 			}
 		}

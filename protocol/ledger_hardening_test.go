@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
-	"github.com/noegesis/noegesis/evalvm"
 )
 
 // TestLedgerInvariantsRejectUnderflowAndOverdraw verifies P2 #5:
@@ -94,13 +93,14 @@ func TestEpoch0BaselineRewardTable(t *testing.T) {
 		{"Epoch0-M0 2.0x (1.150 -> 0.5750 nat/B)", 1_150_000, 575_000},
 		{"Uniform-8bpb -> 1.008 nat/B (5.5x)", 5_545_177, 1_008_214},
 	}
+	edgePolicy := DefaultEdgePolicy()
 	var prev uint64
 	for _, tc := range cases {
 		rQ16, err := ComputeLogRelativeGainQ16(tc.lBase, tc.lNew)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.label, err)
 		}
-		rew := ComputeEpochReward(u0, evalvm.TierEdge().TierID, rQ16)
+		rew := ComputeEpochReward(u0, edgePolicy, rQ16)
 		if rew <= prev {
 			t.Fatalf("reward must strictly increase with ratio: %s got %d <= prev %d", tc.label, rew, prev)
 		}

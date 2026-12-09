@@ -101,9 +101,9 @@ func VerifyGenesisTicket(t GenesisTicket, difficultyBits uint8) bool {
 // RequiredFreeEntryDifficulty returns the exact SHA-256 leading-zero bit
 // target and remaining zero-NOE-bond slots for the next free-entry admission
 // in this epoch. Difficulty scales exponentially (+1 bit = 2x work per slot
-// consumed in the same epoch) and hard-caps at MaxFreeEntrySlotsPerEpoch.
+// consumed in the same epoch) and hard-caps at e.policy.MaxFreeEntrySlots.
 func (e *EpochEngine) RequiredFreeEntryDifficulty(baseBits uint8) (reqBits uint8, remaining int, err error) {
-	if e.freeSlotsUsed >= MaxFreeEntrySlotsPerEpoch {
+	if e.freeSlotsUsed >= e.policy.MaxFreeEntrySlots {
 		return 0, 0, ErrFreeSlotsExhausted
 	}
 	if baseBits == 0 {
@@ -116,7 +116,7 @@ func (e *EpochEngine) RequiredFreeEntryDifficulty(baseBits uint8) (reqBits uint8
 	if total > 255 {
 		total = 255
 	}
-	return uint8(total), MaxFreeEntrySlotsPerEpoch - e.freeSlotsUsed, nil
+	return uint8(total), e.policy.MaxFreeEntrySlots - e.freeSlotsUsed, nil
 }
 
 // SubmitBootstrapCommitment admits a zero-NOE-bond commitment gated by a

@@ -462,6 +462,9 @@ func (l *Ledger) Clone() *Ledger {
 
 // NewEpochEngine creates a Stage 1 (Commit) engine seeded with incumbent baseline M_{t-1}.
 func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *evalvm.Brain) (*EpochEngine, error) {
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 	if _, err := baseline.Validate(policy.Tier); err != nil {
 		return nil, fmt.Errorf("protocol: invalid incumbent baseline: %w", err)
 	}
@@ -900,11 +903,11 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 	}
 
 	if claimantDishonest {
-		// Return challenger's bond and slash dishonest claimant (50% burn, 50% to challenger)
+		// Return challenger's bond and slash dishonest claimant per policy.SlashBurnBps.
 		if err := e.ledger.UnlockBond(challenger.Address, e.policy.ChallengeBondNoets); err != nil {
 			return nil, err
 		}
-		burned, rewarded, err := e.ledger.SlashBond(winner.Commitment.MinerAddr, winner.Commitment.Bond, &challenger.Address)
+		burned, rewarded, err := e.ledger.SlashBondWithBountyBps(winner.Commitment.MinerAddr, winner.Commitment.Bond, &challenger.Address, BasisPoints-e.policy.SlashBurnBps)
 		if err != nil {
 			return nil, err
 		}
@@ -921,9 +924,9 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 		// Promote next-best surviving candidate meeting DeltaL_min
 		e.selectNextProvisionalWinner(e.provisionalIndex + 1)
 	} else {
-		// False challenge: slash challenger's bond (50% burn, 50% to honest claimant)
+		// False challenge: slash challenger's bond per policy.SlashBurnBps.
 		claimantAddr := winner.Commitment.MinerAddr
-		burned, rewarded, err := e.ledger.SlashBond(challenger.Address, e.policy.ChallengeBondNoets, &claimantAddr)
+		burned, rewarded, err := e.ledger.SlashBondWithBountyBps(challenger.Address, e.policy.ChallengeBondNoets, &claimantAddr, BasisPoints-e.policy.SlashBurnBps)
 		if err != nil {
 			return nil, err
 		}
@@ -1022,28 +1025,24 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 			continue
 		}
 
-		// SPEC-005 §3 Condition 3: paired batch-means statistical significance (mean - Z*se >= 0)
-		if e.policy.SignificanceMinBatches > 0 {
-			batchSize := e.policy.SignificanceBatchBytes
-			if batchSize <= 0 {
-				batchSize = SignificanceBatchBytes
-			}
-			var baseBatches, candBatches []int64
-			if batchSize == evalvm.DefaultBatchBytes {
-				baseBatches = e.baselineFullBatchTotals
-				candBatches = trueEval.BatchTotalsMicroNats
-			} else {
-				baseBatches = evalvm.BatchTotals(e.baselineFullStepLosses, batchSize)
-				candBatches = evalvm.BatchTotals(trueEval.StepLosses, batchSize)
-			}
-			sig := CheckBatchSignificance(baseBatches, candBatches, e.policy.SignificanceMinBatches, e.policy.SignificanceZ)
-			if !sig.Passed {
-				winner.Reason = fmt.Sprintf("failed batch-means significance gate: batches=%d mean=%d se=%d z=%d",
-					sig.Batches, sig.Mean, sig.StdErr, e.policy.SignificanceZ)
-				e.selectNextProvisionalWinner(e.provisionalIndex + 1)
-				winner = e.ProvisionalWinner()
-				continue
-			}
+		// SPEC-005 §3 Condition 3: paired batch-means statistical significance (mean - Z*se >= 0).
+		// Always enforced (NichePolicy.Validate guarantees SignificanceMinBatches >= 1).
+		batchSize := e.policy.SignificanceBatchBytes
+		var baseBatches, candBatches []int64
+		if batchSize == evalvm.DefaultBatchBytes {
+			baseBatches = e.baselineFullBatchTotals
+			candBatches = trueEval.BatchTotalsMicroNats
+		} else {
+			baseBatches = evalvm.BatchTotals(e.baselineFullStepLosses, batchSize)
+			candBatches = evalvm.BatchTotals(trueEval.StepLosses, batchSize)
+		}
+		sig := CheckBatchSignificance(baseBatches, candBatches, e.policy.SignificanceMinBatches, e.policy.SignificanceZ)
+		if !sig.Passed {
+			winner.Reason = fmt.Sprintf("failed batch-means significance gate: batches=%d mean=%d se=%d z=%d",
+				sig.Batches, sig.Mean, sig.StdErr, e.policy.SignificanceZ)
+			e.selectNextProvisionalWinner(e.provisionalIndex + 1)
+			winner = e.ProvisionalWinner()
+			continue
 		}
 
 		verifiedWinnerEval = trueEval
@@ -1051,11 +1050,12 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		break
 	}
 	if winner != nil && verifiedWinnerEval != nil {
-		// Reward math strictly uses consensus-recomputed verifiedWinnerEval.LossInt64 -> verifiedWinnerRQ16.
+		// Reward math strictly uses consensus-recomputed verifiedWinnerEval.LossInt64 -> verifiedWinnerRQ16
+		// and reads r_min, r_unit, and LambdaQ48 exclusively from e.policy.
 		deltaL := e.baselineFullLoss - verifiedWinnerEval.LossInt64
 		reward := ComputeEpochReward(
 			e.ledger.RemainingReserve(),
-			e.policy.Tier.TierID,
+			e.policy,
 			verifiedWinnerRQ16,
 		)
 

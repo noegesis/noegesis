@@ -5,6 +5,8 @@ package protocol
 
 import (
 	"encoding/binary"
+	"fmt"
+	"math/big"
 	"math/bits"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -14,6 +16,13 @@ import (
 const (
 	// DomainNichePolicy is the canonical hash domain for NichePolicy.PolicyHash().
 	DomainNichePolicy = "noegesis/v1/niche-policy"
+
+	// PolicyVersionV1 is the canonical version prefix committed into PolicyHash.
+	PolicyVersionV1 uint32 = 1
+
+	// ErrInvalidPolicy is returned when a NichePolicy violates consensus bounds
+	// (e.g. SignificanceMinBatches < 1, mismatched LambdaQ48, or invalid phase schedule).
+	ErrInvalidPolicy = ncrypto.SentinelError("protocol: invalid niche policy")
 	// NoetsPerNOE is the smallest indivisible unit: 1 NOE = 10^8 noets.
 	NoetsPerNOE uint64 = 100_000_000
 
@@ -45,39 +54,207 @@ const (
 	MaxHalfSteps      = uint64(64)
 )
 
+// PhaseDurations commits the consensus epoch phase lengths and minimum block-time
+// durations directly into NichePolicy.PolicyHash (SPEC-003 §3.5 & §3.8).
+type PhaseDurations struct {
+	CommitBlocks            uint64
+	FutureDelayBlocks       uint64
+	RevealBlocks            uint64
+	ChallengeBlocks         uint64
+	MinCommitDurationSec    int64
+	MinExamDurationSec      int64
+	MinRevealDurationSec    int64
+	MinChallengeDurationSec int64
+}
+
+// MainnetPhaseDurations returns the canonical 7-day (10,080-block) phase durations.
+func MainnetPhaseDurations() PhaseDurations {
+	return PhaseDurations{
+		CommitBlocks:            5_760,
+		FutureDelayBlocks:       1_440,
+		RevealBlocks:            1_440,
+		ChallengeBlocks:         1_440,
+		MinCommitDurationSec:    172_800,
+		MinExamDurationSec:      43_200,
+		MinRevealDurationSec:    43_200,
+		MinChallengeDurationSec: 43_200,
+	}
+}
+
+// TestnetPhaseDurations returns the compact 10-block devnet/testnet phase durations.
+func TestnetPhaseDurations() PhaseDurations {
+	return PhaseDurations{
+		CommitBlocks:            3,
+		FutureDelayBlocks:       2,
+		RevealBlocks:            3,
+		ChallengeBlocks:         2,
+		MinCommitDurationSec:    2,
+		MinExamDurationSec:      2,
+		MinRevealDurationSec:    3,
+		MinChallengeDurationSec: 2,
+	}
+}
+
+// Validate checks phase block counts and minimum durations.
+func (d PhaseDurations) Validate() error {
+	if d.CommitBlocks == 0 || d.FutureDelayBlocks == 0 || d.RevealBlocks == 0 || d.ChallengeBlocks == 0 {
+		return fmt.Errorf("%w: phase block counts must be >= 1", ErrInvalidPolicy)
+	}
+	if d.MinCommitDurationSec < 0 || d.MinExamDurationSec < 0 || d.MinRevealDurationSec < 0 || d.MinChallengeDurationSec < 0 {
+		return fmt.Errorf("%w: phase minimum durations must be >= 0", ErrInvalidPolicy)
+	}
+	if d.MinCommitDurationSec > 0 && d.CommitBlocks < 2 {
+		return fmt.Errorf("%w: CommitBlocks must be >= 2 when MinCommitDurationSec > 0", ErrInvalidPolicy)
+	}
+	return nil
+}
+
+// DeriveLambdaQ48 computes floor(-ln(1 - weightBps / (alphaDenom * BasisPoints)) * 2^48)
+// strictly in pure-integer arithmetic (math/big.Int Q96 Taylor series, zero floats).
+func DeriveLambdaQ48(weightBps, alphaDenom uint64) (uint64, error) {
+	if weightBps == 0 || alphaDenom == 0 {
+		return 0, fmt.Errorf("%w: weightBps (%d) and alphaDenom (%d) must be > 0", ErrInvalidPolicy, weightBps, alphaDenom)
+	}
+	num := new(big.Int).SetUint64(weightBps)
+	den := new(big.Int).Mul(new(big.Int).SetUint64(alphaDenom), new(big.Int).SetUint64(BasisPoints))
+	if num.Cmp(den) >= 0 {
+		return 0, fmt.Errorf("%w: weightBps/(alphaDenom*10000) must be < 1", ErrInvalidPolicy)
+	}
+
+	// Accumulate sum_{k=1..64} (q^k / k) * 2^96 where q = num / den.
+	// Since q <= 1/256 for standard policies (and bounded < 1), use enough terms
+	// until q^k * 2^96 == 0 (for q up to 0.5, 100 terms is exact to > 96 bits).
+	scale96 := new(big.Int).Lsh(big.NewInt(1), 96)
+	term := new(big.Int).Mul(scale96, num)
+	term.Quo(term, den)
+	sum := new(big.Int).Set(term)
+	kTerm := new(big.Int)
+	for k := uint64(2); k <= 256 && term.Sign() > 0; k++ {
+		term.Mul(term, num)
+		term.Quo(term, den)
+		if term.Sign() == 0 {
+			break
+		}
+		kTerm.Quo(term, new(big.Int).SetUint64(k))
+		sum.Add(sum, kTerm)
+	}
+	sum.Rsh(sum, 48) // Q96 -> Q48
+	if !sum.IsUint64() || sum.Uint64() == 0 {
+		return 0, fmt.Errorf("%w: derived LambdaQ48 out of uint64 range", ErrInvalidPolicy)
+	}
+	return sum.Uint64(), nil
+}
+
 // NichePolicy defines the economic and verification parameters for one compute niche.
 type NichePolicy struct {
-	Tier                      evalvm.TierLimits
-	WeightBps                 uint64 // Allocation share w_c in basis points (e.g. 2500 = 25%)
-	AlphaDenom                uint64 // Reserve release rate denominator (256 => alpha = 1/256)
-	RMinQ16                   int64  // SPEC-005 §2.3: minimum log-relative gain r_q16 to mint
-	RUnitQ16                  int64  // SPEC-005 §2.3: log-relative gain worth 1 standard release
-	SignificanceBatchBytes    int    // SPEC-005 §3: batch size B in bytes (default 4096)
-	SignificanceMinBatches    int    // SPEC-005 §3: minimum batch count n_b (default 32 => 128 KiB)
-	SignificanceZ             int64  // SPEC-005 §3: Z multiplier for mean - Z*se >= 0 (default 3)
-	CanarySpamMarginMicroNats int64  // Canary loss > baseline + margin triggers instant spam slash
-	MinBondNoets              uint64 // Minimum anti-spam submission bond B_min
-	ChallengeBondNoets        uint64 // Bond required to initiate a bisection fraud challenge
-	NonRevealPenaltyBps       uint64 // Bond fraction slashed if committed miner fails to reveal
+	PolicyVersion               uint32            // Canonical PolicyHash serialization version prefix (1)
+	Tier                        evalvm.TierLimits // Consensus VM resource envelope
+	WeightBps                   uint64            // Allocation share w_c in basis points (e.g. 2500 = 25%)
+	AlphaDenom                  uint64            // Reserve release rate denominator (256 => alpha = 1/256)
+	LambdaQ48                   uint64            // SPEC-005 §2.4 floor(-ln(1 - w_c/(alpha*10000))*2^48)
+	RMinQ16                     int64             // SPEC-005 §2.3: minimum log-relative gain r_q16 to mint
+	RUnitQ16                    int64             // SPEC-005 §2.3: log-relative gain worth 1 standard release
+	SignificanceBatchBytes      int               // SPEC-005 §3: batch size B in bytes (default 4096)
+	SignificanceMinBatches      int               // SPEC-005 §3: minimum batch count n_b (>= 1 required)
+	SignificanceZ               int64             // SPEC-005 §3: Z multiplier for mean - Z*se >= 0 (default 3)
+	CanarySpamMarginMicroNats   int64             // Canary loss > baseline + margin triggers instant spam slash
+	MinBondNoets                uint64            // Minimum anti-spam submission bond B_min
+	ChallengeBondNoets          uint64            // Bond required to initiate a bisection fraud challenge
+	NonRevealPenaltyBps         uint64            // Bond fraction slashed if committed miner fails to reveal
+	SlashBurnBps                uint64            // Permanently burned fraction of slashed bond (default 5000 = 50%)
+	MaxFreeEntrySlots           int               // Per-epoch cap on zero-bond adaptive micro-PoW admissions
+	FreeSlotFraudCooldownEpochs uint64            // Epochs a fraudulent free-slot miner is banned from free slots
+	PhaseDurations              PhaseDurations    // Epoch phase block counts and minimum block-time durations
+	ExamParamSetHash            ncrypto.Hash      // SPEC-004 §9 ExamOracleParams.ParamSetHash() commitment
+}
+
+// Validate enforces that every NichePolicy parameter is within safe consensus
+// bounds (including SignificanceMinBatches >= 1 and LambdaQ48 consistency).
+func (p NichePolicy) Validate() error {
+	if p.PolicyVersion != PolicyVersionV1 {
+		return fmt.Errorf("%w: unsupported PolicyVersion %d (want %d)", ErrInvalidPolicy, p.PolicyVersion, PolicyVersionV1)
+	}
+	if p.WeightBps == 0 || p.WeightBps > BasisPoints {
+		return fmt.Errorf("%w: WeightBps %d out of (0, %d]", ErrInvalidPolicy, p.WeightBps, BasisPoints)
+	}
+	if p.AlphaDenom == 0 {
+		return fmt.Errorf("%w: AlphaDenom must be > 0", ErrInvalidPolicy)
+	}
+	wantLambda, err := DeriveLambdaQ48(p.WeightBps, p.AlphaDenom)
+	if err != nil {
+		return err
+	}
+	if p.LambdaQ48 != wantLambda {
+		return fmt.Errorf("%w: LambdaQ48 %d != derived %d for WeightBps=%d AlphaDenom=%d",
+			ErrInvalidPolicy, p.LambdaQ48, wantLambda, p.WeightBps, p.AlphaDenom)
+	}
+	if p.RMinQ16 <= 0 {
+		return fmt.Errorf("%w: RMinQ16 %d must be > 0", ErrInvalidPolicy, p.RMinQ16)
+	}
+	if p.RUnitQ16 <= 0 {
+		return fmt.Errorf("%w: RUnitQ16 %d must be > 0", ErrInvalidPolicy, p.RUnitQ16)
+	}
+	if p.SignificanceBatchBytes < 1 {
+		return fmt.Errorf("%w: SignificanceBatchBytes %d must be >= 1", ErrInvalidPolicy, p.SignificanceBatchBytes)
+	}
+	if p.SignificanceMinBatches < 1 {
+		return fmt.Errorf("%w: SignificanceMinBatches %d must be >= 1", ErrInvalidPolicy, p.SignificanceMinBatches)
+	}
+	if p.SignificanceZ < 0 {
+		return fmt.Errorf("%w: SignificanceZ %d must be >= 0", ErrInvalidPolicy, p.SignificanceZ)
+	}
+	if p.NonRevealPenaltyBps > BasisPoints {
+		return fmt.Errorf("%w: NonRevealPenaltyBps %d > %d", ErrInvalidPolicy, p.NonRevealPenaltyBps, BasisPoints)
+	}
+	if p.SlashBurnBps > BasisPoints {
+		return fmt.Errorf("%w: SlashBurnBps %d > %d", ErrInvalidPolicy, p.SlashBurnBps, BasisPoints)
+	}
+	if p.MaxFreeEntrySlots < 0 {
+		return fmt.Errorf("%w: MaxFreeEntrySlots %d must be >= 0", ErrInvalidPolicy, p.MaxFreeEntrySlots)
+	}
+	if err := p.PhaseDurations.Validate(); err != nil {
+		return err
+	}
+	if p.ExamParamSetHash.IsZero() {
+		return fmt.Errorf("%w: ExamParamSetHash must be non-zero", ErrInvalidPolicy)
+	}
+	return nil
 }
 
 // DefaultEdgePolicy returns the canonical Edge niche policy aligned with SPEC-005
 // (normative target for noegesis-mainnet-1 and Phase D Edge-only public testnet).
 func DefaultEdgePolicy() NichePolicy {
 	return NichePolicy{
-		Tier:                      evalvm.TierEdge(),
-		WeightBps:                 2_500, // 25%
-		AlphaDenom:                DefaultAlphaDenom,
-		RMinQ16:                   RMinQ16,
-		RUnitQ16:                  RUnitQ16,
-		SignificanceBatchBytes:    SignificanceBatchBytes,
-		SignificanceMinBatches:    SignificanceMinBatches,
-		SignificanceZ:             SignificanceZ,
-		CanarySpamMarginMicroNats: 50_000, // 0.05 nats worse than baseline => spam
-		MinBondNoets:              BondFloorNoets,
-		ChallengeBondNoets:        50 * NoetsPerNOE,
-		NonRevealPenaltyBps:       5_000, // 50% griefing penalty
+		PolicyVersion:               PolicyVersionV1,
+		Tier:                        evalvm.TierEdge(),
+		WeightBps:                   2_500, // 25%
+		AlphaDenom:                  DefaultAlphaDenom,
+		LambdaQ48:                   LambdaQ48Edge,
+		RMinQ16:                     RMinQ16,
+		RUnitQ16:                    RUnitQ16,
+		SignificanceBatchBytes:      SignificanceBatchBytes,
+		SignificanceMinBatches:      SignificanceMinBatches,
+		SignificanceZ:               SignificanceZ,
+		CanarySpamMarginMicroNats:   50_000, // 0.05 nats worse than baseline => spam
+		MinBondNoets:                BondFloorNoets,
+		ChallengeBondNoets:          50 * NoetsPerNOE,
+		NonRevealPenaltyBps:         5_000, // 50% griefing penalty
+		SlashBurnBps:                SlashBurnBps,
+		MaxFreeEntrySlots:           MaxFreeEntrySlotsPerEpoch,
+		FreeSlotFraudCooldownEpochs: FreeSlotFraudCooldownEpochs,
+		PhaseDurations:              MainnetPhaseDurations(),
+		ExamParamSetHash:            DefaultExamOracleParams().ParamSetHash(),
 	}
+}
+
+// DefaultFlagshipPolicy returns the canonical SPEC-005 Flagship niche policy
+// (gated on Phase C SPEC-006 optimistic verification).
+func DefaultFlagshipPolicy() NichePolicy {
+	p := DefaultEdgePolicy()
+	p.Tier = evalvm.TierFlagship()
+	p.WeightBps = 4_000 // 40%
+	p.LambdaQ48 = LambdaQ48Flagship
+	return p
 }
 
 // InterimDevnetDesktopPolicy returns the v0.9 engineering transition policy used
@@ -90,18 +267,25 @@ func DefaultEdgePolicy() NichePolicy {
 // engineering pipeline testing only and MUST NEVER be used for mainnet issuance.
 func InterimDevnetDesktopPolicy() NichePolicy {
 	return NichePolicy{
-		Tier:                      evalvm.TierDesktop(),
-		WeightBps:                 3_500, // 35% Desktop niche share
-		AlphaDenom:                DefaultAlphaDenom,
-		RMinQ16:                   RMinQ16,
-		RUnitQ16:                  RUnitQ16,
-		SignificanceBatchBytes:    64, // Interim v0.9 1,536 B exam -> 24 batches
-		SignificanceMinBatches:    16,
-		SignificanceZ:             SignificanceZ,
-		CanarySpamMarginMicroNats: 150_000,
-		MinBondNoets:              BondFloorNoets,
-		ChallengeBondNoets:        50 * NoetsPerNOE,
-		NonRevealPenaltyBps:       5_000,
+		PolicyVersion:               PolicyVersionV1,
+		Tier:                        evalvm.TierDesktop(),
+		WeightBps:                   3_500, // 35% Desktop niche share
+		AlphaDenom:                  DefaultAlphaDenom,
+		LambdaQ48:                   LambdaQ48Desktop,
+		RMinQ16:                     RMinQ16,
+		RUnitQ16:                    RUnitQ16,
+		SignificanceBatchBytes:      64, // Interim v0.9 1,536 B exam -> 24 batches
+		SignificanceMinBatches:      16,
+		SignificanceZ:               SignificanceZ,
+		CanarySpamMarginMicroNats:   150_000,
+		MinBondNoets:                BondFloorNoets,
+		ChallengeBondNoets:          50 * NoetsPerNOE,
+		NonRevealPenaltyBps:         5_000,
+		SlashBurnBps:                SlashBurnBps,
+		MaxFreeEntrySlots:           MaxFreeEntrySlotsPerEpoch,
+		FreeSlotFraudCooldownEpochs: FreeSlotFraudCooldownEpochs,
+		PhaseDurations:              TestnetPhaseDurations(),
+		ExamParamSetHash:            DefaultExamOracleParams().ParamSetHash(),
 	}
 }
 
@@ -118,12 +302,13 @@ func PolicyForNetwork(networkID string) (NichePolicy, bool) {
 	}
 }
 
-// PolicyHash computes the canonical 32-byte domain-separated SHA-256 commitment
-// over every field of NichePolicy and TierLimits. Committed into StateRoot /
-// GenesisHash and verified on P2P MsgHello so parameter drift fails fast at
-// handshake rather than surfacing as a late StateRoot divergence.
+// PolicyHash computes the canonical version-prefixed 32-byte domain-separated
+// SHA-256 commitment over every field of NichePolicy, TierLimits, PhaseDurations,
+// and ExamParamSetHash. Committed into StateRoot / GenesisHash and verified on
+// P2P MsgHello so parameter drift fails fast at handshake.
 func (p NichePolicy) PolicyHash() ncrypto.Hash {
-	buf := make([]byte, 0, 128+len(p.Tier.Name))
+	buf := make([]byte, 0, 256+len(p.Tier.Name))
+	buf = binary.BigEndian.AppendUint32(buf, p.PolicyVersion)
 	buf = binary.BigEndian.AppendUint32(buf, p.Tier.TierID)
 	buf = binary.BigEndian.AppendUint32(buf, uint32(len(p.Tier.Name)))
 	buf = append(buf, []byte(p.Tier.Name)...)
@@ -132,6 +317,7 @@ func (p NichePolicy) PolicyHash() ncrypto.Hash {
 	buf = binary.BigEndian.AppendUint32(buf, p.Tier.MaxProgramOps)
 	buf = binary.BigEndian.AppendUint64(buf, p.WeightBps)
 	buf = binary.BigEndian.AppendUint64(buf, p.AlphaDenom)
+	buf = binary.BigEndian.AppendUint64(buf, p.LambdaQ48)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(p.RMinQ16))
 	buf = binary.BigEndian.AppendUint64(buf, uint64(p.RUnitQ16))
 	buf = binary.BigEndian.AppendUint32(buf, uint32(p.SignificanceBatchBytes))
@@ -141,6 +327,18 @@ func (p NichePolicy) PolicyHash() ncrypto.Hash {
 	buf = binary.BigEndian.AppendUint64(buf, p.MinBondNoets)
 	buf = binary.BigEndian.AppendUint64(buf, p.ChallengeBondNoets)
 	buf = binary.BigEndian.AppendUint64(buf, p.NonRevealPenaltyBps)
+	buf = binary.BigEndian.AppendUint64(buf, p.SlashBurnBps)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(p.MaxFreeEntrySlots))
+	buf = binary.BigEndian.AppendUint64(buf, p.FreeSlotFraudCooldownEpochs)
+	buf = binary.BigEndian.AppendUint64(buf, p.PhaseDurations.CommitBlocks)
+	buf = binary.BigEndian.AppendUint64(buf, p.PhaseDurations.FutureDelayBlocks)
+	buf = binary.BigEndian.AppendUint64(buf, p.PhaseDurations.RevealBlocks)
+	buf = binary.BigEndian.AppendUint64(buf, p.PhaseDurations.ChallengeBlocks)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.PhaseDurations.MinCommitDurationSec))
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.PhaseDurations.MinExamDurationSec))
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.PhaseDurations.MinRevealDurationSec))
+	buf = binary.BigEndian.AppendUint64(buf, uint64(p.PhaseDurations.MinChallengeDurationSec))
+	buf = append(buf, p.ExamParamSetHash[:]...)
 	return ncrypto.DomainHash(DomainNichePolicy, buf)
 }
 
@@ -172,19 +370,6 @@ func ComputeLogRelativeGainQ16(lBase, lNew int64) (int64, error) {
 	return evalvm.LnQ16(int64(ratioQ16))
 }
 
-func tierLambdaQ48(tierID uint32) (uint64, bool) {
-	switch tierID {
-	case evalvm.TierEdge().TierID:
-		return LambdaQ48Edge, true
-	case evalvm.TierDesktop().TierID:
-		return LambdaQ48Desktop, true
-	case evalvm.TierFlagship().TierID:
-		return LambdaQ48Flagship, true
-	default:
-		return 0, false
-	}
-}
-
 // mulShift48 computes floor((a * b) / 2^48) using exact 128-bit multiplication.
 func mulShift48(a, b uint64) uint64 {
 	hi, lo := bits.Mul64(a, b)
@@ -209,33 +394,39 @@ func taylor1mExpQ48(rem uint64) uint64 {
 }
 
 // ComputeEpochReward computes the exact path-independent exponential reserve
-// drawdown reward (in noets) per SPEC-005 §2.3–§2.4:
+// drawdown reward (in noets) per SPEC-005 §2.3–§2.4 strictly from the provided
+// NichePolicy (never reading package-global RMinQ16, RUnitQ16, or tier tables):
 //
-//	R(t, c) = floor(U_t * (1 - beta_c^n)),  beta_c = 1 - w_c/256,  n = r / r_unit
+//	R(t, c) = floor(U_t * (1 - beta_c^n)),  beta_c = 1 - w_c/(alpha*10000),  n = r / r_unit
 //
 // Uses Q48 fixed-point range reduction and 128-bit integer intermediates
 // (math/bits.Mul64) with zero floating-point arithmetic.
-func ComputeEpochReward(remainingReserve uint64, tierID uint32, rQ16 int64) uint64 {
-	if remainingReserve == 0 || rQ16 < RMinQ16 || RUnitQ16 <= 0 {
+func ComputeEpochReward(remainingReserve uint64, policy NichePolicy, rQ16 int64) uint64 {
+	if remainingReserve == 0 || policy.RMinQ16 <= 0 || policy.RUnitQ16 <= 0 || rQ16 < policy.RMinQ16 {
 		return 0
 	}
-	lambdaQ48, ok := tierLambdaQ48(tierID)
-	if !ok {
-		return 0
+	lambdaQ48 := policy.LambdaQ48
+	if lambdaQ48 == 0 {
+		derived, err := DeriveLambdaQ48(policy.WeightBps, policy.AlphaDenom)
+		if err != nil {
+			return 0
+		}
+		lambdaQ48 = derived
 	}
 
-	// n_q16 = floor((uint64(rQ16) << 16) / uint64(RUnitQ16))
+	// n_q16 = floor((uint64(rQ16) << 16) / uint64(policy.RUnitQ16))
 	uR := uint64(rQ16)
+	uUnit := uint64(policy.RUnitQ16)
 	nHi := uR >> 48
 	nLo := uR << 16
 	var nQ16 uint64
-	if nHi >= uint64(RUnitQ16) {
+	if nHi >= uUnit {
 		nQ16 = ^uint64(0)
 	} else {
-		nQ16, _ = bits.Div64(nHi, nLo, uint64(RUnitQ16))
+		nQ16, _ = bits.Div64(nHi, nLo, uUnit)
 	}
 
-	// x_q48 = (n_q16 * LAMBDA_q48[c]) >> 16 using 128-bit product.
+	// x_q48 = (n_q16 * lambdaQ48) >> 16 using 128-bit product.
 	xHi, xLo := bits.Mul64(nQ16, lambdaQ48)
 	var k, rem uint64
 	if xHi >= (uint64(1) << 16) {

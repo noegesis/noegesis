@@ -11,15 +11,16 @@ import (
 
 func TestMonetaryPolicyProperties(t *testing.T) {
 	policy := DefaultEdgePolicy()
+	flagship := DefaultFlagshipPolicy()
 
 	// 1. Zero / sub-threshold breakthrough => strictly zero issuance
-	if r := ComputeEpochReward(MaxSupplyNoets, policy.Tier.TierID, RMinQ16-1); r != 0 {
+	if r := ComputeEpochReward(MaxSupplyNoets, policy, RMinQ16-1); r != 0 {
 		t.Fatalf("expected 0 reward below RMinQ16, got %d", r)
 	}
-	if r := ComputeEpochReward(MaxSupplyNoets, policy.Tier.TierID, 0); r != 0 {
+	if r := ComputeEpochReward(MaxSupplyNoets, policy, 0); r != 0 {
 		t.Fatalf("expected 0 reward for r_q16=0, got %d", r)
 	}
-	if r := ComputeEpochReward(MaxSupplyNoets, policy.Tier.TierID, -100_000); r != 0 {
+	if r := ComputeEpochReward(MaxSupplyNoets, policy, -100_000); r != 0 {
 		t.Fatalf("expected 0 reward for negative r_q16, got %d", r)
 	}
 
@@ -28,18 +29,18 @@ func TestMonetaryPolicyProperties(t *testing.T) {
 	u0 := MaxSupplyNoets
 	r1 := int64(2_000)
 	r2 := int64(3_500)
-	rOnce := ComputeEpochReward(u0, policy.Tier.TierID, r1+r2)
+	rOnce := ComputeEpochReward(u0, policy, r1+r2)
 
-	rSplit1 := ComputeEpochReward(u0, policy.Tier.TierID, r1)
-	rSplit2 := ComputeEpochReward(u0-rSplit1, policy.Tier.TierID, r2)
+	rSplit1 := ComputeEpochReward(u0, policy, r1)
+	rSplit2 := ComputeEpochReward(u0-rSplit1, policy, r2)
 	if rSplit1+rSplit2 > rOnce+100 {
 		t.Fatalf("path independence violated: split(%d + %d = %d) > once(%d) + 100", rSplit1, rSplit2, rSplit1+rSplit2, rOnce)
 	}
 
 	// 3. Monotone & reserve-safe without a cap: larger breakthroughs earn strictly more
 	// while remaining strictly below remainingReserve.
-	rAtUnit := ComputeEpochReward(u0, policy.Tier.TierID, RUnitQ16)
-	rHuge := ComputeEpochReward(u0, policy.Tier.TierID, RUnitQ16*20)
+	rAtUnit := ComputeEpochReward(u0, policy, RUnitQ16)
+	rHuge := ComputeEpochReward(u0, policy, RUnitQ16*20)
 	if rHuge <= rAtUnit || rHuge >= u0 {
 		t.Fatalf("expected rAtUnit(%d) < rHuge(%d) < u0(%d)", rAtUnit, rHuge, u0)
 	}
@@ -48,7 +49,7 @@ func TestMonetaryPolicyProperties(t *testing.T) {
 	rem := MaxSupplyNoets
 	var totalMinted uint64
 	for epoch := 0; epoch < 5000; epoch++ {
-		minted := ComputeEpochReward(rem, evalvm.TierFlagship().TierID, RUnitQ16)
+		minted := ComputeEpochReward(rem, flagship, RUnitQ16)
 		if minted == 0 {
 			break
 		}

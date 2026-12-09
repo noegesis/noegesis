@@ -120,20 +120,9 @@ func TestRealCorpusThreeEpochEvolution(t *testing.T) {
 		t.Fatalf("load held-out eval corpus: %v", err)
 	}
 
-	policy := protocol.NichePolicy{
-		Tier:                      evalvm.TierDesktop(),
-		WeightBps:                 3_500, // 35% Desktop niche share
-		AlphaDenom:                protocol.DefaultAlphaDenom,
-		RMinQ16:                   protocol.RMinQ16,
-		RUnitQ16:                  protocol.RUnitQ16,
-		SignificanceBatchBytes:    64,
-		SignificanceMinBatches:    8,
-		SignificanceZ:             protocol.SignificanceZ,
-		CanarySpamMarginMicroNats: 100_000,
-		MinBondNoets:              protocol.BondFloorNoets,
-		ChallengeBondNoets:        50 * protocol.NoetsPerNOE,
-		NonRevealPenaltyBps:       5_000,
-	}
+	policy := protocol.InterimDevnetDesktopPolicy()
+	policy.SignificanceMinBatches = 8
+	policy.CanarySpamMarginMicroNats = 100_000
 
 	ledger := protocol.NewLedger()
 	seed := ncrypto.DomainHash("miner-test-seed", []byte("real-corpus-miner"))
