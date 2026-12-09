@@ -310,6 +310,32 @@ func (p *PeerNode) stopBFTTimersLocked() {
 	}
 }
 
+func encodeBlockForWAL(blk *ledger.Block) ([]byte, error) {
+	if blk == nil {
+		return nil, nil
+	}
+	wb, err := toWireBlock(blk)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(wb); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func decodeBlockFromWAL(raw []byte) (*ledger.Block, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("p2p: empty WAL block payload")
+	}
+	var wb WireBlock
+	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&wb); err != nil {
+		return nil, err
+	}
+	return fromWireBlock(&wb)
+}
+
 func (p *PeerNode) resetHeightLocked(nextH uint64) {
 	if p.bft.height == nextH {
 		return
@@ -335,14 +361,55 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 	p.bft.precommits = make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
 	p.bft.roundSenders = make(map[hrKey]map[ncrypto.Address]bool)
 
-	// Restore any crash-persisted Tendermint lock and (height, round, step, votes)
-	// for nextH from priv_validator_state WAL (CometBFT WAL replay, P0 #1).
+	// Restore any crash-persisted Tendermint lock, validValue/POL, and
+	// (height, round, step, votes) for nextH from priv_validator_state WAL
+	// (CometBFT WAL block persistence & replay, SPEC-003 §4.5.3).
 	if p.bft.signState != nil {
 		st := p.bft.signState.State()
 		if st.LockedHeight == nextH && st.LockedRound >= 0 && len(st.LockedBlockHash) == 64 {
 			if raw, err := hex.DecodeString(st.LockedBlockHash); err == nil && len(raw) == 32 {
 				p.bft.lockedRound = st.LockedRound
 				copy(p.bft.lockedBlockHash[:], raw)
+				if st.LockedBlockHex != "" {
+					if blkBytes, derr := hex.DecodeString(st.LockedBlockHex); derr == nil {
+						if blk, berr := decodeBlockFromWAL(blkBytes); berr == nil && blk.Hash() == p.bft.lockedBlockHash {
+							p.bft.lockedValue = blk
+							p.bft.blocksByHash[p.bft.lockedBlockHash] = blk
+						}
+					}
+				}
+			}
+		}
+		if st.ValidHeight == nextH && st.ValidRound >= 0 && len(st.ValidBlockHash) == 64 && st.ValidBlockHex != "" {
+			if raw, err := hex.DecodeString(st.ValidBlockHash); err == nil && len(raw) == 32 {
+				var vh ncrypto.Hash
+				copy(vh[:], raw)
+				if blkBytes, derr := hex.DecodeString(st.ValidBlockHex); derr == nil {
+					if blk, berr := decodeBlockFromWAL(blkBytes); berr == nil && blk.Hash() == vh {
+						p.bft.validValue = blk
+						p.bft.validRound = st.ValidRound
+						p.bft.blocksByHash[vh] = blk
+						if len(st.ValidPOLPrevotes) > 0 {
+							polCopy := make([]ledger.CommitVote, len(st.ValidPOLPrevotes))
+							copy(polCopy, st.ValidPOLPrevotes)
+							p.bft.validPOL = polCopy
+							polHR := hrKey{Height: nextH, Round: uint32(st.ValidRound)}
+							if p.bft.prevotes[polHR] == nil {
+								p.bft.prevotes[polHR] = make(map[ncrypto.Address]BFTVoteMsg, len(polCopy))
+							}
+							for _, cv := range polCopy {
+								p.bft.prevotes[polHR][cv.ValidatorAddr] = BFTVoteMsg{
+									Height:    nextH,
+									Round:     uint32(st.ValidRound),
+									VoteType:  ledger.VoteTypePrevote,
+									BlockHash: vh,
+									Vote:      cv,
+								}
+								p.recordRoundSenderLocked(nextH, uint32(st.ValidRound), cv.ValidatorAddr)
+							}
+						}
+					}
+				}
 			}
 		}
 		if !st.SkippedHeight && st.LastHeight == nextH && st.LastRound <= ledger.MaxBFTRound {
@@ -982,15 +1049,36 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 			if p.votePowerForHashLocked(vs, p.bft.prevotes, h, curR, prop.BlockHash) >= quorum {
 				p.bft.lockedInRound[curR] = true
 				polVotes := p.collectVotesLocked(vs, p.bft.prevotes, h, curR, prop.BlockHash)
-				if p.bft.step == StepPrevote {
+				blkWire, werr := encodeBlockForWAL(prop.Block)
+				if werr != nil {
+					return outbound, nil, nil, werr
+				}
+				updateLock := p.bft.step == StepPrevote
+				if updateLock {
 					p.bft.lockedValue = prop.Block
 					p.bft.lockedRound = int64(curR)
 					p.bft.lockedBlockHash = prop.BlockHash
-					if p.bft.signState != nil {
-						if err := p.bft.signState.PersistLock(h, p.bft.lockedRound, prop.BlockHash); err != nil {
-							return outbound, nil, nil, err
-						}
+				}
+				// Unconditionally update validValue/validRound/validPOL even if already in StepPrecommit.
+				p.bft.validValue = prop.Block
+				p.bft.validRound = int64(curR)
+				p.bft.validPOL = polVotes
+				if p.bft.signState != nil {
+					if err := p.bft.signState.PersistLockAndValid(
+						h,
+						updateLock,
+						p.bft.lockedRound,
+						p.bft.lockedBlockHash,
+						blkWire,
+						p.bft.validRound,
+						prop.BlockHash,
+						blkWire,
+						polVotes,
+					); err != nil {
+						return outbound, nil, nil, err
 					}
+				}
+				if updateLock {
 					out, err := p.castVoteLocked(vs, genesisHash, h, curR, ledger.VoteTypeCommit, prop.BlockHash)
 					if err != nil {
 						return outbound, nil, nil, err
@@ -1000,10 +1088,6 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 					}
 					p.bft.step = StepPrecommit
 				}
-				// Unconditionally update validValue/validRound/validPOL even if already in StepPrecommit.
-				p.bft.validValue = prop.Block
-				p.bft.validRound = int64(curR)
-				p.bft.validPOL = polVotes
 				progress = true
 			}
 		}

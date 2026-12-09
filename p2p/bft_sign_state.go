@@ -36,17 +36,23 @@ var (
 // ValidatorSignState is the on-disk JSON schema for crash-safe Tendermint Wire v8
 // anti-equivocation & Proof-of-Lock persistence (SPEC-003 §3.6 & §4.5.3).
 type ValidatorSignState struct {
-	GenesisHashHex       string          `json:"genesis_hash"`
-	LastHeight           uint64          `json:"last_height"`
-	LastRound            uint32          `json:"last_round"`
-	LastStep             ledger.VoteType `json:"last_step"`
-	LastBlockHash        string          `json:"last_block_hash,omitempty"`
-	LastPrevoteRound     uint32          `json:"last_prevote_round,omitempty"`
-	LastPrevoteBlockHash string          `json:"last_prevote_block_hash,omitempty"`
-	LockedHeight         uint64          `json:"locked_height,omitempty"`
-	LockedRound          int64           `json:"locked_round"`
-	LockedBlockHash      string          `json:"locked_block_hash,omitempty"`
-	SkippedHeight        bool            `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
+	GenesisHashHex       string              `json:"genesis_hash"`
+	LastHeight           uint64              `json:"last_height"`
+	LastRound            uint32              `json:"last_round"`
+	LastStep             ledger.VoteType     `json:"last_step"`
+	LastBlockHash        string              `json:"last_block_hash,omitempty"`
+	LastPrevoteRound     uint32              `json:"last_prevote_round,omitempty"`
+	LastPrevoteBlockHash string              `json:"last_prevote_block_hash,omitempty"`
+	LockedHeight         uint64              `json:"locked_height,omitempty"`
+	LockedRound          int64               `json:"locked_round"`
+	LockedBlockHash      string              `json:"locked_block_hash,omitempty"`
+	LockedBlockHex       string              `json:"locked_block_hex,omitempty"`
+	ValidHeight          uint64              `json:"valid_height,omitempty"`
+	ValidRound           int64               `json:"valid_round"`
+	ValidBlockHash       string              `json:"valid_block_hash,omitempty"`
+	ValidBlockHex        string              `json:"valid_block_hex,omitempty"`
+	ValidPOLPrevotes     []ledger.CommitVote `json:"valid_pol_prevotes,omitempty"`
+	SkippedHeight        bool                `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
 }
 
 // SignStateStore persists the validator's last signed (Height, Round, Step, BlockHash)
@@ -87,6 +93,13 @@ func OpenSignStateStore(path string, genesisHash ncrypto.Hash) (*SignStateStore,
 	if st.LockedHeight == 0 {
 		st.LockedRound = -1
 		st.LockedBlockHash = ""
+		st.LockedBlockHex = ""
+	}
+	if st.ValidHeight == 0 {
+		st.ValidRound = -1
+		st.ValidBlockHash = ""
+		st.ValidBlockHex = ""
+		st.ValidPOLPrevotes = nil
 	}
 	return &SignStateStore{
 		path:        path,
@@ -119,6 +132,7 @@ func InitSignStateStore(path string, genesisHash ncrypto.Hash, skipThroughHeight
 		GenesisHashHex: genesisHash.Hex(),
 		LastHeight:     skipThroughHeight,
 		LockedRound:    -1,
+		ValidRound:     -1,
 		SkippedHeight:  skipThroughHeight > 0,
 	}
 	if skipThroughHeight > 0 {
@@ -135,11 +149,19 @@ func InitSignStateStore(path string, genesisHash ncrypto.Hash, skipThroughHeight
 	}, nil
 }
 
-// State returns a snapshot of the persisted ValidatorSignState.
+// State returns a deep-copied snapshot of the persisted ValidatorSignState.
 func (s *SignStateStore) State() ValidatorSignState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state
+	cp := s.state
+	if len(s.state.ValidPOLPrevotes) > 0 {
+		cp.ValidPOLPrevotes = make([]ledger.CommitVote, len(s.state.ValidPOLPrevotes))
+		for i, v := range s.state.ValidPOLPrevotes {
+			v.Signature = append([]byte(nil), v.Signature...)
+			cp.ValidPOLPrevotes[i] = v
+		}
+	}
+	return cp
 }
 
 // GenesisHash returns the chain genesis hash this WAL is bound to.
@@ -211,12 +233,24 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 		LockedHeight:         cur.LockedHeight,
 		LockedRound:          cur.LockedRound,
 		LockedBlockHash:      cur.LockedBlockHash,
+		LockedBlockHex:       cur.LockedBlockHex,
+		ValidHeight:          cur.ValidHeight,
+		ValidRound:           cur.ValidRound,
+		ValidBlockHash:       cur.ValidBlockHash,
+		ValidBlockHex:        cur.ValidBlockHex,
+		ValidPOLPrevotes:     cur.ValidPOLPrevotes,
 		SkippedHeight:        false,
 	}
 	if height > cur.LastHeight {
 		next.LockedHeight = 0
 		next.LockedRound = -1
 		next.LockedBlockHash = ""
+		next.LockedBlockHex = ""
+		next.ValidHeight = 0
+		next.ValidRound = -1
+		next.ValidBlockHash = ""
+		next.ValidBlockHex = ""
+		next.ValidPOLPrevotes = nil
 		next.LastPrevoteRound = 0
 		next.LastPrevoteBlockHash = ""
 	}
@@ -238,6 +272,25 @@ func (s *SignStateStore) CheckAndPersistVote(height uint64, round uint32, step l
 // (LockedHeight, LockedRound, LockedBlockHash) so a crash-restart restores the
 // exact lock before participating in subsequent rounds at height.
 func (s *SignStateStore) PersistLock(height uint64, lockedRound int64, lockedBlockHash ncrypto.Hash) error {
+	return s.PersistLockAndValid(height, true, lockedRound, lockedBlockHash, nil, -1, ncrypto.Hash{}, nil, nil)
+}
+
+// PersistLockAndValid atomically fsyncs the validator's Tendermint Proof-of-Lock
+// (lockedValue, lockedRound) and ValidValue (validValue, validRound, validPOL)
+// including full canonical WireBlock bytes so a crash-restart after locking
+// retains the proposal block body for both direct commit and POL re-proposal
+// (CometBFT WAL block persistence, SPEC-003 §3.6 & §4.5.3).
+func (s *SignStateStore) PersistLockAndValid(
+	height uint64,
+	updateLock bool,
+	lockedRound int64,
+	lockedBlockHash ncrypto.Hash,
+	lockedBlockWire []byte,
+	validRound int64,
+	validBlockHash ncrypto.Hash,
+	validBlockWire []byte,
+	validPOL []ledger.CommitVote,
+) error {
 	if s == nil {
 		return ErrSignStateRequired
 	}
@@ -245,17 +298,45 @@ func (s *SignStateStore) PersistLock(height uint64, lockedRound int64, lockedBlo
 	defer s.mu.Unlock()
 
 	next := s.state
-	next.LockedHeight = height
-	next.LockedRound = lockedRound
-	if lockedRound >= 0 && !lockedBlockHash.IsZero() {
-		next.LockedBlockHash = hex.EncodeToString(lockedBlockHash[:])
-	} else {
-		next.LockedHeight = 0
-		next.LockedRound = -1
-		next.LockedBlockHash = ""
+	if updateLock {
+		if lockedRound >= 0 && !lockedBlockHash.IsZero() {
+			next.LockedHeight = height
+			next.LockedRound = lockedRound
+			next.LockedBlockHash = hex.EncodeToString(lockedBlockHash[:])
+			if len(lockedBlockWire) > 0 {
+				next.LockedBlockHex = hex.EncodeToString(lockedBlockWire)
+			} else {
+				next.LockedBlockHex = ""
+			}
+		} else {
+			next.LockedHeight = 0
+			next.LockedRound = -1
+			next.LockedBlockHash = ""
+			next.LockedBlockHex = ""
+		}
+	}
+	if validRound >= 0 && !validBlockHash.IsZero() {
+		next.ValidHeight = height
+		next.ValidRound = validRound
+		next.ValidBlockHash = hex.EncodeToString(validBlockHash[:])
+		if len(validBlockWire) > 0 {
+			next.ValidBlockHex = hex.EncodeToString(validBlockWire)
+		} else {
+			next.ValidBlockHex = ""
+		}
+		if len(validPOL) > 0 {
+			polCopy := make([]ledger.CommitVote, len(validPOL))
+			for i, v := range validPOL {
+				v.Signature = append([]byte(nil), v.Signature...)
+				polCopy[i] = v
+			}
+			next.ValidPOLPrevotes = polCopy
+		} else {
+			next.ValidPOLPrevotes = nil
+		}
 	}
 	if err := atomicWriteSyncJSON(s.path, next); err != nil {
-		return fmt.Errorf("p2p: fsync lock state %s: %w", s.path, err)
+		return fmt.Errorf("p2p: fsync lock/valid state %s: %w", s.path, err)
 	}
 	s.state = next
 	return nil

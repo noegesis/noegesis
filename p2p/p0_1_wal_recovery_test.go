@@ -263,3 +263,209 @@ func TestP0_1_QuorumMinorityFPlusOneRestartRecovers(t *testing.T) {
 		return true
 	}, "all 4 validators finalized height #1 after f+1 restart")
 }
+
+// TestAuditR5AllRestartAfterLockMustNotHalt verifies Round-5 Architect P0 #1:
+//   1. f+1 (2 of 4) validators lock on candidate block v at (h=1, r=0), persisting
+//      the full proposal block body (lockedValue + validValue + validPOL) to WAL,
+//      while height #1 has NOT yet committed.
+//   2. ALL 4 validators crash/restart simultaneously from disk WAL.
+//   3. The wall clock advances > 3s (+30s, beyond PBTS PRECISION+MSGDELAY=15s so
+//      v's timestamp would fail PBTS on any fresh proposal).
+//   4. After restart, the f+1 locked validators restore lockedValue, validValue,
+//      and validPOL from WAL, advance past r=0 via vote gossip, re-propose v
+//      with ValidRound=0 + POLPrevotes (bypassing PBTS), finalize height #1 with
+//      exact block v (preserving Tendermint safety & liveness), and continue to #2.
+func TestAuditR5AllRestartAfterLockMustNotHalt(t *testing.T) {
+	const t0 int64 = 1_800_000_000
+	const tAfterCrash int64 = t0 + 30 // > 3s and > PBTS PRECISION(5s)+MSGDELAY(10s)
+	dir := t.TempDir()
+	sched := ledger.DefaultTestnetSchedule()
+
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]ledger.Validator, 4)
+	walPaths := make([]string, 4)
+	for i := 0; i < 4; i++ {
+		kps[i] = p2pSecKey(t, fmt.Sprintf("r5-lock-restart-v%d", i))
+		vals[i] = ledger.Validator{Address: kps[i].Address, PubKey: kps[i].PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE}
+		walPaths[i] = filepath.Join(dir, fmt.Sprintf("val-%d-state.json", i))
+	}
+	vs, err := ledger.NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase 1: Start all 4 validators isolated (not meshed yet) so we control exact r=0 delivery.
+	nodes := make([]*PeerNode, 4)
+	idxByAddr := make(map[ncrypto.Address]int, 4)
+	for i := 0; i < 4; i++ {
+		nodes[i] = buildRestartableNode(t, fmt.Sprintf("r5-v%d-pre", i), kps[0], kps[i], vs, sched, walPaths[i], true, t0)
+		nodes[i].DisableAutoTimers = true
+		idxByAddr[kps[i].Address] = i
+	}
+
+	// Scheduled round-0 proposer builds candidate block v at timestamp t0.
+	nodes[0].chainMu.RLock()
+	prop0 := nodes[0].Chain.Validators().ProposerForRound(1, 0, nodes[0].Chain.Tip().Hash())
+	genesisHash := nodes[0].Chain.GenesisHash()
+	nodes[0].chainMu.RUnlock()
+	propIdx := idxByAddr[prop0.Address]
+
+	candBlk, err := nodes[propIdx].Chain.BuildCandidateBlockForRoundWithExam(kps[propIdx], 0, t0, nil)
+	if err != nil {
+		t.Fatalf("BuildCandidateBlockForRoundWithExam: %v", err)
+	}
+	lockedHash := candBlk.Hash()
+	pm0, err := nodes[propIdx].BuildSignedProposalMsg(0, -1, candBlk, nil)
+	if err != nil {
+		t.Fatalf("BuildSignedProposalMsg: %v", err)
+	}
+
+	// Pick 3 validators to receive Proposal(r=0) and prevote v:
+	//   - lockedIndices = 2 validators (f+1) that ALSO receive all 3 prevotes and LOCK on v at r=0!
+	//   - prevoterOnlyIdx = 3rd validator that prevotes v but crashes before locking!
+	//   - silentIdx = 4th validator that stays in StepPropose before crash!
+	lockedIdx0 := (propIdx + 1) % 4
+	lockedIdx1 := (propIdx + 2) % 4
+	prevoterOnlyIdx := propIdx
+	lockedIndices := []int{lockedIdx0, lockedIdx1}
+	prevoterIndices := []int{prevoterOnlyIdx, lockedIdx0, lockedIdx1}
+
+	prevoteMsgs := make([]BFTVoteMsg, 0, 3)
+	for _, idx := range prevoterIndices {
+		nodes[idx].processProposalMsg(nil, pm0)
+		nodes[idx].bftMu.Lock()
+		pv, ok := nodes[idx].bft.prevotes[hrKey{Height: 1, Round: 0}][kps[idx].Address]
+		nodes[idx].bftMu.Unlock()
+		if !ok || pv.BlockHash != lockedHash {
+			t.Fatalf("v%d failed to cast Prevote(v) at r=0", idx)
+		}
+		prevoteMsgs = append(prevoteMsgs, pv)
+	}
+
+	// Deliver all 3 prevotes ONLY to the f+1 = 2 locked validators so strictly 2 lock on v at r=0.
+	for _, idx := range lockedIndices {
+		for _, pv := range prevoteMsgs {
+			nodes[idx].processBFTVote(nil, MsgPrevote, pv)
+		}
+		lr, lh, vr, vh := nodes[idx].BFTLockState(1)
+		if lr != 0 || lh != lockedHash || vr != 0 || vh != lockedHash {
+			t.Fatalf("v%d expected locked & valid on v at r=0, got lr=%d lh=%s vr=%d vh=%s",
+				idx, lr, lh.Short(), vr, vh.Short())
+		}
+		st := nodes[idx].bft.signState.State()
+		if st.LockedBlockHex == "" || st.ValidBlockHex == "" || len(st.ValidPOLPrevotes) < 3 {
+			t.Fatalf("v%d WAL missing persisted block body or POL: lockedHexLen=%d validHexLen=%d pol=%d",
+				idx, len(st.LockedBlockHex), len(st.ValidBlockHex), len(st.ValidPOLPrevotes))
+		}
+	}
+	for i, n := range nodes {
+		if n.Height() != 0 {
+			t.Fatalf("v%d unexpectedly committed before crash (height=%d)", i, n.Height())
+		}
+	}
+
+	// Phase 2: Crash ALL 4 validators simultaneously!
+	for _, n := range nodes {
+		_ = n.Close()
+	}
+
+	// Phase 3: Advance clock by +30s (> 3s and > PBTS window) and restart ALL 4 from WAL!
+	restarted := make([]*PeerNode, 4)
+	nodeByAddr := make(map[ncrypto.Address]*PeerNode, 4)
+	for i := 0; i < 4; i++ {
+		restarted[i] = buildRestartableNode(t, fmt.Sprintf("r5-v%d-post", i), kps[0], kps[i], vs, sched, walPaths[i], false, tAfterCrash)
+		defer restarted[i].Close()
+		nodeByAddr[kps[i].Address] = restarted[i]
+	}
+
+	// Verify the f+1 locked validators restored full lockedValue & validValue & POL from WAL!
+	for _, idx := range lockedIndices {
+		lr, lh, vr, vh := restarted[idx].BFTLockState(1)
+		if lr != 0 || lh != lockedHash || vr != 0 || vh != lockedHash {
+			t.Fatalf("restarted v%d failed to restore full WAL block state: lr=%d lh=%s vr=%d vh=%s",
+				idx, lr, lh.Short(), vr, vh.Short())
+		}
+		restarted[idx].bftMu.Lock()
+		hasLockedBlk := restarted[idx].bft.lockedValue != nil && restarted[idx].bft.lockedValue.Hash() == lockedHash
+		hasValidBlk := restarted[idx].bft.validValue != nil && restarted[idx].bft.validValue.Hash() == lockedHash
+		polCount := len(restarted[idx].bft.validPOL)
+		restarted[idx].bftMu.Unlock()
+		if !hasLockedBlk || !hasValidBlk || polCount < 3 {
+			t.Fatalf("restarted v%d missing in-memory WAL blocks: locked=%v valid=%v pol=%d",
+				idx, hasLockedBlk, hasValidBlk, polCount)
+		}
+	}
+
+	connectFullMesh(t, restarted)
+	for _, n := range restarted {
+		n.EnsureBFTHeight(1)
+	}
+
+	// Wait for vote gossip + timeoutPrevote + timeoutPrecommit to advance the cluster to round >= 1.
+	waitExamCond(t, 6*time.Second, func() bool {
+		for _, n := range restarted {
+			if n.CurrentRoundForHeight(1) < 1 {
+				return false
+			}
+		}
+		return true
+	}, "restarted cluster advances past locked round 0 via WAL vote gossip")
+
+	// Drive proposals across rounds until height #1 finalizes. Even if a non-locked
+	// validator proposes first at r=1, the f+1 locked validators reject it and force
+	// the next round where a locked validator re-proposes v from WAL (ValidRound=0,
+	// bypassing PBTS despite the +30s clock jump).
+	for attempt := 0; attempt < 10; attempt++ {
+		if restarted[0].Height() >= 1 {
+			break
+		}
+		var r uint32
+		for _, n := range restarted {
+			if cr := n.CurrentRoundForHeight(1); cr > r {
+				r = cr
+			}
+		}
+		restarted[0].chainMu.RLock()
+		prop := restarted[0].Chain.Validators().ProposerForRound(1, r, restarted[0].Chain.Tip().Hash())
+		restarted[0].chainMu.RUnlock()
+		if b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, tAfterCrash, 1500*time.Millisecond); perr == nil && b != nil {
+			break
+		}
+	}
+
+	waitExamCond(t, 5*time.Second, func() bool {
+		for _, n := range restarted {
+			if n.Height() < 1 {
+				return false
+			}
+		}
+		return true
+	}, "all 4 validators finalized height #1 after post-lock full restart and +30s clock jump")
+
+	// Tendermint Safety check: height #1 MUST be the exact locked block v (not a conflicting block)!
+	for i, n := range restarted {
+		n.chainMu.RLock()
+		h1Hash := n.Chain.Tip().Hash()
+		n.chainMu.RUnlock()
+		if h1Hash != lockedHash {
+			t.Fatalf("SAFETY VIOLATION: v%d committed %s != locked block %s", i, h1Hash.Short(), lockedHash.Short())
+		}
+	}
+
+	// Liveness check: cluster must smoothly finalize height #2 after recovery!
+	_ = genesisHash
+	restarted[0].chainMu.RLock()
+	prop2 := restarted[0].Chain.Validators().ProposerForHeight(2, restarted[0].Chain.Tip().Hash())
+	restarted[0].chainMu.RUnlock()
+	if _, err := nodeByAddr[prop2.Address].ProposeBFTBlockOverP2P(tAfterCrash+1, 3*time.Second); err != nil {
+		t.Fatalf("post-recovery height #2 failed: %v", err)
+	}
+	waitExamCond(t, 3*time.Second, func() bool {
+		for _, n := range restarted {
+			if n.Height() < 2 {
+				return false
+			}
+		}
+		return true
+	}, "all 4 validators finalized height #2 after post-lock restart")
+}
