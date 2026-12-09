@@ -197,7 +197,7 @@ func loadCorpusOrFallback(paths []string, fallback string) []byte {
 	return out
 }
 
-const fallbackTrainText = `Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence.
+const fallbackTrainText = `Noegesis: A Peer-to-Peer Perpetually Evolving Open-Source Intelligence.
 Compression is intelligence: reducing cross-entropy loss on unseen future reality is equivalent to approximating the true world model.
 Miners train arbitrary architectures off-chain using GPUs, PyTorch, JAX, or symbolic search, and compile them into SPEC-001 pure-integer Q16.16 weights.
 Verification runs bit-identically across arm64, amd64, and riscv64 with zero floating-point drift.

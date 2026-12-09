@@ -99,7 +99,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		ChainVerified: verified,
 	}
 
-	// Cortex (BFT Validator Committee) telemetry
+	// BFT validator committee telemetry
 	vs := n.Chain.Validators()
 	bftActive := vs != nil
 	if vs == nil {
@@ -327,8 +327,8 @@ func (n *DevnetNode) handleSynapsePulse(w http.ResponseWriter, _ *http.Request) 
 // to prevent goroutine and ticker resource exhaustion.
 const DefaultMaxSSEClients int32 = 64
 
-// handleSynapseStream serves a live Server-Sent Events (SSE) stream of Neural
-// Pulses directly from this Neuron, replacing pull-based JSON-RPC polling.
+// handleSynapseStream serves a live Server-Sent Events (SSE) stream of telemetry
+// snapshots directly from this full node, replacing pull-based JSON-RPC polling.
 func (n *DevnetNode) handleSynapseStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {

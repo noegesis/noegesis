@@ -643,7 +643,7 @@
   const ROLE_GUIDES = {
     neuron: {
       zh: {
-        title: "运行节点（Node / Neuron）— OS 先验哈希 + 持久化 ML-DSA-65 钱包 + 本地 Studio",
+        title: "运行节点（Node / Neuron）— OS 先验哈希 + 持久化 ML-DSA-65 钱包 + 本地节点仪表盘",
         badge: "0 持币 · 自动识别 macOS/Linux",
         desc: "先用系统自带 shasum 校验下载二进制（绝不先运行未验证文件），再结合官网 HTTPS 镜像（noegesis.com/security.html，详见页面信任边界说明）与 GitHub OIDC 证明做第二层 ML-DSA-65 验签。首次体验建议先用 -network devnet；连接 testnet 时省略 -p2p-addr 或绑定 127.0.0.1:9090 可免去 macOS 防火墙弹窗。",
         cmd: `# 1. 下载节点与钱包二进制（自动识别平台，无需手改文件名）
@@ -663,12 +663,12 @@ chmod +x "./\${BIN}" "./\${WALLET}"
 # 4. 启动节点（本地单机体验用 -network devnet；从 https://noegesis.com 接入本地观测台需加 -cors-origin https://noegesis.com）
 "./\${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-neuron
 
-# 5. 启动后下一步：打开 Studio、查同步状态
+# 5. 启动后下一步：打开本地节点仪表盘、查同步状态
 # open http://127.0.0.1:8090/
 # curl -s http://127.0.0.1:8090/api/status`
       },
       en: {
-        title: "Run a Node (Neuron) — OS SHA-256 First + 0600 Persisted Wallet + Local Studio",
+        title: "Run a Node (Neuron) — OS SHA-256 First + 0600 Persisted Wallet + Local Node Dashboard",
         badge: "0 NOE Required · Auto-Detect OS/Arch",
         desc: "Verify SHA-256 with your OS tool BEFORE executing the binary, then run ML-DSA-65 check-update against the website HTTPS mirror at noegesis.com/security.html (review its trust-boundary matrix) and GitHub build attestations. Use -network devnet for an instant single-node sandbox, or -network testnet -peers <host:9090> for zero-premine sync.",
         cmd: `# 1. Download node + wallet binaries (auto-detects macOS/Linux & arm64/amd64)
@@ -688,7 +688,7 @@ chmod +x "./\${BIN}" "./\${WALLET}"
 # 4. Start node (add -cors-origin https://noegesis.com if connecting from https://noegesis.com/explorer.html)
 "./\${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-neuron
 
-# 5. Next steps: open Studio UI & verify sync
+# 5. Next steps: open Local Node Dashboard & verify sync
 # open http://127.0.0.1:8090/
 # curl -s http://127.0.0.1:8090/api/status`
       }

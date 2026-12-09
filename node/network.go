@@ -91,7 +91,7 @@ func CanonicalTrainCorpus() []byte {
 	return out
 }
 
-const canonicalTrainSeed = `Noegesis: A Peer-to-Peer Perpetually Evolving Superintelligence.
+const canonicalTrainSeed = `Noegesis: A Peer-to-Peer Perpetually Evolving Open-Source Intelligence.
 Compression is intelligence: minimizing cross-entropy loss on unseen future reality is equivalent to approaching the true world model P*.
 Miners train arbitrary architectures off-chain using any hardware or learning paradigm and compile them into pure-integer SPEC-001/SPEC-002 brains.
 Verification executes bit-identically across arm64, amd64, and riscv64 with zero IEEE-754 floating-point instructions.

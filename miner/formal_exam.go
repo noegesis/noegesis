@@ -32,7 +32,7 @@ type FormalTask struct {
 }
 
 // FormalExamSuite is a complete Layer 2 zero-oracle exam suite deterministically
-// derived solely from (Epoch, FutureBlockHash). Every Neuron on Earth generates
+// derived solely from (Epoch, FutureBlockHash). Every full node generates
 // the exact same suite bit-for-bit at H_exam with zero external feeds or trust.
 type FormalExamSuite struct {
 	Epoch           uint64         `json:"epoch"`
