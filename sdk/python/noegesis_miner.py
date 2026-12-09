@@ -82,6 +82,9 @@ TENSOR_FORMAT_Q4_B32 = 0x03
 VALID_TENSOR_FORMATS = (TENSOR_FORMAT_DENSE_Q16, TENSOR_FORMAT_Q8_B32, TENSOR_FORMAT_Q4_B32)
 NOE_FORMAT_VERSION = 2
 WEIGHT_CHUNK_BYTES = 4096
+MAX_BRAIN_NAME_BYTES = 1024
+MAX_PROGRAM_BYTES = 4 * 1024 * 1024
+MAX_BRAIN_TENSORS = 65536
 
 
 def compute_merkle_root(leaves: List[bytes]) -> bytes:
@@ -180,6 +183,11 @@ def encode_brain_noe(
     noe += b"NOEBRAIN"
     noe += struct.pack(">I", NOE_FORMAT_VERSION)  # format version 2
     name_b = name.encode("utf-8")
+    if len(name_b) > MAX_BRAIN_NAME_BYTES:
+        raise ValueError(f"brain name exceeds {MAX_BRAIN_NAME_BYTES} UTF-8 bytes")
+    if len(prog_bytes) == 0 or len(prog_bytes) > MAX_PROGRAM_BYTES:
+        raise ValueError(f"invalid program length {len(prog_bytes)}")
+    decode_program(prog_bytes)
     noe += struct.pack(">I", len(name_b))
     noe += name_b
     noe += struct.pack(">I", len(prog_bytes))
@@ -192,10 +200,51 @@ def encode_brain_noe(
     return bytes(noe), arch_hash_hex, weight_root_hex
 
 
+def decode_program(prog_bytes: bytes):
+    """Decodes and validates canonical SPEC-001 §3 bytecode, rejecting truncation and trailing bytes."""
+    n = len(prog_bytes)
+    po = 0
+    if po + 8 > n:
+        raise ValueError("truncated .noe program header")
+    vocab_size, reg_count = struct.unpack_from(">II", prog_bytes, po)
+    po += 8
+    if reg_count * 4 > n - po:
+        raise ValueError("truncated .noe program register dims")
+    reg_dims = list(struct.unpack_from(f">{reg_count}I", prog_bytes, po)) if reg_count else []
+    po += reg_count * 4
+    if po + 4 > n:
+        raise ValueError("truncated .noe program state count")
+    state_count, = struct.unpack_from(">I", prog_bytes, po)
+    po += 4
+    if state_count * 2 > n - po:
+        raise ValueError("truncated .noe program state regs")
+    state_regs = list(struct.unpack_from(f">{state_count}H", prog_bytes, po)) if state_count else []
+    po += state_count * 2
+    if po + 6 > n:
+        raise ValueError("truncated .noe program output_reg/inst_count")
+    output_reg, inst_count = struct.unpack_from(">HI", prog_bytes, po)
+    po += 6
+    if inst_count * 18 > n - po:
+        raise ValueError("truncated .noe program instructions")
+    instructions = []
+    for _ in range(inst_count):
+        op, dst, src_a, src_b, w_id = struct.unpack_from(">BHHHH", prog_bytes, po)
+        po += 9
+        min_q, max_q = struct.unpack_from("<ii", prog_bytes, po)
+        po += 8
+        shift, = struct.unpack_from(">B", prog_bytes, po)
+        po += 1
+        instructions.append((op, dst, src_a, src_b, w_id, min_q, max_q, shift))
+    if po != n:
+        raise ValueError(f"unexpected trailing program bytes in .noe: {n - po}")
+    return vocab_size, reg_dims, state_regs, output_reg, instructions
+
+
 def decode_brain_noe(data: bytes):
-    """Decodes a canonical v2 .noe binary into (name, prog_bytes, tensors)."""
+    """Decodes a canonical v2 .noe binary into (name, prog_bytes, tensors) per SPEC-006 §6.1.1."""
+    total = len(data)
     off = 0
-    if data[off:off + 8] != b"NOEBRAIN":
+    if total < 12 or data[off:off + 8] != b"NOEBRAIN":
         raise ValueError("invalid .noe magic header")
     off += 8
     ver, = struct.unpack_from(">I", data, off)
@@ -204,31 +253,51 @@ def decode_brain_noe(data: bytes):
         raise ValueError("v0 .noe 需要用 noegesis-import 重新编译 (legacy version 1)")
     if ver != NOE_FORMAT_VERSION:
         raise ValueError(f"unsupported .noe version {ver}")
+    if off + 4 > total:
+        raise ValueError("truncated .noe name length")
     name_len, = struct.unpack_from(">I", data, off)
     off += 4
-    name = data[off:off + name_len].decode("utf-8")
+    if name_len > MAX_BRAIN_NAME_BYTES or name_len > total - off:
+        raise ValueError(f"invalid .noe name length {name_len}")
+    try:
+        name = data[off:off + name_len].decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"invalid UTF-8 name in .noe: {exc}") from exc
     off += name_len
+    if off + 4 > total:
+        raise ValueError("truncated .noe program length")
     prog_len, = struct.unpack_from(">I", data, off)
     off += 4
+    if prog_len == 0 or prog_len > MAX_PROGRAM_BYTES or prog_len > total - off:
+        raise ValueError(f"invalid .noe program length {prog_len}")
     prog_bytes = data[off:off + prog_len]
     off += prog_len
+    decode_program(prog_bytes)
+    if off + 4 > total:
+        raise ValueError("truncated .noe tensor count")
     num_tensors, = struct.unpack_from(">I", data, off)
     off += 4
     if num_tensors == 0:
         raise ValueError("brain must contain at least 1 tensor")
+    if num_tensors > MAX_BRAIN_TENSORS or num_tensors * 13 > total - off:
+        raise ValueError(f"invalid .noe tensor count {num_tensors}")
     tensors = []
     for i in range(num_tensors):
+        if off + 13 > total:
+            raise ValueError(f"tensor {i} header truncated")
         rows, cols, fmt, val_len = struct.unpack_from(">IIBI", data, off)
         off += 13
         if fmt not in VALID_TENSOR_FORMATS:
             raise ValueError(f"tensor {i} has invalid format 0x{fmt:02x}")
-        if val_len == 0 or val_len != rows * cols:
+        if rows == 0 or cols == 0 or val_len == 0 or val_len != rows * cols:
             raise ValueError(f"tensor {i} shape mismatch or empty")
+        if val_len * 4 > total - off:
+            raise ValueError(f"tensor {i} payload truncated")
         vals = list(struct.unpack_from(f"<{val_len}i", data, off))
         off += val_len * 4
         tensors.append((rows, cols, vals, fmt))
-    if off != len(data):
-        raise ValueError(f"unexpected trailing bytes in .noe: {len(data) - off}")
+    if off != total:
+        raise ValueError(f"unexpected trailing bytes in .noe: {total - off}")
     return name, prog_bytes, tensors
 
 

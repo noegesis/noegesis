@@ -317,7 +317,7 @@ All `.noe` brain binaries MUST conform to the canonical v2 byte layout (legacy v
 Magic       : 8 bytes   = ASCII "NOEBRAIN"
 Version     : be32      = 2 (version 1 rejected; any version != 2 rejected)
 NameLen     : be32      (<= 1024)
-Name        : [NameLen]byte (UTF-8)
+Name        : [NameLen]byte (valid UTF-8; invalid UTF-8 byte sequences MUST be rejected)
 ProgLen     : be32      (1 <= ProgLen <= MaxProgramBytes = 4 MiB)
 Program     : [ProgLen]byte (canonical SPEC-001 §3 bytecode; zero trailing bytes permitted)
 NumTensors  : be32      (1 <= NumTensors <= MaxBrainTensors = 65536; 0 rejected)
@@ -330,7 +330,7 @@ For i = 0 .. NumTensors - 1:
 EOF         : EXACT END OF STREAM — trailing bytes MUST be rejected by all decoders
 ```
 
-Cross-language Go, Python, and JavaScript decoders MUST enforce identical rejection on: (a) bad magic or `version != 2`, (b) `NumTensors == 0`, (c) invalid `Format`, (d) `ValLen == 0 || ValLen != Rows * Cols`, (e) trailing bytes inside `Program`, and (f) trailing bytes after the last tensor. Normative golden vectors (including per-chunk leaf hashes and canonical `.noe` v2 bytes SHA-256) live in [`evalvm/testdata/weight_root_v2_golden_vectors.json`](../evalvm/testdata/weight_root_v2_golden_vectors.json).
+Cross-language Go, Python, and JavaScript decoders MUST enforce identical rejection on: (a) bad magic or `version != 2`, (b) `NameLen > 1024` or invalid UTF-8 `Name`, (c) `ProgLen == 0 || ProgLen > MaxProgramBytes` or truncated/trailing bytes inside `Program`, (d) `NumTensors == 0 || NumTensors > MaxBrainTensors`, (e) invalid `Format`, (f) `ValLen == 0 || ValLen != Rows * Cols` (without `uint32` overflow), and (g) trailing bytes after the last tensor. Normative golden vectors (including per-chunk leaf hashes and canonical `.noe` v2 bytes SHA-256) live in [`evalvm/testdata/weight_root_v2_golden_vectors.json`](../evalvm/testdata/weight_root_v2_golden_vectors.json).
 
 `WeightRootV2` changes every commitment hash, and it also changes the SPEC-005 Epoch 0
 baseline hashing. **It must land before any public genesis.**

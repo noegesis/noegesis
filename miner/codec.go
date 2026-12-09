@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"unicode/utf8"
 
 	"github.com/noegesis/noegesis/evalvm"
 )
@@ -19,6 +20,7 @@ var (
 
 const (
 	brainFormatVersion        uint32 = 2                      // V2: adds explicit 1-byte TensorFormat per tensor (SPEC-006 §6.1 WeightRootV2)
+	MaxBrainNameBytes                = 1024                   // SPEC-006 §6.1.1: NameLen <= 1024 valid UTF-8 bytes
 	MaxBrainFileBytes                = 64 * 1024 * 1024       // 64 MiB hard cap for untrusted P2P/HTTP payloads
 	MaxFlagshipBrainFileBytes int64  = 2 * 1024 * 1024 * 1024 // 2 GiB cap for local flagship SPEC-002 models
 	MaxProgramBytes                  = 4 * 1024 * 1024        // 4 MiB max bytecode size
@@ -44,6 +46,12 @@ func WriteBrain(w io.Writer, b *evalvm.Brain) error {
 		return err
 	}
 	nameBytes := []byte(b.Name)
+	if len(nameBytes) > MaxBrainNameBytes {
+		return fmt.Errorf("%w: name length %d exceeds max %d", ErrBadBrainBin, len(nameBytes), MaxBrainNameBytes)
+	}
+	if !utf8.Valid(nameBytes) {
+		return fmt.Errorf("%w: invalid UTF-8 name", ErrBadBrainBin)
+	}
 	if err := writeU32(uint32(len(nameBytes))); err != nil {
 		return err
 	}
@@ -165,12 +173,15 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 	}
 
 	nameLen, err := readU32()
-	if err != nil || nameLen > 1024 || int64(nameLen) > rem {
+	if err != nil || nameLen > MaxBrainNameBytes || int64(nameLen) > rem {
 		return nil, fmt.Errorf("%w: invalid name len", ErrBadBrainBin)
 	}
 	nameBytes := make([]byte, nameLen)
 	if err := readFull(nameBytes); err != nil {
 		return nil, fmt.Errorf("%w: truncated name", ErrBadBrainBin)
+	}
+	if !utf8.Valid(nameBytes) {
+		return nil, fmt.Errorf("%w: invalid UTF-8 name", ErrBadBrainBin)
 	}
 
 	progLen, err := readU32()

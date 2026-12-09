@@ -74,12 +74,17 @@
     return level[0];
   }
 
+  const MAX_BRAIN_NAME_BYTES = 1024;
+  const MAX_PROGRAM_BYTES = 4 * 1024 * 1024;
+  const MAX_BRAIN_TENSORS = 65536;
+
   function decodeBrainNOE(arrayBuffer) {
     const bytes = new Uint8Array(arrayBuffer);
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let off = 0;
 
-    const magic = new TextDecoder().decode(bytes.subarray(0, 8));
+    if (bytes.length < 12) throw new Error("Truncated .noe header");
+    const magic = new TextDecoder("ascii").decode(bytes.subarray(0, 8));
     if (magic !== "NOEBRAIN") throw new Error("Invalid .noe magic");
     off += 8;
 
@@ -87,33 +92,44 @@
     if (version === 1) throw new Error("v0 .noe 需要用 noegesis-import 重新编译 (legacy version 1)");
     if (version !== 2) throw new Error("Unsupported .noe version " + version);
 
+    if (off + 4 > bytes.length) throw new Error("Truncated .noe name length");
     const nameLen = dv.getUint32(off, false); off += 4;
-    const name = new TextDecoder().decode(bytes.subarray(off, off + nameLen));
+    if (nameLen > MAX_BRAIN_NAME_BYTES || nameLen > bytes.length - off) {
+      throw new Error("Invalid .noe name length " + nameLen);
+    }
+    const name = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(off, off + nameLen));
     off += nameLen;
 
+    if (off + 4 > bytes.length) throw new Error("Truncated .noe program length");
     const progLen = dv.getUint32(off, false); off += 4;
-    if (progLen === 0 || off + progLen > bytes.length) {
+    if (progLen === 0 || progLen > MAX_PROGRAM_BYTES || progLen > bytes.length - off) {
       throw new Error("Invalid .noe program length " + progLen);
     }
     const progBytes = bytes.slice(off, off + progLen);
     off += progLen;
 
-    // Decode SPEC-001 Program bytecode
+    // Decode SPEC-001 Program bytecode (strict SPEC-006 §6.1.1 bounds + zero trailing bytes)
     const pdv = new DataView(progBytes.buffer, progBytes.byteOffset, progBytes.byteLength);
     let po = 0;
+    if (po + 8 > progBytes.length) throw new Error("Truncated .noe program header");
     const vocabSize = pdv.getUint32(po, false); po += 4;
     const regCount = pdv.getUint32(po, false); po += 4;
+    if (regCount * 4 > progBytes.length - po) throw new Error("Truncated .noe program register dims");
     const regDims = [];
     for (let i = 0; i < regCount; i++) {
       regDims.push(pdv.getUint32(po, false)); po += 4;
     }
+    if (po + 4 > progBytes.length) throw new Error("Truncated .noe program state count");
     const stateCount = pdv.getUint32(po, false); po += 4;
+    if (stateCount * 2 > progBytes.length - po) throw new Error("Truncated .noe program state regs");
     const stateRegs = [];
     for (let i = 0; i < stateCount; i++) {
       stateRegs.push(pdv.getUint16(po, false)); po += 2;
     }
+    if (po + 6 > progBytes.length) throw new Error("Truncated .noe program output_reg/inst_count");
     const outputReg = pdv.getUint16(po, false); po += 2;
     const instCount = pdv.getUint32(po, false); po += 4;
+    if (instCount * 18 > progBytes.length - po) throw new Error("Truncated .noe program instructions");
     const instructions = [];
     for (let i = 0; i < instCount; i++) {
       const op = pdv.getUint8(po); po += 1;
@@ -131,13 +147,18 @@
     }
 
     // Decode V2 WeightTensors (with explicit 1-byte SPEC-006 §6.1 TensorFormat)
+    if (off + 4 > bytes.length) throw new Error("Truncated .noe tensor count");
     const numTensors = dv.getUint32(off, false); off += 4;
     if (numTensors === 0) {
       throw new Error("Brain must contain at least 1 tensor");
     }
+    if (numTensors > MAX_BRAIN_TENSORS || numTensors * 13 > bytes.length - off) {
+      throw new Error("Invalid .noe tensor count " + numTensors);
+    }
     const tensors = [];
     let totalWeightBytes = 0;
     for (let i = 0; i < numTensors; i++) {
+      if (off + 13 > bytes.length) throw new Error("Tensor " + i + " header truncated");
       const rows = dv.getUint32(off, false); off += 4;
       const cols = dv.getUint32(off, false); off += 4;
       const format = dv.getUint8(off); off += 1;
@@ -145,10 +166,10 @@
         throw new Error("Tensor " + i + " has invalid format " + format);
       }
       const valLen = dv.getUint32(off, false); off += 4;
-      if (valLen === 0 || valLen !== rows * cols) {
+      if (rows === 0 || cols === 0 || valLen === 0 || BigInt(rows) * BigInt(cols) !== BigInt(valLen)) {
         throw new Error("Tensor " + i + " shape mismatch or empty");
       }
-      if (off + valLen * 4 > bytes.length) {
+      if (valLen * 4 > bytes.length - off) {
         throw new Error("Tensor " + i + " payload truncated");
       }
       const values = new Int32Array(valLen);
