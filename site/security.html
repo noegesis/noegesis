@@ -106,11 +106,14 @@ curl -fSLO "${BASE}/${BIN}"
 curl -fSLO "${BASE}/SHA256SUMS.txt"
 curl -fSLO "${BASE}/release-manifest-${VER}.json"
 
-# 2. 第一层校验（运行前！使用系统自带工具校验 SHA-256；CI 发布件建议同时运行 gh attestation verify）
+# 2. 第一层校验（运行前！使用系统自带工具校验 SHA-256；v0.9.1+ CI 发布件同时运行 gh attestation verify）
+#    注：已归档的 v0.9.0 及更早版本为手工上传（早于 release.yml），不存在 GitHub 来源证明（gh attestation verify 会返回 404）。
+#    自 v0.9.1 起禁止手工上传二进制，全部由 tag 触发 .github/workflows/release.yml 构建并签发来源证明。
 # macOS:
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 # Linux:
 # sha256sum -c --ignore-missing SHA256SUMS.txt
+# 仅适用于 v0.9.1+ CI 发布件（v0.9.0 无来源证明）：
 # gh attestation verify "./${BIN}" --owner noegesis
 
 # 3. 核对官网 HTTPS 镜像的 Bech32m 签发者指纹后，再执行第二层 ML-DSA-65 抗量子清单验签
