@@ -409,7 +409,7 @@ For each document `i` in the pool with weight `w_i = uint64(len(Content_i))` (`M
 Because `ln(2^64 / u_i) = ln(2) * (64 - log2(u_i))` and `ln(2) > 0` is a common positive constant across all documents, ordering by `E_i / w_i` with base-2 exponential keys `E_i = 64 - log2(u_i)` yields the exact same weighted Efraimidis–Spirakis distribution without multiplying by `ln(2)`. We compute `E_i` in unsigned **Q62** fixed point using Turner (2010) bit-by-bit squaring (*"A fast binary logarithm algorithm"*, IEEE Signal Processing Magazine, 27(5), 2010), compare keys without division via **128-bit cross-multiplication**, and tie-break using `h_i = SHA256(Seed_t || ContentHash_i)` so tie order cannot be pre-ground before `Seed_t` is revealed.
 
 ```go
-// 1. Uniform non-zero 63-bit odd draw u_i in [1, 2^64 - 1] and ungrindable tie-break hash h_i:
+// 1. Uniform non-zero 63-bit odd draw u_i in [1, 2^64 - 1] and seed-bound tie-break hash h_i:
 h_i := sha256.Sum256(append(Seed_t[:], ContentHash_i[:]...))
 u_i := binary.BigEndian.Uint64(h_i[0:8]) | 1
 
@@ -449,13 +449,16 @@ pHiB += eHiB * wA
 1. **Exact 128-bit range bounds**:
    - `u_i >= 1` guarantees `lz ∈ [0, 63]` and `m ∈ [2^63, 2^64 - 1]`. Every squaring `bits.Mul64(m, m)` stays strictly within `[2^126, 2^128 - 2^65 + 1]`, so neither `hi` nor `(hi << 1) | (lo >> 63)` can overflow.
    - `E_i` in Q62 satisfies `1 <= (eHi*2^64 + eLo) <= 64 * 2^62 = 2^68`, so `eHi ∈ [0, 16]`.
-   - Cross-multiplying by `w ∈ [MinDocBytes, MaxDocBytes] = [1024, 65536]` yields products `<= 2^68 * 2^16 = 2^84`, leaving 44 bits of headroom below `2^128` (and remaining overflow-free for any `w < 2^59`).
+   - Cross-multiplying by `w ∈ [MinDocBytes, MaxDocBytes]` with `MaxDocBytes < 2^60` (enforced by `ExamOracleParams.Validate()` via `MaxExamDocBytesBound = 2^60 - 1` and by `RankWeightedDocs`/`SelectWeightedDocs`) keeps `pHi + eHi * w <= 16 * w < 2^64`, guaranteeing exact overflow-free 128-bit comparison for every valid parameter set (and leaving 44 bits of headroom at the default `MaxDocBytes = 65536`).
 2. **Explicit quantization bounds (honest precision statement)**:
    - Setting the LSB (`u_i | 1`) uses 63 random bits from `h_i[0:8]` to guarantee `u_i > 0` without rejection loops.
    - `fracQ62` quantizes `log2(M)` to 62 fractional bits (truncation error at most `2^-62 ≈ 2.2 × 10^-19` per key, and zero division truncation because comparison uses exact cross-multiplication).
-3. **Ungrindable tie-breaking**:
-   - If two documents produce identical 128-bit cross-products, ordering breaks on `h_i = SHA256(Seed_t || ContentHash_i)` ascending rather than raw `ContentHash_i`, preventing pre-beacon ContentHash grinding.
-4. **1,000,000-Document Chi-Squared Weight Test**:
-   - Verified in `protocol/exam_oracle_params_test.go` (`TestSpec004AppendixAChiSquaredMillionDocs`): 1,000,000 documents partitioned into 250,000 independent 4-class pools (`1 KiB`, `4 KiB`, `16 KiB`, `64 KiB`) achieve Pearson $\chi^2 = 1.4000$ ($\text{df}=3$, well below the $\alpha = 0.001$ critical value `16.266`).
+3. **Seed-bound tie-breaking (honest residual-bias statement)**:
+   - If two documents produce identical 128-bit cross-products, ordering breaks on `h_i = SHA256(Seed_t || ContentHash_i)` ascending rather than raw `ContentHash_i`, preventing pre-beacon `ContentHash` grinding before `Seed_t` is revealed.
+   - **Residual bias**: Because `Seed_t` comes from the validator commit-reveal beacon (§4.5), the last beacon revealer still retains a **1-bit withholding bias** (choose between revealing or withholding to flip `Seed_t`, at the cost of `BeaconSlashNoets` slashing; `k` colluding final revealers get `2^k` choices at `k` slashes). Removing that residual 1-bit bias requires a future VDF or threshold beacon.
+4. **Statistical Validation (First-Draw Marginal + Multi-Select Without-Replacement Distribution)**:
+   - Implemented as pure library functions in `protocol/exam_sampling.go` (`NegLog2Q62`, `CompareWeightedKeys`, `RankWeightedDocs`, `SelectWeightedDocs`; **not wired into ledger consensus** while Phase B remains frozen) and verified in `protocol/exam_oracle_params_test.go`:
+   - *First-draw marginal check* (`TestSpec004AppendixAChiSquaredMillionDocs`): 250,000 independent 4-class pools (`1 KiB`, `4 KiB`, `16 KiB`, `64 KiB`, 1,000,000 draws evaluated) verify first-draw marginal class probabilities (`df = 3`). Because a single-draw marginal test only checks the top-1 draw, it is paired with the full without-replacement test below.
+   - *Multi-select without-replacement permutation check* (`TestSpec004AppendixAMultiSelectWithoutReplacementDistribution`): 120,000 independent runs of `SelectWeightedDocs(seed, pool, 4)` over a 4-document pool (`[1024, 2048, 4096, 8192]` B) test Pearson $\chi^2$ against exact Plackett–Luce without-replacement probabilities across all `4! = 24` complete ordered permutations (`df = 23`, measured `32.3797 < 49.728`) and all `12` ordered `k = 2` prefix pairs (`df = 11`, measured `17.1578 < 31.264`).
 
 > **Phase Gate**: Phase B ledger implementation (`TxExamData`, `TxBeaconCommit`, `TxBeaconReveal`, `DeriveExam`) remains frozen until Phase A acceptance closes.
