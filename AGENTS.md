@@ -43,12 +43,37 @@ These apply to `ledger/`, `protocol/`, `evalvm/`, `p2p/bft_*`, and any code reac
    - State-changing `POST` endpoints must not send wildcard CORS headers, and must
      reject any `Content-Type` other than `application/json`.
 
+### Documented non-ledger exemptions (`p2p/bft_*`)
+
+Pure consensus packages (`ledger/`, `protocol/`, `evalvm/`, `crypto/`, `storage/`) have
+**zero** exemptions from Invariants #1–#4. Two non-ledger BFT networking/signer files
+under `p2p/` carry narrow, architect-approved exemptions (`SPEC-003 §4.5.1 #6`) enforced
+by `ledger/invariants_test.go`:
+
+- `p2p/bft_sign_state.go`: allows `os` and `path/filepath` strictly to `fsync` the
+  validator's local double-sign protection WAL (`priv_validator_state.json`, Tendermint
+  local signer state — never part of `applyBlock` or state-root transitions).
+- `p2p/bft_consensus.go`: allows `encoding/gob` for P2P wire framing, `time.*` strictly
+  scoped by exact `package+receiver+funcName` to CometBFT PBTS proposal-timeliness
+  checks (`ValidRound == -1`), Tendermint Algorithm 1 round timeouts, and vote-gossip
+  interval ticks, plus one background `go` loop (`startBFTVoteGossipLoop`). None of
+  these paths are reachable from `applyBlock` or `applyTx`.
+
 ## 3. Process
+
+This section is the **single authoritative source** for repository PR and workflow rules
+(`docs/ARCHITECTURE-DIRECTION.md §7` links here). See [`CONTRIBUTING.md`](CONTRIBUTING.md)
+for exact local commands and [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)
+for the required PR checklist.
 
 - **One PR, one concern.** The PR description must say which invariant-relevant code
   changed and which row of the status table (§5 of the direction doc) moved.
-- **Spec first.** Do not add a transaction type, change the wire protocol, or change exam
-  or reward rules without first updating the relevant `spec/SPEC-00x` file.
+- **Spec first (no retroactive approval by default).** Do not add a transaction type,
+  change the wire protocol, or change exam or reward rules without first updating the
+  relevant `spec/SPEC-00x` file. Retroactive spec approval after code lands is
+  **prohibited**; in an extraordinary security emergency, the architect must record
+  explicit written approval in the PR description and status-table evidence column, and
+  the spec must be brought into sync in the immediately following PR.
 - **Adversarial tests required.** Changes to `ledger/`, `protocol/`, `evalvm/`, or
   `p2p/bft_*` need at least one test written from the attacker's side (a malicious
   proposer, miner, or challenger), not only happy-path tests.
@@ -60,7 +85,18 @@ These apply to `ledger/`, `protocol/`, `evalvm/`, `p2p/bft_*`, and any code reac
 Credibility is a core asset of this project.
 
 - Every capability claimed in `README.md`, `WHITEPAPER.md`, or `spec/` must have a row in
-  the status table. Allowed statuses: `implemented+tested` / `partial` / `stub` / `design-only`.
+  the status table (`docs/ARCHITECTURE-DIRECTION.md §5`). **Only 4 canonical status
+  values are allowed** (enforced in CI by `TestStatusTableAllowedValues`):
+
+  | English | 中文 | Meaning |
+  |---|---|---|
+  | `implemented+tested` | `已实现+有测试` | Implemented and verified by unit + adversarial tests (architect acceptance required to promote) |
+  | `partial` | `部分` | Partially implemented or has open known gaps (qualifiers go in the evidence column) |
+  | `stub` | `桩` | Placeholder / local stub only (e.g., local DAS self-check, on-chain bisection stub) |
+  | `design-only` | `仅设计` | Specified or planned only; not yet implemented (or rejected pending rework — noted in evidence) |
+
+  Status-column promotions are decided by architect acceptance; implementation PRs update
+  the **evidence column** only.
 - Do not describe a stub as implemented. Do not use absolute wording ("100%",
   "physically impossible", "uncheatable") without a formal argument.
 - **Version numbers stay at `0.x`** until the mainnet gate in the direction doc is met.

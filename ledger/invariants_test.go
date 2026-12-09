@@ -1439,3 +1439,94 @@ func (p *PeerNode) isProposalTimestampTimely(ts int64) bool { return ts <= time.
 			helpersCount, helperViolations)
 	}
 }
+
+// allowedStatusTableValues defines the ONLY 4 canonical status labels permitted
+// in docs/ARCHITECTURE-DIRECTION.md §5 (AGENTS.md §4, both English and Chinese).
+var allowedStatusTableValues = map[string]bool{
+	"implemented+tested": true,
+	"partial":            true,
+	"stub":               true,
+	"design-only":        true,
+	"已实现+有测试":            true,
+	"部分":                 true,
+	"桩":                  true,
+	"仅设计":                true,
+}
+
+func validateStatusTableMarkdown(md string) (int, []string) {
+	lines := strings.Split(md, "\n")
+	inSec5 := false
+	inTable := false
+	rows := 0
+	var violations []string
+	for idx, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "## 5.") {
+			inSec5 = true
+			continue
+		}
+		if inSec5 && strings.HasPrefix(line, "## ") {
+			break
+		}
+		if !inSec5 {
+			continue
+		}
+		if !strings.HasPrefix(line, "|") {
+			if inTable && line == "---" {
+				break
+			}
+			continue
+		}
+		cols := strings.Split(strings.Trim(line, "|"), "|")
+		if len(cols) < 3 {
+			continue
+		}
+		c0 := strings.TrimSpace(cols[0])
+		c1 := strings.TrimSpace(cols[1])
+		if c0 == "能力" || strings.HasPrefix(c0, "---") {
+			inTable = true
+			continue
+		}
+		if !inTable {
+			continue
+		}
+		rows++
+		if !allowedStatusTableValues[c1] {
+			violations = append(violations, fmt.Sprintf("line %d (%s): illegal status %q (allowed: implemented+tested/已实现+有测试, partial/部分, stub/桩, design-only/仅设计)", idx+1, c0, c1))
+		}
+	}
+	return rows, violations
+}
+
+// TestStatusTableAllowedValues enforces AGENTS.md §4 in CI: every row of
+// docs/ARCHITECTURE-DIRECTION.md §5 MUST use strictly one of the 4 canonical
+// status values (English or Chinese), rejecting ad-hoc labels like "已实现",
+// "未实现", "驳回待修", or "桩（规范已出）".
+func TestStatusTableAllowedValues(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "docs", "ARCHITECTURE-DIRECTION.md"))
+	if err != nil {
+		t.Fatalf("read docs/ARCHITECTURE-DIRECTION.md: %v", err)
+	}
+	rows, violations := validateStatusTableMarkdown(string(raw))
+	if rows < 15 {
+		t.Fatalf("expected >= 15 rows in docs/ARCHITECTURE-DIRECTION.md §5 status table, parsed %d", rows)
+	}
+	for _, v := range violations {
+		t.Errorf("STATUS TABLE VIOLATION: %s", v)
+	}
+
+	// Adversarial self-test: ensure illegal non-4-value statuses are rejected!
+	illegalDoc := `## 5. 实现状态表
+| 能力 | 状态 | 证据 / 备注 |
+|---|---|---|
+| A | 已实现 | missing tests |
+| B | 未实现 | should be design-only |
+| C | 驳回待修 | qualifier belongs in evidence |
+| D | 桩（规范已出） | qualifier belongs in evidence |
+| E | implemented | missing +tested |
+`
+	badRows, badViolations := validateStatusTableMarkdown(illegalDoc)
+	if badRows != 5 || len(badViolations) != 5 {
+		t.Fatalf("adversarial status-table check expected 5/5 rejections, got rows=%d violations=%v", badRows, badViolations)
+	}
+}
