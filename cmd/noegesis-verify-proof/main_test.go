@@ -184,9 +184,10 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 			Votes:     stepVotes,
 		}
 		staticSteps = append(staticSteps, valSetChainStepJSON{
-			Height:    h,
-			HeaderHex: hex.EncodeToString(bh.Encode()),
-			QC:        stepQC,
+			Height:     h,
+			HeaderHex:  hex.EncodeToString(bh.Encode()),
+			QC:         stepQC,
+			Validators: spec.GenesisCommittee,
 		})
 		switch h {
 		case 2:
@@ -482,6 +483,18 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		{5, nil, []*ncrypto.KeyPair{valKPs[0], valKPs[3]}, true, false},
 	}
 
+	vsToEntries := func(vs *ledger.ValidatorSet) []node.ValidatorPubEntry {
+		out := make([]node.ValidatorPubEntry, 0, len(vs.Validators))
+		for _, v := range vs.Validators {
+			out = append(out, node.ValidatorPubEntry{
+				Address:     v.Address.String(),
+				PubKeyHex:   hex.EncodeToString(v.PubKey),
+				VotingPower: v.VotingPower,
+			})
+		}
+		return out
+	}
+
 	stakedVal3 := false
 	for _, bs := range blockSpecs {
 		prop := curVS.ProposerForRound(bs.height, 0, prevHash)
@@ -492,6 +505,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 			TimestampUnix:      1700000000 + int64(bs.height*10),
 			TxRoot:             ledger.ComputeTxRoot(bs.txs),
 			TxCount:            uint32(len(bs.txs)),
+			EvidenceHash:       ledger.ComputeEvidenceRoot(nil),
 			ValidatorsHash:     curVS.Hash(),
 			NextValidatorsHash: nextVS.Hash(),
 			Proposer:           prop.Address,
@@ -501,15 +515,12 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 			hdr.BaselineWeightRoot = brain.WeightRoot()
 		}
 		step := valSetChainStepJSON{
-			Height:    bs.height,
-			HeaderHex: hex.EncodeToString(hdr.Encode()),
-			QC:        signQC(hdr, bs.signers),
+			Height:     bs.height,
+			HeaderHex:  hex.EncodeToString(hdr.Encode()),
+			QC:         signQC(hdr, bs.signers),
+			Validators: vsToEntries(curVS),
 		}
 		if bs.hasStake {
-			step.ValidatorChangeTxs = []txInclusionJSON{{
-				TxBase64: encodeTxB64(stakeTx),
-				TxProof:  mkProofJSON(bs.txs, 0),
-			}}
 			stakedVal3 = true
 		}
 		steps = append(steps, step)
@@ -606,15 +617,18 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		t.Fatalf("expected dynamic validator QC without chain proof to fail against V_0")
 	}
 
-	// Adversarial 2: Omit TxValidatorStake from step 2 -> h=4 QC fails -> MUST FAIL.
+	// Adversarial 2: Tamper V_4 (supply stale V_0 instead of committed NextValidatorsHash V_4) -> MUST FAIL.
 	noStakeSteps := append([]valSetChainStepJSON(nil), steps...)
-	noStakeSteps[1].ValidatorChangeTxs = nil
+	noStakeSteps[3].Validators = vsToEntries(bootstrapVS)
 	noStakePF := pf
 	noStakePF.ValidatorSetChainProof = noStakeSteps
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{writePF("no_stake.json", noStakePF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
-		t.Fatalf("expected omitted TxValidatorStake transition to fail verification")
+		t.Fatalf("expected tampered V_4 validator set to fail CometBFT sequential verification")
+	}
+	if !strings.Contains(errBuf.String(), "NextValidatorsHash") {
+		t.Fatalf("expected NextValidatorsHash mismatch error, got: %s", errBuf.String())
 	}
 
 	// Adversarial 3: Forged PrevHash link at step 4 -> MUST FAIL.
@@ -748,28 +762,28 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 		return path
 	}
 
-	// Build a 4-block dynamic chain where val3 stakes 400 NOE at h=1 (active at h=3),
-	// and unstakes all 400 NOE at h=2 (exits at h=4 -> hdr3.NextValidatorsHash == V_0!).
-	stakeTx, err := ledger.NewValidatorStakeTx(valKPs[3], 400*protocol.NoetsPerNOE, 1000, 0)
-	if err != nil {
-		t.Fatal(err)
+	// Verify CometBFT ValidatorsHash semantics (Round-6 P1 #6):
+	//  - Changing ProposerPriority MUST NOT change ValidatorSet.Hash()
+	//  - Changing VotingPower or PubKey MUST change ValidatorSet.Hash()
+	vsPrioritized := bootstrapVS.CopyIncrementProposerPriority(3)
+	if vsPrioritized.Hash() != bootstrapVS.Hash() {
+		t.Fatalf("ValidatorsHash must exclude ProposerPriority: got %s != %s", vsPrioritized.Hash().Short(), bootstrapVS.Hash().Short())
 	}
-	unstakeTx, err := ledger.NewValidatorUnstakeTx(valKPs[3], 400*protocol.NoetsPerNOE, 1000, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Extra dummy transfer txs in block 1 so block 1 has 5 txs (triggering odd-promotion
-	// RFC 6962 index equivalence on leaf 4 if LeafCount were untrusted!).
-	padTxs := make([]*ledger.Tx, 4)
-	for i := range padTxs {
-		tx, err := ledger.NewTransferTx(valKPs[0], valKPs[1].Address, 100, 1000, uint64(i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		padTxs[i] = tx
-	}
-	blk1Txs := append(append([]*ledger.Tx(nil), padTxs...), stakeTx) // stakeTx at index 4 of 5!
 
+	vsToEntries := func(vs *ledger.ValidatorSet) []node.ValidatorPubEntry {
+		out := make([]node.ValidatorPubEntry, 0, len(vs.Validators))
+		for _, v := range vs.Validators {
+			out = append(out, node.ValidatorPubEntry{
+				Address:     v.Address.String(),
+				PubKeyHex:   hex.EncodeToString(v.PubKey),
+				VotingPower: v.VotingPower,
+			})
+		}
+		return out
+	}
+
+	// Build a 4-block dynamic chain where val3 joins at h=3 (committed in hdr2.NextValidatorsHash)
+	// and exits at h=4 (committed in hdr3.NextValidatorsHash == V_0).
 	mergedWithVal3Vals := append([]ledger.Validator(nil), bootstrapVS.Validators...)
 	mergedWithVal3Vals = append(mergedWithVal3Vals, ledger.Validator{
 		Address:     valKPs[3].Address,
@@ -780,6 +794,11 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	if withVal3VS.Hash() == bootstrapVS.Hash() {
+		t.Fatalf("adding validator must change ValidatorsHash")
+	}
+	_ = encodeTxB64
+	_ = mkProofJSON
 
 	curVS := bootstrapVS.Clone()
 	nextVS := bootstrapVS.CopyIncrementProposerPriority(1)
@@ -788,24 +807,18 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	var hdr4 ledger.BlockHeader
 
 	for h := uint64(1); h <= 4; h++ {
-		var txs []*ledger.Tx
 		signers := valKPs[:3]
-		var changeTxs []txInclusionJSON
 		var eff *ledger.ValidatorSet
 		switch h {
 		case 1:
-			txs = blk1Txs
-			changeTxs = []txInclusionJSON{{TxBase64: encodeTxB64(stakeTx), TxProof: mkProofJSON(blk1Txs, 4)}}
-			eff = withVal3VS
+			eff = withVal3VS // activates at h+2 = 3
 		case 2:
-			txs = []*ledger.Tx{unstakeTx}
-			changeTxs = []txInclusionJSON{{TxBase64: encodeTxB64(unstakeTx), TxProof: mkProofJSON(txs, 0)}}
-			eff = bootstrapVS
+			eff = bootstrapVS // activates at h+2 = 4
 		case 3:
 			signers = []*ncrypto.KeyPair{valKPs[0], valKPs[3]} // V_3 includes val3
 			eff = bootstrapVS
 		case 4:
-			signers = valKPs[:3] // V_4 has removed val3 after h=2 unstake!
+			signers = valKPs[:3] // V_4 removed val3
 			eff = bootstrapVS
 		}
 		prop := curVS.ProposerForRound(h, 0, prevHash)
@@ -814,8 +827,9 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 			PrevHash:           prevHash,
 			Epoch:              1,
 			TimestampUnix:      1700000000 + int64(h*10),
-			TxRoot:             ledger.ComputeTxRoot(txs),
-			TxCount:            uint32(len(txs)),
+			TxRoot:             ledger.ComputeTxRoot(nil),
+			TxCount:            0,
+			EvidenceHash:       ledger.ComputeEvidenceRoot(nil),
 			ValidatorsHash:     curVS.Hash(),
 			NextValidatorsHash: nextVS.Hash(),
 			Proposer:           prop.Address,
@@ -826,10 +840,10 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 			hdr4 = hdr
 		}
 		steps = append(steps, valSetChainStepJSON{
-			Height:             h,
-			HeaderHex:          hex.EncodeToString(hdr.Encode()),
-			QC:                 signQC(hdr, signers),
-			ValidatorChangeTxs: changeTxs,
+			Height:     h,
+			HeaderHex:  hex.EncodeToString(hdr.Encode()),
+			QC:         signQC(hdr, signers),
+			Validators: vsToEntries(curVS),
 		})
 		curVS = nextVS
 		nextVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
@@ -856,15 +870,15 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 		ValidatorSetChainProof: steps,
 	}
 
-	// Sanity check: honest dynamic proof with Stake(h=1) + Unstake(h=2) passes!
+	// Sanity check: honest CometBFT sequential dynamic proof passes!
 	var out, errBuf bytes.Buffer
 	goodPath := writePF("p1_6_good.json", basePF)
 	if code := run([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
-		t.Fatalf("honest P1 #6 dynamic stake+unstake proof failed: code=%d stderr=%s", code, errBuf.String())
+		t.Fatalf("honest P1 #6 CometBFT sequential dynamic proof failed: code=%d stderr=%s", code, errBuf.String())
 	}
 
-	// Forgery #1: Omit validator_set_chain_proof completely -> MUST BE REJECTED even
-	// though V_0 alone can cryptographically verify hdr4's QC (signed by val0..val2)!
+	// Forgery #1: Omit validator_set_chain_proof completely -> MUST BE REJECTED with
+	// exact mandatory chain proof error even though V_0 can cryptographically verify hdr4's QC.
 	omitChain := basePF
 	omitChain.CommitteeMode = "static"
 	omitChain.ValidatorSetChainProof = nil
@@ -877,7 +891,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 		t.Fatalf("FORGERY #1 expected mandatory chain proof error, got: %s", errBuf.String())
 	}
 
-	// Forgery #2a: Missing committee_mode -> MUST BE REJECTED!
+	// Forgery #2a: Missing committee_mode -> MUST BE REJECTED with exact committee_mode error.
 	missingMode := basePF
 	missingMode.CommitteeMode = ""
 	out.Reset()
@@ -889,59 +903,66 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 		t.Fatalf("FORGERY #2a expected committee_mode error, got: %s", errBuf.String())
 	}
 
-	// Forgery #2b: Claim committee_mode="static" on a chain containing validator_change_txs -> MUST BE REJECTED!
+	// Forgery #2b: Claim committee_mode="static" on a dynamic chain whose NextValidatorsHash mutates -> MUST BE REJECTED!
 	wrongStatic := basePF
 	wrongStatic.CommitteeMode = "static"
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{writePF("forgery2b_static_with_changes.json", wrongStatic), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
-		t.Fatalf("FORGERY #2b FAILED: static committee_mode accepted validator_change_txs!")
+		t.Fatalf("FORGERY #2b FAILED: static committee_mode accepted dynamic validator set change!")
 	}
-	if !strings.Contains(errBuf.String(), "static committee mode forbids validator_change_txs") {
+	if !strings.Contains(errBuf.String(), "static committee mode") {
 		t.Fatalf("FORGERY #2b expected static committee refusal, got: %s", errBuf.String())
 	}
 
-	// Forgery #3 (Long-range attack): Omit TxValidatorUnstake from step 2 (h=2).
-	// Because hdr3 commits NextValidatorsHash == V_4 (without val3), the verifier's
-	// derived V_4 (which still has val3) disagrees with hdr3.NextValidatorsHash -> MUST BE REJECTED!
-	omittedUnstakeSteps := make([]valSetChainStepJSON, len(steps))
-	copy(omittedUnstakeSteps, steps)
-	omittedUnstakeSteps[1].ValidatorChangeTxs = nil
-	omittedUnstake := basePF
-	omittedUnstake.ValidatorSetChainProof = omittedUnstakeSteps
+	// Forgery #3 (Long-range / omitted exit): At h=4, prover supplies stale V_3 (still containing
+	// exited val3) instead of V_4 committed in hdr3.NextValidatorsHash -> MUST BE REJECTED with
+	// exact NextValidatorsHash mismatch (not accidental proposer-schedule mismatch!).
+	staleV4Steps := make([]valSetChainStepJSON, len(steps))
+	copy(staleV4Steps, steps)
+	staleV4Steps[3].Validators = vsToEntries(withVal3VS)
+	staleV4 := basePF
+	staleV4.ValidatorSetChainProof = staleV4Steps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery3_omitted_unstake.json", omittedUnstake), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
-		t.Fatalf("FORGERY #3 FAILED: omitted TxValidatorUnstake long-range attack was accepted!")
+	if code := run([]string{writePF("forgery3_stale_vh.json", staleV4), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #3 FAILED: stale V_4 (omitted unstake/exit) was accepted!")
 	}
-	if !strings.Contains(errBuf.String(), "NextValidatorsHash") {
-		t.Fatalf("FORGERY #3 expected NextValidatorsHash mismatch, got: %s", errBuf.String())
+	if !strings.Contains(errBuf.String(), "!= trusted expected NextValidatorsHash") {
+		t.Fatalf("FORGERY #3 expected trusted NextValidatorsHash mismatch, got: %s", errBuf.String())
 	}
 
-	// Forgery #4: Double-count the same TxValidatorStake in step 1 by presenting it
-	// twice with a forged Merkle index (index=2, LeafCount=3 — which previously passed
-	// on leaf 4 of a 5-leaf tree!) -> MUST BE REJECTED by txID dedup & RFC 6962!
-	dupStakeSteps := make([]valSetChainStepJSON, len(steps))
-	copy(dupStakeSteps, steps)
-	forgedProof := *steps[0].ValidatorChangeTxs[0].TxProof
-	forgedProof.Index = 2
-	forgedProof.LeafCount = 3
-	dupStakeSteps[0].ValidatorChangeTxs = []txInclusionJSON{
-		steps[0].ValidatorChangeTxs[0],
-		{
-			TxBase64: steps[0].ValidatorChangeTxs[0].TxBase64,
-			TxProof:  &forgedProof,
-		},
-	}
-	dupStake := basePF
-	dupStake.ValidatorSetChainProof = dupStakeSteps
+	// Forgery #4 (Duplicate / inflated voting power in V_h): Prover duplicates a validator entry
+	// or inflates val3's voting power in V_3 -> MUST BE REJECTED with exact duplicate/hash error!
+	dupValSteps := make([]valSetChainStepJSON, len(steps))
+	copy(dupValSteps, steps)
+	dupEntries := append([]node.ValidatorPubEntry(nil), steps[2].Validators...)
+	dupEntries = append(dupEntries, steps[2].Validators[0])
+	dupValSteps[2].Validators = dupEntries
+	dupValPF := basePF
+	dupValPF.ValidatorSetChainProof = dupValSteps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery4_dup_stake_txid.json", dupStake), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
-		t.Fatalf("FORGERY #4 FAILED: duplicate TxValidatorStake double-count was accepted!")
+	if code := run([]string{writePF("forgery4a_dup_validator.json", dupValPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #4a FAILED: duplicate validator in V_h was accepted!")
 	}
-	if !strings.Contains(errBuf.String(), "duplicate validator_change_tx txID") {
-		t.Fatalf("FORGERY #4 expected duplicate txID rejection, got: %s", errBuf.String())
+	if !strings.Contains(errBuf.String(), "duplicate validator") {
+		t.Fatalf("FORGERY #4a expected duplicate validator error, got: %s", errBuf.String())
+	}
+	inflatedSteps := make([]valSetChainStepJSON, len(steps))
+	copy(inflatedSteps, steps)
+	infEntries := append([]node.ValidatorPubEntry(nil), steps[2].Validators...)
+	infEntries[0].VotingPower *= 2
+	inflatedSteps[2].Validators = infEntries
+	inflatedPF := basePF
+	inflatedPF.ValidatorSetChainProof = inflatedSteps
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("forgery4b_inflated_power.json", inflatedPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("FORGERY #4b FAILED: inflated VotingPower in V_h was accepted!")
+	}
+	if !strings.Contains(errBuf.String(), "!= trusted expected NextValidatorsHash") {
+		t.Fatalf("FORGERY #4b expected trusted NextValidatorsHash mismatch, got: %s", errBuf.String())
 	}
 
 	// Forgery #5: Passing -bft-committee (or -bft-committee-seeds) that disagrees

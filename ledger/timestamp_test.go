@@ -81,6 +81,7 @@ func TestA3AdversarialBlockTimestampValidation(t *testing.T) {
 		Epoch:              1,
 		TimestampUnix:      blk1.Header.TimestampUnix, // equal to parent -> MUST fail!
 		TxRoot:             ComputeTxRoot(nil),
+		EvidenceHash:       ComputeEvidenceRoot(nil),
 		StateRoot:          follower.ComputeStateRoot(),
 		BaselineArchHash:   follower.ActiveEpochBaseline().ArchHash(),
 		BaselineWeightRoot: follower.ActiveEpochBaseline().WeightRoot(),
@@ -175,6 +176,7 @@ func TestA9AdversarialRushedEpochPhasesRejected(t *testing.T) {
 			Epoch:              follower.ActiveEpochNumber(),
 			TimestampUnix:      ts,
 			TxRoot:             ComputeTxRoot(nil),
+			EvidenceHash:       ComputeEvidenceRoot(nil),
 			StateRoot:          follower.ComputeStateRoot(),
 			BaselineArchHash:   baseBrain.ArchHash(),
 			BaselineWeightRoot: baseBrain.WeightRoot(),

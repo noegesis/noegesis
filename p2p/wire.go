@@ -53,6 +53,7 @@ const (
 	MsgTx        byte = 0x0F
 	MsgPrevote   byte = 0x10
 	MsgPrecommit byte = 0x11
+	MsgEvidence  byte = 0x12 // Wire v9: independent CometBFT equivocation evidence gossip (no sender/nonce/fee)
 )
 
 var (
@@ -312,6 +313,12 @@ func fromWireExamBundle(wb *WireExamBundle) (*miner.RealityBundle, error) {
 	return b, nil
 }
 
+// EvidenceMsg gossips verified BFT double-sign evidence directly between
+// independent CometBFT EvidencePools (no sender, nonce, or fee; SPEC-003 §3.6).
+type EvidenceMsg struct {
+	Evidence *ledger.EquivocationEvidence
+}
+
 // TxMsg gossips a signed Fast/Slow Layer transaction (Transfer, Commit,
 // BootstrapCommit, Reveal, ValidatorStake/Unstake) across all P2P peers so
 // whichever rotating BFT validator proposes the next block includes it.
@@ -334,7 +341,6 @@ type WireTx struct {
 	RevealMeta     *WireReveal
 	ChallengeEpoch uint64
 	ChallengeTier  uint32
-	Evidence       *ledger.EquivocationEvidence
 	Signature      []byte
 }
 
@@ -357,6 +363,7 @@ type WireReveal struct {
 type WireBlock struct {
 	Header         ledger.BlockHeader
 	Txs            []WireTx
+	Evidence       []*ledger.EquivocationEvidence
 	ExamPayload    *ledger.BlockExamPayload
 	ProposerPubKey []byte
 	ProposerSig    []byte
@@ -405,7 +412,6 @@ func toWireTx(tx *ledger.Tx) (*WireTx, error) {
 		GenesisTicket:  tx.GenesisTicket,
 		ChallengeEpoch: tx.ChallengeEpoch,
 		ChallengeTier:  tx.ChallengeTier,
-		Evidence:       tx.Evidence,
 		Signature:      tx.Signature,
 	}
 	if tx.Reveal != nil {
@@ -446,7 +452,6 @@ func fromWireTx(wtx *WireTx) (*ledger.Tx, error) {
 		GenesisTicket:  wtx.GenesisTicket,
 		ChallengeEpoch: wtx.ChallengeEpoch,
 		ChallengeTier:  wtx.ChallengeTier,
-		Evidence:       wtx.Evidence,
 		Signature:      wtx.Signature,
 	}
 	if wtx.RevealMeta != nil {
@@ -475,6 +480,7 @@ func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 	wb := &WireBlock{
 		Header:         b.Header,
 		Txs:            make([]WireTx, len(b.Txs)),
+		Evidence:       make([]*ledger.EquivocationEvidence, len(b.Evidence)),
 		ExamPayload:    b.ExamPayload,
 		ProposerPubKey: b.ProposerPubKey,
 		ProposerSig:    b.ProposerSig,
@@ -486,6 +492,9 @@ func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 			return nil, err
 		}
 		wb.Txs[i] = *wtx
+	}
+	for i, ev := range b.Evidence {
+		wb.Evidence[i] = ev.Clone()
 	}
 	return wb, nil
 }
@@ -499,9 +508,17 @@ func fromWireBlock(wb *WireBlock) (*ledger.Block, error) {
 		}
 		txs[i] = tx
 	}
+	var evs []*ledger.EquivocationEvidence
+	if len(wb.Evidence) > 0 {
+		evs = make([]*ledger.EquivocationEvidence, len(wb.Evidence))
+		for i, ev := range wb.Evidence {
+			evs[i] = ev.Clone()
+		}
+	}
 	return &ledger.Block{
 		Header:         wb.Header,
 		Txs:            txs,
+		Evidence:       evs,
 		ExamPayload:    wb.ExamPayload,
 		ProposerPubKey: wb.ProposerPubKey,
 		ProposerSig:    wb.ProposerSig,

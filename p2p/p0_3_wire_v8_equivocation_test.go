@@ -80,16 +80,20 @@ func TestP0_3_AutoEquivocationEvidenceOnConflictingVotes(t *testing.T) {
 		t.Fatalf("nodes[1] DetectedEquivocations = %d, want 1", got)
 	}
 
-	// Verify valid TxEquivocationEvidence landed in nodes[1]'s mempool AND was gossiped to peer nodes[2].
+	// Verify valid EquivocationEvidence landed in nodes[1]'s independent EvidencePool
+	// (NOT account mempool) AND was gossiped to peer nodes[2] via MsgEvidence!
 	hasValidEvidence := func(n *PeerNode) bool {
 		n.chainMu.RLock()
 		defer n.chainMu.RUnlock()
-		for _, tx := range n.Chain.MempoolSnapshot() {
-			if tx.Type == ledger.TxEquivocationEvidence && tx.Evidence != nil &&
-				tx.Evidence.Height == 1 && tx.Evidence.Round == 0 &&
-				tx.Evidence.VoteType == ledger.VoteTypePrevote &&
-				tx.Evidence.VoteA.ValidatorAddr == offender.Address &&
-				ledger.VerifyTx(tx) == nil {
+		if n.Chain.MempoolCount() != 0 {
+			return false // evidence MUST NOT enter the account-nonce mempool
+		}
+		for _, ev := range n.Chain.PendingEvidence() {
+			if ev != nil &&
+				ev.Height == 1 && ev.Round == 0 &&
+				ev.VoteType == ledger.VoteTypePrevote &&
+				ev.VoteA.ValidatorAddr == offender.Address &&
+				ledger.VerifyEquivocationEvidence(ev) == nil {
 				return true
 			}
 		}
@@ -97,7 +101,7 @@ func TestP0_3_AutoEquivocationEvidenceOnConflictingVotes(t *testing.T) {
 	}
 
 	if !hasValidEvidence(c.nodes[1]) {
-		t.Fatalf("expected nodes[1] mempool to contain valid TxEquivocationEvidence")
+		t.Fatalf("expected nodes[1] independent EvidencePool to contain valid EquivocationEvidence")
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -106,7 +110,7 @@ func TestP0_3_AutoEquivocationEvidenceOnConflictingVotes(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("expected TxEquivocationEvidence to gossip to peer nodes[2]")
+	t.Fatalf("expected EquivocationEvidence to gossip to peer nodes[2] via MsgEvidence")
 }
 
 // TestP0_3_PeerStateSelectiveVoteGossipPreVerifyDedupAndBadSigPenalty verifies

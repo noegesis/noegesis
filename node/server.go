@@ -657,15 +657,11 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		Siblings  []string `json:"siblings"`
 		IsRight   []bool   `json:"is_right"`
 	}
-	type txInclusionDTO struct {
-		TxBase64 string          `json:"tx_base64"`
-		TxProof  *merkleProofDTO `json:"tx_proof"`
-	}
 	type valSetChainStepDTO struct {
-		Height             uint64           `json:"height"`
-		HeaderHex          string           `json:"header_hex"`
-		QC                 *qcDTO           `json:"qc,omitempty"`
-		ValidatorChangeTxs []txInclusionDTO `json:"validator_change_txs,omitempty"`
+		Height     uint64              `json:"height"`
+		HeaderHex  string              `json:"header_hex"`
+		QC         *qcDTO              `json:"qc,omitempty"`
+		Validators []ValidatorPubEntry `json:"validators,omitempty"`
 	}
 
 	buildQCDTO := func(qc *ledger.QuorumCertificate) *qcDTO {
@@ -745,8 +741,9 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 			}
 			finalizedQC = buildQCDTO(fBlk.QC)
 
-			// Build block-by-block header + QC + Merkle-proven validator-change chain
-			// from height 1..hFinal whenever BFT QCs are present (SPEC-003 §5.3, P1 #7).
+			// Build CometBFT sequential light-client chain from height 1..hFinal
+			// whenever BFT QCs are present (SPEC-003 §5.3, Round-6 P1 #6): each
+			// step carries Header_h, QC_h, and the full active committee V_h.
 			if fBlk.QC != nil {
 				chainSteps := make([]valSetChainStepDTO, 0, hFinal)
 				completeQCs := true
@@ -755,22 +752,25 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 						completeQCs = false
 						break
 					}
-					step := valSetChainStepDTO{
-						Height:    b.Header.Height,
-						HeaderHex: hex.EncodeToString(b.Header.Encode()),
-						QC:        buildQCDTO(b.QC),
+					vsAtH := n.Chain.ValidatorSetAtHeight(b.Header.Height)
+					if vsAtH == nil {
+						completeQCs = false
+						break
 					}
-					for txIdx, tx := range b.Txs {
-						if tx.Type == ledger.TxValidatorStake || tx.Type == ledger.TxValidatorUnstake || tx.Type == ledger.TxEquivocationEvidence {
-							if raw, err := p2p.EncodeTx(tx); err == nil {
-								step.ValidatorChangeTxs = append(step.ValidatorChangeTxs, txInclusionDTO{
-									TxBase64: base64.StdEncoding.EncodeToString(raw),
-									TxProof:  buildTxMerkleProofDTO(b, txIdx),
-								})
-							}
-						}
+					valEntries := make([]ValidatorPubEntry, 0, len(vsAtH.Validators))
+					for _, v := range vsAtH.Validators {
+						valEntries = append(valEntries, ValidatorPubEntry{
+							Address:     v.Address.String(),
+							PubKeyHex:   hex.EncodeToString(v.PubKey),
+							VotingPower: v.VotingPower,
+						})
 					}
-					chainSteps = append(chainSteps, step)
+					chainSteps = append(chainSteps, valSetChainStepDTO{
+						Height:     b.Header.Height,
+						HeaderHex:  hex.EncodeToString(b.Header.Encode()),
+						QC:         buildQCDTO(b.QC),
+						Validators: valEntries,
+					})
 				}
 				if completeQCs {
 					validatorSetChainProof = chainSteps

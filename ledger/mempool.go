@@ -44,7 +44,6 @@ type mempoolEntry struct {
 // sender slices (zero unsorted map iteration).
 type mempoolIndex struct {
 	byID           map[ncrypto.Hash]*mempoolEntry
-	evidenceKeys   map[EquivocationKey]ncrypto.Hash // CometBFT evidence pool dedup by (offender, height)
 	pendingByAcct  map[ncrypto.Address]map[uint64]*mempoolEntry
 	queuedByAcct   map[ncrypto.Address]map[uint64]*mempoolEntry
 	pendingTails   map[ncrypto.Address]*mempoolEntry
@@ -55,17 +54,9 @@ type mempoolIndex struct {
 	queuedCount    int
 }
 
-func txEvidenceKey(tx *Tx) (EquivocationKey, bool) {
-	if tx == nil || tx.Type != TxEquivocationEvidence || tx.Evidence == nil {
-		return EquivocationKey{}, false
-	}
-	return EquivocationKey{Offender: tx.Evidence.VoteA.ValidatorAddr, Height: tx.Evidence.Height}, true
-}
-
 func newMempoolIndex() *mempoolIndex {
 	return &mempoolIndex{
 		byID:          make(map[ncrypto.Hash]*mempoolEntry),
-		evidenceKeys:  make(map[EquivocationKey]ncrypto.Hash),
 		pendingByAcct: make(map[ncrypto.Address]map[uint64]*mempoolEntry),
 		queuedByAcct:  make(map[ncrypto.Address]map[uint64]*mempoolEntry),
 		pendingTails:  make(map[ncrypto.Address]*mempoolEntry),
@@ -79,7 +70,6 @@ func (m *mempoolIndex) clone() *mempoolIndex {
 	}
 	out := &mempoolIndex{
 		byID:           make(map[ncrypto.Hash]*mempoolEntry, len(m.byID)),
-		evidenceKeys:   make(map[EquivocationKey]ncrypto.Hash, len(m.evidenceKeys)),
 		pendingByAcct:  make(map[ncrypto.Address]map[uint64]*mempoolEntry, len(m.pendingByAcct)),
 		queuedByAcct:   make(map[ncrypto.Address]map[uint64]*mempoolEntry, len(m.queuedByAcct)),
 		pendingTails:   make(map[ncrypto.Address]*mempoolEntry, len(m.pendingTails)),
@@ -97,9 +87,6 @@ func (m *mempoolIndex) clone() *mempoolIndex {
 			cp := *e
 			dst[cp.tx.Nonce] = &cp
 			out.byID[cp.id] = &cp
-			if ek, ok := txEvidenceKey(cp.tx); ok {
-				out.evidenceKeys[ek] = cp.id
-			}
 			tail = &cp
 		}
 		out.pendingByAcct[s] = dst
@@ -115,9 +102,6 @@ func (m *mempoolIndex) clone() *mempoolIndex {
 			cp := *e
 			dst[cp.tx.Nonce] = &cp
 			out.byID[cp.id] = &cp
-			if ek, ok := txEvidenceKey(cp.tx); ok {
-				out.evidenceKeys[ek] = cp.id
-			}
 		}
 		out.queuedByAcct[s] = dst
 		out.acctTotalCost[s] = m.acctTotalCost[s]
@@ -181,9 +165,6 @@ func (m *mempoolIndex) addPending(e *mempoolEntry) {
 	}
 	acct[e.tx.Nonce] = e
 	m.byID[e.id] = e
-	if ek, ok := txEvidenceKey(e.tx); ok {
-		m.evidenceKeys[ek] = e.id
-	}
 	m.pendingCount++
 	m.acctTotalCost[e.tx.Sender] += e.cost
 	if curTail := m.pendingTails[e.tx.Sender]; curTail == nil || e.tx.Nonce >= curTail.tx.Nonce {
@@ -202,9 +183,6 @@ func (m *mempoolIndex) removePending(e *mempoolEntry) {
 	}
 	delete(acct, e.tx.Nonce)
 	delete(m.byID, e.id)
-	if ek, ok := txEvidenceKey(e.tx); ok && m.evidenceKeys[ek] == e.id {
-		delete(m.evidenceKeys, ek)
-	}
 	m.pendingCount--
 	if m.acctTotalCost[sender] >= e.cost {
 		m.acctTotalCost[sender] -= e.cost
@@ -236,9 +214,6 @@ func (m *mempoolIndex) addQueued(e *mempoolEntry, queuedAt uint64) {
 	}
 	acct[e.tx.Nonce] = e
 	m.byID[e.id] = e
-	if ek, ok := txEvidenceKey(e.tx); ok {
-		m.evidenceKeys[ek] = e.id
-	}
 	m.queuedCount++
 	m.acctTotalCost[e.tx.Sender] += e.cost
 }
@@ -254,9 +229,6 @@ func (m *mempoolIndex) removeQueued(e *mempoolEntry) {
 	}
 	delete(acct, e.tx.Nonce)
 	delete(m.byID, e.id)
-	if ek, ok := txEvidenceKey(e.tx); ok && m.evidenceKeys[ek] == e.id {
-		delete(m.evidenceKeys, ek)
-	}
 	m.queuedCount--
 	if m.acctTotalCost[sender] >= e.cost {
 		m.acctTotalCost[sender] -= e.cost
@@ -275,13 +247,7 @@ func (m *mempoolIndex) removeQueued(e *mempoolEntry) {
 func (m *mempoolIndex) replaceEntry(oldE, newE *mempoolEntry) {
 	sender := oldE.tx.Sender
 	delete(m.byID, oldE.id)
-	if ek, ok := txEvidenceKey(oldE.tx); ok && m.evidenceKeys[ek] == oldE.id {
-		delete(m.evidenceKeys, ek)
-	}
 	m.byID[newE.id] = newE
-	if ek, ok := txEvidenceKey(newE.tx); ok {
-		m.evidenceKeys[ek] = newE.id
-	}
 	if m.acctTotalCost[sender] >= oldE.cost {
 		m.acctTotalCost[sender] = m.acctTotalCost[sender] - oldE.cost + newE.cost
 	} else {
@@ -349,9 +315,6 @@ func EstimateTxBytes(tx *Tx) uint64 {
 				}
 			}
 		}
-	}
-	if tx.Evidence != nil {
-		size += 128 + uint64(len(tx.Evidence.OffenderPubKey)) + uint64(len(tx.Evidence.VoteA.Signature)) + uint64(len(tx.Evidence.VoteB.Signature))
 	}
 	return size
 }
@@ -447,7 +410,7 @@ func (c *Chain) isZeroFeeExempt(tx *Tx) bool {
 	if tx == nil {
 		return false
 	}
-	if tx.Type == TxBootstrapCommit || tx.Type == TxEquivocationEvidence {
+	if tx.Type == TxBootstrapCommit {
 		return true
 	}
 	if tx.Type == TxReveal && c.activeEpoch != nil {

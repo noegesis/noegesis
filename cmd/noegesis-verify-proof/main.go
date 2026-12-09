@@ -7,10 +7,11 @@
 //  3. Decodes commit_tx_base64 and reveal_tx_base64, verifies ML-DSA-65
 //     transaction signatures, pre-cutoff blind commitment binding, and
 //     index-bound TxRoot Merkle inclusion proofs against their block headers.
-//  4. When validator_set_chain_proof is present, verifies every block header
-//     and BFT QC sequentially from Genesis committee V_0 through H_final,
-//     applying Merkle-proven TxValidatorStake / TxValidatorUnstake /
-//     TxEquivocationEvidence transitions to derive V_{H_final} and confirming
+//  4. When finalized_qc is present, performs CometBFT sequential light-client
+//     verification from trusted Genesis committee V_0 through H_final: at every
+//     height h, verifies Hash(V_h) == prevHeader.NextValidatorsHash (or V_0 at
+//     h=1), Header_h.ValidatorsHash == Hash(V_h), Header_h.PrevHash == prevHash,
+//     and 2/3+ ML-DSA-65 QC_h under V_h (no transaction replay), confirming
 //     commit, reveal, and finalized block hashes are anchored in the chain.
 //  5. Verifies finalized_qc ML-DSA-65 votes (>=2/3+ quorum power) against the
 //     derived (or caller-trusted) validator committee (-genesis-file,
@@ -18,7 +19,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -58,16 +58,11 @@ type merkleProofJSON struct {
 	IsRight   []bool   `json:"is_right"`
 }
 
-type txInclusionJSON struct {
-	TxBase64 string           `json:"tx_base64"`
-	TxProof  *merkleProofJSON `json:"tx_proof"`
-}
-
 type valSetChainStepJSON struct {
-	Height             uint64            `json:"height"`
-	HeaderHex          string            `json:"header_hex"`
-	QC                 *qcJSON           `json:"qc"`
-	ValidatorChangeTxs []txInclusionJSON `json:"validator_change_txs,omitempty"`
+	Height     uint64                   `json:"height"`
+	HeaderHex  string                   `json:"header_hex"`
+	QC         *qcJSON                  `json:"qc"`
+	Validators []node.ValidatorPubEntry `json:"validators"`
 }
 
 type proofFile struct {
@@ -204,23 +199,13 @@ func parseQC(q *qcJSON, label string) (*ledger.QuorumCertificate, error) {
 	}, nil
 }
 
-func lookupValidatorPubKey(vs *ledger.ValidatorSet, addr ncrypto.Address) ([]byte, bool) {
-	if vs == nil {
-		return nil, false
-	}
-	for _, v := range vs.Validators {
-		if v.Address == addr {
-			return v.PubKey, true
-		}
-	}
-	return nil, false
-}
-
-// verifyValidatorSetChainProof replays block headers, CometBFT light-client
-// validator-set hashes (ValidatorsHash, NextValidatorsHash), BFT QCs, and
-// RFC 6962 Merkle-proven validator-set change transactions (TxValidatorStake,
-// TxValidatorUnstake, TxEquivocationEvidence) from Genesis committee V_0
-// through H_final, returning the verified governing ValidatorSet at H_final.
+// verifyValidatorSetChainProof performs CometBFT sequential light-client
+// verification from Genesis committee V_0 through H_final (SPEC-003 §5.3,
+// Round-6 P1 #6): at each height h = 1..H_final, the prover supplies the full
+// active committee V_h; the verifier checks Hash(V_h) == expectedVHash
+// (V_0.Hash() for h=1, Header_{h-1}.NextValidatorsHash for h>1), confirms
+// Header_h.ValidatorsHash == Hash(V_h), and verifies 2/3+ QC_h under V_h.
+// No transaction replay or proposer-schedule guessing is performed.
 func verifyValidatorSetChainProof(
 	bootstrapVS *ledger.ValidatorSet,
 	committeeMode string,
@@ -247,13 +232,10 @@ func verifyValidatorSetChainProof(
 		return bootstrapVS.Clone(), nil
 	}
 
-	curVS := bootstrapVS.Clone()
-	nextVS := bootstrapVS.CopyIncrementProposerPriority(1)
+	bootstrapHash := bootstrapVS.Hash()
+	expectedVHash := bootstrapHash
 	prevHash := genesisHash
-	validatorStakes := make(map[ncrypto.Address]uint64)
-	validatorPubKeys := make(map[ncrypto.Address][]byte)
-	valSetHistory := make(map[uint64]*ledger.ValidatorSet, len(steps))
-	seenTxIDs := make(map[ncrypto.Hash]bool)
+	var lastVS *ledger.ValidatorSet
 	commitAnchored := !hasCommit
 	revealAnchored := !hasReveal
 
@@ -272,28 +254,36 @@ func verifyValidatorSetChainProof(
 		if stepHdr.PrevHash != prevHash {
 			return nil, fmt.Errorf("validator_set_chain_proof[%d] prev_hash %s != parent %s", i, stepHdr.PrevHash.Short(), prevHash.Short())
 		}
-		// CometBFT light-client invariant (P1 #6): every block header commits
-		// ValidatorsHash == V_h.Hash() AND NextValidatorsHash == V_{h+1}.Hash(),
-		// defeating omitted TxValidatorUnstake / TxEquivocationEvidence attacks!
-		if stepHdr.ValidatorsHash != curVS.Hash() {
-			return nil, fmt.Errorf("validator_set_chain_proof[%d] header ValidatorsHash %s != expected V_%d %s", i, stepHdr.ValidatorsHash.Short(), wantHeight, curVS.Hash().Short())
+		if len(step.Validators) == 0 {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] missing full validator set V_%d", i, wantHeight)
 		}
-		if stepHdr.NextValidatorsHash != nextVS.Hash() {
-			return nil, fmt.Errorf("validator_set_chain_proof[%d] header NextValidatorsHash %s != expected V_%d %s (omitted validator change or forged transition)", i, stepHdr.NextValidatorsHash.Short(), wantHeight+1, nextVS.Hash().Short())
+		stepVS, err := node.ParseBFTCommittee(step.Validators)
+		if err != nil {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] invalid validator set V_%d: %w", i, wantHeight, err)
 		}
-		expectedProp := curVS.ProposerForRound(wantHeight, stepHdr.Round, prevHash)
-		if stepHdr.Proposer != expectedProp.Address {
-			return nil, fmt.Errorf("validator_set_chain_proof[%d] proposer %s != scheduled %s", i, stepHdr.Proposer.Short(), expectedProp.Address.Short())
+		stepVHash := stepVS.Hash()
+		if committeeMode == "static" {
+			if stepVHash != bootstrapHash {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] static committee mode forbids validator set change (%s != genesis %s)", i, stepVHash.Short(), bootstrapHash.Short())
+			}
+			if stepHdr.NextValidatorsHash != bootstrapHash {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] static committee mode requires NextValidatorsHash == genesis %s, got %s", i, bootstrapHash.Short(), stepHdr.NextValidatorsHash.Short())
+			}
+		}
+		if stepVHash != expectedVHash {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] validator set Hash(V_%d) %s != trusted expected NextValidatorsHash %s", i, wantHeight, stepVHash.Short(), expectedVHash.Short())
+		}
+		if stepHdr.ValidatorsHash != stepVHash {
+			return nil, fmt.Errorf("validator_set_chain_proof[%d] header ValidatorsHash %s != Hash(V_%d) %s", i, stepHdr.ValidatorsHash.Short(), wantHeight, stepVHash.Short())
 		}
 		stepQC, err := parseQC(step.QC, fmt.Sprintf("validator_set_chain_proof[%d].qc", i))
 		if err != nil {
 			return nil, err
 		}
-		if err := ledger.VerifyQuorumCertificate(curVS, genesisHash, stepHdr, stepQC); err != nil {
+		if err := ledger.VerifyQuorumCertificate(stepVS, genesisHash, stepHdr, stepQC); err != nil {
 			return nil, fmt.Errorf("validator_set_chain_proof[%d] QC verification failed: %w", i, err)
 		}
 
-		valSetHistory[wantHeight] = curVS
 		stepHash := stepHdr.Hash()
 		if hasCommit && wantHeight == commitHeight {
 			if stepHash != commitBlockHash {
@@ -308,127 +298,9 @@ func verifyValidatorSetChainProof(
 			revealAnchored = true
 		}
 
-		if committeeMode == "static" {
-			if len(step.ValidatorChangeTxs) > 0 {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d] static committee mode forbids validator_change_txs", i)
-			}
-			curVS = nextVS
-			nextVS = curVS.CopyIncrementProposerPriority(1)
-			prevHash = stepHash
-			continue
-		}
-
-		seenIdx := make(map[int]bool, len(step.ValidatorChangeTxs))
-		for j, vtx := range step.ValidatorChangeTxs {
-			rawTx, err := base64.StdEncoding.DecodeString(strings.TrimSpace(vtx.TxBase64))
-			if err != nil {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] base64: %w", i, j, err)
-			}
-			tx, err := p2p.DecodeTx(rawTx)
-			if err != nil {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] decode: %w", i, j, err)
-			}
-			if err := ledger.VerifyTx(tx); err != nil {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] signature: %w", i, j, err)
-			}
-			txID := tx.ID()
-			if seenTxIDs[txID] {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d] duplicate validator_change_tx txID %s", i, txID.Short())
-			}
-			seenTxIDs[txID] = true
-			mp, err := parseMerkleProof(vtx.TxProof, fmt.Sprintf("validator_set_chain_proof[%d].validator_change_txs[%d].tx_proof", i, j))
-			if err != nil {
-				return nil, err
-			}
-			if seenIdx[mp.Index] {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d] duplicate validator_change_tx merkle index %d", i, mp.Index)
-			}
-			seenIdx[mp.Index] = true
-			if !ncrypto.VerifyMerkleProofAt(stepHdr.TxRoot, txID, mp.Index, int(stepHdr.TxCount), mp) {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d].validator_change_txs[%d] RFC 6962 TxRoot merkle inclusion proof failed (committed tx_count=%d)", i, j, stepHdr.TxCount)
-			}
-
-			switch tx.Type {
-			case ledger.TxValidatorStake:
-				newStake := validatorStakes[tx.Sender] + tx.Amount
-				if newStake < tx.Amount || newStake < ledger.MinValidatorStakeNoets {
-					return nil, fmt.Errorf("validator_set_chain_proof[%d] invalid stake amount %d", i, tx.Amount)
-				}
-				validatorStakes[tx.Sender] = newStake
-				validatorPubKeys[tx.Sender] = append([]byte(nil), tx.SenderPubKey...)
-			case ledger.TxValidatorUnstake:
-				curStake := validatorStakes[tx.Sender]
-				if curStake < tx.Amount {
-					return nil, fmt.Errorf("validator_set_chain_proof[%d] unstake %d exceeds tracked stake %d", i, tx.Amount, curStake)
-				}
-				rem := curStake - tx.Amount
-				if rem > 0 && rem < ledger.MinValidatorStakeNoets {
-					return nil, fmt.Errorf("validator_set_chain_proof[%d] remaining stake %d < min %d", i, rem, ledger.MinValidatorStakeNoets)
-				}
-				if rem == 0 {
-					delete(validatorStakes, tx.Sender)
-					delete(validatorPubKeys, tx.Sender)
-				} else {
-					validatorStakes[tx.Sender] = rem
-				}
-			case ledger.TxEquivocationEvidence:
-				ev := tx.Evidence
-				if ev == nil || ev.Height == 0 || ev.Height > wantHeight || ev.GenesisHash != genesisHash {
-					return nil, fmt.Errorf("validator_set_chain_proof[%d] invalid equivocation evidence bounds/genesis", i)
-				}
-				offender := ev.VoteA.ValidatorAddr
-				if tx.Sender == offender {
-					return nil, fmt.Errorf("validator_set_chain_proof[%d] self-reported equivocation forbidden", i)
-				}
-				vsAtEv := valSetHistory[ev.Height]
-				pk, ok := lookupValidatorPubKey(vsAtEv, offender)
-				if !ok || !bytes.Equal(pk, ev.OffenderPubKey) {
-					return nil, fmt.Errorf("validator_set_chain_proof[%d] equivocation offender %s not in committee at height %d", i, offender.Short(), ev.Height)
-				}
-				delete(validatorStakes, offender)
-				delete(validatorPubKeys, offender)
-			default:
-				return nil, fmt.Errorf("validator_set_chain_proof[%d] unexpected tx type %s in validator_change_txs", i, tx.Type)
-			}
-		}
-
-		// Mirror ledger.Chain.effectiveValidators + advanceValidatorsForNextHeight
-		// under CometBFT H+2 validator-set pipeline delay (SPEC-003 §4.5.1 #4).
-		var eff *ledger.ValidatorSet
-		if len(validatorStakes) == 0 {
-			eff = bootstrapVS
-		} else {
-			merged := make(map[ncrypto.Address]ledger.Validator, len(bootstrapVS.Validators)+len(validatorStakes))
-			for _, bv := range bootstrapVS.Validators {
-				merged[bv.Address] = ledger.Validator{
-					Address:     bv.Address,
-					PubKey:      append([]byte(nil), bv.PubKey...),
-					VotingPower: bv.VotingPower,
-				}
-			}
-			for _, addr := range ncrypto.SortedAddressKeys(validatorStakes) {
-				stake := validatorStakes[addr]
-				if stake == 0 {
-					continue
-				}
-				merged[addr] = ledger.Validator{
-					Address:     addr,
-					PubKey:      append([]byte(nil), validatorPubKeys[addr]...),
-					VotingPower: stake,
-				}
-			}
-			vals := make([]ledger.Validator, 0, len(merged))
-			for _, addr := range ncrypto.SortedAddressKeys(merged) {
-				vals = append(vals, merged[addr])
-			}
-			eff, err = ledger.NewValidatorSet(vals)
-			if err != nil {
-				return nil, fmt.Errorf("validator_set_chain_proof[%d] rebuild validator set: %w", i, err)
-			}
-		}
-		curVS = nextVS
-		nextVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
 		prevHash = stepHash
+		expectedVHash = stepHdr.NextValidatorsHash
+		lastVS = stepVS
 	}
 
 	if prevHash != finalizedHdr.Hash() {
@@ -440,7 +312,7 @@ func verifyValidatorSetChainProof(
 	if !revealAnchored {
 		return nil, fmt.Errorf("reveal_block_height %d not anchored in validator_set_chain_proof (1..%d)", revealHeight, finalizedHdr.Height)
 	}
-	return valSetHistory[finalizedHdr.Height], nil
+	return lastVS, nil
 }
 
 // reorderFlagsFirst allows callers to invoke either:
