@@ -228,12 +228,13 @@ func (vs *ValidatorSet) rescaleAndCenter() {
 		}
 	}
 
-	// Center around zero average (integer truncation toward zero, matching CometBFT).
+	// Center around zero average using Euclidean floor division (big.Int.Div),
+	// matching CometBFT's ValidatorSet.center semantics (SPEC-003 §4.5.1 #3).
 	sum := new(big.Int)
 	for _, v := range vs.Validators {
 		sum.Add(sum, big.NewInt(v.ProposerPriority))
 	}
-	avg := new(big.Int).Quo(sum, big.NewInt(int64(n)))
+	avg := new(big.Int).Div(sum, big.NewInt(int64(n)))
 	avgI64 := avg.Int64()
 	for i := range vs.Validators {
 		vs.Validators[i].ProposerPriority -= avgI64

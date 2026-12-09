@@ -44,7 +44,8 @@ type TxRejection struct {
 type Chain struct {
 	schedule                EpochSchedule
 	policy                  protocol.NichePolicy
-	validators              *ValidatorSet                   // Active multi-validator BFT committee (nil = single-proposer devnet mode)
+	validators              *ValidatorSet                   // Active BFT committee for height H+1 (nil = single-proposer devnet mode)
+	nextValidators          *ValidatorSet                   // Pre-committed BFT committee for height H+2 (CometBFT H+2 pipeline delay)
 	bootstrapValidators     *ValidatorSet                   // Optional genesis bootstrap committee (non-spendable bootstrap weight)
 	stakedValidators        *ValidatorSet                   // Live committee derived from on-chain TxValidatorStake/Unstake
 	autoSyncValidators      bool                            // When true, StakedValidators activates as Validators on the next block
@@ -129,11 +130,17 @@ func NewChainWithCommittee(
 		genBalancesCopy[a] = genesisBalances[a]
 	}
 
+	var initNextVS *ValidatorSet
+	if bootstrapValidators != nil {
+		initNextVS = bootstrapValidators.CopyIncrementProposerPriority(1)
+	}
+
 	c := &Chain{
 		schedule:                schedule,
 		policy:                  policy,
-		validators:              bootstrapValidators,
-		bootstrapValidators:     bootstrapValidators,
+		validators:              bootstrapValidators.Clone(),
+		nextValidators:          initNextVS,
+		bootstrapValidators:     bootstrapValidators.Clone(),
 		validatorStakes:         make(map[ncrypto.Address]uint64),
 		validatorPubKeys:        make(map[ncrypto.Address][]byte),
 		validatorSetAtHeight:    make(map[uint64]*ValidatorSet),
@@ -230,12 +237,21 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		buf = append(buf, 0x01)
 		buf = append(buf, bvh[:]...)
 	}
-	// P0 #2 (CometBFT ProposerPriority WRR): Commit active validator set and
-	// persisted ProposerPriority vector into StateRoot (Consensus Invariant #6).
+	// P0 #2 & P0 #4 (CometBFT ProposerPriority WRR + H+2 pipeline): Commit BOTH
+	// active V_{H+1} (tag 0x03) and pre-committed V_{H+2} (tag 0x04) into StateRoot.
 	if c.validators != nil {
 		buf = append(buf, 0x03)
 		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.validators.Validators)))
 		for _, v := range c.validators.Validators {
+			buf = append(buf, v.Address[:]...)
+			buf = binary.BigEndian.AppendUint64(buf, v.VotingPower)
+			buf = binary.BigEndian.AppendUint64(buf, uint64(v.ProposerPriority))
+		}
+	}
+	if c.nextValidators != nil {
+		buf = append(buf, 0x04)
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.nextValidators.Validators)))
+		for _, v := range c.nextValidators.Validators {
 			buf = append(buf, v.Address[:]...)
 			buf = binary.BigEndian.AppendUint64(buf, v.VotingPower)
 			buf = binary.BigEndian.AppendUint64(buf, uint64(v.ProposerPriority))
@@ -282,31 +298,39 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 }
 
 // advanceValidatorsForNextHeight snapshots the governing committee for
-// nextHeight, applies any dynamic stake changes while preserving CometBFT
-// ProposerPriority across heights, and increments ProposerPriority by 1 step
-// before StateRoot is computed so the next-height proposer schedule is
-// committed in BlockHeader.StateRoot and strictly independent of block content.
-func (c *Chain) advanceValidatorsForNextHeight(nextHeight uint64) error {
+// executedHeight, promotes the already-committed V_{executedHeight+1} into
+// c.validators, and computes V_{executedHeight+2} incorporating any dynamic
+// stake/unstake/slash mutations from executedHeight (CometBFT H+2 delay,
+// SPEC-003 §4.5.1 #4). Because V_{H+1} was fixed before block H executed, a
+// proposer cannot self-stake in block H to retain proposer priority at H+1.
+func (c *Chain) advanceValidatorsForNextHeight(executedHeight uint64) error {
 	blockVS := c.validators
-	c.validatorSetAtHeight[nextHeight] = blockVS
+	c.validatorSetAtHeight[executedHeight] = blockVS
 
-	var nextVS *ValidatorSet
+	vNext := c.nextValidators
+	if vNext == nil && blockVS != nil && !c.autoSyncValidators {
+		vNext = blockVS.CopyIncrementProposerPriority(1)
+	}
+
+	var vPlus2 *ValidatorSet
 	if c.autoSyncValidators {
 		eff, err := c.effectiveValidators()
 		if err != nil {
 			return err
 		}
 		if eff != nil {
-			nextVS = eff.WithPrioritiesFrom(blockVS)
+			if vNext != nil {
+				vPlus2 = eff.WithPrioritiesFrom(vNext).CopyIncrementProposerPriority(1)
+			} else {
+				vPlus2 = eff.Clone()
+			}
 		}
-	} else if blockVS != nil {
-		nextVS = blockVS.Clone()
+	} else if vNext != nil {
+		vPlus2 = vNext.CopyIncrementProposerPriority(1)
 	}
 
-	if nextVS != nil {
-		nextVS = nextVS.CopyIncrementProposerPriority(1)
-	}
-	c.validators = nextVS
+	c.validators = vNext
+	c.nextValidators = vPlus2
 	return nil
 }
 
@@ -741,15 +765,20 @@ func (c *Chain) EnableBFT(vs *ValidatorSet) {
 			c.validators = eff.WithPrioritiesFrom(c.validators)
 		}
 	}
+	if c.validators != nil {
+		c.nextValidators = c.validators.CopyIncrementProposerPriority(1)
+	} else {
+		c.nextValidators = nil
+	}
 }
 
 // EnableDynamicStakedBFT enables permissionless on-chain TxValidatorStake/Unstake
-// committee activation: staked validators automatically join/update the active
-// rotating BFT committee starting on the block following the staking transaction.
+// committee activation under CometBFT's H+2 validator-set pipeline delay.
 func (c *Chain) EnableDynamicStakedBFT() {
 	c.autoSyncValidators = true
 	if eff, err := c.effectiveValidators(); err == nil && eff != nil {
-		c.validators = eff
+		c.validators = eff.Clone()
+		c.nextValidators = eff.CopyIncrementProposerPriority(1)
 	}
 }
 
@@ -842,6 +871,7 @@ func (c *Chain) commitFromClone(dry *Chain) {
 		}
 	}
 	c.validators = dry.validators
+	c.nextValidators = dry.nextValidators
 	c.bootstrapValidators = dry.bootstrapValidators
 	c.stakedValidators = dry.stakedValidators
 	c.autoSyncValidators = dry.autoSyncValidators
@@ -914,6 +944,7 @@ func (c *Chain) CloneForProposal() *Chain {
 		schedule:                c.schedule,
 		policy:                  c.policy,
 		validators:              c.validators.Clone(),
+		nextValidators:          c.nextValidators.Clone(),
 		bootstrapValidators:     c.bootstrapValidators.Clone(),
 		stakedValidators:        c.stakedValidators.Clone(),
 		autoSyncValidators:      c.autoSyncValidators,
@@ -1515,10 +1546,15 @@ func (c *Chain) VerifyChain() error {
 	if err != nil {
 		return fmt.Errorf("replay init epoch 1: %w", err)
 	}
+	var replayNextVS *ValidatorSet
+	if c.bootstrapValidators != nil {
+		replayNextVS = c.bootstrapValidators.CopyIncrementProposerPriority(1)
+	}
 	replay := &Chain{
 		schedule:                c.schedule,
 		policy:                  c.policy,
 		validators:              c.bootstrapValidators.Clone(),
+		nextValidators:          replayNextVS,
 		bootstrapValidators:     c.bootstrapValidators.Clone(),
 		autoSyncValidators:      c.autoSyncValidators,
 		validatorStakes:         make(map[ncrypto.Address]uint64),

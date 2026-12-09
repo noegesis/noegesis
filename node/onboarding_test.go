@@ -333,7 +333,26 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	if _, err := dynNode.Chain.ProduceBFTBlock(propKP, signers, 1770000100); err != nil {
 		t.Fatalf("ProduceBFTBlock with Alice stake tx: %v", err)
 	}
+	// Under CometBFT H+2 validator-set pipeline delay, Alice joins NextValidators immediately
+	// and activates in Validators at height 1+2 = 3 (after transition block #2).
+	if got := len(dynNode.Chain.Validators().Validators); got != 3 {
+		t.Fatalf("H+2 delay: height 2 committee must remain 3, got %d", got)
+	}
+	if got := len(dynNode.Chain.NextValidators().Validators); got != 4 {
+		t.Fatalf("expected NextValidators (H+2) to grow 3 -> 4 after Alice TxValidatorStake, got %d", got)
+	}
+	sched2 := dynNode.Chain.Validators().ProposerForHeight(2, dynNode.Chain.Tip().Hash())
+	var propKP2 *ncrypto.KeyPair
+	for _, s := range signers {
+		if s.Address == sched2.Address {
+			propKP2 = s
+			break
+		}
+	}
+	if _, err := dynNode.Chain.ProduceBFTBlock(propKP2, signers, 1770000101); err != nil {
+		t.Fatalf("ProduceBFTBlock height 2 transition: %v", err)
+	}
 	if got := len(dynNode.Chain.Validators().Validators); got != 4 {
-		t.Fatalf("expected dynamic BFT committee to grow 3 -> 4 after Alice TxValidatorStake, got %d", got)
+		t.Fatalf("expected dynamic BFT committee to grow 3 -> 4 at height 3 (H+2), got %d", got)
 	}
 }

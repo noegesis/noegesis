@@ -277,6 +277,7 @@ func verifyValidatorSetChainProof(
 	}
 
 	curVS := bootstrapVS.Clone()
+	nextVS := bootstrapVS.CopyIncrementProposerPriority(1)
 	prevHash := genesisHash
 	validatorStakes := make(map[ncrypto.Address]uint64)
 	validatorPubKeys := make(map[ncrypto.Address][]byte)
@@ -395,7 +396,8 @@ func verifyValidatorSetChainProof(
 			}
 		}
 
-		// Mirror ledger.Chain.effectiveValidators + advanceValidatorsForNextHeight.
+		// Mirror ledger.Chain.effectiveValidators + advanceValidatorsForNextHeight
+		// under CometBFT H+2 validator-set pipeline delay (SPEC-003 §4.5.1 #4).
 		var eff *ledger.ValidatorSet
 		if len(validatorStakes) == 0 {
 			eff = bootstrapVS
@@ -428,7 +430,8 @@ func verifyValidatorSetChainProof(
 				return nil, fmt.Errorf("validator_set_chain_proof[%d] rebuild validator set: %w", i, err)
 			}
 		}
-		curVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
+		curVS = nextVS
+		nextVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
 		prevHash = stepHash
 	}
 

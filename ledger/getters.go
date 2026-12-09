@@ -17,6 +17,7 @@ import (
 func (c *Chain) Schedule() EpochSchedule              { return c.schedule }
 func (c *Chain) Policy() protocol.NichePolicy         { return c.policy }
 func (c *Chain) Validators() *ValidatorSet            { return c.validators.Clone() }
+func (c *Chain) NextValidators() *ValidatorSet        { return c.nextValidators.Clone() }
 func (c *Chain) BootstrapValidators() *ValidatorSet   { return c.bootstrapValidators.Clone() }
 func (c *Chain) StakedValidators() *ValidatorSet      { return c.stakedValidators.Clone() }
 func (c *Chain) ValidatorSetAtHeight(height uint64) *ValidatorSet {

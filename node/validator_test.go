@@ -38,8 +38,9 @@ func TestNodeValidatorStakeAPIAndMultiValidatorBFTRotation(t *testing.T) {
 		}
 		clientSubmitTxOverHTTP(t, srv.URL, tx)
 	}
-	if _, err := dn.ProduceBlocks(1); err != nil {
-		t.Fatalf("seal stake block: %v", err)
+	// Seal stake block (H=1) + transition block (H=2) so H+2 validator set activates at height 3.
+	if _, err := dn.ProduceBlocks(2); err != nil {
+		t.Fatalf("seal stake + H+2 transition blocks: %v", err)
 	}
 
 	// 2. Inspect GET /api/validators -> BFT active with 2 validators (400 NOE total stake)

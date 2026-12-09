@@ -418,29 +418,33 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		}
 	}
 
-	// Build a 4-block chain:
+	// Build a 5-block chain under CometBFT H+2 validator-set pipeline delay:
 	//   h=1: commitTx (signed by V_0: val0..val2)
-	//   h=2: stakeTx for val3 (+400 NOE, signed by V_0: val0..val2 -> V_3 has val0..val3 = 700 NOE, quorum 467)
-	//   h=3: revealTx (signed by val0 + val3 = 500 >= 467, impossible under V_0!)
-	//   h=4: H_final with BaselineArchHash/WeightRoot (signed by val0 + val3 = 500 >= 467)
+	//   h=2: stakeTx for val3 (+400 NOE, signed by V_0 -> takes effect at h=2+2=4!)
+	//   h=3: empty transition block (still signed by V_0: val0..val2!)
+	//   h=4: revealTx (signed by val0 + val3 = 500 >= 467, impossible under V_0!)
+	//   h=5: H_final with BaselineArchHash/WeightRoot (signed by val0 + val3 = 500 >= 467)
 	curVS := bootstrapVS.Clone()
+	nextVS := bootstrapVS.CopyIncrementProposerPriority(1)
 	prevHash := genHash
 	var steps []valSetChainStepJSON
-	var hdr1, hdr3, hdr4 ledger.BlockHeader
+	var hdr1, hdr4, hdr5 ledger.BlockHeader
 
 	blockSpecs := []struct {
-		height  uint64
-		txs     []*ledger.Tx
-		signers []*ncrypto.KeyPair
-		isFinal bool
+		height   uint64
+		txs      []*ledger.Tx
+		signers  []*ncrypto.KeyPair
+		isFinal  bool
 		hasStake bool
 	}{
 		{1, []*ledger.Tx{commitTx}, valKPs[:3], false, false},
 		{2, []*ledger.Tx{stakeTx}, valKPs[:3], false, true},
-		{3, []*ledger.Tx{revealTx}, []*ncrypto.KeyPair{valKPs[0], valKPs[3]}, false, false},
-		{4, nil, []*ncrypto.KeyPair{valKPs[0], valKPs[3]}, true, false},
+		{3, nil, valKPs[:3], false, false},
+		{4, []*ledger.Tx{revealTx}, []*ncrypto.KeyPair{valKPs[0], valKPs[3]}, false, false},
+		{5, nil, []*ncrypto.KeyPair{valKPs[0], valKPs[3]}, true, false},
 	}
 
+	stakedVal3 := false
 	for _, bs := range blockSpecs {
 		prop := curVS.ProposerForRound(bs.height, 0, prevHash)
 		hdr := ledger.BlockHeader{
@@ -465,33 +469,35 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 				TxBase64: encodeTxB64(stakeTx),
 				TxProof:  mkProofJSON(bs.txs, 0),
 			}}
+			stakedVal3 = true
 		}
 		steps = append(steps, step)
 		switch bs.height {
 		case 1:
 			hdr1 = hdr
-		case 3:
-			hdr3 = hdr
 		case 4:
 			hdr4 = hdr
+		case 5:
+			hdr5 = hdr
 		}
 
-		// Advance committee for next height.
-		if bs.hasStake {
+		// Advance committee under CometBFT H+2 pipeline delay.
+		eff := bootstrapVS
+		if stakedVal3 {
 			mergedVals := append([]ledger.Validator(nil), bootstrapVS.Validators...)
 			mergedVals = append(mergedVals, ledger.Validator{
 				Address:     valKPs[3].Address,
 				PubKey:      append([]byte(nil), valKPs[3].PublicKey.Bytes()...),
 				VotingPower: 400 * protocol.NoetsPerNOE,
 			})
-			eff, err := ledger.NewValidatorSet(mergedVals)
+			var err error
+			eff, err = ledger.NewValidatorSet(mergedVals)
 			if err != nil {
 				t.Fatal(err)
 			}
-			curVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
-		} else {
-			curVS = curVS.CopyIncrementProposerPriority(1)
 		}
+		curVS = nextVS
+		nextVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
 		prevHash = hdr.Hash()
 	}
 
@@ -500,7 +506,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		Network:                "testnet",
 		NetworkID:              spec.NetworkID,
 		GenesisHash:            spec.GenesisHash,
-		Height:                 4,
+		Height:                 5,
 		Epoch:                  1,
 		Generation:             1,
 		BrainName:              brain.Name,
@@ -514,15 +520,15 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		CommitTxBase64:         encodeTxB64(commitTx),
 		CommitTxProof:          mkProofJSON([]*ledger.Tx{commitTx}, 0),
 		RevealTxID:             revealTx.ID().Hex(),
-		RevealBlockHeight:      3,
-		RevealBlockHash:        hdr3.Hash().Hex(),
-		RevealBlockHeaderHex:   hex.EncodeToString(hdr3.Encode()),
+		RevealBlockHeight:      4,
+		RevealBlockHash:        hdr4.Hash().Hex(),
+		RevealBlockHeaderHex:   hex.EncodeToString(hdr4.Encode()),
 		RevealTxBase64:         encodeTxB64(revealTx),
 		RevealTxProof:          mkProofJSON([]*ledger.Tx{revealTx}, 0),
-		FinalizedBlockHeight:   4,
-		FinalizedBlockHash:     hdr4.Hash().Hex(),
-		FinalizedHeaderHex:     hex.EncodeToString(hdr4.Encode()),
-		FinalizedQC:            steps[3].QC,
+		FinalizedBlockHeight:   5,
+		FinalizedBlockHash:     hdr5.Hash().Hex(),
+		FinalizedHeaderHex:     hex.EncodeToString(hdr5.Encode()),
+		FinalizedQC:            steps[4].QC,
 		ValidatorSetChainProof: steps,
 	}
 	writePF := func(name string, p proofFile) string {
@@ -535,7 +541,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	}
 
 	// Happy path: verifier starts ONLY from Genesis V_0 (3 validators), replays
-	// TxValidatorStake at h=2 via Merkle proof, and verifies h=3..4 QCs signed by val0+val3!
+	// TxValidatorStake at h=2 (active at h=4 under H+2 delay), and verifies h=4..5 QCs!
 	goodPath := writePF("good_chain_proof.json", pf)
 	var out, errBuf bytes.Buffer
 	if code := run([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
@@ -545,8 +551,8 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
 		t.Fatal(err)
 	}
-	if !rep.OK || !rep.ChainProofVerified || rep.ChainStepsVerified != 4 || !rep.QCVerified {
-		t.Fatalf("expected ChainProofVerified=true with 4 steps, got %+v", rep)
+	if !rep.OK || !rep.ChainProofVerified || rep.ChainStepsVerified != 5 || !rep.QCVerified {
+		t.Fatalf("expected ChainProofVerified=true with 5 steps, got %+v", rep)
 	}
 
 	// Adversarial 1: Omit validator_set_chain_proof -> V_0 alone CANNOT verify val0+val3 QC -> MUST FAIL.
@@ -558,7 +564,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		t.Fatalf("expected dynamic validator QC without chain proof to fail against V_0")
 	}
 
-	// Adversarial 2: Omit TxValidatorStake from step 2 -> h=3 QC fails -> MUST FAIL.
+	// Adversarial 2: Omit TxValidatorStake from step 2 -> h=4 QC fails -> MUST FAIL.
 	noStakeSteps := append([]valSetChainStepJSON(nil), steps...)
 	noStakeSteps[1].ValidatorChangeTxs = nil
 	noStakePF := pf
@@ -569,11 +575,11 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 		t.Fatalf("expected omitted TxValidatorStake transition to fail verification")
 	}
 
-	// Adversarial 3: Forged PrevHash link at step 2 -> MUST FAIL.
+	// Adversarial 3: Forged PrevHash link at step 4 -> MUST FAIL.
 	badLinkSteps := append([]valSetChainStepJSON(nil), steps...)
-	badLinkHdr := hdr3
+	badLinkHdr := hdr4
 	badLinkHdr.PrevHash = ncrypto.DomainHash("broken-link", []byte("evil"))
-	badLinkSteps[2].HeaderHex = hex.EncodeToString(badLinkHdr.Encode())
+	badLinkSteps[3].HeaderHex = hex.EncodeToString(badLinkHdr.Encode())
 	badLinkPF := pf
 	badLinkPF.ValidatorSetChainProof = badLinkSteps
 	out.Reset()

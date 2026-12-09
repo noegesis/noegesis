@@ -83,19 +83,33 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 			chainA.TotalBurned(), chainA.totalProposerFees)
 	}
 
-	// Verify dynamic BFT committee is now active on BOTH chains with total power = 600 NOE, quorum = 400 NOE + 1
+	// Verify dynamic BFT committee is queued in NextValidators (H+2 delay: activates at height 1+2 = 3).
+	if chainA.nextValidators == nil || chainB.nextValidators == nil {
+		t.Fatalf("expected dynamic BFT NextValidators queued after Block 1")
+	}
+	if chainA.validators != nil || chainB.validators != nil {
+		t.Fatalf("H+2 delay violated: staking in Block 1 must NOT activate at height 2")
+	}
+	// Block 2 (transition block before H+2 committee activates at height 3):
+	blk2Boot, err := chainA.ProduceBlock(v0, 1770000002)
+	if err != nil {
+		t.Fatalf("ProduceBlock 2: %v", err)
+	}
+	if err := chainB.ApplyBlock(blk2Boot); err != nil {
+		t.Fatalf("chainB ApplyBlock 2: %v", err)
+	}
 	if chainA.validators == nil || chainB.validators == nil {
-		t.Fatalf("expected dynamic BFT Validators activated after Block 1")
+		t.Fatalf("expected dynamic BFT Validators activated at height 3 (H+2)")
 	}
 	if chainA.validators.Hash() != chainB.validators.Hash() || len(chainA.validators.Validators) != 3 {
 		t.Fatalf("committee mismatch between chainA and chainB")
 	}
 
-	// 2. Blocks 2..7: Run live rotating stake-weighted BFT blocks with 2/3+ ML-DSA-65 QCs
+	// 2. Blocks 3..8: Run live rotating stake-weighted BFT blocks with 2/3+ ML-DSA-65 QCs
 	//    and user micropayments verifying each rotating proposer earns 50% of block fees!
 	seenProposers := make(map[ncrypto.Address]int)
-	for h := uint64(2); h <= 7; h++ {
-		txPay, err := NewTransferTx(user, v2.Address, 1*protocol.NoetsPerNOE, fee, h-2)
+	for h := uint64(3); h <= 8; h++ {
+		txPay, err := NewTransferTx(user, v2.Address, 1*protocol.NoetsPerNOE, fee, h-3)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +152,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		t.Fatalf("expected stake-weighted proposer rotation across validators, saw %d", len(seenProposers))
 	}
 
-	// 3. Block 8: v2 cleanly unstakes all 100 NOE and exits the committee; remaining 2 validators continue BFT!
+	// 3. Block 9: v2 cleanly unstakes all 100 NOE (exits active committee at height 9+2=11 under H+2 delay).
 	unstakeTx, err := NewValidatorUnstakeTx(v2, 100*protocol.NoetsPerNOE, fee, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -146,34 +160,48 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	if err := chainA.SubmitTx(unstakeTx); err != nil {
 		t.Fatal(err)
 	}
-	sched8 := chainA.validators.ProposerForHeight(8, chainA.Tip().Hash())
-	blk8, err := chainA.ProduceBFTBlock(kpByAddr[sched8.Address], kps, 1770000008)
+	sched9 := chainA.validators.ProposerForHeight(9, chainA.Tip().Hash())
+	blk9, err := chainA.ProduceBFTBlock(kpByAddr[sched9.Address], kps, 1770000009)
 	if err != nil {
-		t.Fatalf("height 8 ProduceBFTBlock: %v", err)
+		t.Fatalf("height 9 ProduceBFTBlock: %v", err)
 	}
-	if err := chainB.ApplyBlock(blk8); err != nil {
-		t.Fatalf("height 8 chainB ApplyBlock: %v", err)
+	if err := chainB.ApplyBlock(blk9); err != nil {
+		t.Fatalf("height 9 chainB ApplyBlock: %v", err)
 	}
-	if len(chainA.validators.Validators) != 2 || len(chainB.validators.Validators) != 2 {
-		t.Fatalf("expected 2 remaining validators after v2 exited, got A=%d B=%d",
-			len(chainA.validators.Validators), len(chainB.validators.Validators))
+	if len(chainA.validators.Validators) != 3 || len(chainA.nextValidators.Validators) != 2 {
+		t.Fatalf("H+2 delay: height 10 must keep 3 vals and height 11 (NextValidators) drop to 2, got cur=%d next=%d",
+			len(chainA.validators.Validators), len(chainA.nextValidators.Validators))
 	}
 	if chainA.LockedBondOf(v2.Address) != 100*protocol.NoetsPerNOE {
 		t.Fatalf("expected v2 unstaking 100 NOE to remain locked in unbonding queue, got %d", chainA.LockedBondOf(v2.Address))
 	}
-	if len(chainA.unbondingQueue) != 1 || chainA.unbondingQueue[0].UnlockHeight != 8+chainA.schedule.EpochDuration() {
-		t.Fatalf("expected 1 unbonding entry unlocking at %d, got %+v", 8+chainA.schedule.EpochDuration(), chainA.unbondingQueue)
+	if len(chainA.unbondingQueue) != 1 || chainA.unbondingQueue[0].UnlockHeight != 9+chainA.schedule.EpochDuration() {
+		t.Fatalf("expected 1 unbonding entry unlocking at %d, got %+v", 9+chainA.schedule.EpochDuration(), chainA.unbondingQueue)
 	}
 
-	// 4. Block 9: Verify new 2-validator committee (v0 + v1) signs & verifies a BFT block,
-	//    and VerifyChain() validates ALL historical heights 0..9 across committee transitions!
-	sched9 := chainA.validators.ProposerForHeight(9, chainA.Tip().Hash())
-	blk9, err := chainA.ProduceBFTBlock(kpByAddr[sched9.Address], []*ncrypto.KeyPair{v0, v1}, 1770000009)
+	// Block 10: H+2 transition block (still 3-val committee), after which 2-val committee activates for height 11.
+	sched10 := chainA.validators.ProposerForHeight(10, chainA.Tip().Hash())
+	blk10, err := chainA.ProduceBFTBlock(kpByAddr[sched10.Address], kps, 1770000010)
 	if err != nil {
-		t.Fatalf("height 9 ProduceBFTBlock (2-val committee): %v", err)
+		t.Fatalf("height 10 ProduceBFTBlock: %v", err)
 	}
-	if err := chainB.ApplyBlock(blk9); err != nil {
-		t.Fatalf("height 9 chainB ApplyBlock: %v", err)
+	if err := chainB.ApplyBlock(blk10); err != nil {
+		t.Fatalf("height 10 chainB ApplyBlock: %v", err)
+	}
+	if len(chainA.validators.Validators) != 2 || len(chainB.validators.Validators) != 2 {
+		t.Fatalf("expected 2 remaining validators at height 11 (9+2), got A=%d B=%d",
+			len(chainA.validators.Validators), len(chainB.validators.Validators))
+	}
+
+	// 4. Block 11: Verify new 2-validator committee (v0 + v1) signs & verifies a BFT block,
+	//    and VerifyChain() validates ALL historical heights 0..11 across committee transitions!
+	sched11 := chainA.validators.ProposerForHeight(11, chainA.Tip().Hash())
+	blk11, err := chainA.ProduceBFTBlock(kpByAddr[sched11.Address], []*ncrypto.KeyPair{v0, v1}, 1770000011)
+	if err != nil {
+		t.Fatalf("height 11 ProduceBFTBlock (2-val committee): %v", err)
+	}
+	if err := chainB.ApplyBlock(blk11); err != nil {
+		t.Fatalf("height 11 chainB ApplyBlock: %v", err)
 	}
 	if err := chainA.VerifyChain(); err != nil {
 		t.Fatalf("chainA VerifyChain across dynamic committee transitions failed: %v", err)
@@ -258,5 +286,104 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 	}
 	if chainB.Height() != 0 {
 		t.Fatalf("rejected ApplyBlock mutated follower height to %d", chainB.Height())
+	}
+}
+
+// TestP0_4_SelfStakeCannotHijackNextHeightProposerAndEuclideanCenter verifies
+// Round-5 P0 #4:
+//  1. A proposer who includes a massive self-stake TxValidatorStake in block H
+//     CANNOT alter the committee or proposer schedule for height H+1 (takes
+//     effect only at H+2 per CometBFT pipeline delay).
+//  2. rescaleAndCenter uses Euclidean floor division (big.Int.Div) matching
+//     CometBFT's ValidatorSet.center when sum(ProposerPriority) < 0.
+func TestP0_4_SelfStakeCannotHijackNextHeightProposerAndEuclideanCenter(t *testing.T) {
+	v0 := chainKey(t, "p04-selfstake-v0")
+	v1 := chainKey(t, "p04-selfstake-v1")
+	v2 := chainKey(t, "p04-selfstake-v2")
+	kps := []*ncrypto.KeyPair{v0, v1, v2}
+	kpByAddr := map[ncrypto.Address]*ncrypto.KeyPair{
+		v0.Address: v0, v1.Address: v1, v2.Address: v2,
+	}
+
+	vs, err := NewValidatorSet([]Validator{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+		{Address: v1.Address, PubKey: v1.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+		{Address: v2.Address, PubKey: v2.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	balances := map[ncrypto.Address]uint64{
+		v0.Address: 10_000 * protocol.NoetsPerNOE,
+		v1.Address: 10_000 * protocol.NoetsPerNOE,
+		v2.Address: 10_000 * protocol.NoetsPerNOE,
+	}
+	chain, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, balances, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain.EnableDynamicStakedBFT()
+
+	// Record height 1 proposer and pre-committed height 2 proposer BEFORE block 1.
+	prop1 := chain.Validators().ProposerForHeight(1, chain.Tip().Hash())
+	wantProp2 := chain.NextValidators().ProposerForHeight(2, chain.Tip().Hash())
+	if prop1.Address == wantProp2.Address {
+		t.Fatalf("expected distinct proposers for equal-stake heights 1 and 2, both got %s", prop1.Address.Short())
+	}
+
+	// Adversarial attack: Height 1 proposer includes a 5,000 NOE self-stake (50x peers!)
+	// in Block 1 attempting to hijack height 2's proposer slot!
+	selfStakeTx, err := NewValidatorStakeTx(kpByAddr[prop1.Address], 5_000*protocol.NoetsPerNOE, 10_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.SubmitTx(selfStakeTx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chain.ProduceBFTBlock(kpByAddr[prop1.Address], kps, 1770000001); err != nil {
+		t.Fatalf("produce block 1 with self-stake: %v", err)
+	}
+
+	// Assert H+1 (height 2) is COMPLETELY UNAFFECTED: proposer is still wantProp2 != prop1!
+	gotProp2 := chain.Validators().ProposerForHeight(2, chain.Tip().Hash())
+	if gotProp2.Address != wantProp2.Address {
+		t.Fatalf("P0 #4 VIOLATED: proposer self-stake in block 1 hijacked height 2 proposer (got %s, want %s)",
+			gotProp2.Address.Short(), wantProp2.Address.Short())
+	}
+	if gotProp2.Address == prop1.Address {
+		t.Fatalf("P0 #4 VIOLATED: block 1 proposer %s re-elected at height 2 via self-stake", prop1.Address.Short())
+	}
+	for _, v := range chain.Validators().Validators {
+		if v.VotingPower != 100*protocol.NoetsPerNOE {
+			t.Fatalf("H+1 committee must retain genesis voting power 100 NOE, got %d for %s", v.VotingPower, v.Address.Short())
+		}
+	}
+
+	// Assert H+2 (height 3 = NextValidators) DOES incorporate prop1's 5,000 NOE stake!
+	foundUpdated := false
+	for _, v := range chain.NextValidators().Validators {
+		if v.Address == prop1.Address && v.VotingPower == 5_000*protocol.NoetsPerNOE {
+			foundUpdated = true
+		}
+	}
+	if !foundUpdated {
+		t.Fatalf("expected prop1's 5,000 NOE stake to take effect in NextValidators (H+2)")
+	}
+
+	// 2. Verify Euclidean division centering (big.Int.Div vs Quo) when sum < 0:
+	//    For priorities [-1, 0, 0] (sum = -1, n = 3):
+	//      Quo(-1, 3) == 0  -> [-1, 0, 0] (WRONG: truncation toward zero)
+	//      Div(-1, 3) == -1 -> [0, +1, +1] (CometBFT Euclidean floor division)
+	vsEuc := vs.Clone()
+	vsEuc.Validators[0].ProposerPriority = -1
+	vsEuc.Validators[1].ProposerPriority = 0
+	vsEuc.Validators[2].ProposerPriority = 0
+	vsEuc.rescaleAndCenter()
+	if vsEuc.Validators[0].ProposerPriority != 0 ||
+		vsEuc.Validators[1].ProposerPriority != 1 ||
+		vsEuc.Validators[2].ProposerPriority != 1 {
+		t.Fatalf("rescaleAndCenter must use Euclidean floor division (avg=-1 -> [0,1,1]), got [%d,%d,%d]",
+			vsEuc.Validators[0].ProposerPriority, vsEuc.Validators[1].ProposerPriority, vsEuc.Validators[2].ProposerPriority)
 	}
 }
