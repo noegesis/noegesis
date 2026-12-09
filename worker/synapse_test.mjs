@@ -324,7 +324,7 @@ test("SPEC-006 §6.1: site/vm.js WeightRootV2 matches Go/Python golden vectors a
   }
 });
 
-test("Worker review #1: wrangler.toml, worker/README.md, and deploy commit / genesis traceability", async () => {
+test("Worker review #1: wrangler.toml and worker/README.md declare bindings without secrets", async () => {
   const tomlPath = path.join(repoRoot, "worker", "wrangler.toml");
   const readmePath = path.join(repoRoot, "worker", "README.md");
   assert.ok(fs.existsSync(tomlPath), "worker/wrangler.toml must exist");
@@ -334,9 +334,6 @@ test("Worker review #1: wrangler.toml, worker/README.md, and deploy commit / gen
   assert.match(toml, /main\s*=\s*"synapse\.js"/);
   assert.match(toml, /binding\s*=\s*"SYNAPSE_KV"/);
   assert.match(toml, /binding\s*=\s*"ASSETS"/);
-  assert.match(toml, /WORKER_COMMIT\s*=/);
-  assert.match(toml, /\[observability\]/);
-  assert.match(toml, /\[observability\.traces\]/);
   // Secrets MUST NOT be committed in wrangler.toml
   assert.doesNotMatch(toml, /^\s*SYNAPSE_INGEST_TOKEN\s*=/m);
 
@@ -345,34 +342,11 @@ test("Worker review #1: wrangler.toml, worker/README.md, and deploy commit / gen
     "SYNAPSE_INGEST_TOKEN",
     "EXPECTED_GENESIS_HASH",
     "SYNAPSE_KV",
-    "WORKER_COMMIT",
     "wrangler secret put",
     "wrangler rollback",
-    "Rate limiting",
   ]) {
     assert.ok(readme.includes(needle), `worker/README.md missing section/term: ${needle}`);
   }
-
-  const env = {
-    SYNAPSE_KV: makeMemoryKV(),
-    ASSETS: makeMockAssets(),
-    WORKER_COMMIT: "6b978c2dead",
-    EXPECTED_GENESIS_HASH: "a1b2c3d4e5f60708",
-  };
-  const signerRes = await worker.fetch(new Request("https://noegesis.com/.well-known/noegesis-signer.txt"), env, {});
-  assert.equal(signerRes.status, 200);
-  assert.equal(signerRes.headers.get("X-Worker-Commit"), "6b978c2dead");
-  const signerBody = await signerRes.text();
-  assert.match(signerBody, /worker_commit=6b978c2dead/);
-  assert.match(signerBody, /expected_genesis_hash=a1b2c3d4e5f60708/);
-
-  const homeRes = await worker.fetch(new Request("https://noegesis.com/"), env, {});
-  assert.equal(homeRes.headers.get("X-Worker-Commit"), "6b978c2dead");
-
-  // Malformed WORKER_COMMIT must not be reflected in headers
-  const badCommitEnv = { ...env, WORKER_COMMIT: "bad\r\nX-Injected: 1" };
-  const badRes = await worker.fetch(new Request("https://noegesis.com/"), badCommitEnv, {});
-  assert.equal(badRes.headers.get("X-Worker-Commit"), null);
 });
 
 test("Worker review #2 & #5: strict schema allowlists strip unknown/XSS keys and bound string lengths", async () => {
@@ -657,103 +631,4 @@ test("Worker review #4: same-height conflicting tip_hash is rejected with 409 wh
   const advanced = await (await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {})).json();
   assert.equal(advanced.status.height, 101);
   assert.equal(advanced.status.tip_hash, "dddd4444");
-});
-
-test("Worker review #6: short-TTL read cache collapses KV reads across pulse & SSE and invalidates on ingest", async () => {
-  const kv = makeMemoryKV();
-  // Seed cold KV directly (simulating cold isolate with existing KV record)
-  await kv.put(
-    "synapse:latest",
-    JSON.stringify({
-      schema: "noegesis/synapse-pulse/v1",
-      pushed_at_unix: Math.floor(Date.now() / 1000),
-      active_neurons: 2,
-      status: { genesis_hash: "gen_cache", height: 10, tip_hash: "tip10" },
-    })
-  );
-  kv.getCount = 0;
-
-  // Mock Cloudflare caches.default to verify Cache API integration as well
-  const edgeStore = new Map();
-  let edgePutCount = 0;
-  let edgeDeleteCount = 0;
-  const origCaches = globalThis.caches;
-  globalThis.caches = {
-    default: {
-      async match(key) {
-        const hit = edgeStore.get(String(key));
-        return hit ? hit.clone() : undefined;
-      },
-      async put(key, resp) {
-        edgePutCount++;
-        edgeStore.set(String(key), resp.clone());
-      },
-      async delete(key) {
-        edgeDeleteCount++;
-        return edgeStore.delete(String(key));
-      },
-    },
-  };
-
-  try {
-    const env = {
-      SYNAPSE_KV: kv,
-      ASSETS: makeMockAssets(),
-      SYNAPSE_INGEST_TOKEN: "test-secret-token",
-    };
-
-    // 10 pulse requests + 2 SSE initial reads within 3s TTL should collapse to 1 KV read total
-    for (let i = 0; i < 10; i++) {
-      const r = await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {});
-      assert.equal(r.status, 200);
-      assert.equal((await r.json()).status.height, 10);
-    }
-
-    for (let s = 0; s < 2; s++) {
-      const ac = new AbortController();
-      const sseRes = await worker.fetch(
-        new Request("https://noegesis.com/synapse/stream", { signal: ac.signal }),
-        env,
-        {}
-      );
-      assert.equal(sseRes.status, 200);
-      const reader = sseRes.body.getReader();
-      const { value } = await reader.read();
-      ac.abort();
-      reader.releaseLock();
-      const chunk = new TextDecoder().decode(value);
-      assert.match(chunk, /event: pulse/);
-      assert.match(chunk, /"height":10/);
-    }
-
-    assert.equal(kv.getCount, 1, `expected 1 KV.get across 12 public reads within TTL, got ${kv.getCount}`);
-    assert.equal(edgePutCount, 1, "caches.default.put should be populated on KV miss");
-
-    // Ingesting height 11 must immediately invalidate/refresh cache so reads see height 11 right away
-    const ingestRes = await worker.fetch(
-      new Request("https://noegesis.com/synapse/ingest", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer test-secret-token",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          active_neurons: 3,
-          status: { genesis_hash: "gen_cache", height: 11, tip_hash: "tip11" },
-        }),
-      }),
-      env,
-      {}
-    );
-    assert.equal(ingestRes.status, 200);
-    assert.ok(edgeDeleteCount >= 1, "handleIngest must invalidate caches.default");
-
-    const kvGetsBeforeFreshRead = kv.getCount;
-    const fresh = await (await worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {})).json();
-    assert.equal(fresh.status.height, 11);
-    assert.equal(fresh.status.tip_hash, "tip11");
-    assert.equal(kv.getCount, kvGetsBeforeFreshRead, "primed cache serves fresh height 11 without extra KV read");
-  } finally {
-    globalThis.caches = origCaches;
-  }
 });

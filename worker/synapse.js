@@ -4,24 +4,14 @@
 // - Every response (API, well-known, static assets, errors) carries strict security headers.
 // - POST /synapse/ingest rejects wildcard CORS, enforces application/json, validates strict schema allowlists,
 //   bounds active_neurons, blocks silent genesis switching, and rejects conflicting tip_hash at the same height.
-// - Public read paths (/synapse/pulse, /synapse/stream) read through a short-TTL edge/isolate cache
-//   to prevent KV read-cost amplification, invalidated immediately on ingest.
 
 const KV_KEY = "synapse:latest";
 const MAX_INGEST_BYTES = 512 * 1024;
 const LIVE_WINDOW_SECONDS = 180;
 const RESET_NOTICE_TTL_SECONDS = 86400;
 const MAX_ACTIVE_NEURONS = 1_000_000;
-const PULSE_CACHE_TTL_SECONDS = 3;
-const PULSE_CACHE_TTL_MS = PULSE_CACHE_TTL_SECONDS * 1000;
-const INTERNAL_CACHE_URL = "https://synapse-cache.noegesis.internal/v1/synapse/latest";
 
 const SAFE_MAP_KEY_RE = /^[a-zA-Z0-9._-]{1,32}$/;
-const SAFE_COMMIT_RE = /^[a-zA-Z0-9._-]{1,64}$/;
-const SAFE_GENESIS_RE = /^[a-zA-Z0-9._-]{1,128}$/;
-
-// Public read-through cache scoped per KVNamespace instance (never stores per-user/request state).
-const isolatePulseCache = new WeakMap();
 
 const READ_CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -47,21 +37,6 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
 };
-
-function getWorkerCommit(env) {
-  const raw = typeof env?.WORKER_COMMIT === "string" ? env.WORKER_COMMIT.trim() : "";
-  return SAFE_COMMIT_RE.test(raw) ? raw : "";
-}
-
-function getPinnedGenesis(env) {
-  const raw = typeof env?.EXPECTED_GENESIS_HASH === "string" ? env.EXPECTED_GENESIS_HASH.trim() : "";
-  return SAFE_GENESIS_RE.test(raw) ? raw : "";
-}
-
-function deployTraceHeaders(env) {
-  const commit = getWorkerCommit(env);
-  return commit ? { "X-Worker-Commit": commit } : {};
-}
 
 function withSecurityHeaders(response, extraHeaders = {}) {
   const headers = new Headers(response.headers);
@@ -580,128 +555,34 @@ function decoratePulse(pulse) {
   };
 }
 
-// --- Short-TTL edge + isolate read-through cache for KV read amplification defense ---
-
-function getEdgeCache() {
-  if (typeof caches !== "undefined" && caches && caches.default) {
-    return caches.default;
-  }
-  return null;
-}
-
-async function readLatestPulseRaw(env, ctx) {
-  const kv = env.SYNAPSE_KV;
-  if (!kv) return null;
-
-  const nowMs = Date.now();
-  const memEntry = isolatePulseCache.get(kv);
-  if (memEntry && memEntry.expiresAtMs > nowMs) {
-    return memEntry.raw;
-  }
-
-  const edgeCache = getEdgeCache();
-  if (edgeCache) {
-    try {
-      const cachedResp = await edgeCache.match(INTERNAL_CACHE_URL);
-      if (cachedResp) {
-        const text = await cachedResp.text();
-        const raw = text.length > 0 ? text : null;
-        isolatePulseCache.set(kv, { raw, expiresAtMs: nowMs + PULSE_CACHE_TTL_MS });
-        return raw;
-      }
-    } catch {
-      // Fall through to KV on transient cache API errors
-    }
-  }
-
-  const raw = await kv.get(KV_KEY);
-  isolatePulseCache.set(kv, { raw: raw ?? null, expiresAtMs: nowMs + PULSE_CACHE_TTL_MS });
-
-  if (edgeCache && raw) {
-    const putPromise = edgeCache
-      .put(
-        INTERNAL_CACHE_URL,
-        new Response(raw, {
-          status: 200,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": `public, max-age=${PULSE_CACHE_TTL_SECONDS}`,
-          },
-        })
-      )
-      .catch(() => {});
-    if (ctx && typeof ctx.waitUntil === "function") {
-      ctx.waitUntil(putPromise);
-    } else {
-      await putPromise;
-    }
-  }
-
-  return raw ?? null;
-}
-
-async function primeAndInvalidatePulseCache(env, ctx, serialized) {
-  const kv = env.SYNAPSE_KV;
-  if (kv) {
-    isolatePulseCache.set(kv, {
-      raw: serialized,
-      expiresAtMs: Date.now() + PULSE_CACHE_TTL_MS,
-    });
-  }
-  const edgeCache = getEdgeCache();
-  if (edgeCache) {
-    const refreshPromise = edgeCache
-      .delete(INTERNAL_CACHE_URL)
-      .then(() =>
-        edgeCache.put(
-          INTERNAL_CACHE_URL,
-          new Response(serialized, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": `public, max-age=${PULSE_CACHE_TTL_SECONDS}`,
-            },
-          })
-        )
-      )
-      .catch(() => {});
-    if (ctx && typeof ctx.waitUntil === "function") {
-      ctx.waitUntil(refreshPromise);
-    } else {
-      await refreshPromise;
-    }
-  }
-}
-
-async function handleIngest(request, env, ctx) {
-  const traceHeaders = deployTraceHeaders(env);
+async function handleIngest(request, env) {
   const expected = env.SYNAPSE_INGEST_TOKEN || "";
   const authHeader = request.headers.get("Authorization") || "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   if (!(await constantTimeEqual(token, expected))) {
-    return jsonResponse({ error: "unauthorized synapse publisher" }, 401, traceHeaders);
+    return jsonResponse({ error: "unauthorized synapse publisher" }, 401);
   }
 
   const contentType = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
   if (contentType !== "application/json") {
-    return jsonResponse({ error: "Content-Type must be application/json" }, 415, traceHeaders);
+    return jsonResponse({ error: "Content-Type must be application/json" }, 415);
   }
 
   const contentLength = Number(request.headers.get("Content-Length") || 0);
   if (contentLength > MAX_INGEST_BYTES) {
-    return jsonResponse({ error: "pulse payload exceeds 512 KiB limit" }, 413, traceHeaders);
+    return jsonResponse({ error: "pulse payload exceeds 512 KiB limit" }, 413);
   }
 
   const text = await request.text();
   if (new TextEncoder().encode(text).byteLength > MAX_INGEST_BYTES) {
-    return jsonResponse({ error: "pulse payload exceeds 512 KiB limit" }, 413, traceHeaders);
+    return jsonResponse({ error: "pulse payload exceeds 512 KiB limit" }, 413);
   }
 
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return jsonResponse({ error: "invalid JSON pulse payload" }, 400, traceHeaders);
+    return jsonResponse({ error: "invalid JSON pulse payload" }, 400);
   }
 
   const sanitized = sanitizePulse(parsed);
@@ -709,12 +590,12 @@ async function handleIngest(request, env, ctx) {
     const errBody = sanitized.detail
       ? { error: sanitized.error, detail: sanitized.detail }
       : { error: sanitized.error };
-    return jsonResponse(errBody, sanitized.status || 400, traceHeaders);
+    return jsonResponse(errBody, sanitized.status || 400);
   }
   const clean = sanitized.pulse;
 
   const incomingGenesis = typeof clean.status.genesis_hash === "string" ? clean.status.genesis_hash.trim() : "";
-  const pinnedGenesis = getPinnedGenesis(env);
+  const pinnedGenesis = typeof env.EXPECTED_GENESIS_HASH === "string" ? env.EXPECTED_GENESIS_HASH.trim() : "";
   if (pinnedGenesis && incomingGenesis !== pinnedGenesis) {
     return jsonResponse(
       {
@@ -722,13 +603,11 @@ async function handleIngest(request, env, ctx) {
         expected_genesis_hash: pinnedGenesis,
         received_genesis_hash: incomingGenesis,
       },
-      409,
-      traceHeaders
+      409
     );
   }
 
   // Enforce monotonic height, same-height tip_hash consistency, and block silent genesis_hash switching.
-  // Always read authoritatively from KV (bypassing short-TTL read cache).
   const prevRaw = await env.SYNAPSE_KV.get(KV_KEY);
   if (prevRaw) {
     try {
@@ -749,8 +628,7 @@ async function handleIngest(request, env, ctx) {
               received_genesis_hash: incomingGenesis,
               hint: "Silent chain switching is blocked. Pass X-Allow-Genesis-Reset: true to record an explicit network reset.",
             },
-            409,
-            traceHeaders
+            409
           );
         }
         clean.genesis_reset = {
@@ -759,7 +637,7 @@ async function handleIngest(request, env, ctx) {
           reset_at_unix: clean.pushed_at_unix,
         };
       } else if (prevGenesis && prevGenesis === incomingGenesis && nextHeight < prevHeight) {
-        return jsonResponse({ ok: true, ignored: "stale_height", height: prevHeight }, 200, traceHeaders);
+        return jsonResponse({ ok: true, ignored: "stale_height", height: prevHeight }, 200);
       } else if (
         prevGenesis &&
         prevGenesis === incomingGenesis &&
@@ -774,8 +652,7 @@ async function handleIngest(request, env, ctx) {
             expected_tip_hash: prevTip,
             received_tip_hash: nextTip,
           },
-          409,
-          traceHeaders
+          409
         );
       } else if (
         prev?.genesis_reset &&
@@ -788,41 +665,33 @@ async function handleIngest(request, env, ctx) {
     }
   }
 
-  const serialized = JSON.stringify(clean);
-  await env.SYNAPSE_KV.put(KV_KEY, serialized, { expirationTtl: 86400 });
-  await primeAndInvalidatePulseCache(env, ctx, serialized);
+  await env.SYNAPSE_KV.put(KV_KEY, JSON.stringify(clean), { expirationTtl: 86400 });
 
-  return jsonResponse(
-    {
-      ok: true,
-      height: clean.status.height,
-      epoch: clean.status.epoch,
-      generation: clean.status.generation,
-      active_neurons: clean.active_neurons,
-      genesis_hash: incomingGenesis,
-      genesis_reset: clean.genesis_reset || null,
-      pushed_at_unix: clean.pushed_at_unix,
-    },
-    200,
-    traceHeaders
-  );
+  return jsonResponse({
+    ok: true,
+    height: clean.status.height,
+    epoch: clean.status.epoch,
+    generation: clean.status.generation,
+    active_neurons: clean.active_neurons,
+    genesis_hash: incomingGenesis,
+    genesis_reset: clean.genesis_reset || null,
+    pushed_at_unix: clean.pushed_at_unix,
+  });
 }
 
-async function handlePulseGet(env, ctx) {
-  const traceHeaders = deployTraceHeaders(env);
-  const raw = await readLatestPulseRaw(env, ctx);
+async function handlePulseGet(env) {
+  const raw = await env.SYNAPSE_KV.get(KV_KEY);
   if (!raw) {
-    return jsonResponse({ live: false, error: "no_pulse_yet" }, 404, traceHeaders, true);
+    return jsonResponse({ live: false, error: "no_pulse_yet" }, 404, {}, true);
   }
   try {
-    return jsonResponse(decoratePulse(JSON.parse(raw)), 200, traceHeaders, true);
+    return jsonResponse(decoratePulse(JSON.parse(raw)), 200, {}, true);
   } catch {
-    return jsonResponse({ live: false, error: "corrupt_pulse" }, 500, traceHeaders, true);
+    return jsonResponse({ live: false, error: "corrupt_pulse" }, 500, {}, true);
   }
 }
 
-function handleSynapseStream(request, env, ctx) {
-  const traceHeaders = deployTraceHeaders(env);
+function handleSynapseStream(request, env) {
   const enc = new TextEncoder();
   let closed = false;
   request.signal.addEventListener("abort", () => {
@@ -842,7 +711,7 @@ function handleSynapseStream(request, env, ctx) {
       // (browsers transparently reconnect EventSource after stream rotation).
       for (let tick = 0; tick < 16 && !closed; tick++) {
         try {
-          const raw = await readLatestPulseRaw(env, ctx);
+          const raw = await env.SYNAPSE_KV.get(KV_KEY);
           if (raw) {
             const p = decoratePulse(JSON.parse(raw));
             const sig = `${p.status?.genesis_hash}:${p.status?.height}:${p.status?.tip_hash}:${p.active_neurons}:${p.pushed_at_unix}`;
@@ -894,15 +763,13 @@ function handleSynapseStream(request, env, ctx) {
       Connection: "keep-alive",
       ...SECURITY_HEADERS,
       ...READ_CORS_HEADERS,
-      ...traceHeaders,
     },
   });
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env, _ctx) {
     const url = new URL(request.url);
-    const traceHeaders = deployTraceHeaders(env);
 
     if (
       request.method === "OPTIONS" &&
@@ -915,14 +782,11 @@ export default {
         headers: {
           ...SECURITY_HEADERS,
           ...READ_CORS_HEADERS,
-          ...traceHeaders,
         },
       });
     }
 
     if (url.pathname === "/.well-known/noegesis-signer.txt" && request.method === "GET") {
-      const workerCommit = getWorkerCommit(env) || "unconfigured";
-      const pinnedGenesis = getPinnedGenesis(env) || "unpinned";
       const body = [
         "# Noegesis Official Release Signer Fingerprint (Website HTTPS Mirror)",
         "# Trust boundary: served from noegesis.com (shares repository/Cloudflare deployment trust root with the website).",
@@ -933,8 +797,6 @@ export default {
         "signer_hex=f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995",
         "derivation=SHA256(\"noegesis/v0/addr\\0\" || ml_dsa_65_pubkey_1952B)",
         "trust_scope=same_origin_website_mirror",
-        `worker_commit=${workerCommit}`,
-        `expected_genesis_hash=${pinnedGenesis}`,
         "security_page=https://noegesis.com/security.html",
         "",
       ].join("\n");
@@ -945,37 +807,30 @@ export default {
           "Cache-Control": "public, max-age=300",
           ...SECURITY_HEADERS,
           ...READ_CORS_HEADERS,
-          ...traceHeaders,
         },
       });
     }
 
     if (url.pathname === "/synapse/pulse" && request.method === "GET") {
-      return handlePulseGet(env, ctx);
+      return handlePulseGet(env);
     }
     if (url.pathname === "/synapse/stream" && request.method === "GET") {
-      return handleSynapseStream(request, env, ctx);
+      return handleSynapseStream(request, env);
     }
     if (url.pathname === "/synapse/ingest" && request.method === "POST") {
-      return handleIngest(request, env, ctx);
+      return handleIngest(request, env);
     }
 
     if (env.ASSETS) {
       const assetResp = await env.ASSETS.fetch(request);
-      const extra = {
-        ...traceHeaders,
-        ...(url.pathname.startsWith("/brains/")
-          ? { "Cache-Control": "public, max-age=300, must-revalidate" }
-          : {}),
-      };
+      const extra = url.pathname.startsWith("/brains/")
+        ? { "Cache-Control": "public, max-age=300, must-revalidate" }
+        : {};
       return withSecurityHeaders(assetResp, extra);
     }
     return new Response("Not Found", {
       status: 404,
-      headers: {
-        ...SECURITY_HEADERS,
-        ...traceHeaders,
-      },
+      headers: SECURITY_HEADERS,
     });
   },
 };

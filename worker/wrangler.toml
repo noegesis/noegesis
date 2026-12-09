@@ -1,7 +1,6 @@
-# Noegesis Synapse Pulse Cloudflare Worker configuration.
+# Noegesis Synapse Pulse Cloudflare Worker configuration (frozen: bug fixes only).
 # Secrets (SYNAPSE_INGEST_TOKEN) MUST NOT be committed here; provision via:
 #   wrangler secret put SYNAPSE_INGEST_TOKEN
-# See worker/README.md for KV creation, genesis pinning, deploy, and rollback steps.
 
 name = "noegesis-synapse"
 main = "synapse.js"
@@ -17,23 +16,6 @@ binding = "SYNAPSE_KV"
 #   wrangler kv namespace create SYNAPSE_KV
 id = "REPLACE_WITH_PRODUCTION_KV_NAMESPACE_ID"
 
-[observability]
-enabled = true
-
-[observability.logs]
-enabled = true
-head_sampling_rate = 1
-
-[observability.traces]
-enabled = true
-head_sampling_rate = 0.05
-
-[vars]
-# Overridden at deploy time in CI/CLI so external auditors can verify the live git commit via
-# the X-Worker-Commit response header and /.well-known/noegesis-signer.txt:
-#   wrangler deploy --var WORKER_COMMIT:$(git rev-parse --short=12 HEAD)
-WORKER_COMMIT = "dev"
-
-# Optional non-secret genesis pin for public networks (blocks ingest from any other chain even
-# if X-Allow-Genesis-Reset: true is sent). Set before deploying to production, e.g.:
+# Optional non-secret genesis pin for public networks (set in [vars] before deploying):
+# [vars]
 # EXPECTED_GENESIS_HASH = "<64-hex-genesis-hash>"
