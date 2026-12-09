@@ -513,7 +513,7 @@ Where `lenStr(s) = be32(len(s)) || UTF8(s)`.
 
 1. Remote HTTP(S) manifest fetches enforce `MaxReleaseManifestSize = 1 MiB` and timeout `10 s`.
 2. Verify **FIPS 204 ML-DSA-65** signature over `CanonicalBytes(m)` under `Context`.
-3. Derived 32-byte `AddressFromPublicKey(SignerPubKey)` MUST match the operator-pinned trusted signer address (`noe1_<64-hex>`).
+3. Derived 32-byte `AddressFromPublicKey(SignerPubKey)` MUST match the operator-pinned trusted signer address in canonical BIP-350 Bech32m (`noe1...`, 62 chars, HRP `"noe"` per §1.1; legacy unchecksummed `noe1_<64-hex>` is rejected).
 4. Optional `-verify-file <binary>` asserts local `SHA-256` equals `SHA256Sums[artifact]`.
 
 ### 5.3 Client-Verifiable On-Chain Brain Provenance & CometBFT Light Client (`GET /api/brain/provenance`, Wire v9)

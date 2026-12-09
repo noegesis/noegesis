@@ -76,6 +76,14 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Complete official BIP-350 Bech32m test vectors & `SPEC-003 §5.2` address alignment**
+  (Round-7 P2 #13):
+  Expanded `crypto/bech32m_bip350_test.go` to cover all 5 official BIP-350 valid
+  SegWit v1–v16 Bech32m addresses (including 40-byte v1 and v16), rejection of
+  all 3 legacy v0 Bech32 addresses, and all 15 official BIP-350 invalid SegWit
+  addresses (removing the inline `if i == 3` special case); updated
+  `SPEC-003 §5.2` from legacy `noe1_<64-hex>` to canonical BIP-350 Bech32m
+  (`noe1...`).
 - **Cross-language `.noe` v2 decoder parity across Go, Python, and JavaScript**
   (`SPEC-006 §6.1.1`, Round-7 P1 #10):
   Unified strict `.noe` v2 container validation across `miner/codec.go`,
@@ -219,6 +227,14 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Complete official BIP-350 test vector suite & `SPEC-003 §5.2` Bech32m sync**
+  (Round-7 P2 #13):
+  Expanded `crypto/bech32m_bip350_test.go` to cover all 7 valid and 14 invalid
+  Bech32m strings, all 5 valid SegWit v1–v16 Bech32m addresses (including 40B v1
+  and 2B v16), all 3 legacy v0 Bech32 rejections, and all 15 official BIP-350
+  invalid SegWit address vectors (removing the `if i == 3` mixed-table hack);
+  updated stale `SPEC-003 §5.2` trusted-signer address format from `noe1_<64-hex>`
+  to canonical BIP-350 Bech32m (`noe1...`).
 - **PEX duplicate-dial race & handshake-vs-broadcast sync race**
   ([#17](https://github.com/noegesis/noegesis/pull/17), [`4bb1592`](https://github.com/noegesis/noegesis/commit/4bb1592), [`def08d1`](https://github.com/noegesis/noegesis/commit/def08d1)):
   Added atomic pre-dial guard under `peersMu`, deterministic `PeerID`
