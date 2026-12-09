@@ -7,14 +7,14 @@ import (
 
 func TestP2MRDualLeafLatticeHashHybridAndTripwire(t *testing.T) {
 	seed := DomainHash("p2mr-test-master", []byte("genesis-user1"))
-	acc, err := NewP2MRAccount(seed, 3) // 8 pure-SHA-256 WOTS+ backup slots
+	acc, err := NewP2MRAccount(seed, P2MRWOTSTreeHeight) // 16 pure-SHA-256 WOTS+ backup slots
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	msg := []byte("Noegesis: transfer 100 NOE under P2MR post-quantum agility")
-	normalPolicy := P2MRPolicy{LatticeTripwireTripped: false, WOTSTreeHeight: 3}
-	trippedPolicy := P2MRPolicy{LatticeTripwireTripped: true, WOTSTreeHeight: 3}
+	normalPolicy := P2MRPolicy{LatticeTripwireTripped: false}
+	trippedPolicy := P2MRPolicy{LatticeTripwireTripped: true}
 
 	// 1. Leaf (a): Fast ML-DSA-65 lattice path works under normal policy
 	sigLat, err := acc.Sign(P2MRLeafLattice, msg)
@@ -68,7 +68,7 @@ func TestP2MRDualLeafLatticeHashHybridAndTripwire(t *testing.T) {
 	}
 
 	// Wrong account address must reject valid leaf proof
-	otherAcc, _ := NewP2MRAccount(DomainHash("other", []byte("bob")), 2)
+	otherAcc, _ := NewP2MRAccount(DomainHash("other", []byte("bob")), P2MRWOTSTreeHeight)
 	if err := VerifyP2MRSignature(otherAcc.Address, msg, sigHash, trippedPolicy); !errors.Is(err, ErrInvalidP2MRProof) {
 		t.Fatalf("expected ErrInvalidP2MRProof against wrong account address, got %v", err)
 	}
@@ -78,30 +78,55 @@ func TestP2MRDualLeafLatticeHashHybridAndTripwire(t *testing.T) {
 }
 
 // TestP1_6_WOTSTreeHeightFromPolicyConstantRejectsProverAuthPathLength verifies
-// Round-6 P1 #6 (SPEC-003 §1.2): WOTS+ verification MUST derive expectedLeafCount
-// from the verifier's P2MR parameter constant (P2MRWOTSTreeHeight / policy.WOTSTreeHeight)
-// and NEVER from prover-supplied len(sig.AuthPath.Siblings).
+// Round-6 P1 #6 & Round-8 P2 #12 (SPEC-003 §1.2): P2MR WOTS+ tree height is
+// fixed to the protocol constant P2MRWOTSTreeHeight (4) — non-canonical account
+// creation heights and prover-supplied AuthPaths with non-canonical lengths are
+// unconditionally rejected.
 func TestP1_6_WOTSTreeHeightFromPolicyConstantRejectsProverAuthPathLength(t *testing.T) {
 	seed := DomainHash("p2mr-p1-6-height", []byte("wots-height-constant"))
-	accH3, err := NewP2MRAccount(seed, 3)
-	if err != nil {
-		t.Fatal(err)
+	for _, badH := range []uint8{0, 1, 2, 3, 5, 8, 12} {
+		if _, err := NewP2MRAccount(seed, badH); !errors.Is(err, ErrUnsupportedWOTSTreeHeight) {
+			t.Fatalf("NewP2MRAccount(height=%d) = %v, want ErrUnsupportedWOTSTreeHeight", badH, err)
+		}
 	}
+
+	// Even if a malicious prover manually constructs a 3-leaf P2MR account around
+	// a height-3 WOTS+ tree (8 leaves), VerifyP2MRSignature strictly enforces the
+	// canonical protocol constant P2MRWOTSTreeHeight=4 and rejects it.
 	msg := []byte("height-constant-binding")
-	sigH3, err := accH3.Sign(P2MRLeafHashOnly, msg)
+	latKP, err := KeyPairFromSeed(DomainHash("noegesis/v0/p2mr-seed-lattice", seed[:]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Under default P2MRPolicy{} (WOTSTreeHeight=0 -> canonical P2MRWOTSTreeHeight=4),
-	// a prover presenting a 3-sibling AuthPath MUST be rejected even though len(Siblings)==3!
-	if err := VerifyP2MRSignature(accH3.Address, msg, sigH3, P2MRPolicy{}); !errors.Is(err, ErrInvalidHashSignature) {
+	hashKPH3, err := NewHashSigKeyPair(DomainHash("noegesis/v0/p2mr-seed-hash", seed[:]), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedLeaves := []Hash{
+		DomainHash(DomainP2MRLattice, latKP.PublicKeyBytes()),
+		DomainHash(DomainP2MRHash, hashKPH3.Root[:]),
+		DomainHash(DomainP2MRHybrid, latKP.PublicKeyBytes(), hashKPH3.Root[:]),
+	}
+	forgedAddr := Address(ComputeMerkleRoot(forgedLeaves))
+	forgedLeafProof, err := BuildMerkleProof(forgedLeaves, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedHS, err := hashKPH3.Sign(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedSig := &P2MRSignature{
+		LeafVersion: P2MRLeafHashOnly,
+		LeafProof:   forgedLeafProof,
+		HashRoot:    hashKPH3.Root,
+		HashSig:     forgedHS,
+	}
+	if err := VerifyP2MRSignature(forgedAddr, msg, forgedSig, P2MRPolicy{}); !errors.Is(err, ErrInvalidHashSignature) {
 		t.Fatalf("expected height-3 AuthPath to fail under canonical P2MRWOTSTreeHeight=4, got %v", err)
 	}
-	// Under explicit WOTSTreeHeight=3, it passes.
-	if err := VerifyP2MRSignature(accH3.Address, msg, sigH3, P2MRPolicy{WOTSTreeHeight: 3}); err != nil {
-		t.Fatalf("expected height-3 AuthPath to pass under WOTSTreeHeight=3, got %v", err)
-	}
-	// Default canonical P2MRWOTSTreeHeight=4 account passes with zero-value P2MRPolicy{}.
+
+	// Default canonical P2MRWOTSTreeHeight=4 account passes with P2MRPolicy{}.
 	accH4, err := NewP2MRAccount(seed, P2MRWOTSTreeHeight)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +136,7 @@ func TestP1_6_WOTSTreeHeightFromPolicyConstantRejectsProverAuthPathLength(t *tes
 		t.Fatal(err)
 	}
 	if err := VerifyP2MRSignature(accH4.Address, msg, sigH4, P2MRPolicy{}); err != nil {
-		t.Fatalf("expected canonical height-4 account to pass default P2MRPolicy, got %v", err)
+		t.Fatalf("expected canonical height-4 account to pass P2MRPolicy, got %v", err)
 	}
 	// Truncating AuthPath to a forged subtree root (depth 2) MUST be rejected!
 	truncProof := *sigH4.HashSig.AuthPath

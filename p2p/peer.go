@@ -537,7 +537,7 @@ type PeerNode struct {
 	ln                net.Listener
 	peersMu           sync.RWMutex
 	peers             map[*peerConn]struct{}
-	knownAddrs        map[string]struct{}
+	addrBook          *pexAddrBook
 	persistentPeers   map[string]struct{}
 	incompatiblePeers map[string]struct{}
 	bannedIPs         map[string]time.Time
@@ -587,6 +587,7 @@ type PeerNode struct {
 	examBundles           map[uint64]*miner.RealityBundle
 	examCandidates        map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
 	rejectedExams         int
+	valSetFillMu          sync.Mutex
 	bftMu                 sync.Mutex
 	bft                   bftState
 	OnBlockApplied        func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
@@ -672,7 +673,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		Chain:             chain,
 		chainMu:           mu,
 		peers:             make(map[*peerConn]struct{}),
-		knownAddrs:        make(map[string]struct{}),
+		addrBook:          newPEXAddrBook(id),
 		persistentPeers:   make(map[string]struct{}),
 		incompatiblePeers: make(map[string]struct{}),
 		bannedIPs:         make(map[string]time.Time),
@@ -693,12 +694,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 func (p *PeerNode) KnownPeers() []string {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
-	out := make([]string, 0, len(p.knownAddrs))
-	for a := range p.knownAddrs {
-		out = append(out, a)
-	}
-	sort.Strings(out)
-	return out
+	return p.addrBook.All()
 }
 
 // RequestPeers broadcasts a MsgGetPeers PEX query to all currently connected peers.
@@ -1025,7 +1021,7 @@ func (p *PeerNode) FetchExamBundleByRootFromPeers(epoch uint64, expectedFutureBH
 			addrs = append(addrs, pc.remoteListen)
 		}
 	}
-	for a := range p.knownAddrs {
+	for _, a := range p.addrBook.All() {
 		if a != "" && a != selfAddr && !seenAddr[a] {
 			seenAddr[a] = true
 			addrs = append(addrs, a)
@@ -1149,7 +1145,7 @@ func (p *PeerNode) FetchExamBundleFromPeers(epoch uint64, expectedFutureBH ncryp
 			addrs = append(addrs, pc.remoteListen)
 		}
 	}
-	for a := range p.knownAddrs {
+	for _, a := range p.addrBook.All() {
 		if a != selfAddr && !seenAddr[a] {
 			seenAddr[a] = true
 			addrs = append(addrs, a)
@@ -1535,8 +1531,8 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		return false, true
 	}
 	p.peers[pc] = struct{}{}
-	if pc.remoteListen != "" && len(p.knownAddrs) < MaxKnownPeers {
-		p.knownAddrs[pc.remoteListen] = struct{}{}
+	if pc.remoteListen != "" {
+		p.addrBook.Add(pc.remoteListen, pexNetGroup(pc.remoteListen))
 	}
 	netID := p.NetworkID
 	protoVer := p.ProtocolVersion
@@ -1707,9 +1703,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			pc.remoteHeight = h.Height
 			if norm, ok := ValidatePeerAddr(h.ListenAddr); ok && norm != selfAddr {
 				pc.remoteListen = norm
-				if len(p.knownAddrs) < MaxKnownPeers {
-					p.knownAddrs[norm] = struct{}{}
-				}
+				srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
+				p.addrBook.Add(norm, srcGroup)
 			}
 			st := p.computeUpgradeStatusLocked()
 			if (st.UpgradeRecommended || st.UpgradeRequired) && st.HighestPeerProtocol > p.lastAlertProto {
@@ -1922,17 +1917,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			selfAddr := p.advertiseAddr()
 			p.peersMu.RLock()
 			requesterAddr := pc.remoteListen
-			addrs := make([]string, 0, len(p.knownAddrs))
-			for a := range p.knownAddrs {
-				if a != selfAddr && a != requesterAddr {
-					addrs = append(addrs, a)
-				}
-			}
+			addrs := p.addrBook.ShareAddrs(selfAddr, requesterAddr, limit)
 			p.peersMu.RUnlock()
-			sort.Strings(addrs)
-			if len(addrs) > limit {
-				addrs = addrs[:limit]
-			}
 			_ = pc.send(MsgPeers, PeersMsg{Addrs: addrs})
 
 		case MsgPeers:
@@ -1941,6 +1927,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 			selfAddr := p.advertiseAddr()
+			srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
 			var toDial []string
 			p.peersMu.Lock()
 			// Build set of already-connected remote listen addresses
@@ -1958,12 +1945,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				if !ok || norm == selfAddr {
 					continue
 				}
-				if _, known := p.knownAddrs[norm]; !known {
-					if len(p.knownAddrs) >= MaxKnownPeers {
-						continue
-					}
-					p.knownAddrs[norm] = struct{}{}
-				}
+				p.addrBook.Add(norm, srcGroup)
 				if !connected[norm] && !p.dialingAddrs[norm] && len(p.peers)+len(p.dialingAddrs) < MaxAutoDialPeers {
 					p.dialingAddrs[norm] = true
 					toDial = append(toDial, norm)

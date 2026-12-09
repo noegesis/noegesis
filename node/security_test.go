@@ -927,7 +927,25 @@ func TestP1_9_ValidatorSeedRejectsRawHexAndKeyFileRequires0600(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	if runtime.GOOS != "windows" {
+	securePath := filepath.Join(dir, "secure.key")
+	if err := os.WriteFile(securePath, []byte(rawHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if kp, err := ValidatorKeyFromFile(securePath); err != nil || kp == nil {
+		t.Fatalf("ValidatorKeyFromFile(0600) failed: kp=%v err=%v", kp, err)
+	}
+
+	// Round-5 #10: fstat rejects non-regular files (directories).
+	if _, err := ValidatorKeyFromFile(dir); !errors.Is(err, ErrInsecureKeyFileOwner) {
+		t.Fatalf("ValidatorKeyFromFile(directory) = %v, want ErrInsecureKeyFileOwner", err)
+	}
+
+	// Round-8 P2 #12: Unix POSIX permission, UID, O_NOFOLLOW (symlink), O_NONBLOCK (FIFO),
+	// and node-identity.json hardening assertions; explicitly t.Skip on Windows.
+	t.Run("unix_key_file_permissions_uid_nofollow_nonblock_and_node_identity", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX file mode (0600), UID ownership, O_NOFOLLOW, and O_NONBLOCK FIFO checks are not enforced on Windows")
+		}
 		insecurePath := filepath.Join(dir, "insecure.key")
 		if err := os.WriteFile(insecurePath, []byte(rawHex+"\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -939,28 +957,70 @@ func TestP1_9_ValidatorSeedRejectsRawHexAndKeyFileRequires0600(t *testing.T) {
 		if _, err := ValidatorKeyFromFile(insecurePath); !errors.Is(err, ErrInsecureKeyFilePermissions) {
 			t.Fatalf("ValidatorKeyFromFile(0644) = %v, want ErrInsecureKeyFilePermissions", err)
 		}
-	}
-
-	securePath := filepath.Join(dir, "secure.key")
-	if err := os.WriteFile(securePath, []byte(rawHex+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if kp, err := ValidatorKeyFromFile(securePath); err != nil || kp == nil {
-		t.Fatalf("ValidatorKeyFromFile(0600) failed: kp=%v err=%v", kp, err)
-	}
-
-	// Round-5 #10: fstat rejects non-regular files (directories) and mismatched owner UID.
-	if _, err := ValidatorKeyFromFile(dir); !errors.Is(err, ErrInsecureKeyFileOwner) {
-		t.Fatalf("ValidatorKeyFromFile(directory) = %v, want ErrInsecureKeyFileOwner", err)
-	}
-	if runtime.GOOS != "windows" {
 		if err := checkKeyFileUID(uint32(os.Geteuid())+1, os.Geteuid(), securePath); !errors.Is(err, ErrInsecureKeyFileOwner) {
 			t.Fatalf("checkKeyFileUID(mismatched) = %v, want ErrInsecureKeyFileOwner", err)
 		}
 		if err := checkKeyFileUID(uint32(os.Geteuid()), os.Geteuid(), securePath); err != nil {
 			t.Fatalf("checkKeyFileUID(matching) failed: %v", err)
 		}
-	}
+
+		// O_NOFOLLOW must reject a symlink even when pointing to a valid 0600 key file.
+		symlinkPath := filepath.Join(dir, "symlink.key")
+		if err := os.Symlink(securePath, symlinkPath); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if _, err := ValidatorKeyFromFile(symlinkPath); !errors.Is(err, ErrInsecureKeyFileOwner) {
+			t.Fatalf("ValidatorKeyFromFile(symlink) = %v, want ErrInsecureKeyFileOwner", err)
+		}
+
+		// O_NONBLOCK must reject a FIFO immediately without hanging on open().
+		fifoPath := filepath.Join(dir, "hang.fifo")
+		if err := createTestFIFO(fifoPath); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := ValidatorKeyFromFile(fifoPath)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrInsecureKeyFileOwner) {
+				t.Fatalf("ValidatorKeyFromFile(FIFO) = %v, want ErrInsecureKeyFileOwner", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("ValidatorKeyFromFile(FIFO) blocked instead of failing immediately with O_NONBLOCK")
+		}
+
+		// node-identity.json must enforce the exact same 0600/UID/O_NOFOLLOW/O_NONBLOCK checks.
+		idDir := t.TempDir()
+		ds := &DiskStore{Dir: idDir}
+		if _, _, err := ds.LoadOrCreateNodeIdentity(); err != nil {
+			t.Fatalf("initial LoadOrCreateNodeIdentity: %v", err)
+		}
+		idPath := filepath.Join(idDir, nodeIdentityFile)
+		if err := os.Chmod(idPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ds.LoadOrCreateNodeIdentity(); !errors.Is(err, ErrInsecureKeyFilePermissions) {
+			t.Fatalf("LoadOrCreateNodeIdentity(0644) = %v, want ErrInsecureKeyFilePermissions", err)
+		}
+		if err := os.Chmod(idPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ds.LoadOrCreateNodeIdentity(); err != nil {
+			t.Fatalf("LoadOrCreateNodeIdentity(0600 restored) failed: %v", err)
+		}
+
+		// Symlink node-identity.json must be rejected.
+		symDir := t.TempDir()
+		if err := os.Symlink(idPath, filepath.Join(symDir, nodeIdentityFile)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := (&DiskStore{Dir: symDir}).LoadOrCreateNodeIdentity(); !errors.Is(err, ErrInsecureKeyFileOwner) {
+			t.Fatalf("LoadOrCreateNodeIdentity(symlink) = %v, want ErrInsecureKeyFileOwner", err)
+		}
+	})
 }
 
 // TestP1_10_SlowlorisBodyReadTimeoutTerminatesStalledPOST verifies Round-5 #10:

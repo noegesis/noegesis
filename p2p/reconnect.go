@@ -21,9 +21,7 @@ func (p *PeerNode) AddPersistentPeers(addrs []string) {
 			continue
 		}
 		p.persistentPeers[norm] = struct{}{}
-		if len(p.knownAddrs) < MaxKnownPeers {
-			p.knownAddrs[norm] = struct{}{}
-		}
+		p.addrBook.Add(norm, "local-persistent:"+pexNetGroup(norm))
 	}
 }
 
@@ -126,9 +124,9 @@ func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 				seen[addr] = true
 				candidates = append(candidates, addr)
 			}
-			// If completely isolated (0 active peers), also heal from PEX knownAddrs
+			// If completely isolated (0 active peers), also heal from PEX addrBook
 			if len(p.peers) == 0 {
-				for addr := range p.knownAddrs {
+				for _, addr := range p.addrBook.All() {
 					if addr == selfAddr || seen[addr] {
 						continue
 					}

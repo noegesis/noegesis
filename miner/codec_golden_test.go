@@ -190,6 +190,36 @@ func TestP1_10_NOEV2StrictValidationParity(t *testing.T) {
 		t.Fatalf("expected empty program rejection, got %v", err)
 	}
 
+	// Leading UTF-8 BOM in Name MUST be rejected on both decode and encode (Round-8 P2 #12).
+	bomName := append([]byte{0xEF, 0xBB, 0xBF}, []byte("ok")...)
+	if _, err := DecodeBrain(buildRawNOEV2(bomName, prog, 1, tensorBytes)); !errors.Is(err, ErrBadBrainBin) || !strings.Contains(err.Error(), "BOM") {
+		t.Fatalf("expected ErrBadBrainBin (BOM) for leading UTF-8 BOM name, got %v", err)
+	}
+	if _, err := EncodeBrain(&evalvm.Brain{
+		Name: string(bomName),
+		Program: &evalvm.Program{
+			VocabSize: 4, RegisterDims: []uint32{4}, OutputReg: 0,
+		},
+		Weights: &evalvm.Weights{Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 4, Format: evalvm.TensorFormatDenseQ16, Values: []int32{1, 2, 3, 4}}}},
+	}); !errors.Is(err, ErrBadBrainBin) || !strings.Contains(err.Error(), "BOM") {
+		t.Fatalf("expected EncodeBrain ErrBadBrainBin (BOM) for leading UTF-8 BOM name, got %v", err)
+	}
+
+	// Out-of-range weightID on weight-indexing opcodes MUST be rejected identically across Go/Python/JS.
+	for _, op := range []evalvm.Opcode{evalvm.OpMatVec, evalvm.OpAddBias, evalvm.OpEmbedLookup} {
+		oobProg := (&evalvm.Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4},
+			OutputReg:    0,
+			Instructions: []evalvm.Instruction{
+				{Op: op, Dst: 0, SrcA: 0, SrcB: 0, WeightID: 1},
+			},
+		}).Encode()
+		if _, err := DecodeBrain(buildRawNOEV2([]byte("ok"), oobProg, 1, tensorBytes)); !errors.Is(err, ErrBadBrainBin) || !strings.Contains(err.Error(), "weightID") {
+			t.Fatalf("expected ErrBadBrainBin (weightID) for op 0x%02x weightID=1 with 1 tensor, got %v", uint8(op), err)
+		}
+	}
+
 	// uint32 rows*cols overflow (65536 * 65537 == 65536 mod 2^32) MUST be rejected.
 	var overflowTensor bytes.Buffer
 	_ = binary.Write(&overflowTensor, binary.BigEndian, uint32(65536))

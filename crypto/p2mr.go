@@ -33,11 +33,12 @@ const (
 )
 
 const (
-	ErrLatticeTripwireTripped = SentinelError("crypto: ML-DSA lattice leaf disabled by consensus tripwire (use SHA-256 hash leaf)")
-	ErrInvalidHashSignature   = SentinelError("crypto: invalid pure-SHA-256 hash-based signature")
-	ErrHashSlotsExhausted     = SentinelError("crypto: stateful SHA-256 Merkle signature tree slots exhausted")
-	ErrInvalidP2MRProof       = SentinelError("crypto: P2MR leaf Merkle proof does not match account root")
-	ErrUnknownP2MRLeaf        = SentinelError("crypto: unknown P2MR leaf version")
+	ErrLatticeTripwireTripped    = SentinelError("crypto: ML-DSA lattice leaf disabled by consensus tripwire (use SHA-256 hash leaf)")
+	ErrInvalidHashSignature      = SentinelError("crypto: invalid pure-SHA-256 hash-based signature")
+	ErrHashSlotsExhausted        = SentinelError("crypto: stateful SHA-256 Merkle signature tree slots exhausted")
+	ErrInvalidP2MRProof          = SentinelError("crypto: P2MR leaf Merkle proof does not match account root")
+	ErrUnknownP2MRLeaf           = SentinelError("crypto: unknown P2MR leaf version")
+	ErrUnsupportedWOTSTreeHeight = SentinelError("crypto: P2MR WOTS+ tree height must equal canonical P2MRWOTSTreeHeight constant")
 )
 
 // P2MRLeafVersion enumerates the spending/signing leaf versions committed inside
@@ -54,14 +55,13 @@ const (
 )
 
 // P2MRPolicy governs consensus verification rules for P2MR accounts.
+// WOTS+ Merkle tree height is fixed to the protocol constant P2MRWOTSTreeHeight (4)
+// and is never configurable per-account or inferred from prover proofs.
 type P2MRPolicy struct {
 	// LatticeTripwireTripped disables Leaf (a) (ML-DSA-65 only) in the event of a
 	// lattice cryptanalysis breakthrough, leaving Leaf (b) (pure SHA-256) untouched
 	// so zero user funds are ever frozen.
 	LatticeTripwireTripped bool
-	// WOTSTreeHeight is the verifier-committed WOTS+ Merkle tree height (1..12).
-	// Zero defaults to the canonical P2MRWOTSTreeHeight constant (4).
-	WOTSTreeHeight uint8
 }
 
 func wotsChain(seed Hash, pubSeed Hash, leafIdx uint32, chainIdx uint32, startStep, steps int) Hash {
@@ -213,7 +213,12 @@ type P2MRAccount struct {
 }
 
 // NewP2MRAccount derives a deterministic P2MR account from a single 32-byte master seed.
+// hashTreeHeight MUST equal the canonical protocol constant P2MRWOTSTreeHeight (4)
+// so verifiers can verify WOTS+ proofs unambiguously from the account address alone.
 func NewP2MRAccount(masterSeed [32]byte, hashTreeHeight uint8) (*P2MRAccount, error) {
+	if hashTreeHeight != P2MRWOTSTreeHeight {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrUnsupportedWOTSTreeHeight, hashTreeHeight, P2MRWOTSTreeHeight)
+	}
 	latSeed := DomainHash("noegesis/v0/p2mr-seed-lattice", masterSeed[:])
 	hashSeed := DomainHash("noegesis/v0/p2mr-seed-hash", masterSeed[:])
 
@@ -338,11 +343,7 @@ func VerifyP2MRSignature(accountAddr Address, msg []byte, sig *P2MRSignature, po
 		if !VerifyMerkleProofAt(root, leaf, 1, 3, sig.LeafProof) {
 			return ErrInvalidP2MRProof
 		}
-		treeH := policy.WOTSTreeHeight
-		if treeH == 0 {
-			treeH = P2MRWOTSTreeHeight
-		}
-		return VerifyHashSignature(sig.HashRoot, treeH, msg, sig.HashSig)
+		return VerifyHashSignature(sig.HashRoot, P2MRWOTSTreeHeight, msg, sig.HashSig)
 
 	case P2MRLeafHybrid:
 		// Hybrid: BOTH ML-DSA-65 AND pure SHA-256 WOTS+ must verify!
@@ -353,11 +354,7 @@ func VerifyP2MRSignature(accountAddr Address, msg []byte, sig *P2MRSignature, po
 		if err := Verify(sig.LatticePub, ContextP2MR, msg, sig.LatticeSig); err != nil {
 			return err
 		}
-		treeH := policy.WOTSTreeHeight
-		if treeH == 0 {
-			treeH = P2MRWOTSTreeHeight
-		}
-		return VerifyHashSignature(sig.HashRoot, treeH, msg, sig.HashSig)
+		return VerifyHashSignature(sig.HashRoot, P2MRWOTSTreeHeight, msg, sig.HashSig)
 
 	default:
 		return ErrUnknownP2MRLeaf

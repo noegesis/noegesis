@@ -670,23 +670,50 @@ func (p *PeerNode) ValidatorSetFetches() int {
 // activeConsensusContext returns the active immutable ValidatorSet snapshot,
 // committed chain height, tip hash, and genesis hash without deep-copying
 // ValidatorSet on every incoming vote or periodic gossip tick (Round-7 P1 #3).
+// Cache misses are serialized via single-flight (valSetFillMu) so concurrent
+// vote arrivals and background gossip ticks never double-clone Chain.Validators()
+// for the same height/tip (Round-8 P2 #12).
 func (p *PeerNode) activeConsensusContext() (vs *ledger.ValidatorSet, curH uint64, tipHash ncrypto.Hash, genesisHash ncrypto.Hash) {
-	p.chainMu.RLock()
-	hasVals := p.Chain.HasValidators()
-	curH = p.Chain.Height()
-	if p.Chain.BlockCount() > 0 {
-		tipHash = p.Chain.TipHash()
-		genesisHash = p.Chain.GenesisHash()
+	readChainMeta := func() (hasVals bool, h uint64, tip ncrypto.Hash, gen ncrypto.Hash, valHashAtZero ncrypto.Hash) {
+		p.chainMu.RLock()
+		hasVals = p.Chain.HasValidators()
+		h = p.Chain.Height()
+		if p.Chain.BlockCount() > 0 {
+			tip = p.Chain.TipHash()
+			gen = p.Chain.GenesisHash()
+		}
+		if hasVals && h == 0 {
+			valHashAtZero = p.Chain.ValidatorsHash()
+		}
+		p.chainMu.RUnlock()
+		return
 	}
-	var valHashAtZero ncrypto.Hash
-	if hasVals && curH == 0 {
-		valHashAtZero = p.Chain.ValidatorsHash()
-	}
-	p.chainMu.RUnlock()
+
+	hasVals, curH, tipHash, genesisHash, valHashAtZero := readChainMeta()
 	if !hasVals {
 		return nil, curH, tipHash, genesisHash
 	}
 	nextH := curH + 1
+
+	p.bftMu.Lock()
+	if p.bft.cachedValSet != nil &&
+		p.bft.cachedValSetHeight == nextH &&
+		p.bft.cachedValSetTip == tipHash &&
+		(curH > 0 || p.bft.cachedValSetHash == valHashAtZero) {
+		vs = p.bft.cachedValSet
+		p.bftMu.Unlock()
+		return vs, curH, tipHash, genesisHash
+	}
+	p.bftMu.Unlock()
+
+	p.valSetFillMu.Lock()
+	defer p.valSetFillMu.Unlock()
+
+	hasVals, curH, tipHash, genesisHash, valHashAtZero = readChainMeta()
+	if !hasVals {
+		return nil, curH, tipHash, genesisHash
+	}
+	nextH = curH + 1
 
 	p.bftMu.Lock()
 	if p.bft.cachedValSet != nil &&

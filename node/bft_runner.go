@@ -75,20 +75,20 @@ func ValidatorKeyFromSeed(seedStr string) (*ncrypto.KeyPair, error) {
 	return ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis/v0/validator-key", []byte(seedStr)))
 }
 
-// ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from a 0600 (or 0400)
-// regular file owned by the current effective UID. Opens the file first, runs
-// fstat on the open descriptor (eliminating stat-then-read TOCTOU races), and
-// reads strictly from that same descriptor (Round-5 #10).
-func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
-	f, err := os.Open(path)
+// readSecretKeyFile opens a private key file with O_NOFOLLOW|O_NONBLOCK (on
+// Unix), verifies via fstat on the open descriptor that it is a regular file
+// with mode 0600/0400 owned by the current effective UID, and reads at most
+// maxBytes from that same descriptor.
+func readSecretKeyFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := openSecretKeyFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("node: open validator key %s: %w", path, err)
+		return nil, fmt.Errorf("node: open key file %s: %w", path, err)
 	}
 	defer f.Close()
 
 	st, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("node: fstat validator key %s: %w", path, err)
+		return nil, fmt.Errorf("node: fstat key file %s: %w", path, err)
 	}
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInsecureKeyFileOwner, path)
@@ -96,12 +96,25 @@ func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
 	if err := checkKeyFileOwnershipAndPerms(st, path); err != nil {
 		return nil, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxValidatorKeyFileBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("node: read validator key %s: %w", path, err)
+		return nil, fmt.Errorf("node: read key file %s: %w", path, err)
 	}
-	if len(raw) > maxValidatorKeyFileBytes {
-		return nil, fmt.Errorf("node: validator key %s exceeds %d-byte limit", path, maxValidatorKeyFileBytes)
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("node: key file %s exceeds %d-byte limit", path, maxBytes)
+	}
+	return raw, nil
+}
+
+// ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from a 0600 (or 0400)
+// regular file owned by the current effective UID. Opens the file with
+// O_NOFOLLOW|O_NONBLOCK, runs fstat on the open descriptor (eliminating
+// stat-then-read TOCTOU races and symlink/FIFO attacks), and reads strictly
+// from that same descriptor (Round-5 #10, Round-8 P2 #12).
+func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
+	raw, err := readSecretKeyFile(path, maxValidatorKeyFileBytes)
+	if err != nil {
+		return nil, err
 	}
 	return ValidatorKeyFromBytes(raw, path)
 }

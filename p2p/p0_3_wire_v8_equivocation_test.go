@@ -178,7 +178,7 @@ func TestP0_3_PeerStateSelectiveVoteGossipPreVerifyDedupAndBadSigPenalty(t *test
 	// and sends 0 frames to nodes[1] (which already has vm in its PeerState).
 	// Clear nodes[0]'s PEX table so nodes[2] does not auto-dial nodes[1] via PEX during this check.
 	c.nodes[0].peersMu.Lock()
-	c.nodes[0].knownAddrs = make(map[string]struct{})
+	c.nodes[0].addrBook.Reset()
 	c.nodes[0].peersMu.Unlock()
 	if err := c.nodes[0].Connect(c.nodes[2].Addr()); err != nil {
 		t.Fatalf("connect 0->2: %v", err)

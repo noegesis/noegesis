@@ -50,7 +50,7 @@ Merkle inclusion verification MUST use the canonical **RFC 6962 §2.1.1 audit pa
 - **Committed `expectedLeafCount` sources**:
   - Block transactions (`TxRoot`): `int(header.TxCount)` committed inside `BlockHeader.Encode()` (Wire v9).
   - P2MR 3-leaf accounts (`crypto/p2mr.go`): fixed `3`.
-  - WOTS+ Merkle trees (`crypto/p2mr.go`): fixed power-of-2 `1 << treeHeight` from the verifier's P2MR parameter constant (`P2MRWOTSTreeHeight = 4` by default, or verifier-committed `P2MRPolicy.WOTSTreeHeight`), NEVER inferred from prover-supplied `len(AuthPath.Siblings)`.
+  - WOTS+ Merkle trees (`crypto/p2mr.go`): fixed power-of-2 `1 << P2MRWOTSTreeHeight` (`P2MRWOTSTreeHeight = 4`, i.e., 16 one-time slots) — a single canonical protocol constant enforced on both P2MR account creation and verification, NEVER configurable per-account and NEVER inferred from prover-supplied `len(AuthPath.Siblings)`.
   - WeightRootV2 chunk proofs (`evalvm/weight_root_v2.go`, `storage/das.go`): `numChunks = ceil(ByteLen / 4096)` and `len(manifest.ChunkHashes)`.
 
 ---
@@ -100,7 +100,7 @@ Notice the strict distinction between **0-based Merkle Leaf Index (`0, 1, 2`)** 
 AccountAddress = ComputeMerkleRoot([Leaf[index=0], Leaf[index=1], Leaf[index=2]])
 ```
 
-**Canonical Checksummed Address Encoding (`crypto/bech32m.go`, `crypto/mldsa.go`)**: All 32-byte addresses serialize as **BIP-350 Bech32m** with HRP `"noe"` (`noe1<52-char-data><6-char-checksum>`, 62 chars total). `crypto.ParseAddress`, CLI wallet commands, and node HTTP endpoints strictly require valid Bech32m checksummed addresses and reject unchecksummed legacy `noe1_<64-hex>` or raw 64-char hex strings to prevent silent typo loss of funds.
+**Canonical Checksummed Address Encoding (`crypto/bech32m.go`, `crypto/mldsa.go`)**: All 32-byte addresses serialize as **BIP-350 Bech32m** with HRP `"noe"` (`noe1<52-char-data><6-char-checksum>`, 62 chars total). `crypto.ParseAddress`, CLI wallet commands, and node HTTP endpoints strictly require valid Bech32m checksummed addresses and reject leading/trailing whitespace, unchecksummed legacy `noe1_<64-hex>`, or raw 64-char hex strings to prevent silent typo loss of funds.
 
 **Lattice Tripwire (`P2MRPolicy.LatticeTripwireTripped`, crypto-layer)**: When `true`, `P2MRLeafVersion = 1` (Index `0`) is rejected (`ErrLatticeTripwireTripped`), while `P2MRLeafVersion = 2` (Index `1`) and `3` (Index `2`) remain valid.
 
@@ -547,7 +547,7 @@ Valid canonical lengths: 316, 321, 348, or 353 bytes.
 Consensus invariants at every height `H >= 1`:
 - `Header_H.TxCount == uint32(len(Block_H.Txs))`
 - `Header_H.EvidenceHash == ComputeEvidenceRoot(Block_H.Evidence)` (`ComputeMerkleRoot([ev.Hash() for ev in Block_H.Evidence])`)
-- `ValidatorSet.Hash()` commits `(Address, be32(len(PubKey)) || PubKey, be64(VotingPower))` in canonical sorted `Address` order—strictly **excluding `ProposerPriority`** (CometBFT specification).
+- `ValidatorSet.Hash() = DomainHash("noegesis/v0/validator-set", (Address || be32(len(PubKey)) || PubKey || be64(VotingPower)) for each validator in canonical sorted Address order)` (domain tag `DomainValSet = "noegesis/v0/validator-set"`, `ledger/bft.go`) — strictly **excluding `ProposerPriority`** (CometBFT specification).
 - `Header_H.ValidatorsHash == V_H.Hash()` (the active committee verifying `Block_H` and `QC_H`)
 - `Header_H.NextValidatorsHash == V_{H+1}.Hash()` (the queued committee that will govern `Block_{H+1}`, guaranteeing `Header_H.NextValidatorsHash == Header_{H+1}.ValidatorsHash` across every consecutive pair of blocks).
 

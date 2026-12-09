@@ -54,7 +54,8 @@ type DiskStore struct {
 func (ds *DiskStore) LoadOrCreateNodeIdentity() (*ncrypto.P2MRAccount, string, error) {
 	if ds != nil {
 		path := filepath.Join(ds.Dir, nodeIdentityFile)
-		if raw, err := os.ReadFile(path); err == nil {
+		raw, err := readSecretKeyFile(path, maxValidatorKeyFileBytes)
+		if err == nil {
 			var wf NodeIdentityFile
 			if err := json.Unmarshal(raw, &wf); err != nil {
 				return nil, "", fmt.Errorf("node: parse %s: %w", path, err)
@@ -67,17 +68,16 @@ func (ds *DiskStore) LoadOrCreateNodeIdentity() (*ncrypto.P2MRAccount, string, e
 			copy(seed[:], seedBytes)
 			h := wf.HashTreeHeight
 			if h == 0 {
-				h = 4
+				h = ncrypto.P2MRWOTSTreeHeight
 			}
 			acc, err := ncrypto.NewP2MRAccount(seed, h)
 			if err != nil {
 				return nil, "", fmt.Errorf("node: restore identity from %s: %w", path, err)
 			}
 			acc.HashKey.NextIndex = wf.HashNextIndex
-			_ = os.Chmod(path, 0o600)
 			return acc, path, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, "", fmt.Errorf("node: read %s: %w", path, err)
+			return nil, "", fmt.Errorf("node: load %s: %w", path, err)
 		}
 	}
 

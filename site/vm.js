@@ -77,6 +77,7 @@
   const MAX_BRAIN_NAME_BYTES = 1024;
   const MAX_PROGRAM_BYTES = 4 * 1024 * 1024;
   const MAX_BRAIN_TENSORS = 65536;
+  const WEIGHT_INDEXING_OPS = new Set([0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x15, 0x18]);
 
   function decodeBrainNOE(arrayBuffer) {
     const bytes = new Uint8Array(arrayBuffer);
@@ -97,7 +98,10 @@
     if (nameLen > MAX_BRAIN_NAME_BYTES || nameLen > bytes.length - off) {
       throw new Error("Invalid .noe name length " + nameLen);
     }
-    const name = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(off, off + nameLen));
+    if (nameLen >= 3 && bytes[off] === 0xEF && bytes[off + 1] === 0xBB && bytes[off + 2] === 0xBF) {
+      throw new Error("Leading UTF-8 BOM is forbidden in .noe name");
+    }
+    const name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(off, off + nameLen));
     off += nameLen;
 
     if (off + 4 > bytes.length) throw new Error("Truncated .noe program length");
@@ -184,10 +188,18 @@
       throw new Error("Unexpected trailing bytes in .noe: " + (bytes.length - off));
     }
 
+    // Explicit SPEC-006 §6.1.1 cross-language weightID bounds check (matching Go & Python).
+    for (let i = 0; i < instructions.length; i++) {
+      const inst = instructions[i];
+      if (WEIGHT_INDEXING_OPS.has(inst.op) && inst.weightID >= tensors.length) {
+        throw new Error("Instruction " + i + " weightID " + inst.weightID + " out of range [0, " + tensors.length + ")");
+      }
+    }
+
     // Compute exact SPEC-001 Gas/Token
     let gasPerToken = 0;
     for (const inst of instructions) {
-      const dstDim = regDims[inst.dst];
+      const dstDim = inst.dst < regDims.length ? regDims[inst.dst] : 0;
       if (inst.op === 0x01) gasPerToken += dstDim;
       else if (inst.op === 0x02) gasPerToken += tensors[inst.weightID].rows * tensors[inst.weightID].cols;
       else gasPerToken += dstDim;

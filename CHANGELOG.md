@@ -76,6 +76,33 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Round-8 P2 #12 cross-package security & determinism hardening** *(pending architect acceptance)*:
+  - **Cross-language `.noe` v2 BOM & `weightID` parity (`SPEC-006 §6.1.1`)**:
+    Unified explicit rejection of leading UTF-8 BOM (`0xEF 0xBB 0xBF`) in `Name`
+    (with JS `TextDecoder("utf-8", { fatal: true, ignoreBOM: true })`) and
+    out-of-range `weightID >= NumTensors` on weight-indexing opcodes across Go
+    (`miner/codec.go`), Python (`sdk/python/noegesis_miner.py`), and JavaScript
+    (`site/vm.js`) with shared cross-language tests.
+  - **Address & P2MR hardening (`crypto/`, `cmd/noegesis-wallet/`, `SPEC-003`)**:
+    `crypto.ParseAddress` now strictly rejects leading/trailing whitespace;
+    P2MR WOTS+ tree height is locked to the canonical protocol constant
+    `P2MRWOTSTreeHeight = 4` (removing per-call `WOTSTreeHeight` overrides);
+    `SPEC-003 §5.3` explicitly documents `DomainValSet = "noegesis/v0/validator-set"`.
+  - **Key-file & `node-identity.json` hardening (`node/`)**:
+    Unix key opens (`ValidatorKeyFromFile` and `LoadOrCreateNodeIdentity`) now
+    use `O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/mode `0600`/UID checks
+    (no silent `chmod` on load); Windows POSIX permission subtests use explicit
+    `t.Skip(...)` with documented rationale.
+  - **Bitcoin `addrman`-style source-bucketed PEX (`p2p/pex_addrman.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
+    Replaced flat `knownAddrs` with a 32×8 source-bucketed address book capping
+    any single source `/16` (IPv4) or `/32` (IPv6) subnet to at most 4 buckets
+    (32/256 slots); serialized `activeConsensusContext` cache misses via
+    single-flight `valSetFillMu` to eliminate concurrent double-clone flakiness.
+  - **Protocol overflow & sampling test alignment (`protocol/`)**:
+    Upgraded `SlashBondWithBountyBps` to 128-bit `bits.Mul64`/`bits.Div64`,
+    capped `Ledger.CreditGenesis` at `MaxSupplyNoets` (checked in `ledger.Chain`),
+    and routed `TestSpec004AppendixAChiSquaredMillionDocs` directly through the
+    production `protocol.SelectWeightedDocs` function.
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight
