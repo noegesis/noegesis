@@ -306,7 +306,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 				},
 			},
 		}
-		if _, err := q8BadBrain.Validate(TierEdge); !errors.Is(err, ErrInvalidTensorFormat) {
+		if _, err := q8BadBrain.Validate(TierEdge()); !errors.Is(err, ErrInvalidTensorFormat) {
 			t.Fatalf("QMATVEC_Q8 reading Q4_B32 MUST fail with ErrInvalidTensorFormat, got %v", err)
 		}
 
@@ -327,7 +327,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 				},
 			},
 		}
-		if _, err := q4BadBrain.Validate(TierEdge); !errors.Is(err, ErrInvalidTensorFormat) {
+		if _, err := q4BadBrain.Validate(TierEdge()); !errors.Is(err, ErrInvalidTensorFormat) {
 			t.Fatalf("QMATVEC_Q4 reading Q8_B32 MUST fail with ErrInvalidTensorFormat, got %v", err)
 		}
 
@@ -348,7 +348,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 				},
 			},
 		}
-		if _, err := denseBadBrain.Validate(TierEdge); !errors.Is(err, ErrInvalidTensorFormat) {
+		if _, err := denseBadBrain.Validate(TierEdge()); !errors.Is(err, ErrInvalidTensorFormat) {
 			t.Fatalf("MATVEC reading Q8_B32 MUST fail with ErrInvalidTensorFormat, got %v", err)
 		}
 
@@ -369,7 +369,7 @@ func TestWeightRootV2AdversarialRowOpeningsAndFormatValidation(t *testing.T) {
 				},
 			},
 		}
-		if _, err := unsetFmtBrain.Validate(TierEdge); !errors.Is(err, ErrInvalidTensorFormat) {
+		if _, err := unsetFmtBrain.Validate(TierEdge()); !errors.Is(err, ErrInvalidTensorFormat) {
 			t.Fatalf("Format=0 MUST fail with ErrInvalidTensorFormat, got %v", err)
 		}
 	})

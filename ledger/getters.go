@@ -16,12 +16,24 @@ import (
 
 func (c *Chain) Schedule() EpochSchedule              { return c.schedule }
 func (c *Chain) Policy() protocol.NichePolicy         { return c.policy }
-func (c *Chain) Validators() *ValidatorSet            { return c.validators }
-func (c *Chain) BootstrapValidators() *ValidatorSet   { return c.bootstrapValidators }
-func (c *Chain) StakedValidators() *ValidatorSet      { return c.stakedValidators }
+func (c *Chain) Validators() *ValidatorSet            { return c.validators.Clone() }
+func (c *Chain) BootstrapValidators() *ValidatorSet   { return c.bootstrapValidators.Clone() }
+func (c *Chain) StakedValidators() *ValidatorSet      { return c.stakedValidators.Clone() }
 func (c *Chain) AutoSyncValidators() bool             { return c.autoSyncValidators }
 func (c *Chain) TotalProposerFees() uint64            { return c.totalProposerFees }
-func (c *Chain) DAStore() *storage.CASStore           { return c.daStore }
+func (c *Chain) GetDAChunkWithIndex(h ncrypto.Hash) (uint32, evalvm.WeightTensor, bool) {
+	if c.daStore == nil {
+		return 0, evalvm.WeightTensor{}, false
+	}
+	idx, t, ok := c.daStore.GetChunkWithIndex(h)
+	if !ok {
+		return 0, evalvm.WeightTensor{}, false
+	}
+	if t.Values != nil {
+		t.Values = append([]int32(nil), t.Values...)
+	}
+	return idx, t, true
+}
 func (c *Chain) DASSamples() int                      { return c.daSamples }
 func (c *Chain) BootstrapDifficultyBits() uint8       { return c.bootstrapDifficultyBits }
 func (c *Chain) MempoolCount() int {
@@ -56,34 +68,43 @@ func (c *Chain) GenesisHash() ncrypto.Hash {
 	return c.blocks[0].Hash()
 }
 
-// BlockAt returns the finalized block at height (if 0 <= height < len(blocks)).
+// BlockAt returns a deep copy of the finalized block at height (if 0 <= height < len(blocks)).
 func (c *Chain) BlockAt(height uint64) (*Block, bool) {
 	if height >= uint64(len(c.blocks)) {
 		return nil, false
 	}
-	return c.blocks[height], true
+	return c.blocks[height].Clone(), true
 }
 
-// BlocksSnapshot returns a shallow copy of the finalized block slice so callers
-// cannot mutate Chain's internal blocks slice.
+// BlocksSnapshot returns a deep copy of finalized blocks so external callers
+// cannot mutate Chain's internal blocks slice or block contents (Consensus Invariant #5).
 func (c *Chain) BlocksSnapshot() []*Block {
 	out := make([]*Block, len(c.blocks))
-	copy(out, c.blocks)
+	for i, blk := range c.blocks {
+		out[i] = blk.Clone()
+	}
 	return out
 }
 
-// MempoolSnapshot returns a shallow copy of the current mempool view.
+// MempoolSnapshot returns a deep copy of the current mempool view.
 func (c *Chain) MempoolSnapshot() []*Tx {
 	if c.mp == nil {
 		return nil
 	}
-	return c.mp.snapshotTxs()
+	raw := c.mp.snapshotTxs()
+	out := make([]*Tx, len(raw))
+	for i, tx := range raw {
+		out[i] = tx.Clone()
+	}
+	return out
 }
 
-// EpochHistorySnapshot returns a shallow copy of finalized epoch summaries.
+// EpochHistorySnapshot returns a deep copy of finalized epoch summaries.
 func (c *Chain) EpochHistorySnapshot() []*protocol.EpochSummary {
 	out := make([]*protocol.EpochSummary, len(c.epochHistory))
-	copy(out, c.epochHistory)
+	for i, s := range c.epochHistory {
+		out[i] = s.Clone()
+	}
 	return out
 }
 

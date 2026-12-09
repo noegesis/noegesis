@@ -558,7 +558,7 @@ func queryNodeStatus(nodeURL string) (*nodeStatusInfo, error) {
 		return nil, err
 	}
 	if st.TierID == 0 {
-		st.TierID = evalvm.TierDesktop.TierID
+		st.TierID = evalvm.TierDesktop().TierID
 	}
 	if st.MinBondNoets == 0 {
 		st.MinBondNoets = protocol.BondFloorNoets
@@ -568,12 +568,12 @@ func queryNodeStatus(nodeURL string) (*nodeStatusInfo, error) {
 
 func tierLimitsForID(tierID uint32) evalvm.TierLimits {
 	switch tierID {
-	case evalvm.TierEdge.TierID:
-		return evalvm.TierEdge
-	case evalvm.TierFlagship.TierID:
-		return evalvm.TierFlagship
+	case evalvm.TierEdge().TierID:
+		return evalvm.TierEdge()
+	case evalvm.TierFlagship().TierID:
+		return evalvm.TierFlagship()
 	default:
-		return evalvm.TierDesktop
+		return evalvm.TierDesktop()
 	}
 }
 

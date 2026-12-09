@@ -1,9 +1,6 @@
 package protocol
 
 import (
-	"bytes"
-	"sort"
-
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/storage"
@@ -60,21 +57,13 @@ func (l *Ledger) SortedAddresses() []ncrypto.Address {
 		return nil
 	}
 	seen := make(map[ncrypto.Address]struct{}, len(l.balances)+len(l.lockedBonds))
-	addrs := make([]ncrypto.Address, 0, len(l.balances)+len(l.lockedBonds))
-	for a := range l.balances {
+	for _, a := range ncrypto.SortedAddressKeys(l.balances) {
 		seen[a] = struct{}{}
-		addrs = append(addrs, a)
 	}
-	for a := range l.lockedBonds {
-		if _, ok := seen[a]; !ok {
-			seen[a] = struct{}{}
-			addrs = append(addrs, a)
-		}
+	for _, a := range ncrypto.SortedAddressKeys(l.lockedBonds) {
+		seen[a] = struct{}{}
 	}
-	sort.Slice(addrs, func(i, j int) bool {
-		return bytes.Compare(addrs[i][:], addrs[j][:]) < 0
-	})
-	return addrs
+	return ncrypto.SortedAddressKeys(seen)
 }
 
 // Transfer atomically moves amount liquid noets from sender to recipient.
@@ -107,19 +96,19 @@ func (l *Ledger) CollectFee(sender, proposer ncrypto.Address, fee, burnBps uint6
 // Read-only getters on EpochEngine (Consensus Invariant #5: all mutable state
 // fields on EpochEngine are unexported).
 
-func (e *EpochEngine) Epoch() uint64                           { return e.epoch }
-func (e *EpochEngine) Policy() NichePolicy                     { return e.policy }
-func (e *EpochEngine) Stage() Stage                            { return e.stage }
-func (e *EpochEngine) Baseline() *evalvm.Brain                 { return e.baseline }
-func (e *EpochEngine) BaselineManifest() *storage.BrainManifest { return e.baselineManifest }
-func (e *EpochEngine) FutureBlockHash() ncrypto.Hash           { return e.futureBlockHash }
-func (e *EpochEngine) ExamRoot() ncrypto.Hash                  { return e.examRoot }
-func (e *EpochEngine) CanaryExam() *evalvm.Exam                { return e.canaryExam }
-func (e *EpochEngine) FullExam() *evalvm.Exam                  { return e.fullExam }
-func (e *EpochEngine) NoExamStagnant() bool                    { return e.noExamStagnant }
-func (e *EpochEngine) FreeSlotsUsed() int                      { return e.freeSlotsUsed }
-func (e *EpochEngine) CandidateCount() int                     { return len(e.candidates) }
-func (e *EpochEngine) Summary() *EpochSummary                  { return e.summary }
+func (e *EpochEngine) Epoch() uint64                            { return e.epoch }
+func (e *EpochEngine) Policy() NichePolicy                      { return e.policy }
+func (e *EpochEngine) Stage() Stage                             { return e.stage }
+func (e *EpochEngine) Baseline() *evalvm.Brain                  { return e.baseline.Clone() }
+func (e *EpochEngine) BaselineManifest() *storage.BrainManifest { return e.baselineManifest.Clone() }
+func (e *EpochEngine) FutureBlockHash() ncrypto.Hash            { return e.futureBlockHash }
+func (e *EpochEngine) ExamRoot() ncrypto.Hash                   { return e.examRoot }
+func (e *EpochEngine) CanaryExam() *evalvm.Exam                 { return e.canaryExam.Clone() }
+func (e *EpochEngine) FullExam() *evalvm.Exam                   { return e.fullExam.Clone() }
+func (e *EpochEngine) NoExamStagnant() bool                     { return e.noExamStagnant }
+func (e *EpochEngine) FreeSlotsUsed() int                       { return e.freeSlotsUsed }
+func (e *EpochEngine) CandidateCount() int                      { return len(e.candidates) }
+func (e *EpochEngine) Summary() *EpochSummary                   { return e.summary.Clone() }
 
 // HasCandidate reports whether addr has submitted a commitment in this epoch.
 func (e *EpochEngine) HasCandidate(addr ncrypto.Address) bool {

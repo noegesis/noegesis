@@ -4,8 +4,9 @@
 package evalvm
 
 import (
-	"errors"
 	"math/bits"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
 const (
@@ -31,10 +32,10 @@ const (
 	MicroNatsPerNat int64 = 1_000_000
 )
 
-var (
-	ErrEmptyLogits       = errors.New("evalvm: empty logit vector")
-	ErrTargetOutOfRange  = errors.New("evalvm: target token out of vocabulary range")
-	ErrInvalidLnArgument = errors.New("evalvm: ln_q16 argument must be >= 65536")
+const (
+	ErrEmptyLogits       = ncrypto.SentinelError("evalvm: empty logit vector")
+	ErrTargetOutOfRange  = ncrypto.SentinelError("evalvm: target token out of vocabulary range")
+	ErrInvalidLnArgument = ncrypto.SentinelError("evalvm: ln_q16 argument must be >= 65536")
 )
 
 // Sat32 clamps a signed 64-bit integer to the int32 range [-2^31, 2^31-1].

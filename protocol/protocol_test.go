@@ -48,7 +48,7 @@ func TestMonetaryPolicyProperties(t *testing.T) {
 	rem := MaxSupplyNoets
 	var totalMinted uint64
 	for epoch := 0; epoch < 5000; epoch++ {
-		minted := ComputeEpochReward(rem, evalvm.TierFlagship.TierID, RUnitQ16)
+		minted := ComputeEpochReward(rem, evalvm.TierFlagship().TierID, RUnitQ16)
 		if minted == 0 {
 			break
 		}

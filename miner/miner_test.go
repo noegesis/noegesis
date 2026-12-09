@@ -42,11 +42,11 @@ func TestBrainCodecRoundTripPreservesBitExactEval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r1, err := evalvm.Evaluate(brain, exam, evalvm.TierDesktop)
+	r1, err := evalvm.Evaluate(brain, exam, evalvm.TierDesktop())
 	if err != nil {
 		t.Fatal(err)
 	}
-	r2, err := evalvm.Evaluate(decoded, exam, evalvm.TierDesktop)
+	r2, err := evalvm.Evaluate(decoded, exam, evalvm.TierDesktop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestRealCorpusThreeEpochEvolution(t *testing.T) {
 	}
 
 	policy := protocol.NichePolicy{
-		Tier:                      evalvm.TierDesktop,
+		Tier:                      evalvm.TierDesktop(),
 		WeightBps:                 3_500, // 35% Desktop niche share
 		AlphaDenom:                protocol.DefaultAlphaDenom,
 		RMinQ16:                   protocol.RMinQ16,

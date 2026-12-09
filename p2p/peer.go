@@ -1461,17 +1461,14 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&req); err != nil {
 				continue
 			}
-			p.chainMu.RLock()
-			store := p.Chain.DAStore()
-			p.chainMu.RUnlock()
 			var chunks []storage.StoredChunk
-			if store != nil {
-				for _, h := range req.Hashes {
-					if idx, t, ok := store.GetChunkWithIndex(h); ok {
-						chunks = append(chunks, storage.StoredChunk{Hash: h, TensorIndex: idx, Tensor: t})
-					}
+			p.chainMu.RLock()
+			for _, h := range req.Hashes {
+				if idx, t, ok := p.Chain.GetDAChunkWithIndex(h); ok {
+					chunks = append(chunks, storage.StoredChunk{Hash: h, TensorIndex: idx, Tensor: t})
 				}
 			}
+			p.chainMu.RUnlock()
 			_ = pc.send(MsgChunks, ChunksMsg{Chunks: chunks})
 
 		case MsgGetPeers:

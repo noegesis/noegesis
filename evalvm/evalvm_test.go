@@ -247,12 +247,12 @@ func TestCrossPlatformGoldenVectors(t *testing.T) {
 			t.Fatalf("unknown golden vector id %q", vec.ID)
 		}
 
-		res1, err := Evaluate(brain, exam, TierEdge)
+		res1, err := Evaluate(brain, exam, TierEdge())
 		if err != nil {
 			t.Fatalf("%s evaluate failed: %v", vec.ID, err)
 		}
 		// Repeat execution must be bit-for-bit identical
-		res2, err := Evaluate(brain, exam, TierEdge)
+		res2, err := Evaluate(brain, exam, TierEdge())
 		if err != nil {
 			t.Fatalf("%s repeat evaluate failed: %v", vec.ID, err)
 		}
@@ -295,18 +295,18 @@ func TestSingleStepBisectionVerification(t *testing.T) {
 		Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 0},
 	}
 	brain := makeRecurrentGatedGoldenBrain()
-	full, err := Evaluate(brain, exam, TierEdge)
+	full, err := Evaluate(brain, exam, TierEdge())
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Every single step t in [0, T-1] must verify independently in O(1)
 	for step := uint64(0); step < full.Steps; step++ {
-		snap, err := CaptureStepSnapshot(brain, exam, TierEdge, step)
+		snap, err := CaptureStepSnapshot(brain, exam, TierEdge(), step)
 		if err != nil {
 			t.Fatalf("step %d CaptureStepSnapshot: %v", step, err)
 		}
-		stepLoss, nextH, _, err := VerifySingleStep(brain, TierEdge, snap)
+		stepLoss, nextH, _, err := VerifySingleStep(brain, TierEdge(), snap)
 		if err != nil {
 			t.Fatalf("step %d VerifySingleStep: %v", step, err)
 		}
@@ -324,21 +324,21 @@ func TestResourceLimitsEnforced(t *testing.T) {
 	exam := &Exam{Name: "limit-exam", Tokens: []uint32{0, 1, 2, 3}}
 
 	// Memory limit violation
-	tinyMem := TierEdge
+	tinyMem := TierEdge()
 	tinyMem.MaxMemoryBytes = 32
 	if _, err := Evaluate(brain, exam, tinyMem); !errors.Is(err, ErrMemoryLimitExceed) {
 		t.Fatalf("expected ErrMemoryLimitExceed, got %v", err)
 	}
 
 	// Gas limit violation
-	tinyGas := TierEdge
+	tinyGas := TierEdge()
 	tinyGas.MaxGasPerToken = 10
 	if _, err := Evaluate(brain, exam, tinyGas); !errors.Is(err, ErrGasLimitExceed) {
 		t.Fatalf("expected ErrGasLimitExceed, got %v", err)
 	}
 
 	// Program ops violation
-	tinyOps := TierEdge
+	tinyOps := TierEdge()
 	tinyOps.MaxProgramOps = 3
 	if _, err := Evaluate(brain, exam, tinyOps); !errors.Is(err, ErrProgramOpsExceed) {
 		t.Fatalf("expected ErrProgramOpsExceed, got %v", err)

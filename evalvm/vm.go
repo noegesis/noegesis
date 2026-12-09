@@ -15,6 +15,18 @@ type Exam struct {
 	Tokens []uint32
 }
 
+// Clone returns a deep copy of Exam so callers cannot mutate consensus state.
+func (e *Exam) Clone() *Exam {
+	if e == nil {
+		return nil
+	}
+	cp := &Exam{Name: e.Name}
+	if e.Tokens != nil {
+		cp.Tokens = append([]uint32(nil), e.Tokens...)
+	}
+	return cp
+}
+
 // Steps returns the number of next-token prediction steps T = len(Tokens) - 1.
 func (e *Exam) Steps() uint64 {
 	if e == nil || len(e.Tokens) < 2 {

@@ -123,7 +123,7 @@ func FuzzDecodeBrain(f *testing.F) {
 		}
 
 		// Validation on untrusted decoded brains must never panic.
-		_, _ = b.Validate(evalvm.TierFlagship)
+		_, _ = b.Validate(evalvm.TierFlagship())
 	})
 }
 

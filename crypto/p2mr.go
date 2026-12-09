@@ -2,7 +2,6 @@ package crypto
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 )
 
@@ -28,12 +27,12 @@ const (
 	ContextP2MR       = "noegesis/v0/sig/p2mr"
 )
 
-var (
-	ErrLatticeTripwireTripped = errors.New("crypto: ML-DSA lattice leaf disabled by consensus tripwire (use SHA-256 hash leaf)")
-	ErrInvalidHashSignature   = errors.New("crypto: invalid pure-SHA-256 hash-based signature")
-	ErrHashSlotsExhausted     = errors.New("crypto: stateful SHA-256 Merkle signature tree slots exhausted")
-	ErrInvalidP2MRProof       = errors.New("crypto: P2MR leaf Merkle proof does not match account root")
-	ErrUnknownP2MRLeaf        = errors.New("crypto: unknown P2MR leaf version")
+const (
+	ErrLatticeTripwireTripped = SentinelError("crypto: ML-DSA lattice leaf disabled by consensus tripwire (use SHA-256 hash leaf)")
+	ErrInvalidHashSignature   = SentinelError("crypto: invalid pure-SHA-256 hash-based signature")
+	ErrHashSlotsExhausted     = SentinelError("crypto: stateful SHA-256 Merkle signature tree slots exhausted")
+	ErrInvalidP2MRProof       = SentinelError("crypto: P2MR leaf Merkle proof does not match account root")
+	ErrUnknownP2MRLeaf        = SentinelError("crypto: unknown P2MR leaf version")
 )
 
 // P2MRLeafVersion enumerates the spending/signing leaf versions committed inside

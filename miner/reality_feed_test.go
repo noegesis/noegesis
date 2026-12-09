@@ -172,11 +172,11 @@ func TestParseRealAtomAndGitHubFeedsAndEvaluateSPEC001(t *testing.T) {
 	// Evaluate Gen #0 Uniform vs trained Unigram directly inside pure-integer SPEC-001!
 	gen0 := NewByteUniformBrain()
 	unigram := TrainByteUnigram("Layer1-Unigram", []byte("Pure-Integer Deterministic Transformers and Open-Source Ratchets with SPEC-003 P2MR dual-leaf accounts."), 1.0)
-	r0, err := evalvm.Evaluate(gen0, bundle.FullExam, evalvm.TierDesktop)
+	r0, err := evalvm.Evaluate(gen0, bundle.FullExam, evalvm.TierDesktop())
 	if err != nil {
 		t.Fatalf("eval gen0: %v", err)
 	}
-	r1, err := evalvm.Evaluate(unigram, bundle.FullExam, evalvm.TierDesktop)
+	r1, err := evalvm.Evaluate(unigram, bundle.FullExam, evalvm.TierDesktop())
 	if err != nil {
 		t.Fatalf("eval unigram: %v", err)
 	}

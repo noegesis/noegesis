@@ -88,11 +88,11 @@ type MonteCarloReport struct {
 func resolveTierID(tier string) (uint32, error) {
 	switch strings.ToLower(strings.TrimSpace(tier)) {
 	case "", "edge":
-		return evalvm.TierEdge.TierID, nil
+		return evalvm.TierEdge().TierID, nil
 	case "desktop":
-		return evalvm.TierDesktop.TierID, nil
+		return evalvm.TierDesktop().TierID, nil
 	case "flagship":
-		return evalvm.TierFlagship.TierID, nil
+		return evalvm.TierFlagship().TierID, nil
 	default:
 		return 0, fmt.Errorf("sim: unknown tier %q (want edge|desktop|flagship)", tier)
 	}

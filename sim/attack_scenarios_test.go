@@ -476,7 +476,7 @@ func TestAttackSmallExamNoiseAndFalseBreakthroughs(t *testing.T) {
 				toks[i] = uint32(rng.IntN(4))
 			}
 		}
-		res, err := evalvm.Evaluate(m1, &evalvm.Exam{Name: fmt.Sprintf("small-%d", e), Tokens: toks}, evalvm.TierEdge)
+		res, err := evalvm.Evaluate(m1, &evalvm.Exam{Name: fmt.Sprintf("small-%d", e), Tokens: toks}, evalvm.TierEdge())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -682,9 +682,12 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 	commitIncludedHeight := uint64(0)
 	revealIncludedHeight := uint64(0)
 
+	// Track live CometBFT ProposerPriority schedule across heights (race-free local mirror).
+	curVS := vs.Clone()
+
 	// Gossip TxBootstrapCommit from a peer that is NOT the height-1 proposer so
 	// the height-1 proposer receives it over real TCP MsgTx gossip into its mempool!
-	h1PropAddr := vs.ProposerForHeight(1, tipHash).Address
+	h1PropAddr := curVS.ProposerForHeight(1, tipHash).Address
 	senderIdx := (idxByAddr[h1PropAddr] + 1) % 3
 	nodes[senderIdx].BroadcastTx(bootTx, nil)
 	time.Sleep(120 * time.Millisecond)
@@ -711,13 +714,13 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h7PropAddr := vs.ProposerForHeight(7, tipHash).Address
+			h7PropAddr := curVS.ProposerForHeight(7, tipHash).Address
 			revSender := (idxByAddr[h7PropAddr] + 1) % 3
 			nodes[revSender].BroadcastTx(revTx, nil)
 			time.Sleep(120 * time.Millisecond)
 		}
 
-		schedProp := vs.ProposerForHeight(h, tipHash)
+		schedProp := curVS.ProposerForHeight(h, tipHash)
 		propNode := nodeByAddr[schedProp.Address]
 		blk, err := propNode.ProposeBFTBlockOverP2P(int64(1770000000+h), 5*time.Second)
 		if err != nil {
@@ -735,6 +738,7 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 			}
 		}
 		tipHash = blk.Hash()
+		curVS = curVS.CopyIncrementProposerPriority(1)
 		targetH := h
 		waitUntil(3*time.Second, func() bool {
 			return nodes[0].Height() >= targetH && nodes[1].Height() >= targetH && nodes[2].Height() >= targetH

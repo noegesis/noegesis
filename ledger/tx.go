@@ -6,7 +6,6 @@ package ledger
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -71,34 +70,34 @@ func (t TxType) String() string {
 	}
 }
 
-var (
-	ErrNilTx                = errors.New("ledger: nil transaction")
-	ErrInvalidTxPayload     = errors.New("ledger: invalid transaction payload for type")
-	ErrInvalidNonce         = errors.New("ledger: transaction nonce mismatch")
-	ErrInsufficientFunds    = errors.New("ledger: insufficient balance for transfer + fee")
-	ErrTxWindowClosed       = errors.New("ledger: transaction outside valid epoch height window")
-	ErrInvalidBlock         = errors.New("ledger: invalid block header or signature")
-	ErrInvalidTimestamp     = errors.New("ledger: block timestamp violates strict monotonicity")
-	ErrPhaseDurationTooShort = errors.New("ledger: epoch phase elapsed duration below consensus minimum")
-	ErrChainLinkBroken      = errors.New("ledger: block prev hash or height mismatch")
-	ErrStateRootMismatch    = errors.New("ledger: independently replayed state/baseline root disagrees with block header")
-	ErrExamRootMismatch     = errors.New("ledger: consensus block header ExamRoot disagrees with block exam payload or locked epoch root")
-	ErrExamPayloadInvalid   = errors.New("ledger: missing, unexpected, or oversized block exam payload")
-	ErrInvalidEpochSchedule     = errors.New("ledger: epoch schedule windows must be > 0")
-	ErrInsufficientStake        = errors.New("ledger: validator stake below MinValidatorStakeNoets")
-	ErrInsufficientStakedAmount = errors.New("ledger: unstake amount exceeds validator bonded stake")
-	ErrLastValidatorCannotLeave = errors.New("ledger: cannot unstake the final active BFT validator")
-	ErrInvalidEvidence          = errors.New("ledger: invalid BFT equivocation evidence")
-	ErrDuplicateEvidence        = errors.New("ledger: equivocation evidence already slashed for validator and height")
-	ErrStaleEvidence            = errors.New("ledger: equivocation evidence outside slashing window")
-	ErrNothingToSlash           = errors.New("ledger: offending validator has zero active or unbonding stake")
-	ErrSelfReportForbidden      = errors.New("ledger: offending validator cannot self-report equivocation")
-	ErrFreeSlotBanned           = errors.New("ledger: address is in free-slot fraud cooldown")
-	ErrMempoolFull              = errors.New("ledger: mempool capacity exceeded")
-	ErrSenderMempoolFull        = errors.New("ledger: per-sender mempool limit exceeded")
-	ErrFeeTooLow                = errors.New("ledger: transaction fee below mempool minimum")
-	ErrReplacementUnderpriced   = errors.New("ledger: replacement transaction fee bump below RBF minimum")
-	ErrBlockTooLarge            = errors.New("ledger: block exceeds maximum transaction count or byte size")
+const (
+	ErrNilTx                    = ncrypto.SentinelError("ledger: nil transaction")
+	ErrInvalidTxPayload         = ncrypto.SentinelError("ledger: invalid transaction payload for type")
+	ErrInvalidNonce             = ncrypto.SentinelError("ledger: transaction nonce mismatch")
+	ErrInsufficientFunds        = ncrypto.SentinelError("ledger: insufficient balance for transfer + fee")
+	ErrTxWindowClosed           = ncrypto.SentinelError("ledger: transaction outside valid epoch height window")
+	ErrInvalidBlock             = ncrypto.SentinelError("ledger: invalid block header or signature")
+	ErrInvalidTimestamp         = ncrypto.SentinelError("ledger: block timestamp violates strict monotonicity")
+	ErrPhaseDurationTooShort    = ncrypto.SentinelError("ledger: epoch phase elapsed duration below consensus minimum")
+	ErrChainLinkBroken          = ncrypto.SentinelError("ledger: block prev hash or height mismatch")
+	ErrStateRootMismatch        = ncrypto.SentinelError("ledger: independently replayed state/baseline root disagrees with block header")
+	ErrExamRootMismatch         = ncrypto.SentinelError("ledger: consensus block header ExamRoot disagrees with block exam payload or locked epoch root")
+	ErrExamPayloadInvalid       = ncrypto.SentinelError("ledger: missing, unexpected, or oversized block exam payload")
+	ErrInvalidEpochSchedule     = ncrypto.SentinelError("ledger: epoch schedule windows must be > 0")
+	ErrInsufficientStake        = ncrypto.SentinelError("ledger: validator stake below MinValidatorStakeNoets")
+	ErrInsufficientStakedAmount = ncrypto.SentinelError("ledger: unstake amount exceeds validator bonded stake")
+	ErrLastValidatorCannotLeave = ncrypto.SentinelError("ledger: cannot unstake the final active BFT validator")
+	ErrInvalidEvidence          = ncrypto.SentinelError("ledger: invalid BFT equivocation evidence")
+	ErrDuplicateEvidence        = ncrypto.SentinelError("ledger: equivocation evidence already slashed for validator and height")
+	ErrStaleEvidence            = ncrypto.SentinelError("ledger: equivocation evidence outside slashing window")
+	ErrNothingToSlash           = ncrypto.SentinelError("ledger: offending validator has zero active or unbonding stake")
+	ErrSelfReportForbidden      = ncrypto.SentinelError("ledger: offending validator cannot self-report equivocation")
+	ErrFreeSlotBanned           = ncrypto.SentinelError("ledger: address is in free-slot fraud cooldown")
+	ErrMempoolFull              = ncrypto.SentinelError("ledger: mempool capacity exceeded")
+	ErrSenderMempoolFull        = ncrypto.SentinelError("ledger: per-sender mempool limit exceeded")
+	ErrFeeTooLow                = ncrypto.SentinelError("ledger: transaction fee below mempool minimum")
+	ErrReplacementUnderpriced   = ncrypto.SentinelError("ledger: replacement transaction fee bump below RBF minimum")
+	ErrBlockTooLarge            = ncrypto.SentinelError("ledger: block exceeds maximum transaction count or byte size")
 )
 
 // EquivocationReporterBps caps the equivocation reporter bounty at 10% (90% burned).
@@ -148,6 +147,63 @@ type Tx struct {
 	Evidence *EquivocationEvidence
 
 	Signature []byte
+}
+
+// Clone returns a deep copy of Tx so external callers inspecting snapshots
+// cannot mutate consensus-owned blocks or mempool entries (Consensus Invariant #5).
+func (tx *Tx) Clone() *Tx {
+	if tx == nil {
+		return nil
+	}
+	cp := *tx
+	if tx.SenderPubKey != nil {
+		cp.SenderPubKey = append([]byte(nil), tx.SenderPubKey...)
+	}
+	if tx.Signature != nil {
+		cp.Signature = append([]byte(nil), tx.Signature...)
+	}
+	if tx.Commitment != nil {
+		cc := *tx.Commitment
+		if tx.Commitment.MinerPubKey != nil {
+			cc.MinerPubKey = append([]byte(nil), tx.Commitment.MinerPubKey...)
+		}
+		if tx.Commitment.Signature != nil {
+			cc.Signature = append([]byte(nil), tx.Commitment.Signature...)
+		}
+		cp.Commitment = &cc
+	}
+	if tx.GenesisTicket != nil {
+		gt := *tx.GenesisTicket
+		cp.GenesisTicket = &gt
+	}
+	if tx.Reveal != nil {
+		rc := *tx.Reveal
+		if tx.Reveal.MinerPubKey != nil {
+			rc.MinerPubKey = append([]byte(nil), tx.Reveal.MinerPubKey...)
+		}
+		if tx.Reveal.Signature != nil {
+			rc.Signature = append([]byte(nil), tx.Reveal.Signature...)
+		}
+		if tx.Reveal.ClaimedSteps != nil {
+			rc.ClaimedSteps = append([]ncrypto.Hash(nil), tx.Reveal.ClaimedSteps...)
+		}
+		rc.Brain = tx.Reveal.Brain.Clone()
+		cp.Reveal = &rc
+	}
+	if tx.Evidence != nil {
+		ec := *tx.Evidence
+		if tx.Evidence.OffenderPubKey != nil {
+			ec.OffenderPubKey = append([]byte(nil), tx.Evidence.OffenderPubKey...)
+		}
+		if tx.Evidence.VoteA.Signature != nil {
+			ec.VoteA.Signature = append([]byte(nil), tx.Evidence.VoteA.Signature...)
+		}
+		if tx.Evidence.VoteB.Signature != nil {
+			ec.VoteB.Signature = append([]byte(nil), tx.Evidence.VoteB.Signature...)
+		}
+		cp.Evidence = &ec
+	}
+	return &cp
 }
 
 func (tx *Tx) payloadHash() ncrypto.Hash {

@@ -188,17 +188,17 @@ func TestSPEC002BytecodeBrainExecutionAndBisection(t *testing.T) {
 	}
 
 	exam := &Exam{Name: "spec002-exam", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0}}
-	res, err := Evaluate(brain, exam, TierEdge)
+	res, err := Evaluate(brain, exam, TierEdge())
 	if err != nil {
 		t.Fatalf("SPEC-002 Evaluate failed: %v", err)
 	}
 
 	// Verify single-step bisection proof works identically on SPEC-002 opcodes!
-	snap, err := CaptureStepSnapshot(brain, exam, TierEdge, 5)
+	snap, err := CaptureStepSnapshot(brain, exam, TierEdge(), 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sLoss, nextH, _, err := VerifySingleStep(brain, TierEdge, snap)
+	sLoss, nextH, _, err := VerifySingleStep(brain, TierEdge(), snap)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,17 +359,17 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 
 	// Run 12 steps (> Cap=8 so KV ring wrap-around is also exercised!)
 	exam := &Exam{Name: "llama-kv-ring-exam", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0}}
-	res, err := Evaluate(brain, exam, TierEdge)
+	res, err := Evaluate(brain, exam, TierEdge())
 	if err != nil {
 		t.Fatalf("SPEC-002 Transformer Evaluate failed: %v", err)
 	}
 
 	// Single-step bisection verification at step 10 (after KV ring wrap-around!)
-	snap, err := CaptureStepSnapshot(brain, exam, TierEdge, 10)
+	snap, err := CaptureStepSnapshot(brain, exam, TierEdge(), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sLoss, nextH, _, err := VerifySingleStep(brain, TierEdge, snap)
+	sLoss, nextH, _, err := VerifySingleStep(brain, TierEdge(), snap)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -244,6 +244,58 @@ type Block struct {
 	QC             *QuorumCertificate
 }
 
+// Clone returns a deep copy of BlockExamPayload.
+func (p *BlockExamPayload) Clone() *BlockExamPayload {
+	if p == nil {
+		return nil
+	}
+	cp := &BlockExamPayload{Name: p.Name}
+	if p.CanaryTokens != nil {
+		cp.CanaryTokens = append([]uint32(nil), p.CanaryTokens...)
+	}
+	if p.FullTokens != nil {
+		cp.FullTokens = append([]uint32(nil), p.FullTokens...)
+	}
+	return cp
+}
+
+// Clone returns a deep copy of Block (including Txs, ExamPayload, keys/sigs, and QC)
+// so external callers cannot mutate finalized chain blocks (Consensus Invariant #5).
+func (b *Block) Clone() *Block {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	if b.Txs != nil {
+		cp.Txs = make([]*Tx, len(b.Txs))
+		for i, tx := range b.Txs {
+			cp.Txs[i] = tx.Clone()
+		}
+	}
+	cp.ExamPayload = b.ExamPayload.Clone()
+	if b.ProposerPubKey != nil {
+		cp.ProposerPubKey = append([]byte(nil), b.ProposerPubKey...)
+	}
+	if b.ProposerSig != nil {
+		cp.ProposerSig = append([]byte(nil), b.ProposerSig...)
+	}
+	if b.QC != nil {
+		qc := *b.QC
+		if b.QC.Votes != nil {
+			qc.Votes = make([]CommitVote, len(b.QC.Votes))
+			for i, v := range b.QC.Votes {
+				vc := v
+				if v.Signature != nil {
+					vc.Signature = append([]byte(nil), v.Signature...)
+				}
+				qc.Votes[i] = vc
+			}
+		}
+		cp.QC = &qc
+	}
+	return &cp
+}
+
 // Hash returns the canonical block hash (the header digest).
 func (b *Block) Hash() ncrypto.Hash {
 	return b.Header.Hash()

@@ -68,13 +68,13 @@ func runEvalCLI(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	limits := evalvm.TierDesktop
+	limits := evalvm.TierDesktop()
 	loadMaxBytes := int64(miner.MaxBrainFileBytes)
 	switch *tierFlag {
 	case "edge":
-		limits = evalvm.TierEdge
+		limits = evalvm.TierEdge()
 	case "flagship":
-		limits = evalvm.TierFlagship
+		limits = evalvm.TierFlagship()
 		loadMaxBytes = miner.MaxFlagshipBrainFileBytes
 	case "spec002":
 		limits = evalvm.TierLimits{

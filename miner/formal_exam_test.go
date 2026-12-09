@@ -58,14 +58,14 @@ func TestLayer2FormalExamDeterminismCausalityAndIntegrity(t *testing.T) {
 
 	// 4. End-to-end pure-integer evaluation (both Loss/Byte_int64 and ExactMatch verifier)
 	baseline := NewByteUniformBrain()
-	byteRes, err := evalvm.EvaluateRawBytes(baseline, nil, s1a.RawBytes, evalvm.TierDesktop)
+	byteRes, err := evalvm.EvaluateRawBytes(baseline, nil, s1a.RawBytes, evalvm.TierDesktop())
 	if err != nil {
 		t.Fatalf("EvaluateRawBytes on Layer 2 formal exam: %v", err)
 	}
 	if byteRes.LossPerByteMicroNats <= 0 {
 		t.Fatalf("unexpected non-positive loss %d", byteRes.LossPerByteMicroNats)
 	}
-	emRep, err := EvaluateFormalExactMatch(baseline, nil, s1a, evalvm.TierDesktop, 7)
+	emRep, err := EvaluateFormalExactMatch(baseline, nil, s1a, evalvm.TierDesktop(), 7)
 	if err != nil {
 		t.Fatalf("EvaluateFormalExactMatch: %v", err)
 	}

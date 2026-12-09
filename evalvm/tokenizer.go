@@ -5,21 +5,16 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
 const (
-	DomainTokenizer = "noegesis/v0/tokenizer"
-)
-
-var (
-	ErrInvalidTokenizer = errors.New("evalvm: invalid or incomplete tokenizer vocabulary")
-	ErrLossyTokenizer   = errors.New("evalvm: tokenizer round-trip failed lossless byte check")
+	DomainTokenizer     = "noegesis/v0/tokenizer"
+	ErrInvalidTokenizer = ncrypto.SentinelError("evalvm: invalid or incomplete tokenizer vocabulary")
+	ErrLossyTokenizer   = ncrypto.SentinelError("evalvm: tokenizer round-trip failed lossless byte check")
 )
 
 // ByteTokenizer defines a deterministic, lossless byte-covered token vocabulary
@@ -266,8 +261,10 @@ func parseHFTokenizerJSON(rawJSON []byte, requireAll256 bool) (*ByteTokenizer, e
 		}
 	}
 
+	tokKeys := ncrypto.SortedKeys(parsed.Model.Vocab)
 	maxID := 0
-	for _, id := range parsed.Model.Vocab {
+	for _, tokStr := range tokKeys {
+		id := parsed.Model.Vocab[tokStr]
 		if id > maxID {
 			maxID = id
 		}
@@ -291,14 +288,8 @@ func parseHFTokenizerJSON(rawJSON []byte, requireAll256 bool) (*ByteTokenizer, e
 	vocab := make([][]byte, maxID+1)
 	u2b := gpt2ByteLevelUnicodeToByte()
 
-	// Sort vocabulary keys before iterating to uphold Consensus Invariant #4
-	// (deterministic map iteration, e.g. deterministic BOS selection).
-	tokKeys := make([]string, 0, len(parsed.Model.Vocab))
-	for tokStr := range parsed.Model.Vocab {
-		tokKeys = append(tokKeys, tokStr)
-	}
-	sort.Strings(tokKeys)
-
+	// Iterate sorted vocabulary keys (from ncrypto.SortedKeys above) to uphold
+	// Consensus Invariant #4 (deterministic map iteration, e.g. deterministic BOS selection).
 	for _, tokStr := range tokKeys {
 		id := parsed.Model.Vocab[tokStr]
 		if id < 0 || id >= len(vocab) {

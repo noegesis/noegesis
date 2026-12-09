@@ -564,3 +564,121 @@ func TestInferenceEndpointsRejectCrossOriginAndBadHost(t *testing.T) {
 		}
 	}
 }
+
+// TestP0_6_MutatingChainGetterReturnsDoesNotMutateChainState verifies Architect P0 #6
+// (Consensus Invariant #5): mutating structs, slices, or nested pointers returned by
+// ANY exported getter on ledger.Chain MUST NOT alter live chain state or StateRoot.
+func TestP0_6_MutatingChainGetterReturnsDoesNotMutateChainState(t *testing.T) {
+	dn, err := NewDevnetNodeWithConfig(Config{
+		Network:                NetworkDevnet,
+		DataDir:                t.TempDir(),
+		ValidatorSeed:          "p06-getter-val",
+		BFTCommitteeSeeds:      []string{"p06-getter-val"},
+		InitValidatorSignState: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+
+	// Submit a valid tx to mempool so MempoolSnapshot() is non-empty too.
+	aliceKP, err := DevnetDemoKeyPair("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	carolKP, err := DevnetDemoKeyPair("Carol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := ledger.NewTransferTx(aliceKP, carolKP.Address, 10*protocol.NoetsPerNOE, ledger.DefaultMinMempoolFeeNoets, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dn.Chain.SubmitTx(tx); err != nil {
+		t.Fatal(err)
+	}
+
+	rootBefore := dn.Chain.ComputeStateRoot()
+	tipHashBefore := dn.Chain.Tip().Hash()
+	valHashBefore := dn.Chain.Validators().Hash()
+	baseArchBefore := dn.Chain.ActiveEpochBaseline().ArchHash()
+	baseWeightBefore := dn.Chain.ActiveEpochBaseline().WeightRoot()
+	memSnapBefore := dn.Chain.MempoolSnapshot()
+	if len(memSnapBefore) != 1 {
+		t.Fatalf("expected 1 mempool tx, got %d", len(memSnapBefore))
+	}
+	memTxIDBefore := memSnapBefore[0].ID()
+
+	// Aggressively mutate EVERY exported getter's returned value!
+	if vs := dn.Chain.Validators(); vs != nil && len(vs.Validators) > 0 {
+		vs.Validators[0].VotingPower = 999_999_999
+		vs.Validators[0].ProposerPriority = -123456
+		if len(vs.Validators[0].PubKey) > 0 {
+			vs.Validators[0].PubKey[0] ^= 0xFF
+		}
+		vs.TotalPower = 1
+	}
+	if bvs := dn.Chain.BootstrapValidators(); bvs != nil && len(bvs.Validators) > 0 {
+		bvs.Validators[0].VotingPower = 1
+	}
+	if tip := dn.Chain.Tip(); tip != nil {
+		tip.Header.Height = 999
+		tip.Header.StateRoot[0] ^= 0xFF
+		if len(tip.ProposerPubKey) > 0 {
+			tip.ProposerPubKey[0] ^= 0xFF
+		}
+	}
+	if b0, ok := dn.Chain.BlockAt(0); ok && b0 != nil {
+		b0.Header.Height = 777
+		b0.Header.Epoch = 99
+	}
+	if snaps := dn.Chain.BlocksSnapshot(); len(snaps) > 0 {
+		snaps[0].Header.Height = 555
+		snaps[0] = nil
+	}
+	if mp := dn.Chain.MempoolSnapshot(); len(mp) > 0 {
+		mp[0].Amount = 0
+		mp[0].Fee = 0
+		if len(mp[0].Signature) > 0 {
+			mp[0].Signature[0] ^= 0xFF
+		}
+	}
+	if base := dn.Chain.ActiveEpochBaseline(); base != nil {
+		base.Name = "CORRUPTED"
+		if base.Program != nil && len(base.Program.RegisterDims) > 0 {
+			base.Program.RegisterDims[0] = 99999
+		}
+		if base.Weights != nil && len(base.Weights.Tensors) > 0 && len(base.Weights.Tensors[0].Values) > 0 {
+			base.Weights.Tensors[0].Values[0] ^= 0x7FFFFFFF
+		}
+	}
+	if man := dn.Chain.ActiveEpochBaselineManifest(); man != nil {
+		man.Name = "CORRUPTED"
+		if len(man.ChunkHashes) > 0 {
+			man.ChunkHashes[0][0] ^= 0xFF
+		}
+	}
+
+	// Verify ZERO live chain state changed!
+	if got := dn.Chain.ComputeStateRoot(); got != rootBefore {
+		t.Fatalf("StateRoot mutated via getter return value: before=%s after=%s", rootBefore.Short(), got.Short())
+	}
+	if got := dn.Chain.Tip().Hash(); got != tipHashBefore {
+		t.Fatalf("Tip block hash mutated via getter return value: before=%s after=%s", tipHashBefore.Short(), got.Short())
+	}
+	if got := dn.Chain.Validators().Hash(); got != valHashBefore {
+		t.Fatalf("Validators mutated via getter return value: before=%s after=%s", valHashBefore.Short(), got.Short())
+	}
+	if got := dn.Chain.ActiveEpochBaseline().ArchHash(); got != baseArchBefore {
+		t.Fatalf("Baseline ArchHash mutated via getter return value")
+	}
+	if got := dn.Chain.ActiveEpochBaseline().WeightRoot(); got != baseWeightBefore {
+		t.Fatalf("Baseline WeightRoot mutated via getter return value")
+	}
+	if mpAfter := dn.Chain.MempoolSnapshot(); len(mpAfter) != 1 || mpAfter[0].ID() != memTxIDBefore {
+		t.Fatalf("Mempool tx mutated via MempoolSnapshot return value")
+	}
+	if err := dn.Chain.VerifyChain(); err != nil {
+		t.Fatalf("VerifyChain failed after getter mutations: %v", err)
+	}
+}

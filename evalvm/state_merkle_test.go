@@ -81,7 +81,7 @@ func TestStateMerkleIncrementalBitExactBisectionAndParallelism(t *testing.T) {
 		Name:   "kv-merkle-exam",
 		Tokens: []uint32{1, 4, 9, 2, 15, 7, 3, 11, 0, 8, 12, 5, 6, 14, 10, 13, 2, 9, 1, 7},
 	}
-	limits := TierFlagship
+	limits := TierFlagship()
 
 	// 1. Evaluate with GOMAXPROCS=1 vs GOMAXPROCS=8 -> MUST be 100% bit-identical!
 	prevProcs := runtime.GOMAXPROCS(1)

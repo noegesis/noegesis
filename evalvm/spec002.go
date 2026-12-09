@@ -1,10 +1,9 @@
 package evalvm
 
 import (
-	"errors"
 	"math/bits"
-	"runtime"
-	"sync"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
 const (
@@ -16,8 +15,8 @@ const (
 	Q4BlockWords = 5
 )
 
-var (
-	ErrBadBlockDim = errors.New("evalvm: SPEC-002 inner dimension must be a positive multiple of 32")
+const (
+	ErrBadBlockDim = ncrypto.SentinelError("evalvm: SPEC-002 inner dimension must be a positive multiple of 32")
 )
 
 // PackQ8Matrix encodes an (rows x innerCols) Q8_B32 matrix into a canonical
@@ -179,91 +178,22 @@ func bdot32Q4PackedRow(rowWords []int32, x []int32) int32 {
 	return bdot32Q4PreQuantizedRow(rowWords, quantizeActivationVectorQ8(x))
 }
 
-func qMatVecWorkers(rows, numBlocks int) int {
-	workers := runtime.GOMAXPROCS(0)
-	if workers <= 1 || rows < 8 || rows*numBlocks < qMatVecParallelThreshold {
-		return 1
-	}
-	if maxW := rows / 4; workers > maxW {
-		workers = maxW
-	}
-	// Cap worker count by compute volume (~2048 block-dots per worker) so small hidden
-	// projections avoid spawning 36 goroutines for 5us of arithmetic.
-	if volW := (rows * numBlocks) / 2048; volW < 2 {
-		return 2
-	} else if workers > volW {
-		workers = volW
-	}
-	return workers
-}
-
 // QMatVecQ8Packed computes dst[r] = BDot32Q8(W[r], x) for all rows r in [0, rows).
-// Activation quantization happens once per call, and large matrices are partitioned
-// into disjoint row slices across GOMAXPROCS workers while preserving exact
-// bit-for-bit identity with single-threaded execution.
 func QMatVecQ8Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
 	xBlocks := quantizeActivationVectorQ8(x)
-	workers := qMatVecWorkers(rows, len(xBlocks))
-	if workers <= 1 {
-		for r := 0; r < rows; r++ {
-			off := r * rowWords
-			dst[r] = bdot32Q8PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
-		}
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(workers - 1)
-	for w := 0; w < workers-1; w++ {
-		start := (w * rows) / workers
-		end := ((w + 1) * rows) / workers
-		go func(s, e int) {
-			defer wg.Done()
-			for r := s; r < e; r++ {
-				off := r * rowWords
-				dst[r] = bdot32Q8PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
-			}
-		}(start, end)
-	}
-	// Execute the final slice directly on the caller goroutine
-	for r := ((workers - 1) * rows) / workers; r < rows; r++ {
+	for r := 0; r < rows; r++ {
 		off := r * rowWords
 		dst[r] = bdot32Q8PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
 	}
-	wg.Wait()
 }
 
 // QMatVecQ4Packed computes dst[r] = BDot32Q4(W[r], x) for all rows r in [0, rows).
-// Activation quantization happens once per call, and large matrices are partitioned
-// into disjoint row slices across GOMAXPROCS workers while preserving exact
-// bit-for-bit identity with single-threaded execution.
 func QMatVecQ4Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
 	xBlocks := quantizeActivationVectorQ8(x)
-	workers := qMatVecWorkers(rows, len(xBlocks))
-	if workers <= 1 {
-		for r := 0; r < rows; r++ {
-			off := r * rowWords
-			dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
-		}
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(workers - 1)
-	for w := 0; w < workers-1; w++ {
-		start := (w * rows) / workers
-		end := ((w + 1) * rows) / workers
-		go func(s, e int) {
-			defer wg.Done()
-			for r := s; r < e; r++ {
-				off := r * rowWords
-				dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
-			}
-		}(start, end)
-	}
-	for r := ((workers - 1) * rows) / workers; r < rows; r++ {
+	for r := 0; r < rows; r++ {
 		off := r * rowWords
 		dst[r] = bdot32Q4PreQuantizedRow(wVals[off:off+rowWords], xBlocks)
 	}
-	wg.Wait()
 }
 
 // Q8Block32 holds 32 symmetric int8 weights [-127, 127] sharing one Q16.16 scale.
@@ -616,19 +546,6 @@ func causalAttnRunHead(out, q, kRing, vRing []int32, scratch *AttnScratch, d, he
 	}
 }
 
-func causalAttnRunMultiHeadParallel(out, q, kRing, vRing []int32, scratch *AttnScratch, numHeads, d, headDim, act int, active, startSlot, capSlots uint64, invSqrtHeadDQ16 int32) {
-	var wg sync.WaitGroup
-	wg.Add(numHeads - 1)
-	for h := 0; h < numHeads-1; h++ {
-		go func(head int) {
-			defer wg.Done()
-			causalAttnRunHead(out, q, kRing, vRing, scratch, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16, head)
-		}(h)
-	}
-	causalAttnRunHead(out, q, kRing, vRing, scratch, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16, numHeads-1)
-	wg.Wait()
-}
-
 func causalAttnMultiHeadQ16WithScratch(out, q, kRing, vRing []int32, stepPos uint64, invSqrtHeadDQ16 int32, numHeads int, scratch *AttnScratch) {
 	d := len(q)
 	if d == 0 || len(out) < d || len(kRing) < d || len(vRing) < d {
@@ -656,12 +573,8 @@ func causalAttnMultiHeadQ16WithScratch(out, q, kRing, vRing []int32, stepPos uin
 	}
 	scratch.ensure(numHeads, act, d)
 
-	if numHeads > 1 && active >= 32 && runtime.GOMAXPROCS(0) > 1 {
-		causalAttnRunMultiHeadParallel(out, q, kRing, vRing, scratch, numHeads, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16)
-	} else {
-		for h := 0; h < numHeads; h++ {
-			causalAttnRunHead(out, q, kRing, vRing, scratch, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16, h)
-		}
+	for h := 0; h < numHeads; h++ {
+		causalAttnRunHead(out, q, kRing, vRing, scratch, d, headDim, act, active, startSlot, capSlots, invSqrtHeadDQ16, h)
 	}
 }
 

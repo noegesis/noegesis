@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -13,16 +12,14 @@ const (
 	DomainBountySuite = "noegesis/v0/bounty-suite"
 	DomainBountyTx    = "noegesis/v0/bounty-create"
 	ContextBounty     = "noegesis/v0/ctx-bounty"
-)
 
-var (
-	ErrInvalidBounty       = errors.New("protocol: invalid Layer 3 market bounty parameters")
-	ErrBountyNotFound      = errors.New("protocol: bounty ID not found")
-	ErrBountyAlreadyClosed = errors.New("protocol: bounty already settled or refunded")
-	ErrBountySuiteMismatch = errors.New("protocol: revealed test suite does not match pre-cutoff commitment")
-	ErrBountyNotRevealed   = errors.New("protocol: bounty test suite not yet revealed")
-	ErrBountyNotExpired    = errors.New("protocol: bounty has not reached expiry epoch")
-	ErrBountyNotQualified  = errors.New("protocol: no candidate satisfied bounty verification criteria")
+	ErrInvalidBounty       = ncrypto.SentinelError("protocol: invalid Layer 3 market bounty parameters")
+	ErrBountyNotFound      = ncrypto.SentinelError("protocol: bounty ID not found")
+	ErrBountyAlreadyClosed = ncrypto.SentinelError("protocol: bounty already settled or refunded")
+	ErrBountySuiteMismatch = ncrypto.SentinelError("protocol: revealed test suite does not match pre-cutoff commitment")
+	ErrBountyNotRevealed   = ncrypto.SentinelError("protocol: bounty test suite not yet revealed")
+	ErrBountyNotExpired    = ncrypto.SentinelError("protocol: bounty has not reached expiry epoch")
+	ErrBountyNotQualified  = ncrypto.SentinelError("protocol: no candidate satisfied bounty verification criteria")
 )
 
 // BountyMode selects the deterministic verification rule for a Layer 3 Market Bounty.

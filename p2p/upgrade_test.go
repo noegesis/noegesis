@@ -16,7 +16,7 @@ func newUpgradeTestChain(t *testing.T) *ledger.Chain {
 	t.Helper()
 	proposer := p2pKey(t, "upgrade-proposer")
 	policy := protocol.NichePolicy{
-		Tier:                      evalvm.TierDesktop,
+		Tier:                      evalvm.TierDesktop(),
 		WeightBps:                 3_500,
 		AlphaDenom:                protocol.DefaultAlphaDenom,
 		RMinQ16:                   protocol.RMinQ16,

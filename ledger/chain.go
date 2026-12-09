@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"sort"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
@@ -109,13 +108,7 @@ func NewChainWithCommittee(
 
 	led := protocol.NewLedger()
 	// Deterministic sorted genesis seeding
-	addrs := make([]ncrypto.Address, 0, len(genesisBalances))
-	for a := range genesisBalances {
-		addrs = append(addrs, a)
-	}
-	sort.Slice(addrs, func(i, j int) bool {
-		return bytes.Compare(addrs[i][:], addrs[j][:]) < 0
-	})
+	addrs := ncrypto.SortedAddressKeys(genesisBalances)
 	for _, a := range addrs {
 		led.CreditGenesis(a, genesisBalances[a])
 	}
@@ -126,8 +119,8 @@ func NewChainWithCommittee(
 	}
 
 	genBalancesCopy := make(map[ncrypto.Address]uint64, len(genesisBalances))
-	for a, bal := range genesisBalances {
-		genBalancesCopy[a] = bal
+	for _, a := range addrs {
+		genBalancesCopy[a] = genesisBalances[a]
 	}
 
 	c := &Chain{
@@ -179,9 +172,9 @@ func (c *Chain) Height() uint64 {
 	return c.blocks[len(c.blocks)-1].Header.Height
 }
 
-// Tip returns the latest sealed block.
+// Tip returns a deep copy of the latest sealed block (Consensus Invariant #5).
 func (c *Chain) Tip() *Block {
-	return c.blocks[len(c.blocks)-1]
+	return c.blocks[len(c.blocks)-1].Clone()
 }
 
 // NextNonce returns the expected next nonce for account addr.
@@ -196,16 +189,10 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 	for _, a := range c.ledger.SortedAddresses() {
 		addrSet[a] = struct{}{}
 	}
-	for a := range c.nonces {
+	for _, a := range ncrypto.SortedAddressKeys(c.nonces) {
 		addrSet[a] = struct{}{}
 	}
-	addrs := make([]ncrypto.Address, 0, len(addrSet))
-	for a := range addrSet {
-		addrs = append(addrs, a)
-	}
-	sort.Slice(addrs, func(i, j int) bool {
-		return bytes.Compare(addrs[i][:], addrs[j][:]) < 0
-	})
+	addrs := ncrypto.SortedAddressKeys(addrSet)
 
 	buf := make([]byte, 0, 24+96+len(addrs)*56)
 	buf = binary.BigEndian.AppendUint64(buf, c.ledger.TotalGenesis())
@@ -258,15 +245,17 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		}
 	}
 	if len(c.slashedEquivocations) > 0 {
-		keys := make([]EquivocationKey, 0, len(c.slashedEquivocations))
-		for k := range c.slashedEquivocations {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			if cmp := bytes.Compare(keys[i].Offender[:], keys[j].Offender[:]); cmp != 0 {
-				return cmp < 0
+		keys := ncrypto.SortedKeysFunc(c.slashedEquivocations, func(a, b EquivocationKey) int {
+			if cmp := bytes.Compare(a.Offender[:], b.Offender[:]); cmp != 0 {
+				return cmp
 			}
-			return keys[i].Height < keys[j].Height
+			if a.Height < b.Height {
+				return -1
+			}
+			if a.Height > b.Height {
+				return 1
+			}
+			return 0
 		})
 		buf = binary.BigEndian.AppendUint32(buf, uint32(len(keys)))
 		for _, k := range keys {
@@ -275,13 +264,7 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		}
 	}
 	if len(c.freeSlotBanUntilEpoch) > 0 {
-		banAddrs := make([]ncrypto.Address, 0, len(c.freeSlotBanUntilEpoch))
-		for a := range c.freeSlotBanUntilEpoch {
-			banAddrs = append(banAddrs, a)
-		}
-		sort.Slice(banAddrs, func(i, j int) bool {
-			return bytes.Compare(banAddrs[i][:], banAddrs[j][:]) < 0
-		})
+		banAddrs := ncrypto.SortedAddressKeys(c.freeSlotBanUntilEpoch)
 		buf = append(buf, 0x02)
 		buf = binary.BigEndian.AppendUint32(buf, uint32(len(banAddrs)))
 		for _, a := range banAddrs {
@@ -345,7 +328,8 @@ func (c *Chain) rebuildStakedValidators() error {
 		return nil
 	}
 	vals := make([]Validator, 0, len(c.validatorStakes))
-	for addr, stake := range c.validatorStakes {
+	for _, addr := range ncrypto.SortedAddressKeys(c.validatorStakes) {
+		stake := c.validatorStakes[addr]
 		if stake == 0 {
 			continue
 		}
@@ -355,9 +339,6 @@ func (c *Chain) rebuildStakedValidators() error {
 			VotingPower: stake,
 		})
 	}
-	sort.Slice(vals, func(i, j int) bool {
-		return bytes.Compare(vals[i].Address[:], vals[j].Address[:]) < 0
-	})
 	if len(vals) == 0 {
 		c.stakedValidators = nil
 		return nil
@@ -394,7 +375,8 @@ func (c *Chain) effectiveValidators() (*ValidatorSet, error) {
 			VotingPower: bv.VotingPower,
 		}
 	}
-	for addr, stake := range c.validatorStakes {
+	for _, addr := range ncrypto.SortedAddressKeys(c.validatorStakes) {
+		stake := c.validatorStakes[addr]
 		if stake == 0 {
 			continue
 		}
@@ -405,12 +387,9 @@ func (c *Chain) effectiveValidators() (*ValidatorSet, error) {
 		}
 	}
 	vals := make([]Validator, 0, len(merged))
-	for _, v := range merged {
-		vals = append(vals, v)
+	for _, addr := range ncrypto.SortedAddressKeys(merged) {
+		vals = append(vals, merged[addr])
 	}
-	sort.Slice(vals, func(i, j int) bool {
-		return bytes.Compare(vals[i].Address[:], vals[j].Address[:]) < 0
-	})
 	vs, err := NewValidatorSet(vals)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: merge effective validators: %w", err)
@@ -882,28 +861,39 @@ func (c *Chain) commitFromClone(dry *Chain) {
 func (c *Chain) CloneForProposal() *Chain {
 	clonedLed := c.ledger.Clone()
 	clonedNonces := make(map[ncrypto.Address]uint64, len(c.nonces))
-	for k, v := range c.nonces {
-		clonedNonces[k] = v
+	for _, k := range ncrypto.SortedAddressKeys(c.nonces) {
+		clonedNonces[k] = c.nonces[k]
 	}
 	clonedStakes := make(map[ncrypto.Address]uint64, len(c.validatorStakes))
-	for k, v := range c.validatorStakes {
-		clonedStakes[k] = v
+	for _, k := range ncrypto.SortedAddressKeys(c.validatorStakes) {
+		clonedStakes[k] = c.validatorStakes[k]
 	}
 	clonedPubs := make(map[ncrypto.Address][]byte, len(c.validatorPubKeys))
-	for k, v := range c.validatorPubKeys {
-		clonedPubs[k] = append([]byte(nil), v...)
+	for _, k := range ncrypto.SortedAddressKeys(c.validatorPubKeys) {
+		clonedPubs[k] = append([]byte(nil), c.validatorPubKeys[k]...)
 	}
 	clonedHistVS := make(map[uint64]*ValidatorSet, len(c.validatorSetAtHeight))
-	for k, v := range c.validatorSetAtHeight {
-		clonedHistVS[k] = v
+	for _, k := range ncrypto.SortedKeys(c.validatorSetAtHeight) {
+		clonedHistVS[k] = c.validatorSetAtHeight[k]
 	}
 	clonedSlashed := make(map[EquivocationKey]bool, len(c.slashedEquivocations))
-	for k, v := range c.slashedEquivocations {
-		clonedSlashed[k] = v
+	for _, k := range ncrypto.SortedKeysFunc(c.slashedEquivocations, func(a, b EquivocationKey) int {
+		if cmp := bytes.Compare(a.Offender[:], b.Offender[:]); cmp != 0 {
+			return cmp
+		}
+		if a.Height < b.Height {
+			return -1
+		}
+		if a.Height > b.Height {
+			return 1
+		}
+		return 0
+	}) {
+		clonedSlashed[k] = c.slashedEquivocations[k]
 	}
 	clonedFreeSlotBans := make(map[ncrypto.Address]uint64, len(c.freeSlotBanUntilEpoch))
-	for k, v := range c.freeSlotBanUntilEpoch {
-		clonedFreeSlotBans[k] = v
+	for _, k := range ncrypto.SortedAddressKeys(c.freeSlotBanUntilEpoch) {
+		clonedFreeSlotBans[k] = c.freeSlotBanUntilEpoch[k]
 	}
 	clonedUnbonding := append([]UnbondingEntry(nil), c.unbondingQueue...)
 	var dryStore *storage.CASStore
@@ -1511,13 +1501,7 @@ func (c *Chain) VerifyChain() error {
 	}
 
 	led := protocol.NewLedger()
-	addrs := make([]ncrypto.Address, 0, len(c.genesisBalances))
-	for a := range c.genesisBalances {
-		addrs = append(addrs, a)
-	}
-	sort.Slice(addrs, func(i, j int) bool {
-		return bytes.Compare(addrs[i][:], addrs[j][:]) < 0
-	})
+	addrs := ncrypto.SortedAddressKeys(c.genesisBalances)
 	for _, a := range addrs {
 		led.CreditGenesis(a, c.genesisBalances[a])
 	}

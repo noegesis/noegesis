@@ -328,7 +328,7 @@ func TestCrossGenerationDeltaChunkSyncOverTCP(t *testing.T) {
 
 	schedule := ledger.DefaultTestnetSchedule()
 	policy := protocol.DefaultEdgePolicy()
-	policy.Tier = evalvm.TierDesktop
+	policy.Tier = evalvm.TierDesktop()
 	proposer := p2pKey(t, "delta-proposer")
 	alice := p2pKey(t, "delta-alice")
 

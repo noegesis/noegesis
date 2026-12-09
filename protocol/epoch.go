@@ -3,7 +3,6 @@ package protocol
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"sort"
 
@@ -49,21 +48,21 @@ func (s Stage) String() string {
 	}
 }
 
-var (
-	ErrWrongStage           = errors.New("protocol: action not allowed in current epoch stage")
-	ErrEpochMismatch        = errors.New("protocol: submission epoch mismatch")
-	ErrTierMismatch         = errors.New("protocol: submission tier mismatch")
-	ErrInsufficientBond       = errors.New("protocol: bond below minimum requirement")
-	ErrInsufficientBalance    = errors.New("protocol: account balance insufficient for bond")
-	ErrInsufficientLockedBond = errors.New("protocol: locked bond balance insufficient (ledger invariant violation)")
-	ErrSupplyUnderflow        = errors.New("protocol: total burned exceeds total genesis + minted (ledger invariant violation)")
-	ErrDuplicateCommitment    = errors.New("protocol: miner already committed in this epoch")
-	ErrNoMatchingCommitment = errors.New("protocol: reveal has no matching pre-cutoff commitment")
-	ErrPlagiarismDetected   = errors.New("protocol: revealed brain does not match pre-cutoff commitment")
-	ErrDuplicateReveal      = errors.New("protocol: miner already revealed in this epoch")
-	ErrNoProvisionalWinner  = errors.New("protocol: no provisional winner to challenge")
-	ErrInvalidExam          = errors.New("protocol: invalid future reality exam or canary slice")
-	ErrNoExamInEpoch        = errors.New("protocol: epoch has no exam (stagnant; 0 NOE minted)")
+const (
+	ErrWrongStage           = ncrypto.SentinelError("protocol: action not allowed in current epoch stage")
+	ErrEpochMismatch        = ncrypto.SentinelError("protocol: submission epoch mismatch")
+	ErrTierMismatch         = ncrypto.SentinelError("protocol: submission tier mismatch")
+	ErrInsufficientBond       = ncrypto.SentinelError("protocol: bond below minimum requirement")
+	ErrInsufficientBalance    = ncrypto.SentinelError("protocol: account balance insufficient for bond")
+	ErrInsufficientLockedBond = ncrypto.SentinelError("protocol: locked bond balance insufficient (ledger invariant violation)")
+	ErrSupplyUnderflow        = ncrypto.SentinelError("protocol: total burned exceeds total genesis + minted (ledger invariant violation)")
+	ErrDuplicateCommitment    = ncrypto.SentinelError("protocol: miner already committed in this epoch")
+	ErrNoMatchingCommitment = ncrypto.SentinelError("protocol: reveal has no matching pre-cutoff commitment")
+	ErrPlagiarismDetected   = ncrypto.SentinelError("protocol: revealed brain does not match pre-cutoff commitment")
+	ErrDuplicateReveal      = ncrypto.SentinelError("protocol: miner already revealed in this epoch")
+	ErrNoProvisionalWinner  = ncrypto.SentinelError("protocol: no provisional winner to challenge")
+	ErrInvalidExam          = ncrypto.SentinelError("protocol: invalid future reality exam or canary slice")
+	ErrNoExamInEpoch        = ncrypto.SentinelError("protocol: epoch has no exam (stagnant; 0 NOE minted)")
 )
 
 // Ledger tracks post-quantum account balances, escrowed bonds, cumulative
@@ -208,11 +207,11 @@ func (l *Ledger) CheckConservation() error {
 		return err
 	}
 	var sum uint64
-	for _, b := range l.balances {
-		sum += b
+	for _, a := range ncrypto.SortedAddressKeys(l.balances) {
+		sum += l.balances[a]
 	}
-	for _, lb := range l.lockedBonds {
-		sum += lb
+	for _, a := range ncrypto.SortedAddressKeys(l.lockedBonds) {
+		sum += l.lockedBonds[a]
 	}
 	if sum != want {
 		return fmt.Errorf("ledger conservation violated: accounts+locked=%d != circulating=%d", sum, want)
@@ -369,6 +368,26 @@ type EpochSummary struct {
 	SlashedFreeSlotMiners []ncrypto.Address // Sorted zero-bond addresses caught falsifying canary/Stage 7 loss
 }
 
+// Clone returns a deep copy of EpochSummary so callers cannot mutate
+// consensus-owned epoch history entries (Consensus Invariant #5).
+func (s *EpochSummary) Clone() *EpochSummary {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.WinnerAddr != nil {
+		addrCopy := *s.WinnerAddr
+		cp.WinnerAddr = &addrCopy
+	}
+	if s.Challenges != nil {
+		cp.Challenges = append([]BisectionResult(nil), s.Challenges...)
+	}
+	if s.SlashedFreeSlotMiners != nil {
+		cp.SlashedFreeSlotMiners = append([]ncrypto.Address(nil), s.SlashedFreeSlotMiners...)
+	}
+	return &cp
+}
+
 // EpochEngine executes the seven-stage deterministic state machine for one epoch.
 type EpochEngine struct {
 	epoch  uint64
@@ -408,8 +427,8 @@ func (e *EpochEngine) CloneForDryRun(clonedLedger *Ledger) *EpochEngine {
 	cp.ledger = clonedLedger
 	cp.skipGC = true
 	cp.candidates = make(map[ncrypto.Address]*CandidateRecord, len(e.candidates))
-	for addr, rec := range e.candidates {
-		if rec != nil {
+	for _, addr := range ncrypto.SortedAddressKeys(e.candidates) {
+		if rec := e.candidates[addr]; rec != nil {
 			rCopy := *rec
 			cp.candidates[addr] = &rCopy
 		}
@@ -432,11 +451,11 @@ func (l *Ledger) Clone() *Ledger {
 		totalMinted:  l.totalMinted,
 		totalBurned:  l.totalBurned,
 	}
-	for k, v := range l.balances {
-		cp.balances[k] = v
+	for _, k := range ncrypto.SortedAddressKeys(l.balances) {
+		cp.balances[k] = l.balances[k]
 	}
-	for k, v := range l.lockedBonds {
-		cp.lockedBonds[k] = v
+	for _, k := range ncrypto.SortedAddressKeys(l.lockedBonds) {
+		cp.lockedBonds[k] = l.lockedBonds[k]
 	}
 	return cp
 }

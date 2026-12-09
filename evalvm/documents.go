@@ -2,8 +2,6 @@ package evalvm
 
 import (
 	"fmt"
-	"runtime"
-	"sync"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
@@ -193,36 +191,8 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 	docResults := make([]DocEvalResult, len(docs))
 	docErrs := make([]error, len(docs))
 
-	workers := runtime.GOMAXPROCS(0)
-	if workers < 1 {
-		workers = 1
-	}
-	if workers > len(docs) {
-		workers = len(docs)
-	}
-
-	if workers == 1 {
-		for i := range docs {
-			docResults[i], docErrs[i] = evaluateSingleDocument(brain, docs[i], i, gasPerToken, batchSizes[i])
-		}
-	} else {
-		jobs := make(chan int, len(docs))
-		for i := range docs {
-			jobs <- i
-		}
-		close(jobs)
-
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for w := 0; w < workers; w++ {
-			go func() {
-				defer wg.Done()
-				for idx := range jobs {
-					docResults[idx], docErrs[idx] = evaluateSingleDocument(brain, docs[idx], idx, gasPerToken, batchSizes[idx])
-				}
-			}()
-		}
-		wg.Wait()
+	for i := range docs {
+		docResults[i], docErrs[i] = evaluateSingleDocument(brain, docs[i], i, gasPerToken, batchSizes[i])
 	}
 
 	// Deterministic reduction strictly in exam document order 0..len(docs)-1.

@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -28,11 +27,11 @@ const (
 	PostGenesisFreeDifficultyStep uint8 = 2
 )
 
-var (
-	ErrBootstrapClosed       = errors.New("protocol: genesis bootstrap window closed (use NOE bond)")
-	ErrFreeSlotsExhausted    = errors.New("protocol: epoch free-entry slots exhausted (wait for next epoch or post NOE bond)")
-	ErrInvalidGenesisTicket  = errors.New("protocol: invalid genesis micro-PoW anti-spam ticket")
-	ErrGenesisTicketMismatch = errors.New("protocol: genesis ticket does not match commitment payload")
+const (
+	ErrBootstrapClosed       = ncrypto.SentinelError("protocol: genesis bootstrap window closed (use NOE bond)")
+	ErrFreeSlotsExhausted    = ncrypto.SentinelError("protocol: epoch free-entry slots exhausted (wait for next epoch or post NOE bond)")
+	ErrInvalidGenesisTicket  = ncrypto.SentinelError("protocol: invalid genesis micro-PoW anti-spam ticket")
+	ErrGenesisTicketMismatch = ncrypto.SentinelError("protocol: genesis ticket does not match commitment payload")
 )
 
 // GenesisTicket is a lightweight CPU-solvable SHA-256 anti-Sybil ticket that

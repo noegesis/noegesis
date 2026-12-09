@@ -95,7 +95,7 @@ func makeSpec004GoldenDocs() []ExamDocument {
 //  5. Cross-platform golden vector lock (evalvm/testdata/spec004_eval_docs_golden_vectors.json).
 func TestSpec004EvaluateDocumentsIsolationMaskAndT10Parallelism(t *testing.T) {
 	brain := makeStatefulRecurrentTestBrain()
-	limits := TierEdge
+	limits := TierEdge()
 
 	// 1. Fresh-state isolation test: evaluating docB alone MUST yield the exact
 	//    same TotalMicroNats & TraceRoot as evaluating [docA, docB] even though

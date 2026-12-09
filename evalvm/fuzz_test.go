@@ -353,7 +353,7 @@ func FuzzValidate(f *testing.F) {
 	f.Add([]byte{0, 4, 5, 0x17, 0x16, 0x18, 0x19, 0x10, 0x11, 0x12, 0x13, 0x15})
 	f.Add([]byte{})
 
-	tiers := []TierLimits{TierEdge, TierDesktop, TierFlagship}
+	tiers := []TierLimits{TierEdge(), TierDesktop(), TierFlagship()}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var brain *Brain
 		if len(data) > 0 && data[0]&1 == 0 {
@@ -386,11 +386,11 @@ func FuzzEvaluate(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		brain, exam := buildValidBiasedBrain(data)
-		res1, err1 := Evaluate(brain, exam, TierDesktop)
+		res1, err1 := Evaluate(brain, exam, TierDesktop())
 		if err1 != nil {
 			return
 		}
-		res2, err2 := Evaluate(brain, exam, TierDesktop)
+		res2, err2 := Evaluate(brain, exam, TierDesktop())
 		if err2 != nil {
 			t.Fatalf("second Evaluate failed unexpectedly: %v", err2)
 		}
@@ -413,11 +413,11 @@ func FuzzEvaluate(f *testing.F) {
 
 		// Verify single-step bisection agrees with full Evaluate on the final step.
 		lastStep := res1.Steps - 1
-		snap, err := CaptureStepSnapshot(brain, exam, TierDesktop, lastStep)
+		snap, err := CaptureStepSnapshot(brain, exam, TierDesktop(), lastStep)
 		if err != nil {
 			t.Fatalf("CaptureStepSnapshot(%d) failed: %v", lastStep, err)
 		}
-		sLoss, nextH, _, err := VerifySingleStep(brain, TierDesktop, snap)
+		sLoss, nextH, _, err := VerifySingleStep(brain, TierDesktop(), snap)
 		if err != nil {
 			t.Fatalf("VerifySingleStep(%d) failed: %v", lastStep, err)
 		}

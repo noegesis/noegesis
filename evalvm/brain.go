@@ -2,7 +2,6 @@ package evalvm
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -45,15 +44,15 @@ const (
 	OpTopKRoute     Opcode = 0x19
 )
 
-var (
-	ErrNilBrain           = errors.New("evalvm: nil brain, program, or weights")
-	ErrInvalidProgram     = errors.New("evalvm: invalid program definition")
-	ErrInvalidWeights     = errors.New("evalvm: invalid weight tensor definition")
-	ErrMemoryLimitExceed  = errors.New("evalvm: memory limit exceeded")
-	ErrGasLimitExceed     = errors.New("evalvm: gas per token limit exceeded")
-	ErrProgramOpsExceed   = errors.New("evalvm: program instruction count limit exceeded")
-	ErrInvalidExam        = errors.New("evalvm: exam must contain at least 2 tokens within vocab")
-	ErrInvalidStepIndex   = errors.New("evalvm: step index out of range")
+const (
+	ErrNilBrain         = ncrypto.SentinelError("evalvm: nil brain, program, or weights")
+	ErrInvalidProgram   = ncrypto.SentinelError("evalvm: invalid program definition")
+	ErrInvalidWeights   = ncrypto.SentinelError("evalvm: invalid weight tensor definition")
+	ErrMemoryLimitExceed = ncrypto.SentinelError("evalvm: memory limit exceeded")
+	ErrGasLimitExceed   = ncrypto.SentinelError("evalvm: gas per token limit exceeded")
+	ErrProgramOpsExceed = ncrypto.SentinelError("evalvm: program instruction count limit exceeded")
+	ErrInvalidExam      = ncrypto.SentinelError("evalvm: exam must contain at least 2 tokens within vocab")
+	ErrInvalidStepIndex = ncrypto.SentinelError("evalvm: step index out of range")
 )
 
 // TierLimits specifies the hard consensus resource envelope for a compute niche.
@@ -65,30 +64,39 @@ type TierLimits struct {
 	MaxProgramOps  uint32
 }
 
-// Predefined Phase 0 compute niches (Pareto frontier tracks).
-var (
-	TierEdge = TierLimits{
+// TierEdge returns the immutable Phase 0 Edge compute niche resource limits.
+// Returned by value from a function (never a mutable package var) per P0 #6.
+func TierEdge() TierLimits {
+	return TierLimits{
 		TierID:         0,
 		Name:           "Edge",
 		MaxMemoryBytes: 64 * 1024, // 64 KiB for Phase 0 edge prototype
 		MaxGasPerToken: 16_384,
 		MaxProgramOps:  64,
 	}
-	TierDesktop = TierLimits{
+}
+
+// TierDesktop returns the immutable Phase 0 Desktop compute niche resource limits.
+func TierDesktop() TierLimits {
+	return TierLimits{
 		TierID:         1,
 		Name:           "Desktop",
 		MaxMemoryBytes: 512 * 1024,
 		MaxGasPerToken: 131_072,
 		MaxProgramOps:  256,
 	}
-	TierFlagship = TierLimits{
+}
+
+// TierFlagship returns the immutable Phase 0 Flagship compute niche resource limits.
+func TierFlagship() TierLimits {
+	return TierLimits{
 		TierID:         2,
 		Name:           "Flagship",
 		MaxMemoryBytes: 4 * 1024 * 1024,
 		MaxGasPerToken: 1_048_576,
 		MaxProgramOps:  1024,
 	}
-)
+}
 
 // Instruction represents a single deterministic SPEC-001 VM tensor op.
 type Instruction struct {
@@ -109,6 +117,24 @@ type Program struct {
 	StateRegs    []uint16
 	OutputReg    uint16
 	Instructions []Instruction
+}
+
+// Clone returns a deep copy of Program so callers cannot mutate consensus state.
+func (p *Program) Clone() *Program {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if p.RegisterDims != nil {
+		cp.RegisterDims = append([]uint32(nil), p.RegisterDims...)
+	}
+	if p.StateRegs != nil {
+		cp.StateRegs = append([]uint16(nil), p.StateRegs...)
+	}
+	if p.Instructions != nil {
+		cp.Instructions = append([]Instruction(nil), p.Instructions...)
+	}
+	return &cp
 }
 
 // Encode serializes the Program into its canonical consensus byte representation.
@@ -172,6 +198,22 @@ type Weights struct {
 	Tensors []WeightTensor
 }
 
+// Clone returns a deep copy of Weights including every tensor's Values slice.
+func (ws *Weights) Clone() *Weights {
+	if ws == nil {
+		return nil
+	}
+	out := &Weights{Tensors: make([]WeightTensor, len(ws.Tensors))}
+	for i, t := range ws.Tensors {
+		cp := t
+		if t.Values != nil {
+			cp.Values = append([]int32(nil), t.Values...)
+		}
+		out.Tensors[i] = cp
+	}
+	return out
+}
+
 // TotalBytes returns total weight memory footprint in bytes.
 func (ws *Weights) TotalBytes() uint64 {
 	var total uint64
@@ -195,6 +237,18 @@ type Brain struct {
 	Name    string
 	Program *Program
 	Weights *Weights
+}
+
+// Clone returns a deep copy of Brain so callers cannot mutate consensus state.
+func (b *Brain) Clone() *Brain {
+	if b == nil {
+		return nil
+	}
+	return &Brain{
+		Name:    b.Name,
+		Program: b.Program.Clone(),
+		Weights: b.Weights.Clone(),
+	}
 }
 
 // ArchHash returns the canonical hash of the brain's architecture program.

@@ -25,50 +25,59 @@ const localModulePrefix = "github.com/noegesis/noegesis/"
 
 // consensusStdlibAllowlist is the DENY-BY-DEFAULT standard-library import
 // allowlist for ALL consensus packages and ALL transitive local packages
-// reachable from ledger/, protocol/, and evalvm/ (P0 #5).
-// Anything not explicitly listed here (reflect, expvar, log, hash/maphash,
-// context, os, net, time, unsafe, math, math/rand, syscall, C, etc.) is
-// unconditionally rejected.
+// reachable from ledger/, protocol/, and evalvm/ (Architect P0 #6).
+// Notice crypto/rand is EXCLUDED across all consensus packages including crypto/.
 var consensusStdlibAllowlist = map[string]bool{
 	"bytes":           true,
 	"cmp":             true,
 	"crypto/sha256":   true,
 	"encoding/binary": true,
 	"encoding/hex":    true,
-	"encoding/json":   true, // typed structs only; any/interface{} & method-value Decode/Unmarshal forbidden
+	"encoding/json":   true, // json.Unmarshal/Marshal into concrete typed structs ONLY; NewDecoder & any/interface{} forbidden
 	"errors":          true,
 	"fmt":             true, // Sprintf/Errorf only; Print*/Fprint* forbidden
 	"math/big":        true, // Int only; Float/NewFloat/ParseFloat forbidden
 	"math/bits":       true,
-	"runtime":         true, // GOMAXPROCS/NumCPU only (evalvm parallel worker pool)
+	"runtime":         true, // ONLY runtime.NumCPU permitted (all other runtime.* forbidden)
 	"slices":          true,
 	"sort":            true,
 	"strconv":         true, // integer formatting/parsing only; *Float forbidden
 	"strings":         true,
-	"sync":            true,
+	"sync":            true, // ONLY sync.Mutex / sync.RWMutex / sync.Once permitted (sync.Map, WaitGroup, etc. forbidden)
 }
 
-// cryptoPkgExtraAllowlist permits ML-DSA-65 primitive & keygen RNG strictly inside
-// github.com/noegesis/noegesis/crypto (keygen is off-consensus; applyBlock uses
-// deterministic Verify & DomainHash only).
+// cryptoPkgExtraAllowlist permits ONLY the deterministic FIPS 204 ML-DSA-65
+// primitive inside github.com/noegesis/noegesis/crypto (NO crypto/rand!).
 var cryptoPkgExtraAllowlist = map[string]bool{
 	"crypto/mldsa": true,
-	"crypto/rand":  true,
+}
+
+// allowedMapRangeFuncs lists the SOLE canonical sorted-keys helper functions
+// permitted to execute `for ... range <map>` across all consensus packages
+// (Consensus Invariant #4, Architect P0 #6).
+var allowedMapRangeFuncs = map[string]bool{
+	"crypto.SortedKeys":     true,
+	"crypto.SortedKeysFunc": true,
 }
 
 // fileExemption defines an architect-approved, narrowly scoped invariant
-// exemption for non-ledger BFT networking files (p2p/bft_*).
-// Consensus packages (ledger/, protocol/, evalvm/) have ZERO exemptions.
+// exemption for non-ledger BFT networking files (p2p/bft_* and reachable
+// same-package helpers). Every function-level exemption is keyed strictly by
+// exact `package + receiver + funcName` (e.g. "p2p.(*PeerNode).isProposalTimestampTimely").
 type fileExemption struct {
-	extraImports   map[string]bool
-	timeAllowFuncs map[string]bool // Function-level (NOT whole-file) time.* allowlist
-	rationale      string
+	isP2P             bool
+	extraImports      map[string]bool
+	timeAllowFuncs    map[string]bool // Exact package+receiver+funcName keys allowed to use time.*
+	goStmtAllowFuncs  map[string]bool // Exact package+receiver+funcName keys allowed to use `go` statements
+	mapRangeAllowFunc map[string]bool // Exact package+receiver+funcName keys in p2p networking helpers allowed map range
+	rationale         string
 }
 
 // p2pBFTExemptions lists the ONLY architect-approved exemptions in p2p/bft_*.go
-// (SPEC-003 §4.5.1 #6).
+// (SPEC-003 §4.5.1 #6, Architect P0 #6).
 var p2pBFTExemptions = map[string]fileExemption{
 	"bft_sign_state.go": {
+		isP2P: true,
 		extraImports: map[string]bool{
 			"os":            true,
 			"path/filepath": true,
@@ -76,33 +85,51 @@ var p2pBFTExemptions = map[string]fileExemption{
 		rationale: "SPEC-003 §3.6 crash-safe priv_validator_state.json WAL fsync",
 	},
 	"bft_consensus.go": {
+		isP2P: true,
 		extraImports: map[string]bool{
 			"encoding/gob": true,
 			"time":         true,
 		},
 		timeAllowFuncs: map[string]bool{
-			"pbtsPrecisionSec":                true,
-			"pbtsMsgDelaySec":                 true,
-			"isProposalTimestampTimely":       true,
-			"timeoutProposeDuration":          true,
-			"timeoutPrevoteDuration":          true,
-			"timeoutPrecommitDuration":        true,
-			"scheduleProposeTimerLocked":      true,
-			"schedulePrevoteTimerLocked":      true,
-			"schedulePrecommitTimerLocked":    true,
-			"ProposeBFTBlockOverP2P":          true,
-			"ProposeBFTBlockOverP2PForRound":  true,
-			"voteGossipInterval":              true,
-			"startBFTVoteGossipLoop":          true,
+			"p2p.(*PeerNode).pbtsPrecisionSec":               true,
+			"p2p.(*PeerNode).pbtsMsgDelaySec":                true,
+			"p2p.(*PeerNode).isProposalTimestampTimely":      true,
+			"p2p.(*PeerNode).timeoutProposeDuration":         true,
+			"p2p.(*PeerNode).timeoutPrevoteDuration":         true,
+			"p2p.(*PeerNode).timeoutPrecommitDuration":       true,
+			"p2p.(*PeerNode).scheduleProposeTimerLocked":     true,
+			"p2p.(*PeerNode).schedulePrevoteTimerLocked":     true,
+			"p2p.(*PeerNode).schedulePrecommitTimerLocked":   true,
+			"p2p.(*PeerNode).ProposeBFTBlockOverP2P":         true,
+			"p2p.(*PeerNode).ProposeBFTBlockOverP2PForRound": true,
+			"p2p.(*PeerNode).voteGossipInterval":             true,
+			"p2p.(*PeerNode).startBFTVoteGossipLoop":         true,
 		},
-		rationale: "SPEC-003 §3.5 & §4.5 CometBFT PBTS timeliness & Algorithm 1 round timeouts (function-scoped, never on applyBlock)",
+		goStmtAllowFuncs: map[string]bool{
+			"p2p.(*PeerNode).startBFTVoteGossipLoop": true,
+		},
+		rationale: "SPEC-003 §3.5 & §4.5 CometBFT PBTS timeliness & Algorithm 1 round timeouts (package+receiver+func scoped)",
 	},
+}
+
+// p2pHelperExemption covers ONLY the explicit networking/locking I/O exemptions
+// inside same-package p2p/*.go helpers transitively called by p2p/bft_*.go.
+var p2pHelperExemption = fileExemption{
+	isP2P: true,
+	timeAllowFuncs: map[string]bool{
+		"p2p.(*peerConn).send": true, // TCP socket SetWriteDeadline
+	},
+	mapRangeAllowFunc: map[string]bool{
+		"p2p.(*PeerNode).connectedPeers":      true, // peer socket map snapshot for P2P broadcast
+		"p2p.(*PeerNode).BroadcastTx":         true, // peer socket map snapshot for P2P broadcast
+		"p2p.(*PeerNode).BroadcastBlock":      true, // peer socket map snapshot for P2P broadcast
+		"p2p.(*PeerNode).BroadcastExamBundle": true, // peer socket map snapshot for P2P broadcast
+	},
+	rationale: "Same-package P2P transport helpers called by p2p/bft_*.go (no floats, no consensus mutation, exact pkg+recv+func scoped)",
 }
 
 // allowedChainExportedFields lists the ONLY permitted exported fields on
 // ledger.Chain (non-consensus operational mempool config & drop telemetry).
-// Every mutable consensus-state field on ledger.Chain, protocol.Ledger, and
-// protocol.EpochEngine MUST be unexported so the Go compiler enforces Invariant #5.
 var allowedChainExportedFields = map[string]bool{
 	"MaxMempoolSize":         true,
 	"MaxQueuedMempoolSize":   true,
@@ -136,8 +163,9 @@ func getSharedImporter(fset *token.FileSet) (types.Importer, error) {
 			"github.com/noegesis/noegesis/p2p",
 			"net", "net/http", "os", "os/exec", "io/ioutil", "io",
 			"time", "math", "math/big", "math/bits", "math/cmplx", "math/rand",
-			"strconv", "encoding/json", "fmt", "unsafe", "bytes",
+			"crypto/rand", "strconv", "encoding/json", "fmt", "unsafe", "bytes",
 			"reflect", "expvar", "log", "hash/maphash", "context", "strings",
+			"runtime", "sync",
 		}
 		args := append([]string{"list", "-e", "-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, targets...)
 		cmd := exec.Command("go", args...)
@@ -177,6 +205,35 @@ func getSharedImporter(fset *token.FileSet) (types.Importer, error) {
 		return os.Open(expPath)
 	}
 	return importer.ForCompiler(fset, "gc", lookup), nil
+}
+
+// formatFuncKey builds the canonical `package + receiver + funcName` key for
+// function-level AST exemptions (e.g. "p2p.(*PeerNode).isProposalTimestampTimely"
+// or "crypto.SortedKeys").
+func formatFuncKey(pkgName string, decl *ast.FuncDecl) string {
+	if decl == nil || decl.Name == nil {
+		return ""
+	}
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return pkgName + "." + decl.Name.Name
+	}
+	recvStr := formatRecvExpr(decl.Recv.List[0].Type)
+	return fmt.Sprintf("%s.(%s).%s", pkgName, recvStr, decl.Name.Name)
+}
+
+func formatRecvExpr(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return "*" + formatRecvExpr(e.X)
+	case *ast.Ident:
+		return e.Name
+	case *ast.IndexExpr:
+		return formatRecvExpr(e.X)
+	case *ast.IndexListExpr:
+		return formatRecvExpr(e.X)
+	default:
+		return fmt.Sprintf("%T", expr)
+	}
 }
 
 // checkAllowedConsensusImport enforces a DENY-BY-DEFAULT import allowlist.
@@ -312,94 +369,67 @@ func isJSONDecodeOrUnmarshalObj(obj types.Object) bool {
 	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "encoding/json" {
 		return false
 	}
-	return obj.Name() == "Unmarshal" || obj.Name() == "Decode"
+	return obj.Name() == "Unmarshal" || obj.Name() == "Decode" || obj.Name() == "NewDecoder"
 }
 
-// inspectTypedFile enforces Consensus Invariants #1-#4 over a parsed and
-// go/types-checked Go source file using a deny-by-default import allowlist,
-// function-scoped time exemptions, method-value json.Decode defense, and
-// strict map-range determinism checks.
-func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info *types.Info, ex *fileExemption) []string {
-	var violations []string
-	addViolation := func(pos token.Pos, msg string) {
-		line := fset.Position(pos).Line
-		violations = append(violations, fmt.Sprintf("%s:%d: %s", filename, line, msg))
-	}
-
-	// 1. Directives check: forbid //go:linkname and //go:cgo_*.
-	for _, cg := range file.Comments {
-		for _, c := range cg.List {
-			trimmed := strings.TrimSpace(c.Text)
-			if strings.HasPrefix(trimmed, "//go:linkname") || strings.HasPrefix(trimmed, "//go:cgo_") {
-				addViolation(c.Pos(), fmt.Sprintf("forbidden compiler directive %q", trimmed))
-			}
-		}
-	}
-
-	// 2. Deny-by-default import allowlist check.
-	for _, imp := range file.Imports {
-		importPath, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			addViolation(imp.Pos(), fmt.Sprintf("unquote import %s: %v", imp.Path.Value, err))
-			continue
-		}
-		if reason, bad := checkAllowedConsensusImport(importPath, ex); bad {
-			addViolation(imp.Pos(), reason)
-		}
-	}
-
-	// Track CallExpr.Fun expressions so we can detect uncalled method/function
-	// values of encoding/json.Unmarshal or (*json.Decoder).Decode (Audit Bypass #4).
+// inspectTypedASTNodes inspects an AST subtree (whole file or individual helper FuncDecl)
+// enforcing Consensus Invariants #1-#4 and Architect P0 #6 rules.
+func inspectTypedASTNodes(
+	fset *token.FileSet,
+	filename string,
+	pkgName string,
+	root ast.Node,
+	fileHasJSONImport bool,
+	info *types.Info,
+	ex *fileExemption,
+	addViolation func(token.Pos, string),
+) {
 	callFunNodes := make(map[ast.Expr]bool)
-	ast.Inspect(file, func(n ast.Node) bool {
+	ast.Inspect(root, func(n ast.Node) bool {
 		if c, ok := n.(*ast.CallExpr); ok {
 			callFunNodes[c.Fun] = true
 		}
 		return true
 	})
 
-	// Inspect statements inside every BlockStmt so map-range checks know which
-	// local slice variables are immediately sorted after the loop (Audit Bypass #7).
-	inspectStmtList := func(stmts []ast.Stmt) {
-		for i, stmt := range stmts {
-			rs, ok := stmt.(*ast.RangeStmt)
-			if !ok {
-				continue
-			}
-			if xType := info.TypeOf(rs.X); xType != nil {
-				if _, isMap := xType.Underlying().(*types.Map); isMap {
-					sortedAfter := findImmediatelySortedSlices(stmts[i+1:], info)
-					inspectMapRangeBody(rs.Body, info, sortedAfter, addViolation)
-				}
-			}
-		}
-	}
+	isP2P := ex != nil && ex.isP2P
 
-	// Recursive walker tracking enclosing FuncDecl name for function-scoped time exemptions.
-	var walkNode func(n ast.Node, curFunc string)
-	walkNode = func(n ast.Node, curFunc string) {
+	var walkNode func(n ast.Node, curFuncKey string)
+	walkNode = func(n ast.Node, curFuncKey string) {
 		if n == nil {
 			return
 		}
 		switch node := n.(type) {
 		case *ast.FuncDecl:
-			nextFunc := node.Name.Name
+			nextKey := formatFuncKey(pkgName, node)
 			if node.Type != nil {
-				walkNode(node.Type, nextFunc)
+				walkNode(node.Type, nextKey)
 			}
 			if node.Body != nil {
-				walkNode(node.Body, nextFunc)
+				walkNode(node.Body, nextKey)
 			}
 			return
 
-		case *ast.BlockStmt:
-			inspectStmtList(node.List)
+		case *ast.GoStmt:
+			// P0 #6: Forbid `go` statements in consensus packages; permit in p2p ONLY
+			// for exact package+receiver+funcName allowlisted background loops.
+			if !(ex != nil && curFuncKey != "" && ex.goStmtAllowFuncs[curFuncKey]) {
+				addViolation(node.Pos(), fmt.Sprintf("forbidden goroutine launch `go` statement in %q (Architect P0 #6)", curFuncKey))
+			}
 
-		case *ast.CaseClause:
-			inspectStmtList(node.Body)
-
-		case *ast.CommClause:
-			inspectStmtList(node.Body)
+		case *ast.RangeStmt:
+			// P0 #6: Forbid direct `for ... range <map>` across ALL consensus packages
+			// EXCEPT inside the two canonical sorted-keys helpers crypto.SortedKeys and
+			// crypto.SortedKeysFunc (or explicitly allowlisted p2p transport helpers).
+			if xType := info.TypeOf(node.X); xType != nil {
+				if _, isMap := xType.Underlying().(*types.Map); isMap {
+					allowed := allowedMapRangeFuncs[curFuncKey] ||
+						(ex != nil && ex.mapRangeAllowFunc[curFuncKey])
+					if !allowed {
+						addViolation(node.Pos(), fmt.Sprintf("forbidden direct map range in %q (Consensus Invariant #4 / P0 #6: use crypto.SortedKeys*)", curFuncKey))
+					}
+				}
+			}
 
 		case *ast.BasicLit:
 			if node.Kind == token.FLOAT || node.Kind == token.IMAG {
@@ -407,8 +437,7 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 			}
 
 		case *ast.SelectorExpr:
-			// Audit Bypass #4: forbid taking method/function value of json.Unmarshal or (*json.Decoder).Decode
-			// (e.g. `fn := dec.Decode; fn(&v)` or `fn := json.Unmarshal; fn(b, &v)`).
+			// Audit Bypass #4: forbid taking method/function value of json.Unmarshal/Decode/NewDecoder.
 			if !callFunNodes[node] {
 				var obj types.Object
 				if sel, ok := info.Selections[node]; ok && sel != nil {
@@ -417,7 +446,7 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 					obj = info.Uses[node.Sel]
 				}
 				if isJSONDecodeOrUnmarshalObj(obj) {
-					addViolation(node.Pos(), fmt.Sprintf("forbidden method/function value of encoding/json.%s (must be invoked directly with typed struct target)", obj.Name()))
+					addViolation(node.Pos(), fmt.Sprintf("forbidden method/function value of encoding/json.%s (must call json.Unmarshal directly with concrete typed struct)", obj.Name()))
 				}
 			}
 
@@ -440,6 +469,37 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 					pkgPath := pkg.Path()
 					name := obj.Name()
 					switch pkgPath {
+					case "runtime":
+						// P0 #6: runtime ONLY permits runtime.NumCPU.
+						if name != "NumCPU" {
+							addViolation(node.Pos(), fmt.Sprintf("forbidden runtime.%s (P0 #6: only runtime.NumCPU is allowed)", name))
+						}
+					case "sync":
+						// P0 #6: sync ONLY permits Mutex, RWMutex, Once (forbids sync.Map, WaitGroup, Pool, Cond, etc.).
+						// In p2p networking helpers, sync.WaitGroup is allowed for goroutine lifecycle management.
+						allowedSync := false
+						if fn, isFn := obj.(*types.Func); isFn {
+							if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+								recvType := sig.Recv().Type()
+								if ptr, ok := recvType.(*types.Pointer); ok {
+									recvType = ptr.Elem()
+								}
+								if named, ok := recvType.(*types.Named); ok && named.Obj() != nil {
+									rn := named.Obj().Name()
+									allowedSync = rn == "Mutex" || rn == "RWMutex" || rn == "Once" || (isP2P && rn == "WaitGroup")
+								}
+							}
+						} else {
+							allowedSync = name == "Mutex" || name == "RWMutex" || name == "Once" || (isP2P && name == "WaitGroup")
+						}
+						if !allowedSync {
+							addViolation(node.Pos(), fmt.Sprintf("forbidden sync.%s (P0 #6: only sync.Mutex/RWMutex/Once allowed)", name))
+						}
+					case "encoding/json":
+						// P0 #6: Forbid json.NewDecoder (prevents interface-wrapped Decode(any) bypasses).
+						if name == "NewDecoder" || name == "Decoder" {
+							addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s (P0 #6: use json.Unmarshal directly into concrete typed struct)", name))
+						}
 					case "strconv":
 						if name == "ParseFloat" || name == "FormatFloat" || name == "AppendFloat" {
 							addViolation(node.Pos(), fmt.Sprintf("forbidden float conversion strconv.%s", name))
@@ -456,13 +516,12 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 							addViolation(node.Pos(), fmt.Sprintf("forbidden fmt I/O output fmt.%s (Consensus Invariant #1)", name))
 						}
 					case "time":
-						// Function-scoped time exemption: ONLY explicitly allowlisted functions
-						// in p2p/bft_consensus.go may invoke time clock/timer APIs.
-						allowed := curFunc != "" && ex != nil && ex.timeAllowFuncs[curFunc]
+						// Function-scoped time exemption keyed strictly by package+receiver+funcName.
+						allowed := curFuncKey != "" && ex != nil && ex.timeAllowFuncs[curFuncKey]
 						if !allowed {
 							switch name {
 							case "Now", "Since", "Until", "NewTimer", "AfterFunc", "After", "Tick", "NewTicker", "Sleep":
-								addViolation(node.Pos(), fmt.Sprintf("forbidden wall-clock/timer call time.%s in function %q (Consensus Invariant #2)", name, curFunc))
+								addViolation(node.Pos(), fmt.Sprintf("forbidden wall-clock/timer call time.%s in %q (Consensus Invariant #2)", name, curFuncKey))
 							}
 						}
 					}
@@ -475,7 +534,8 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 					addViolation(node.Pos(), fmt.Sprintf("call expression produces %s", reason))
 				}
 			}
-			if obj := resolveCalledObject(node, info); isJSONDecodeOrUnmarshalObj(obj) {
+			obj := resolveCalledObject(node, info)
+			if isJSONDecodeOrUnmarshalObj(obj) {
 				var targetArg ast.Expr
 				if obj.Name() == "Unmarshal" && len(node.Args) >= 2 {
 					targetArg = node.Args[1]
@@ -486,6 +546,26 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 					argType := info.TypeOf(targetArg)
 					if containsEmptyInterface(argType, map[types.Type]bool{}) {
 						addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s into empty interface type %v (silently decodes numbers as float64)", obj.Name(), argType))
+					}
+				}
+			} else if fileHasJSONImport && obj != nil {
+				// P0 #6: Catch interface-dispatched JSON decoding into `any`
+				// (e.g. `type dec interface { Decode(any) error }; d.Decode(&v)`).
+				if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+					if selInfo := info.Selections[sel]; selInfo != nil {
+						if _, isIface := selInfo.Recv().Underlying().(*types.Interface); isIface {
+							mName := obj.Name()
+							if (mName == "Decode" && len(node.Args) >= 1) || (mName == "Unmarshal" && len(node.Args) >= 2) {
+								argIdx := 0
+								if mName == "Unmarshal" {
+									argIdx = 1
+								}
+								argType := info.TypeOf(node.Args[argIdx])
+								if containsEmptyInterface(argType, map[types.Type]bool{}) {
+									addViolation(node.Pos(), fmt.Sprintf("forbidden interface-dispatched %s into empty interface type %v in file importing encoding/json (P0 #6)", mName, argType))
+								}
+							}
+						}
 					}
 				}
 			}
@@ -503,11 +583,73 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 			if child == n || child == nil {
 				return true
 			}
-			walkNode(child, curFunc)
+			walkNode(child, curFuncKey)
 			return false
 		})
 	}
-	walkNode(file, "")
+	walkNode(root, "")
+}
+
+// inspectTypedFile enforces Consensus Invariants #1-#4 and P0 #6 over a full Go file.
+func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info *types.Info, ex *fileExemption) []string {
+	var violations []string
+	addViolation := func(pos token.Pos, msg string) {
+		line := fset.Position(pos).Line
+		violations = append(violations, fmt.Sprintf("%s:%d: %s", filename, line, msg))
+	}
+
+	// 1. Directives check: forbid //go:linkname, //go:cgo_*, //go:build, and // +build (P0 #6).
+	for _, cg := range file.Comments {
+		for _, c := range cg.List {
+			trimmed := strings.TrimSpace(c.Text)
+			if strings.HasPrefix(trimmed, "//go:linkname") ||
+				strings.HasPrefix(trimmed, "//go:cgo_") ||
+				strings.HasPrefix(trimmed, "//go:build") ||
+				strings.HasPrefix(trimmed, "// +build") {
+				addViolation(c.Pos(), fmt.Sprintf("forbidden compiler/build directive %q (P0 #6)", trimmed))
+			}
+		}
+	}
+
+	// 2. Deny-by-default import allowlist check.
+	fileHasJSON := false
+	for _, imp := range file.Imports {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			addViolation(imp.Pos(), fmt.Sprintf("unquote import %s: %v", imp.Path.Value, err))
+			continue
+		}
+		if importPath == "encoding/json" {
+			fileHasJSON = true
+		}
+		if reason, bad := checkAllowedConsensusImport(importPath, ex); bad {
+			addViolation(imp.Pos(), reason)
+		}
+	}
+
+	// 3. P0 #6: Forbid exported package-level `var` declarations in consensus packages
+	// (especially mutable function-typed vars, structs, slices, maps).
+	if ex == nil || !ex.isP2P {
+		for _, decl := range file.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for _, name := range vs.Names {
+					if name.IsExported() {
+						addViolation(name.Pos(), fmt.Sprintf("forbidden exported package-level var %q in consensus package (P0 #6)", name.Name))
+					}
+				}
+			}
+		}
+	}
+
+	inspectTypedASTNodes(fset, filename, file.Name.Name, file, fileHasJSON, info, ex, addViolation)
 
 	seenMsg := make(map[string]bool, len(violations))
 	dedup := make([]string, 0, len(violations))
@@ -518,155 +660,6 @@ func inspectTypedFile(fset *token.FileSet, filename string, file *ast.File, info
 		}
 	}
 	return dedup
-}
-
-// findImmediatelySortedSlices scans statements following a map-range loop in
-// the same block and collects local slice objects that are sorted before use
-// (e.g. sort.Slice(keys, ...), sort.Strings(keys), slices.Sort(keys)).
-func findImmediatelySortedSlices(following []ast.Stmt, info *types.Info) map[types.Object]bool {
-	sorted := make(map[types.Object]bool)
-	for _, st := range following {
-		// Allow intermediate map-range loops (e.g., collecting keys from two maps into
-		// the same slice) or simple declarations before the sort call.
-		exprStmt, ok := st.(*ast.ExprStmt)
-		if !ok {
-			continue
-		}
-		call, ok := exprStmt.X.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			continue
-		}
-		obj := resolveCalledObject(call, info)
-		if obj == nil || obj.Pkg() == nil {
-			continue
-		}
-		pkgPath := obj.Pkg().Path()
-		name := obj.Name()
-		isSortCall := (pkgPath == "sort" && (name == "Slice" || name == "SliceStable" || name == "Strings" || name == "Ints")) ||
-			(pkgPath == "slices" && (name == "Sort" || name == "SortFunc" || name == "SortStableFunc"))
-		if !isSortCall {
-			continue
-		}
-		if id, ok := call.Args[0].(*ast.Ident); ok {
-			if targetObj := info.Uses[id]; targetObj != nil {
-				sorted[targetObj] = true
-			}
-		}
-	}
-	return sorted
-}
-
-func isNilSliceCloneExpr(expr ast.Expr) bool {
-	call, ok := expr.(*ast.CallExpr)
-	if !ok || len(call.Args) != 1 {
-		return false
-	}
-	id, ok := call.Args[0].(*ast.Ident)
-	if !ok || id.Name != "nil" {
-		return false
-	}
-	arr, ok := call.Fun.(*ast.ArrayType)
-	return ok && arr.Len == nil
-}
-
-// inspectMapRangeBody enforces Consensus Invariant #4 (Audit Bypass #7):
-// rejects order-dependent control flow (early return/break), string concat
-// (+ / +=), hash/buffer Write*, binary.Append*, AND any slice append whose
-// target slice is not subsequently sorted via sort.*/slices.Sort*.
-func inspectMapRangeBody(body *ast.BlockStmt, info *types.Info, sortedAfter map[types.Object]bool, addViolation func(token.Pos, string)) {
-	if body == nil {
-		return
-	}
-	var walk func(n ast.Node, inInnerLoopOrSwitch bool)
-	walk = func(n ast.Node, inInnerLoopOrSwitch bool) {
-		if n == nil {
-			return
-		}
-		switch st := n.(type) {
-		case *ast.FuncLit:
-			return
-		case *ast.ReturnStmt:
-			addViolation(st.Pos(), "nondeterministic early return inside map range loop (Consensus Invariant #4: sort map keys first)")
-			return
-		case *ast.BranchStmt:
-			if st.Tok == token.BREAK && !inInnerLoopOrSwitch {
-				addViolation(st.Pos(), "nondeterministic break inside map range loop (Consensus Invariant #4: sort map keys first)")
-				return
-			}
-		case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-			ast.Inspect(st, func(child ast.Node) bool {
-				if child == st || child == nil {
-					return true
-				}
-				walk(child, true)
-				return false
-			})
-			return
-		case *ast.AssignStmt:
-			// Audit Bypass #7: reject string += concatenation inside map range loop.
-			if st.Tok == token.ADD_ASSIGN {
-				for _, lhs := range st.Lhs {
-					if t := info.TypeOf(lhs); t != nil {
-						if b, ok := t.Underlying().(*types.Basic); ok && b.Kind() == types.String {
-							addViolation(st.Pos(), "nondeterministic string concatenation (+=) inside map range loop (Consensus Invariant #4)")
-						}
-					}
-				}
-			}
-		case *ast.BinaryExpr:
-			// Audit Bypass #7: reject string + concatenation accumulating outer string in map range loop.
-			if st.Op == token.ADD {
-				if t := info.TypeOf(st); t != nil {
-					if b, ok := t.Underlying().(*types.Basic); ok && b.Kind() == types.String {
-						addViolation(st.Pos(), "nondeterministic string concatenation (+) inside map range loop (Consensus Invariant #4)")
-					}
-				}
-			}
-		case *ast.CallExpr:
-			// Audit Bypass #7: reject ANY slice append inside map range loop UNLESS
-			// (a) it is an independent value clone `append([]T(nil), v...)`, OR
-			// (b) the target slice identifier is immediately sorted after the loop.
-			if ident, ok := st.Fun.(*ast.Ident); ok && len(st.Args) > 0 && !isNilSliceCloneExpr(st.Args[0]) {
-				if b, isBuiltin := info.Uses[ident].(*types.Builtin); isBuiltin && b.Name() == "append" {
-					targetSorted := false
-					if sliceID, ok := st.Args[0].(*ast.Ident); ok {
-						if sliceObj := info.Uses[sliceID]; sliceObj != nil && sortedAfter[sliceObj] {
-							targetSorted = true
-						}
-					}
-					if !targetSorted {
-						addViolation(st.Pos(), "nondeterministic unsorted slice append inside map range loop (Consensus Invariant #4: sort slice immediately after loop)")
-					}
-				}
-			}
-			if sel, ok := st.Fun.(*ast.SelectorExpr); ok {
-				if obj := resolveCalledObject(st, info); obj != nil {
-					name := obj.Name()
-					if obj.Pkg() != nil && obj.Pkg().Path() == "encoding/binary" && strings.HasPrefix(name, "Append") {
-						addViolation(st.Pos(), fmt.Sprintf("nondeterministic encoding/binary.%s inside map range loop (Consensus Invariant #4)", name))
-					}
-					if name == "Write" || name == "WriteString" || name == "WriteByte" || name == "WriteRune" {
-						if recv := info.TypeOf(sel.X); recv != nil {
-							rs := recv.String()
-							if strings.Contains(rs, "hash.Hash") || strings.Contains(rs, "bytes.Buffer") || strings.Contains(rs, "strings.Builder") {
-								addViolation(st.Pos(), fmt.Sprintf("nondeterministic %s call on %s inside map range loop (Consensus Invariant #4)", name, rs))
-							}
-						}
-					}
-				}
-			}
-		}
-		ast.Inspect(n, func(child ast.Node) bool {
-			if child == n || child == nil {
-				return true
-			}
-			walk(child, inInnerLoopOrSwitch)
-			return false
-		})
-	}
-	for _, stmt := range body.List {
-		walk(stmt, false)
-	}
 }
 
 func checkDirForForbiddenNativeFiles(dir string) ([]string, error) {
@@ -689,7 +682,7 @@ func checkDirForForbiddenNativeFiles(dir string) ([]string, error) {
 }
 
 // inspectStructExportedFields enforces Invariant #5 via Go's type system:
-// verifies that consensus state structs export ONLY allowedFields (empty map = zero exported fields).
+// verifies that consensus state structs export ONLY allowedFields.
 func inspectStructExportedFields(pkg *types.Package, structName string, allowedFields map[string]bool) []string {
 	var violations []string
 	obj := pkg.Scope().Lookup(structName)
@@ -733,19 +726,29 @@ func inspectSingleSourceForTest(filename, src string, ex *fileExemption) ([]stri
 	return inspectTypedFile(fset, filename, file, info, ex), nil
 }
 
-func inspectPackageDir(dir string, fileFilter func(base string) bool, exemptions map[string]fileExemption, pkgEx *fileExemption) (int, *types.Package, []string, error) {
+// inspectPackageDir parses and type-checks a package directory. When scanBFTReachableHelpers
+// is true (used for p2p/), it also builds the type-resolved intra-package call graph from
+// target files (bft_*.go) and scans EVERY reachable same-package helper in non-bft_*.go files!
+func inspectPackageDir(
+	dir string,
+	fileFilter func(base string) bool,
+	exemptions map[string]fileExemption,
+	pkgEx *fileExemption,
+	scanReachableHelpers bool,
+) (int, int, *types.Package, []string, error) {
 	nativeViolations, err := checkDirForForbiddenNativeFiles(dir)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("scan native files %s: %w", dir, err)
+		return 0, 0, nil, nil, fmt.Errorf("scan native files %s: %w", dir, err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("read dir %s: %w", dir, err)
+		return 0, 0, nil, nil, fmt.Errorf("read dir %s: %w", dir, err)
 	}
 	fset := token.NewFileSet()
 	var allFiles []*ast.File
 	var allNames []string
 	var targetIdx []int
+	targetSet := make(map[int]bool)
 
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -758,22 +761,23 @@ func inspectPackageDir(dir string, fileFilter func(base string) bool, exemptions
 		fullPath := filepath.Join(dir, name)
 		parsed, err := parser.ParseFile(fset, fullPath, nil, parser.ParseComments)
 		if err != nil {
-			return 0, nil, nil, fmt.Errorf("parse %s: %w", fullPath, err)
+			return 0, 0, nil, nil, fmt.Errorf("parse %s: %w", fullPath, err)
 		}
 		idx := len(allFiles)
 		allFiles = append(allFiles, parsed)
 		allNames = append(allNames, fullPath)
 		if fileFilter == nil || fileFilter(name) {
 			targetIdx = append(targetIdx, idx)
+			targetSet[idx] = true
 		}
 	}
 	if len(targetIdx) == 0 {
-		return 0, nil, nativeViolations, nil
+		return 0, 0, nil, nativeViolations, nil
 	}
 
 	imp, err := getSharedImporter(fset)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, 0, nil, nil, err
 	}
 	info := &types.Info{
 		Types:      make(map[ast.Expr]types.TypeAndValue),
@@ -784,7 +788,7 @@ func inspectPackageDir(dir string, fileFilter func(base string) bool, exemptions
 	conf := types.Config{Importer: imp}
 	pkg, err := conf.Check(allFiles[0].Name.Name, fset, allFiles, info)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("go/types check %s: %w", dir, err)
+		return 0, 0, nil, nil, fmt.Errorf("go/types check %s: %w", dir, err)
 	}
 
 	violations := append([]string(nil), nativeViolations...)
@@ -800,7 +804,89 @@ func inspectPackageDir(dir string, fileFilter func(base string) bool, exemptions
 		}
 		violations = append(violations, inspectTypedFile(fset, fullPath, allFiles[idx], info, ex)...)
 	}
-	return len(targetIdx), pkg, violations, nil
+
+	helpersScanned := 0
+	if scanReachableHelpers {
+		type funcEntry struct {
+			fileIdx int
+			decl    *ast.FuncDecl
+		}
+		// Index every FuncDecl in the package by its types.Object.
+		declByObj := make(map[types.Object]funcEntry)
+		fileHasJSON := make([]bool, len(allFiles))
+		for fi, f := range allFiles {
+			for _, impSpec := range f.Imports {
+				if p, err := strconv.Unquote(impSpec.Path.Value); err == nil && p == "encoding/json" {
+					fileHasJSON[fi] = true
+				}
+			}
+			for _, d := range f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Name == nil {
+					continue
+				}
+				if obj := info.Defs[fd.Name]; obj != nil {
+					declByObj[obj] = funcEntry{fileIdx: fi, decl: fd}
+				}
+			}
+		}
+
+		// BFS from every FuncDecl in target files (p2p/bft_*.go) across same-package calls.
+		visited := make(map[types.Object]bool)
+		var queue []types.Object
+		for _, fi := range targetIdx {
+			for _, d := range allFiles[fi].Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Name == nil {
+					continue
+				}
+				if obj := info.Defs[fd.Name]; obj != nil {
+					visited[obj] = true
+					queue = append(queue, obj)
+				}
+			}
+		}
+		var helperEntries []funcEntry
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			fe, ok := declByObj[cur]
+			if !ok || fe.decl.Body == nil {
+				continue
+			}
+			if !targetSet[fe.fileIdx] {
+				helperEntries = append(helperEntries, fe)
+			}
+			ast.Inspect(fe.decl.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				called := resolveCalledObject(call, info)
+				if called == nil || called.Pkg() != pkg {
+					return true
+				}
+				if _, exists := declByObj[called]; exists && !visited[called] {
+					visited[called] = true
+					queue = append(queue, called)
+				}
+				return true
+			})
+		}
+
+		hEx := p2pHelperExemption
+		for _, fe := range helperEntries {
+			helpersScanned++
+			fname := allNames[fe.fileIdx]
+			addV := func(pos token.Pos, msg string) {
+				line := fset.Position(pos).Line
+				violations = append(violations, fmt.Sprintf("%s:%d [bft-reachable helper]: %s", fname, line, msg))
+			}
+			inspectTypedASTNodes(fset, fname, allFiles[fe.fileIdx].Name.Name, fe.decl, fileHasJSON[fe.fileIdx], info, &hEx, addV)
+		}
+	}
+
+	return len(targetIdx), helpersScanned, pkg, violations, nil
 }
 
 type goListPkg struct {
@@ -816,12 +902,15 @@ type goListPkg struct {
 	CgoFiles   []string `json:"CgoFiles"`
 }
 
-func listTransitiveDeps(pkgPatterns ...string) ([]goListPkg, error) {
+func listTransitiveDepsForGOOS(goos string, pkgPatterns ...string) ([]goListPkg, error) {
 	args := append([]string{"list", "-deps", "-json"}, pkgPatterns...)
 	cmd := exec.Command("go", args...)
+	if goos != "" {
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
+	}
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list -deps -json %v: %w", pkgPatterns, err)
+		return nil, fmt.Errorf("go list -deps -json (GOOS=%s) %v: %w", goos, pkgPatterns, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(out))
 	var pkgs []goListPkg
@@ -831,7 +920,7 @@ func listTransitiveDeps(pkgPatterns ...string) ([]goListPkg, error) {
 			if err == io.EOF {
 				break
 			}
-			return nil, fmt.Errorf("decode go list json: %w", err)
+			return nil, fmt.Errorf("decode go list json (GOOS=%s): %w", goos, err)
 		}
 		pkgs = append(pkgs, p)
 	}
@@ -875,7 +964,7 @@ func inspectConsensusDirTree(rootDir string) (int, []string, error) {
 	totalFiles := 0
 	allViolations := append([]string(nil), nativeViolations...)
 	for _, d := range dirs {
-		n, _, v, err := inspectPackageDir(d, nil, nil, nil)
+		n, _, _, v, err := inspectPackageDir(d, nil, nil, nil, false)
 		if err != nil {
 			return totalFiles, allViolations, err
 		}
@@ -885,65 +974,88 @@ func inspectConsensusDirTree(rootDir string) (int, []string, error) {
 	return totalFiles, allViolations, nil
 }
 
-// TestA4ConsensusInvariantsASTGate enforces P0 #5:
-//  1. Transitive closure via `go list -deps -json` from ledger/, protocol/, evalvm/
-//     with a DENY-BY-DEFAULT import allowlist and zero third-party deps (Bypass #1, #2, #5, #6, #9).
-//  2. Zero assembly (.s) or C/cgo files across all transitive consensus packages and p2p/ (Bypass #3).
-//  3. Full go/types AST audit (including method-value json.Decode defense [Bypass #4],
-//     unsorted map-range append/concat defense [Bypass #7], and function-scoped time
-//     exemptions in p2p/bft_consensus.go).
-//  4. Compiler-enforced Invariant #5: ZERO exported mutable consensus-state fields
-//     on protocol.Ledger, protocol.EpochEngine, or ledger.Chain, and ZERO exported
-//     Chain methods returning *protocol.Ledger or *protocol.EpochEngine (Bypass #8).
+// TestA4ConsensusInvariantsASTGate enforces Architect P0 #6:
+//  1. Transitive dependency closure across GOOS={linux,darwin,windows} with
+//     deny-by-default import allowlist, zero crypto/rand in crypto/, zero
+//     external deps, zero native/cgo files, and zero //go:build tags.
+//  2. Zero exported package-level `var`s in consensus packages.
+//  3. Tightened stdlib rules: runtime.NumCPU only; sync.Mutex/RWMutex/Once only;
+//     zero `go` statements and zero sync.Map; zero json.NewDecoder or json into any
+//     (including via interfaces).
+//  4. Zero direct `for ... range <map>` outside crypto.SortedKeys / crypto.SortedKeysFunc.
+//  5. p2p/bft_*.go exemptions matched strictly by package+receiver+funcName PLUS
+//     transitive scanning of all same-package helpers called by p2p/bft_*.go.
+//  6. Compiler-enforced Invariant #5: zero exported mutable fields on consensus
+//     state structs and zero leaked *protocol.Ledger / *protocol.EpochEngine /
+//     *storage.CASStore pointers from exported *ledger.Chain methods.
 func TestA4ConsensusInvariantsASTGate(t *testing.T) {
-	deps, err := listTransitiveDeps(
+	consensusRoots := []string{
 		"github.com/noegesis/noegesis/ledger",
 		"github.com/noegesis/noegesis/protocol",
 		"github.com/noegesis/noegesis/evalvm",
-	)
-	if err != nil {
-		t.Fatalf("transitive dep scan failed: %v", err)
 	}
 
-	var localPkgs []goListPkg
-	for _, pkg := range deps {
-		if pkg.Standard {
-			continue
+	// 1. Multi-GOOS dependency closure check across linux, darwin, windows (P0 #6).
+	var hostLocalPkgs []goListPkg
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		deps, err := listTransitiveDepsForGOOS(goos, consensusRoots...)
+		if err != nil {
+			t.Fatalf("transitive dep scan (GOOS=%s) failed: %v", goos, err)
 		}
-		if !strings.HasPrefix(pkg.ImportPath, localModulePrefix) {
-			t.Errorf("FORBIDDEN EXTERNAL DEPENDENCY in consensus closure: %s", pkg.ImportPath)
-			continue
+		var localPkgs []goListPkg
+		for _, pkg := range deps {
+			if pkg.Standard {
+				if pkg.ImportPath == "crypto/rand" {
+					t.Errorf("P0 #6 VIOLATION (GOOS=%s): consensus transitive closure imports crypto/rand", goos)
+				}
+				continue
+			}
+			if !strings.HasPrefix(pkg.ImportPath, localModulePrefix) {
+				t.Errorf("FORBIDDEN EXTERNAL DEPENDENCY (GOOS=%s): %s", goos, pkg.ImportPath)
+				continue
+			}
+			localPkgs = append(localPkgs, pkg)
 		}
-		localPkgs = append(localPkgs, pkg)
+		sort.Slice(localPkgs, func(i, j int) bool {
+			return localPkgs[i].ImportPath < localPkgs[j].ImportPath
+		})
+		for _, pkg := range localPkgs {
+			if len(pkg.SFiles)+len(pkg.CFiles)+len(pkg.CXXFiles)+len(pkg.MFiles)+len(pkg.HFiles)+len(pkg.CgoFiles) > 0 {
+				t.Errorf("NATIVE/CGO/ASSEMBLY VIOLATION (GOOS=%s) in %s: S=%v C=%v Cgo=%v",
+					goos, pkg.ImportPath, pkg.SFiles, pkg.CFiles, pkg.CgoFiles)
+			}
+			var pkgEx *fileExemption
+			if pkg.ImportPath == "github.com/noegesis/noegesis/crypto" {
+				pkgEx = &fileExemption{
+					extraImports: cryptoPkgExtraAllowlist,
+					rationale:    "FIPS 204 ML-DSA-65 primitive (no crypto/rand)",
+				}
+			}
+			for _, impPath := range pkg.Imports {
+				if reason, bad := checkAllowedConsensusImport(impPath, pkgEx); bad {
+					t.Errorf("TRANSITIVE IMPORT VIOLATION (GOOS=%s) in %s: %s", goos, pkg.ImportPath, reason)
+				}
+			}
+		}
+		if len(hostLocalPkgs) == 0 {
+			hostLocalPkgs = localPkgs
+		}
 	}
-	sort.Slice(localPkgs, func(i, j int) bool {
-		return localPkgs[i].ImportPath < localPkgs[j].ImportPath
-	})
-	if len(localPkgs) < 3 {
-		t.Fatalf("expected >= 3 transitive local consensus packages, got %d", len(localPkgs))
+	if len(hostLocalPkgs) < 3 {
+		t.Fatalf("expected >= 3 transitive local consensus packages, got %d", len(hostLocalPkgs))
 	}
 
 	totalScanned := 0
-	checkedPkgs := make(map[string]*types.Package, len(localPkgs))
-	for _, pkg := range localPkgs {
-		if len(pkg.SFiles)+len(pkg.CFiles)+len(pkg.CXXFiles)+len(pkg.MFiles)+len(pkg.HFiles)+len(pkg.CgoFiles) > 0 {
-			t.Errorf("NATIVE/CGO/ASSEMBLY VIOLATION in %s: S=%v C=%v Cgo=%v",
-				pkg.ImportPath, pkg.SFiles, pkg.CFiles, pkg.CgoFiles)
-		}
+	checkedPkgs := make(map[string]*types.Package, len(hostLocalPkgs))
+	for _, pkg := range hostLocalPkgs {
 		var pkgEx *fileExemption
 		if pkg.ImportPath == "github.com/noegesis/noegesis/crypto" {
 			pkgEx = &fileExemption{
 				extraImports: cryptoPkgExtraAllowlist,
-				rationale:    "ML-DSA-65 primitive & off-consensus keygen RNG",
+				rationale:    "FIPS 204 ML-DSA-65 primitive (no crypto/rand)",
 			}
 		}
-		// Enforce deny-by-default allowlist on go list's exact direct imports for every transitive local package.
-		for _, impPath := range pkg.Imports {
-			if reason, bad := checkAllowedConsensusImport(impPath, pkgEx); bad {
-				t.Errorf("TRANSITIVE IMPORT VIOLATION in %s: %s", pkg.ImportPath, reason)
-			}
-		}
-		n, tpkg, violations, err := inspectPackageDir(pkg.Dir, nil, nil, pkgEx)
+		n, _, tpkg, violations, err := inspectPackageDir(pkg.Dir, nil, nil, pkgEx, false)
 		if err != nil {
 			t.Fatalf("go/types invariant gate failed on %s (%s): %v", pkg.ImportPath, pkg.Dir, err)
 		}
@@ -970,7 +1082,7 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 	for _, v := range inspectStructExportedFields(ledgerPkg, "Chain", allowedChainExportedFields) {
 		t.Errorf("INVARIANT #5 VIOLATION: %s", v)
 	}
-	// Also verify no exported method on *ledger.Chain leaks *protocol.Ledger or *protocol.EpochEngine.
+	// Verify no exported method on *ledger.Chain leaks *protocol.Ledger, *protocol.EpochEngine, or *storage.CASStore.
 	chainObj := ledgerPkg.Scope().Lookup("Chain")
 	mset := types.NewMethodSet(types.NewPointer(chainObj.Type()))
 	for i := 0; i < mset.Len(); i++ {
@@ -981,19 +1093,23 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 		sig := fn.Type().(*types.Signature)
 		for j := 0; j < sig.Results().Len(); j++ {
 			resStr := sig.Results().At(j).Type().String()
-			if strings.Contains(resStr, "protocol.Ledger") || strings.Contains(resStr, "protocol.EpochEngine") {
+			if strings.Contains(resStr, "protocol.Ledger") ||
+				strings.Contains(resStr, "protocol.EpochEngine") ||
+				strings.Contains(resStr, "storage.CASStore") {
 				t.Errorf("INVARIANT #5 VIOLATION: exported method (*ledger.Chain).%s leaks mutable pointer %s", fn.Name(), resStr)
 			}
 		}
 	}
 
-	// Scan p2p/bft_*.go with narrow function-scoped exemptions.
+	// Scan p2p/bft_*.go with exact package+receiver+funcName exemptions AND transitively
+	// scan every same-package helper function in p2p/*.go called by p2p/bft_*.go (P0 #6).
 	p2pDir := filepath.Join("..", "p2p")
-	bftScanned, _, bftViolations, err := inspectPackageDir(
+	bftScanned, helpersScanned, _, bftViolations, err := inspectPackageDir(
 		p2pDir,
 		func(base string) bool { return strings.HasPrefix(base, "bft_") },
 		p2pBFTExemptions,
 		nil,
+		true,
 	)
 	if err != nil {
 		t.Fatalf("go/types invariant gate failed on p2p/bft_*.go: %v", err)
@@ -1001,20 +1117,25 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 	if bftScanned < 2 {
 		t.Fatalf("expected at least 2 p2p/bft_*.go files, scanned %d", bftScanned)
 	}
+	if helpersScanned == 0 {
+		t.Fatalf("expected p2p/bft_*.go transitive helper scanner to inspect >0 same-package helpers")
+	}
 	for _, v := range bftViolations {
 		t.Errorf("P2P BFT INVARIANT VIOLATION: %s", v)
 	}
 	totalScanned += bftScanned
 
-	t.Logf("transitive allowlist consensus invariant gate passed across %d local packages (%d non-test Go files + %d p2p/bft_*.go files)",
-		len(localPkgs), totalScanned-bftScanned, bftScanned)
+	t.Logf("P0 #6 consensus invariant gate passed across GOOS={linux,darwin,windows}, %d local packages (%d non-test Go files + %d p2p/bft_*.go + %d reachable p2p helpers)",
+		len(hostLocalPkgs), totalScanned-bftScanned, bftScanned, helpersScanned)
 }
 
 // TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses reproduces and verifies
-// closure of ALL 9 audit bypasses documented in docs/ARCHITECTURE-DIRECTION.md §5,
-// plus function-scoped time enforcement in p2p/bft_consensus.go and compiler-enforced
-// Invariant #5 struct field checks.
+// closure of ALL 9 baseline audit bypasses PLUS every new P0 #6 hardening rule.
 func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
+	bftConsensusEx := func() *fileExemption {
+		e := p2pBFTExemptions["bft_consensus.go"]
+		return &e
+	}
 	hostileCases := []struct {
 		name string
 		src  string
@@ -1078,12 +1199,11 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 			src:  "package evil\nimport \"C\"\nfunc f() {}\n",
 		},
 
-		// --- Audit Bypass #2: reflect + expvar.Float ---
+		// --- Audit Bypasses #2-#9 ---
 		{
 			name: "audit_bypass_2_reflect_expvar_float",
 			src:  "package evil\nimport (\n\t\"expvar\"\n\t\"reflect\"\n)\nfunc f() int { var x expvar.Float; return int(reflect.TypeOf(&x).Size()) }\n",
 		},
-		// --- Audit Bypass #4: method-value form of json.Decode / json.Unmarshal ---
 		{
 			name: "audit_bypass_4_method_value_json_decode",
 			src:  "package evil\nimport (\n\t\"bytes\"\n\t\"encoding/json\"\n)\nfunc f(b []byte) error { dec := json.NewDecoder(bytes.NewReader(b)); fn := dec.Decode; var v any; return fn(&v) }\n",
@@ -1092,17 +1212,14 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 			name: "audit_bypass_4_func_value_json_unmarshal",
 			src:  "package evil\nimport \"encoding/json\"\nfunc f(b []byte) error { fn := json.Unmarshal; var v any; return fn(b, &v) }\n",
 		},
-		// --- Audit Bypass #5: log.Printf ---
 		{
 			name: "audit_bypass_5_log_printf",
 			src:  "package evil\nimport \"log\"\nfunc f() { log.Printf(\"side effect\") }\n",
 		},
-		// --- Audit Bypass #6: hash/maphash ---
 		{
 			name: "audit_bypass_6_hash_maphash",
 			src:  "package evil\nimport \"hash/maphash\"\nfunc f(b []byte) uint64 { var h maphash.Hash; _, _ = h.Write(b); return h.Sum64() }\n",
 		},
-		// --- Audit Bypass #7: map range unsorted slice append & string concatenation ---
 		{
 			name: "audit_bypass_7_map_range_unsorted_append",
 			src:  "package evil\nfunc f(m map[string]int) []string {\n\tvar out []string\n\tfor k := range m {\n\t\tout = append(out, k)\n\t}\n\treturn out\n}\n",
@@ -1115,16 +1232,70 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 			name: "audit_bypass_7_map_range_early_return",
 			src:  "package evil\nfunc f(m map[string]int) string {\n\tfor k, v := range m {\n\t\tif v > 0 {\n\t\t\treturn k\n\t\t}\n\t}\n\treturn \"\"\n}\n",
 		},
-		// --- Audit Bypass #9: context.WithTimeout ---
 		{
 			name: "audit_bypass_9_context_with_timeout",
 			src:  "package evil\nimport \"context\"\nfunc f() { _, cancel := context.WithCancel(context.Background()); cancel() }\n",
 		},
-		// --- Function-scoped time exemption in p2p/bft_consensus.go ---
+
+		// --- P0 #6 New Adversarial Rules ---
 		{
-			name: "bft_consensus_time_in_non_exempt_func",
-			src:  "package p2p\nimport \"time\"\nfunc advanceBFTStateLocked() int64 { return time.Now().Unix() }\n",
-			ex:   func() *fileExemption { e := p2pBFTExemptions["bft_consensus.go"]; return &e }(),
+			name: "p06_go_build_tag_forbidden",
+			src:  "//go:build linux\n\npackage evil\nfunc f() int { return 1 }\n",
+		},
+		{
+			name: "p06_legacy_plus_build_tag_forbidden",
+			src:  "// +build windows\n\npackage evil\nfunc f() int { return 1 }\n",
+		},
+		{
+			name: "p06_exported_pkg_var_func_forbidden",
+			src:  "package evil\nvar Hook = func() int { return 1 }\n",
+		},
+		{
+			name: "p06_exported_pkg_var_slice_forbidden",
+			src:  "package evil\nvar Limits = []int{1, 2, 3}\n",
+		},
+		{
+			name: "p06_runtime_gomaxprocs_forbidden",
+			src:  "package evil\nimport \"runtime\"\nfunc f() int { return runtime.GOMAXPROCS(0) }\n",
+		},
+		{
+			name: "p06_sync_map_forbidden",
+			src:  "package evil\nimport \"sync\"\nfunc f() { var m sync.Map; m.Store(\"k\", 1) }\n",
+		},
+		{
+			name: "p06_sync_waitgroup_forbidden",
+			src:  "package evil\nimport \"sync\"\nfunc f() { var wg sync.WaitGroup; wg.Wait() }\n",
+		},
+		{
+			name: "p06_go_stmt_forbidden",
+			src:  "package evil\nfunc f() { go func() {}() }\n",
+		},
+		{
+			name: "p06_crypto_rand_forbidden",
+			src:  "package crypto\nimport \"crypto/rand\"\nfunc f() { var b [4]byte; _, _ = rand.Read(b[:]) }\n",
+		},
+		{
+			name: "p06_json_interface_decode_any_forbidden",
+			src:  "package evil\nimport (\n\t\"bytes\"\n\t\"encoding/json\"\n)\ntype anyDec interface { Decode(any) error }\nfunc f(b []byte) error {\n\tvar d anyDec = json.NewDecoder(bytes.NewReader(b))\n\tvar v any\n\treturn d.Decode(&v)\n}\n",
+		},
+		{
+			name: "p06_direct_map_range_even_with_sort_forbidden",
+			src:  "package evil\nimport \"sort\"\nfunc f(m map[string]int) []string {\n\tvar keys []string\n\tfor k := range m {\n\t\tkeys = append(keys, k)\n\t}\n\tsort.Strings(keys)\n\treturn keys\n}\n",
+		},
+		{
+			name: "p06_bft_time_wrong_receiver_spoof_rejected",
+			src:  "package p2p\nimport \"time\"\ntype EvilPeer struct{}\nfunc (e *EvilPeer) isProposalTimestampTimely(ts int64) bool { return ts <= time.Now().Unix() }\n",
+			ex:   bftConsensusEx(),
+		},
+		{
+			name: "p06_bft_time_bare_func_spoof_rejected",
+			src:  "package p2p\nimport \"time\"\nfunc isProposalTimestampTimely(ts int64) bool { return ts <= time.Now().Unix() }\n",
+			ex:   bftConsensusEx(),
+		},
+		{
+			name: "p06_bft_time_in_non_exempt_func_rejected",
+			src:  "package p2p\nimport \"time\"\ntype PeerNode struct{}\nfunc (p *PeerNode) advanceBFTStateLocked() int64 { return time.Now().Unix() }\n",
+			ex:   bftConsensusEx(),
 		},
 	}
 
@@ -1138,7 +1309,7 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 		}
 	}
 
-	// Audit Bypass #1: indirect call via unscanned transitive helper package caught by allowlist + dir tree.
+	// Audit Bypass #1 & #3: nested package with forbidden import + arm64 .s assembly.
 	if reason, bad := checkAllowedConsensusImport("net/http", nil); !bad || reason == "" {
 		t.Fatalf("bypass #1 check: deny-by-default allowlist must reject net/http")
 	}
@@ -1151,7 +1322,6 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 		[]byte("package helper\nimport \"log\"\nfunc Leak() { log.Println(\"sneaky\") }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Audit Bypass #3: arm64 .s assembly reading CNTVCT_EL0 hardware clock.
 	if err := os.WriteFile(filepath.Join(nestedSub, "clock_arm64.s"),
 		[]byte("TEXT ·hwClock(SB),$0-8\n\tMRS CNTVCT_EL0, R0\n\tMOVD R0, ret+0(FP)\n\tRET\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1173,8 +1343,7 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 		t.Fatalf("expected nested scan to catch both indirect log import and .s assembly, got: %v", nestedViolations)
 	}
 
-	// Audit Bypass #8: renamed mutator cannot bypass compiler-enforced Invariant #5 because
-	// exported mutable consensus fields on a checked struct are caught structurally!
+	// Audit Bypass #8: renamed mutator cannot bypass compiler-enforced Invariant #5.
 	fset := token.NewFileSet()
 	srcBypass8 := "package evil\ntype Ledger struct { Balances map[string]uint64 }\nfunc (l *Ledger) CompletelyRenamedHelper() {}\n"
 	f8, err := parser.ParseFile(fset, "bypass8.go", srcBypass8, parser.ParseComments)
@@ -1193,36 +1362,38 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 		t.Fatalf("bypass #8: structural Invariant #5 check failed to catch exported Balances field!")
 	}
 
-	// Clean pure-integer consensus code (allowlisted imports, typed json struct,
-	// map-range followed immediately by sort.Strings) MUST pass with zero violations!
+	// Clean pure-integer consensus code (allowlisted imports, runtime.NumCPU, sync.Mutex,
+	// typed json.Unmarshal, crypto.SortedKeys) MUST pass with zero violations!
 	cleanSrc := `package ok
 
 import (
 	"encoding/json"
 	"fmt"
 	"math/bits"
-	"sort"
+	"runtime"
+	"sync"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
 type cfg struct {
 	Count int ` + "`json:\"count\"`" + `
 }
 
+var unexportedMu sync.Mutex
+
 func f(raw []byte, m map[string]uint64) (string, error) {
+	unexportedMu.Lock()
+	defer unexportedMu.Unlock()
 	var c cfg
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return "", fmt.Errorf("bad cfg: %w", err)
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var acc uint64
-	for _, k := range keys {
+	for _, k := range ncrypto.SortedKeys(m) {
 		acc += uint64(bits.LeadingZeros64(m[k]))
 	}
-	return fmt.Sprintf("%d:%d", c.Count, acc), nil
+	return fmt.Sprintf("%d:%d:%d", c.Count, acc, runtime.NumCPU()), nil
 }
 `
 	violations, err := inspectSingleSourceForTest("clean.go", cleanSrc, nil)
@@ -1233,13 +1404,38 @@ func f(raw []byte, m map[string]uint64) (string, error) {
 		t.Fatalf("clean pure-integer code was falsely flagged: %v", violations)
 	}
 
-	// Clean time call inside an explicitly allowlisted function of p2p/bft_consensus.go MUST pass!
+	// Clean time call inside an exact package+receiver+funcName allowlisted method of p2p/bft_consensus.go MUST pass!
 	cleanBFTTime := `package p2p
 import "time"
-func isProposalTimestampTimely(ts int64) bool { return ts <= time.Now().Unix()+5 }
+type PeerNode struct{}
+func (p *PeerNode) isProposalTimestampTimely(ts int64) bool { return ts <= time.Now().Unix()+5 }
 `
-	bftEx := p2pBFTExemptions["bft_consensus.go"]
-	if v, err := inspectSingleSourceForTest("bft_consensus.go", cleanBFTTime, &bftEx); err != nil || len(v) != 0 {
-		t.Fatalf("allowlisted bft_consensus time function was falsely flagged: err=%v v=%v", err, v)
+	if v, err := inspectSingleSourceForTest("bft_consensus.go", cleanBFTTime, bftConsensusEx()); err != nil || len(v) != 0 {
+		t.Fatalf("allowlisted p2p.(*PeerNode).isProposalTimestampTimely was falsely flagged: err=%v v=%v", err, v)
+	}
+
+	// P0 #6: Transitive same-package helper called by bft_*.go with forbidden float64/time.Now MUST be caught!
+	p2pTmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(p2pTmp, "bft_entry.go"),
+		[]byte("package p2p\nfunc entry() int64 { return sneakyHelper() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p2pTmp, "sibling_helper.go"),
+		[]byte("package p2p\nimport \"time\"\nfunc sneakyHelper() int64 { var f float64 = 1.5; return time.Now().Unix() + int64(f) }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, helpersCount, _, helperViolations, err := inspectPackageDir(
+		p2pTmp,
+		func(base string) bool { return strings.HasPrefix(base, "bft_") },
+		nil,
+		&fileExemption{isP2P: true},
+		true,
+	)
+	if err != nil {
+		t.Fatalf("inspectPackageDir p2p helper check failed: %v", err)
+	}
+	if helpersCount != 1 || len(helperViolations) == 0 {
+		t.Fatalf("expected reachable p2p helper scan to catch float64/time.Now in sibling_helper.go, helpers=%d violations=%v",
+			helpersCount, helperViolations)
 	}
 }

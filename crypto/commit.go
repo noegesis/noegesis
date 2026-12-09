@@ -1,17 +1,13 @@
 package crypto
 
 import (
-	"crypto/rand"
 	"encoding/binary"
-	"errors"
-	"fmt"
 )
 
-const NonceSize = 32
-
-var (
-	ErrNilCommitment        = errors.New("crypto: nil signed commitment")
-	ErrCommitmentMismatch   = errors.New("crypto: revealed payload does not match commitment")
+const (
+	NonceSize             = 32
+	ErrNilCommitment      = SentinelError("crypto: nil signed commitment")
+	ErrCommitmentMismatch = SentinelError("crypto: revealed payload does not match commitment")
 )
 
 // CommitmentPayload holds the exact fields bound into a miner's pre-cutoff
@@ -25,15 +21,6 @@ type CommitmentPayload struct {
 	ArchHash   Hash
 	WeightRoot Hash
 	Nonce      [NonceSize]byte
-}
-
-// RandomNonce generates a cryptographically secure 32-byte commitment nonce.
-func RandomNonce() ([NonceSize]byte, error) {
-	var n [NonceSize]byte
-	if _, err := rand.Read(n[:]); err != nil {
-		return n, fmt.Errorf("crypto: read random nonce: %w", err)
-	}
-	return n, nil
 }
 
 // ComputeCommitment hashes a CommitmentPayload into its 32-byte blind commitment.

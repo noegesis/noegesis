@@ -11,7 +11,7 @@ func TestPolicyForNetworkSingleSource(t *testing.T) {
 	if !ok {
 		t.Fatal("expected policy for noegesis-mainnet-1")
 	}
-	if mainPol.Tier != evalvm.TierEdge || mainPol.WeightBps != 2_500 ||
+	if mainPol.Tier != evalvm.TierEdge() || mainPol.WeightBps != 2_500 ||
 		mainPol.SignificanceBatchBytes != 4096 || mainPol.SignificanceMinBatches != 32 {
 		t.Fatalf("mainnet policy must match canonical SPEC-005 Edge target, got %+v", mainPol)
 	}

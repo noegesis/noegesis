@@ -3,7 +3,6 @@ package ledger
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math/big"
 	"sort"
@@ -23,14 +22,14 @@ const (
 	MaxBFTRound uint32 = 4096
 )
 
-var (
-	ErrEmptyValidatorSet  = errors.New("ledger: validator set must be non-empty with positive power")
-	ErrDuplicateValidator = errors.New("ledger: duplicate validator address")
-	ErrMissingQC          = errors.New("ledger: BFT quorum certificate missing")
-	ErrUnexpectedProposer = errors.New("ledger: block proposer does not match scheduled BFT proposer")
-	ErrUnknownValidator   = errors.New("ledger: vote signed by non-validator address")
-	ErrDuplicateVote      = errors.New("ledger: duplicate BFT vote from same validator")
-	ErrInsufficientQuorum = errors.New("ledger: BFT commit signatures below 2/3+ quorum threshold")
+const (
+	ErrEmptyValidatorSet  = ncrypto.SentinelError("ledger: validator set must be non-empty with positive power")
+	ErrDuplicateValidator = ncrypto.SentinelError("ledger: duplicate validator address")
+	ErrMissingQC          = ncrypto.SentinelError("ledger: BFT quorum certificate missing")
+	ErrUnexpectedProposer = ncrypto.SentinelError("ledger: block proposer does not match scheduled BFT proposer")
+	ErrUnknownValidator   = ncrypto.SentinelError("ledger: vote signed by non-validator address")
+	ErrDuplicateVote      = ncrypto.SentinelError("ledger: duplicate BFT vote from same validator")
+	ErrInsufficientQuorum = ncrypto.SentinelError("ledger: BFT commit signatures below 2/3+ quorum threshold")
 )
 
 // Validator represents one bonded member of the Fast Layer post-quantum BFT committee.

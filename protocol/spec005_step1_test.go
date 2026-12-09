@@ -157,9 +157,9 @@ func TestSpec005Step1AdversarialSplitNeutrality(t *testing.T) {
 		wBps uint64
 		name string
 	}{
-		{evalvm.TierEdge.TierID, 2500, "Edge"},
-		{evalvm.TierDesktop.TierID, 3500, "Desktop"},
-		{evalvm.TierFlagship.TierID, 4000, "Flagship"},
+		{evalvm.TierEdge().TierID, 2500, "Edge"},
+		{evalvm.TierDesktop().TierID, 3500, "Desktop"},
+		{evalvm.TierFlagship().TierID, 4000, "Flagship"},
 	}
 
 	// 1. Verify n = 1 reproduces v0.9 envelope within Q48 resolution (<= 8 noets).

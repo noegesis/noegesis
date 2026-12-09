@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"fmt"
 )
 
@@ -36,11 +35,11 @@ const (
 	ContextChallenge = "noegesis/v0/sig/challenge"
 )
 
-var (
-	ErrInvalidSeed      = errors.New("crypto: invalid ML-DSA seed length")
-	ErrInvalidPublicKey = errors.New("crypto: invalid ML-DSA-65 public key")
-	ErrInvalidSignature = errors.New("crypto: invalid ML-DSA-65 signature")
-	ErrAddressMismatch  = errors.New("crypto: public key does not match address")
+const (
+	ErrInvalidSeed      = SentinelError("crypto: invalid ML-DSA seed length")
+	ErrInvalidPublicKey = SentinelError("crypto: invalid ML-DSA-65 public key")
+	ErrInvalidSignature = SentinelError("crypto: invalid ML-DSA-65 signature")
+	ErrAddressMismatch  = SentinelError("crypto: public key does not match address")
 )
 
 // Hash is a 32-byte SHA-256 digest.

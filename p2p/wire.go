@@ -246,8 +246,8 @@ func toWireExamBundle(b *miner.RealityBundle) (*WireExamBundle, error) {
 		return nil, fmt.Errorf("p2p: exam bundle raw bytes %d > max %d", len(b.RawBytes), MaxExamBundleBytes)
 	}
 	srcCopy := make(map[string]int, len(b.SourceBytes))
-	for k, v := range b.SourceBytes {
-		srcCopy[k] = v
+	for _, k := range ncrypto.SortedKeys(b.SourceBytes) {
+		srcCopy[k] = b.SourceBytes[k]
 	}
 	selCopy := make([]miner.SelectedArtifact, len(b.Selected))
 	copy(selCopy, b.Selected)

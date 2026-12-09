@@ -111,11 +111,7 @@ func sortedNonceEntries(acct map[uint64]*mempoolEntry) []*mempoolEntry {
 	if len(acct) == 0 {
 		return nil
 	}
-	nonces := make([]uint64, 0, len(acct))
-	for n := range acct {
-		nonces = append(nonces, n)
-	}
-	sort.Slice(nonces, func(i, j int) bool { return nonces[i] < nonces[j] })
+	nonces := ncrypto.SortedKeys(acct)
 	out := make([]*mempoolEntry, len(nonces))
 	for i, n := range nonces {
 		out[i] = acct[n]

@@ -100,7 +100,7 @@ func TestEpoch0BaselineRewardTable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.label, err)
 		}
-		rew := ComputeEpochReward(u0, evalvm.TierEdge.TierID, rQ16)
+		rew := ComputeEpochReward(u0, evalvm.TierEdge().TierID, rQ16)
 		if rew <= prev {
 			t.Fatalf("reward must strictly increase with ratio: %s got %d <= prev %d", tc.label, rew, prev)
 		}

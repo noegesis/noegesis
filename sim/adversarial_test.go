@@ -124,11 +124,11 @@ func TestRedTeamVMOverflowBoundsAndHostileBytecode(t *testing.T) {
 			}},
 		},
 	}
-	res1, err := evalvm.Evaluate(extremeBrain, exam, evalvm.TierEdge)
+	res1, err := evalvm.Evaluate(extremeBrain, exam, evalvm.TierEdge())
 	if err != nil {
 		t.Fatalf("extreme saturating brain should execute deterministically, got err: %v", err)
 	}
-	res2, err := evalvm.Evaluate(extremeBrain, exam, evalvm.TierEdge)
+	res2, err := evalvm.Evaluate(extremeBrain, exam, evalvm.TierEdge())
 	if err != nil || res1.LossInt64 != res2.LossInt64 || res1.TraceRoot != res2.TraceRoot {
 		t.Fatalf("extreme saturating brain non-deterministic!")
 	}
@@ -142,7 +142,7 @@ func TestRedTeamVMOverflowBoundsAndHostileBytecode(t *testing.T) {
 		},
 		Weights: &evalvm.Weights{},
 	}
-	if _, err := evalvm.Evaluate(badOp, exam, evalvm.TierEdge); !errors.Is(err, evalvm.ErrInvalidProgram) {
+	if _, err := evalvm.Evaluate(badOp, exam, evalvm.TierEdge()); !errors.Is(err, evalvm.ErrInvalidProgram) {
 		t.Fatalf("expected ErrInvalidProgram for opcode 0xFE, got %v", err)
 	}
 
@@ -156,13 +156,13 @@ func TestRedTeamVMOverflowBoundsAndHostileBytecode(t *testing.T) {
 		},
 		Weights: &evalvm.Weights{Tensors: []evalvm.WeightTensor{{Rows: 1, Cols: 20_000, Format: evalvm.TensorFormatDenseQ16, Values: hugeVals}}},
 	}
-	if _, err := evalvm.Evaluate(memBomb, exam, evalvm.TierEdge); !errors.Is(err, evalvm.ErrMemoryLimitExceed) {
+	if _, err := evalvm.Evaluate(memBomb, exam, evalvm.TierEdge()); !errors.Is(err, evalvm.ErrMemoryLimitExceed) {
 		t.Fatalf("expected ErrMemoryLimitExceed, got %v", err)
 	}
 
 	// 4. Out-of-vocab token in exam must fail cleanly without slice panic
 	badExam := &evalvm.Exam{Name: "oob", Tokens: []uint32{0, 999}}
-	if _, err := evalvm.Evaluate(NewGenesisUniformBrain(), badExam, evalvm.TierEdge); !errors.Is(err, evalvm.ErrInvalidExam) {
+	if _, err := evalvm.Evaluate(NewGenesisUniformBrain(), badExam, evalvm.TierEdge()); !errors.Is(err, evalvm.ErrInvalidExam) {
 		t.Fatalf("expected ErrInvalidExam for out-of-vocab token, got %v", err)
 	}
 }
@@ -197,7 +197,7 @@ func TestRedTeamProtocolGriefingReplayAndReserveEdgeCases(t *testing.T) {
 		t.Fatalf("expected ErrEpochMismatch, got %v", err)
 	}
 	// Cross-tier replay (Desktop commitment submitted in Edge epoch) -> rejected
-	badTierC, _ := ncrypto.SignCommitment(griefer, evalvm.TierDesktop.TierID, 1, policy.MinBondNoets, ncrypto.DomainHash("x", []byte("2")))
+	badTierC, _ := ncrypto.SignCommitment(griefer, evalvm.TierDesktop().TierID, 1, policy.MinBondNoets, ncrypto.DomainHash("x", []byte("2")))
 	if err := eng.SubmitCommitment(badTierC); !errors.Is(err, protocol.ErrTierMismatch) {
 		t.Fatalf("expected ErrTierMismatch, got %v", err)
 	}
@@ -330,7 +330,7 @@ func TestRedTeamFastLayerWindowDoubleSpendAnd1BitPoisoning(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lateC, _ := ncrypto.SignCommitment(alice, evalvm.TierEdge.TierID, 1, protocol.DefaultEdgePolicy().MinBondNoets, ncrypto.DomainHash("late", []byte("1")))
+	lateC, _ := ncrypto.SignCommitment(alice, evalvm.TierEdge().TierID, 1, protocol.DefaultEdgePolicy().MinBondNoets, ncrypto.DomainHash("late", []byte("1")))
 	lateTx, _ := ledger.NewCommitTx(alice, lateC, 1_000, 1)
 	_ = chain.SubmitTx(lateTx)
 	ep6 := &ledger.BlockExamPayload{

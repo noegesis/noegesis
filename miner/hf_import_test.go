@@ -210,11 +210,11 @@ func TestCompileHFLlamaBF16MultiHeadGQAAndStreamRoundTrip(t *testing.T) {
 	}
 
 	exam := &evalvm.Exam{Name: "hf-gqa-exam", Tokens: []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}
-	res1, err := evalvm.Evaluate(loaded, exam, evalvm.TierFlagship)
+	res1, err := evalvm.Evaluate(loaded, exam, evalvm.TierFlagship())
 	if err != nil {
 		t.Fatalf("Evaluate loaded HF brain failed: %v", err)
 	}
-	res2, err := evalvm.Evaluate(loaded, exam, evalvm.TierFlagship)
+	res2, err := evalvm.Evaluate(loaded, exam, evalvm.TierFlagship())
 	if err != nil {
 		t.Fatalf("repeat Evaluate failed: %v", err)
 	}

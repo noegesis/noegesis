@@ -3,7 +3,6 @@ package evalvm
 import (
 	"crypto/sha256"
 	"encoding/binary"
-	"runtime"
 	"sort"
 	"sync"
 
@@ -250,38 +249,8 @@ func (t *stateMerkleTree) UpdateAndRoot(regs [][]int32) ncrypto.Hash {
 	}
 
 	sort.Ints(t.dirtyList)
-	nDirty := len(t.dirtyList)
-	workers := runtime.GOMAXPROCS(0)
-	if workers > 1 && nDirty >= 32 {
-		if workers > nDirty {
-			workers = nDirty
-		}
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		chunk := (nDirty + workers - 1) / workers
-		for w := 0; w < workers; w++ {
-			lo := w * chunk
-			if lo >= nDirty {
-				wg.Done()
-				continue
-			}
-			hi := lo + chunk
-			if hi > nDirty {
-				hi = nDirty
-			}
-			go func(lo, hi int) {
-				defer wg.Done()
-				for i := lo; i < hi; i++ {
-					leafIdx := t.dirtyList[i]
-					t.nodes[t.leafBase+leafIdx] = hashStateLeafFast(t.leafSlice(leafIdx, regs))
-				}
-			}(lo, hi)
-		}
-		wg.Wait()
-	} else {
-		for _, leafIdx := range t.dirtyList {
-			t.nodes[t.leafBase+leafIdx] = hashStateLeafFast(t.leafSlice(leafIdx, regs))
-		}
+	for _, leafIdx := range t.dirtyList {
+		t.nodes[t.leafBase+leafIdx] = hashStateLeafFast(t.leafSlice(leafIdx, regs))
 	}
 
 	// Propagate updates bottom-up level by level (deduplicated sorted parent indices)
@@ -316,37 +285,8 @@ func (t *stateMerkleTree) UpdateAndRoot(regs [][]int32) ncrypto.Hash {
 func computeStateMerkleRootFromScratch(p *Program, regs [][]int32) ncrypto.Hash {
 	initStateMerkleConstants()
 	t := newStateMerkleTree(p)
-	// Hash every leaf in parallel (with zero-chunk fast path skipping untouched KV slots!)
-	workers := runtime.GOMAXPROCS(0)
-	if workers > 1 && t.numLeaves >= 64 {
-		if workers > t.numLeaves {
-			workers = t.numLeaves
-		}
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		chunk := (t.numLeaves + workers - 1) / workers
-		for w := 0; w < workers; w++ {
-			lo := w * chunk
-			if lo >= t.numLeaves {
-				wg.Done()
-				continue
-			}
-			hi := lo + chunk
-			if hi > t.numLeaves {
-				hi = t.numLeaves
-			}
-			go func(lo, hi int) {
-				defer wg.Done()
-				for leafIdx := lo; leafIdx < hi; leafIdx++ {
-					t.nodes[t.leafBase+leafIdx] = hashStateLeafFast(t.leafSlice(leafIdx, regs))
-				}
-			}(lo, hi)
-		}
-		wg.Wait()
-	} else {
-		for leafIdx := 0; leafIdx < t.numLeaves; leafIdx++ {
-			t.nodes[t.leafBase+leafIdx] = hashStateLeafFast(t.leafSlice(leafIdx, regs))
-		}
+	for leafIdx := 0; leafIdx < t.numLeaves; leafIdx++ {
+		t.nodes[t.leafBase+leafIdx] = hashStateLeafFast(t.leafSlice(leafIdx, regs))
 	}
 
 	var prevLeft, prevRight, prevParent ncrypto.Hash

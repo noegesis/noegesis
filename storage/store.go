@@ -15,7 +15,6 @@ package storage
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -27,13 +26,11 @@ const (
 	// DomainTensorContent is the position-independent content deduplication hash
 	// domain (excluding tensor index) used internally by CASStore.
 	DomainTensorContent = "noegesis/v1/tensor-content"
-)
 
-var (
-	ErrChunkNotFound    = errors.New("storage: content-addressed tensor missing")
-	ErrDataWithholding  = errors.New("storage: data availability audit failed (miner withheld chunk)")
-	ErrCorruptedChunk   = errors.New("storage: tensor leaf hash mismatch")
-	ErrManifestMismatch = errors.New("storage: reconstructed brain hashes disagree with manifest")
+	ErrChunkNotFound    = ncrypto.SentinelError("storage: content-addressed tensor missing")
+	ErrDataWithholding  = ncrypto.SentinelError("storage: data availability audit failed (miner withheld chunk)")
+	ErrCorruptedChunk   = ncrypto.SentinelError("storage: tensor leaf hash mismatch")
+	ErrManifestMismatch = ncrypto.SentinelError("storage: reconstructed brain hashes disagree with manifest")
 )
 
 // BrainManifest is the compact metadata descriptor referencing a brain's
@@ -47,6 +44,23 @@ type BrainManifest struct {
 	Program         *evalvm.Program
 	ChunkHashes     []ncrypto.Hash            // Ordered SPEC-006 §6.1 TensorLeaf(idx) hashes
 	TensorMeta      []evalvm.TensorLeafFields // Per-tensor shape, format, and byte_len metadata
+}
+
+// Clone returns a deep copy of BrainManifest so callers cannot mutate
+// consensus-owned manifests or their slices/program (Consensus Invariant #5).
+func (m *BrainManifest) Clone() *BrainManifest {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	cp.Program = m.Program.Clone()
+	if m.ChunkHashes != nil {
+		cp.ChunkHashes = append([]ncrypto.Hash(nil), m.ChunkHashes...)
+	}
+	if m.TensorMeta != nil {
+		cp.TensorMeta = append([]evalvm.TensorLeafFields(nil), m.TensorMeta...)
+	}
+	return &cp
 }
 
 // TotalDataChunks returns the total number of 4 KiB payload chunks across all
@@ -176,13 +190,13 @@ func (s *CASStore) FlushIntoParent() {
 	p := s.parent
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for ch, t := range s.blobs {
+	for _, ch := range ncrypto.SortedHashKeys(s.blobs) {
 		if _, exists := p.blobs[ch]; !exists {
-			p.blobs[ch] = t
+			p.blobs[ch] = s.blobs[ch]
 		}
 	}
-	for lh, bind := range s.leafToContent {
-		p.leafToContent[lh] = bind
+	for _, lh := range ncrypto.SortedHashKeys(s.leafToContent) {
+		p.leafToContent[lh] = s.leafToContent[lh]
 	}
 }
 
@@ -410,8 +424,8 @@ func (s *CASStore) DeleteChunk(h ncrypto.Hash) {
 	}
 	delete(s.leafToContent, h)
 	stillReferenced := false
-	for _, other := range s.leafToContent {
-		if other.contentHash == bind.contentHash {
+	for _, lh := range ncrypto.SortedHashKeys(s.leafToContent) {
+		if s.leafToContent[lh].contentHash == bind.contentHash {
 			stillReferenced = true
 		}
 	}
@@ -422,9 +436,9 @@ func (s *CASStore) DeleteChunk(h ncrypto.Hash) {
 
 func (s *CASStore) collectBlobSizes(seen map[ncrypto.Hash]uint64) {
 	s.mu.RLock()
-	for ch, t := range s.blobs {
+	for _, ch := range ncrypto.SortedHashKeys(s.blobs) {
 		if _, ok := seen[ch]; !ok {
-			seen[ch] = t.ByteSize()
+			seen[ch] = s.blobs[ch].ByteSize()
 		}
 	}
 	p := s.parent
@@ -440,16 +454,16 @@ func (s *CASStore) TotalBytes() uint64 {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		var total uint64
-		for _, t := range s.blobs {
-			total += t.ByteSize()
+		for _, ch := range ncrypto.SortedHashKeys(s.blobs) {
+			total += s.blobs[ch].ByteSize()
 		}
 		return total
 	}
 	seen := make(map[ncrypto.Hash]uint64)
 	s.collectBlobSizes(seen)
 	var total uint64
-	for _, sz := range seen {
-		total += sz
+	for _, ch := range ncrypto.SortedHashKeys(seen) {
+		total += seen[ch]
 	}
 	return total
 }
@@ -482,16 +496,17 @@ func (s *CASStore) GarbageCollect(pinned []*BrainManifest) (reclaimedChunks int,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	keepBlobs := make(map[ncrypto.Hash]bool)
-	for lh, bind := range s.leafToContent {
+	for _, lh := range ncrypto.SortedHashKeys(s.leafToContent) {
+		bind := s.leafToContent[lh]
 		if keepLeaves[lh] {
 			keepBlobs[bind.contentHash] = true
 		} else {
 			delete(s.leafToContent, lh)
 		}
 	}
-	for ch, t := range s.blobs {
+	for _, ch := range ncrypto.SortedHashKeys(s.blobs) {
 		if !keepBlobs[ch] {
-			reclaimedBytes += t.ByteSize()
+			reclaimedBytes += s.blobs[ch].ByteSize()
 			reclaimedChunks++
 			delete(s.blobs, ch)
 		}

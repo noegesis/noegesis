@@ -2,10 +2,7 @@ package evalvm
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"runtime"
-	"sync"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
@@ -50,11 +47,11 @@ func (f TensorFormat) String() string {
 	}
 }
 
-var (
-	ErrInvalidTensorFormat = errors.New("evalvm: invalid or mismatched tensor format")
-	ErrEmptyTensor         = errors.New("evalvm: empty weight tensor is illegal under WeightRootV2")
-	ErrInvalidRowRange     = errors.New("evalvm: row opening range out of bounds")
-	ErrInvalidRowOpening   = errors.New("evalvm: invalid WeightRootV2 row/chunk opening proof")
+const (
+	ErrInvalidTensorFormat = ncrypto.SentinelError("evalvm: invalid or mismatched tensor format")
+	ErrEmptyTensor         = ncrypto.SentinelError("evalvm: empty weight tensor is illegal under WeightRootV2")
+	ErrInvalidRowRange     = ncrypto.SentinelError("evalvm: row opening range out of bounds")
+	ErrInvalidRowOpening   = ncrypto.SentinelError("evalvm: invalid WeightRootV2 row/chunk opening proof")
 )
 
 // TensorLeafFields holds the tensor metadata committed inside a SPEC-006 §6.1 TensorLeaf.
@@ -169,44 +166,19 @@ func (w WeightTensor) ChunkLeaves() []ncrypto.Hash {
 	}
 	leaves := make([]ncrypto.Hash, nChunks)
 
-	hashRange := func(lo, hi int) {
-		var buf [WeightChunkBytes]byte
-		for c := lo; c < hi; c++ {
-			startWord := c * WeightChunkWords
-			endWord := startWord + WeightChunkWords
-			if endWord > len(w.Values) {
-				endWord = len(w.Values)
-			}
-			nBytes := (endWord - startWord) * 4
-			for i, v := range w.Values[startWord:endWord] {
-				binary.LittleEndian.PutUint32(buf[4*i:4*i+4], uint32(v))
-			}
-			leaves[c] = HashWeightChunk(uint64(c), buf[:nBytes])
+	var buf [WeightChunkBytes]byte
+	for c := 0; c < nChunks; c++ {
+		startWord := c * WeightChunkWords
+		endWord := startWord + WeightChunkWords
+		if endWord > len(w.Values) {
+			endWord = len(w.Values)
 		}
-	}
-
-	workers := runtime.GOMAXPROCS(0)
-	if workers <= 1 || nChunks < 64 {
-		hashRange(0, nChunks)
-		return leaves
-	}
-	if workers > nChunks {
-		workers = nChunks
-	}
-	var wg sync.WaitGroup
-	step := (nChunks + workers - 1) / workers
-	for start := 0; start < nChunks; start += step {
-		end := start + step
-		if end > nChunks {
-			end = nChunks
+		nBytes := (endWord - startWord) * 4
+		for i, v := range w.Values[startWord:endWord] {
+			binary.LittleEndian.PutUint32(buf[4*i:4*i+4], uint32(v))
 		}
-		wg.Add(1)
-		go func(lo, hi int) {
-			defer wg.Done()
-			hashRange(lo, hi)
-		}(start, end)
+		leaves[c] = HashWeightChunk(uint64(c), buf[:nBytes])
 	}
-	wg.Wait()
 	return leaves
 }
 

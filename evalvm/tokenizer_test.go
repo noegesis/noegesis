@@ -78,11 +78,11 @@ func TestByteTokenizerLosslessAndAppleToApplesScoring(t *testing.T) {
 		},
 	}
 
-	rNative, err := EvaluateRawBytes(nativeUniform, nil, raw, TierDesktop)
+	rNative, err := EvaluateRawBytes(nativeUniform, nil, raw, TierDesktop())
 	if err != nil {
 		t.Fatal(err)
 	}
-	rBPE, err := EvaluateRawBytes(bpeBrain, tok, raw, TierDesktop)
+	rBPE, err := EvaluateRawBytes(bpeBrain, tok, raw, TierDesktop())
 	if err != nil {
 		t.Fatal(err)
 	}

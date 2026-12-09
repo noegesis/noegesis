@@ -1,9 +1,7 @@
 package crypto
 
-import "errors"
-
-var (
-	ErrMerkleIndexOutOfRange = errors.New("crypto: merkle leaf index out of range")
+const (
+	ErrMerkleIndexOutOfRange = SentinelError("crypto: merkle leaf index out of range")
 )
 
 // MerkleProof proves inclusion of a leaf hash at Index within a Merkle tree.

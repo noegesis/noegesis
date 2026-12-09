@@ -33,7 +33,7 @@ func TestLayer3BountyExactMatchAndCommitReveal(t *testing.T) {
 	reward := 250 * NoetsPerNOE
 	bounty, err := SignMarketBounty(
 		sponsor, 1, "Exact Cyclic Automaton Synthesis",
-		evalvm.TierEdge, BountyModeExactMatch, reward, 0, 5, suiteCommit,
+		evalvm.TierEdge(), BountyModeExactMatch, reward, 0, 5, suiteCommit,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestLayer3BountyCompressionAndExpiryRefund(t *testing.T) {
 
 	b2, err := SignMarketBounty(
 		sponsor, 2, "Ultra-Tight Compression Target",
-		evalvm.TierEdge, BountyModeCompression, 200*NoetsPerNOE, 1_000, 3, commit,
+		evalvm.TierEdge(), BountyModeCompression, 200*NoetsPerNOE, 1_000, 3, commit,
 	)
 	if err != nil {
 		t.Fatal(err)

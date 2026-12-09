@@ -65,7 +65,7 @@ type NichePolicy struct {
 // (normative target for noegesis-mainnet-1 and Phase D Edge-only public testnet).
 func DefaultEdgePolicy() NichePolicy {
 	return NichePolicy{
-		Tier:                      evalvm.TierEdge,
+		Tier:                      evalvm.TierEdge(),
 		WeightBps:                 2_500, // 25%
 		AlphaDenom:                DefaultAlphaDenom,
 		RMinQ16:                   RMinQ16,
@@ -90,7 +90,7 @@ func DefaultEdgePolicy() NichePolicy {
 // engineering pipeline testing only and MUST NEVER be used for mainnet issuance.
 func InterimDevnetDesktopPolicy() NichePolicy {
 	return NichePolicy{
-		Tier:                      evalvm.TierDesktop,
+		Tier:                      evalvm.TierDesktop(),
 		WeightBps:                 3_500, // 35% Desktop niche share
 		AlphaDenom:                DefaultAlphaDenom,
 		RMinQ16:                   RMinQ16,
@@ -174,11 +174,11 @@ func ComputeLogRelativeGainQ16(lBase, lNew int64) (int64, error) {
 
 func tierLambdaQ48(tierID uint32) (uint64, bool) {
 	switch tierID {
-	case evalvm.TierEdge.TierID:
+	case evalvm.TierEdge().TierID:
 		return LambdaQ48Edge, true
-	case evalvm.TierDesktop.TierID:
+	case evalvm.TierDesktop().TierID:
 		return LambdaQ48Desktop, true
-	case evalvm.TierFlagship.TierID:
+	case evalvm.TierFlagship().TierID:
 		return LambdaQ48Flagship, true
 	default:
 		return 0, false

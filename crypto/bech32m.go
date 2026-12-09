@@ -1,7 +1,6 @@
 package crypto
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -12,13 +11,13 @@ const (
 
 	bech32Charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 	bech32mConst  = 0x2bc830a3
+
+	// ErrInvalidAddress is returned when an address fails Bech32m syntax, HRP,
+	// checksum, or 32-byte payload validation.
+	ErrInvalidAddress = SentinelError("crypto: invalid checksummed address")
 )
 
 var (
-	// ErrInvalidAddress is returned when an address fails Bech32m syntax, HRP,
-	// checksum, or 32-byte payload validation.
-	ErrInvalidAddress = errors.New("crypto: invalid checksummed address")
-
 	bech32Gen = [5]uint32{0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3}
 )
 
