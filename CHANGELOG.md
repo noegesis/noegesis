@@ -227,6 +227,17 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Docs/tests cleanup: `WHITEPAPER` wording, `TestKnownGap_*` renames, non-race `< 1ms` mempool gate & BFT event sync**
+  (Round-7 P2 #14):
+  Removed `"Proof"` and `"windfall eliminated"` from `WHITEPAPER.md` §5.4 and
+  replaced `"calibrated"` with `"assumed"` in `sim/montecarlo.go`; renamed
+  known-gap scenarios (`#1`, `#2B`, and `#3` dual-source) in
+  `sim/attack_scenarios_test.go` to `TestKnownGap_*` with remediation spec
+  references; tightened `TestP0_4_FullPool4096SingleSubmitUnder1ms` in
+  `ledger/mempool_txpool_test.go` to strictly `< 1ms` in non-race builds
+  (`< 5ms` under `-race`); replaced the raw `250ms` sleep in
+  `TestA5TendermintSafetyNoConflictingCommits` with deterministic event-based
+  wait for Round-0 prevote lock/commit.
 - **Complete official BIP-350 test vector suite & `SPEC-003 §5.2` Bech32m sync**
   (Round-7 P2 #13):
   Expanded `crypto/bech32m_bip350_test.go` to cover all 7 valid and 14 invalid
