@@ -76,6 +76,13 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Strict BFT WAL startup validation & single-copy block deduplication**
+  (`SPEC-003 §4.5.3`, Round-7 P1 #4):
+  `OpenSignStateStore` / `SetSignStatePath` now decode and verify every
+  persisted `LockedBlockHex`/`ValidBlockHex` against its committed hash and
+  height, refusing startup (`ErrSignStateCorrupt`) on corruption or mismatch
+  instead of silently downgrading; `PersistLockAndValid` stores a single block
+  copy on disk whenever `lockedValue` and `validValue` are identical.
 - **CometBFT `PeerRoundState` height-filtered vote gossip & zero-deep-copy validator cache**
   (`SPEC-003 §4.1/§4.5.4/§4.5.6`, Round-7 P1 #3):
   Added `MsgNewRoundStep (0x13)` (`NewRoundStepMsg{Height, Round, Step}`) so

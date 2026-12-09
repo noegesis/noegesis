@@ -31,6 +31,12 @@ var (
 	// ErrSignStateRequired is returned when a validator attempts to sign a BFT
 	// vote without a persisted WAL (e.g., empty DataDir).
 	ErrSignStateRequired = errors.New("p2p: refusing to sign BFT vote without persisted priv_validator_state WAL (non-empty DataDir required)")
+
+	// ErrSignStateCorrupt is returned when priv_validator_state.json contains an
+	// undecodable block body, a block whose canonical hash or height disagrees with
+	// its committed LockedBlockHash/ValidBlockHash, or inconsistent hash/round fields.
+	// Validators MUST refuse startup rather than silently downgrading WAL state (Round-7 P1 #4).
+	ErrSignStateCorrupt = errors.New("p2p: corrupted priv_validator_state WAL")
 )
 
 // ValidatorSignState is the on-disk JSON schema for crash-safe Tendermint Wire v8
@@ -90,22 +96,111 @@ func OpenSignStateStore(path string, genesisHash ncrypto.Hash) (*SignStateStore,
 	if st.GenesisHashHex == "" || st.GenesisHashHex != genesisHash.Hex() {
 		return nil, fmt.Errorf("p2p: sign state %s genesis %q != chain genesis %s", path, st.GenesisHashHex, genesisHash.Hex())
 	}
-	if st.LockedHeight == 0 {
-		st.LockedRound = -1
-		st.LockedBlockHash = ""
-		st.LockedBlockHex = ""
-	}
-	if st.ValidHeight == 0 {
-		st.ValidRound = -1
-		st.ValidBlockHash = ""
-		st.ValidBlockHex = ""
-		st.ValidPOLPrevotes = nil
+	if err := validateWALSignState(&st); err != nil {
+		return nil, fmt.Errorf("p2p: sign state %s: %w", path, err)
 	}
 	return &SignStateStore{
 		path:        path,
 		genesisHash: genesisHash,
 		state:       st,
 	}, nil
+}
+
+func decodeWALHashHex(field, hexStr string) (ncrypto.Hash, error) {
+	raw, err := hex.DecodeString(hexStr)
+	if err != nil || len(raw) != 32 {
+		return ncrypto.Hash{}, fmt.Errorf("%w: invalid %s %q", ErrSignStateCorrupt, field, hexStr)
+	}
+	var h ncrypto.Hash
+	copy(h[:], raw)
+	return h, nil
+}
+
+func decodeAndVerifyWALBlock(field, blockHex string, expectedHeight uint64, expectedHash ncrypto.Hash) (*ledger.Block, error) {
+	blkBytes, err := hex.DecodeString(blockHex)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s invalid hex: %v", ErrSignStateCorrupt, field, err)
+	}
+	blk, err := decodeBlockFromWAL(blkBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s decode failed: %v", ErrSignStateCorrupt, field, err)
+	}
+	if blk.Header.Height != expectedHeight {
+		return nil, fmt.Errorf("%w: %s height %d != committed height %d", ErrSignStateCorrupt, field, blk.Header.Height, expectedHeight)
+	}
+	if got := blk.Hash(); got != expectedHash {
+		return nil, fmt.Errorf("%w: %s hash %s != committed hash %s", ErrSignStateCorrupt, field, got.Hex(), expectedHash.Hex())
+	}
+	return blk, nil
+}
+
+// validateWALSignState strictly verifies every persisted hash and block payload
+// in priv_validator_state.json at startup (Round-7 P1 #4). Any decode error,
+// block-body/hash mismatch, height mismatch, or missing distinct valid block
+// body fails with ErrSignStateCorrupt instead of silently downgrading.
+func validateWALSignState(st *ValidatorSignState) error {
+	if st.LastBlockHash != "" {
+		if _, err := decodeWALHashHex("last_block_hash", st.LastBlockHash); err != nil {
+			return err
+		}
+	}
+	if st.LastPrevoteBlockHash != "" {
+		if _, err := decodeWALHashHex("last_prevote_block_hash", st.LastPrevoteBlockHash); err != nil {
+			return err
+		}
+	}
+
+	var lockedHash ncrypto.Hash
+	var lockedBlk *ledger.Block
+	if st.LockedHeight == 0 {
+		if st.LockedBlockHash != "" || st.LockedBlockHex != "" {
+			return fmt.Errorf("%w: locked block metadata present with locked_height=0", ErrSignStateCorrupt)
+		}
+		st.LockedRound = -1
+	} else {
+		if st.LockedRound < 0 {
+			return fmt.Errorf("%w: locked_height=%d with negative locked_round=%d", ErrSignStateCorrupt, st.LockedHeight, st.LockedRound)
+		}
+		var err error
+		lockedHash, err = decodeWALHashHex("locked_block_hash", st.LockedBlockHash)
+		if err != nil {
+			return err
+		}
+		if st.LockedBlockHex != "" {
+			lockedBlk, err = decodeAndVerifyWALBlock("locked_block_hex", st.LockedBlockHex, st.LockedHeight, lockedHash)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if st.ValidHeight == 0 {
+		if st.ValidBlockHash != "" || st.ValidBlockHex != "" || len(st.ValidPOLPrevotes) > 0 {
+			return fmt.Errorf("%w: valid block metadata present with valid_height=0", ErrSignStateCorrupt)
+		}
+		st.ValidRound = -1
+	} else {
+		if st.ValidRound < 0 {
+			return fmt.Errorf("%w: valid_height=%d with negative valid_round=%d", ErrSignStateCorrupt, st.ValidHeight, st.ValidRound)
+		}
+		validHash, err := decodeWALHashHex("valid_block_hash", st.ValidBlockHash)
+		if err != nil {
+			return err
+		}
+		if st.ValidBlockHex != "" {
+			if _, err := decodeAndVerifyWALBlock("valid_block_hex", st.ValidBlockHex, st.ValidHeight, validHash); err != nil {
+				return err
+			}
+		} else {
+			// Single-copy WAL deduplication (Round-7 P1 #4): ValidBlockHex may be
+			// omitted ONLY when ValidHeight/ValidBlockHash matches LockedHeight/
+			// LockedBlockHash and the single verified block body is in LockedBlockHex.
+			if !(st.LockedHeight == st.ValidHeight && st.LockedBlockHash == st.ValidBlockHash && lockedBlk != nil) {
+				return fmt.Errorf("%w: valid_height=%d missing valid_block_hex without matching locked_block_hex", ErrSignStateCorrupt, st.ValidHeight)
+			}
+		}
+	}
+	return nil
 }
 
 // InitSignStateStore explicitly creates and fsyncs a new priv_validator_state.json
@@ -297,7 +392,19 @@ func (s *SignStateStore) PersistLockAndValid(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	next := s.state
+	cur := s.state
+	next := cur
+
+	// If Valid previously shared LockedBlockHex (single-copy dedup) and updateLock
+	// is about to overwrite or clear LockedBlockHex, materialize ValidBlockHex first
+	// so the existing valid block body is never lost.
+	if updateLock &&
+		cur.ValidHeight > 0 && cur.ValidBlockHash != "" && cur.ValidBlockHex == "" &&
+		cur.LockedHeight == cur.ValidHeight && cur.LockedBlockHash == cur.ValidBlockHash &&
+		cur.LockedBlockHex != "" {
+		next.ValidBlockHex = cur.LockedBlockHex
+	}
+
 	if updateLock {
 		if lockedRound >= 0 && !lockedBlockHash.IsZero() {
 			next.LockedHeight = height
@@ -335,6 +442,18 @@ func (s *SignStateStore) PersistLockAndValid(
 			next.ValidPOLPrevotes = nil
 		}
 	}
+
+	// Single-copy WAL deduplication (Round-7 P1 #4): when Locked and Valid point
+	// to the exact same block at the same height, store the block body once in
+	// LockedBlockHex and omit ValidBlockHex.
+	if next.LockedHeight > 0 && next.ValidHeight == next.LockedHeight &&
+		next.LockedBlockHash != "" && next.LockedBlockHash == next.ValidBlockHash {
+		if next.LockedBlockHex == "" && next.ValidBlockHex != "" {
+			next.LockedBlockHex = next.ValidBlockHex
+		}
+		next.ValidBlockHex = ""
+	}
+
 	if err := atomicWriteSyncJSON(s.path, next); err != nil {
 		return fmt.Errorf("p2p: fsync lock/valid state %s: %w", s.path, err)
 	}

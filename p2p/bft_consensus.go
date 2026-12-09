@@ -367,8 +367,12 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 			if raw, err := hex.DecodeString(st.LockedBlockHash); err == nil && len(raw) == 32 {
 				p.bft.lockedRound = st.LockedRound
 				copy(p.bft.lockedBlockHash[:], raw)
-				if st.LockedBlockHex != "" {
-					if blkBytes, derr := hex.DecodeString(st.LockedBlockHex); derr == nil {
+				lockedHex := st.LockedBlockHex
+				if lockedHex == "" && st.ValidHeight == nextH && st.ValidBlockHash == st.LockedBlockHash {
+					lockedHex = st.ValidBlockHex
+				}
+				if lockedHex != "" {
+					if blkBytes, derr := hex.DecodeString(lockedHex); derr == nil {
 						if blk, berr := decodeBlockFromWAL(blkBytes); berr == nil && blk.Hash() == p.bft.lockedBlockHash {
 							p.bft.lockedValue = blk
 							p.bft.blocksByHash[p.bft.lockedBlockHash] = blk
@@ -377,33 +381,42 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 				}
 			}
 		}
-		if st.ValidHeight == nextH && st.ValidRound >= 0 && len(st.ValidBlockHash) == 64 && st.ValidBlockHex != "" {
+		if st.ValidHeight == nextH && st.ValidRound >= 0 && len(st.ValidBlockHash) == 64 {
 			if raw, err := hex.DecodeString(st.ValidBlockHash); err == nil && len(raw) == 32 {
 				var vh ncrypto.Hash
 				copy(vh[:], raw)
-				if blkBytes, derr := hex.DecodeString(st.ValidBlockHex); derr == nil {
-					if blk, berr := decodeBlockFromWAL(blkBytes); berr == nil && blk.Hash() == vh {
-						p.bft.validValue = blk
-						p.bft.validRound = st.ValidRound
-						p.bft.blocksByHash[vh] = blk
-						if len(st.ValidPOLPrevotes) > 0 {
-							polCopy := make([]ledger.CommitVote, len(st.ValidPOLPrevotes))
-							copy(polCopy, st.ValidPOLPrevotes)
-							p.bft.validPOL = polCopy
-							polHR := hrKey{Height: nextH, Round: uint32(st.ValidRound)}
-							if p.bft.prevotes[polHR] == nil {
-								p.bft.prevotes[polHR] = make(map[ncrypto.Address]BFTVoteMsg, len(polCopy))
+				var validBlk *ledger.Block
+				if st.ValidBlockHex != "" {
+					if blkBytes, derr := hex.DecodeString(st.ValidBlockHex); derr == nil {
+						if blk, berr := decodeBlockFromWAL(blkBytes); berr == nil && blk.Hash() == vh {
+							validBlk = blk
+						}
+					}
+				} else if st.LockedHeight == nextH && st.LockedBlockHash == st.ValidBlockHash && p.bft.lockedValue != nil && p.bft.lockedValue.Hash() == vh {
+					// Single-copy deduplicated WAL: lockedValue and validValue share one persisted block body.
+					validBlk = p.bft.lockedValue
+				}
+				if validBlk != nil {
+					p.bft.validValue = validBlk
+					p.bft.validRound = st.ValidRound
+					p.bft.blocksByHash[vh] = validBlk
+					if len(st.ValidPOLPrevotes) > 0 {
+						polCopy := make([]ledger.CommitVote, len(st.ValidPOLPrevotes))
+						copy(polCopy, st.ValidPOLPrevotes)
+						p.bft.validPOL = polCopy
+						polHR := hrKey{Height: nextH, Round: uint32(st.ValidRound)}
+						if p.bft.prevotes[polHR] == nil {
+							p.bft.prevotes[polHR] = make(map[ncrypto.Address]BFTVoteMsg, len(polCopy))
+						}
+						for _, cv := range polCopy {
+							p.bft.prevotes[polHR][cv.ValidatorAddr] = BFTVoteMsg{
+								Height:    nextH,
+								Round:     uint32(st.ValidRound),
+								VoteType:  ledger.VoteTypePrevote,
+								BlockHash: vh,
+								Vote:      cv,
 							}
-							for _, cv := range polCopy {
-								p.bft.prevotes[polHR][cv.ValidatorAddr] = BFTVoteMsg{
-									Height:    nextH,
-									Round:     uint32(st.ValidRound),
-									VoteType:  ledger.VoteTypePrevote,
-									BlockHash: vh,
-									Vote:      cv,
-								}
-								p.recordRoundSenderLocked(nextH, uint32(st.ValidRound), cv.ValidatorAddr)
-							}
+							p.recordRoundSenderLocked(nextH, uint32(st.ValidRound), cv.ValidatorAddr)
 						}
 					}
 				}
