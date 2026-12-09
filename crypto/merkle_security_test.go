@@ -31,6 +31,55 @@ func TestMerkleOddPromotionDefeatsCVE2012_2459(t *testing.T) {
 	}
 }
 
+// TestP1_8_VerifyMerkleProofBindsIndexAndRejectsSpoofedPositions verifies P1 #8:
+// VerifyMerkleProof strictly binds proof.Index to the sibling direction path
+// (including odd-promoted trailing leaves), rejecting any forged/shifted Index.
+func TestP1_8_VerifyMerkleProofBindsIndexAndRejectsSpoofedPositions(t *testing.T) {
+	for _, n := range []int{2, 3, 4, 5, 7, 8} {
+		leaves := make([]Hash, n)
+		for i := range leaves {
+			leaves[i] = Hash(sha256.Sum256([]byte{byte(n), byte(i)}))
+		}
+		root := ComputeMerkleRoot(leaves)
+		for i := 0; i < n; i++ {
+			p, err := BuildMerkleProof(leaves, i)
+			if err != nil {
+				t.Fatalf("BuildMerkleProof(%d, %d): %v", n, i, err)
+			}
+			if !VerifyMerkleProofAt(root, leaves[i], i, p) {
+				t.Fatalf("honest proof failed for n=%d i=%d", n, i)
+			}
+			// Negative index MUST fail.
+			neg := *p
+			neg.Index = -1
+			if VerifyMerkleProof(root, leaves[i], &neg) {
+				t.Fatalf("n=%d i=%d accepted negative proof.Index", n, i)
+			}
+			// Presenting leaf i's proof under ANY other index j != i MUST fail!
+			for j := 0; j < n+2; j++ {
+				if j == i {
+					continue
+				}
+				spoof := *p
+				spoof.Index = j
+				if VerifyMerkleProof(root, leaves[i], &spoof) {
+					t.Fatalf("n=%d leaf %d proof verified under forged Index=%d!", n, i, j)
+				}
+				if VerifyMerkleProofAt(root, leaves[i], j, p) {
+					t.Fatalf("n=%d leaf %d proof accepted by VerifyMerkleProofAt(%d)!", n, i, j)
+				}
+			}
+			// Also test legacy LeafCount=0 path rejects flipped parity / out-of-range index.
+			legacy := *p
+			legacy.LeafCount = 0
+			legacy.Index = i ^ 1
+			if VerifyMerkleProof(root, leaves[i], &legacy) {
+				t.Fatalf("legacy LeafCount=0 accepted flipped parity index for n=%d i=%d", n, i)
+			}
+		}
+	}
+}
+
 func TestMerkleLeafAndNodeDomainSeparation(t *testing.T) {
 	a := Hash(sha256.Sum256([]byte("leaf-a")))
 	b := Hash(sha256.Sum256([]byte("leaf-b")))

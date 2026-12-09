@@ -109,12 +109,36 @@ func (s *CASStore) ProveChunk(m *BrainManifest, globalChunkIdx int) (*ChunkAvail
 }
 
 // VerifyChunkProof independently verifies a 4 KiB ChunkAvailabilityProof
-// against weightRootV2 via evalvm.VerifyChunkOpening.
-func VerifyChunkProof(weightRootV2 ncrypto.Hash, p *ChunkAvailabilityProof) bool {
-	if p == nil {
+// against manifest m for the exact requested expectedGlobalChunkIndex (P1 #8):
+//  1. p.GlobalChunkIndex MUST equal expectedGlobalChunkIndex.
+//  2. m.LocateDataChunk(expectedGlobalChunkIndex) MUST map to the exact
+//     (p.Tensor.Index, p.Chunk.ChunkIndex) coordinates committed in m.TensorMeta.
+//  3. Both chunk and tensor Merkle proofs MUST bind those exact indices and
+//     open cleanly against m.WeightRoot via evalvm.VerifyChunkOpening.
+func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAvailabilityProof) bool {
+	if m == nil || p == nil || expectedGlobalChunkIndex < 0 {
 		return false
 	}
-	return evalvm.VerifyChunkOpening(weightRootV2, p.Tensor, p.Chunk, p.TensorProof) == nil
+	if p.GlobalChunkIndex != expectedGlobalChunkIndex {
+		return false
+	}
+	wantTensorIdx, wantLocalChunkIdx, ok := m.LocateDataChunk(expectedGlobalChunkIndex)
+	if !ok || int(wantTensorIdx) >= len(m.TensorMeta) {
+		return false
+	}
+	if p.Tensor.Index != wantTensorIdx || p.Chunk.ChunkIndex != wantLocalChunkIdx {
+		return false
+	}
+	if p.Tensor != m.TensorMeta[wantTensorIdx] {
+		return false
+	}
+	if p.Chunk.Proof == nil || p.Chunk.Proof.Index != int(wantLocalChunkIdx) {
+		return false
+	}
+	if p.TensorProof == nil || p.TensorProof.Index != int(wantTensorIdx) {
+		return false
+	}
+	return evalvm.VerifyChunkOpening(m.WeightRoot, p.Tensor, p.Chunk, p.TensorProof) == nil
 }
 
 // RunDASAudit executes a randomized Data Availability Sampling audit of k
@@ -140,7 +164,7 @@ func RunDASAudit(store *CASStore, m *BrainManifest, challengeSeed ncrypto.Hash, 
 		if err != nil {
 			return err
 		}
-		if !VerifyChunkProof(m.WeightRoot, cp) {
+		if !VerifyChunkProof(m, globalIdx, cp) {
 			return fmt.Errorf("%w: invalid 4 KiB chunk merkle proof for global chunk %d", ErrDataWithholding, globalIdx)
 		}
 	}

@@ -183,7 +183,7 @@ func VerifyHashSignature(hashRoot Hash, msg []byte, sig *HashSignature) error {
 		pkBuf = append(pkBuf, pk[:]...)
 	}
 	leafHash := DomainHash(DomainWOTSPubKey, sig.PubSeed[:], pkBuf)
-	if !VerifyMerkleProof(hashRoot, leafHash, sig.AuthPath) {
+	if !VerifyMerkleProofAt(hashRoot, leafHash, int(sig.LeafIndex), sig.AuthPath) {
 		return ErrInvalidHashSignature
 	}
 	return nil
@@ -314,7 +314,7 @@ func VerifyP2MRSignature(accountAddr Address, msg []byte, sig *P2MRSignature, po
 			return ErrLatticeTripwireTripped
 		}
 		leaf := DomainHash(DomainP2MRLattice, sig.LatticePub)
-		if !VerifyMerkleProof(root, leaf, sig.LeafProof) {
+		if !VerifyMerkleProofAt(root, leaf, 0, sig.LeafProof) {
 			return ErrInvalidP2MRProof
 		}
 		return Verify(sig.LatticePub, ContextP2MR, msg, sig.LatticeSig)
@@ -322,7 +322,7 @@ func VerifyP2MRSignature(accountAddr Address, msg []byte, sig *P2MRSignature, po
 	case P2MRLeafHashOnly:
 		// Permanent SHA-256 fallback — strictly unaffected by Lattice Tripwire!
 		leaf := DomainHash(DomainP2MRHash, sig.HashRoot[:])
-		if !VerifyMerkleProof(root, leaf, sig.LeafProof) {
+		if !VerifyMerkleProofAt(root, leaf, 1, sig.LeafProof) {
 			return ErrInvalidP2MRProof
 		}
 		return VerifyHashSignature(sig.HashRoot, msg, sig.HashSig)
@@ -330,7 +330,7 @@ func VerifyP2MRSignature(accountAddr Address, msg []byte, sig *P2MRSignature, po
 	case P2MRLeafHybrid:
 		// Hybrid: BOTH ML-DSA-65 AND pure SHA-256 WOTS+ must verify!
 		leaf := DomainHash(DomainP2MRHybrid, sig.LatticePub, sig.HashRoot[:])
-		if !VerifyMerkleProof(root, leaf, sig.LeafProof) {
+		if !VerifyMerkleProofAt(root, leaf, 2, sig.LeafProof) {
 			return ErrInvalidP2MRProof
 		}
 		if err := Verify(sig.LatticePub, ContextP2MR, msg, sig.LatticeSig); err != nil {

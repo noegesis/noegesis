@@ -6,9 +6,10 @@ const (
 
 // MerkleProof proves inclusion of a leaf hash at Index within a Merkle tree.
 type MerkleProof struct {
-	Index    int
-	Siblings []Hash
-	IsRight  []bool // true if sibling is on the right (current node is left)
+	Index     int
+	LeafCount int // Total leaves in tree when built (0 = unknown/legacy; >0 enables exact odd-promotion verification)
+	Siblings  []Hash
+	IsRight   []bool // true if sibling is on the right (current node is left)
 }
 
 // HashMerkleLeaf computes the domain-separated leaf commitment:
@@ -70,7 +71,7 @@ func BuildMerkleProof(leaves []Hash, index int) (*MerkleProof, error) {
 		level[i] = HashMerkleLeaf(leaf)
 	}
 
-	proof := &MerkleProof{Index: index}
+	proof := &MerkleProof{Index: index, LeafCount: len(leaves)}
 	idx := index
 	for len(level) > 1 {
 		if idx%2 == 0 {
@@ -99,18 +100,76 @@ func BuildMerkleProof(leaves []Hash, index int) (*MerkleProof, error) {
 	return proof, nil
 }
 
-// VerifyMerkleProof verifies that leaf belongs to the Merkle tree with root.
+// VerifyMerkleProof verifies that leaf belongs to the Merkle tree with root at
+// the exact position committed by proof.Index (binding Index to every left/right
+// sibling step under odd-node promotion, P1 #8).
 func VerifyMerkleProof(root, leaf Hash, proof *MerkleProof) bool {
-	if proof == nil || len(proof.Siblings) != len(proof.IsRight) {
+	if proof == nil || proof.Index < 0 || len(proof.Siblings) != len(proof.IsRight) {
 		return false
 	}
 	cur := HashMerkleLeaf(leaf)
+	if proof.LeafCount > 0 {
+		if proof.Index >= proof.LeafCount {
+			return false
+		}
+		levelLen := proof.LeafCount
+		idx := proof.Index
+		step := 0
+		for levelLen > 1 {
+			if idx%2 == 0 {
+				if idx+1 < levelLen {
+					if step >= len(proof.Siblings) || !proof.IsRight[step] {
+						return false
+					}
+					cur = HashMerkleNode(cur, proof.Siblings[step])
+					step++
+				}
+				// Odd trailing node promoted without a sibling.
+			} else {
+				if step >= len(proof.Siblings) || proof.IsRight[step] {
+					return false
+				}
+				cur = HashMerkleNode(proof.Siblings[step], cur)
+				step++
+			}
+			levelLen = (levelLen + 1) / 2
+			idx /= 2
+		}
+		if step != len(proof.Siblings) {
+			return false
+		}
+		return cur == root
+	}
+
+	// Fallback when LeafCount is omitted (0): bind proof.Index bits to IsRight
+	// directions while allowing odd trailing zero-bit promotions.
+	idx := uint64(proof.Index)
 	for i := range proof.Siblings {
+		for !proof.IsRight[i] && (idx&1) == 0 && idx > 0 {
+			idx >>= 1
+		}
+		wantRight := (idx & 1) == 0
+		if proof.IsRight[i] != wantRight {
+			return false
+		}
 		if proof.IsRight[i] {
 			cur = HashMerkleNode(cur, proof.Siblings[i])
 		} else {
 			cur = HashMerkleNode(proof.Siblings[i], cur)
 		}
+		idx >>= 1
+	}
+	if idx != 0 {
+		return false
 	}
 	return cur == root
+}
+
+// VerifyMerkleProofAt verifies that leaf is included at exact expectedIndex in
+// the Merkle tree with root.
+func VerifyMerkleProofAt(root, leaf Hash, expectedIndex int, proof *MerkleProof) bool {
+	if proof == nil || expectedIndex < 0 || proof.Index != expectedIndex {
+		return false
+	}
+	return VerifyMerkleProof(root, leaf, proof)
 }

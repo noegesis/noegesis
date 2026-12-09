@@ -495,7 +495,7 @@ func (n *DevnetNode) handleStorageProof(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	verified := storage.VerifyChunkProof(weightRoot, cp)
+	verified := storage.VerifyChunkProof(m, idx, cp)
 	chunkSiblings := make([]string, len(cp.Chunk.Proof.Siblings))
 	for i, s := range cp.Chunk.Proof.Siblings {
 		chunkSiblings[i] = s.Hex()

@@ -112,11 +112,11 @@ func TestDASAuditPassesHonestAndCatchesWithholding(t *testing.T) {
 	if len(cp.Chunk.Data) != evalvm.WeightChunkBytes {
 		t.Fatalf("expected 4096-byte first chunk, got %d bytes", len(cp.Chunk.Data))
 	}
-	if !VerifyChunkProof(manifest.WeightRoot, cp) {
+	if !VerifyChunkProof(manifest, 0, cp) {
 		t.Fatalf("valid 4 KiB chunk proof failed against WeightRootV2")
 	}
 	cp.Chunk.Data[0] ^= 1
-	if VerifyChunkProof(manifest.WeightRoot, cp) {
+	if VerifyChunkProof(manifest, 0, cp) {
 		t.Fatalf("tampered 4 KiB chunk unexpectedly verified against WeightRootV2")
 	}
 	_ = evalvm.Scale
@@ -287,7 +287,7 @@ func TestDASStubModeAndHardenedMerkleProof(t *testing.T) {
 	if len(cp2.TensorProof.Siblings) != 1 {
 		t.Fatalf("expected odd-promoted tensor #2 proof to have 1 sibling, got %d", len(cp2.TensorProof.Siblings))
 	}
-	if !VerifyChunkProof(man.WeightRoot, cp2) {
+	if !VerifyChunkProof(man, 2, cp2) {
 		t.Fatalf("valid promoted tensor #2 proof failed VerifyChunkProof")
 	}
 
@@ -298,7 +298,71 @@ func TestDASStubModeAndHardenedMerkleProof(t *testing.T) {
 	if dup4Root == man.WeightRoot {
 		t.Fatalf("CVE-2012-2459 regression in storage manifest WeightRoot")
 	}
-	if VerifyChunkProof(dup4Root, cp2) {
+	dupMan := man.Clone()
+	dupMan.WeightRoot = dup4Root
+	if VerifyChunkProof(dupMan, 2, cp2) {
 		t.Fatalf("promoted proof unexpectedly verified against duplicated-tail root")
+	}
+}
+
+// TestP1_8_VerifyChunkProofRejectsChunkSubstitution verifies Architect P1 #8:
+// answering a DAS challenge for global chunk j (e.g. chunk 5 or chunk 68) using
+// a valid proof for chunk 0 — whether untouched or with GlobalChunkIndex forged
+// to j — MUST be rejected by VerifyChunkProof.
+func TestP1_8_VerifyChunkProofRejectsChunkSubstitution(t *testing.T) {
+	store := NewCASStore()
+	// Build a multi-tensor brain spanning >70 4 KiB chunks so global chunks 0, 5, and 68 all exist.
+	t0 := evalvm.WeightTensor{Rows: 128, Cols: 256, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 128*256)} // 128 KiB = 32 chunks
+	t1 := evalvm.WeightTensor{Rows: 160, Cols: 256, Format: evalvm.TensorFormatDenseQ16, Values: make([]int32, 160*256)} // 160 KiB = 40 chunks (total 72 chunks)
+	for i := range t0.Values {
+		t0.Values[i] = int32(i + 1)
+	}
+	for i := range t1.Values {
+		t1.Values[i] = int32(i + 100001)
+	}
+	brain := &evalvm.Brain{
+		Name: "P1-8-MultiChunk",
+		Program: &evalvm.Program{
+			VocabSize:    4,
+			RegisterDims: []uint32{4},
+			OutputReg:    0,
+		},
+		Weights: &evalvm.Weights{Tensors: []evalvm.WeightTensor{t0, t1}},
+	}
+	man, _, err := store.PutBrain(brain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := man.TotalDataChunks(); got != 72 {
+		t.Fatalf("expected 72 total chunks, got %d", got)
+	}
+
+	cp0, err := store.ProveChunk(man, 0)
+	if err != nil {
+		t.Fatalf("ProveChunk(0): %v", err)
+	}
+	if !VerifyChunkProof(man, 0, cp0) {
+		t.Fatalf("honest chunk 0 proof failed")
+	}
+
+	for _, challengedIdx := range []int{5, 68} {
+		// 1. Presenting chunk 0's proof untouched for challengedIdx MUST fail.
+		if VerifyChunkProof(man, challengedIdx, cp0) {
+			t.Fatalf("VerifyChunkProof accepted chunk 0 proof for challenged global chunk %d", challengedIdx)
+		}
+		// 2. Forging GlobalChunkIndex = challengedIdx while keeping chunk 0's (Tensor.Index=0, ChunkIndex=0) MUST fail!
+		forged := *cp0
+		forged.GlobalChunkIndex = challengedIdx
+		if VerifyChunkProof(man, challengedIdx, &forged) {
+			t.Fatalf("VerifyChunkProof accepted chunk 0 proof with forged GlobalChunkIndex=%d", challengedIdx)
+		}
+		// 3. Honest proof for challengedIdx MUST succeed.
+		cpReal, err := store.ProveChunk(man, challengedIdx)
+		if err != nil {
+			t.Fatalf("ProveChunk(%d): %v", challengedIdx, err)
+		}
+		if !VerifyChunkProof(man, challengedIdx, cpReal) {
+			t.Fatalf("honest chunk %d proof failed VerifyChunkProof", challengedIdx)
+		}
 	}
 }
