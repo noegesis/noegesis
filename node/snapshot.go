@@ -91,9 +91,105 @@ type nodeExamsSnapshot struct {
 	LatestExamBundleEpoch uint64
 }
 
-// nodeSnapshot is an immutable, lock-free read-only snapshot of node/chain state
-// published via atomic.Pointer after every block commit and mempool/tx-status
-// update. HTTP handlers read exclusively from this snapshot without acquiring n.mu.
+// accountStateEntry holds an account's committed liquid balance, locked bond,
+// nonce, and on-chain validator stake inside the structurally-shared persistent
+// radix-16 trie (Round-8 P0 #3: O(touched * log16 N) per block, zero full copies).
+type accountStateEntry struct {
+	Balance        uint64
+	LockedBond     uint64
+	Nonce          uint64
+	ValidatorStake uint64
+}
+
+// txIndexEntry is a compact committed txID -> block metadata record stored
+// inside the persistent radix-16 txIndex trie (strings formatted lazily on read).
+type txIndexEntry struct {
+	Height    uint64
+	BlockHash ncrypto.Hash
+	Epoch     uint64
+	Type      ledger.TxType
+	Sender    ncrypto.Address
+	Nonce     uint64
+}
+
+func (e txIndexEntry) toStatusRecord(id ncrypto.Hash) TxStatusRecord {
+	return TxStatusRecord{
+		TxID:        id.Hex(),
+		Type:        e.Type.String(),
+		Sender:      e.Sender.String(),
+		Nonce:       e.Nonce,
+		Status:      "included",
+		BlockHeight: e.Height,
+		BlockHash:   e.BlockHash.Hex(),
+		Epoch:       e.Epoch,
+	}
+}
+
+type nodeTxIndexSegment struct {
+	height uint64
+	ids    []ncrypto.Hash
+}
+
+// mempoolSnapshot is an independent, tiny lock-free snapshot updated on
+// POST /api/tx/submit, P2P OnTxDropped, and block commit. Updating it NEVER
+// touches or republishes committed chain state (Round-8 P0 #3).
+type mempoolSnapshot struct {
+	MempoolCount         int
+	PendingFreeSlots     int
+	PendingCountBySender map[ncrypto.Address]uint64
+	PendingByID          map[ncrypto.Hash]TxStatusRecord
+	PendingList          []TxStatusRecord
+	TxStatuses           map[ncrypto.Hash]TxStatusRecord
+	RecentTxStatuses     []TxStatusRecord
+}
+
+func effectiveFreeEntryStatus(baseBits uint8, baseRem int, pendingFree int) (open bool, reqBits uint8) {
+	reqBits = baseBits
+	remSlots := baseRem
+	if pendingFree > 0 && remSlots > 0 {
+		if pendingFree >= remSlots {
+			remSlots = 0
+		} else {
+			remSlots -= pendingFree
+			if int(reqBits)+pendingFree > 255 {
+				reqBits = 255
+			} else {
+				reqBits += uint8(pendingFree)
+			}
+		}
+	}
+	return remSlots > 0, reqBits
+}
+
+// blockRangeBounded paginates library-capped ledger.Chain.BlockRange calls
+// (each strictly capped at ledger.DefaultMaxBlockRange) up to maxTotal blocks.
+func blockRangeBounded(chain *ledger.Chain, from, to, maxTotal uint64) []*ledger.Block {
+	if chain == nil || maxTotal == 0 || from > to {
+		return nil
+	}
+	if to-from >= maxTotal {
+		to = from + maxTotal - 1
+	}
+	var out []*ledger.Block
+	for cur := from; cur <= to; {
+		batch := chain.BlockRange(cur, to)
+		if len(batch) == 0 {
+			break
+		}
+		out = append(out, batch...)
+		lastH := batch[len(batch)-1].Header.Height
+		if lastH >= to {
+			break
+		}
+		cur = lastH + 1
+	}
+	return out
+}
+
+// nodeSnapshot is an immutable, lock-free read-only snapshot of committed
+// node/chain state published via atomic.Pointer ONLY on startup, block commit,
+// or exam bundle arrival. HTTP handlers read exclusively from this snapshot
+// (and the separate small mempoolSnapshot) without acquiring n.mu.
 type nodeSnapshot struct {
 	// Chain tip & consensus header metadata
 	GenesisHash                string
@@ -110,18 +206,16 @@ type nodeSnapshot struct {
 	HFinal                     uint64
 	ActiveEpochFutureBlockHash ncrypto.Hash
 
-	// Policy & supply metrics
-	TierLimits          evalvm.TierLimits
-	MinBondNoets        uint64
-	BootstrapOpen       bool
-	BootstrapDifficulty uint8
-	FreeSlotsUsed       int
-	PendingFreeSlots    int
-	MempoolCount        int
-	CirculatingNoets    uint64
-	TotalMintedNoets    uint64
-	TotalBurnedNoets    uint64
-	RemainingReserve    uint64
+	// Policy & supply metrics (mempool-adjusted free-entry status computed on read with memSnap)
+	TierLimits              evalvm.TierLimits
+	MinBondNoets            uint64
+	BaseBootstrapDifficulty uint8
+	BaseRemainingFreeSlots  int
+	FreeSlotsUsed           int
+	CirculatingNoets        uint64
+	TotalMintedNoets        uint64
+	TotalBurnedNoets        uint64
+	RemainingReserve        uint64
 
 	// Storage & DAS stats
 	StorageChunks       int
@@ -153,21 +247,14 @@ type nodeSnapshot struct {
 	Lineage      []BrainGeneration
 	Provenances  []brainProvenanceStatic
 
-	// Accounts & O(1) balance/nonce lookup tables
-	Accounts      []AccountDTO
-	AccountAddrs  map[string]ncrypto.Address
-	AddrLabels    map[ncrypto.Address]string
-	Balances      map[ncrypto.Address]uint64
-	LockedBonds   map[ncrypto.Address]uint64
-	Nonces        map[ncrypto.Address]uint64
-	PendingNonces map[ncrypto.Address]uint64
+	// Named demo accounts + persistent structurally-shared O(log16 N) account state trie
+	Accounts     []AccountDTO
+	AccountAddrs map[string]ncrypto.Address
+	AddrLabels   map[ncrypto.Address]string
+	AccountsTrie *ncrypto.Trie32[accountStateEntry]
 
-	// O(1) lock-free txID -> status index (256-bucket CoW from ApplyBlock) + mempool/recent statuses
-	TxIndex          [256]map[ncrypto.Hash]TxStatusRecord
-	PendingByID      map[ncrypto.Hash]TxStatusRecord
-	PendingList      []TxStatusRecord
-	TxStatuses       map[ncrypto.Hash]TxStatusRecord
-	RecentTxStatuses []TxStatusRecord
+	// Persistent structurally-shared txID -> committed block metadata trie (bounded by TxLookupLimit)
+	TxIndex *ncrypto.Trie32[txIndexEntry]
 
 	// Immutable exam & formal-seed view
 	Exams         *nodeExamsSnapshot
@@ -251,7 +338,7 @@ func (n *DevnetNode) buildStaticProvenanceLocked(gen BrainGeneration) brainProve
 			// bounded strictly by MaxProvenanceBlockRange so provenance never scans
 			// an unbounded prefix of the chain.
 			if fBlk.QC != nil && hFinal <= MaxProvenanceBlockRange {
-				rangeBlks := n.Chain.BlockRange(1, hFinal, MaxProvenanceBlockRange)
+				rangeBlks := blockRangeBounded(n.Chain, 1, hFinal, MaxProvenanceBlockRange)
 				chainSteps := make([]valSetChainStepDTO, 0, len(rangeBlks))
 				completeQCs := uint64(len(rangeBlks)) == hFinal
 				// Round-7 P1 #6: omit Validators at heights where V_h is unchanged
@@ -302,7 +389,7 @@ func (n *DevnetNode) buildStaticProvenanceLocked(gen BrainGeneration) brainProve
 			}
 		}
 
-		epochBlocks := n.Chain.BlockRange(hStart, hFinal, MaxProvenanceBlockRange)
+		epochBlocks := blockRangeBounded(n.Chain, hStart, hFinal, MaxProvenanceBlockRange)
 		var winnerAddr ncrypto.Address
 		hasWinnerAddr := false
 		for _, blk := range epochBlocks {
@@ -386,18 +473,86 @@ func (n *DevnetNode) recordProvenanceValSetLocked(h uint64) {
 	}
 }
 
-// indexNewBlocksForSnapshotLocked incrementally indexes any newly committed
-// blocks into the 256-bucket CoW txIndex map array (0 bucket copies for empty
-// blocks, at most len(blk.Txs) bucket copies for non-empty blocks).
+func (n *DevnetNode) effectiveTxLookupLimit() uint64 {
+	if n.txLookupLimit == 0 {
+		return ledger.DefaultTxLookupLimit
+	}
+	return n.txLookupLimit
+}
+
+// rebuildAccountTrieFullLocked seeds the persistent account state trie once at
+// startup (or if a white-box caller jumped more than maxTouchedHistory blocks
+// directly on Chain without publishing). Normal block commits NEVER call this.
+func (n *DevnetNode) rebuildAccountTrieFullLocked() {
+	var builder ncrypto.Trie32Builder[accountStateEntry]
+	seen := make(map[ncrypto.Address]struct{})
+	addAddr := func(a ncrypto.Address) {
+		if _, ok := seen[a]; ok {
+			return
+		}
+		seen[a] = struct{}{}
+		builder.Set(a, accountStateEntry{
+			Balance:        n.Chain.BalanceOf(a),
+			LockedBond:     n.Chain.LockedBondOf(a),
+			Nonce:          n.Chain.NextNonce(a),
+			ValidatorStake: n.Chain.ValidatorStakeOf(a),
+		})
+	}
+	for a := range n.Chain.BalancesSnapshot() {
+		addAddr(a)
+	}
+	for a := range n.Chain.LockedBondsSnapshot() {
+		addAddr(a)
+	}
+	for a := range n.Chain.NoncesSnapshot() {
+		addAddr(a)
+	}
+	for a := range n.Chain.ValidatorStakesSnapshot() {
+		addAddr(a)
+	}
+	n.acctTrie = builder.Build()
+	n.acctIndexedHeight = n.Chain.Height()
+	n.acctTrieInitialized = true
+}
+
+// syncAccountTrieLocked incrementally updates ONLY accounts touched by newly
+// committed blocks in O(touched * log16 N), structurally sharing all untouched
+// subtrees with previous snapshots (Round-8 P0 #3).
+func (n *DevnetNode) syncAccountTrieLocked() {
+	curH := n.Chain.Height()
+	if !n.acctTrieInitialized {
+		n.rebuildAccountTrieFullLocked()
+		return
+	}
+	if curH <= n.acctIndexedHeight {
+		return
+	}
+	for h := n.acctIndexedHeight + 1; h <= curH; h++ {
+		touched, ok := n.Chain.TouchedAccountsAt(h)
+		if !ok {
+			n.rebuildAccountTrieFullLocked()
+			return
+		}
+		for _, addr := range touched {
+			n.acctTrie = n.acctTrie.Set(addr, accountStateEntry{
+				Balance:        n.Chain.BalanceOf(addr),
+				LockedBond:     n.Chain.LockedBondOf(addr),
+				Nonce:          n.Chain.NextNonce(addr),
+				ValidatorStake: n.Chain.ValidatorStakeOf(addr),
+			})
+		}
+	}
+	n.acctIndexedHeight = curH
+}
+
+// indexNewBlocksForSnapshotLocked incrementally indexes newly committed blocks
+// into the persistent structurally-shared txIndexTrie (O(len(blk.Txs) * log16 K);
+// 0 allocations on empty blocks) and enforces height-segmented TxLookupLimit
+// pruning (analogous to go-ethereum --txlookuplimit, Round-8 P0 #3).
 func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
 	curH := n.Chain.Height()
 	if curH <= n.txIndexedHeight {
 		return
-	}
-	var dirty [256]bool
-	var pending []struct {
-		id  ncrypto.Hash
-		rec TxStatusRecord
 	}
 	for h := n.txIndexedHeight + 1; h <= curH; h++ {
 		n.recordProvenanceValSetLocked(h)
@@ -405,45 +560,42 @@ func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
 		if !ok || blk == nil || len(blk.Txs) == 0 {
 			continue
 		}
-		bHashHex := blk.Hash().Hex()
+		bHash := blk.Hash()
+		ids := make([]ncrypto.Hash, 0, len(blk.Txs))
 		for _, tx := range blk.Txs {
 			if tx == nil {
 				continue
 			}
 			id := tx.ID()
-			dirty[id[0]] = true
-			pending = append(pending, struct {
-				id  ncrypto.Hash
-				rec TxStatusRecord
-			}{
-				id: id,
-				rec: TxStatusRecord{
-					TxID:        id.Hex(),
-					Type:        tx.Type.String(),
-					Sender:      tx.Sender.String(),
-					Nonce:       tx.Nonce,
-					Status:      "included",
-					BlockHeight: blk.Header.Height,
-					BlockHash:   bHashHex,
-					Epoch:       blk.Header.Epoch,
-				},
+			ids = append(ids, id)
+			n.txIndexTrie = n.txIndexTrie.Set(id, txIndexEntry{
+				Height:    blk.Header.Height,
+				BlockHash: bHash,
+				Epoch:     blk.Header.Epoch,
+				Type:      tx.Type,
+				Sender:    tx.Sender,
+				Nonce:     tx.Nonce,
+			})
+		}
+		if len(ids) > 0 {
+			n.txIndexQueue = append(n.txIndexQueue, nodeTxIndexSegment{
+				height: blk.Header.Height,
+				ids:    ids,
 			})
 		}
 	}
-	if len(pending) > 0 {
-		for b := 0; b < 256; b++ {
-			if !dirty[b] {
-				continue
+	limit := n.effectiveTxLookupLimit()
+	if limit != ledger.TxLookupUnlimited && curH >= limit {
+		cutoff := curH - limit
+		evicted := 0
+		for evicted < len(n.txIndexQueue) && n.txIndexQueue[evicted].height <= cutoff {
+			for _, id := range n.txIndexQueue[evicted].ids {
+				n.txIndexTrie = n.txIndexTrie.Delete(id)
 			}
-			oldBucket := n.txIndexBuckets[b]
-			newBucket := make(map[ncrypto.Hash]TxStatusRecord, len(oldBucket)+4)
-			for k, v := range oldBucket {
-				newBucket[k] = v
-			}
-			n.txIndexBuckets[b] = newBucket
+			evicted++
 		}
-		for _, item := range pending {
-			n.txIndexBuckets[item.id[0]][item.id] = item.rec
+		if evicted > 0 {
+			n.txIndexQueue = n.txIndexQueue[evicted:]
 		}
 	}
 	n.txIndexedHeight = curH
@@ -509,14 +661,16 @@ func (n *DevnetNode) syncIncrementalCachesLocked() {
 		n.cachedExamVersion = n.examVersion
 	}
 
-	// 4. Incremental txID -> height CoW index
+	// 4. Incremental persistent account trie (O(touched * log16 N)) & persistent txID trie
+	n.syncAccountTrieLocked()
 	n.indexNewBlocksForSnapshotLocked()
 }
 
-// publishSnapshotLocked builds a fresh immutable nodeSnapshot and publishes it
-// atomically for lock-free HTTP readers. Caller MUST hold n.mu (R or W lock;
-// callers mutating caches hold W lock, PublishSnapshot holds W lock).
-func (n *DevnetNode) publishSnapshotLocked() {
+// publishCommittedSnapshotLocked builds a fresh immutable committed nodeSnapshot
+// using structurally-shared persistent tries (zero full account/tx map rebuilds)
+// and publishes it atomically. Called ONLY on startup, block commit, or exam
+// bundle arrival — NEVER on POST /api/tx/submit or P2P OnTxDropped.
+func (n *DevnetNode) publishCommittedSnapshotLocked() {
 	if n.Chain == nil {
 		return
 	}
@@ -540,54 +694,7 @@ func (n *DevnetNode) publishSnapshotLocked() {
 		formalSeed = n.lastSealedFormalSeed
 	}
 
-	// Mempool snapshot (bounded by MaxMempoolSize, independent of chain length)
-	memTxs := n.Chain.MempoolSnapshot()
-	pendingFree := 0
-	pendingByID := make(map[ncrypto.Hash]TxStatusRecord, len(memTxs))
-	pendingList := make([]TxStatusRecord, 0, len(memTxs))
-	pendingCountBySender := make(map[ncrypto.Address]uint64)
-	for _, tx := range memTxs {
-		if tx.Type == ledger.TxBootstrapCommit {
-			pendingFree++
-		}
-		pendingCountBySender[tx.Sender]++
-		rec := TxStatusRecord{
-			TxID:   tx.ID().Hex(),
-			Type:   tx.Type.String(),
-			Sender: tx.Sender.String(),
-			Nonce:  tx.Nonce,
-			Status: "pending",
-			Epoch:  ep,
-		}
-		pendingByID[tx.ID()] = rec
-		pendingList = append(pendingList, rec)
-	}
-
-	reqBits, remSlots, _ := n.Chain.ActiveEpochRequiredFreeEntryDifficulty()
-	if pendingFree > 0 && remSlots > 0 {
-		if pendingFree >= remSlots {
-			remSlots = 0
-		} else {
-			remSlots -= pendingFree
-			if int(reqBits)+pendingFree > 255 {
-				reqBits = 255
-			} else {
-				reqBits += uint8(pendingFree)
-			}
-		}
-	}
-
-	// Balances, locked bonds, nonces & pending nonces
-	balances := n.Chain.BalancesSnapshot()
-	lockedBonds := n.Chain.LockedBondsSnapshot()
-	nonces := n.Chain.NoncesSnapshot()
-	pendingNonces := make(map[ncrypto.Address]uint64, len(nonces)+len(pendingCountBySender))
-	for a, nc := range nonces {
-		pendingNonces[a] = nc
-	}
-	for a, cnt := range pendingCountBySender {
-		pendingNonces[a] += cnt
-	}
+	baseReqBits, baseRemSlots, _ := n.Chain.ActiveEpochRequiredFreeEntryDifficulty()
 
 	accountAddrs := make(map[string]ncrypto.Address, len(n.AccountAddrs))
 	addrLabels := make(map[ncrypto.Address]string, len(n.AccountAddrs))
@@ -598,22 +705,24 @@ func (n *DevnetNode) publishSnapshotLocked() {
 	accounts := make([]AccountDTO, 0, len(n.AccOrder)+1)
 	for _, name := range n.AccOrder {
 		addr := n.AccountAddrs[name]
+		acct, _ := n.acctTrie.Get(addr)
 		accounts = append(accounts, AccountDTO{
 			Name:       name,
 			Address:    addr.String(),
-			BalanceNOE: noetsToNOE(balances[addr]),
-			LockedNOE:  noetsToNOE(lockedBonds[addr]),
-			Nonce:      nonces[addr],
+			BalanceNOE: noetsToNOE(acct.Balance),
+			LockedNOE:  noetsToNOE(acct.LockedBond),
+			Nonce:      acct.Nonce,
 		})
 	}
 	if len(accounts) == 0 && n.Identity != nil && n.Identity.LatticeKey != nil {
 		addr := n.Identity.LatticeKey.Address
+		acct, _ := n.acctTrie.Get(addr)
 		accounts = append(accounts, AccountDTO{
 			Name:       "LocalNode (ML-DSA-65)",
 			Address:    addr.String(),
-			BalanceNOE: noetsToNOE(balances[addr]),
-			LockedNOE:  noetsToNOE(lockedBonds[addr]),
-			Nonce:      nonces[addr],
+			BalanceNOE: noetsToNOE(acct.Balance),
+			LockedNOE:  noetsToNOE(acct.LockedBond),
+			Nonce:      acct.Nonce,
 		})
 	}
 
@@ -625,7 +734,7 @@ func (n *DevnetNode) publishSnapshotLocked() {
 		if cnt > 15 {
 			start = uint64(cnt - 15)
 		}
-		rawRecent = n.Chain.BlockRange(start, uint64(cnt-1), 15)
+		rawRecent = n.Chain.BlockRange(start, uint64(cnt-1))
 	}
 	recentBlocks := make([]BlockDTO, 0, len(rawRecent))
 	recentSynapse := make([]synapseBlockView, 0, 12)
@@ -730,20 +839,6 @@ func (n *DevnetNode) publishSnapshotLocked() {
 		storeBytes = n.store.TotalBytes()
 	}
 
-	// Bounded recent tx status cache (maxTrackedTxStatuses = 1024, recent = 50)
-	txStatuses := make(map[ncrypto.Hash]TxStatusRecord, len(n.txStatuses))
-	for k, v := range n.txStatuses {
-		if v != nil {
-			txStatuses[k] = *v
-		}
-	}
-	recentTxStatuses := make([]TxStatusRecord, 0, 50)
-	for i := len(n.txStatusOrder) - 1; i >= 0 && len(recentTxStatuses) < 50; i-- {
-		if rec, ok := txStatuses[n.txStatusOrder[i]]; ok {
-			recentTxStatuses = append(recentTxStatuses, rec)
-		}
-	}
-
 	pol := n.Chain.Policy()
 	snap := &nodeSnapshot{
 		GenesisHash:                n.Chain.GenesisHash().Hex(),
@@ -761,11 +856,9 @@ func (n *DevnetNode) publishSnapshotLocked() {
 		ActiveEpochFutureBlockHash: futureBH,
 		TierLimits:                 pol.Tier,
 		MinBondNoets:               pol.MinBondNoets,
-		BootstrapOpen:              remSlots > 0,
-		BootstrapDifficulty:        reqBits,
+		BaseBootstrapDifficulty:    baseReqBits,
+		BaseRemainingFreeSlots:     baseRemSlots,
 		FreeSlotsUsed:              n.Chain.ActiveEpochFreeSlotsUsed(),
-		PendingFreeSlots:           pendingFree,
-		MempoolCount:               n.Chain.MempoolCount(),
 		CirculatingNoets:           n.Chain.CirculatingSupply(),
 		TotalMintedNoets:           n.Chain.TotalMinted(),
 		TotalBurnedNoets:           n.Chain.TotalBurned(),
@@ -795,15 +888,8 @@ func (n *DevnetNode) publishSnapshotLocked() {
 		Accounts:                   accounts,
 		AccountAddrs:               accountAddrs,
 		AddrLabels:                 addrLabels,
-		Balances:                   balances,
-		LockedBonds:                lockedBonds,
-		Nonces:                     nonces,
-		PendingNonces:              pendingNonces,
-		TxIndex:                    n.txIndexBuckets,
-		PendingByID:                pendingByID,
-		PendingList:                pendingList,
-		TxStatuses:                 txStatuses,
-		RecentTxStatuses:           recentTxStatuses,
+		AccountsTrie:               n.acctTrie,
+		TxIndex:                    n.txIndexTrie,
 		Exams:                      n.cachedExams,
 		FormalEp:                   formalEp,
 		FormalHExam:                formalHExam,
@@ -811,17 +897,83 @@ func (n *DevnetNode) publishSnapshotLocked() {
 		ActiveExamLck:              futureBH.IsZero(),
 	}
 	n.snap.Store(snap)
+	n.committedPublishSeq.Add(1)
+}
+
+// publishMempoolSnapshotLocked builds and publishes the independent small
+// mempool & recent tx-status snapshot (O(|mempool| + |recent|), completely
+// independent of total account count and historical transaction count).
+func (n *DevnetNode) publishMempoolSnapshotLocked() {
+	if n.Chain == nil {
+		return
+	}
+	ep := n.Chain.ActiveEpochNumber()
+	memTxs := n.Chain.MempoolSummary()
+	pendingFree := 0
+	pendingByID := make(map[ncrypto.Hash]TxStatusRecord, len(memTxs))
+	pendingList := make([]TxStatusRecord, 0, len(memTxs))
+	pendingCountBySender := make(map[ncrypto.Address]uint64)
+	for _, tx := range memTxs {
+		if tx.Type == ledger.TxBootstrapCommit {
+			pendingFree++
+		}
+		pendingCountBySender[tx.Sender]++
+		rec := TxStatusRecord{
+			TxID:   tx.ID.Hex(),
+			Type:   tx.Type.String(),
+			Sender: tx.Sender.String(),
+			Nonce:  tx.Nonce,
+			Status: "pending",
+			Epoch:  ep,
+		}
+		pendingByID[tx.ID] = rec
+		pendingList = append(pendingList, rec)
+	}
+
+	txStatuses := make(map[ncrypto.Hash]TxStatusRecord, len(n.txStatuses))
+	for k, v := range n.txStatuses {
+		if v != nil {
+			txStatuses[k] = *v
+		}
+	}
+	recentTxStatuses := make([]TxStatusRecord, 0, 50)
+	for i := len(n.txStatusOrder) - 1; i >= 0 && len(recentTxStatuses) < 50; i-- {
+		if rec, ok := txStatuses[n.txStatusOrder[i]]; ok {
+			recentTxStatuses = append(recentTxStatuses, rec)
+		}
+	}
+
+	n.memSnap.Store(&mempoolSnapshot{
+		MempoolCount:         n.Chain.MempoolCount(),
+		PendingFreeSlots:     pendingFree,
+		PendingCountBySender: pendingCountBySender,
+		PendingByID:          pendingByID,
+		PendingList:          pendingList,
+		TxStatuses:           txStatuses,
+		RecentTxStatuses:     recentTxStatuses,
+	})
 }
 
 func (n *DevnetNode) loadSnapshot() *nodeSnapshot {
 	return n.snap.Load()
 }
 
-// PublishSnapshot refreshes the lock-free HTTP snapshot from the current Chain state.
-// Production block/mempool paths call publishSnapshotLocked automatically; this
-// helper exists for white-box tests that mutate Chain directly.
+var emptyMempoolSnapshot = &mempoolSnapshot{}
+
+func (n *DevnetNode) loadMempoolSnapshot() *mempoolSnapshot {
+	if ms := n.memSnap.Load(); ms != nil {
+		return ms
+	}
+	return emptyMempoolSnapshot
+}
+
+// PublishSnapshot refreshes both committed and mempool lock-free HTTP snapshots
+// from the current Chain state. Production block/mempool paths call the
+// targeted publish helpers automatically; this helper exists for white-box
+// tests that mutate Chain directly.
 func (n *DevnetNode) PublishSnapshot() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.publishSnapshotLocked()
+	n.publishCommittedSnapshotLocked()
+	n.publishMempoolSnapshotLocked()
 }

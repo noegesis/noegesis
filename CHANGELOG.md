@@ -76,6 +76,19 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Incremental persistent-trie node snapshots, decoupled mempool snapshot, `txlookuplimit` & library-enforced `BlockRange`**
+  (Round-8 P0 #3, pending architect acceptance):
+  Added zero-dependency immutable structurally-shared 16-way compressed radix trie
+  `crypto.Trie32` powering incremental `O(touched × log16 N)` account state and
+  height-segmented `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`) `txID`
+  snapshots in `node/snapshot.go`, plus `O(1)` `Ledger.Clone()` /
+  `CheckConservation()` and a bit-exact 256-bucket CoW `ComputeStateRoot()`
+  account serialization cache in `ledger/chain.go`. Decoupled mempool/recent-tx
+  state into an independent `mempoolSnapshot` so `POST /api/tx/submit` and P2P
+  `OnTxDropped` never republish committed state; protected committed (`included`)
+  tx status from ever being overwritten by `rejected`; and removed the
+  caller-supplied `maxBlocks` parameter from `ledger.Chain.BlockRange(from, to)`
+  so `DefaultMaxBlockRange = 128` is strictly enforced by the library.
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

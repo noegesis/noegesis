@@ -438,7 +438,7 @@ func (c *Chain) QueuedMempoolCount() int {
 }
 
 func (c *Chain) nextContiguousPendingNonce(sender ncrypto.Address) uint64 {
-	next := c.nonces[sender]
+	next := c.NextNonce(sender)
 	mp := c.ensureMempool()
 	acct := mp.pendingByAcct[sender]
 	if len(acct) == 0 {
@@ -757,7 +757,7 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 
 	for _, sender := range senders {
 		bal := c.ledger.BalanceOf(sender)
-		expectedNonce := c.nonces[sender]
+		expectedNonce := c.NextNonce(sender)
 		var runningCost uint64
 
 		// 1. Prune, balance-filter, and demote unexecutables in pending.

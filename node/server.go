@@ -334,7 +334,9 @@ func (n *DevnetNode) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	snap := n.loadSnapshot()
+	ms := n.loadMempoolSnapshot()
 	latestGen := snap.Lineage[len(snap.Lineage)-1]
+	bootstrapOpen, bootstrapDiff := effectiveFreeEntryStatus(snap.BaseBootstrapDifficulty, snap.BaseRemainingFreeSlots, ms.PendingFreeSlots)
 
 	var upgrade *p2p.UpgradeStatus
 	var knownPeers []string
@@ -363,10 +365,10 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Network:             n.Network.Mode,
 		NetworkID:           n.Network.NetworkID,
 		ZeroPremine:         n.Network.ZeroPremine,
-		BootstrapOpen:       snap.BootstrapOpen,
-		BootstrapDifficulty: snap.BootstrapDifficulty,
+		BootstrapOpen:       bootstrapOpen,
+		BootstrapDifficulty: bootstrapDiff,
 		FreeSlotsUsed:       snap.FreeSlotsUsed,
-		PendingFreeSlots:    snap.PendingFreeSlots,
+		PendingFreeSlots:    ms.PendingFreeSlots,
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
 		TierID:              snap.TierLimits.TierID,
 		MinBondNoets:        snap.MinBondNoets,
@@ -385,7 +387,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		HExam:               snap.HExam,
 		HReveal:             snap.HReveal,
 		HFinal:              snap.HFinal,
-		MempoolCount:        snap.MempoolCount,
+		MempoolCount:        ms.MempoolCount,
 		Generation:          latestGen.Generation,
 		BaselineName:        latestGen.Name,
 		BaselineBitsPerByte: latestGen.BitsPerByte,
@@ -528,6 +530,7 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 	qAddr := r.URL.Query().Get("address")
 
 	snap := n.loadSnapshot()
+	ms := n.loadMempoolSnapshot()
 
 	var addr ncrypto.Address
 	label := qName
@@ -556,10 +559,11 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	liquid := snap.Balances[addr]
-	locked := snap.LockedBonds[addr]
-	nonce := snap.Nonces[addr]
-	pendingNonce := snap.PendingNonces[addr]
+	acct, _ := snap.AccountsTrie.Get(addr)
+	liquid := acct.Balance
+	locked := acct.LockedBond
+	nonce := acct.Nonce
+	pendingNonce := nonce + ms.PendingCountBySender[addr]
 	if pendingNonce < nonce {
 		pendingNonce = nonce
 	}
@@ -821,6 +825,7 @@ func (n *DevnetNode) handleAccounts(w http.ResponseWriter, _ *http.Request) {
 func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 	idHex := strings.TrimSpace(r.URL.Query().Get("id"))
 	snap := n.loadSnapshot()
+	ms := n.loadMempoolSnapshot()
 
 	if idHex != "" {
 		txID, err := decodeHash32(idHex)
@@ -828,28 +833,28 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("id: %w", err))
 			return
 		}
-		if rec, ok := snap.TxStatuses[txID]; ok {
+		// Round-8 P0 #3: Always check committed on-chain TxIndex FIRST so an
+		// already-included transaction can NEVER be shadowed or overwritten by "rejected".
+		if entry, ok := snap.TxIndex.Get(txID); ok {
+			writeJSON(w, http.StatusOK, entry.toStatusRecord(txID))
+			return
+		}
+		if rec, ok := ms.PendingByID[txID]; ok {
 			writeJSON(w, http.StatusOK, rec)
 			return
 		}
-		if rec, ok := snap.PendingByID[txID]; ok {
+		if rec, ok := ms.TxStatuses[txID]; ok {
 			writeJSON(w, http.StatusOK, rec)
 			return
-		}
-		if bucket := snap.TxIndex[txID[0]]; bucket != nil {
-			if rec, ok := bucket[txID]; ok {
-				writeJSON(w, http.StatusOK, rec)
-				return
-			}
 		}
 		writeErr(w, http.StatusNotFound, fmt.Errorf("transaction %s not found", idHex))
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mempool_count": len(snap.PendingList),
-		"pending":       snap.PendingList,
-		"recent":        snap.RecentTxStatuses,
+		"mempool_count": len(ms.PendingList),
+		"pending":       ms.PendingList,
+		"recent":        ms.RecentTxStatuses,
 	})
 }
 

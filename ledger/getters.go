@@ -92,23 +92,49 @@ func (c *Chain) BlockAt(height uint64) (*Block, bool) {
 	return c.blocks[height].Clone(), true
 }
 
-// DefaultMaxBlockRange is the standard upper bound on blocks returned by a
-// single BlockRange call so consensus lock holds stay O(1) in total chain length.
+// DefaultMaxBlockRange is the hard upper bound enforced inside the library on
+// every BlockRange call so callers can NEVER pass a larger limit to bypass it
+// and consensus lock holds remain O(1) in total chain length (Round-8 P0 #3).
 const DefaultMaxBlockRange uint64 = 128
 
+// DefaultTxLookupLimit is the default height window retained by the commit-maintained
+// txID -> height index (analogous to go-ethereum --txlookuplimit).
+const DefaultTxLookupLimit uint64 = 65_536
+
+// TxLookupUnlimited disables height-based eviction in the txID index when explicitly requested.
+const TxLookupUnlimited uint64 = ^uint64(0)
+
+// maxTouchedHistory bounds per-block touched-address logs retained for incremental
+// node snapshot updates.
+const maxTouchedHistory uint64 = 256
+
+type txIndexHeightSegment struct {
+	height uint64
+	ids    []ncrypto.Hash
+}
+
+// MempoolTxSummary is a lightweight, zero-brain-copy descriptor of a pending
+// or queued mempool transaction for decoupled mempool HTTP snapshots.
+type MempoolTxSummary struct {
+	ID     ncrypto.Hash
+	Type   TxType
+	Sender ncrypto.Address
+	Nonce  uint64
+}
+
 // BlockRange returns deep copies of finalized blocks in the inclusive range [from, to],
-// clamped both to the chain tip and to at most maxBlocks entries (returning nil when
-// maxBlocks == 0). O(min(to - from + 1, maxBlocks)) and independent of total chain length.
-func (c *Chain) BlockRange(from, to, maxBlocks uint64) []*Block {
+// clamped both to the chain tip and strictly to at most DefaultMaxBlockRange entries.
+// The upper bound is enforced by the library; callers cannot supply a larger limit.
+func (c *Chain) BlockRange(from, to uint64) []*Block {
 	n := uint64(len(c.blocks))
-	if n == 0 || maxBlocks == 0 || from > to || from >= n {
+	if n == 0 || from > to || from >= n {
 		return nil
 	}
 	if to >= n {
 		to = n - 1
 	}
-	if to-from >= maxBlocks {
-		to = from + maxBlocks - 1
+	if to-from >= DefaultMaxBlockRange {
+		to = from + DefaultMaxBlockRange - 1
 	}
 	out := make([]*Block, 0, to-from+1)
 	for h := from; h <= to; h++ {
@@ -117,8 +143,21 @@ func (c *Chain) BlockRange(from, to, maxBlocks uint64) []*Block {
 	return out
 }
 
+// SetTxLookupLimit configures the block-height window retained by the non-consensus
+// txID -> height lookup index (0 = DefaultTxLookupLimit; TxLookupUnlimited = unbounded).
+func (c *Chain) SetTxLookupLimit(limit uint64) {
+	c.txLookupLimit = limit
+}
+
+func (c *Chain) effectiveTxLookupLimit() uint64 {
+	if c.txLookupLimit == 0 {
+		return DefaultTxLookupLimit
+	}
+	return c.txLookupLimit
+}
+
 // TxLocation looks up a finalized transaction by ID in O(1) time using the
-// commit-maintained txID -> height index.
+// commit-maintained txID -> height index (bounded by TxLookupLimit).
 func (c *Chain) TxLocation(id ncrypto.Hash) (TxLocation, bool) {
 	if c.txIndex == nil {
 		return TxLocation{}, false
@@ -128,24 +167,91 @@ func (c *Chain) TxLocation(id ncrypto.Hash) (TxLocation, bool) {
 }
 
 func (c *Chain) indexBlockTxs(blk *Block) {
-	if blk == nil || len(blk.Txs) == 0 {
+	if blk == nil {
 		return
 	}
-	blkHash := blk.Hash()
-	for txIdx, tx := range blk.Txs {
-		if tx == nil {
-			continue
+	if len(blk.Txs) > 0 {
+		blkHash := blk.Hash()
+		ids := make([]ncrypto.Hash, 0, len(blk.Txs))
+		for txIdx, tx := range blk.Txs {
+			if tx == nil {
+				continue
+			}
+			id := tx.ID()
+			ids = append(ids, id)
+			c.txIndex[id] = TxLocation{
+				Height:    blk.Header.Height,
+				TxIndex:   txIdx,
+				BlockHash: blkHash,
+				Epoch:     blk.Header.Epoch,
+				Type:      tx.Type,
+				Sender:    tx.Sender,
+				Nonce:     tx.Nonce,
+			}
 		}
-		c.txIndex[tx.ID()] = TxLocation{
-			Height:    blk.Header.Height,
-			TxIndex:   txIdx,
-			BlockHash: blkHash,
-			Epoch:     blk.Header.Epoch,
-			Type:      tx.Type,
-			Sender:    tx.Sender,
-			Nonce:     tx.Nonce,
+		if len(ids) > 0 {
+			c.txIndexQueue = append(c.txIndexQueue, txIndexHeightSegment{
+				height: blk.Header.Height,
+				ids:    ids,
+			})
 		}
 	}
+	limit := c.effectiveTxLookupLimit()
+	if limit != TxLookupUnlimited && blk.Header.Height >= limit {
+		cutoff := blk.Header.Height - limit
+		evicted := 0
+		for evicted < len(c.txIndexQueue) && c.txIndexQueue[evicted].height <= cutoff {
+			for _, id := range c.txIndexQueue[evicted].ids {
+				delete(c.txIndex, id)
+			}
+			evicted++
+		}
+		if evicted > 0 {
+			c.txIndexQueue = c.txIndexQueue[evicted:]
+		}
+	}
+}
+
+func (c *Chain) recordTouchedForHeight(height uint64) {
+	ledTouched := c.ledger.DrainTouched()
+	total := len(ledTouched) + len(c.blockTouchedExtra)
+	var addrs []ncrypto.Address
+	if total > 0 {
+		addrs = make([]ncrypto.Address, 0, total)
+		addrs = append(addrs, ledTouched...)
+		addrs = append(addrs, c.blockTouchedExtra...)
+		c.blockTouchedExtra = c.blockTouchedExtra[:0]
+	}
+	c.storeTouchedHeight(height, addrs)
+}
+
+func (c *Chain) storeTouchedHeight(height uint64, addrs []ncrypto.Address) {
+	if c.touchedByHeight == nil {
+		c.touchedByHeight = make(map[uint64][]ncrypto.Address)
+	}
+	c.touchedByHeight[height] = addrs
+	if height > maxTouchedHistory {
+		cutoff := height - maxTouchedHistory
+		for _, h := range ncrypto.SortedKeys(c.touchedByHeight) {
+			if h <= cutoff {
+				delete(c.touchedByHeight, h)
+			}
+		}
+	}
+}
+
+// TouchedAccountsAt returns the non-consensus list of accounts whose balance,
+// locked bond, nonce, or validator stake changed during block height. Returns
+// ok=false if height has been pruned from the recent touched-account window.
+func (c *Chain) TouchedAccountsAt(height uint64) ([]ncrypto.Address, bool) {
+	if c.touchedByHeight == nil {
+		return nil, false
+	}
+	addrs, ok := c.touchedByHeight[height]
+	if !ok {
+		return nil, false
+	}
+	return append([]ncrypto.Address(nil), addrs...), true
 }
 
 // BalancesSnapshot returns a deep copy of all non-zero liquid account balances.
@@ -160,10 +266,30 @@ func (c *Chain) LockedBondsSnapshot() map[ncrypto.Address]uint64 {
 
 // NoncesSnapshot returns a deep copy of all non-zero account nonces.
 func (c *Chain) NoncesSnapshot() map[ncrypto.Address]uint64 {
-	out := make(map[ncrypto.Address]uint64, len(c.nonces))
-	for _, a := range ncrypto.SortedAddressKeys(c.nonces) {
-		if v := c.nonces[a]; v > 0 {
-			out[a] = v
+	out := make(map[ncrypto.Address]uint64, c.nonces.Len())
+	c.nonces.ForEachSorted(func(a [32]byte, v uint64) bool {
+		if v > 0 {
+			out[ncrypto.Address(a)] = v
+		}
+		return true
+	})
+	return out
+}
+
+// MempoolSummary returns lightweight metadata for all pending and queued mempool
+// transactions without deep-cloning `.noe` brain weights or signatures.
+func (c *Chain) MempoolSummary() []MempoolTxSummary {
+	if c.mp == nil {
+		return nil
+	}
+	raw := c.mp.snapshotTxs()
+	out := make([]MempoolTxSummary, len(raw))
+	for i, tx := range raw {
+		out[i] = MempoolTxSummary{
+			ID:     tx.ID(),
+			Type:   tx.Type,
+			Sender: tx.Sender,
+			Nonce:  tx.Nonce,
 		}
 	}
 	return out

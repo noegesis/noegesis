@@ -659,8 +659,16 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		if cnt > DefaultMaxSeenBlocks {
 			from = uint64(cnt - DefaultMaxSeenBlocks)
 		}
-		for _, b := range chain.BlockRange(from, uint64(cnt-1), DefaultMaxSeenBlocks) {
-			seen.Add(b.Hash())
+		end := uint64(cnt - 1)
+		for cur := from; cur <= end; {
+			batch := chain.BlockRange(cur, end)
+			if len(batch) == 0 {
+				break
+			}
+			for _, b := range batch {
+				seen.Add(b.Hash())
+			}
+			cur = batch[len(batch)-1].Header.Height + 1
 		}
 	}
 	return &PeerNode{
@@ -1762,7 +1770,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				if maxEnd := startH + MaxBlocksPerResponse; endH > maxEnd {
 					endH = maxEnd
 				}
-				missedBlocks = p.Chain.BlockRange(startH+1, endH, MaxBlocksPerResponse)
+				missedBlocks = p.Chain.BlockRange(startH+1, endH)
 			}
 			p.chainMu.RUnlock()
 			for _, blk := range missedBlocks {
@@ -1797,7 +1805,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
 				endH = maxEnd
 			}
-			toSend := p.Chain.BlockRange(req.FromHeight, endH, MaxBlocksPerResponse)
+			toSend := p.Chain.BlockRange(req.FromHeight, endH)
 			p.chainMu.RUnlock()
 
 			epochSet := make(map[uint64]struct{})

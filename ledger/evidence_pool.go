@@ -437,6 +437,7 @@ func (c *Chain) applyEvidence(ev *EquivocationEvidence, proposerAddr ncrypto.Add
 	}
 	delete(c.validatorStakes, offender)
 	delete(c.validatorPubKeys, offender)
+	c.blockTouchedExtra = append(c.blockTouchedExtra, offender)
 	remainingQueue := c.unbondingQueue[:0]
 	for _, u := range c.unbondingQueue {
 		if u.Validator != offender {
