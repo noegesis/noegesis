@@ -79,8 +79,8 @@ for the required PR checklist.
   **prohibited**; in an extraordinary security emergency, the architect must record
   explicit written approval in the PR description and status-table evidence column, and
   the spec must be brought into sync in the immediately following PR.
-- **Adversarial tests required.** Changes to `ledger/`, `protocol/`, `evalvm/`, or
-  `p2p/bft_*` need at least one test written from the attacker's side (a malicious
+- **Adversarial tests required.** Changes to `ledger/`, `protocol/`, `evalvm/`, `crypto/`,
+  `storage/`, or `p2p/bft_*` need at least one test written from the attacker's side (a malicious
   proposer, miner, or challenger), not only happy-path tests.
 - **Keep the build green.** `go vet ./...` and `go test -race ./...` must pass. The project
   keeps zero external Go dependencies (no `go.sum`).
