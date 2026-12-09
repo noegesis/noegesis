@@ -26,8 +26,8 @@ const (
 	DomainRevealTx   = "noegesis/v0/reveal-tx"
 	DomainChallenge  = "noegesis/v0/challenge-tx"
 	DomainMerkleLeaf = "noegesis/v0/merkle-leaf"
-	DomainMerkleNode = "noegesis/v0/merkle-node"
-	DomainMerkleNull = "noegesis/v0/merkle-empty"
+	DomainMerkleNode  = "noegesis/v0/merkle-node"
+	DomainMerkleEmpty = "noegesis/v0/merkle-empty"
 
 	// ML-DSA signature context strings (FIPS 204 ctx, <= 255 bytes).
 	ContextCommit    = "noegesis/v0/sig/commit"

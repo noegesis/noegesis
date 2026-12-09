@@ -30,13 +30,13 @@ func HashMerkleNode(left, right Hash) Hash {
 
 // ComputeMerkleRoot computes the canonical binary SHA-256 Merkle root over leaf
 // digests with RFC 6962-style leaf/node domain separation and odd-node promotion:
-//   - Empty slice yields DomainHash(DomainMerkleNull).
+//   - Empty slice yields DomainHash(DomainMerkleEmpty).
 //   - Every leaf is hashed via HashMerkleLeaf before pairing.
 //   - Odd trailing nodes on any level are promoted directly to the next level
 //     without self-duplication, eliminating CVE-2012-2459 trailing-leaf malleability.
 func ComputeMerkleRoot(leaves []Hash) Hash {
 	if len(leaves) == 0 {
-		return DomainHash(DomainMerkleNull)
+		return DomainHash(DomainMerkleEmpty)
 	}
 	level := make([]Hash, len(leaves))
 	for i, leaf := range leaves {
