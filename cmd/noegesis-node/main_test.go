@@ -15,6 +15,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/node"
+	"github.com/noegesis/noegesis/p2p"
 )
 
 func TestNodeCLIConventionsAndHelp(t *testing.T) {
@@ -287,5 +288,69 @@ func TestP1_9_HTTPServerConfiguresTimeouts(t *testing.T) {
 	}
 	if len(respBytes) > 0 && !strings.Contains(string(respBytes), "400 Bad Request") && !strings.Contains(string(respBytes), "408 Request Timeout") {
 		t.Fatalf("unexpected response to Slowloris body stall: %q", string(respBytes))
+	}
+}
+
+// TestP1_6_MinPeerFloorEnforcedAtWireV9 verifies Round-7 Architect P1 #6:
+// -min-peer < 9 MUST be rejected in sign-release, node startup config, and
+// p2p.Peer.SetProtocolIdentity (hard Wire v9 floor).
+func TestP1_6_MinPeerFloorEnforcedAtWireV9(t *testing.T) {
+	dir := t.TempDir()
+	seed := ncrypto.DomainHash("p1-6-min-peer-seed", []byte("release-signer"))
+	acc, err := ncrypto.NewP2MRAccount(seed, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletJSON, _ := json.Marshal(map[string]any{
+		"version":          1,
+		"master_seed_hex":  hex.EncodeToString(seed[:]),
+		"hash_tree_height": 4,
+		"mldsa_address":    acc.LatticeKey.Address.String(),
+	})
+	dummyBin := filepath.Join(dir, "dummy-bin")
+	if err := os.WriteFile(dummyBin, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("payload"))
+	sumsPath := filepath.Join(dir, "SHA256SUMS.txt")
+	if err := os.WriteFile(sumsPath, []byte(hex.EncodeToString(sum[:])+"  dummy-bin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. sign-release -min-peer 8 MUST fail.
+	var out, errBuf bytes.Buffer
+	code := runCLI([]string{
+		"sign-release",
+		"-key", "-",
+		"-version", "0.9.1",
+		"-min-peer", "8",
+		"-sha256sums", sumsPath,
+	}, bytes.NewReader(walletJSON), &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "must be >= 9") {
+		t.Fatalf("expected sign-release -min-peer 8 to fail with >= 9 error, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 2. node.NewDevnetNodeWithConfig with MinPeerVersion=8 MUST fail.
+	if _, err := node.NewDevnetNodeWithConfig(node.Config{
+		Network:        node.NetworkDevnet,
+		MinPeerVersion: 8,
+		P2PAddr:        "127.0.0.1:0",
+	}); err == nil || !strings.Contains(err.Error(), "must be >= 9") {
+		t.Fatalf("expected NewDevnetNodeWithConfig(MinPeerVersion=8) to fail, got err=%v", err)
+	}
+
+	// 3. p2p.PeerNode.SetProtocolIdentity refuses lowering MinPeerVersion below 9.
+	if p2p.DefaultMinPeerVersion != 9 {
+		t.Fatalf("DefaultMinPeerVersion = %d, want 9", p2p.DefaultMinPeerVersion)
+	}
+	dn, err := node.NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+	peer := p2p.NewPeerNode("test-peer", dn.Chain)
+	peer.SetProtocolIdentity("noegesis-devnet-0", p2p.CurrentProtocolVersion, 8, "test/0.9.1")
+	if peer.MinPeerVersion < p2p.DefaultMinPeerVersion {
+		t.Fatalf("SetProtocolIdentity lowered MinPeerVersion to %d (< %d)", peer.MinPeerVersion, p2p.DefaultMinPeerVersion)
 	}
 }

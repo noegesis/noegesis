@@ -59,10 +59,10 @@ type merkleProofJSON struct {
 }
 
 type valSetChainStepJSON struct {
-	Height     uint64                   `json:"height"`
-	HeaderHex  string                   `json:"header_hex"`
-	QC         *qcJSON                  `json:"qc"`
-	Validators []node.ValidatorPubEntry `json:"validators"`
+	Height     uint64                    `json:"height"`
+	HeaderHex  string                    `json:"header_hex"`
+	QC         *qcJSON                   `json:"qc"`
+	Validators *[]node.ValidatorPubEntry `json:"validators,omitempty"`
 }
 
 type proofFile struct {
@@ -219,8 +219,8 @@ func verifyValidatorSetChainProof(
 	revealHeight uint64,
 	revealBlockHash ncrypto.Hash,
 ) (*ledger.ValidatorSet, error) {
-	if bootstrapVS == nil {
-		return nil, errors.New("missing trusted genesis validator committee for validator_set_chain_proof")
+	if bootstrapVS == nil || len(bootstrapVS.Validators) == 0 {
+		return nil, errors.New("missing or empty trusted genesis validator committee for validator_set_chain_proof")
 	}
 	if committeeMode != "static" && committeeMode != "dynamic" {
 		return nil, fmt.Errorf("invalid or missing committee_mode %q (expected \"static\" or \"dynamic\")", committeeMode)
@@ -234,6 +234,8 @@ func verifyValidatorSetChainProof(
 
 	bootstrapHash := bootstrapVS.Hash()
 	expectedVHash := bootstrapHash
+	curVS := bootstrapVS.Clone()
+	curVHash := bootstrapHash
 	prevHash := genesisHash
 	var lastVS *ledger.ValidatorSet
 	commitAnchored := !hasCommit
@@ -254,14 +256,27 @@ func verifyValidatorSetChainProof(
 		if stepHdr.PrevHash != prevHash {
 			return nil, fmt.Errorf("validator_set_chain_proof[%d] prev_hash %s != parent %s", i, stepHdr.PrevHash.Short(), prevHash.Short())
 		}
-		if len(step.Validators) == 0 {
-			return nil, fmt.Errorf("validator_set_chain_proof[%d] missing full validator set V_%d", i, wantHeight)
+		var stepVS *ledger.ValidatorSet
+		var stepVHash ncrypto.Hash
+		if step.Validators == nil {
+			// Round-7 P1 #6: omitted Validators reuses the previous step's V_{h-1}
+			// (O(#changes * |V|) proof size); verified below against expectedVHash.
+			stepVS = curVS
+			stepVHash = curVHash
+		} else {
+			if len(*step.Validators) == 0 {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] empty validator set V_%d is forbidden", i, wantHeight)
+			}
+			parsedStepVS, err := node.ParseBFTCommittee(*step.Validators)
+			if err != nil {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] invalid validator set V_%d: %w", i, wantHeight, err)
+			}
+			if parsedStepVS == nil || len(parsedStepVS.Validators) == 0 {
+				return nil, fmt.Errorf("validator_set_chain_proof[%d] empty validator set V_%d is forbidden", i, wantHeight)
+			}
+			stepVS = parsedStepVS
+			stepVHash = stepVS.Hash()
 		}
-		stepVS, err := node.ParseBFTCommittee(step.Validators)
-		if err != nil {
-			return nil, fmt.Errorf("validator_set_chain_proof[%d] invalid validator set V_%d: %w", i, wantHeight, err)
-		}
-		stepVHash := stepVS.Hash()
 		if committeeMode == "static" {
 			if stepVHash != bootstrapHash {
 				return nil, fmt.Errorf("validator_set_chain_proof[%d] static committee mode forbids validator set change (%s != genesis %s)", i, stepVHash.Short(), bootstrapHash.Short())
@@ -299,6 +314,8 @@ func verifyValidatorSetChainProof(
 		}
 
 		prevHash = stepHash
+		curVS = stepVS
+		curVHash = stepVHash
 		expectedVHash = stepHdr.NextValidatorsHash
 		lastVS = stepVS
 	}
@@ -328,6 +345,8 @@ func reorderFlagsFirst(args []string) []string {
 		"--proof":               true,
 		"-genesis-file":         true,
 		"--genesis-file":        true,
+		"-genesis-hash":         true,
+		"--genesis-hash":        true,
 		"-bft-committee":        true,
 		"--bft-committee":       true,
 		"-bft-committee-seeds":  true,
@@ -360,7 +379,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	proofFlag := fs.String("proof", "", "Path to noegesis_proof.json (can also be passed as positional arg)")
 	genesisFile := fs.String("genesis-file", "", "Trusted genesis.json path (verifies GenesisHash and embedded BFT committee)")
-	committeeFile := fs.String("bft-committee", "", "Trusted public-key-only bft-committee.json (devnet or external committee)")
+	genesisHashFlag := fs.String("genesis-hash", "", "Trusted 64-hex GenesisHash (required alongside -bft-committee if -genesis-file is omitted)")
+	committeeFile := fs.String("bft-committee", "", "Trusted public-key-only bft-committee.json (requires -genesis-file or -genesis-hash)")
 	committeeSeedsCSV := fs.String("bft-committee-seeds", "", "Local devnet/demo committee seed labels (comma-separated; NEVER use for production trust)")
 	brainPath := fs.String("brain", "", "Optional model.noe path (auto-detected next to noegesis_proof.json if present)")
 	allowNoQC := fs.Bool("allow-no-qc", false, "Allow verifying non-BFT exports where finalized_qc is null (header/txs only)")
@@ -439,6 +459,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "VERIFY FAILED: header BaselineWeightRoot %s != proof weight_root %s\n", hdr.BaselineWeightRoot.Hex(), weightRoot.Hex())
 		return 1
 	}
+	if pf.Epoch > 0 && hdr.Height > 0 && hdr.Epoch < pf.Epoch {
+		fmt.Fprintf(stderr, "VERIFY FAILED: finalized header epoch %d < proof epoch %d\n", hdr.Epoch, pf.Epoch)
+		return 1
+	}
 
 	report := verifyReport{
 		ProofPath:       proofPath,
@@ -515,6 +539,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "VERIFY FAILED: commit tx missing commitment payload\n")
 			return 1
 		}
+		if tx.Commitment.Epoch != pf.Epoch {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit tx epoch %d != proof epoch %d\n", tx.Commitment.Epoch, pf.Epoch)
+			return 1
+		}
 		commitTx = tx
 		report.CommitTxVerified = true
 
@@ -529,6 +557,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if pf.CommitBlockHeight == 0 || commitHdr.Height != pf.CommitBlockHeight {
 			fmt.Fprintf(stderr, "VERIFY FAILED: commit block header height %d != commit_block_height %d\n", commitHdr.Height, pf.CommitBlockHeight)
+			return 1
+		}
+		if commitHdr.Epoch != pf.Epoch {
+			fmt.Fprintf(stderr, "VERIFY FAILED: commit block header epoch %d != proof epoch %d\n", commitHdr.Epoch, pf.Epoch)
 			return 1
 		}
 		wantCommitBlkHash, err := parseHashHex(pf.CommitBlockHash, "commit_block_hash")
@@ -576,6 +608,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "VERIFY FAILED: reveal tx missing brain payload\n")
 			return 1
 		}
+		if tx.Reveal.Epoch != pf.Epoch {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal tx epoch %d != proof epoch %d\n", tx.Reveal.Epoch, pf.Epoch)
+			return 1
+		}
 		if tx.Reveal.Brain.ArchHash() != archHash || tx.Reveal.Brain.WeightRoot() != weightRoot {
 			fmt.Fprintf(stderr, "VERIFY FAILED: reveal tx brain hashes != finalized header baseline\n")
 			return 1
@@ -594,6 +630,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if pf.RevealBlockHeight == 0 || revealHdr.Height != pf.RevealBlockHeight {
 			fmt.Fprintf(stderr, "VERIFY FAILED: reveal block header height %d != reveal_block_height %d\n", revealHdr.Height, pf.RevealBlockHeight)
+			return 1
+		}
+		if revealHdr.Epoch != pf.Epoch {
+			fmt.Fprintf(stderr, "VERIFY FAILED: reveal block header epoch %d != proof epoch %d\n", revealHdr.Epoch, pf.Epoch)
 			return 1
 		}
 		wantRevealBlkHash, err := parseHashHex(pf.RevealBlockHash, "reveal_block_hash")
@@ -645,7 +685,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// 4. Load trusted genesis & validator committee. If BOTH -genesis-file (with
 	//    GenesisCommittee) AND -bft-committee / -bft-committee-seeds are supplied,
 	//    any disagreement MUST error immediately (never silently override, P1 #6).
+	//    Per Round-7 P1 #6, supplying -bft-committee WITHOUT -genesis-file or
+	//    -genesis-hash is unconditionally rejected so GenesisHash is always anchored.
+	if strings.TrimSpace(*committeeFile) != "" &&
+		strings.TrimSpace(*genesisFile) == "" &&
+		strings.TrimSpace(*genesisHashFlag) == "" {
+		fmt.Fprintln(stderr, "VERIFY FAILED: -bft-committee requires -genesis-file or -genesis-hash to anchor GenesisHash (SPEC-003 §5.3)")
+		return 1
+	}
 	var vs *ledger.ValidatorSet
+	if strings.TrimSpace(*genesisHashFlag) != "" {
+		pinnedGen, err := parseHashHex(*genesisHashFlag, "-genesis-hash")
+		if err != nil {
+			fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
+			return 1
+		}
+		if pinnedGen != genesisHash {
+			fmt.Fprintf(stderr, "VERIFY FAILED: proof genesis_hash %s != -genesis-hash %s\n", genesisHash.Hex(), pinnedGen.Hex())
+			return 1
+		}
+		report.GenesisVerified = true
+	}
 	if strings.TrimSpace(*genesisFile) != "" {
 		spec, err := node.LoadGenesisFile(strings.TrimSpace(*genesisFile))
 		if err != nil {
@@ -663,6 +723,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "VERIFY FAILED: parse genesis committee: %v\n", err)
 				return 1
 			}
+			if parsedVS == nil || len(parsedVS.Validators) == 0 {
+				fmt.Fprintf(stderr, "VERIFY FAILED: genesis.json contains empty genesis committee\n")
+				return 1
+			}
 			vs = parsedVS
 			report.CommitteeSource = "genesis_file"
 		}
@@ -671,6 +735,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		parsedVS, err := node.LoadBFTCommitteeFile(strings.TrimSpace(*committeeFile))
 		if err != nil {
 			fmt.Fprintf(stderr, "VERIFY FAILED: load bft-committee: %v\n", err)
+			return 1
+		}
+		if parsedVS == nil || len(parsedVS.Validators) == 0 {
+			fmt.Fprintf(stderr, "VERIFY FAILED: -bft-committee file contains empty validator set\n")
 			return 1
 		}
 		if vs != nil && parsedVS.Hash() != vs.Hash() {
@@ -689,9 +757,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 				seeds = append(seeds, s)
 			}
 		}
+		if len(seeds) == 0 {
+			fmt.Fprintf(stderr, "VERIFY FAILED: -bft-committee-seeds must contain at least one seed label\n")
+			return 1
+		}
 		parsedVS, err := node.BuildBFTCommitteeFromSeeds(seeds, 100*protocol.NoetsPerNOE)
 		if err != nil {
 			fmt.Fprintf(stderr, "VERIFY FAILED: derive committee from seeds: %v\n", err)
+			return 1
+		}
+		if parsedVS == nil || len(parsedVS.Validators) == 0 {
+			fmt.Fprintf(stderr, "VERIFY FAILED: derived committee from seeds is empty\n")
 			return 1
 		}
 		if vs != nil && parsedVS.Hash() != vs.Hash() {

@@ -641,8 +641,10 @@ func (p *PeerNode) SetProtocolIdentity(networkID string, protoVer, minPeerVer ui
 	if protoVer > 0 {
 		p.ProtocolVersion = protoVer
 	}
-	if minPeerVer > 0 {
+	if minPeerVer >= DefaultMinPeerVersion {
 		p.MinPeerVersion = minPeerVer
+	} else if p.MinPeerVersion < DefaultMinPeerVersion {
+		p.MinPeerVersion = DefaultMinPeerVersion
 	}
 	if clientVer != "" {
 		p.ClientVersion = clientVer

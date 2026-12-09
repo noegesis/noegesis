@@ -325,66 +325,50 @@ func (b *Brain) OpenRows(tensorIdx, rowStart, rowCount uint32) (*RowOpening, err
 }
 
 func reconstructMerkleRoot(leaf ncrypto.Hash, proof *ncrypto.MerkleProof, expectedIndex uint64, numLeaves uint64) (ncrypto.Hash, error) {
-	if proof == nil || len(proof.Siblings) != len(proof.IsRight) {
-		return ncrypto.Hash{}, fmt.Errorf("%w: malformed merkle proof", ErrInvalidRowOpening)
+	if proof == nil || numLeaves == 0 || expectedIndex >= numLeaves {
+		return ncrypto.Hash{}, fmt.Errorf("%w: invalid merkle proof or leaf count (%d/%d)", ErrInvalidRowOpening, expectedIndex, numLeaves)
 	}
 	if proof.Index < 0 || uint64(proof.Index) != expectedIndex {
 		return ncrypto.Hash{}, fmt.Errorf("%w: proof index %d != expected %d", ErrInvalidRowOpening, proof.Index, expectedIndex)
 	}
+	if len(proof.IsRight) != 0 && len(proof.IsRight) != len(proof.Siblings) {
+		return ncrypto.Hash{}, fmt.Errorf("%w: malformed merkle proof", ErrInvalidRowOpening)
+	}
+	// RFC 6962 §2.1.1 audit path walk (matching crypto.VerifyMerkleProofAt):
+	// strictly bounded by verifier-committed numLeaves (zero numLeaves==0 fallback,
+	// Round-7 P1 #6).
+	fn := expectedIndex
+	sn := numLeaves - 1
 	cur := ncrypto.HashMerkleLeaf(leaf)
-	idx := expectedIndex
-	if numLeaves > 0 {
-		if expectedIndex >= numLeaves {
-			return ncrypto.Hash{}, fmt.Errorf("%w: proof index %d >= numLeaves %d", ErrInvalidRowOpening, expectedIndex, numLeaves)
-		}
-		n := numLeaves
-		step := 0
-		for n > 1 {
-			if (idx&1) == 0 && idx+1 == n {
-				// Odd trailing node promoted without a sibling.
-			} else {
-				if step >= len(proof.Siblings) {
-					return ncrypto.Hash{}, fmt.Errorf("%w: proof truncated at step %d", ErrInvalidRowOpening, step)
-				}
-				wantRight := (idx & 1) == 0
-				if proof.IsRight[step] != wantRight {
-					return ncrypto.Hash{}, fmt.Errorf("%w: proof direction mismatch at step %d", ErrInvalidRowOpening, step)
-				}
-				if proof.IsRight[step] {
-					cur = ncrypto.HashMerkleNode(cur, proof.Siblings[step])
-				} else {
-					cur = ncrypto.HashMerkleNode(proof.Siblings[step], cur)
-				}
-				step++
+	step := 0
+	for sn > 0 {
+		if (fn & 1) == 1 {
+			if step >= len(proof.Siblings) {
+				return ncrypto.Hash{}, fmt.Errorf("%w: proof truncated at step %d", ErrInvalidRowOpening, step)
 			}
-			n = (n + 1) / 2
-			idx >>= 1
+			if len(proof.IsRight) > 0 && proof.IsRight[step] {
+				return ncrypto.Hash{}, fmt.Errorf("%w: proof direction mismatch at step %d", ErrInvalidRowOpening, step)
+			}
+			cur = ncrypto.HashMerkleNode(proof.Siblings[step], cur)
+			step++
+		} else if fn < sn {
+			if step >= len(proof.Siblings) {
+				return ncrypto.Hash{}, fmt.Errorf("%w: proof truncated at step %d", ErrInvalidRowOpening, step)
+			}
+			if len(proof.IsRight) > 0 && !proof.IsRight[step] {
+				return ncrypto.Hash{}, fmt.Errorf("%w: proof direction mismatch at step %d", ErrInvalidRowOpening, step)
+			}
+			cur = ncrypto.HashMerkleNode(cur, proof.Siblings[step])
+			step++
 		}
-		if step != len(proof.Siblings) {
-			return ncrypto.Hash{}, fmt.Errorf("%w: proof length %d != expected %d", ErrInvalidRowOpening, len(proof.Siblings), step)
-		}
-		return cur, nil
+		fn >>= 1
+		sn >>= 1
 	}
-
-	// Unbounded leaf-count verification under odd-node promotion: any skipped
-	// promoted level shifts a trailing 0-bit out of idx before a left-sibling step.
-	for i := range proof.Siblings {
-		for !proof.IsRight[i] && (idx&1) == 0 && idx > 0 {
-			idx >>= 1
-		}
-		wantRight := (idx & 1) == 0
-		if proof.IsRight[i] != wantRight {
-			return ncrypto.Hash{}, fmt.Errorf("%w: proof direction mismatch at level %d", ErrInvalidRowOpening, i)
-		}
-		if proof.IsRight[i] {
-			cur = ncrypto.HashMerkleNode(cur, proof.Siblings[i])
-		} else {
-			cur = ncrypto.HashMerkleNode(proof.Siblings[i], cur)
-		}
-		idx >>= 1
+	if step != len(proof.Siblings) {
+		return ncrypto.Hash{}, fmt.Errorf("%w: proof length %d != expected %d", ErrInvalidRowOpening, len(proof.Siblings), step)
 	}
-	if idx != 0 {
-		return ncrypto.Hash{}, fmt.Errorf("%w: proof too short for index %d", ErrInvalidRowOpening, expectedIndex)
+	if !ncrypto.VerifyMerkleProofAt(cur, leaf, int(expectedIndex), int(numLeaves), proof) {
+		return ncrypto.Hash{}, fmt.Errorf("%w: RFC 6962 audit path verification failed", ErrInvalidRowOpening)
 	}
 	return cur, nil
 }
@@ -410,13 +394,18 @@ func expectedChunkLen(byteLen, chunkIdx, numChunks uint64) uint64 {
 	return byteLen - chunkIdx*WeightChunkBytes
 }
 
-// VerifyChunkOpening verifies a single 4 KiB chunk opening against weightRootV2.
+// VerifyChunkOpening verifies a single 4 KiB chunk opening against weightRootV2
+// using verifier-committed numTensors via RFC 6962 crypto.VerifyMerkleProofAt (Round-7 P1 #6).
 func VerifyChunkOpening(
 	weightRootV2 ncrypto.Hash,
+	numTensors uint32,
 	fields TensorLeafFields,
 	chunk ChunkOpening,
 	tensorProof *ncrypto.MerkleProof,
 ) error {
+	if numTensors == 0 || fields.Index >= numTensors {
+		return fmt.Errorf("%w: tensor index %d out of committed numTensors %d", ErrInvalidRowOpening, fields.Index, numTensors)
+	}
 	if err := validateTensorFields(fields); err != nil {
 		return err
 	}
@@ -434,26 +423,27 @@ func VerifyChunkOpening(
 		return err
 	}
 	tensorLeaf := ComputeTensorLeaf(fields, chunkRoot)
-	root, err := reconstructMerkleRoot(tensorLeaf, tensorProof, uint64(fields.Index), 0)
-	if err != nil {
-		return err
-	}
-	if root != weightRootV2 {
-		return fmt.Errorf("%w: WeightRootV2 mismatch", ErrInvalidRowOpening)
+	if !ncrypto.VerifyMerkleProofAt(weightRootV2, tensorLeaf, int(fields.Index), int(numTensors), tensorProof) {
+		return fmt.Errorf("%w: WeightRootV2 RFC 6962 audit path mismatch", ErrInvalidRowOpening)
 	}
 	return nil
 }
 
 // VerifyRowOpening cryptographically verifies that chunks and proofs open rows
-// [rowStart, rowStart+rowCount) of the tensor described by fields under weightRootV2,
+// [rowStart, rowStart+rowCount) of the tensor described by fields under weightRootV2
+// (with verifier-committed numTensors via RFC 6962 crypto.VerifyMerkleProofAt),
 // returning the decoded row-major int32 values on success.
 func VerifyRowOpening(
 	weightRootV2 ncrypto.Hash,
+	numTensors uint32,
 	fields TensorLeafFields,
 	rowStart, rowCount uint32,
 	chunks []ChunkOpening,
 	tensorProof *ncrypto.MerkleProof,
 ) ([]int32, error) {
+	if numTensors == 0 || fields.Index >= numTensors {
+		return nil, fmt.Errorf("%w: tensor index %d out of committed numTensors %d", ErrInvalidRowOpening, fields.Index, numTensors)
+	}
 	if err := validateTensorFields(fields); err != nil {
 		return nil, err
 	}
@@ -495,12 +485,8 @@ func VerifyRowOpening(
 	}
 
 	tensorLeaf := ComputeTensorLeaf(fields, chunkRoot)
-	derivedWeightRoot, err := reconstructMerkleRoot(tensorLeaf, tensorProof, uint64(fields.Index), 0)
-	if err != nil {
-		return nil, err
-	}
-	if derivedWeightRoot != weightRootV2 {
-		return nil, fmt.Errorf("%w: derived WeightRootV2 %s != committed %s", ErrInvalidRowOpening, derivedWeightRoot.Short(), weightRootV2.Short())
+	if !ncrypto.VerifyMerkleProofAt(weightRootV2, tensorLeaf, int(fields.Index), int(numTensors), tensorProof) {
+		return nil, fmt.Errorf("%w: WeightRootV2 RFC 6962 audit path mismatch (committed %s)", ErrInvalidRowOpening, weightRootV2.Short())
 	}
 
 	// Stitch exact verified byte range [startByte, endByte) and decode LE int32 words.

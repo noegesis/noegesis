@@ -29,6 +29,12 @@ func mustProposerForRound(t *testing.T, vs *ledger.ValidatorSet, h uint64, r uin
 	return v
 }
 
+func valEntriesPtr(entries []node.ValidatorPubEntry) *[]node.ValidatorPubEntry {
+	cp := make([]node.ValidatorPubEntry, len(entries))
+	copy(cp, entries)
+	return &cp
+}
+
 func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 	dir := t.TempDir()
 
@@ -196,7 +202,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 			Height:     h,
 			HeaderHex:  hex.EncodeToString(bh.Encode()),
 			QC:         stepQC,
-			Validators: spec.GenesisCommittee,
+			Validators: valEntriesPtr(spec.GenesisCommittee),
 		})
 		switch h {
 		case 2:
@@ -527,7 +533,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 			Height:     bs.height,
 			HeaderHex:  hex.EncodeToString(hdr.Encode()),
 			QC:         signQC(hdr, bs.signers),
-			Validators: vsToEntries(curVS),
+			Validators: valEntriesPtr(vsToEntries(curVS)),
 		}
 		if bs.hasStake {
 			stakedVal3 = true
@@ -628,7 +634,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 
 	// Adversarial 2: Tamper V_4 (supply stale V_0 instead of committed NextValidatorsHash V_4) -> MUST FAIL.
 	noStakeSteps := append([]valSetChainStepJSON(nil), steps...)
-	noStakeSteps[3].Validators = vsToEntries(bootstrapVS)
+	noStakeSteps[3].Validators = valEntriesPtr(vsToEntries(bootstrapVS))
 	noStakePF := pf
 	noStakePF.ValidatorSetChainProof = noStakeSteps
 	out.Reset()
@@ -852,7 +858,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 			Height:     h,
 			HeaderHex:  hex.EncodeToString(hdr.Encode()),
 			QC:         signQC(hdr, signers),
-			Validators: vsToEntries(curVS),
+			Validators: valEntriesPtr(vsToEntries(curVS)),
 		})
 		curVS = nextVS
 		nextVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
@@ -929,7 +935,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	// exact NextValidatorsHash mismatch (not accidental proposer-schedule mismatch!).
 	staleV4Steps := make([]valSetChainStepJSON, len(steps))
 	copy(staleV4Steps, steps)
-	staleV4Steps[3].Validators = vsToEntries(withVal3VS)
+	staleV4Steps[3].Validators = valEntriesPtr(vsToEntries(withVal3VS))
 	staleV4 := basePF
 	staleV4.ValidatorSetChainProof = staleV4Steps
 	out.Reset()
@@ -945,9 +951,9 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	// or inflates val3's voting power in V_3 -> MUST BE REJECTED with exact duplicate/hash error!
 	dupValSteps := make([]valSetChainStepJSON, len(steps))
 	copy(dupValSteps, steps)
-	dupEntries := append([]node.ValidatorPubEntry(nil), steps[2].Validators...)
-	dupEntries = append(dupEntries, steps[2].Validators[0])
-	dupValSteps[2].Validators = dupEntries
+	dupEntries := append([]node.ValidatorPubEntry(nil), (*steps[2].Validators)...)
+	dupEntries = append(dupEntries, (*steps[2].Validators)[0])
+	dupValSteps[2].Validators = valEntriesPtr(dupEntries)
 	dupValPF := basePF
 	dupValPF.ValidatorSetChainProof = dupValSteps
 	out.Reset()
@@ -960,9 +966,9 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	}
 	inflatedSteps := make([]valSetChainStepJSON, len(steps))
 	copy(inflatedSteps, steps)
-	infEntries := append([]node.ValidatorPubEntry(nil), steps[2].Validators...)
+	infEntries := append([]node.ValidatorPubEntry(nil), (*steps[2].Validators)...)
 	infEntries[0].VotingPower *= 2
-	inflatedSteps[2].Validators = infEntries
+	inflatedSteps[2].Validators = valEntriesPtr(infEntries)
 	inflatedPF := basePF
 	inflatedPF.ValidatorSetChainProof = inflatedSteps
 	out.Reset()
@@ -1000,5 +1006,388 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	errBuf.Reset()
 	if code := run([]string{goodPath, "-genesis-file", genPath, "-bft-committee", sameCommPath, "-json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("matching -bft-committee + -genesis-file should pass, got code=%d stderr=%s", code, errBuf.String())
+	}
+}
+
+// TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding
+// verifies every Round-7 Architect P1 #6 hardening rule:
+//  1. Unchanged V_h heights may omit "validators" in validator_set_chain_proof
+//     and reuse the previous step's V_{h-1}, achieving O(#changes * |V|) proof size.
+//  2. Omitting "validators" at a height where V_h actually changed fails with
+//     NextValidatorsHash mismatch.
+//  3. Explicit empty "validators": [] (and empty -bft-committee file []) is
+//     unconditionally rejected.
+//  4. Passing -bft-committee without -genesis-file or -genesis-hash is rejected;
+//     passing -bft-committee + matching -genesis-hash passes; wrong -genesis-hash fails.
+//  5. Tampering pf.Epoch relative to commit/reveal tx or block header epoch is rejected.
+func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t *testing.T) {
+	dir := t.TempDir()
+
+	valKPs := make([]*ncrypto.KeyPair, 4)
+	for i := range valKPs {
+		var seed [32]byte
+		seed[0] = byte(60 + i)
+		kp, err := ncrypto.KeyPairFromSeed(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valKPs[i] = kp
+	}
+	genEntries := make([]node.ValidatorPubEntry, 3)
+	for i := 0; i < 3; i++ {
+		genEntries[i] = node.FormatValidatorPubEntry(valKPs[i], 100*protocol.NoetsPerNOE)
+	}
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950007:p1-6-round7", 1700000000, genEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genPath := filepath.Join(dir, "genesis.json")
+	genRaw, _ := json.MarshalIndent(spec, "", "  ")
+	if err := os.WriteFile(genPath, genRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	genHash, err := parseHashHex(spec.GenesisHash, "genesis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapVS, err := node.ParseBFTCommittee(spec.GenesisCommittee)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	commPath := filepath.Join(dir, "committee.json")
+	commRaw, _ := json.MarshalIndent(genEntries, "", "  ")
+	if err := os.WriteFile(commPath, commRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emptyCommPath := filepath.Join(dir, "empty-committee.json")
+	if err := os.WriteFile(emptyCommPath, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	brain := sim.NewGenesisUniformBrain()
+	brainRaw, err := miner.EncodeBrain(brain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model.noe"), brainRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	brainSum := sha256.Sum256(brainRaw)
+
+	var minerSeed [32]byte
+	minerSeed[0] = 88
+	minerKP, err := ncrypto.KeyPairFromSeed(minerSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := [ncrypto.NonceSize]byte{9, 8, 7, 6}
+	commitHash := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr:  minerKP.Address,
+		Tier:       1,
+		Epoch:      1,
+		ArchHash:   brain.ArchHash(),
+		WeightRoot: brain.WeightRoot(),
+		Nonce:      nonce,
+	})
+	sc, err := ncrypto.SignCommitment(minerKP, 1, 1, 100*protocol.NoetsPerNOE, commitHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitTx, err := ledger.NewCommitTx(minerKP, sc, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revSub, err := protocol.SignReveal(minerKP, 1, 1, brain, nonce, 5545177, 5545177, ncrypto.Hash{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revealTx, err := ledger.NewRevealTx(minerKP, revSub, 1000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodeTxB64 := func(tx *ledger.Tx) string {
+		raw, err := p2p.EncodeTx(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(raw)
+	}
+	mkProofJSON := func(txs []*ledger.Tx, idx int) *merkleProofJSON {
+		leaves := make([]ncrypto.Hash, len(txs))
+		for i, tx := range txs {
+			leaves[i] = tx.ID()
+		}
+		mp, err := ncrypto.BuildMerkleProof(leaves, idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sibs := make([]string, len(mp.Siblings))
+		for i, s := range mp.Siblings {
+			sibs[i] = s.Hex()
+		}
+		return &merkleProofJSON{
+			Index:     mp.Index,
+			LeafCount: mp.LeafCount,
+			Siblings:  sibs,
+			IsRight:   append([]bool(nil), mp.IsRight...),
+		}
+	}
+	signQC := func(hdr ledger.BlockHeader, signers []*ncrypto.KeyPair) *qcJSON {
+		votes := make([]qcVoteJSON, 0, len(signers))
+		for _, kp := range signers {
+			v, err := ledger.SignCommitVote(kp, genHash, hdr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			votes = append(votes, qcVoteJSON{
+				ValidatorAddr: v.ValidatorAddr.String(),
+				SignatureHex:  hex.EncodeToString(v.Signature),
+			})
+		}
+		return &qcJSON{
+			Height:    hdr.Height,
+			Round:     hdr.Round,
+			BlockHash: hdr.Hash().Hex(),
+			Votes:     votes,
+		}
+	}
+	vsToEntries := func(vs *ledger.ValidatorSet) []node.ValidatorPubEntry {
+		out := make([]node.ValidatorPubEntry, 0, len(vs.Validators))
+		for _, v := range vs.Validators {
+			out = append(out, node.ValidatorPubEntry{
+				Address:     v.Address.String(),
+				PubKeyHex:   hex.EncodeToString(v.PubKey),
+				VotingPower: v.VotingPower,
+			})
+		}
+		return out
+	}
+
+	mergedVals := append([]ledger.Validator(nil), bootstrapVS.Validators...)
+	mergedVals = append(mergedVals, ledger.Validator{
+		Address:     valKPs[3].Address,
+		PubKey:      append([]byte(nil), valKPs[3].PublicKey.Bytes()...),
+		VotingPower: 400 * protocol.NoetsPerNOE,
+	})
+	withVal3VS, err := ledger.NewValidatorSet(mergedVals)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 5-block chain where V changes ONLY once (at h=3: V_0 -> withVal3VS):
+	//   h=1: commitTx, V=V_0 (omitted -> nil)
+	//   h=2: empty,    V=V_0 (omitted -> nil)
+	//   h=3: empty,    V=withVal3VS (CHANGED -> supplied!)
+	//   h=4: revealTx, V=withVal3VS (unchanged -> omitted -> nil)
+	//   h=5: H_final,  V=withVal3VS (unchanged -> omitted -> nil)
+	curVS := bootstrapVS.Clone()
+	nextVS := bootstrapVS.CopyIncrementProposerPriority(1)
+	prevHash := genHash
+	prevEmittedHash := bootstrapVS.Hash()
+	var compactSteps []valSetChainStepJSON
+	var hdr1, hdr4, hdr5 ledger.BlockHeader
+
+	for h := uint64(1); h <= 5; h++ {
+		var txs []*ledger.Tx
+		signers := valKPs[:3]
+		eff := bootstrapVS
+		switch h {
+		case 1:
+			txs = []*ledger.Tx{commitTx}
+			eff = withVal3VS // activates at h+2 = 3
+		case 2:
+			eff = withVal3VS
+		case 3:
+			signers = []*ncrypto.KeyPair{valKPs[0], valKPs[3]}
+			eff = withVal3VS
+		case 4:
+			txs = []*ledger.Tx{revealTx}
+			signers = []*ncrypto.KeyPair{valKPs[0], valKPs[3]}
+			eff = withVal3VS
+		case 5:
+			signers = []*ncrypto.KeyPair{valKPs[0], valKPs[3]}
+			eff = withVal3VS
+		}
+		prop := mustProposerForRound(t, curVS, h, 0, prevHash)
+		hdr := ledger.BlockHeader{
+			Height:             h,
+			PrevHash:           prevHash,
+			Epoch:              1,
+			TimestampUnix:      1700000000 + int64(h*10),
+			TxRoot:             ledger.ComputeTxRoot(txs),
+			TxCount:            uint32(len(txs)),
+			EvidenceHash:       ledger.ComputeEvidenceRoot(nil),
+			ValidatorsHash:     curVS.Hash(),
+			NextValidatorsHash: nextVS.Hash(),
+			Proposer:           prop.Address,
+		}
+		if h == 5 {
+			hdr.BaselineArchHash = brain.ArchHash()
+			hdr.BaselineWeightRoot = brain.WeightRoot()
+		}
+		var stepVals *[]node.ValidatorPubEntry
+		if curVS.Hash() != prevEmittedHash {
+			stepVals = valEntriesPtr(vsToEntries(curVS))
+			prevEmittedHash = curVS.Hash()
+		}
+		compactSteps = append(compactSteps, valSetChainStepJSON{
+			Height:     h,
+			HeaderHex:  hex.EncodeToString(hdr.Encode()),
+			QC:         signQC(hdr, signers),
+			Validators: stepVals,
+		})
+		switch h {
+		case 1:
+			hdr1 = hdr
+		case 4:
+			hdr4 = hdr
+		case 5:
+			hdr5 = hdr
+		}
+		curVS = nextVS
+		nextVS = eff.WithPrioritiesFrom(curVS).CopyIncrementProposerPriority(1)
+		prevHash = hdr.Hash()
+	}
+
+	// Verify only 1 of 5 steps carries Validators (O(#changes * |V|)).
+	nonNilSteps := 0
+	for _, st := range compactSteps {
+		if st.Validators != nil {
+			nonNilSteps++
+		}
+	}
+	if nonNilSteps != 1 {
+		t.Fatalf("expected exactly 1 changed step with Validators, got %d", nonNilSteps)
+	}
+
+	pf := proofFile{
+		VerificationStatus:     "header_hash_verified_qc_unverified",
+		Network:                "testnet",
+		NetworkID:              spec.NetworkID,
+		GenesisHash:            spec.GenesisHash,
+		CommitteeMode:          "dynamic",
+		Height:                 5,
+		Epoch:                  1,
+		Generation:             1,
+		BrainName:              brain.Name,
+		ArchHash:               brain.ArchHash().Hex(),
+		WeightRoot:             brain.WeightRoot().Hex(),
+		ModelNOESHA256:         hex.EncodeToString(brainSum[:]),
+		CommitTxID:             commitTx.ID().Hex(),
+		CommitBlockHeight:      1,
+		CommitBlockHash:        hdr1.Hash().Hex(),
+		CommitBlockHeaderHex:   hex.EncodeToString(hdr1.Encode()),
+		CommitTxBase64:         encodeTxB64(commitTx),
+		CommitTxProof:          mkProofJSON([]*ledger.Tx{commitTx}, 0),
+		RevealTxID:             revealTx.ID().Hex(),
+		RevealBlockHeight:      4,
+		RevealBlockHash:        hdr4.Hash().Hex(),
+		RevealBlockHeaderHex:   hex.EncodeToString(hdr4.Encode()),
+		RevealTxBase64:         encodeTxB64(revealTx),
+		RevealTxProof:          mkProofJSON([]*ledger.Tx{revealTx}, 0),
+		FinalizedBlockHeight:   5,
+		FinalizedBlockHash:     hdr5.Hash().Hex(),
+		FinalizedHeaderHex:     hex.EncodeToString(hdr5.Encode()),
+		FinalizedQC:            compactSteps[4].QC,
+		ValidatorSetChainProof: compactSteps,
+	}
+	writePF := func(name string, p proofFile) string {
+		path := filepath.Join(dir, name)
+		raw, _ := json.MarshalIndent(p, "", "  ")
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	goodPath := writePF("compact_good.json", pf)
+
+	// 1. Compact proof with omitted unchanged V_h passes with -genesis-file.
+	var out, errBuf bytes.Buffer
+	if code := run([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("compact omitted-V_h proof failed: code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 2. Omitting Validators at h=3 where V_h actually changed MUST fail with NextValidatorsHash mismatch.
+	omitChangedSteps := append([]valSetChainStepJSON(nil), compactSteps...)
+	omitChangedSteps[2].Validators = nil
+	omitChangedPF := pf
+	omitChangedPF.ValidatorSetChainProof = omitChangedSteps
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("omit_changed.json", omitChangedPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("omitting V_h at a changed height MUST fail")
+	}
+	if !strings.Contains(errBuf.String(), "NextValidatorsHash") {
+		t.Fatalf("expected NextValidatorsHash mismatch error, got: %s", errBuf.String())
+	}
+
+	// 3. Explicit empty "validators": [] MUST be rejected.
+	emptySlice := []node.ValidatorPubEntry{}
+	emptyStepSteps := append([]valSetChainStepJSON(nil), compactSteps...)
+	emptyStepSteps[0].Validators = &emptySlice
+	emptyStepPF := pf
+	emptyStepPF.ValidatorSetChainProof = emptyStepSteps
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("empty_step_vals.json", emptyStepPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("explicit empty validators: [] MUST be rejected")
+	}
+	if !strings.Contains(errBuf.String(), "empty validator set") {
+		t.Fatalf("expected empty validator set error, got: %s", errBuf.String())
+	}
+
+	// 3b. Empty -bft-committee file [] MUST be rejected.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{goodPath, "-bft-committee", emptyCommPath, "-genesis-hash", spec.GenesisHash}, &out, &errBuf); code == 0 {
+		t.Fatalf("empty -bft-committee file MUST be rejected")
+	}
+
+	// 4a. -bft-committee alone (without -genesis-file or -genesis-hash) MUST be rejected.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{goodPath, "-bft-committee", commPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("-bft-committee without -genesis-file or -genesis-hash MUST be rejected")
+	}
+	if !strings.Contains(errBuf.String(), "-bft-committee requires -genesis-file or -genesis-hash") {
+		t.Fatalf("expected genesis anchor requirement error, got: %s", errBuf.String())
+	}
+
+	// 4b. -bft-committee + matching -genesis-hash MUST succeed!
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{goodPath, "-bft-committee", commPath, "-genesis-hash", spec.GenesisHash, "-json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("-bft-committee + matching -genesis-hash failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	var rep verifyReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK || !rep.GenesisVerified || !rep.QCVerified || !rep.ChainProofVerified {
+		t.Fatalf("expected full verification with -bft-committee + -genesis-hash, got %+v", rep)
+	}
+
+	// 4c. -bft-committee + mismatched -genesis-hash MUST fail!
+	wrongGenHash := ncrypto.DomainHash("wrong-genesis", []byte("evil")).Hex()
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{goodPath, "-bft-committee", commPath, "-genesis-hash", wrongGenHash}, &out, &errBuf); code == 0 {
+		t.Fatalf("-bft-committee + mismatched -genesis-hash MUST fail")
+	}
+	if !strings.Contains(errBuf.String(), "!= -genesis-hash") {
+		t.Fatalf("expected -genesis-hash mismatch error, got: %s", errBuf.String())
+	}
+
+	// 5. Tampered pf.Epoch (claimed Epoch=2 while commit tx & headers are Epoch=1) MUST fail!
+	wrongEpochPF := pf
+	wrongEpochPF.Epoch = 2
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{writePF("wrong_epoch.json", wrongEpochPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+		t.Fatalf("mismatched pf.Epoch MUST be rejected")
+	}
+	if !strings.Contains(errBuf.String(), "epoch") {
+		t.Fatalf("expected epoch mismatch error, got: %s", errBuf.String())
 	}
 }
