@@ -172,20 +172,30 @@ jobs:
         shell: bash
         run: go test -v -count=1 ./...
 
-      - name: Run deterministic block-by-block ledger StateRoot replay and export platform report
+      - name: Run deterministic block-by-block ledger & P2P-commit wire replay and export platform reports
         shell: bash
         env:
           NOEGESIS_REPLAY_REPORT_OUT: ${{ github.workspace }}/replay-reports/replay-${{ matrix.slug }}.json
+          NOEGESIS_P2P_REPLAY_REPORT_OUT: ${{ github.workspace }}/p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
         run: |
           set -euo pipefail
           go test -v -count=1 -run TestP1_11_CrossPlatformDeterministicBlockReplayGolden ./ledger/
           test -f "${NOEGESIS_REPLAY_REPORT_OUT}"
+          go test -v -count=1 -run TestR8_P0_1_P2PCommitPathAndWireReplayDeterminism ./p2p/
+          test -f "${NOEGESIS_P2P_REPLAY_REPORT_OUT}"
 
       - name: Upload platform replay StateRoot report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: replay-state-roots-${{ matrix.slug }}
           path: replay-reports/replay-${{ matrix.slug }}.json
+          retention-days: 7
+
+      - name: Upload platform P2P commit-path replay StateRoot report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: p2p-replay-state-roots-${{ matrix.slug }}
+          path: p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
           retention-days: 7
 
       - name: Verify cross-language WeightRootV2 golden vectors (Unix)
@@ -232,11 +242,20 @@ jobs:
           pattern: replay-state-roots-*
           path: replay-artifacts
 
-      - name: Compare block-by-block StateRoots across all 5 platforms and ledger golden
+      - name: Download all platform P2P commit-path replay StateRoot reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: p2p-replay-state-roots-*
+          path: p2p-replay-artifacts
+
+      - name: Compare block-by-block StateRoots across all 5 platforms (ledger + P2P commit/wire evidence replay)
         run: |
           python3 scripts/ci/compare_replay_roots.py \
             --golden ledger/testdata/deterministic_replay_golden.json \
             --reports-dir replay-artifacts
+          python3 scripts/ci/compare_replay_roots.py \
+            --golden p2p/testdata/p2p_commit_replay_golden.json \
+            --reports-dir p2p-replay-artifacts
 
   nightly-stress-race:
     name: Nightly Concurrency Stress (-race -count=5)

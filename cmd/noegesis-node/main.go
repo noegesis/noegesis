@@ -795,8 +795,21 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 	}
 
 	srv := newNodeHTTPServer(*nf.addr, dn.Handler())
+	fatalCh := dn.FatalCh()
+	go func() {
+		<-fatalCh
+		_ = srv.Close()
+	}()
 	if err := srv.ListenAndServe(); err != nil {
+		if ferr := dn.FatalError(); ferr != nil {
+			fmt.Fprintf(stderr, "fatal consensus stop: %v\n", ferr)
+			return 1
+		}
 		fmt.Fprintf(stderr, "server error: %v\n", err)
+		return 1
+	}
+	if ferr := dn.FatalError(); ferr != nil {
+		fmt.Fprintf(stderr, "fatal consensus stop: %v\n", ferr)
 		return 1
 	}
 	return 0

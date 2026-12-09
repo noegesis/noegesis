@@ -145,6 +145,11 @@ type DevnetNode struct {
 	bftWG          sync.WaitGroup
 	recordedEpochs int
 
+	fatalMu   sync.Mutex
+	fatalErr  error
+	fatalCh   chan struct{}
+	fatalOnce sync.Once
+
 	// Evolutionary lineage of permanently open-sourced brains
 	Lineage []BrainGeneration
 
@@ -616,6 +621,13 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.syncLineageLocked()
 			node.publishSnapshotLocked()
 		}
+		peer.OnFatalConsensusError = func(ferr error) {
+			node.recordFatalError(ferr)
+			fmt.Fprintf(os.Stderr, "\n[NOEGESIS FATAL CONSENSUS STOP] %v\n", ferr)
+			go func() {
+				_ = node.Close()
+			}()
+		}
 		peer.OnTxDropped = func(dropped []ledger.TxRejection) {
 			node.mu.Lock()
 			defer node.mu.Unlock()
@@ -677,6 +689,43 @@ func (n *DevnetNode) Close() error {
 		return n.Peer.Close()
 	}
 	return nil
+}
+
+// FatalError returns the unrecoverable consensus error that stopped this node, if any.
+func (n *DevnetNode) FatalError() error {
+	n.fatalMu.Lock()
+	defer n.fatalMu.Unlock()
+	return n.fatalErr
+}
+
+// FatalCh returns a channel closed immediately when an unrecoverable consensus
+// commit error halts the node (Round-8 P0 #1).
+func (n *DevnetNode) FatalCh() <-chan struct{} {
+	n.fatalMu.Lock()
+	if n.fatalCh == nil {
+		n.fatalCh = make(chan struct{})
+	}
+	ch := n.fatalCh
+	n.fatalMu.Unlock()
+	return ch
+}
+
+func (n *DevnetNode) recordFatalError(err error) {
+	if err == nil {
+		return
+	}
+	n.fatalMu.Lock()
+	if n.fatalErr == nil {
+		n.fatalErr = err
+	}
+	if n.fatalCh == nil {
+		n.fatalCh = make(chan struct{})
+	}
+	ch := n.fatalCh
+	n.fatalMu.Unlock()
+	n.fatalOnce.Do(func() {
+		close(ch)
+	})
 }
 
 // P2PAddr returns the active TCP listen address, or "" if P2P is disabled.

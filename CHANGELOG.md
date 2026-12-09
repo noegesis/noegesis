@@ -249,6 +249,17 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **BFT `commitWithQC` dropped `Block.Evidence` & CometBFT fatal-stop on committed-block apply failure**
+  (Round-8 P0 #1, pending architect re-verification):
+  Replaced manual field-by-field block reconstruction in
+  `p2p/bft_consensus.go` `commitWithQC` with `cand.Clone()` + `qc.Clone()` so
+  `Block.Evidence` is never dropped on commit (which previously halted dynamic
+  BFT on the first equivocation); on `ApplyBlock` failure for a `+2/3`
+  committed block, nodes now halt cleanly with `ErrFatalConsensusCommit`
+  instead of silently returning `nil`; added 4-validator dynamic-BFT
+  equivocation slashing test, fatal-stop test, and 5-platform CI replay fixture
+  covering real `p2p` commit-path + wire-codec evidence blocks
+  (`p2p/testdata/p2p_commit_replay_golden.json`).
 - **Slashing-window pruning of `validatorSetAtHeight` & DAS manifest `WeightRoot` verification**
   (Round-7 P2 #15):
   `ledger.Chain.advanceValidatorsForNextHeight` now prunes
