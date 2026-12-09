@@ -448,7 +448,7 @@ func (n *DevnetNode) handleStorageProof(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, errors.New("baseline manifest unavailable"))
 		return
 	}
-	cp, err := n.Store.ProveChunk(m, idx)
+	cp, err := n.store.ProveChunk(m, idx)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
 		return

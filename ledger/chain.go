@@ -613,7 +613,7 @@ func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, ti
 		return nil, err
 	}
 	c.commitFromClone(dry)
-	return blk, nil
+	return blk.Clone(), nil
 }
 
 func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
@@ -800,7 +800,15 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 }
 
 // EnableBFT activates multi-validator rotating-proposer & 2/3+ ML-DSA-65 BFT finality.
-func (c *Chain) EnableBFT(vs *ValidatorSet) {
+// Permitted strictly at genesis height 0 (refused once Height() > 0 to preserve
+// Consensus Invariant #5 and prevent mid-chain committee substitution).
+func (c *Chain) EnableBFT(vs *ValidatorSet) error {
+	if c.Height() > 0 {
+		return fmt.Errorf("%w: EnableBFT is only permitted at height 0 (current height=%d)", ErrInvalidBlock, c.Height())
+	}
+	if vs == nil || len(vs.Validators) == 0 {
+		return ErrEmptyValidatorSet
+	}
 	c.bootstrapValidators = vs.Clone()
 	c.validators = vs.Clone()
 	if c.autoSyncValidators {
@@ -813,6 +821,7 @@ func (c *Chain) EnableBFT(vs *ValidatorSet) {
 	} else {
 		c.nextValidators = nil
 	}
+	return nil
 }
 
 // EnableDynamicStakedBFT enables permissionless on-chain TxValidatorStake/Unstake
@@ -892,7 +901,7 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 	}
 	blk.QC = qc
 	c.commitFromClone(dry)
-	return blk, nil
+	return blk.Clone(), nil
 }
 
 // commitFromClone atomically swaps verified state produced on a dry-run clone
@@ -1064,8 +1073,12 @@ func (c *Chain) VerifyCandidateBlock(blk *Block) error {
 // signature, proposer/QC, ExamPayload/ExamRoot, transaction, conservation, and
 // StateRoot check passes. Any rejected block leaves c completely unchanged.
 func (c *Chain) ApplyBlock(blk *Block) error {
+	if blk == nil {
+		return ErrInvalidBlock
+	}
+	blkCopy := blk.Clone()
 	dry := c.CloneForProposal()
-	if err := dry.applyBlock(blk, true); err != nil {
+	if err := dry.applyBlock(blkCopy, true); err != nil {
 		return err
 	}
 	c.commitFromClone(dry)
