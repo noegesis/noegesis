@@ -798,8 +798,25 @@ func (p *PeerNode) RejectedBlocks() int {
 	return p.rejected
 }
 
-// PeerCount returns the number of active TCP peer connections.
+// PeerCount returns the number of active, handshaked (helloSeen) P2P peers.
+// Pre-handshake TCP sockets that have not yet completed MsgHello validation
+// (NetworkID, GenesisHash, MinPeerVersion, PeerID deduplication) are excluded
+// so callers and Broadcast* paths share the exact same connectedness definition.
 func (p *PeerNode) PeerCount() int {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	n := 0
+	for pc := range p.peers {
+		if pc.helloSeen {
+			n++
+		}
+	}
+	return n
+}
+
+// activeConnCount returns the total number of open TCP sockets tracked in
+// p.peers, including pre-handshake inbound connections not yet counted by PeerCount.
+func (p *PeerNode) activeConnCount() int {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
 	return len(p.peers)
@@ -821,11 +838,6 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 	if err != nil {
 		return
 	}
-	txID := tx.ID()
-	p.seenTxMu.Lock()
-	p.seenTx.Add(txID)
-	p.seenTxMu.Unlock()
-
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
@@ -834,6 +846,12 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 		}
 	}
 	p.peersMu.RUnlock()
+	if len(targets) > 0 {
+		txID := tx.ID()
+		p.seenTxMu.Lock()
+		p.seenTx.Add(txID)
+		p.seenTxMu.Unlock()
+	}
 	for _, pc := range targets {
 		_ = pc.send(MsgTx, TxMsg{Tx: wt})
 	}
