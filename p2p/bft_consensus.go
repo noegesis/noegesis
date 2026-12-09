@@ -174,7 +174,18 @@ type bftState struct {
 	dedupedVotes          int
 	gossipVotesSent       int
 	detectedEquivocations int
+	valSetFetches         int
 	voteGossipStarted     bool
+
+	// Per-height immutable validator-set cache (avoids deep-copying ValidatorSet
+	// on every incoming vote or periodic gossip tick, Round-7 P1 #3).
+	cachedValSetHeight uint64
+	cachedValSetTip    ncrypto.Hash
+	cachedValSetHash   ncrypto.Hash
+	cachedValSet       *ledger.ValidatorSet
+
+	// Last broadcast CometBFT PeerRoundState (Height, Round, Step).
+	lastBroadcastNRS NewRoundStepMsg
 }
 
 type equivocationReportKey struct {
@@ -623,11 +634,189 @@ func (p *PeerNode) DedupedVotes() int {
 }
 
 // GossipVotesSent returns the total number of BFT vote frames transmitted to
-// peers missing those votes according to per-peer PeerState tracking.
+// peers missing those votes according to per-peer PeerRoundState tracking.
 func (p *PeerNode) GossipVotesSent() int {
 	p.bftMu.Lock()
 	defer p.bftMu.Unlock()
 	return p.bft.gossipVotesSent
+}
+
+// ValidatorSetFetches returns how many times p2p cloned Chain.Validators() into
+// its per-height immutable consensus cache (Round-7 P1 #3 observability).
+func (p *PeerNode) ValidatorSetFetches() int {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	return p.bft.valSetFetches
+}
+
+// activeConsensusContext returns the active immutable ValidatorSet snapshot,
+// committed chain height, tip hash, and genesis hash without deep-copying
+// ValidatorSet on every incoming vote or periodic gossip tick (Round-7 P1 #3).
+func (p *PeerNode) activeConsensusContext() (vs *ledger.ValidatorSet, curH uint64, tipHash ncrypto.Hash, genesisHash ncrypto.Hash) {
+	p.chainMu.RLock()
+	hasVals := p.Chain.HasValidators()
+	curH = p.Chain.Height()
+	if p.Chain.BlockCount() > 0 {
+		tipHash = p.Chain.TipHash()
+		genesisHash = p.Chain.GenesisHash()
+	}
+	var valHashAtZero ncrypto.Hash
+	if hasVals && curH == 0 {
+		valHashAtZero = p.Chain.ValidatorsHash()
+	}
+	p.chainMu.RUnlock()
+	if !hasVals {
+		return nil, curH, tipHash, genesisHash
+	}
+	nextH := curH + 1
+
+	p.bftMu.Lock()
+	if p.bft.cachedValSet != nil &&
+		p.bft.cachedValSetHeight == nextH &&
+		p.bft.cachedValSetTip == tipHash &&
+		(curH > 0 || p.bft.cachedValSetHash == valHashAtZero) {
+		vs = p.bft.cachedValSet
+		p.bftMu.Unlock()
+		return vs, curH, tipHash, genesisHash
+	}
+	p.bftMu.Unlock()
+
+	p.chainMu.RLock()
+	vs = p.Chain.Validators()
+	curH = p.Chain.Height()
+	if p.Chain.BlockCount() > 0 {
+		tipHash = p.Chain.TipHash()
+		genesisHash = p.Chain.GenesisHash()
+	}
+	if vs != nil && curH == 0 {
+		valHashAtZero = p.Chain.ValidatorsHash()
+	}
+	p.chainMu.RUnlock()
+	if vs == nil {
+		return nil, curH, tipHash, genesisHash
+	}
+	nextH = curH + 1
+
+	p.bftMu.Lock()
+	p.bft.cachedValSetHeight = nextH
+	p.bft.cachedValSetTip = tipHash
+	p.bft.cachedValSetHash = valHashAtZero
+	p.bft.cachedValSet = vs
+	p.bft.valSetFetches++
+	p.bftMu.Unlock()
+	return vs, curH, tipHash, genesisHash
+}
+
+// currentNewRoundStep returns this node's current CometBFT (Height, Round, Step).
+func (p *PeerNode) currentNewRoundStep() NewRoundStepMsg {
+	p.bftMu.Lock()
+	h := p.bft.height
+	r := p.bft.round
+	s := uint8(p.bft.step)
+	p.bftMu.Unlock()
+	if h == 0 {
+		p.chainMu.RLock()
+		h = p.Chain.Height() + 1
+		p.chainMu.RUnlock()
+	}
+	return NewRoundStepMsg{Height: h, Round: r, Step: s}
+}
+
+func (p *PeerNode) popChangedNewRoundStepLocked() (NewRoundStepMsg, bool) {
+	if p.bft.height == 0 {
+		return NewRoundStepMsg{}, false
+	}
+	cur := NewRoundStepMsg{
+		Height: p.bft.height,
+		Round:  p.bft.round,
+		Step:   uint8(p.bft.step),
+	}
+	if cur == p.bft.lastBroadcastNRS {
+		return NewRoundStepMsg{}, false
+	}
+	p.bft.lastBroadcastNRS = cur
+	return cur, true
+}
+
+// BroadcastNewRoundStep advertises this node's current CometBFT (Height, Round, Step)
+// to all handshaked peers so they can filter vote gossip by target height.
+func (p *PeerNode) BroadcastNewRoundStep(nrs NewRoundStepMsg) {
+	if nrs.Height == 0 {
+		return
+	}
+	for _, pc := range p.connectedPeers(nil) {
+		_ = pc.send(MsgNewRoundStep, nrs)
+	}
+}
+
+// handleNewRoundStep validates and applies an incoming CometBFT MsgNewRoundStep
+// to pc's PeerRoundState, immediately pushing any missing votes if pc just
+// advanced to our active consensus height. Returns true if the message was
+// objectively malformed/out-of-range so readLoop can penalize pc.
+func (p *PeerNode) handleNewRoundStep(pc *peerConn, payload []byte) bool {
+	var nrs NewRoundStepMsg
+	if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&nrs); err != nil {
+		return true
+	}
+	if nrs.Height == 0 || nrs.Round > ledger.MaxBFTRound || nrs.Step > uint8(StepPrecommit) {
+		return true
+	}
+	if pc == nil {
+		return false
+	}
+	if pc.updatePeerRoundState(nrs) {
+		p.gossipActiveVotesToPeer(pc, nrs.Height)
+	}
+	return false
+}
+
+// gossipActiveVotesToPeer pushes all locally known active-height votes missing
+// from pc once pc's PeerRoundState matches targetHeight (Round-7 P1 #3).
+func (p *PeerNode) gossipActiveVotesToPeer(pc *peerConn, targetHeight uint64) {
+	if pc == nil || targetHeight == 0 {
+		return
+	}
+	vs, curH, _, _ := p.activeConsensusContext()
+	if vs == nil || curH+1 != targetHeight {
+		return
+	}
+	var toSend []outboundBFTMsg
+	p.bftMu.Lock()
+	if p.bft.height == targetHeight {
+		collectRound := func(r uint32) {
+			hr := hrKey{Height: targetHeight, Round: r}
+			for _, v := range vs.Validators {
+				if vm, ok := p.bft.prevotes[hr][v.Address]; ok {
+					toSend = append(toSend, outboundBFTMsg{msgType: MsgPrevote, vote: vm})
+				}
+				if vm, ok := p.bft.precommits[hr][v.Address]; ok {
+					toSend = append(toSend, outboundBFTMsg{msgType: MsgPrecommit, vote: vm})
+				}
+			}
+		}
+		curR := p.bft.round
+		collectRound(curR)
+		if p.bft.maxRoundSeen > curR {
+			collectRound(p.bft.maxRoundSeen)
+		}
+	}
+	p.bftMu.Unlock()
+
+	sent := 0
+	for _, m := range toSend {
+		if !pc.shouldSendVote(m.vote) {
+			continue
+		}
+		if err := pc.send(m.msgType, m.vote); err == nil {
+			pc.markVoteSent(m.vote)
+			sent++
+		}
+	}
+	if sent > 0 {
+		p.bftMu.Lock()
+		p.bft.gossipVotesSent += sent
+		p.bftMu.Unlock()
+	}
 }
 
 // CurrentRoundForHeight returns this peer's active Tendermint consensus round for height.
@@ -671,14 +860,7 @@ func (p *PeerNode) CurrentStepForHeight(height uint64) uint8 {
 // periodic vote gossip so validators recovering from crash/restart converge
 // without stalling.
 func (p *PeerNode) GossipCurrentBFTVotes() {
-	p.chainMu.RLock()
-	vs := p.Chain.Validators()
-	curH := p.Chain.Height()
-	var genesisHash ncrypto.Hash
-	if p.Chain.BlockCount() > 0 {
-		genesisHash = p.Chain.GenesisHash()
-	}
-	p.chainMu.RUnlock()
+	vs, curH, _, genesisHash := p.activeConsensusContext()
 	if vs == nil {
 		return
 	}
@@ -709,8 +891,12 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 	if p.bft.maxRoundSeen > curR {
 		collectRound(p.bft.maxRoundSeen)
 	}
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 	p.flushOutboundBFT(toGossip)
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
@@ -761,7 +947,11 @@ func (p *PeerNode) EnsureBFTHeight(height uint64) {
 	if p.bft.step == StepPropose {
 		p.scheduleProposeTimerLocked(p.bft.height, p.bft.round)
 	}
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 }
 
 // BroadcastProposalMsg broadcasts a signed Wire v8 ProposalMsg to connected peers.
@@ -774,17 +964,18 @@ func (p *PeerNode) BroadcastProposalMsg(pm *ProposalMsg, exclude *peerConn) {
 	}
 }
 
-// BroadcastBFTVote broadcasts a signed Wire v8 MsgPrevote or MsgPrecommit ONLY
-// to connected peers whose PeerState does not already record msg (CometBFT
-// PeerState selective vote gossip, SPEC-003 §4.5.6).
+// BroadcastBFTVote broadcasts a signed MsgPrevote or MsgPrecommit ONLY to
+// connected peers whose CometBFT PeerRoundState height matches msg.Height and
+// that are not already known to hold msg, marking the vote sent ONLY when the
+// peer is at msg.Height (SPEC-003 §4.5.6, Round-7 P1 #3).
 func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerConn) {
 	sent := 0
 	for _, pc := range p.connectedPeers(exclude) {
-		if pc.hasKnownVote(msg) {
+		if !pc.shouldSendVote(msg) {
 			continue
 		}
 		if err := pc.send(msgType, msg); err == nil {
-			pc.markKnownVote(msg)
+			pc.markVoteSent(msg)
 			sent++
 		}
 	}
@@ -812,8 +1003,12 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 	if p.bft.height <= h {
 		p.resetHeightLocked(h + 1)
 	}
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 	for _, ch := range waiters {
 		select {
 		case ch <- blk:
@@ -1148,14 +1343,7 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 // OnTimeoutPropose implements Tendermint Algorithm 1 Lines 57-60:
 // if still in (height, round, StepPropose), cast MsgPrevote(nil) and enter StepPrevote.
 func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
-	p.chainMu.RLock()
-	vs := p.Chain.Validators()
-	curH := p.Chain.Height()
-	var genesisHash ncrypto.Hash
-	if p.Chain.BlockCount() > 0 {
-		genesisHash = p.Chain.GenesisHash()
-	}
-	p.chainMu.RUnlock()
+	vs, curH, _, genesisHash := p.activeConsensusContext()
 	if vs == nil || height != curH+1 {
 		return
 	}
@@ -1178,8 +1366,12 @@ func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 			commitBlk, commitQC = blk, qc
 		}
 	}
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
 		p.commitWithQC(commitBlk, commitQC)
@@ -1189,14 +1381,7 @@ func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 // OnTimeoutPrevote implements Tendermint Algorithm 1 Lines 61-64:
 // if still in (height, round, StepPrevote), cast MsgPrecommit(nil) and enter StepPrecommit.
 func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
-	p.chainMu.RLock()
-	vs := p.Chain.Validators()
-	curH := p.Chain.Height()
-	var genesisHash ncrypto.Hash
-	if p.Chain.BlockCount() > 0 {
-		genesisHash = p.Chain.GenesisHash()
-	}
-	p.chainMu.RUnlock()
+	vs, curH, _, genesisHash := p.activeConsensusContext()
 	if vs == nil || height != curH+1 {
 		return
 	}
@@ -1219,8 +1404,12 @@ func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 			commitBlk, commitQC = blk, qc
 		}
 	}
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
 		p.commitWithQC(commitBlk, commitQC)
@@ -1230,14 +1419,7 @@ func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 // OnTimeoutPrecommit implements Tendermint Algorithm 1 Lines 65-67:
 // if still on (height, round), advance to round + 1 (StepPropose).
 func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
-	p.chainMu.RLock()
-	vs := p.Chain.Validators()
-	curH := p.Chain.Height()
-	var genesisHash ncrypto.Hash
-	if p.Chain.BlockCount() > 0 {
-		genesisHash = p.Chain.GenesisHash()
-	}
-	p.chainMu.RUnlock()
+	vs, curH, _, genesisHash := p.activeConsensusContext()
 	if vs == nil || height != curH+1 {
 		return
 	}
@@ -1254,8 +1436,12 @@ func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
 		outbound = append(outbound, more...)
 		commitBlk, commitQC = blk, qc
 	}
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
 		p.commitWithQC(commitBlk, commitQC)
@@ -1463,10 +1649,14 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	}
 	p.recordRoundSenderLocked(nextH, round, kp.Address)
 	outbound, commitBlk, commitQC, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
 	if stateErr != nil {
 		return nil, stateErr
+	}
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
 	}
 
 	// If this candidate anchors a Layer 1 RealityBundle ExamRoot (H_exam+1),
@@ -1536,15 +1726,7 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	}
 	blkHash := blk.Hash()
 
-	p.chainMu.RLock()
-	vs := p.Chain.Validators()
-	curH := p.Chain.Height()
-	tipHash := p.Chain.Tip().Hash()
-	var genesisHash ncrypto.Hash
-	if p.Chain.BlockCount() > 0 {
-		genesisHash = p.Chain.GenesisHash()
-	}
-	p.chainMu.RUnlock()
+	vs, curH, tipHash, genesisHash := p.activeConsensusContext()
 
 	if vs == nil {
 		p.bftMu.Lock()
@@ -1714,7 +1896,12 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 			p.bft.rejectedProposals++
 		}
 	}
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
+
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 
 	if gossipProp {
 		p.BroadcastProposalMsg(pm, pc)
@@ -1748,20 +1935,38 @@ func (p *PeerNode) handleBFTVote(pc *peerConn, msgType byte, payload []byte) boo
 }
 
 // processBFTVote validates and applies an incoming BFT vote. It deduplicates
-// identical (height, round, voteType, validator) votes BEFORE ML-DSA-65
-// signature verification (while still verifying differing BlockHashes to catch
-// equivocation), updates per-peer PeerState, and returns true when the vote is
-// objectively invalid so readLoop can penalize the sending peer.
+// identical (height, round, voteType, validator, blockHash) votes BEFORE
+// touching the chain lock or fetching the validator set (and uses the
+// per-height immutable validator-set cache without deep-copying on every vote,
+// Round-7 P1 #3), updates per-peer PeerRoundState, and returns true when the
+// vote is objectively invalid so readLoop can penalize the sending peer.
 func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) bool {
-	p.chainMu.RLock()
-	vs := p.Chain.Validators()
-	curH := p.Chain.Height()
-	var genesisHash ncrypto.Hash
-	if p.Chain.BlockCount() > 0 {
-		genesisHash = p.Chain.GenesisHash()
+	// Pre-verify deduplication FIRST (before acquiring chainMu or fetching ValidatorSet):
+	// if we already verified and stored an identical vote for this active height,
+	// skip validator-set lookup and ML-DSA-65 verification immediately and record
+	// that pc already has vm. Differing BlockHashes fall through to VerifyBFTVote
+	// so equivocation is verified and reported while forged conflicting votes penalize pc.
+	key := hrKey{Height: vm.Height, Round: vm.Round}
+	p.bftMu.Lock()
+	if p.bft.height == vm.Height {
+		var preMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
+		if vm.VoteType == ledger.VoteTypePrevote {
+			preMap = p.bft.prevotes
+		} else {
+			preMap = p.bft.precommits
+		}
+		if existing, exists := preMap[key][vm.Vote.ValidatorAddr]; exists && existing.BlockHash == vm.BlockHash {
+			p.bft.dedupedVotes++
+			p.bftMu.Unlock()
+			if pc != nil {
+				pc.markPeerHasVote(vm)
+			}
+			return false
+		}
 	}
-	p.chainMu.RUnlock()
+	p.bftMu.Unlock()
 
+	vs, curH, _, genesisHash := p.activeConsensusContext()
 	if vs == nil {
 		p.bftMu.Lock()
 		p.bft.rejectedVotes++
@@ -1775,30 +1980,6 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		return false // Future height; peer sync will catch up
 	}
 
-	// Pre-verify deduplication by (height, round, voteType, validator):
-	// if we already verified and stored an identical vote for this validator,
-	// skip ML-DSA-65 verification immediately and mark the peer's PeerState.
-	// Differing BlockHashes fall through to VerifyBFTVote so equivocation is
-	// verified and reported while forged conflicting votes penalize the peer.
-	key := hrKey{Height: vm.Height, Round: vm.Round}
-	p.bftMu.Lock()
-	p.resetHeightLocked(vm.Height)
-	var preMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
-	if vm.VoteType == ledger.VoteTypePrevote {
-		preMap = p.bft.prevotes
-	} else {
-		preMap = p.bft.precommits
-	}
-	if existing, exists := preMap[key][vm.Vote.ValidatorAddr]; exists && existing.BlockHash == vm.BlockHash {
-		p.bft.dedupedVotes++
-		p.bftMu.Unlock()
-		if pc != nil {
-			pc.markKnownVote(vm)
-		}
-		return false
-	}
-	p.bftMu.Unlock()
-
 	if _, err := ledger.VerifyBFTVote(vs, genesisHash, vm.Height, vm.Round, vm.VoteType, vm.BlockHash, vm.Vote); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedVotes++
@@ -1806,7 +1987,7 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		return true
 	}
 	if pc != nil {
-		pc.markKnownVote(vm)
+		pc.markPeerHasVote(vm)
 	}
 
 	var isNew bool
@@ -1834,8 +2015,12 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 	}
 	p.recordRoundSenderLocked(vm.Height, vm.Round, vm.Vote.ValidatorAddr)
 	outbound, commitBlk, commitQC, _ = p.advanceBFTStateLocked(vs, genesisHash)
+	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
+	if nrsChanged {
+		p.BroadcastNewRoundStep(nrs)
+	}
 	if equivocation != nil {
 		p.submitAndBroadcastEquivocation(equivocation)
 	}

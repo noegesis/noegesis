@@ -203,6 +203,9 @@ type peerConn struct {
 	txLastRefill    time.Time
 	writeTimeout    time.Duration
 	voteMu          sync.Mutex
+	prsHeight       uint64
+	prsRound        uint32
+	prsStep         uint8
 	voteHeight      uint64
 	knownVotes      map[peerVoteKey]struct{}
 }
@@ -217,33 +220,118 @@ func voteKeyFromMsg(vm BFTVoteMsg) peerVoteKey {
 	}
 }
 
-// hasKnownVote reports whether peerConn is already known to hold vm (either
-// received from this peer or already transmitted to it for the active height).
-func (pc *peerConn) hasKnownVote(vm BFTVoteMsg) bool {
-	if pc == nil {
-		return false
+// initPeerRoundState seeds a newly handshaked peer's PeerRoundState consensus height
+// from MsgHello (committedHeight + 1) if no MsgNewRoundStep has been received yet.
+func (pc *peerConn) initPeerRoundState(consensusHeight uint64) {
+	if pc == nil || consensusHeight == 0 {
+		return
 	}
 	pc.voteMu.Lock()
 	defer pc.voteMu.Unlock()
-	if pc.knownVotes == nil || vm.Height != pc.voteHeight {
-		return false
+	if pc.prsHeight == 0 {
+		pc.prsHeight = consensusHeight
+		pc.prsRound = 0
+		pc.prsStep = 0
+		pc.voteHeight = consensusHeight
+		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
 	}
-	_, ok := pc.knownVotes[voteKeyFromMsg(vm)]
-	return ok
 }
 
-// markKnownVote records that peerConn holds vm, resetting the per-peer set
-// whenever the consensus height advances so memory stays strictly bounded.
-func (pc *peerConn) markKnownVote(vm BFTVoteMsg) {
+// updatePeerRoundState monotonically applies a CometBFT NewRoundStepMsg to this peer's
+// PeerRoundState. Returns heightAdvanced=true when the peer advanced to a higher consensus
+// height (clearing its per-height known-vote set so missed votes at the new height can be sent).
+func (pc *peerConn) updatePeerRoundState(nrs NewRoundStepMsg) (heightAdvanced bool) {
+	if pc == nil || nrs.Height == 0 {
+		return false
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if nrs.Height < pc.prsHeight {
+		return false
+	}
+	if nrs.Height > pc.prsHeight {
+		pc.prsHeight = nrs.Height
+		pc.prsRound = nrs.Round
+		pc.prsStep = nrs.Step
+		pc.voteHeight = nrs.Height
+		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
+		return true
+	}
+	if nrs.Round > pc.prsRound || (nrs.Round == pc.prsRound && nrs.Step > pc.prsStep) {
+		pc.prsRound = nrs.Round
+		pc.prsStep = nrs.Step
+	}
+	return false
+}
+
+// peerRoundState returns a snapshot of this peer's announced CometBFT PeerRoundState.
+func (pc *peerConn) peerRoundState() NewRoundStepMsg {
+	if pc == nil {
+		return NewRoundStepMsg{}
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	return NewRoundStepMsg{
+		Height: pc.prsHeight,
+		Round:  pc.prsRound,
+		Step:   pc.prsStep,
+	}
+}
+
+// shouldSendVote reports whether vm should be transmitted to pc under CometBFT
+// PeerRoundState filtering: ONLY when pc is currently deciding vm.Height and is
+// not already recorded as holding vm.
+func (pc *peerConn) shouldSendVote(vm BFTVoteMsg) bool {
+	if pc == nil {
+		return false
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.prsHeight != vm.Height {
+		return false
+	}
+	if pc.knownVotes != nil && pc.voteHeight == vm.Height {
+		if _, ok := pc.knownVotes[voteKeyFromMsg(vm)]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+// markVoteSent records that vm was transmitted to pc ONLY if pc is still at
+// pc.prsHeight == vm.Height (never marking votes sent to a lagging or ahead peer).
+func (pc *peerConn) markVoteSent(vm BFTVoteMsg) {
 	if pc == nil {
 		return
 	}
 	pc.voteMu.Lock()
 	defer pc.voteMu.Unlock()
-	if vm.Height < pc.voteHeight {
+	if pc.prsHeight != vm.Height {
 		return
 	}
-	if vm.Height > pc.voteHeight || pc.knownVotes == nil {
+	if pc.voteHeight != vm.Height || pc.knownVotes == nil {
+		pc.voteHeight = vm.Height
+		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
+	}
+	if len(pc.knownVotes) < 4096 {
+		pc.knownVotes[voteKeyFromMsg(vm)] = struct{}{}
+	}
+}
+
+// markPeerHasVote records that pc already holds vm (received directly from pc).
+func (pc *peerConn) markPeerHasVote(vm BFTVoteMsg) {
+	if pc == nil {
+		return
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.prsHeight != 0 && pc.prsHeight != vm.Height {
+		return
+	}
+	if pc.prsHeight == 0 {
+		pc.prsHeight = vm.Height
+	}
+	if pc.voteHeight != vm.Height || pc.knownVotes == nil {
 		pc.voteHeight = vm.Height
 		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
 	}
@@ -1002,7 +1090,7 @@ func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.H
 		if err != nil {
 			return nil, err
 		}
-		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle {
+		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle || msgType == MsgNewRoundStep {
 			continue
 		}
 		if msgType != MsgExamBundle {
@@ -1506,6 +1594,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 					dupConnToClose = existingDup.conn
 				}
 			}
+			// Seed PeerRoundState consensus height from Hello before publishing helloSeen=true
+			// so BroadcastBFTVote immediately knows the peer's active consensus height.
+			pc.initPeerRoundState(h.Height + 1)
 			pc.helloSeen = true
 			pc.remoteID = h.PeerID
 			pc.remoteNetID = h.NetworkID
@@ -1533,10 +1624,20 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.OnUpgradeSignal(*trigger)
 			}
 
-			// Ask handshaked peer for its known peer table (PEX).
+			// Ask handshaked peer for its known peer table (PEX) and announce our
+			// current CometBFT PeerRoundState (Height, Round, Step) in BFT mode.
 			// Note: TCP transport is unencrypted and PeerID is self-reported;
 			// cryptographic authenticity is enforced on blocks/txs/votes via ML-DSA-65.
 			_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
+			p.chainMu.RLock()
+			bftEnabled := p.Chain.HasValidators()
+			p.chainMu.RUnlock()
+			if bftEnabled {
+				if nrs := p.currentNewRoundStep(); nrs.Height > 0 {
+					_ = pc.send(MsgNewRoundStep, nrs)
+				}
+				p.gossipActiveVotesToPeer(pc, h.Height+1)
+			}
 
 			if h.Height > myHeight {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: myHeight + 1})
@@ -1856,6 +1957,13 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 			}
 
+		case MsgNewRoundStep:
+			if p.handleNewRoundStep(pc, payload) {
+				if p.penalizePeer(pc, 25) {
+					return
+				}
+			}
+
 		case MsgEvidence:
 			var em EvidenceMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&em); err != nil || em.Evidence == nil {
@@ -2043,7 +2151,7 @@ func SyncBaselineDelta(
 		if err != nil {
 			return nil, DeltaSyncStats{}, err
 		}
-		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle || msgType == MsgGetBlocks {
+		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle || msgType == MsgGetBlocks || msgType == MsgNewRoundStep {
 			continue
 		}
 		if msgType != MsgManifest {

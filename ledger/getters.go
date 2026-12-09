@@ -16,6 +16,8 @@ import (
 
 func (c *Chain) Schedule() EpochSchedule            { return c.schedule }
 func (c *Chain) Policy() protocol.NichePolicy       { return c.policy }
+func (c *Chain) HasValidators() bool                { return c.validators != nil }
+func (c *Chain) ValidatorsHash() ncrypto.Hash       { return validatorSetHash(c.validators) }
 func (c *Chain) Validators() *ValidatorSet          { return c.validators.Clone() }
 func (c *Chain) NextValidators() *ValidatorSet      { return c.nextValidators.Clone() }
 func (c *Chain) BootstrapValidators() *ValidatorSet { return c.bootstrapValidators.Clone() }
@@ -73,6 +75,14 @@ func (c *Chain) GenesisHash() ncrypto.Hash {
 		return ncrypto.Hash{}
 	}
 	return c.blocks[0].Hash()
+}
+
+// TipHash returns the current tip block's canonical hash without cloning the block body.
+func (c *Chain) TipHash() ncrypto.Hash {
+	if len(c.blocks) == 0 {
+		return ncrypto.Hash{}
+	}
+	return c.blocks[len(c.blocks)-1].Hash()
 }
 
 // BlockAt returns a deep copy of the finalized block at height (if 0 <= height < len(blocks)).

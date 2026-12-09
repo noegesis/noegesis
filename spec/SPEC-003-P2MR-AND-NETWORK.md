@@ -296,6 +296,7 @@ Frames with `payloadLen == 0` or `payloadLen > MaxFrameBytes` (`16 MiB = 16,777,
 | `0x10` | `MsgPrevote` | `BFTVoteMsg{Height uint64, Round uint32, VoteType=1, BlockHash [32]byte, Vote ledger.CommitVote}` |
 | `0x11` | `MsgPrecommit` | `BFTVoteMsg{Height uint64, Round uint32, VoteType=2, BlockHash [32]byte, Vote ledger.CommitVote}` |
 | `0x12` | `MsgEvidence` | `EvidenceMsg{Evidence *ledger.EquivocationEvidence}` (gossips verified BFT double-sign evidence directly between independent `EvidencePool`s; no sender/nonce/fee) |
+| `0x13` | `MsgNewRoundStep` | `NewRoundStepMsg{Height uint64, Round uint32, Step uint8}` (CometBFT `PeerRoundState` height/round/step advertisement for height-filtered vote gossip) |
 
 ### 4.2 Network Isolation & Non-Security Peer Upgrade Advisory (`p2p/peer.go`)
 
@@ -372,12 +373,14 @@ Each validator $p$ maintains the following state for height `h_p`:
 
 **Crash-Safety & Full-Block WAL Replay Rule**: Before transmitting any `MsgPrevote` or `MsgPrecommit` over TCP—and whenever locking (`lockedValue`, `lockedRound`) or recording a valid POL (`validValue`, `validRound`, `validPOL`)—validator $p$ MUST atomically fsync `(GenesisHash, LastHeight, LastRound, LastStep, LastBlockHash, LastPrevoteRound, LastPrevoteBlockHash, LockedHeight, LockedRound, LockedBlockHash, LockedBlock, ValidHeight, ValidRound, ValidBlock, ValidPOLPrevotes)` to `<DataDir>/priv_validator_state.json`. Persisting the full serialized proposal block (matching CometBFT's consensus WAL) guarantees that even if $\ge f+1$ or all validators restart while locked at round `r` and the wall clock advances past the PBTS timeliness window, the recovered validators restore `lockedValue`, `validValue`, `validPOL`, and `blocksByHash` from disk and finalize the height via a POL re-proposal (`ValidRound >= 0`).
 
-#### 4.5.6 CometBFT PeerState Vote Gossip & Bitcoin-wtxid Mempool Rejection Cache
+#### 4.5.6 CometBFT PeerRoundState Vote Gossip & Bitcoin-wtxid Mempool Rejection Cache
 
-1. **Per-Peer Vote Gossip (`PeerState`, `p2p/bft_consensus.go`)**:
-   - Each connected `peerConn` maintains a height-scoped `PeerState` tracking which vote keys `(Height, Round, VoteType, ValidatorAddr)` that peer has already sent or been sent.
-   - Periodic vote gossip (`GossipCurrentBFTVotes`) and immediate fan-out (`BroadcastBFTVote`) send to peer `pc` ONLY votes absent from `pc`'s known-vote set, eliminating $O(n^2)$ redundant full-set re-broadcasts.
-   - **Pre-Verification Deduplication**: Upon receiving `MsgPrevote`/`MsgPrecommit`, if `(Height, Round, VoteType, ValidatorAddr)` already exists locally with the **identical `BlockHash`**, the node marks the peer's `PeerState` and returns immediately **before** invoking ML-DSA-65 signature verification. If `BlockHash` differs, the signature IS verified so equivocation is detected, admitted to the independent `EvidencePool`, and gossiped via `MsgEvidence`.
+1. **Per-Peer `PeerRoundState` Vote Gossip (`p2p/bft_consensus.go`, `p2p/peer.go`)**:
+   - Each connected `peerConn` maintains a CometBFT `PeerRoundState` tracking the peer's latest announced consensus `(Height, Round, Step)` alongside a height-scoped known-vote set `(Height, Round, VoteType, ValidatorAddr, BlockHash)`.
+   - Nodes announce their current `(Height, Round, Step)` via `MsgNewRoundStep (0x13)` upon completing `MsgHello` and on every consensus height, round, or step transition (including block commit / catch-up sync). `MsgHello` initializes `prsHeight = Hello.Height + 1` prior to exposing the peer to broadcast loops.
+   - **Height-Filtered Send & Conditional Mark-Sent**: Both immediate fan-out (`BroadcastBFTVote`) and periodic vote gossip (`GossipCurrentBFTVotes`) MUST check `pc.prsHeight == vote.Height` BEFORE transmitting a vote, and MUST mark the vote as sent on `pc` **only** when `pc.prsHeight == vote.Height`. Votes MUST NEVER be sent or marked as sent for a lagging peer (`pc.prsHeight < vote.Height`), ensuring that once the lagging peer catches up and broadcasts `MsgNewRoundStep(Height)`, it receives every previously missed vote for that height.
+   - **Monotonic PeerRoundState & Immediate Catch-Up Push**: `MsgNewRoundStep` rejects invalid fields (`Height == 0`, `Round > MaxBFTRound`, `Step > StepPrecommit`) with peer penalty and ignores stale backward `(Height, Round, Step)` regressions. When `MsgNewRoundStep` advances `pc.prsHeight`, `pc`'s per-height known-vote set is cleared and missing votes for that height are pushed immediately.
+   - **Pre-Verification Deduplication Before Validator-Set Lookup (Zero Per-Vote Deep Copy)**: Upon receiving `MsgPrevote`/`MsgPrecommit`, the node checks `(Height, Round, VoteType, ValidatorAddr, BlockHash)` against its active-height vote log **before** acquiring the chain lock or fetching the validator set. For non-duplicate votes and gossip ticks, `p2p/` reuses a per-height immutable cached `*ledger.ValidatorSet` keyed by `(Height, TipHash)` (plus `ValidatorsHash` at height 0) rather than deep-copying `ValidatorSet` on every vote. If `BlockHash` differs for the same `(Height, Round, VoteType, ValidatorAddr)`, `VerifyBFTVote` still executes so equivocation is detected, admitted to `EvidencePool`, and gossiped via `MsgEvidence`.
    - **Invalid Signature Penalty**: Any vote with an invalid ML-DSA-65 signature (or unknown validator) increments the sending peer's DoS penalty score (`penalizePeer`).
 2. **Bitcoin-wtxid Mempool Rejection Cache (`p2p/peer.go`)**:
    - Because `Tx.ID()` commits to `Sender` (address) rather than raw `SenderPubKey` wire bytes, keying `rejectedTxLRU` by `Tx.ID()` allows a peer to poison the cache with a mismatched `SenderPubKey` and suppress the genuine transaction.
@@ -391,6 +394,8 @@ Each validator $p$ maintains the following state for height `h_p`:
 | `0x0C` | `MsgProposal` | `ProposalMsg{Height, Round, ValidRound, Block, POLPrevotes, Proposer, ProposerPubKey, ProposerSig}`. Domain: `"noegesis/v0/bft-proposal"`, context `"noegesis/v0/sig/bft-proposal"`. |
 | `0x10` | `MsgPrevote` | `BFTVoteMsg{Height, Round, VoteType=0x01, BlockHash, Vote}` (`BlockHash == [32]byte{}` encodes `nil`). Domain: `"noegesis/v0/bft-vote"`, context `"noegesis/v0/sig/bft-commit"`. |
 | `0x11` | `MsgPrecommit` | `BFTVoteMsg{Height, Round, VoteType=0x02, BlockHash, Vote}` (`BlockHash == [32]byte{}` encodes `nil`). Domain: `"noegesis/v0/bft-vote"`, context `"noegesis/v0/sig/bft-commit"`. |
+| `0x12` | `MsgEvidence` | `EvidenceMsg{Evidence *ledger.EquivocationEvidence}` (gossips verified BFT double-sign evidence between independent `EvidencePool`s; no sender/nonce/fee). |
+| `0x13` | `MsgNewRoundStep` | `NewRoundStepMsg{Height, Round, Step}` (unauthenticated CometBFT `PeerRoundState` height/round/step advertisement for height-filtered vote gossip). |
 | `0x0D` / `0x0E` | *(removed)* | Legacy `v7` `MsgVote` / `MsgViewChange` removed in Wire `v8`. |
 
 `Block.QC` (`QuorumCertificate`) records `{Height, Round, BlockHash, Votes []CommitVote}` where `Votes` contains `>= QuorumPower` unique valid `MsgPrecommit` (`VoteType=0x02`) votes for `(GenesisHash, Height, Round, BlockHash)`.
