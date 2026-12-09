@@ -38,6 +38,7 @@ const (
 	DefaultMaxSeenBlocks         = 16384
 	DefaultMaxSeenTxs            = 65536
 	DefaultMaxRejectedTxs        = 16384
+	DefaultMaxSeenEvidence       = 1024
 	DefaultBanThreshold          = 100
 	DefaultBanDuration           = 10 * time.Minute
 	DefaultGetBlocksBurst        = 8
@@ -333,6 +334,20 @@ func remoteIPFromConn(conn net.Conn) string {
 	return rateLimitIPKey(host)
 }
 
+// isObjectiveInvalidEvidenceError returns true ONLY when err reflects objective
+// cryptographic or committee invalidity for MsgEvidence (bad ML-DSA-65 signature,
+// malformed/same-hash/cross-round/wrong-genesis proof, or non-committee offender
+// at an already-committed height <= nextHeight). Stale/future-height/duplicate/
+// pool-capacity/nothing-to-slash errors return false so honest relayers are never
+// penalized or banned (Round-7 P0 #2).
+func isObjectiveInvalidEvidenceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ledger.ErrInvalidEvidence) ||
+		errors.Is(err, ledger.ErrUnknownValidator)
+}
+
 // isObjectiveInvalidTxError returns true ONLY when err reflects objective
 // cryptographic or structural invalidity (bad signature, address mismatch,
 // malformed payload, or invalid equivocation evidence). State/nonce/window/fee/
@@ -433,6 +448,9 @@ type PeerNode struct {
 	seenTxMu         sync.Mutex
 	seenTx           *boundedHashSet
 	rejectedTx       *rejectedTxLRU
+	seenEvMu         sync.Mutex
+	seenEvidence     *boundedHashSet
+	dedupedEvidence  int
 	TxBurst          int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
 	TxRefillPerSec   int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
 	rejected         int
@@ -489,6 +507,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		seen:              seen,
 		seenTx:            newBoundedHashSet(DefaultMaxSeenTxs),
 		rejectedTx:        newRejectedTxLRU(DefaultMaxRejectedTxs),
+		seenEvidence:      newBoundedHashSet(DefaultMaxSeenEvidence),
 		examBundles:       make(map[uint64]*miner.RealityBundle),
 		examCandidates:    make(map[ncrypto.Hash]*miner.RealityBundle),
 		bft:               newBFTState(),
@@ -695,11 +714,38 @@ func (p *PeerNode) BroadcastEvidence(ev *ledger.EquivocationEvidence, exclude *p
 	if ev == nil {
 		return
 	}
+	p.markSeenEvidence(ev.Hash())
 	targets := p.connectedPeers(exclude)
 	msg := EvidenceMsg{Evidence: ev.Clone()}
 	for _, pc := range targets {
 		_ = pc.send(MsgEvidence, msg)
 	}
+}
+
+func (p *PeerNode) hasSeenEvidence(h ncrypto.Hash) bool {
+	p.seenEvMu.Lock()
+	defer p.seenEvMu.Unlock()
+	if p.seenEvidence == nil {
+		return false
+	}
+	return p.seenEvidence.Has(h)
+}
+
+func (p *PeerNode) markSeenEvidence(h ncrypto.Hash) {
+	p.seenEvMu.Lock()
+	defer p.seenEvMu.Unlock()
+	if p.seenEvidence == nil {
+		p.seenEvidence = newBoundedHashSet(DefaultMaxSeenEvidence)
+	}
+	p.seenEvidence.Add(h)
+}
+
+// DedupedEvidence returns how many incoming MsgEvidence frames were skipped
+// before ML-DSA-65 verification because their exact evidence hash was already seen.
+func (p *PeerNode) DedupedEvidence() int {
+	p.seenEvMu.Lock()
+	defer p.seenEvMu.Unlock()
+	return p.dedupedEvidence
 }
 
 // PutExamBundle verifies and caches a canonical Layer 1 RealityBundle for P2P
@@ -1714,17 +1760,37 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 				continue
 			}
+			// Round-7 P0 #2: Before signature verification, deduplicate strictly by
+			// the exact canonical evidence hash (NEVER by (offender, height)) so a
+			// forged proof cannot poison the real proof, while re-gossiped identical
+			// evidence skips ML-DSA-65 verification with zero penalty.
+			evHash := em.Evidence.Hash()
+			p.seenEvMu.Lock()
+			alreadySeen := p.seenEvidence != nil && p.seenEvidence.Has(evHash)
+			if alreadySeen {
+				p.dedupedEvidence++
+			}
+			p.seenEvMu.Unlock()
+			if alreadySeen {
+				continue
+			}
+
 			p.chainMu.Lock()
 			err := p.Chain.SubmitEvidence(em.Evidence)
 			p.chainMu.Unlock()
 			if err != nil {
-				if errors.Is(err, ledger.ErrInvalidEvidence) || errors.Is(err, ledger.ErrUnknownValidator) {
+				if isObjectiveInvalidEvidenceError(err) {
 					if p.penalizePeer(pc, 25) {
 						return
 					}
+				} else if errors.Is(err, ledger.ErrDuplicateEvidence) {
+					// Valid proof for an already-pooled or already-slashed offense:
+					// cache its exact hash only and never penalize the honest relayer.
+					p.markSeenEvidence(evHash)
 				}
 				continue
 			}
+			p.markSeenEvidence(evHash)
 			p.BroadcastEvidence(em.Evidence, pc)
 
 		case MsgTx:

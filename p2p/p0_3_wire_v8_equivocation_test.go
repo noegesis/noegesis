@@ -249,3 +249,158 @@ func TestP0_3_PeerStateSelectiveVoteGossipPreVerifyDedupAndBadSigPenalty(t *test
 		return target.RejectedVotes() >= 2 && target.BannedCount() >= 1
 	}, "peer sending forged BFT vote signatures gets penalized and banned")
 }
+
+// TestP0_2_MsgEvidenceExactHashPreVerifyDedupAndObjectivePenalties verifies
+// Round-7 Architect P0 #2 supplemental rules for MsgEvidence:
+//  1. Pre-verify deduplication keys strictly on the exact canonical evidence hash
+//     (NEVER on (offender, height)): an attacker sending forged evidence for
+//     (offender, h=1) is penalized/banned AND cannot poison the genuine proof for
+//     the same (offender, h=1).
+//  2. Re-gossiping the exact same valid evidence skips ML-DSA-65 verification via
+//     seenEvidence (DedupedEvidence increments) with zero penalty.
+//  3. Non-objective errors (future height / stale / duplicate-key distinct valid
+//     proof) incur ZERO peer penalty, while objectively invalid evidence
+//     (bad signature, wrong genesis, non-committee offender) IS penalized.
+func TestP0_2_MsgEvidenceExactHashPreVerifyDedupAndObjectivePenalties(t *testing.T) {
+	c := newA5Cluster(t, "p0-2-ev-dedup", ledger.DefaultTestnetSchedule(), 1_800_000_000, false, true)
+	target := c.nodes[1]
+	target.BanThreshold = 50 // 2 objective-invalid frames * 25 -> ban
+
+	offender := c.kps[0]
+	genHash := target.Chain.GenesisHash()
+	hashA := ncrypto.DomainHash("p0-2-ev-dedup", []byte("blkA"))
+	hashB := ncrypto.DomainHash("p0-2-ev-dedup", []byte("blkB"))
+	hashC := ncrypto.DomainHash("p0-2-ev-dedup", []byte("blkC"))
+
+	makeEv := func(height uint64, round uint32, gen ncrypto.Hash, signer *ncrypto.KeyPair, h1, h2 ncrypto.Hash) *ledger.EquivocationEvidence {
+		t.Helper()
+		v1, err := ledger.SignBFTVote(signer, gen, height, round, ledger.VoteTypePrevote, h1)
+		if err != nil {
+			t.Fatalf("SignBFTVote 1: %v", err)
+		}
+		v2, err := ledger.SignBFTVote(signer, gen, height, round, ledger.VoteTypePrevote, h2)
+		if err != nil {
+			t.Fatalf("SignBFTVote 2: %v", err)
+		}
+		return &ledger.EquivocationEvidence{
+			GenesisHash:    gen,
+			Height:         height,
+			Round:          round,
+			RoundB:         round,
+			VoteType:       ledger.VoteTypePrevote,
+			BlockHashA:     h1,
+			BlockHashB:     h2,
+			OffenderPubKey: signer.PublicKeyBytes(),
+			VoteA:          v1,
+			VoteB:          v2,
+		}
+	}
+
+	// 1. Honest relayer sends non-objective evidence FIRST (future height = 99 -> ErrStaleEvidence):
+	//    must NOT be penalized or banned!
+	honestConn, err := net.DialTimeout("tcp", target.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial honest: %v", err)
+	}
+	defer honestConn.Close()
+	if err := completeClientHello(honestConn, "honest-ev-relayer"); err != nil {
+		t.Fatalf("honest hello: %v", err)
+	}
+	futureEv := makeEv(99, 0, genHash, offender, hashA, hashB)
+	for i := 0; i < 4; i++ {
+		if err := writeFrame(honestConn, MsgEvidence, EvidenceMsg{Evidence: futureEv}); err != nil {
+			t.Fatalf("write future ev %d: %v", i, err)
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	if target.BannedCount() != 0 {
+		t.Fatalf("honest peer sending future-height (non-objective) evidence was penalized/banned: banned=%d", target.BannedCount())
+	}
+
+	// 2. Attacker sends forged evidence for (offender, height=1) with mutated signature:
+	//    must be penalized & banned AND must NOT poison (offender, height=1).
+	realEv := makeEv(1, 0, genHash, offender, hashA, hashB)
+	fakeEv := realEv.Clone()
+	fakeEv.VoteA.Signature[0] ^= 0xFF
+
+	// Use an isolated attacker connection without banning 127.0.0.1 before honest finishes:
+	// First send 1 forged frame on a separate peerconn? Note: ban is per-IP (127.0.0.1), so
+	// keep BanThreshold high for step 2's single-strike check, then test ban at the end!
+	target.BanThreshold = 100
+	attConn, err := net.DialTimeout("tcp", target.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial attacker: %v", err)
+	}
+	defer attConn.Close()
+	if err := completeClientHello(attConn, "forged-ev-attacker"); err != nil {
+		t.Fatalf("attacker hello: %v", err)
+	}
+	if err := writeFrame(attConn, MsgEvidence, EvidenceMsg{Evidence: fakeEv}); err != nil {
+		t.Fatalf("write fake ev: %v", err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		target.peersMu.RLock()
+		defer target.peersMu.RUnlock()
+		for pc := range target.peers {
+			if pc.remoteID == "forged-ev-attacker" && pc.score >= 25 {
+				return true
+			}
+		}
+		return false
+	}, "attacker sending forged MsgEvidence gets penalized >=25")
+
+	// 3. Honest peer now delivers the genuine proof for the SAME (offender, height=1):
+	//    must NOT be blocked by the earlier forged proof!
+	if err := writeFrame(honestConn, MsgEvidence, EvidenceMsg{Evidence: realEv}); err != nil {
+		t.Fatalf("write real ev: %v", err)
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		target.chainMu.RLock()
+		defer target.chainMu.RUnlock()
+		return target.Chain.EvidencePoolCount() == 1
+	}, "genuine evidence admitted despite earlier forged proof for same (offender, height)")
+
+	// 4. Re-sending the exact same valid evidence hits exact-hash pre-verify dedup
+	//    (DedupedEvidence increments, ZERO penalty on honest peer).
+	dedupBefore := target.DedupedEvidence()
+	for i := 0; i < 3; i++ {
+		if err := writeFrame(honestConn, MsgEvidence, EvidenceMsg{Evidence: realEv}); err != nil {
+			t.Fatalf("write exact dup %d: %v", i, err)
+		}
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return target.DedupedEvidence() >= dedupBefore+3
+	}, "exact-hash duplicate MsgEvidence skipped before verification")
+
+	// 5. Distinct valid evidence for the SAME (offender, height=1) -> ErrDuplicateEvidence
+	//    (non-objective): must NOT penalize honest peer, and repeat of that exact hash is deduped.
+	dupKeyEv := makeEv(1, 0, genHash, offender, hashA, hashC)
+	if err := writeFrame(honestConn, MsgEvidence, EvidenceMsg{Evidence: dupKeyEv}); err != nil {
+		t.Fatalf("write distinct dup-key ev: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	target.peersMu.RLock()
+	var honestPenalty int
+	for pc := range target.peers {
+		if pc.remoteID == "honest-ev-relayer" {
+			honestPenalty = pc.score
+		}
+	}
+	target.peersMu.RUnlock()
+	if honestPenalty != 0 {
+		t.Fatalf("honest peer incurred non-zero penalty (%d) for non-objective/duplicate evidence", honestPenalty)
+	}
+
+	// 6. Objectively invalid non-committee offender evidence penalizes and bans the attacker.
+	outsider, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("p0-2-ev-dedup", []byte("outsider")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsiderEv := makeEv(1, 0, genHash, outsider, hashA, hashB)
+	for i := 0; i < 4; i++ {
+		_ = writeFrame(attConn, MsgEvidence, EvidenceMsg{Evidence: outsiderEv})
+	}
+	waitExamCond(t, 2*time.Second, func() bool {
+		return target.BannedCount() >= 1
+	}, "attacker sending objectively invalid non-committee MsgEvidence gets banned")
+}
