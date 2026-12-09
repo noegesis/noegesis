@@ -190,12 +190,27 @@ Output: an ordered list of exam **documents**, the canary subset, Layer 2 items,
   documents. Per-document results are bit-exact and independent, so they can be
   evaluated in parallel across documents with no effect on determinism.
 - Within a document, the byte stream is split into consecutive **batches** of
-  `BatchBytes`. The last batch may be shorter. The VM outputs
-  `TotalMicroNats(batch)` and the byte count of every batch. Batches never cross
-  document boundaries, so every batch belongs to exactly one sender.
+  `BatchBytes` (default `4096 B`), assigning each step `t` to batch index
+  `floor(byteOff_t / BatchBytes)` where `byteOff_t = sum_{j < t} stepBytes_j`.
+  **Trailing short-batch rule (unified across `EvaluateDocuments` and
+  `EvaluateRawBytes`)**: the final trailing batch of fewer than `BatchBytes`
+  raw bytes is **preserved** (`numBatches = ceil(totalRawBytes / BatchBytes)`),
+  so short documents (`MinDocBytes = 1 KiB < 4 KiB` and Layer 2 items) never
+  collapse to zero batches. Both `EvaluateDocuments` and `EvaluateRawBytes`
+  emit per-batch `TotalMicroNats(batch)` and exact `ByteCount(batch)` (counting
+  strictly scored raw bytes when a Layer 2 `ScoreMask` is present). Batches
+  never cross document boundaries, so every batch belongs to exactly one sender.
 - Required VM API addition: `EvaluateDocuments(brain, docs, limits)`. It returns
-  per-batch totals, per-document totals, and a `TraceRoot` over the document trace
-  roots in exam order.
+  per-batch totals and byte counts, per-document totals, and a `TraceRoot` over
+  the document trace roots in exam order. To prevent byte-attribution fraud
+  (same token stream with different `StepByteLens` yielding identical roots and
+  divergent per-byte loss), each document commits its canonical step-byte-length
+  digest `stepLensHash_i = DomainHash("noegesis/v1/doc-step-byte-lens", be64(steps) || be64(l_0) || ... || be64(l_{steps-1}))`
+  (treating omitted `StepByteLens == nil` identically to `[1, ..., 1]`) into both
+  `DocEvalResult.TraceRoot = DomainHash("noegesis/v1/doc-trace", finalStepCheckpoint_i || stepLensHash_i)`
+  and each `TraceRoot` Merkle leaf:
+  `leaf_i = DomainHash("noegesis/v1/doc-trace-leaf", be32(i) || docRoot_i || stepLensHash_i)`,
+  `TraceRoot = DomainHash("noegesis/v1/doc-trace-root", be32(len(docs)) || ComputeMerkleRoot(leaves))`.
 
 ### 6.2 Trimmed paired comparison (Layer 1)
 

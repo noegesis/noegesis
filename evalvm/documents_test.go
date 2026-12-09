@@ -198,11 +198,8 @@ func TestSpec004EvaluateDocumentsIsolationMaskAndT10Parallelism(t *testing.T) {
 
 	// 4. Cross-platform golden vector check
 	gvPath := filepath.Join("testdata", "spec004_eval_docs_golden_vectors.json")
-	raw, err := os.ReadFile(gvPath)
-	if err != nil {
-		t.Fatalf("read golden vectors %s: %v", gvPath, err)
-	}
-	var gv struct {
+	type evalDocsGolden struct {
+		Spec             string   `json:"spec"`
 		TotalMicroNats   int64    `json:"total_micro_nats"`
 		TotalScoredSteps uint64   `json:"total_scored_steps"`
 		LossInt64        int64    `json:"loss_int64"`
@@ -211,6 +208,37 @@ func TestSpec004EvaluateDocumentsIsolationMaskAndT10Parallelism(t *testing.T) {
 		BatchTotals      []int64  `json:"batch_totals"`
 		DocTraceRoots    []string `json:"doc_trace_roots"`
 	}
+	if os.Getenv("UPDATE_SPEC004_EVAL_DOCS_GOLDEN") == "1" {
+		outGV := evalDocsGolden{
+			Spec:             "SPEC-004-EvaluateDocuments-T10",
+			TotalMicroNats:   res1.TotalMicroNats,
+			TotalScoredSteps: res1.TotalScoredSteps,
+			LossInt64:        res1.LossInt64,
+			TotalGas:         res1.TotalGas,
+			TraceRoot:        res1.TraceRoot.Hex(),
+			BatchTotals:      make([]int64, len(res1.Batches)),
+			DocTraceRoots:    make([]string, len(res1.Docs)),
+		}
+		for i, b := range res1.Batches {
+			outGV.BatchTotals[i] = b.TotalMicroNats
+		}
+		for i, d := range res1.Docs {
+			outGV.DocTraceRoots[i] = d.TraceRoot.Hex()
+		}
+		b, err := json.MarshalIndent(outGV, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(gvPath, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	raw, err := os.ReadFile(gvPath)
+	if err != nil {
+		t.Fatalf("read golden vectors %s: %v", gvPath, err)
+	}
+	var gv evalDocsGolden
 	if err := json.Unmarshal(raw, &gv); err != nil {
 		t.Fatalf("unmarshal golden vectors: %v", err)
 	}
@@ -334,21 +362,183 @@ func TestP1_10_EvaluateDocumentsRawByteBatchingScoredBytesAndTraceRootBinding(t 
 	if err != nil {
 		t.Fatalf("EvaluateDocuments(tokenized): %v", err)
 	}
-	if docRes.Docs[0].Batches[0].TotalMicroNats != rawRes.BatchTotalsMicroNats[0] ||
+	if len(rawRes.BatchTotalsMicroNats) != len(docRes.Docs[0].Batches) ||
+		len(rawRes.BatchByteCounts) != len(docRes.Docs[0].Batches) ||
+		len(docRes.Docs[0].Batches) != 2 ||
+		docRes.Docs[0].Batches[0].TotalMicroNats != rawRes.BatchTotalsMicroNats[0] ||
+		docRes.Docs[0].Batches[1].TotalMicroNats != rawRes.BatchTotalsMicroNats[1] ||
+		docRes.Docs[0].Batches[0].ByteCount != rawRes.BatchByteCounts[0] ||
+		docRes.Docs[0].Batches[1].ByteCount != rawRes.BatchByteCounts[1] ||
 		docRes.Docs[0].Batches[0].ByteCount != 4096 ||
 		docRes.Docs[0].Batches[1].ByteCount != 904 ||
 		docRes.LossInt64 != rawRes.LossPerByteMicroNats {
-		t.Fatalf("EvaluateDocuments != EvaluateRawBytes parity: docBatch0=%+v rawBatch0=%d docLoss=%d rawLoss=%d",
-			docRes.Docs[0].Batches[0], rawRes.BatchTotalsMicroNats[0], docRes.LossInt64, rawRes.LossPerByteMicroNats)
+		t.Fatalf("EvaluateDocuments != EvaluateRawBytes full trailing-batch parity: docBatches=%+v rawTotals=%v rawCounts=%v docLoss=%d rawLoss=%d",
+			docRes.Docs[0].Batches, rawRes.BatchTotalsMicroNats, rawRes.BatchByteCounts, docRes.LossInt64, rawRes.LossPerByteMicroNats)
 	}
 
-	// 3. TraceRoot leaf-index and leaf-count binding checks:
+	// 3. TraceRoot leaf-index, leaf-count, and StepByteLens binding checks:
 	rA := ncrypto.DomainHash("doc-root", []byte("A"))
 	rB := ncrypto.DomainHash("doc-root", []byte("B"))
-	if ComputeMultiDocTraceRoot([]ncrypto.Hash{rA, rB}) == ComputeMultiDocTraceRoot([]ncrypto.Hash{rB, rA}) {
+	sA := HashStepByteLens(4, nil)
+	sB := HashStepByteLens(4, []uint64{2, 2, 2, 2})
+	if ComputeMultiDocTraceRoot([]ncrypto.Hash{rA, rB}, []ncrypto.Hash{sA, sA}) ==
+		ComputeMultiDocTraceRoot([]ncrypto.Hash{rB, rA}, []ncrypto.Hash{sA, sA}) {
 		t.Fatal("ComputeMultiDocTraceRoot must distinguish swapped document order")
 	}
-	if ComputeMultiDocTraceRoot([]ncrypto.Hash{rA}) == ComputeMultiDocTraceRoot([]ncrypto.Hash{rA, rA}) {
+	if ComputeMultiDocTraceRoot([]ncrypto.Hash{rA}, []ncrypto.Hash{sA}) ==
+		ComputeMultiDocTraceRoot([]ncrypto.Hash{rA, rA}, []ncrypto.Hash{sA, sA}) {
 		t.Fatal("ComputeMultiDocTraceRoot must distinguish different leaf counts")
+	}
+	if ComputeMultiDocTraceRoot([]ncrypto.Hash{rA}, []ncrypto.Hash{sA}) ==
+		ComputeMultiDocTraceRoot([]ncrypto.Hash{rA}, []ncrypto.Hash{sB}) {
+		t.Fatal("ComputeMultiDocTraceRoot must distinguish different StepByteLens hashes in leaf")
+	}
+}
+
+// TestP1_8_UnifiedTrailingBatchAndStepByteLensTraceRootBinding verifies Round-7 P1 #8:
+//  1. Adversarial fraud-proof test: identical ContentHash + Tokens + ScoreMask +
+//     TotalMicroNats with different StepByteLens (yielding different LossInt64 /
+//     batch byte counts) MUST produce distinct DocEvalResult.TraceRoot AND
+//     distinct MultiDocEvalResult.TraceRoot.
+//  2. Implicit nil StepByteLens and explicit all-1 StepByteLens commit identically.
+//  3. EvaluateRawBytes (both native tok==nil and BPE tok!=nil) and EvaluateDocuments
+//     preserve trailing short batches identically across <4096 B, exact 4096 B, and >4096 B.
+func TestP1_8_UnifiedTrailingBatchAndStepByteLensTraceRootBinding(t *testing.T) {
+	brain := makeStatefulRecurrentTestBrain()
+	limits := TierEdge()
+
+	toks := []uint32{0, 1, 2, 3, 0, 1, 2, 3}
+	docHash := ncrypto.DomainHash("p1-8-step-lens", []byte("same-tokens"))
+
+	// Implicit nil vs explicit [1,1,1,1,1,1,1] MUST produce identical TraceRoots & losses.
+	resNil, err := EvaluateDocuments(brain, []ExamDocument{{
+		ContentHash: docHash,
+		Tokens:      toks,
+	}}, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resOnes, err := EvaluateDocuments(brain, []ExamDocument{{
+		ContentHash:  docHash,
+		Tokens:       toks,
+		StepByteLens: []uint64{1, 1, 1, 1, 1, 1, 1},
+	}}, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resNil.TraceRoot != resOnes.TraceRoot || resNil.Docs[0].TraceRoot != resOnes.Docs[0].TraceRoot ||
+		resNil.Docs[0].StepByteLensHash != resOnes.Docs[0].StepByteLensHash {
+		t.Fatalf("nil and all-1 StepByteLens must commit identically: nil=%s ones=%s",
+			resNil.TraceRoot.Short(), resOnes.TraceRoot.Short())
+	}
+
+	// Adversarial: same ContentHash, same Tokens, same TotalMicroNats, different StepByteLens
+	// ([2,2,2,2,2,2,2] halves LossInt64; [1,3,1,1,1,1,1] vs [2,2,1,1,1,1,1] keeps same total bytes!).
+	resDoubled, err := EvaluateDocuments(brain, []ExamDocument{{
+		ContentHash:  docHash,
+		Tokens:       toks,
+		StepByteLens: []uint64{2, 2, 2, 2, 2, 2, 2},
+	}}, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resDoubled.TotalMicroNats != resOnes.TotalMicroNats {
+		t.Fatalf("expected identical TotalMicroNats, got %d vs %d", resDoubled.TotalMicroNats, resOnes.TotalMicroNats)
+	}
+	if resDoubled.LossInt64 == resOnes.LossInt64 {
+		t.Fatalf("expected different per-byte LossInt64 when StepByteLens doubles, both=%d", resDoubled.LossInt64)
+	}
+	if resDoubled.Docs[0].TraceRoot == resOnes.Docs[0].TraceRoot {
+		t.Fatalf("DocEvalResult.TraceRoot collided across different StepByteLens!")
+	}
+	if resDoubled.TraceRoot == resOnes.TraceRoot {
+		t.Fatalf("MultiDocEvalResult.TraceRoot collided across different StepByteLens!")
+	}
+
+	resPermA, err := EvaluateDocuments(brain, []ExamDocument{{
+		ContentHash:  docHash,
+		Tokens:       toks,
+		StepByteLens: []uint64{1, 3, 1, 1, 1, 1, 1},
+	}}, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resPermB, err := EvaluateDocuments(brain, []ExamDocument{{
+		ContentHash:  docHash,
+		Tokens:       toks,
+		StepByteLens: []uint64{2, 2, 1, 1, 1, 1, 1},
+	}}, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resPermA.Docs[0].TraceRoot == resPermB.Docs[0].TraceRoot || resPermA.TraceRoot == resPermB.TraceRoot {
+		t.Fatalf("TraceRoot must distinguish differing StepByteLens distributions with identical total bytes")
+	}
+
+	// Trailing short-batch parity between EvaluateRawBytes and EvaluateDocuments
+	// across native (tok==nil) and BPE (tok!=nil) modes for short (<4096 B), exact (4096 B), and >4096 B exams.
+	vocab := make([][]byte, 258)
+	for b := 0; b < 256; b++ {
+		vocab[b] = []byte{byte(b)}
+	}
+	vocab[256] = []byte("abcd")
+	vocab[257] = []byte{0x00}
+	tok, err := newByteTokenizer(vocab, 257, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bpeBrain := &Brain{
+		Name: "p1-8-parity-258",
+		Program: &Program{
+			VocabSize:    258,
+			RegisterDims: []uint32{258},
+			OutputReg:    0,
+			Instructions: []Instruction{{Op: OpAddBias, Dst: 0, WeightID: 0}},
+		},
+		Weights: &Weights{
+			Tensors: []WeightTensor{{Rows: 1, Cols: 258, Format: TensorFormatDenseQ16, Values: make([]int32, 258)}},
+		},
+	}
+
+	for _, rawLen := range []int{1000, 4096, 5000} {
+		rawExam := make([]byte, rawLen)
+		for i := range rawExam {
+			rawExam[i] = byte('a' + (i % 4))
+		}
+		for _, tc := range []struct {
+			name string
+			tok  *ByteTokenizer
+		}{
+			{"native", nil},
+			{"bpe", tok},
+		} {
+			rawRes, err := EvaluateRawBytes(bpeBrain, tc.tok, rawExam, TierDesktop())
+			if err != nil {
+				t.Fatalf("len=%d %s EvaluateRawBytes: %v", rawLen, tc.name, err)
+			}
+			doc, err := BuildTokenizedExamDocument(ncrypto.DomainHash("p1-8-raw", rawExam), rawExam, tc.tok, DefaultBatchBytes)
+			if err != nil {
+				t.Fatalf("len=%d %s BuildTokenizedExamDocument: %v", rawLen, tc.name, err)
+			}
+			docRes, err := EvaluateDocuments(bpeBrain, []ExamDocument{doc}, TierDesktop())
+			if err != nil {
+				t.Fatalf("len=%d %s EvaluateDocuments: %v", rawLen, tc.name, err)
+			}
+			gotBatches := docRes.Docs[0].Batches
+			if len(rawRes.BatchTotalsMicroNats) != len(gotBatches) || len(rawRes.BatchByteCounts) != len(gotBatches) {
+				t.Fatalf("len=%d %s batch count mismatch: raw=%d doc=%d", rawLen, tc.name, len(rawRes.BatchTotalsMicroNats), len(gotBatches))
+			}
+			if len(gotBatches) == 0 {
+				t.Fatalf("len=%d %s expected >= 1 batch (trailing short batch must be preserved)", rawLen, tc.name)
+			}
+			for bIdx, b := range gotBatches {
+				if rawRes.BatchTotalsMicroNats[bIdx] != b.TotalMicroNats || rawRes.BatchByteCounts[bIdx] != b.ByteCount {
+					t.Fatalf("len=%d %s batch %d mismatch: raw=(%d,%dB) doc=(%d,%dB)",
+						rawLen, tc.name, bIdx,
+						rawRes.BatchTotalsMicroNats[bIdx], rawRes.BatchByteCounts[bIdx],
+						b.TotalMicroNats, b.ByteCount)
+				}
+			}
+		}
 	}
 }
