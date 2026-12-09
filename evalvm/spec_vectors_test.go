@@ -62,15 +62,15 @@ func TestSpec001FixedPointGoldenVectors(t *testing.T) {
 
 type spec002VectorFile struct {
 	BDot32 struct {
-		XQ16Value          int32 `json:"x_q16_value"`
-		ExpectedXScaleQ16  int32 `json:"expected_x_scale_q16"`
-		ExpectedXQValue    int8  `json:"expected_xq_value"`
-		Q8WScaleQ16        int32 `json:"q8_w_scale_q16"`
-		Q8WValue           int8  `json:"q8_w_value"`
-		ExpectedQ8OutQ16   int32 `json:"expected_q8_out_q16"`
-		Q4WScaleQ16        int32 `json:"q4_w_scale_q16"`
-		Q4WValue           int8  `json:"q4_w_value"`
-		ExpectedQ4OutQ16   int32 `json:"expected_q4_out_q16"`
+		XQ16Value         int32 `json:"x_q16_value"`
+		ExpectedXScaleQ16 int32 `json:"expected_x_scale_q16"`
+		ExpectedXQValue   int8  `json:"expected_xq_value"`
+		Q8WScaleQ16       int32 `json:"q8_w_scale_q16"`
+		Q8WValue          int8  `json:"q8_w_value"`
+		ExpectedQ8OutQ16  int32 `json:"expected_q8_out_q16"`
+		Q4WScaleQ16       int32 `json:"q4_w_scale_q16"`
+		Q4WValue          int8  `json:"q4_w_value"`
+		ExpectedQ4OutQ16  int32 `json:"expected_q4_out_q16"`
 	} `json:"bdot32_unit_ones"`
 	Tokenizer struct {
 		ExtraTokens    []string `json:"extra_tokens"`

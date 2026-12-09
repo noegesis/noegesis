@@ -52,15 +52,15 @@ type MonteCarloReport struct {
 	TierID uint32
 
 	// Issuance & baseline evolution
-	TotalMintedNoets          uint64
-	TotalBurnedNoets          uint64
-	RemainingReserveNoets     uint64
-	MintedPctOfCap            float64
-	InitialBaselineMicroNats  int64
-	FinalBaselineMicroNats    int64
-	FirstMintEpoch            int // 0 if never minted
-	BreakthroughEpochs        int
-	StagnationEpochs          int
+	TotalMintedNoets         uint64
+	TotalBurnedNoets         uint64
+	RemainingReserveNoets    uint64
+	MintedPctOfCap           float64
+	InitialBaselineMicroNats int64
+	FinalBaselineMicroNats   int64
+	FirstMintEpoch           int // 0 if never minted
+	BreakthroughEpochs       int
+	StagnationEpochs         int
 
 	// Issuance concentration
 	GiniCoefficient float64

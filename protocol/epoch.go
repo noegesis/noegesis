@@ -49,20 +49,20 @@ func (s Stage) String() string {
 }
 
 const (
-	ErrWrongStage           = ncrypto.SentinelError("protocol: action not allowed in current epoch stage")
-	ErrEpochMismatch        = ncrypto.SentinelError("protocol: submission epoch mismatch")
-	ErrTierMismatch         = ncrypto.SentinelError("protocol: submission tier mismatch")
+	ErrWrongStage             = ncrypto.SentinelError("protocol: action not allowed in current epoch stage")
+	ErrEpochMismatch          = ncrypto.SentinelError("protocol: submission epoch mismatch")
+	ErrTierMismatch           = ncrypto.SentinelError("protocol: submission tier mismatch")
 	ErrInsufficientBond       = ncrypto.SentinelError("protocol: bond below minimum requirement")
 	ErrInsufficientBalance    = ncrypto.SentinelError("protocol: account balance insufficient for bond")
 	ErrInsufficientLockedBond = ncrypto.SentinelError("protocol: locked bond balance insufficient (ledger invariant violation)")
 	ErrSupplyUnderflow        = ncrypto.SentinelError("protocol: total burned exceeds total genesis + minted (ledger invariant violation)")
 	ErrDuplicateCommitment    = ncrypto.SentinelError("protocol: miner already committed in this epoch")
-	ErrNoMatchingCommitment = ncrypto.SentinelError("protocol: reveal has no matching pre-cutoff commitment")
-	ErrPlagiarismDetected   = ncrypto.SentinelError("protocol: revealed brain does not match pre-cutoff commitment")
-	ErrDuplicateReveal      = ncrypto.SentinelError("protocol: miner already revealed in this epoch")
-	ErrNoProvisionalWinner  = ncrypto.SentinelError("protocol: no provisional winner to challenge")
-	ErrInvalidExam          = ncrypto.SentinelError("protocol: invalid future reality exam or canary slice")
-	ErrNoExamInEpoch        = ncrypto.SentinelError("protocol: epoch has no exam (stagnant; 0 NOE minted)")
+	ErrNoMatchingCommitment   = ncrypto.SentinelError("protocol: reveal has no matching pre-cutoff commitment")
+	ErrPlagiarismDetected     = ncrypto.SentinelError("protocol: revealed brain does not match pre-cutoff commitment")
+	ErrDuplicateReveal        = ncrypto.SentinelError("protocol: miner already revealed in this epoch")
+	ErrNoProvisionalWinner    = ncrypto.SentinelError("protocol: no provisional winner to challenge")
+	ErrInvalidExam            = ncrypto.SentinelError("protocol: invalid future reality exam or canary slice")
+	ErrNoExamInEpoch          = ncrypto.SentinelError("protocol: epoch has no exam (stagnant; 0 NOE minted)")
 )
 
 // Ledger tracks post-quantum account balances, escrowed bonds, cumulative
@@ -300,8 +300,8 @@ func VerifyRevealSignature(r *RevealSubmission) error {
 type CandidateStatus string
 
 const (
-	StatusCommitted            CandidateStatus = "COMMITTED"
-	StatusRevealed             CandidateStatus = "REVEALED"
+	StatusCommitted      CandidateStatus = "COMMITTED"
+	StatusRevealed       CandidateStatus = "REVEALED"
 	StatusNonRevealSlash CandidateStatus = "SLASHED_NON_REVEAL"
 	// StatusDataWithholdingSlash is wired for Phase C (SPEC-006) network P2P DAS.
 	// STUB NOTICE (v0.9 / storage.DASModeLocalSelfCheck): unreachable in live v0.9
@@ -345,23 +345,23 @@ type BisectionResult struct {
 
 // EpochSummary captures the auditable final outcome of an epoch.
 type EpochSummary struct {
-	Epoch              uint64
-	TierName           string
-	BaselineBeforeName string
-	BaselineAfterName  string
-	BaselineFullLoss   int64
-	BaselineCanaryLoss int64
-	Breakthrough       bool
-	WinnerAddr         *ncrypto.Address
-	WinnerBrainName    string
-	WinnerFullLoss     int64
-	DeltaLMicroNats    int64
-	WinnerRQ16         int64
-	SignificancePassed bool
-	MintedNoets        uint64
-	TotalBurnedInEpoch uint64
-	Challenges         []BisectionResult
-	Ratcheted          bool
+	Epoch                 uint64
+	TierName              string
+	BaselineBeforeName    string
+	BaselineAfterName     string
+	BaselineFullLoss      int64
+	BaselineCanaryLoss    int64
+	Breakthrough          bool
+	WinnerAddr            *ncrypto.Address
+	WinnerBrainName       string
+	WinnerFullLoss        int64
+	DeltaLMicroNats       int64
+	WinnerRQ16            int64
+	SignificancePassed    bool
+	MintedNoets           uint64
+	TotalBurnedInEpoch    uint64
+	Challenges            []BisectionResult
+	Ratcheted             bool
 	DedupSavedBytes       uint64
 	GCReclaimedChunks     int
 	GCReclaimedBytes      uint64
@@ -395,29 +395,29 @@ type EpochEngine struct {
 	ledger *Ledger
 	stage  Stage
 
-	baseline           *evalvm.Brain
-	baselineManifest   *storage.BrainManifest
-	daStore            *storage.CASStore
-	daSamples         int
-	futureBlockHash    ncrypto.Hash
-	examRoot           ncrypto.Hash // Canonical 32-byte commitment to this epoch's locked post-cutoff exam
-	canaryExam         *evalvm.Exam
-	fullExam           *evalvm.Exam
+	baseline                *evalvm.Brain
+	baselineManifest        *storage.BrainManifest
+	daStore                 *storage.CASStore
+	daSamples               int
+	futureBlockHash         ncrypto.Hash
+	examRoot                ncrypto.Hash // Canonical 32-byte commitment to this epoch's locked post-cutoff exam
+	canaryExam              *evalvm.Exam
+	fullExam                *evalvm.Exam
 	baselineCanaryLoss      int64
 	baselineFullLoss        int64
 	baselineFullStepLosses  []int64
 	baselineFullBatchTotals []int64
 	noExamStagnant          bool // True when H_exam+1 carried nil ExamPayload (insufficient post-cutoff material -> 0 NOE minted, bonds refunded)
 
-	candidates        map[ncrypto.Address]*CandidateRecord
-	candidateOrder    []ncrypto.Address // Deterministic insertion order
-	freeSlotsUsed     int               // Zero-NOE adaptive micro-PoW slots consumed in this epoch (capped at MaxFreeEntrySlotsPerEpoch)
-	rankedSurvivors   []ncrypto.Address
-	provisionalIndex  int // Index into RankedSurvivors, or -1 if none
-	challenges        []BisectionResult
-	totalBurnedEpoch  uint64
-	skipGC            bool // Set on dry-run proposal clones so CASStore GC does not touch live chunks
-	summary           *EpochSummary
+	candidates       map[ncrypto.Address]*CandidateRecord
+	candidateOrder   []ncrypto.Address // Deterministic insertion order
+	freeSlotsUsed    int               // Zero-NOE adaptive micro-PoW slots consumed in this epoch (capped at MaxFreeEntrySlotsPerEpoch)
+	rankedSurvivors  []ncrypto.Address
+	provisionalIndex int // Index into RankedSurvivors, or -1 if none
+	challenges       []BisectionResult
+	totalBurnedEpoch uint64
+	skipGC           bool // Set on dry-run proposal clones so CASStore GC does not touch live chunks
+	summary          *EpochSummary
 }
 
 // CloneForDryRun returns an isolated copy of the EpochEngine backed by clonedLedger

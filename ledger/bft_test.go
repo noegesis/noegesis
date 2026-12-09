@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
-	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/internal/testfixtures"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {

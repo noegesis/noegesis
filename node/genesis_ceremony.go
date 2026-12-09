@@ -15,8 +15,8 @@ import (
 const DomainFairLaunchGenesis = "noegesis/v0/fair-launch-genesis"
 
 var (
-	ErrEmptyGenesisAnchor = errors.New("node: fair-launch genesis requires a non-empty public external anchor (e.g. Bitcoin block hash + headline)")
-	ErrGenesisRequires0   = errors.New("node: fair-launch genesis ceremony is only valid for zero-premine networks (testnet or mainnet)")
+	ErrEmptyGenesisAnchor  = errors.New("node: fair-launch genesis requires a non-empty public external anchor (e.g. Bitcoin block hash + headline)")
+	ErrGenesisRequires0    = errors.New("node: fair-launch genesis ceremony is only valid for zero-premine networks (testnet or mainnet)")
 	ErrGenesisFileMismatch = errors.New("node: genesis.json verification failed (recomputed GenesisHash or roots disagree)")
 )
 

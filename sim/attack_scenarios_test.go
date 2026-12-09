@@ -87,7 +87,7 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 		}
 		return total
 	}
-	genesisCost := expectedHashes(ledger.DefaultBootstrapDifficultyBits)                                         // base=12 -> 1,044,480
+	genesisCost := expectedHashes(ledger.DefaultBootstrapDifficultyBits)                                              // base=12 -> 1,044,480
 	postGenesisCost := expectedHashes(ledger.DefaultBootstrapDifficultyBits + protocol.PostGenesisFreeDifficultyStep) // base=14 -> 4,177,920 (~4.18M)
 	if genesisCost != 1_044_480 || postGenesisCost != 4_177_920 {
 		t.Fatalf("unexpected free-slot PoW cost math: genesis=%d postGenesis=%d", genesisCost, postGenesisCost)
@@ -500,9 +500,9 @@ func TestAttackSmallExamNoiseAndFalseBreakthroughs(t *testing.T) {
 	//   - Naive small exam (4 batches, gated only by r_q16 >= RMinQ16, no Z=3)
 	//   - SPEC-005 §3 (32 batches, gated by r_q16 >= RMinQ16 AND Z=3 LCB)
 	const (
-		trials          = 400
-		baseMean  int64 = 2_500_000
-		batchNoise      = 220_000.0
+		trials           = 400
+		baseMean   int64 = 2_500_000
+		batchNoise       = 220_000.0
 	)
 	naiveFalsePos := 0
 	spec005FalsePos := 0

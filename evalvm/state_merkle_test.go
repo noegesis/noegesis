@@ -29,13 +29,13 @@ func makeLargeKVRingBrain(layers, dim, kvCap int) *Brain {
 	embedVals := make([]int32, vocab*dim)
 	for v := 0; v < vocab; v++ {
 		for j := 0; j < dim; j++ {
-			embedVals[v*dim+j] = int32(((v*31 + j*17) % 257) - 128) * 128
+			embedVals[v*dim+j] = int32(((v*31+j*17)%257)-128) * 128
 		}
 	}
 	outMat := make([]int32, vocab*dim)
 	for v := 0; v < vocab; v++ {
 		for j := 0; j < dim; j++ {
-			outMat[v*dim+j] = int32(((v*13 + j*7) % 127) - 63) * 64
+			outMat[v*dim+j] = int32(((v*13+j*7)%127)-63) * 64
 		}
 	}
 

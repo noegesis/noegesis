@@ -29,13 +29,13 @@ import (
 )
 
 type walletFile struct {
-	Version        int    `json:"version"`
-	MasterSeedHex  string `json:"master_seed_hex"`
-	HashTreeHeight uint8  `json:"hash_tree_height"`
-	HashNextIndex  uint32 `json:"hash_next_index"`
-	P2MRAddress    string `json:"p2mr_address"`
-	P2MRAddressHex string `json:"p2mr_address_hex"`
-	MLDSAAddress   string `json:"mldsa_address"`
+	Version         int    `json:"version"`
+	MasterSeedHex   string `json:"master_seed_hex"`
+	HashTreeHeight  uint8  `json:"hash_tree_height"`
+	HashNextIndex   uint32 `json:"hash_next_index"`
+	P2MRAddress     string `json:"p2mr_address"`
+	P2MRAddressHex  string `json:"p2mr_address_hex"`
+	MLDSAAddress    string `json:"mldsa_address"`
 	MLDSAAddressHex string `json:"mldsa_address_hex"`
 }
 

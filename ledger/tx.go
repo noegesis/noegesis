@@ -25,11 +25,11 @@ const (
 type TxType uint8
 
 const (
-	TxTransfer         TxType = 0x01 // Fast-layer NOE micropayment (50% proposer fee / 50% burn)
-	TxCommit           TxType = 0x02 // Stage 1 blind commitment anchor (H <= H_commit)
-	TxReveal           TxType = 0x03 // Stage 3 open-source brain reveal (H_exam < H <= H_reveal)
-	TxChallenge        TxType = 0x04 // Stage 6 O(log T) bisection fraud challenge (H_reveal < H <= H_final)
-	TxBootstrapCommit  TxType = 0x05 // Zero-premine Genesis micro-PoW blind commitment (bounded free-entry slot)
+	TxTransfer             TxType = 0x01 // Fast-layer NOE micropayment (50% proposer fee / 50% burn)
+	TxCommit               TxType = 0x02 // Stage 1 blind commitment anchor (H <= H_commit)
+	TxReveal               TxType = 0x03 // Stage 3 open-source brain reveal (H_exam < H <= H_reveal)
+	TxChallenge            TxType = 0x04 // Stage 6 O(log T) bisection fraud challenge (H_reveal < H <= H_final)
+	TxBootstrapCommit      TxType = 0x05 // Zero-premine Genesis micro-PoW blind commitment (bounded free-entry slot)
 	TxValidatorStake       TxType = 0x06 // Permissionless BFT validator stake registration / top-up
 	TxValidatorUnstake     TxType = 0x07 // Permissionless BFT validator unstake / committee exit (enters unbonding)
 	TxEquivocationEvidence TxType = 0x08 // Phase A8 (E2): BFT double-sign evidence slashing 100% of stake + unbonding

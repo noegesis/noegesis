@@ -282,7 +282,7 @@ func TrainByteRecurrentResidual(name string, trainData []byte, cfg RecurrentTrai
 			}
 			invSum := 1.0 / sumExp
 			for k := 0; k < V; k++ {
-				g := probs[k]*invSum
+				g := probs[k] * invSum
 				if k == target {
 					g -= 1.0
 				}
@@ -345,7 +345,7 @@ func TrainByteRecurrentResidual(name string, trainData []byte, cfg RecurrentTrai
 			StateRegs:    []uint16{1},
 			OutputReg:    4,
 			Instructions: []evalvm.Instruction{
-				{Op: evalvm.OpEmbedLookup, Dst: 2, WeightID: 0}, // r2 = Bigram[x_t]
+				{Op: evalvm.OpEmbedLookup, Dst: 2, WeightID: 0},     // r2 = Bigram[x_t]
 				{Op: evalvm.OpMatVec, Dst: 3, SrcA: 1, WeightID: 2}, // r3 = W_out * h_{t-1}
 				{Op: evalvm.OpVecAdd, Dst: 4, SrcA: 2, SrcB: 3},     // r4 = Bigram + Residual
 				{Op: evalvm.OpAddBias, Dst: 4, WeightID: 3},         // r4 += b_out

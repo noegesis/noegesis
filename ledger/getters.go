@@ -14,20 +14,20 @@ import (
 // packages (node/, p2p/, cmd/, sim/) cannot mutate balances, nonces, blocks,
 // epoch state, validator sets, or slashing state outside ApplyBlock/ProduceBlock*.
 
-func (c *Chain) Schedule() EpochSchedule              { return c.schedule }
-func (c *Chain) Policy() protocol.NichePolicy         { return c.policy }
-func (c *Chain) Validators() *ValidatorSet            { return c.validators.Clone() }
-func (c *Chain) NextValidators() *ValidatorSet        { return c.nextValidators.Clone() }
-func (c *Chain) BootstrapValidators() *ValidatorSet   { return c.bootstrapValidators.Clone() }
-func (c *Chain) StakedValidators() *ValidatorSet      { return c.stakedValidators.Clone() }
+func (c *Chain) Schedule() EpochSchedule            { return c.schedule }
+func (c *Chain) Policy() protocol.NichePolicy       { return c.policy }
+func (c *Chain) Validators() *ValidatorSet          { return c.validators.Clone() }
+func (c *Chain) NextValidators() *ValidatorSet      { return c.nextValidators.Clone() }
+func (c *Chain) BootstrapValidators() *ValidatorSet { return c.bootstrapValidators.Clone() }
+func (c *Chain) StakedValidators() *ValidatorSet    { return c.stakedValidators.Clone() }
 func (c *Chain) ValidatorSetAtHeight(height uint64) *ValidatorSet {
 	if vs, ok := c.validatorSetAtHeight[height]; ok && vs != nil {
 		return vs.Clone()
 	}
 	return nil
 }
-func (c *Chain) AutoSyncValidators() bool             { return c.autoSyncValidators }
-func (c *Chain) TotalProposerFees() uint64            { return c.totalProposerFees }
+func (c *Chain) AutoSyncValidators() bool  { return c.autoSyncValidators }
+func (c *Chain) TotalProposerFees() uint64 { return c.totalProposerFees }
 func (c *Chain) GetDAChunkWithIndex(h ncrypto.Hash) (uint32, evalvm.WeightTensor, bool) {
 	if c.daStore == nil {
 		return 0, evalvm.WeightTensor{}, false
@@ -41,21 +41,21 @@ func (c *Chain) GetDAChunkWithIndex(h ncrypto.Hash) (uint32, evalvm.WeightTensor
 	}
 	return idx, t, true
 }
-func (c *Chain) DASSamples() int                      { return c.daSamples }
-func (c *Chain) BootstrapDifficultyBits() uint8       { return c.bootstrapDifficultyBits }
+func (c *Chain) DASSamples() int                { return c.daSamples }
+func (c *Chain) BootstrapDifficultyBits() uint8 { return c.bootstrapDifficultyBits }
 func (c *Chain) MempoolCount() int {
 	if c.mp == nil {
 		return 0
 	}
 	return c.mp.pendingCount + c.mp.queuedCount
 }
-func (c *Chain) BlockCount() int                      { return len(c.blocks) }
-func (c *Chain) CheckConservation() error             { return c.ledger.CheckConservation() }
-func (c *Chain) CirculatingSupply() uint64            { return c.ledger.CirculatingSupply() }
-func (c *Chain) TotalGenesis() uint64                 { return c.ledger.TotalGenesis() }
-func (c *Chain) TotalMinted() uint64                  { return c.ledger.TotalMinted() }
-func (c *Chain) TotalBurned() uint64                  { return c.ledger.TotalBurned() }
-func (c *Chain) RemainingReserve() uint64             { return c.ledger.RemainingReserve() }
+func (c *Chain) BlockCount() int                       { return len(c.blocks) }
+func (c *Chain) CheckConservation() error              { return c.ledger.CheckConservation() }
+func (c *Chain) CirculatingSupply() uint64             { return c.ledger.CirculatingSupply() }
+func (c *Chain) TotalGenesis() uint64                  { return c.ledger.TotalGenesis() }
+func (c *Chain) TotalMinted() uint64                   { return c.ledger.TotalMinted() }
+func (c *Chain) TotalBurned() uint64                   { return c.ledger.TotalBurned() }
+func (c *Chain) RemainingReserve() uint64              { return c.ledger.RemainingReserve() }
 func (c *Chain) BalanceOf(addr ncrypto.Address) uint64 { return c.ledger.BalanceOf(addr) }
 func (c *Chain) LockedBondOf(addr ncrypto.Address) uint64 {
 	return c.ledger.LockedBondOf(addr)

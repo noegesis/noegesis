@@ -5,8 +5,8 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
-	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/internal/testfixtures"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func chainKey(t *testing.T, label string) *ncrypto.KeyPair {

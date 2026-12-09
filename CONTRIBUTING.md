@@ -8,19 +8,23 @@ priorities and §5 implementation status table).
 ## Local CI Verification (Matches `.github/workflows/ci.yml`)
 
 Noegesis uses **Go 1.27+** with **zero external Go dependencies** (no `go.sum`). Run the
-exact CI checks locally before pushing:
+exact CI checks locally before opening a pull request using `make ci` (or step by step):
 
 ```bash
-# 1. Verify zero external Go dependencies
+# Single command matching CI:
+make ci
+
+# Or step by step:
+# 1. Verify zero external Go dependencies & gofmt cleanliness
 test ! -f go.sum
 [ "$(go list -m all | wc -l | tr -d ' ')" = "1" ]
+test -z "$(gofmt -l .)"
 
-# 2. Static analysis & status-table value gate (AGENTS.md §4)
+# 2. Static analysis, status-table value gate & terminology discipline (AGENTS.md §4 & §6)
 go vet ./...
-go test -v -count=1 -run TestStatusTableAllowedValues ./ledger/
+go test -v -count=1 -run "TestA4|TestStatusTableAllowedValues|TestGlossaryAndTerminologyDiscipline" ./ledger/
 
-# 3. Consensus invariant AST gate & full race test suite
-go test -v -count=1 -run TestA4 ./ledger/
+# 3. Full race test suite
 go test -race -count=1 ./...
 
 # 4. Cross-language WeightRootV2 golden vectors & worker tests
@@ -43,8 +47,8 @@ See [`AGENTS.md`](AGENTS.md) §3 and fill out
 2. **Spec first:** update `spec/SPEC-00x` before changing transaction types, wire
    protocol, exam rules, or reward math. Retroactive spec approval is prohibited by
    default.
-3. **Adversarial tests:** any change touching `ledger/`, `protocol/`, `evalvm/`, or
-   `p2p/bft_*` MUST include at least one attacker-perspective test.
+3. **Adversarial tests:** any change touching `ledger/`, `protocol/`, `evalvm/`, `crypto/`,
+   `storage/`, or `p2p/bft_*` MUST include at least one attacker-perspective test.
 4. **Status table:** update only the **evidence column** in
    `docs/ARCHITECTURE-DIRECTION.md §5`; status promotions require architect acceptance
    and must use only the 4 canonical labels (`implemented+tested`/`已实现+有测试`,
@@ -52,25 +56,13 @@ See [`AGENTS.md`](AGENTS.md) §3 and fill out
 5. **Terminology:** use standard protocol terms in code and specs; consult
    [`docs/GLOSSARY.md`](docs/GLOSSARY.md) before touching any narrative brand term.
 
-## Recommended `main` Branch Protection
+## `main` Branch Protection (Active on GitHub)
 
-To enforce "Keep the build green" automatically on GitHub, repository admins should
-enable branch protection on `main` requiring the three CI status checks:
-
-- `linux/amd64`
-- `linux/arm64`
-- `darwin/arm64`
-
-Example CLI setup (admin token required):
+Branch protection is enabled on `main` requiring pull requests and the three CI status
+checks (`linux/amd64`, `linux/arm64`, `darwin/arm64`), with `allow_force_pushes=false`,
+`allow_deletions=false`, and `enforce_admins=false` (allowing single-maintainer admin
+self-merge through PRs once CI passes). To inspect or re-apply via admin CLI:
 
 ```bash
-gh api -X PUT repos/noegesis/noegesis/branches/main/protection \
-  -H "Accept: application/vnd.github+json" \
-  -f required_status_checks.strict=true \
-  -f 'required_status_checks.contexts[]=linux/amd64' \
-  -f 'required_status_checks.contexts[]=linux/arm64' \
-  -f 'required_status_checks.contexts[]=darwin/arm64' \
-  -F enforce_admins=false \
-  -F required_pull_request_reviews=null \
-  -F restrictions=null
+gh api repos/noegesis/noegesis/branches/main/protection
 ```

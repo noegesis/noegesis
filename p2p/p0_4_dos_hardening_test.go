@@ -300,7 +300,7 @@ func TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty(t *testing.T) {
 	node := NewPeerNode("p04-lru-target", ch)
 	node.TxBurst = 3
 	node.TxRefillPerSec = 1 // 1/s refill: 6 back-to-back txs in <10ms exceed burst=3
-	node.BanThreshold = 40      // ban after 2 objective penalties of 20
+	node.BanThreshold = 40  // ban after 2 objective penalties of 20
 	if err := node.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
