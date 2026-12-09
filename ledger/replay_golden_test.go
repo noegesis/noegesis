@@ -194,7 +194,7 @@ func buildCanonicalReplayFixture(t *testing.T) (*Chain, []*Block) {
 		t.Helper()
 		vs := producer.Validators()
 		nextH := producer.Height() + 1
-		schedProp := vs.ProposerForHeight(nextH, producer.Tip().Hash())
+		schedProp := mustProposerForHeight(t, vs, nextH, producer.Tip().Hash())
 		propKP := allKPs[schedProp.Address]
 		if propKP == nil {
 			t.Fatalf("missing local key for proposer %s at height %d", schedProp.Address.Short(), nextH)

@@ -409,9 +409,11 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 //     independently verify without trusting the HTTP node.
 func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning(t *testing.T) {
 	dn, err := NewDevnetNodeWithConfig(Config{
-		Network:       NetworkDevnet,
-		DataDir:       t.TempDir(),
-		ValidatorSeed: "prov-consensus-key-must-never-sign-http",
+		Network:                NetworkDevnet,
+		DataDir:                t.TempDir(),
+		ValidatorSeed:          "prov-consensus-key-must-never-sign-http",
+		BFTCommitteeSeeds:      []string{"prov-consensus-key-must-never-sign-http"},
+		InitValidatorSignState: true,
 	})
 	if err != nil {
 		t.Fatal(err)

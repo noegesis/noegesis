@@ -13,7 +13,7 @@ func buildSignedBlockForHeight1(t *testing.T, c *a5Cluster, ts int64) *ledger.Bl
 	t.Helper()
 	vs := c.nodes[0].Chain.Validators()
 	tipHash := c.nodes[0].Chain.TipHash()
-	propAddr := vs.ProposerForRound(1, 0, tipHash).Address
+	propAddr := mustProposerForRound(t, vs, 1, 0, tipHash).Address
 	var propKP *ncrypto.KeyPair
 	for _, kp := range c.kps {
 		if kp.Address == propAddr {

@@ -651,7 +651,9 @@ func (n *DevnetNode) publishSnapshotLocked() {
 	if vs != nil {
 		totalPower = vs.TotalPower
 		quorumPower = vs.QuorumPower()
-		nextProposer = vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.Tip().Hash()).Address.String()
+		if prop, err := vs.ProposerForHeight(n.Chain.Height()+1, n.Chain.TipHash()); err == nil {
+			nextProposer = prop.Address.String()
+		}
 		valRows = make([]valDTO, 0, len(vs.Validators))
 		for _, v := range vs.Validators {
 			pct := 0.0

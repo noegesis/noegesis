@@ -20,6 +20,15 @@ import (
 	"github.com/noegesis/noegesis/sim"
 )
 
+func mustProposerForRound(t *testing.T, vs *ledger.ValidatorSet, h uint64, r uint32, prev ncrypto.Hash) ledger.Validator {
+	t.Helper()
+	v, err := vs.ProposerForRound(h, r, prev)
+	if err != nil {
+		t.Fatalf("ProposerForRound(h=%d, r=%d): %v", h, r, err)
+	}
+	return v
+}
+
 func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 	dir := t.TempDir()
 
@@ -149,7 +158,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 		if h == 10 {
 			round = 2 // Exercise non-zero POL round handling on finalized header
 		}
-		prop := curVS.ProposerForRound(h, round, prevHash)
+		prop := mustProposerForRound(t, curVS, h, round, prevHash)
 		bh := ledger.BlockHeader{
 			Height:             h,
 			PrevHash:           prevHash,
@@ -497,7 +506,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 
 	stakedVal3 := false
 	for _, bs := range blockSpecs {
-		prop := curVS.ProposerForRound(bs.height, 0, prevHash)
+		prop := mustProposerForRound(t, curVS, bs.height, 0, prevHash)
 		hdr := ledger.BlockHeader{
 			Height:             bs.height,
 			PrevHash:           prevHash,
@@ -821,7 +830,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 			signers = valKPs[:3] // V_4 removed val3
 			eff = bootstrapVS
 		}
-		prop := curVS.ProposerForRound(h, 0, prevHash)
+		prop := mustProposerForRound(t, curVS, h, 0, prevHash)
 		hdr := ledger.BlockHeader{
 			Height:             h,
 			PrevHash:           prevHash,

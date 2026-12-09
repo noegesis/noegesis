@@ -54,7 +54,7 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 	// 1. Fault Tolerance: 1 of 4 validators is offline; remaining 3 (power 300 >= 267) finalize 4 rotating blocks!
 	seenProposers := make(map[ncrypto.Address]bool)
 	for h := uint64(1); h <= 4; h++ {
-		sched := producerChain.Validators().ProposerForHeight(h, producerChain.Tip().Hash())
+		sched := mustProposerForHeight(t, producerChain.Validators(), h, producerChain.Tip().Hash())
 		proposerKP := kpByAddr[sched.Address]
 		seenProposers[sched.Address] = true
 
@@ -81,7 +81,7 @@ func TestPostQuantumBFTCommitteeFinalityAndAdversarialDefenses(t *testing.T) {
 
 	// 2. Adversarial check: wrong-turn proposer MUST be rejected
 	nextH := producerChain.Height() + 1
-	sched := producerChain.Validators().ProposerForHeight(nextH, producerChain.Tip().Hash())
+	sched := mustProposerForHeight(t, producerChain.Validators(), nextH, producerChain.Tip().Hash())
 	var wrongProposer *ncrypto.KeyPair
 	for _, kp := range kps {
 		if kp.Address != sched.Address {
@@ -147,15 +147,15 @@ func TestWeightedRoundRobinProposerPriorityAndPOLQC(t *testing.T) {
 		t.Fatal(err)
 	}
 	prevHash := ncrypto.DomainHash("test/wrr", []byte("prev"))
-	r0 := vs.ProposerForRound(1, 0, prevHash)
-	r1 := vs.ProposerForRound(1, 1, prevHash)
+	r0 := mustProposerForRound(t, vs, 1, 0, prevHash)
+	r1 := mustProposerForRound(t, vs, 1, 1, prevHash)
 	if r0.Address == r1.Address {
 		t.Fatalf("Round 1 proposer must always rotate away from Round 0 proposer")
 	}
 	// Across rounds 1..12, heavy validators (3000/3600 = 83% stake) must hold the majority of backup turns.
 	heavyCount := 0
 	for r := uint32(1); r <= 12; r++ {
-		if heavy[vs.ProposerForRound(1, r, prevHash).Address] {
+		if heavy[mustProposerForRound(t, vs, 1, r, prevHash).Address] {
 			heavyCount++
 		}
 	}
@@ -233,7 +233,7 @@ func TestP0_2_ProposerSelectionIndependentOfBlockContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prop1 := chainA.Validators().ProposerForHeight(1, chainA.Tip().Hash())
+	prop1 := mustProposerForHeight(t, chainA.Validators(), 1, chainA.Tip().Hash())
 	prop1KP := kpByAddr[prop1.Address]
 
 	// Variant A: baseline timestamp T=5000, empty tx set.
@@ -267,9 +267,9 @@ func TestP0_2_ProposerSelectionIndependentOfBlockContent(t *testing.T) {
 
 	// Next-height proposer (and all backup rounds 0..15) MUST be bit-identical across A, B, C!
 	for r := uint32(0); r <= 15; r++ {
-		pA := chainA.Validators().ProposerForRound(2, r, blkA.Hash()).Address
-		pB := chainB.Validators().ProposerForRound(2, r, blkB.Hash()).Address
-		pC := chainC.Validators().ProposerForRound(2, r, blkC.Hash()).Address
+		pA := mustProposerForRound(t, chainA.Validators(), 2, r, blkA.Hash()).Address
+		pB := mustProposerForRound(t, chainB.Validators(), 2, r, blkB.Hash()).Address
+		pC := mustProposerForRound(t, chainC.Validators(), 2, r, blkC.Hash()).Address
 		if pA != pB || pA != pC {
 			t.Fatalf("grinding changed height-2 round-%d proposer: A=%s B=%s C=%s", r, pA.Short(), pB.Short(), pC.Short())
 		}

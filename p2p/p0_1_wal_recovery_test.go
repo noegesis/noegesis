@@ -138,7 +138,7 @@ func TestP0_1_AllValidatorsRestartAfterH1R2RecoversAndProducesBlocks(t *testing.
 			}
 		}
 		restarted[0].chainMu.RLock()
-		prop := restarted[0].Chain.Validators().ProposerForRound(1, r, restarted[0].Chain.Tip().Hash())
+		prop := mustProposerForRound(t, restarted[0].Chain.Validators(), 1, r, restarted[0].Chain.Tip().Hash())
 		restarted[0].chainMu.RUnlock()
 		b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, t0, 2*time.Second)
 		if perr == nil && b != nil {
@@ -161,7 +161,7 @@ func TestP0_1_AllValidatorsRestartAfterH1R2RecoversAndProducesBlocks(t *testing.
 
 	// Continue producing Height #2 smoothly to confirm normal post-recovery liveness.
 	restarted[0].chainMu.RLock()
-	prop2 := restarted[0].Chain.Validators().ProposerForHeight(2, restarted[0].Chain.Tip().Hash())
+	prop2 := mustProposerForHeight(t, restarted[0].Chain.Validators(), 2, restarted[0].Chain.Tip().Hash())
 	restarted[0].chainMu.RUnlock()
 	if _, err := nodeByAddr[prop2.Address].ProposeBFTBlockOverP2P(t0+1, 3*time.Second); err != nil {
 		t.Fatalf("post-recovery height #2 failed: %v", err)
@@ -245,7 +245,7 @@ func TestP0_1_QuorumMinorityFPlusOneRestartRecovers(t *testing.T) {
 			}
 		}
 		nodes[0].chainMu.RLock()
-		prop := nodes[0].Chain.Validators().ProposerForRound(1, r, nodes[0].Chain.Tip().Hash())
+		prop := mustProposerForRound(t, nodes[0].Chain.Validators(), 1, r, nodes[0].Chain.Tip().Hash())
 		nodes[0].chainMu.RUnlock()
 		if b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, t0, 2*time.Second); perr == nil && b != nil {
 			break
@@ -305,7 +305,7 @@ func TestAuditR5AllRestartAfterLockMustNotHalt(t *testing.T) {
 
 	// Scheduled round-0 proposer builds candidate block v at timestamp t0.
 	nodes[0].chainMu.RLock()
-	prop0 := nodes[0].Chain.Validators().ProposerForRound(1, 0, nodes[0].Chain.Tip().Hash())
+	prop0 := mustProposerForRound(t, nodes[0].Chain.Validators(), 1, 0, nodes[0].Chain.Tip().Hash())
 	genesisHash := nodes[0].Chain.GenesisHash()
 	nodes[0].chainMu.RUnlock()
 	propIdx := idxByAddr[prop0.Address]
@@ -428,7 +428,7 @@ func TestAuditR5AllRestartAfterLockMustNotHalt(t *testing.T) {
 			}
 		}
 		restarted[0].chainMu.RLock()
-		prop := restarted[0].Chain.Validators().ProposerForRound(1, r, restarted[0].Chain.Tip().Hash())
+		prop := mustProposerForRound(t, restarted[0].Chain.Validators(), 1, r, restarted[0].Chain.Tip().Hash())
 		restarted[0].chainMu.RUnlock()
 		if b, perr := nodeByAddr[prop.Address].ProposeBFTBlockOverP2PForRound(r, tAfterCrash, 1500*time.Millisecond); perr == nil && b != nil {
 			break
@@ -457,7 +457,7 @@ func TestAuditR5AllRestartAfterLockMustNotHalt(t *testing.T) {
 	// Liveness check: cluster must smoothly finalize height #2 after recovery!
 	_ = genesisHash
 	restarted[0].chainMu.RLock()
-	prop2 := restarted[0].Chain.Validators().ProposerForHeight(2, restarted[0].Chain.Tip().Hash())
+	prop2 := mustProposerForHeight(t, restarted[0].Chain.Validators(), 2, restarted[0].Chain.Tip().Hash())
 	restarted[0].chainMu.RUnlock()
 	if _, err := nodeByAddr[prop2.Address].ProposeBFTBlockOverP2P(tAfterCrash+1, 3*time.Second); err != nil {
 		t.Fatalf("post-recovery height #2 failed: %v", err)

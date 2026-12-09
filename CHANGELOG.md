@@ -76,6 +76,14 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Validator-set non-empty safety & CometBFT pre-removal initial priority**
+  (`SPEC-003 §4.5.1 #3/#4`, Round-7 P1 #5):
+  BFT startup (static or `-dynamic-bft`) now requires a non-empty genesis
+  committee (`ErrEmptyValidatorSet` otherwise); unstaking or slashing the last
+  validator and `vNext == nil` fallbacks are unconditionally rejected;
+  `ProposerForRound`/`ProposerForHeight` return `(Validator, error)` on empty
+  sets; `WithPrioritiesFrom` initializes newly joining validators using
+  CometBFT's post-addition, pre-removal total voting power.
 - **Strict BFT WAL startup validation & single-copy block deduplication**
   (`SPEC-003 §4.5.3`, Round-7 P1 #4):
   `OpenSignStateStore` / `SetSignStatePath` now decode and verify every

@@ -121,7 +121,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 	}, "all 4 PBTS validators connected")
 
 	// 1. Timely Block #1 at simNow -> MUST succeed cleanly!
-	sched1 := nodes[0].Chain.Validators().ProposerForHeight(1, nodes[0].Chain.Tip().Hash())
+	sched1 := mustProposerForHeight(t, nodes[0].Chain.Validators(), 1, nodes[0].Chain.Tip().Hash())
 	blk1, err := nodeByAddr[sched1.Address].ProposeBFTBlockOverP2P(simNow.Load(), 3*time.Second)
 	if err != nil {
 		t.Fatalf("timely block #1 failed: %v", err)
@@ -137,7 +137,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 
 	// 2. Attack A: Byzantine Round-0 proposer jumps +7200s on fresh Block #2.
 	//    Honest validators cast MsgPrevote(nil), reach nil precommit quorum, and advance to Round 1!
-	sched2 := nodes[0].Chain.Validators().ProposerForHeight(2, blk1.Hash())
+	sched2 := mustProposerForHeight(t, nodes[0].Chain.Validators(), 2, blk1.Hash())
 	evilProposer := nodeByAddr[sched2.Address]
 	if _, err := evilProposer.ProposeBFTBlockOverP2P(simNow.Load()+7200, 600*time.Millisecond); !errors.Is(err, ErrQuorumTimeout) {
 		t.Fatalf("expected ErrQuorumTimeout when proposer jumps +7200s past PBTS bound, got %v", err)
@@ -176,7 +176,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 	// 4. Advance real clock by 30s and let the honest Round-1 backup proposer finalize timely Block #2!
 	simNow.Add(30)
 	r1 := honestNodes[0].CurrentRoundForHeight(2)
-	sched2R1 := honestNodes[0].Chain.Validators().ProposerForRound(2, r1, blk1.Hash())
+	sched2R1 := mustProposerForRound(t, honestNodes[0].Chain.Validators(), 2, r1, blk1.Hash())
 	backupProposer := nodeByAddr[sched2R1.Address]
 	blk2, err := backupProposer.ProposeBFTBlockOverP2PForRound(r1, simNow.Load(), 3*time.Second)
 	if err != nil {

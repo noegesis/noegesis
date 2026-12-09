@@ -13,6 +13,24 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
+func mustProposerForRound(t *testing.T, vs *ledger.ValidatorSet, h uint64, r uint32, prev ncrypto.Hash) ledger.Validator {
+	t.Helper()
+	v, err := vs.ProposerForRound(h, r, prev)
+	if err != nil {
+		t.Fatalf("ProposerForRound(h=%d, r=%d): %v", h, r, err)
+	}
+	return v
+}
+
+func mustProposerForHeight(t *testing.T, vs *ledger.ValidatorSet, h uint64, prev ncrypto.Hash) ledger.Validator {
+	t.Helper()
+	v, err := vs.ProposerForHeight(h, prev)
+	if err != nil {
+		t.Fatalf("ProposerForHeight(h=%d): %v", h, err)
+	}
+	return v
+}
+
 func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T) {
 	// 4 independent validator nodes, each holding ONLY its own ML-DSA-65 private key!
 	kps := make([]*ncrypto.KeyPair, 4)
@@ -93,7 +111,7 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 		// Determine scheduled rotating proposer from current tip
 		nodes[0].chainMu.RLock()
 		tipHash := nodes[0].Chain.Tip().Hash()
-		sched := nodes[0].Chain.Validators().ProposerForHeight(h, tipHash)
+		sched := mustProposerForHeight(t, nodes[0].Chain.Validators(), h, tipHash)
 		nodes[0].chainMu.RUnlock()
 
 		propNode := nodeByAddr[sched.Address]
@@ -140,7 +158,7 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 	// 2. Real BFT Fault Tolerance: take 1 non-scheduled validator COMPLETELY OFFLINE (3 of 4 remain -> 300 >= 267 quorum!)
 	nodes[0].chainMu.RLock()
 	tip6 := nodes[0].Chain.Tip().Hash()
-	sched7 := nodes[0].Chain.Validators().ProposerForHeight(7, tip6)
+	sched7 := mustProposerForHeight(t, nodes[0].Chain.Validators(), 7, tip6)
 	nodes[0].chainMu.RUnlock()
 	offlineIdx := -1
 	for i := 0; i < 4; i++ {
@@ -289,8 +307,8 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 
 	// Identify the scheduled Round-0 PRIMARY proposer for Height #1 and KILL IT!
 	genHash := nodes[0].Chain.GenesisHash()
-	primary0 := vs.ProposerForRound(1, 0, genHash)
-	backup1 := vs.ProposerForRound(1, 1, genHash)
+	primary0 := mustProposerForRound(t, vs, 1, 0, genHash)
+	backup1 := mustProposerForRound(t, vs, 1, 1, genHash)
 	if primary0.Address == backup1.Address {
 		t.Fatalf("Round 1 backup proposer must differ from crashed Round 0 primary")
 	}
@@ -329,7 +347,7 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 		n.DisableAutoTimers = true
 	}
 	backupNode := nodeByAddr[backup1.Address]
-	backup2 := vs.ProposerForRound(1, 2, genHash)
+	backup2 := mustProposerForRound(t, vs, 1, 2, genHash)
 	backup2Node := nodeByAddr[backup2.Address]
 	var backup2KP *ncrypto.KeyPair
 	for _, kp := range kps {
@@ -509,7 +527,7 @@ func TestFourNodeBFTConvergesAcrossDivergentLayer1RealityFeeds(t *testing.T) {
 	findProposer := func(h uint64) *PeerNode {
 		nodes[0].chainMu.RLock()
 		tip := nodes[0].Chain.Tip().Hash()
-		sched := nodes[0].Chain.Validators().ProposerForHeight(h, tip)
+		sched := mustProposerForHeight(t, nodes[0].Chain.Validators(), h, tip)
 		nodes[0].chainMu.RUnlock()
 		for i, kp := range vals {
 			if kp.Address == sched.Address {

@@ -84,8 +84,12 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 
 	// 3. Query live node balance, client-signed send (-wallet), and client-signed stake (-wallet) via POST /api/tx/submit!
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
-		Network:          node.NetworkDevnet,
-		DynamicStakedBFT: true,
+		Network:                node.NetworkDevnet,
+		DataDir:                t.TempDir(),
+		ValidatorSeed:          "wallet-test-solo-val",
+		BFTCommitteeSeeds:      []string{"wallet-test-solo-val"},
+		InitValidatorSignState: true,
+		DynamicStakedBFT:       true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -150,14 +154,15 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 		t.Fatalf("produce block after client-signed stake: %v", err)
 	}
 	// Under CometBFT H+2 delay, stake in block H is queued in NextValidators (V_{H+2})
-	// and activates in Validators() after one additional transition block (H+1).
-	if dn.Chain.NextValidators() == nil || len(dn.Chain.NextValidators().Validators) != 1 || dn.Chain.NextValidators().Validators[0].Address != acc.LatticeKey.Address {
+	// alongside the genesis bootstrap validator, and activates in Validators() after
+	// one additional transition block (H+1).
+	if dn.Chain.NextValidators() == nil || len(dn.Chain.NextValidators().Validators) != 2 || !dn.Chain.NextValidators().HasValidator(acc.LatticeKey.Address) {
 		t.Fatalf("expected local wallet queued in NextValidators (H+2) immediately after stake block")
 	}
 	if _, err := dn.ProduceBlocks(1); err != nil {
 		t.Fatalf("produce H+2 transition block after client-signed stake: %v", err)
 	}
-	if dn.Chain.Validators() == nil || len(dn.Chain.Validators().Validators) != 1 || dn.Chain.Validators().Validators[0].Address != acc.LatticeKey.Address {
+	if dn.Chain.Validators() == nil || len(dn.Chain.Validators().Validators) != 2 || !dn.Chain.Validators().HasValidator(acc.LatticeKey.Address) {
 		t.Fatalf("expected local wallet to activate in dynamic BFT committee at H+2 after stake")
 	}
 }

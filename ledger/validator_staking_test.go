@@ -29,16 +29,26 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		v2.Address:   1_000 * protocol.NoetsPerNOE,
 		user.Address: 500 * protocol.NoetsPerNOE,
 	}
-	chainA, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain())
+	bootVS, err := NewValidatorSet([]Validator{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainB, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain())
+	chainA, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain(), bootVS)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainA.EnableDynamicStakedBFT()
-	chainB.EnableDynamicStakedBFT()
+	chainB, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, genBalances, testfixtures.NewGenesisUniformBrain(), bootVS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chainA.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
+	if err := chainB.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
 
 	const fee = 20_000 // 0.0002 NOE -> 10,000 burned + 10,000 paid to block proposer!
 
@@ -66,9 +76,9 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		}
 	}
 
-	blk1, err := chainA.ProduceBlock(v0, 1770000001)
+	blk1, err := chainA.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000001)
 	if err != nil {
-		t.Fatalf("ProduceBlock 1: %v", err)
+		t.Fatalf("ProduceBFTBlock 1: %v", err)
 	}
 	if len(blk1.Txs) != 3 {
 		t.Fatalf("expected 3 valid stake txs (dust stake dropped), got %d", len(blk1.Txs))
@@ -84,16 +94,17 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	}
 
 	// Verify dynamic BFT committee is queued in NextValidators (H+2 delay: activates at height 1+2 = 3).
-	if chainA.nextValidators == nil || chainB.nextValidators == nil {
-		t.Fatalf("expected dynamic BFT NextValidators queued after Block 1")
+	if chainA.nextValidators == nil || chainB.nextValidators == nil || len(chainA.nextValidators.Validators) != 3 {
+		t.Fatalf("expected 3-validator dynamic BFT NextValidators queued after Block 1")
 	}
-	if chainA.validators != nil || chainB.validators != nil {
-		t.Fatalf("H+2 delay violated: staking in Block 1 must NOT activate at height 2")
+	if len(chainA.validators.Validators) != 1 || len(chainB.validators.Validators) != 1 {
+		t.Fatalf("H+2 delay violated: staking in Block 1 must NOT activate at height 2 (got %d/%d validators)",
+			len(chainA.validators.Validators), len(chainB.validators.Validators))
 	}
-	// Block 2 (transition block before H+2 committee activates at height 3):
-	blk2Boot, err := chainA.ProduceBlock(v0, 1770000002)
+	// Block 2 (transition block under genesis committee {v0} before H+2 3-validator committee activates at height 3):
+	blk2Boot, err := chainA.ProduceBFTBlock(v0, []*ncrypto.KeyPair{v0}, 1770000002)
 	if err != nil {
-		t.Fatalf("ProduceBlock 2: %v", err)
+		t.Fatalf("ProduceBFTBlock 2: %v", err)
 	}
 	if err := chainB.ApplyBlock(blk2Boot); err != nil {
 		t.Fatalf("chainB ApplyBlock 2: %v", err)
@@ -116,7 +127,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 		if err := chainA.SubmitTx(txPay); err != nil {
 			t.Fatal(err)
 		}
-		sched := chainA.validators.ProposerForHeight(h, chainA.Tip().Hash())
+		sched := mustProposerForHeight(t, chainA.validators, h, chainA.Tip().Hash())
 		propKP := kpByAddr[sched.Address]
 		balBefore := chainA.BalanceOf(propKP.Address)
 		seenProposers[propKP.Address]++
@@ -160,7 +171,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	if err := chainA.SubmitTx(unstakeTx); err != nil {
 		t.Fatal(err)
 	}
-	sched9 := chainA.validators.ProposerForHeight(9, chainA.Tip().Hash())
+	sched9 := mustProposerForHeight(t, chainA.validators, 9, chainA.Tip().Hash())
 	blk9, err := chainA.ProduceBFTBlock(kpByAddr[sched9.Address], kps, 1770000009)
 	if err != nil {
 		t.Fatalf("height 9 ProduceBFTBlock: %v", err)
@@ -180,7 +191,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 	}
 
 	// Block 10: H+2 transition block (still 3-val committee), after which 2-val committee activates for height 11.
-	sched10 := chainA.validators.ProposerForHeight(10, chainA.Tip().Hash())
+	sched10 := mustProposerForHeight(t, chainA.validators, 10, chainA.Tip().Hash())
 	blk10, err := chainA.ProduceBFTBlock(kpByAddr[sched10.Address], kps, 1770000010)
 	if err != nil {
 		t.Fatalf("height 10 ProduceBFTBlock: %v", err)
@@ -195,7 +206,7 @@ func TestPermissionlessValidatorStakingFeeSplitAndDynamicBFTRotation(t *testing.
 
 	// 4. Block 11: Verify new 2-validator committee (v0 + v1) signs & verifies a BFT block,
 	//    and VerifyChain() validates ALL historical heights 0..11 across committee transitions!
-	sched11 := chainA.validators.ProposerForHeight(11, chainA.Tip().Hash())
+	sched11 := mustProposerForHeight(t, chainA.validators, 11, chainA.Tip().Hash())
 	blk11, err := chainA.ProduceBFTBlock(kpByAddr[sched11.Address], []*ncrypto.KeyPair{v0, v1}, 1770000011)
 	if err != nil {
 		t.Fatalf("height 11 ProduceBFTBlock (2-val committee): %v", err)
@@ -245,7 +256,7 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 	chainB.EnableDynamicStakedBFT()
 
 	// 1. Produce a valid block #1 on chainA first (before injecting corruption on chainB).
-	sched1 := chainA.validators.ProposerForHeight(1, chainA.Tip().Hash())
+	sched1 := mustProposerForHeight(t, chainA.validators, 1, chainA.Tip().Hash())
 	prop1 := v0
 	if sched1.Address == v1.Address {
 		prop1 = v1
@@ -265,7 +276,7 @@ func TestP1bEffectiveValidatorsRejectsBrokenCommittee(t *testing.T) {
 	}
 
 	// produceBlockForRound MUST reject height #2 and leave chainA.Height() unchanged at 1.
-	sched2 := chainA.validators.ProposerForHeight(2, chainA.Tip().Hash())
+	sched2 := mustProposerForHeight(t, chainA.validators, 2, chainA.Tip().Hash())
 	prop2 := v0
 	if sched2.Address == v1.Address {
 		prop2 = v1
@@ -326,8 +337,8 @@ func TestP0_4_SelfStakeCannotHijackNextHeightProposerAndEuclideanCenter(t *testi
 	chain.EnableDynamicStakedBFT()
 
 	// Record height 1 proposer and pre-committed height 2 proposer BEFORE block 1.
-	prop1 := chain.Validators().ProposerForHeight(1, chain.Tip().Hash())
-	wantProp2 := chain.NextValidators().ProposerForHeight(2, chain.Tip().Hash())
+	prop1 := mustProposerForHeight(t, chain.Validators(), 1, chain.Tip().Hash())
+	wantProp2 := mustProposerForHeight(t, chain.NextValidators(), 2, chain.Tip().Hash())
 	if prop1.Address == wantProp2.Address {
 		t.Fatalf("expected distinct proposers for equal-stake heights 1 and 2, both got %s", prop1.Address.Short())
 	}
@@ -346,7 +357,7 @@ func TestP0_4_SelfStakeCannotHijackNextHeightProposerAndEuclideanCenter(t *testi
 	}
 
 	// Assert H+1 (height 2) is COMPLETELY UNAFFECTED: proposer is still wantProp2 != prop1!
-	gotProp2 := chain.Validators().ProposerForHeight(2, chain.Tip().Hash())
+	gotProp2 := mustProposerForHeight(t, chain.Validators(), 2, chain.Tip().Hash())
 	if gotProp2.Address != wantProp2.Address {
 		t.Fatalf("P0 #4 VIOLATED: proposer self-stake in block 1 hijacked height 2 proposer (got %s, want %s)",
 			gotProp2.Address.Short(), wantProp2.Address.Short())
