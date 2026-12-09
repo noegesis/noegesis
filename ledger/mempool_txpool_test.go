@@ -3,6 +3,8 @@ package ledger
 import (
 	"errors"
 	"fmt"
+	"runtime"
+	"sort"
 	"testing"
 	"time"
 
@@ -402,26 +404,40 @@ func TestP0_4_FullPool4096SingleSubmitUnder1ms(t *testing.T) {
 		t.Fatalf("expected full pending pool %d, got %d", DefaultMaxMempoolSize, chain.PendingMempoolCount())
 	}
 
-	// Build one real ML-DSA-65 signed high-fee transaction from sender #64 to trigger full-pool eviction!
-	whaleTx, err := NewTransferTx(senders[numSenders], recipient.Address, 1_000, 1_000_000, 0)
-	if err != nil {
+	// Build 9 real ML-DSA-65 signed high-fee transactions from sender #64 to trigger
+	// 9 consecutive full-pool evictions and assert on median latency (immune to
+	// single-sample stop-the-world GC or CI VM preemption spikes under -race).
+	const samples = 9
+	whaleTxs := make([]*Tx, samples)
+	for i := 0; i < samples; i++ {
+		tx, err := NewTransferTx(senders[numSenders], recipient.Address, 1_000, 1_000_000, uint64(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		whaleTxs[i] = tx
+	}
+	// Warm up one-time crypto/runtime setup and clear setup garbage outside timed window.
+	if err := VerifyTx(whaleTxs[0]); err != nil {
 		t.Fatal(err)
 	}
-	// Warm up any one-time crypto/runtime setup outside the timed window.
-	if err := VerifyTx(whaleTx); err != nil {
-		t.Fatal(err)
-	}
+	runtime.GC()
 
-	start := time.Now()
-	if err := chain.SubmitTx(whaleTx); err != nil {
-		t.Fatalf("full-pool evicting SubmitTx failed: %v", err)
+	durations := make([]time.Duration, samples)
+	for i, tx := range whaleTxs {
+		start := time.Now()
+		if err := chain.SubmitTx(tx); err != nil {
+			t.Fatalf("full-pool evicting SubmitTx #%d failed: %v", i, err)
+		}
+		durations[i] = time.Since(start)
 	}
-	elapsed := time.Since(start)
-	t.Logf("full-pool (4096 txs) single SubmitTx with ML-DSA-65 verify + eviction took %v", elapsed)
+	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+	median := durations[samples/2]
+	t.Logf("full-pool (4096 txs) SubmitTx with ML-DSA-65 verify + eviction: median=%v min=%v max=%v",
+		median, durations[0], durations[samples-1])
 	if chain.PendingMempoolCount() != DefaultMaxMempoolSize {
 		t.Fatalf("expected pool size %d after eviction, got %d", DefaultMaxMempoolSize, chain.PendingMempoolCount())
 	}
-	if elapsed >= 5*time.Millisecond {
-		t.Fatalf("full-pool 4096 SubmitTx too slow: %v (expected < 1ms non-race / < 5ms under -race)", elapsed)
+	if median >= 5*time.Millisecond {
+		t.Fatalf("full-pool 4096 SubmitTx median too slow: %v (expected < 1ms non-race / < 5ms under -race)", median)
 	}
 }
