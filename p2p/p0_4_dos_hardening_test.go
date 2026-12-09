@@ -31,7 +31,7 @@ func TestP0_4TxSeenOnlyAfterAdmissionAndHonestRaceNoBan(t *testing.T) {
 
 	ch, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{
 			alice.Address: 100 * protocol.NoetsPerNOE,
@@ -137,7 +137,7 @@ func TestP0_4GetBlocksValidatesRangeBeforeExamBundles(t *testing.T) {
 	proposer := p2pSecKey(t, "p04-gb-prop")
 	ch, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		nil,
 		testfixtures.NewGenesisUniformBrain(),
@@ -281,7 +281,7 @@ func TestP0_4RejectedTxLRURateLimitAndInvalidPubKeyPenalty(t *testing.T) {
 
 	ch, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{
 			alice.Address: 100 * protocol.NoetsPerNOE,
@@ -425,7 +425,7 @@ func TestP0_5_WtxidRejectCacheBlocksPubkeyPoisoningAndProtectsHonestRelayer(t *t
 
 	ch, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{
 			alice.Address: 100 * protocol.NoetsPerNOE,

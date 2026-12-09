@@ -28,12 +28,13 @@ const (
 	MaxBlocksPerResponse  = 128              // Max blocks served per MsgGetBlocks request (anti-amplification)
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
-	// Wire v9 extends BlockHeader with TxCount, ValidatorsHash, and NextValidatorsHash
-	// for CometBFT light-client provenance and RFC 6962 Merkle proofs (SPEC-003 §5.3).
-	CurrentProtocolVersion uint32 = 9
-	// DefaultMinPeerVersion enforces a hard pre-genesis Wire v9 cutover (v8 peers
-	// are unconditionally rejected at handshake with no coexistence window).
-	DefaultMinPeerVersion uint32 = 9
+	// Wire v10 adopts PolicyHash v2 (u64 serialization + bounded int fields,
+	// bootstrap difficulty/threshold/step committed in NichePolicy, and
+	// ExamOracleParams sub-window cross-validation; SPEC-003 §3.8).
+	CurrentProtocolVersion uint32 = 10
+	// DefaultMinPeerVersion enforces a hard pre-genesis Wire v10 cutover (v9 and
+	// earlier peers are unconditionally rejected at handshake with no coexistence window).
+	DefaultMinPeerVersion uint32 = 10
 	// DefaultNetworkID isolates devnet traffic from testnet and mainnet peers.
 	DefaultNetworkID = "noegesis-devnet-1"
 

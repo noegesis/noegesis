@@ -147,8 +147,8 @@ func TestPolicyHashDeterministicAndFieldSensitive(t *testing.T) {
 		t.Fatal("PolicyHash must be deterministic")
 	}
 	const (
-		wantEdgeGolden    = "25ecdb36b2beb3c4c5950552818b21166ba1938181531f3053d342a51b5ddbf1"
-		wantInterimGolden = "7eac3e072dd6ebacfeaa053e9df557d65ede29a01995ede7413b5e9353bdcd8f"
+		wantEdgeGolden    = "b505c68cd288eb7fef6ef8f4f574c25689c490563ea08e29077a2b9ca7c4dfee"
+		wantInterimGolden = "8601ad72ee818c5bd60141cef05b179d70b541ae729173feab677aa5bde9b965"
 	)
 	if baseHash.Hex() != wantEdgeGolden {
 		t.Fatalf("DefaultEdgePolicy().PolicyHash() = %s, want golden %s", baseHash.Hex(), wantEdgeGolden)
@@ -182,6 +182,9 @@ func TestPolicyHashDeterministicAndFieldSensitive(t *testing.T) {
 		{"SlashBurnBps", func(p *NichePolicy) { p.SlashBurnBps = 6_000 }},
 		{"MaxFreeEntrySlots", func(p *NichePolicy) { p.MaxFreeEntrySlots = 4 }},
 		{"FreeSlotFraudCooldownEpochs", func(p *NichePolicy) { p.FreeSlotFraudCooldownEpochs = 12 }},
+		{"GenesisBootstrapThresholdNoets", func(p *NichePolicy) { p.GenesisBootstrapThresholdNoets += NoetsPerNOE }},
+		{"PostGenesisFreeDifficultyStep", func(p *NichePolicy) { p.PostGenesisFreeDifficultyStep++ }},
+		{"BootstrapDifficultyBits", func(p *NichePolicy) { p.BootstrapDifficultyBits++ }},
 		{"PhaseCommitBlocks", func(p *NichePolicy) { p.PhaseDurations.CommitBlocks++ }},
 		{"PhaseFutureDelayBlocks", func(p *NichePolicy) { p.PhaseDurations.FutureDelayBlocks++ }},
 		{"PhaseRevealBlocks", func(p *NichePolicy) { p.PhaseDurations.RevealBlocks++ }},
@@ -199,5 +202,148 @@ func TestPolicyHashDeterministicAndFieldSensitive(t *testing.T) {
 		if cp.PolicyHash() == baseHash {
 			t.Fatalf("mutating NichePolicy.%s did NOT change PolicyHash!", m.name)
 		}
+	}
+}
+
+// TestP1_7_PolicyHashIntU64BoundsBootstrapRuntimeNoLambdaFallbackAndSubWindowCheck
+// verifies every Round-7 Architect P1 #7 requirement:
+//  1. Adding 2^32 to int fields (SignificanceBatchBytes, SignificanceMinBatches,
+//     MaxFreeEntrySlots) MUST change PolicyHash (be64 serialization, zero uint32
+//     truncation collision) AND MUST fail Validate() upper bounds.
+//  2. ComputeEpochReward with LambdaQ48 == 0 MUST return 0 (no silent fallback
+//     derivation from WeightBps/AlphaDenom).
+//  3. RequiredFreeEntryDifficulty / SubmitBootstrapCommitment read
+//     GenesisBootstrapThresholdNoets, PostGenesisFreeDifficultyStep, and
+//     BootstrapDifficultyBits strictly from NichePolicy (never global constants).
+//  4. InterimDevnetDesktopPolicy cross-validates ExamOracleParams sub-windows
+//     (DataWindowBlocks + BeaconRevealBlocks == FutureDelayBlocks); supplying
+//     DefaultExamOracleParams (1200+240=1440) with FutureDelayBlocks=2 MUST fail.
+func TestP1_7_PolicyHashIntU64BoundsBootstrapRuntimeNoLambdaFallbackAndSubWindowCheck(t *testing.T) {
+	base := DefaultEdgePolicy()
+	baseHash := base.PolicyHash()
+
+	// 1. +2^32 on int fields MUST change PolicyHash AND fail Validate() on 64-bit platforms.
+	if int(^uint(0)>>1) > (1<<32)+10000 {
+		const shift32 = 1 << 32
+		intShifts := []struct {
+			name   string
+			mutate func(*NichePolicy)
+		}{
+			{"SignificanceBatchBytes+2^32", func(p *NichePolicy) { p.SignificanceBatchBytes += shift32 }},
+			{"SignificanceMinBatches+2^32", func(p *NichePolicy) { p.SignificanceMinBatches += shift32 }},
+			{"MaxFreeEntrySlots+2^32", func(p *NichePolicy) { p.MaxFreeEntrySlots += shift32 }},
+		}
+		for _, tc := range intShifts {
+			cp := base
+			tc.mutate(&cp)
+			if cp.PolicyHash() == baseHash {
+				t.Fatalf("uint32 truncation collision: %s produced identical PolicyHash %s", tc.name, baseHash.Hex())
+			}
+			if err := cp.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+				t.Fatalf("%s MUST fail Validate() with ErrInvalidPolicy, got %v", tc.name, err)
+			}
+		}
+	}
+
+	// Explicit upper-bound rejections even on 32-bit platforms:
+	overBatch := base
+	overBatch.SignificanceBatchBytes = MaxSignificanceBatchBytes + 1
+	if err := overBatch.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("SignificanceBatchBytes > MaxSignificanceBatchBytes must fail Validate, got %v", err)
+	}
+	overMinBatches := base
+	overMinBatches.SignificanceMinBatches = MaxSignificanceMinBatches + 1
+	if err := overMinBatches.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("SignificanceMinBatches > MaxSignificanceMinBatches must fail Validate, got %v", err)
+	}
+	overFree := base
+	overFree.MaxFreeEntrySlots = MaxFreeEntrySlotsCap + 1
+	if err := overFree.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("MaxFreeEntrySlots > MaxFreeEntrySlotsCap must fail Validate, got %v", err)
+	}
+
+	// 2. Deleted LambdaQ48 == 0 fallback: ComputeEpochReward MUST return 0.
+	zeroLambda := base
+	zeroLambda.LambdaQ48 = 0
+	if r := ComputeEpochReward(MaxSupplyNoets, zeroLambda, RUnitQ16*2); r != 0 {
+		t.Fatalf("ComputeEpochReward with LambdaQ48=0 must return 0 (no fallback derivation), got %d", r)
+	}
+	if err := zeroLambda.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("LambdaQ48=0 must fail Validate, got %v", err)
+	}
+
+	// 3. Bootstrap fields read strictly from NichePolicy at runtime (not globals).
+	custom := DefaultEdgePolicy().WithGenesisBootstrapThreshold(50 * NoetsPerNOE)
+	custom.BootstrapDifficultyBits = 5
+	custom.PostGenesisFreeDifficultyStep = 4
+	if err := custom.Validate(); err != nil {
+		t.Fatalf("custom bootstrap policy should validate: %v", err)
+	}
+	led := NewLedger()
+	eng, err := NewEpochEngine(1, custom, led, makeTestBaseline(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqLow, _, err := eng.RequiredFreeEntryDifficulty()
+	if err != nil || reqLow != 5 {
+		t.Fatalf("below custom threshold expected bits=5, got %d (err=%v)", reqLow, err)
+	}
+	// Credit 60 NOE (< global 1,000 NOE threshold, but >= custom 50 NOE policy threshold!).
+	holder := testKey(t, 0x77)
+	led.CreditGenesis(holder.Address, 60*NoetsPerNOE)
+	reqHigh, _, err := eng.RequiredFreeEntryDifficulty()
+	if err != nil || reqHigh != 9 { // 5 + custom step 4 = 9 (NOT global 12 + 2 = 14!)
+		t.Fatalf("at 60 NOE (>= custom 50 NOE threshold) expected bits=5+4=9, got %d (err=%v)", reqHigh, err)
+	}
+
+	// Zero BootstrapDifficultyBits or overflowing sum MUST fail Validate().
+	zeroBits := base
+	zeroBits.BootstrapDifficultyBits = 0
+	if err := zeroBits.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("BootstrapDifficultyBits=0 must fail Validate, got %v", err)
+	}
+	overBits := base
+	overBits.BootstrapDifficultyBits = 250
+	if err := overBits.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("BootstrapDifficultyBits+Step+Slots > 255 must fail Validate, got %v", err)
+	}
+
+	// 4. InterimDevnetDesktopPolicy sub-window cross-validation against FutureDelayBlocks.
+	interim := InterimDevnetDesktopPolicy()
+	if err := interim.Validate(); err != nil {
+		t.Fatalf("InterimDevnetDesktopPolicy must validate: %v", err)
+	}
+	if interim.ExamOracleParams.DataWindowBlocks+interim.ExamOracleParams.BeaconRevealBlocks != interim.PhaseDurations.FutureDelayBlocks {
+		t.Fatalf("InterimDevnetDesktopPolicy sub-windows (%d+%d) != FutureDelayBlocks (%d)",
+			interim.ExamOracleParams.DataWindowBlocks, interim.ExamOracleParams.BeaconRevealBlocks, interim.PhaseDurations.FutureDelayBlocks)
+	}
+
+	// Adversarial: attach mainnet DefaultExamOracleParams (1200+240=1440) onto FutureDelayBlocks=2 -> MUST FAIL!
+	contradictory := interim
+	contradictory.ExamOracleParams = DefaultExamOracleParams()
+	contradictory.ExamParamSetHash = contradictory.ExamOracleParams.ParamSetHash()
+	if err := contradictory.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("contradictory 1200+240 sub-windows with FutureDelayBlocks=2 MUST fail Validate, got %v", err)
+	}
+
+	// Adversarial: mismatch ExamParamSetHash vs ExamOracleParams.ParamSetHash() -> MUST FAIL!
+	tamperedHash := interim
+	tamperedHash.ExamParamSetHash[0] ^= 0x01
+	if err := tamperedHash.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("mismatched ExamParamSetHash MUST fail Validate, got %v", err)
+	}
+
+	// Adversarial: mismatch GenesisBootstrapThresholdNoets between NichePolicy and ExamOracleParams -> MUST FAIL!
+	driftThresh := interim
+	driftThresh.GenesisBootstrapThresholdNoets += NoetsPerNOE
+	if err := driftThresh.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("drifted GenesisBootstrapThresholdNoets MUST fail Validate, got %v", err)
+	}
+
+	// Adversarial: legacy PolicyVersionV1 rejected!
+	legacyV1 := base
+	legacyV1.PolicyVersion = PolicyVersionV1
+	if err := legacyV1.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("legacy PolicyVersionV1 MUST fail Validate, got %v", err)
 	}
 }

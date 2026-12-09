@@ -14,7 +14,7 @@ import (
 
 func buildRestartableNode(t *testing.T, id string, genesisProposer, kp *ncrypto.KeyPair, vs *ledger.ValidatorSet, sched ledger.EpochSchedule, walPath string, initWAL bool, simTime int64) *PeerNode {
 	t.Helper()
-	ch, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy(), genesisProposer, nil, miner.NewByteUniformBrain(), vs)
+	ch, err := ledger.NewChainWithCommittee(sched, protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()), genesisProposer, nil, miner.NewByteUniformBrain(), vs)
 	if err != nil {
 		t.Fatalf("NewChainWithCommittee(%s): %v", id, err)
 	}

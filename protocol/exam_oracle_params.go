@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/binary"
+	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
@@ -18,6 +19,10 @@ const (
 
 	// Spec004L2GeneratorVersionV1 identifies the v1 seeded Layer 2 generator registry.
 	Spec004L2GeneratorVersionV1 uint32 = 1
+
+	// MaxExamDocBytesBound strictly bounds MaxDocBytes < 2^60 so SPEC-004
+	// Appendix A 128-bit cross-multiplication (eHi * w_j) can never overflow.
+	MaxExamDocBytesBound uint64 = (uint64(1) << 60) - 1
 )
 
 // ExamOracleParams centralizes every SPEC-004 §9 *calibrate* parameter in one
@@ -89,6 +94,53 @@ func DefaultExamOracleParams() ExamOracleParams {
 		DataShareBps:                   500,              // 5% to untrimmed scored data contributors
 		MaxExamDataBytesPerBlock:       1024 * 1024,      // 1 MiB/block
 	}
+}
+
+// InterimExamOracleParams returns the v0.9 engineering-transition SPEC-004
+// parameter profile aligned with TestnetPhaseDurations (FutureDelayBlocks=2 ->
+// DataWindowBlocks=1 + BeaconRevealBlocks=1; 64 B x 16 batches = 1,024 B min).
+func InterimExamOracleParams() ExamOracleParams {
+	p := DefaultExamOracleParams()
+	p.DataWindowBlocks = 1
+	p.DataWindowMinSeconds = 1
+	p.BeaconRevealBlocks = 1
+	p.BeaconRevealMinSeconds = 1
+	p.MinDocBytes = 64
+	p.BatchBytes = 64
+	p.MinL1Bytes = 1024
+	p.TargetL1Bytes = 1536
+	p.TargetCanaryBytes = 512
+	return p
+}
+
+// Validate enforces structural and overflow-safety bounds on ExamOracleParams.
+func (p ExamOracleParams) Validate() error {
+	if p.ParamSetVersion != ExamParamSetVersionV1 {
+		return fmt.Errorf("%w: unsupported ExamOracleParams version %d (want %d)", ErrInvalidPolicy, p.ParamSetVersion, ExamParamSetVersionV1)
+	}
+	if p.DataWindowBlocks == 0 || p.BeaconRevealBlocks == 0 {
+		return fmt.Errorf("%w: ExamOracleParams DataWindowBlocks (%d) and BeaconRevealBlocks (%d) must be >= 1",
+			ErrInvalidPolicy, p.DataWindowBlocks, p.BeaconRevealBlocks)
+	}
+	if p.DataWindowBlocks > ^uint64(0)-p.BeaconRevealBlocks {
+		return fmt.Errorf("%w: ExamOracleParams sub-window block sum overflows uint64", ErrInvalidPolicy)
+	}
+	if p.L2GeneratorVersion != Spec004L2GeneratorVersionV1 {
+		return fmt.Errorf("%w: unsupported L2GeneratorVersion %d (want %d)", ErrInvalidPolicy, p.L2GeneratorVersion, Spec004L2GeneratorVersionV1)
+	}
+	if p.SamplingFracBits != Spec004SamplingFracBits {
+		return fmt.Errorf("%w: unsupported SamplingFracBits %d (want %d)", ErrInvalidPolicy, p.SamplingFracBits, Spec004SamplingFracBits)
+	}
+	if p.MinDocBytes == 0 || p.MaxDocBytes < p.MinDocBytes {
+		return fmt.Errorf("%w: invalid doc byte bounds [%d, %d]", ErrInvalidPolicy, p.MinDocBytes, p.MaxDocBytes)
+	}
+	if p.MaxDocBytes > MaxExamDocBytesBound {
+		return fmt.Errorf("%w: MaxDocBytes %d exceeds 2^60-1 overflow bound", ErrInvalidPolicy, p.MaxDocBytes)
+	}
+	if p.BatchBytes == 0 {
+		return fmt.Errorf("%w: ExamOracleParams BatchBytes must be >= 1", ErrInvalidPolicy)
+	}
+	return nil
 }
 
 // ParamSetHash computes the canonical version-prefixed 32-byte SHA-256

@@ -53,7 +53,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 
 	schedule := DefaultTestnetSchedule() // EpochDuration = 10 blocks
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	balances := map[ncrypto.Address]uint64{
 		v0.Address:       300 * protocol.NoetsPerNOE,
 		v1.Address:       300 * protocol.NoetsPerNOE,
@@ -361,7 +361,7 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 	}
 
 	schedule := DefaultTestnetSchedule()
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	balances := map[ncrypto.Address]uint64{
 		v0.Address:       300 * protocol.NoetsPerNOE,
 		v1.Address:       300 * protocol.NoetsPerNOE,
@@ -611,7 +611,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 	kpByAddr := map[ncrypto.Address]*ncrypto.KeyPair{v0.Address: v0, v1.Address: v1}
 
 	schedule := DefaultTestnetSchedule() // EpochDuration = 10
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	balances := map[ncrypto.Address]uint64{
 		v0.Address:     300 * protocol.NoetsPerNOE,
 		v1.Address:     300 * protocol.NoetsPerNOE,

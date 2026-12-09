@@ -43,8 +43,8 @@ func TestBlockHeaderExamRootAnchoringAndZeroIOReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := protocol.DefaultEdgePolicy()
 	schedule := DefaultTestnetSchedule() // H_commit=3, H_exam=5, H_reveal=8, H_final=10
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	baseline := makeUniformV4Brain()
 
 	chainA, err := NewChain(schedule, policy, proposer, nil, baseline)
@@ -122,8 +122,8 @@ func TestA2AdversarialTamperedExamPayloadRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := protocol.DefaultEdgePolicy()
 	schedule := DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	baseline := makeUniformV4Brain()
 
 	chainA, err := NewChain(schedule, policy, proposer, nil, baseline)

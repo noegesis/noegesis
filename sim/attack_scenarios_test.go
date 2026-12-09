@@ -108,6 +108,7 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 	policy := protocol.DefaultEdgePolicy()
 	policy.SignificanceBatchBytes = 4
 	policy.SignificanceMinBatches = 2
+	policy.BootstrapDifficultyBits = testBaseBits
 	led := protocol.NewLedger()
 
 	// Bonded honest miner has 200 NOE; all Sybils + 9th honest newcomer have strictly 0 NOE.
@@ -124,7 +125,7 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 	var totalPowIterations uint64
 	for i := 0; i < protocol.MaxFreeEntrySlotsPerEpoch; i++ {
 		sybils[i] = redKey(t, fmt.Sprintf("attack1-sybil-%d", i))
-		reqBits, rem, err := eng.RequiredFreeEntryDifficulty(testBaseBits)
+		reqBits, rem, err := eng.RequiredFreeEntryDifficulty()
 		if err != nil {
 			t.Fatalf("slot %d RequiredFreeEntryDifficulty: %v", i, err)
 		}
@@ -140,7 +141,7 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 		}
 		ticket := protocol.MineGenesisTicket(sybils[i].Address, 1, policy.Tier.TierID, commitHash, reqBits)
 		totalPowIterations += ticket.PowNonce + 1
-		if err := eng.SubmitBootstrapCommitment(sc, ticket, testBaseBits); err != nil {
+		if err := eng.SubmitBootstrapCommitment(sc, ticket); err != nil {
 			t.Fatalf("sybil %d SubmitBootstrapCommitment failed: %v", i, err)
 		}
 	}
@@ -153,7 +154,7 @@ func TestAttackFreeSlotSaturationWithoutReveal(t *testing.T) {
 	honestHash := ncrypto.DomainHash("attack1-honest-commit", []byte("legit"))
 	honestSC, _ := ncrypto.SignCommitment(honestZeroNOE, policy.Tier.TierID, 1, 0, honestHash)
 	honestTicket := protocol.MineGenesisTicket(honestZeroNOE.Address, 1, policy.Tier.TierID, honestHash, testBaseBits)
-	if err := eng.SubmitBootstrapCommitment(honestSC, honestTicket, testBaseBits); !errors.Is(err, protocol.ErrFreeSlotsExhausted) {
+	if err := eng.SubmitBootstrapCommitment(honestSC, honestTicket); !errors.Is(err, protocol.ErrFreeSlotsExhausted) {
 		t.Fatalf("9th honest 0-NOE miner should be blocked with ErrFreeSlotsExhausted, got %v", err)
 	}
 
@@ -214,10 +215,10 @@ func TestAttackProposerExamCherryPickingAndForgery(t *testing.T) {
 	proposer := redKey(t, "attack2-evil-proposer")
 	mallory := redKey(t, "attack2-colluding-mallory")
 
-	policy := protocol.DefaultEdgePolicy()
+	sched := ledger.DefaultTestnetSchedule() // H_commit=3, H_exam=5, H_reveal=8, H_final=10
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
 	policy.SignificanceBatchBytes = 4
 	policy.SignificanceMinBatches = 2
-	sched := ledger.DefaultTestnetSchedule() // H_commit=3, H_exam=5, H_reveal=8, H_final=10
 
 	genBalances := map[ncrypto.Address]uint64{
 		mallory.Address: 500 * protocol.NoetsPerNOE,
@@ -594,10 +595,12 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 	}
 	minerKP := redKey(t, "attack5-zero-noe-miner")
 
-	policy := protocol.DefaultEdgePolicy()
+	sched := ledger.DefaultTestnetSchedule() // H_commit=3, H_exam=5, H_reveal=8, H_final=10
+	const testDiffBits uint8 = 6
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
 	policy.SignificanceBatchBytes = 4
 	policy.SignificanceMinBatches = 4
-	sched := ledger.DefaultTestnetSchedule() // H_commit=3, H_exam=5, H_reveal=8, H_final=10
+	policy.BootstrapDifficultyBits = testDiffBits
 
 	examPayload := &ledger.BlockExamPayload{
 		Name:         "bft-bootstrap-exam",
@@ -610,14 +613,10 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 	nodeByAddr := make(map[ncrypto.Address]*p2p.PeerNode, 3)
 	idxByAddr := make(map[ncrypto.Address]int, 3)
 
-	const testDiffBits uint8 = 6
 	for i := 0; i < 3; i++ {
 		// Strictly zero-premine: nil genesis balances!
 		ch, err := ledger.NewChain(sched, policy, kps[0], nil, testfixtures.NewGenesisUniformBrain())
 		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ch.SetGenesisBootstrapDifficultyBits(testDiffBits); err != nil {
 			t.Fatal(err)
 		}
 		ch.EnableBFT(vs)
@@ -811,6 +810,7 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 	policy := protocol.DefaultEdgePolicy()
 	policy.SignificanceBatchBytes = 4
 	policy.SignificanceMinBatches = 4
+	policy.BootstrapDifficultyBits = baseBits
 	led := protocol.NewLedger() // ZERO genesis credits!
 
 	alice := redKey(t, "coldstart-alice")
@@ -826,7 +826,7 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req1, rem1, err := ep1.RequiredFreeEntryDifficulty(baseBits)
+	req1, rem1, err := ep1.RequiredFreeEntryDifficulty()
 	if err != nil || req1 != baseBits || rem1 != protocol.MaxFreeEntrySlotsPerEpoch {
 		t.Fatalf("ep1 expected bits=%d rem=%d, got bits=%d rem=%d err=%v", baseBits, protocol.MaxFreeEntrySlotsPerEpoch, req1, rem1, err)
 	}
@@ -842,7 +842,7 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticketAlice := protocol.MineGenesisTicket(alice.Address, 1, policy.Tier.TierID, cAlice, req1)
-	if err := ep1.SubmitBootstrapCommitment(scAlice, ticketAlice, baseBits); err != nil {
+	if err := ep1.SubmitBootstrapCommitment(scAlice, ticketAlice); err != nil {
 		t.Fatalf("ep1 Alice bootstrap commit: %v", err)
 	}
 
@@ -886,7 +886,7 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Verify post-genesis free-slot difficulty automatically stepped up by +PostGenesisFreeDifficultyStep (+2 bits)!
-	req2, _, err := ep2.RequiredFreeEntryDifficulty(baseBits)
+	req2, _, err := ep2.RequiredFreeEntryDifficulty()
 	wantReq2 := baseBits + protocol.PostGenesisFreeDifficultyStep
 	if err != nil || req2 != wantReq2 {
 		t.Fatalf("ep2 post-genesis free-slot difficulty expected %d (+%d bits), got %d (err=%v)",
@@ -912,7 +912,7 @@ func TestZeroPremineColdStartFromZeroNOE(t *testing.T) {
 	})
 	scBob, _ := ncrypto.SignCommitment(newcomerBob, policy.Tier.TierID, 2, 0, cBob)
 	ticketBob := protocol.MineGenesisTicket(newcomerBob.Address, 2, policy.Tier.TierID, cBob, req2)
-	if err := ep2.SubmitBootstrapCommitment(scBob, ticketBob, baseBits); err != nil {
+	if err := ep2.SubmitBootstrapCommitment(scBob, ticketBob); err != nil {
 		t.Fatalf("ep2 0-NOE Bob free-slot commit failed: %v", err)
 	}
 

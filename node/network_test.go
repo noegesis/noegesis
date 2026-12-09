@@ -110,12 +110,13 @@ func TestCWDIndependentReplayWithRealityCorpusSnapshot(t *testing.T) {
 }
 
 func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
+	nextProto := p2p.CurrentProtocolVersion + 1
 	seed, err := NewDevnetNodeWithConfig(Config{
 		Network:         NetworkTestnet,
-		NodeID:          "testnet-v10-seed",
+		NodeID:          "testnet-next-seed",
 		P2PAddr:         "127.0.0.1:0",
-		ProtocolVersion: 10,
-		MinPeerVersion:  9,
+		ProtocolVersion: nextProto,
+		MinPeerVersion:  p2p.DefaultMinPeerVersion,
 		ClientVersion:   "noegesis-node/0.9.9",
 	})
 	if err != nil {
@@ -125,11 +126,11 @@ func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
 
 	follower, err := NewDevnetNodeWithConfig(Config{
 		Network:         NetworkTestnet,
-		NodeID:          "testnet-v9-node",
+		NodeID:          "testnet-cur-node",
 		P2PAddr:         "127.0.0.1:0",
 		Peers:           []string{seed.P2PAddr()},
-		ProtocolVersion: 9,
-		MinPeerVersion:  9,
+		ProtocolVersion: p2p.CurrentProtocolVersion,
+		MinPeerVersion:  p2p.DefaultMinPeerVersion,
 		ClientVersion:   "noegesis-node/0.9.1",
 	})
 	if err != nil {
@@ -153,7 +154,7 @@ func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
 			if st.Network != NetworkTestnet || st.NetworkID != "noegesis-testnet-1" || !st.ZeroPremine {
 				t.Fatalf("unexpected network metadata: %+v", st)
 			}
-			if st.Upgrade.HighestPeerProtocol != 10 || st.Upgrade.HighestPeerClient != "noegesis-node/0.9.9" {
+			if st.Upgrade.HighestPeerProtocol != nextProto || st.Upgrade.HighestPeerClient != "noegesis-node/0.9.9" {
 				t.Fatalf("unexpected upgrade payload: %+v", st.Upgrade)
 			}
 			return

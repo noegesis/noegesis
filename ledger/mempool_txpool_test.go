@@ -46,7 +46,7 @@ func TestP0_4Adversarial64AddressFutureNonceCloggingDefeated(t *testing.T) {
 	sched.MinExamDurationSec = 0
 	sched.MinRevealDurationSec = 0
 	sched.MinChallengeDurationSec = 0
-	chain, err := NewChain(sched, protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	chain, err := NewChain(sched, protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestP0_4MempoolFeePerByteEvictionRBFAndBlockCaps(t *testing.T) {
 		balances[users[i].Address] = 10 * protocol.NoetsPerNOE
 	}
 
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestP0_4_ZombieTxCumulativeBalanceDemotionAndQueuedRBFTTL(t *testing.T) {
 
 	chain, err := NewChain(
 		DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{
 			alice.Address: 10 * protocol.NoetsPerNOE,
@@ -313,7 +313,7 @@ func TestP0_4_NoSelfEvictionOnFullPool(t *testing.T) {
 
 	chain, err := NewChain(
 		DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{
 			alice.Address: 100 * protocol.NoetsPerNOE,
@@ -375,7 +375,7 @@ func TestP0_4_FullPool4096SingleSubmitUnder1ms(t *testing.T) {
 		balances[senders[i].Address] = 100 * protocol.NoetsPerNOE
 	}
 
-	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	chain, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}

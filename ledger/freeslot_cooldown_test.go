@@ -20,9 +20,10 @@ func TestFreeSlotFraudCooldownEnforcedAndCommitted(t *testing.T) {
 	liar := chainKey(t, "fs-liar")
 
 	sched := DefaultTestnetSchedule()
-	pol := protocol.DefaultEdgePolicy()
+	pol := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
 	pol.SignificanceBatchBytes = 4
 	pol.SignificanceMinBatches = 2
+	pol.BootstrapDifficultyBits = 4
 
 	baseBrain := makeA8Brain()
 	chainA, err := NewChain(sched, pol, proposer, nil, baseBrain)
@@ -33,8 +34,6 @@ func TestFreeSlotFraudCooldownEnforcedAndCommitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainA.bootstrapDifficultyBits = 4
-	chainB.bootstrapDifficultyBits = 4
 
 	exam := makeA8ExamPayload()
 	canaryExam := &evalvm.Exam{Name: exam.Name + "-canary", Tokens: exam.CanaryTokens}

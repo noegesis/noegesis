@@ -22,7 +22,7 @@ func TestP0_1_BlockAtBlockRangeBoundsAndTxLocationIndex(t *testing.T) {
 	sched.CommitBlocks = 20
 	chain, err := NewChain(
 		sched,
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{proposer.Address: 100 * protocol.NoetsPerNOE},
 		testfixtures.NewGenesisUniformBrain(),
@@ -108,7 +108,7 @@ func TestP0_1_BlockAtBlockRangeBoundsAndTxLocationIndex(t *testing.T) {
 	// ApplyBlock on a fresh follower chain must also populate TxLocation
 	follower, err := NewChain(
 		sched,
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{proposer.Address: 100 * protocol.NoetsPerNOE},
 		testfixtures.NewGenesisUniformBrain(),

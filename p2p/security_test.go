@@ -31,7 +31,7 @@ func TestP2PRejectsMessagesBeforeHello(t *testing.T) {
 	proposer := p2pSecKey(t, "hello-prop")
 	chain, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{proposer.Address: 100 * protocol.NoetsPerNOE},
 		testfixtures.NewGenesisUniformBrain(),
@@ -92,11 +92,11 @@ func TestP2PMaliciousBlockOverTCPAtomicAndBanned(t *testing.T) {
 	balances := map[ncrypto.Address]uint64{
 		alice.Address: 100 * protocol.NoetsPerNOE,
 	}
-	prodChain, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	prodChain, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
-	victimChain, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), proposer, balances, testfixtures.NewGenesisUniformBrain())
+	victimChain, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, balances, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestP2PGetBlocksCappedAtMaxBlocksPerResponse(t *testing.T) {
 	}
 	chain, err := ledger.NewChain(
 		sched,
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{proposer.Address: 100 * protocol.NoetsPerNOE},
 		testfixtures.NewGenesisUniformBrain(),
@@ -263,7 +263,7 @@ func TestP2PInboundPerIPLimitsAndSlowlorisTimeout(t *testing.T) {
 	proposer := p2pSecKey(t, "dos-prop")
 	chain, err := ledger.NewChain(
 		ledger.DefaultTestnetSchedule(),
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{proposer.Address: 100 * protocol.NoetsPerNOE},
 		testfixtures.NewGenesisUniformBrain(),

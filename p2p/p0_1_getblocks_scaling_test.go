@@ -22,7 +22,7 @@ func buildChainOfLength(t *testing.T, blocks int) *ledger.Chain {
 	sched.CommitBlocks = uint64(blocks + 100)
 	chain, err := ledger.NewChain(
 		sched,
-		protocol.DefaultEdgePolicy(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations()),
 		proposer,
 		map[ncrypto.Address]uint64{proposer.Address: 100 * protocol.NoetsPerNOE},
 		testfixtures.NewGenesisUniformBrain(),

@@ -21,7 +21,7 @@ func chainKey(t *testing.T, label string) *ncrypto.KeyPair {
 
 func TestDecoupledFastAndSlowLayerChain(t *testing.T) {
 	schedule := DefaultTestnetSchedule() // 10 blocks/epoch: commit 1..3, exam 5, reveal 6..8, challenge 9..10
-	policy := protocol.DefaultEdgePolicy()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	policy.SignificanceBatchBytes = 4
 	policy.SignificanceMinBatches = 2
 

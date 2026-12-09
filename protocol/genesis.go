@@ -100,18 +100,20 @@ func VerifyGenesisTicket(t GenesisTicket, difficultyBits uint8) bool {
 
 // RequiredFreeEntryDifficulty returns the exact SHA-256 leading-zero bit
 // target and remaining zero-NOE-bond slots for the next free-entry admission
-// in this epoch. Difficulty scales exponentially (+1 bit = 2x work per slot
-// consumed in the same epoch) and hard-caps at e.policy.MaxFreeEntrySlots.
-func (e *EpochEngine) RequiredFreeEntryDifficulty(baseBits uint8) (reqBits uint8, remaining int, err error) {
+// in this epoch, reading base difficulty, circulating-supply threshold, and
+// post-genesis step strictly from e.policy (Round-7 P1 #7). Difficulty scales
+// exponentially (+1 bit = 2x work per slot consumed in the same epoch) and
+// hard-caps at e.policy.MaxFreeEntrySlots.
+func (e *EpochEngine) RequiredFreeEntryDifficulty() (reqBits uint8, remaining int, err error) {
 	if e.freeSlotsUsed >= e.policy.MaxFreeEntrySlots {
 		return 0, 0, ErrFreeSlotsExhausted
 	}
-	if baseBits == 0 {
+	if e.policy.BootstrapDifficultyBits == 0 {
 		return 0, 0, ErrInvalidGenesisTicket
 	}
-	total := uint16(baseBits) + uint16(e.freeSlotsUsed)
-	if e.ledger.CirculatingSupply() >= GenesisBootstrapThresholdNoets {
-		total += uint16(PostGenesisFreeDifficultyStep)
+	total := uint16(e.policy.BootstrapDifficultyBits) + uint16(e.freeSlotsUsed)
+	if e.ledger.CirculatingSupply() >= e.policy.GenesisBootstrapThresholdNoets {
+		total += uint16(e.policy.PostGenesisFreeDifficultyStep)
 	}
 	if total > 255 {
 		total = 255
@@ -121,13 +123,12 @@ func (e *EpochEngine) RequiredFreeEntryDifficulty(baseBits uint8) (reqBits uint8
 
 // SubmitBootstrapCommitment admits a zero-NOE-bond commitment gated by a
 // verified CPU micro-PoW anti-Sybil ticket under the per-epoch bounded
-// adaptive-difficulty free-entry quota (max MaxFreeEntrySlotsPerEpoch slots,
-// exponentially doubling work per slot used in the same epoch).
-func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ticket GenesisTicket, baseDifficultyBits uint8) error {
+// adaptive-difficulty free-entry quota committed in e.policy (Round-7 P1 #7).
+func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ticket GenesisTicket) error {
 	if e.stage != StageCommit {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
-	reqBits, _, err := e.RequiredFreeEntryDifficulty(baseDifficultyBits)
+	reqBits, _, err := e.RequiredFreeEntryDifficulty()
 	if err != nil {
 		return err
 	}

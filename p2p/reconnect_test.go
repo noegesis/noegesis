@@ -28,8 +28,8 @@ func makeSeedChainWithProposer(t *testing.T, salt string) (*ledger.Chain, *ncryp
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := protocol.DefaultEdgePolicy()
 	schedule := ledger.DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
 	baseline := &evalvm.Brain{
 		Name: "uniform-v4",
 		Program: &evalvm.Program{

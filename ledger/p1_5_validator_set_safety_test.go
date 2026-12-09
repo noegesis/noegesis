@@ -32,7 +32,7 @@ func mustProposerForHeight(t *testing.T, vs *ValidatorSet, h uint64, prev ncrypt
 // height 0; empty committees or nil sets are unconditionally rejected.
 func TestP1_5_BFTModeRequiresNonEmptyGenesisCommittee(t *testing.T) {
 	v0 := chainKey(t, "p1-5-gen-v0")
-	c, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, testfixtures.NewGenesisUniformBrain())
+	c, err := NewChain(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, nil, testfixtures.NewGenesisUniformBrain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestP1_5_BFTModeRequiresNonEmptyGenesisCommittee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, testfixtures.NewGenesisUniformBrain(), bootVS)
+	c2, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, nil, testfixtures.NewGenesisUniformBrain(), bootVS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestP1_5_RejectsAnyMutationEmptyingValidatorSetIncludingLastSlashAndUnstake
 	balances := map[ncrypto.Address]uint64{
 		v0.Address: 500 * protocol.NoetsPerNOE,
 	}
-	c, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, balances, testfixtures.NewGenesisUniformBrain(), bootVS)
+	c, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, balances, testfixtures.NewGenesisUniformBrain(), bootVS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestP1_5_AdvanceValidatorsRejectsNilVNextWithNoFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy(), v0, nil, testfixtures.NewGenesisUniformBrain(), bootVS)
+	c, err := NewChainWithCommittee(DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), v0, nil, testfixtures.NewGenesisUniformBrain(), bootVS)
 	if err != nil {
 		t.Fatal(err)
 	}

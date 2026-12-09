@@ -1,8 +1,6 @@
 package ledger
 
 import (
-	"fmt"
-
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/protocol"
@@ -44,7 +42,7 @@ func (c *Chain) GetDAChunkWithIndex(h ncrypto.Hash) (uint32, evalvm.WeightTensor
 	return idx, t, true
 }
 func (c *Chain) DASSamples() int                { return c.daSamples }
-func (c *Chain) BootstrapDifficultyBits() uint8 { return c.bootstrapDifficultyBits }
+func (c *Chain) BootstrapDifficultyBits() uint8 { return c.policy.BootstrapDifficultyBits }
 func (c *Chain) MempoolCount() int {
 	if c.mp == nil {
 		return 0
@@ -295,9 +293,9 @@ func (c *Chain) ActiveEpochBaselineManifest() *storage.BrainManifest {
 
 func (c *Chain) ActiveEpochRequiredFreeEntryDifficulty() (uint8, int, error) {
 	if c.activeEpoch == nil {
-		return c.bootstrapDifficultyBits, 0, nil
+		return c.policy.BootstrapDifficultyBits, 0, nil
 	}
-	return c.activeEpoch.RequiredFreeEntryDifficulty(c.bootstrapDifficultyBits)
+	return c.activeEpoch.RequiredFreeEntryDifficulty()
 }
 
 func (c *Chain) ActiveEpochHasCandidate(addr ncrypto.Address) bool {
@@ -326,14 +324,4 @@ func (c *Chain) ActiveEpochFullExam() *evalvm.Exam {
 		return nil
 	}
 	return c.activeEpoch.FullExam()
-}
-
-// SetGenesisBootstrapDifficultyBits configures the genesis bootstrap micro-PoW
-// difficulty BEFORE block #1 is produced (refused once Height() > 0).
-func (c *Chain) SetGenesisBootstrapDifficultyBits(bits uint8) error {
-	if c.Height() > 0 {
-		return fmt.Errorf("%w: cannot change bootstrap difficulty after height 0", ErrInvalidBlock)
-	}
-	c.bootstrapDifficultyBits = bits
-	return nil
 }

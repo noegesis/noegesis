@@ -37,7 +37,7 @@ const (
 
 // DefaultBootstrapDifficultyBits is the default leading-zero SHA-256 bit target
 // for anti-Sybil GenesisTicket micro-PoW during zero-premine chain launch.
-const DefaultBootstrapDifficultyBits uint8 = 12
+const DefaultBootstrapDifficultyBits uint8 = protocol.DefaultBootstrapDifficultyBits
 
 // MinValidatorStakeNoets is the minimum bonded NOE (100 NOE) required to enter
 // or remain inside the Fast Layer post-quantum BFT validator committee.

@@ -64,38 +64,37 @@ type TxLocation struct {
 // seven-stage evolutionary EpochEngine. All state transitions are pure functions
 // of block data (zero I/O, zero callbacks, zero wall clock).
 type Chain struct {
-	schedule                EpochSchedule
-	policy                  protocol.NichePolicy
-	validators              *ValidatorSet              // Active BFT committee for height H+1 (nil = single-proposer devnet mode)
-	nextValidators          *ValidatorSet              // Pre-committed BFT committee for height H+2 (CometBFT H+2 pipeline delay)
-	bootstrapValidators     *ValidatorSet              // Optional genesis bootstrap committee (non-spendable bootstrap weight)
-	stakedValidators        *ValidatorSet              // Live committee derived from on-chain TxValidatorStake/Unstake
-	autoSyncValidators      bool                       // When true, StakedValidators activates as Validators on the next block
-	validatorStakes         map[ncrypto.Address]uint64 // Active bonded stake per validator address
-	validatorPubKeys        map[ncrypto.Address][]byte // Registered ML-DSA-65 pubkey per bonded validator
-	validatorSetAtHeight    map[uint64]*ValidatorSet   // Historical committee snapshot governing each block height
-	unbondingQueue          []UnbondingEntry           // Validator unstake entries locked for 1 full epoch (slashable)
-	slashedEquivocations    map[string]bool            // Deduplicates processed Block.Evidence per canonicalKey(offender, height)
-	freeSlotBanUntilEpoch   map[ncrypto.Address]uint64 // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
-	totalProposerFees       uint64                     // Cumulative Fast Layer fees awarded to block proposers (50% share)
-	ledger                  *protocol.Ledger
-	nonces                  map[ncrypto.Address]uint64
-	blocks                  []*Block
-	txIndex                 map[ncrypto.Hash]TxLocation // O(1) txID -> height index maintained incrementally on block commit (nil on dry-run clones)
-	mp                      *mempoolIndex               // Incremental O(1)/O(log S) pending+queued mempool index
-	evPool                  *evidencePool               // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
-	MaxMempoolSize          int                         // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
-	MaxQueuedMempoolSize    int                         // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
-	MaxMempoolPerSender     int                         // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
-	MaxQueuedPerSender      int                         // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
-	MinMempoolFeeNoets      uint64                      // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
-	QueuedTxLifetimeBlocks  uint64                      // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
-	LastDroppedTxs          []TxRejection               // Non-consensus operational log of txs dropped/evicted on the last block
-	activeEpoch             *protocol.EpochEngine
-	epochHistory            []*protocol.EpochSummary
-	daStore                 *storage.CASStore
-	daSamples               int
-	bootstrapDifficultyBits uint8
+	schedule               EpochSchedule
+	policy                 protocol.NichePolicy
+	validators             *ValidatorSet              // Active BFT committee for height H+1 (nil = single-proposer devnet mode)
+	nextValidators         *ValidatorSet              // Pre-committed BFT committee for height H+2 (CometBFT H+2 pipeline delay)
+	bootstrapValidators    *ValidatorSet              // Optional genesis bootstrap committee (non-spendable bootstrap weight)
+	stakedValidators       *ValidatorSet              // Live committee derived from on-chain TxValidatorStake/Unstake
+	autoSyncValidators     bool                       // When true, StakedValidators activates as Validators on the next block
+	validatorStakes        map[ncrypto.Address]uint64 // Active bonded stake per validator address
+	validatorPubKeys       map[ncrypto.Address][]byte // Registered ML-DSA-65 pubkey per bonded validator
+	validatorSetAtHeight   map[uint64]*ValidatorSet   // Historical committee snapshot governing each block height
+	unbondingQueue         []UnbondingEntry           // Validator unstake entries locked for 1 full epoch (slashable)
+	slashedEquivocations   map[string]bool            // Deduplicates processed Block.Evidence per canonicalKey(offender, height)
+	freeSlotBanUntilEpoch  map[ncrypto.Address]uint64 // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
+	totalProposerFees      uint64                     // Cumulative Fast Layer fees awarded to block proposers (50% share)
+	ledger                 *protocol.Ledger
+	nonces                 map[ncrypto.Address]uint64
+	blocks                 []*Block
+	txIndex                map[ncrypto.Hash]TxLocation // O(1) txID -> height index maintained incrementally on block commit (nil on dry-run clones)
+	mp                     *mempoolIndex               // Incremental O(1)/O(log S) pending+queued mempool index
+	evPool                 *evidencePool               // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
+	MaxMempoolSize         int                         // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxQueuedMempoolSize   int                         // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
+	MaxMempoolPerSender    int                         // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
+	MaxQueuedPerSender     int                         // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
+	MinMempoolFeeNoets     uint64                      // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
+	QueuedTxLifetimeBlocks uint64                      // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
+	LastDroppedTxs         []TxRejection               // Non-consensus operational log of txs dropped/evicted on the last block
+	activeEpoch            *protocol.EpochEngine
+	epochHistory           []*protocol.EpochSummary
+	daStore                *storage.CASStore
+	daSamples              int
 
 	// Immutable genesis inputs retained so VerifyChain() can deterministically
 	// replay the entire chain from height 0 -> Tip.
@@ -130,9 +129,13 @@ func NewChainWithCommittee(
 	if err := schedule.Validate(); err != nil {
 		return nil, err
 	}
-	// Commit the exact active EpochSchedule into NichePolicy.PhaseDurations so
-	// PolicyHash and Block #0 GenesisHash always match the executed phase timings.
-	policy.PhaseDurations = schedule.ToPhaseDurations()
+	// Require exact match between the active EpochSchedule and policy.PhaseDurations
+	// so Block #0's PolicyHash / GenesisHash and ExamOracleParams sub-windows never
+	// silently diverge from the executed phase timings (Round-7 P1 #7).
+	if policy.PhaseDurations != schedule.ToPhaseDurations() {
+		return nil, fmt.Errorf("%w: schedule PhaseDurations (%+v) != policy.PhaseDurations (%+v)",
+			protocol.ErrInvalidPolicy, schedule.ToPhaseDurations(), policy.PhaseDurations)
+	}
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
@@ -160,25 +163,24 @@ func NewChainWithCommittee(
 	}
 
 	c := &Chain{
-		schedule:                schedule,
-		policy:                  policy,
-		validators:              bootstrapValidators.Clone(),
-		nextValidators:          initNextVS,
-		bootstrapValidators:     bootstrapValidators.Clone(),
-		validatorStakes:         make(map[ncrypto.Address]uint64),
-		validatorPubKeys:        make(map[ncrypto.Address][]byte),
-		validatorSetAtHeight:    make(map[uint64]*ValidatorSet),
-		slashedEquivocations:    make(map[string]bool),
-		freeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
-		ledger:                  led,
-		nonces:                  make(map[ncrypto.Address]uint64),
-		txIndex:                 make(map[ncrypto.Hash]TxLocation),
-		mp:                      newMempoolIndex(),
-		evPool:                  newEvidencePool(),
-		activeEpoch:             ep1,
-		bootstrapDifficultyBits: DefaultBootstrapDifficultyBits,
-		genesisBalances:         genBalancesCopy,
-		genesisBaseline:         genesisBaseline,
+		schedule:              schedule,
+		policy:                policy,
+		validators:            bootstrapValidators.Clone(),
+		nextValidators:        initNextVS,
+		bootstrapValidators:   bootstrapValidators.Clone(),
+		validatorStakes:       make(map[ncrypto.Address]uint64),
+		validatorPubKeys:      make(map[ncrypto.Address][]byte),
+		validatorSetAtHeight:  make(map[uint64]*ValidatorSet),
+		slashedEquivocations:  make(map[string]bool),
+		freeSlotBanUntilEpoch: make(map[ncrypto.Address]uint64),
+		ledger:                led,
+		nonces:                make(map[ncrypto.Address]uint64),
+		txIndex:               make(map[ncrypto.Hash]TxLocation),
+		mp:                    newMempoolIndex(),
+		evPool:                newEvidencePool(),
+		activeEpoch:           ep1,
+		genesisBalances:       genBalancesCopy,
+		genesisBaseline:       genesisBaseline,
 	}
 
 	// Seal Genesis block at Height 0
@@ -1056,38 +1058,37 @@ func (c *Chain) CloneForProposal() *Chain {
 		clonedEpoch.AttachOverlayStore(dryStore)
 	}
 	return &Chain{
-		schedule:                c.schedule,
-		policy:                  c.policy,
-		validators:              c.validators.Clone(),
-		nextValidators:          c.nextValidators.Clone(),
-		bootstrapValidators:     c.bootstrapValidators.Clone(),
-		stakedValidators:        c.stakedValidators.Clone(),
-		autoSyncValidators:      c.autoSyncValidators,
-		validatorStakes:         clonedStakes,
-		validatorPubKeys:        clonedPubs,
-		validatorSetAtHeight:    clonedHistVS,
-		unbondingQueue:          clonedUnbonding,
-		slashedEquivocations:    clonedSlashed,
-		freeSlotBanUntilEpoch:   clonedFreeSlotBans,
-		totalProposerFees:       c.totalProposerFees,
-		ledger:                  clonedLed,
-		nonces:                  clonedNonces,
-		blocks:                  append([]*Block(nil), c.blocks...),
-		mp:                      c.mp.clone(),
-		evPool:                  c.evPool.clone(),
-		MaxMempoolSize:          c.MaxMempoolSize,
-		MaxQueuedMempoolSize:    c.MaxQueuedMempoolSize,
-		MaxMempoolPerSender:     c.MaxMempoolPerSender,
-		MaxQueuedPerSender:      c.MaxQueuedPerSender,
-		MinMempoolFeeNoets:      c.MinMempoolFeeNoets,
-		QueuedTxLifetimeBlocks:  c.QueuedTxLifetimeBlocks,
-		activeEpoch:             clonedEpoch,
-		epochHistory:            append([]*protocol.EpochSummary(nil), c.epochHistory...),
-		daStore:                 dryStore,
-		daSamples:               c.daSamples,
-		bootstrapDifficultyBits: c.bootstrapDifficultyBits,
-		genesisBalances:         c.genesisBalances,
-		genesisBaseline:         c.genesisBaseline,
+		schedule:               c.schedule,
+		policy:                 c.policy,
+		validators:             c.validators.Clone(),
+		nextValidators:         c.nextValidators.Clone(),
+		bootstrapValidators:    c.bootstrapValidators.Clone(),
+		stakedValidators:       c.stakedValidators.Clone(),
+		autoSyncValidators:     c.autoSyncValidators,
+		validatorStakes:        clonedStakes,
+		validatorPubKeys:       clonedPubs,
+		validatorSetAtHeight:   clonedHistVS,
+		unbondingQueue:         clonedUnbonding,
+		slashedEquivocations:   clonedSlashed,
+		freeSlotBanUntilEpoch:  clonedFreeSlotBans,
+		totalProposerFees:      c.totalProposerFees,
+		ledger:                 clonedLed,
+		nonces:                 clonedNonces,
+		blocks:                 append([]*Block(nil), c.blocks...),
+		mp:                     c.mp.clone(),
+		evPool:                 c.evPool.clone(),
+		MaxMempoolSize:         c.MaxMempoolSize,
+		MaxQueuedMempoolSize:   c.MaxQueuedMempoolSize,
+		MaxMempoolPerSender:    c.MaxMempoolPerSender,
+		MaxQueuedPerSender:     c.MaxQueuedPerSender,
+		MinMempoolFeeNoets:     c.MinMempoolFeeNoets,
+		QueuedTxLifetimeBlocks: c.QueuedTxLifetimeBlocks,
+		activeEpoch:            clonedEpoch,
+		epochHistory:           append([]*protocol.EpochSummary(nil), c.epochHistory...),
+		daStore:                dryStore,
+		daSamples:              c.daSamples,
+		genesisBalances:        c.genesisBalances,
+		genesisBaseline:        c.genesisBaseline,
 	}
 }
 
@@ -1469,11 +1470,7 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 				return ErrInsufficientFunds
 			}
 		}
-		diff := c.bootstrapDifficultyBits
-		if diff == 0 {
-			diff = DefaultBootstrapDifficultyBits
-		}
-		if err := c.activeEpoch.SubmitBootstrapCommitment(tx.Commitment, *tx.GenesisTicket, diff); err != nil {
+		if err := c.activeEpoch.SubmitBootstrapCommitment(tx.Commitment, *tx.GenesisTicket); err != nil {
 			return err
 		}
 		c.collectFee(tx.Sender, proposerAddr, tx.Fee)
@@ -1651,25 +1648,24 @@ func (c *Chain) VerifyChain() error {
 		replayNextVS = c.bootstrapValidators.CopyIncrementProposerPriority(1)
 	}
 	replay := &Chain{
-		schedule:                c.schedule,
-		policy:                  c.policy,
-		validators:              c.bootstrapValidators.Clone(),
-		nextValidators:          replayNextVS,
-		bootstrapValidators:     c.bootstrapValidators.Clone(),
-		autoSyncValidators:      c.autoSyncValidators,
-		validatorStakes:         make(map[ncrypto.Address]uint64),
-		validatorPubKeys:        make(map[ncrypto.Address][]byte),
-		validatorSetAtHeight:    make(map[uint64]*ValidatorSet),
-		slashedEquivocations:    make(map[string]bool),
-		freeSlotBanUntilEpoch:   make(map[ncrypto.Address]uint64),
-		ledger:                  led,
-		nonces:                  make(map[ncrypto.Address]uint64),
-		blocks:                  []*Block{c.blocks[0]},
-		mp:                      newMempoolIndex(),
-		activeEpoch:             ep1,
-		bootstrapDifficultyBits: c.bootstrapDifficultyBits,
-		genesisBalances:         c.genesisBalances,
-		genesisBaseline:         c.genesisBaseline,
+		schedule:              c.schedule,
+		policy:                c.policy,
+		validators:            c.bootstrapValidators.Clone(),
+		nextValidators:        replayNextVS,
+		bootstrapValidators:   c.bootstrapValidators.Clone(),
+		autoSyncValidators:    c.autoSyncValidators,
+		validatorStakes:       make(map[ncrypto.Address]uint64),
+		validatorPubKeys:      make(map[ncrypto.Address][]byte),
+		validatorSetAtHeight:  make(map[uint64]*ValidatorSet),
+		slashedEquivocations:  make(map[string]bool),
+		freeSlotBanUntilEpoch: make(map[ncrypto.Address]uint64),
+		ledger:                led,
+		nonces:                make(map[ncrypto.Address]uint64),
+		blocks:                []*Block{c.blocks[0]},
+		mp:                    newMempoolIndex(),
+		activeEpoch:           ep1,
+		genesisBalances:       c.genesisBalances,
+		genesisBaseline:       c.genesisBaseline,
 	}
 	for i := 1; i < len(c.blocks); i++ {
 		if err := replay.ApplyBlock(c.blocks[i]); err != nil {
