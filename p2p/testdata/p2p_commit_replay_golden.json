@@ -1,0 +1,99 @@
+{
+  "schema": "noegesis-p2p-commit-replay-golden/v1",
+  "description": "Deterministic 6-block dynamic BFT P2P commitWithQC + wire EncodeBlock/DecodeBlock replay fixture including a live Block.Evidence equivocation-slashing block (Round-8 P0 #1)",
+  "genesis_hash": "9c197724327f3cbdb93ece48487293e86a3a9d93c829bfb26f5635cde38609d8",
+  "policy_hash": "5d4e6523b52853ee2c9c3c62dd398207f5d8aa607db3bafafe95b3fcd4281242",
+  "blocks": [
+    {
+      "height": 0,
+      "epoch": 0,
+      "block_hash": "9c197724327f3cbdb93ece48487293e86a3a9d93c829bfb26f5635cde38609d8",
+      "state_root": "db5d6fa4de5657e2b1ceccae7adb0f4b202238956b88c87e3b683d6791ad7522",
+      "validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "next_validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "tx_root": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_hash": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_count": 0,
+      "total_burned": 0,
+      "circulating": 200000000000
+    },
+    {
+      "height": 1,
+      "epoch": 1,
+      "block_hash": "bd1b097bd1811bb4ab285eea989430399a4819f2912d9c716edca56bb99a0455",
+      "state_root": "a42bceb0aeedab2eef8c8342ebf569e596f372a957e334b73415df0a32ddf88f",
+      "validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "next_validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "tx_root": "898c5f89e8c338645a29bb5a2e2e9037a93f491e80542bd17762ccac05b08128",
+      "evidence_hash": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_count": 0,
+      "total_burned": 2500,
+      "circulating": 199999997500
+    },
+    {
+      "height": 2,
+      "epoch": 1,
+      "block_hash": "a0d7856fa81c0144a1b7ba6783550e09001c88be0b5593a04a744fb9f28f4681",
+      "state_root": "d14841c81b053b099f865469c7737aa7d9bbad8228de2c8ddde2660d912a1ec2",
+      "validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "next_validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "tx_root": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_hash": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_count": 0,
+      "total_burned": 2500,
+      "circulating": 199999997500
+    },
+    {
+      "height": 3,
+      "epoch": 1,
+      "block_hash": "5bc459f26b2f643caa072c2bd153a45f3848e2ca5402252336c663dbf5002917",
+      "state_root": "717136614c5ec1086cd984b78ad45d8e4030218a002d9ec6ced3ba1fd59ace9b",
+      "validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "next_validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "tx_root": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_hash": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_count": 0,
+      "total_burned": 2500,
+      "circulating": 199999997500
+    },
+    {
+      "height": 4,
+      "epoch": 1,
+      "block_hash": "e094c3c4f51fe542da48356c0908af26d08294da5400849741f319532cc8c4f1",
+      "state_root": "e69f21544c73f9ba9dadfdc43a2abaa8acaaa8b7925d19eb5d296449d98851a2",
+      "validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "next_validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "tx_root": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_hash": "e39fec0f8185f06123a4e51c7ccfe5f852f41e359f1e41538fa2bca203d289bb",
+      "evidence_count": 1,
+      "total_burned": 9000002500,
+      "circulating": 190999997500
+    },
+    {
+      "height": 5,
+      "epoch": 1,
+      "block_hash": "31972d80fc1065226a06a342cb5c6fc498f543bfa727493e562cf4fa72c5aff2",
+      "state_root": "41fe5c407e0919acbadcc5f978cddb8e0143c139a5650b2c8b5aafb87b037c8d",
+      "validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "next_validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "tx_root": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_hash": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_count": 0,
+      "total_burned": 9000002500,
+      "circulating": 190999997500
+    },
+    {
+      "height": 6,
+      "epoch": 1,
+      "block_hash": "0f4157cf1f65f8d06a17ff68b32034de8ea8f97837042ccdb9b0d69f0f026469",
+      "state_root": "aefa4b2c437f4dc8bf1de7a02339d66fcc6bc991e2494a86cfebd97bd5f5fdce",
+      "validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "next_validators_hash": "37a2e1ca6f335200420b10fb9388c94d3e535e86309a039180fc1650eb5bff7c",
+      "tx_root": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_hash": "f89cf28b23448954c1177f593b41ab7e1fafcba1839bf5125afa6bf9de2d9086",
+      "evidence_count": 0,
+      "total_burned": 9000002500,
+      "circulating": 190999997500
+    }
+  ]
+}

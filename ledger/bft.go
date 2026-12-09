@@ -412,6 +412,25 @@ type QuorumCertificate struct {
 	Votes     []CommitVote
 }
 
+// Clone returns a deep copy of QuorumCertificate so callers never alias vote slices or signatures.
+func (qc *QuorumCertificate) Clone() *QuorumCertificate {
+	if qc == nil {
+		return nil
+	}
+	cp := *qc
+	if qc.Votes != nil {
+		cp.Votes = make([]CommitVote, len(qc.Votes))
+		for i, v := range qc.Votes {
+			vc := v
+			if v.Signature != nil {
+				vc.Signature = append([]byte(nil), v.Signature...)
+			}
+			cp.Votes[i] = vc
+		}
+	}
+	return &cp
+}
+
 func bftVoteSignBytes(genesisHash ncrypto.Hash, height uint64, round uint32, voteType VoteType, blockHash ncrypto.Hash) []byte {
 	buf := make([]byte, 0, len(DomainBFTVote)+1+32+8+4+1+32)
 	buf = append(buf, []byte(DomainBFTVote)...)

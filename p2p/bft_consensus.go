@@ -25,6 +25,10 @@ const (
 	DefaultTimeoutPrevote   = 1 * time.Second
 	DefaultTimeoutPrecommit = 1 * time.Second
 	DefaultTimeoutDelta     = 500 * time.Millisecond
+
+	// ErrFatalConsensusCommit is raised when a block that already obtained +2/3
+	// BFT precommits fails local ApplyBlock (CometBFT unrecoverable halt, Round-8 P0 #1).
+	ErrFatalConsensusCommit = ncrypto.SentinelError("p2p: fatal unrecoverable error applying +2/3 committed BFT block")
 )
 
 // IsProposalTimestampTimely evaluates the CometBFT PBTS timeliness predicate
@@ -136,6 +140,7 @@ type outboundBFTMsg struct {
 type bftState struct {
 	validatorKey *ncrypto.KeyPair
 	signState    *SignStateStore
+	halted       bool
 
 	// Per-height Tendermint Algorithm 1 state (arXiv:1807.04938v3, lines 1-9)
 	height          uint64
@@ -912,7 +917,7 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 	p.flushOutboundBFT(toGossip)
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
-		p.commitWithQC(commitBlk, commitQC)
+		_, _ = p.commitWithQC(commitBlk, commitQC)
 	}
 }
 
@@ -1385,13 +1390,16 @@ func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
-		p.commitWithQC(commitBlk, commitQC)
+		_, _ = p.commitWithQC(commitBlk, commitQC)
 	}
 }
 
 // OnTimeoutPrevote implements Tendermint Algorithm 1 Lines 61-64:
 // if still in (height, round, StepPrevote), cast MsgPrecommit(nil) and enter StepPrecommit.
 func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
+	if p.FatalError() != nil {
+		return
+	}
 	vs, curH, _, genesisHash := p.activeConsensusContext()
 	if vs == nil || height != curH+1 {
 		return
@@ -1423,13 +1431,16 @@ func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
-		p.commitWithQC(commitBlk, commitQC)
+		_, _ = p.commitWithQC(commitBlk, commitQC)
 	}
 }
 
 // OnTimeoutPrecommit implements Tendermint Algorithm 1 Lines 65-67:
 // if still on (height, round), advance to round + 1 (StepPropose).
 func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
+	if p.FatalError() != nil {
+		return
+	}
 	vs, curH, _, genesisHash := p.activeConsensusContext()
 	if vs == nil || height != curH+1 {
 		return
@@ -1455,7 +1466,7 @@ func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
-		p.commitWithQC(commitBlk, commitQC)
+		_, _ = p.commitWithQC(commitBlk, commitQC)
 	}
 }
 
@@ -1517,6 +1528,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2P(timestampUnix int64, timeout time.Dura
 //     before signing MsgPrevote), broadcasts MsgProposal + votes over TCP, and waits
 //     until >= 2/3+ MsgPrecommit votes finalize the height.
 func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix int64, timeout time.Duration) (*ledger.Block, error) {
+	if ferr := p.FatalError(); ferr != nil {
+		return nil, ferr
+	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
@@ -1685,7 +1699,10 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	p.flushOutboundBFT(outbound)
 
 	if commitBlk != nil && commitQC != nil {
-		finalBlk := p.commitWithQC(commitBlk, commitQC)
+		finalBlk, commitErr := p.commitWithQC(commitBlk, commitQC)
+		if commitErr != nil {
+			return nil, commitErr
+		}
 		if finalBlk != nil {
 			return finalBlk, nil
 		}
@@ -1707,6 +1724,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	case <-timer.C:
 		return nil, fmt.Errorf("%w: height %d round %d", ErrQuorumTimeout, nextH, round)
 	case <-p.closed:
+		if ferr := p.FatalError(); ferr != nil {
+			return nil, ferr
+		}
 		return nil, errors.New("p2p: node closed while awaiting BFT quorum")
 	}
 }
@@ -1725,6 +1745,9 @@ func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
 // processProposalMsg validates and applies a Wire v8 ProposalMsg to the local
 // Tendermint Algorithm 1 state machine.
 func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
+	if p.FatalError() != nil {
+		return
+	}
 	if pm == nil || pm.Block == nil || pm.Round > ledger.MaxBFTRound || pm.ValidRound < -1 || (pm.ValidRound >= 0 && pm.ValidRound >= int64(pm.Round)) {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
@@ -1925,7 +1948,7 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
-		p.commitWithQC(commitBlk, commitQC)
+		_, _ = p.commitWithQC(commitBlk, commitQC)
 	}
 }
 
@@ -1955,6 +1978,9 @@ func (p *PeerNode) handleBFTVote(pc *peerConn, msgType byte, payload []byte) boo
 // Round-7 P1 #3), updates per-peer PeerRoundState, and returns true when the
 // vote is objectively invalid so readLoop can penalize the sending peer.
 func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) bool {
+	if p.FatalError() != nil {
+		return false
+	}
 	// Pre-verify deduplication FIRST (before acquiring chainMu or fetching ValidatorSet):
 	// if we already verified and stored an identical vote for this active height,
 	// skip validator-set lookup and ML-DSA-65 verification immediately and record
@@ -2043,33 +2069,41 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
-		p.commitWithQC(commitBlk, commitQC)
+		_, _ = p.commitWithQC(commitBlk, commitQC)
 	}
 	return false
 }
 
-func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate) *ledger.Block {
+// commitWithQC seals cand with its +2/3 QuorumCertificate using cand.Clone()
+// (preserving ALL block fields including Block.Evidence; never manually copying
+// fields) and applies it to Chain. Per CometBFT safety semantics, failing to
+// apply a block that already obtained +2/3 precommits is an unrecoverable fatal
+// consensus error: the node halts immediately with ErrFatalConsensusCommit
+// instead of silently returning nil (Round-8 P0 #1).
+func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate) (*ledger.Block, error) {
+	if ferr := p.FatalError(); ferr != nil {
+		return nil, ferr
+	}
+	if cand == nil || qc == nil {
+		return nil, nil
+	}
 	blkHash := cand.Hash()
 	if p.hasSeen(blkHash) {
-		return nil
+		return nil, nil
 	}
-	finalBlk := &ledger.Block{
-		Header:         cand.Header,
-		Txs:            cand.Txs,
-		ExamPayload:    cand.ExamPayload,
-		ProposerPubKey: cand.ProposerPubKey,
-		ProposerSig:    cand.ProposerSig,
-		QC:             qc,
-	}
+	finalBlk := cand.Clone()
+	finalBlk.QC = qc.Clone()
 
 	p.chainMu.Lock()
 	if finalBlk.Header.Height != p.Chain.Height()+1 {
 		p.chainMu.Unlock()
-		return nil
+		return nil, nil
 	}
 	if err := p.Chain.ApplyBlock(finalBlk); err != nil {
 		p.chainMu.Unlock()
-		return nil
+		fatalErr := fmt.Errorf("%w: height=%d hash=%s: %v", ErrFatalConsensusCommit, finalBlk.Header.Height, blkHash.Short(), err)
+		p.triggerFatalConsensusStop(fatalErr)
+		return nil, fatalErr
 	}
 	p.chainMu.Unlock()
 
@@ -2079,5 +2113,5 @@ func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate
 		cb(finalBlk)
 	}
 	p.BroadcastBlock(finalBlk, nil)
-	return finalBlk
+	return finalBlk, nil
 }

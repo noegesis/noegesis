@@ -572,30 +572,74 @@ type PeerNode struct {
 	VoteGossipInterval time.Duration
 	DisableAutoTimers  bool // Test-only opt-out to drive OnTimeout* deterministically
 
-	seenMu           sync.Mutex
-	seen             *boundedHashSet
-	seenTxMu         sync.Mutex
-	seenTx           *boundedHashSet
-	rejectedTx       *rejectedTxLRU
-	seenEvMu         sync.Mutex
-	seenEvidence     *boundedHashSet
-	dedupedEvidence  int
-	TxBurst          int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
-	TxRefillPerSec   int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
-	rejected         int
-	examMu           sync.RWMutex
-	examBundles      map[uint64]*miner.RealityBundle
-	examCandidates   map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
-	rejectedExams    int
-	bftMu            sync.Mutex
-	bft              bftState
-	OnBlockApplied   func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
-	OnTxDropped      func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
-	OnExamBundle     func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
-	BuildExamPayload func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
-	OnUpgradeSignal  func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
-	closed           chan struct{}
-	wg               sync.WaitGroup
+	seenMu                sync.Mutex
+	seen                  *boundedHashSet
+	seenTxMu              sync.Mutex
+	seenTx                *boundedHashSet
+	rejectedTx            *rejectedTxLRU
+	seenEvMu              sync.Mutex
+	seenEvidence          *boundedHashSet
+	dedupedEvidence       int
+	TxBurst               int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
+	TxRefillPerSec        int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
+	rejected              int
+	examMu                sync.RWMutex
+	examBundles           map[uint64]*miner.RealityBundle
+	examCandidates        map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
+	rejectedExams         int
+	bftMu                 sync.Mutex
+	bft                   bftState
+	OnBlockApplied        func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
+	OnTxDropped           func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
+	OnExamBundle          func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
+	BuildExamPayload      func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
+	OnUpgradeSignal       func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
+	OnFatalConsensusError func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
+	fatalMu               sync.Mutex
+	fatalErr              error
+	closeOnce             sync.Once
+	closed                chan struct{}
+	wg                    sync.WaitGroup
+}
+
+// FatalError returns the unrecoverable consensus commit error that halted this
+// node, or nil if the node is healthy.
+func (p *PeerNode) FatalError() error {
+	p.fatalMu.Lock()
+	defer p.fatalMu.Unlock()
+	return p.fatalErr
+}
+
+// triggerFatalConsensusStop records an unrecoverable consensus commit failure,
+// halts BFT state transitions/timers, closes the shutdown channel and listener
+// without deadlocking on wg.Wait(), and notifies OnFatalConsensusError.
+func (p *PeerNode) triggerFatalConsensusStop(err error) {
+	if err == nil {
+		return
+	}
+	p.fatalMu.Lock()
+	first := p.fatalErr == nil
+	if first {
+		p.fatalErr = err
+	}
+	p.fatalMu.Unlock()
+
+	p.bftMu.Lock()
+	p.bft.halted = true
+	p.stopBFTTimersLocked()
+	p.bftMu.Unlock()
+
+	p.closeOnce.Do(func() {
+		close(p.closed)
+	})
+	if p.ln != nil {
+		_ = p.ln.Close()
+	}
+	if first {
+		if cb := p.OnFatalConsensusError; cb != nil {
+			cb(err)
+		}
+	}
 }
 
 // NewPeerNode initializes a P2P node around an existing ledger.Chain.
@@ -1180,12 +1224,9 @@ func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.H
 
 // Close shuts down the listener and all active peer connections cleanly.
 func (p *PeerNode) Close() error {
-	select {
-	case <-p.closed:
-		return nil
-	default:
+	p.closeOnce.Do(func() {
 		close(p.closed)
-	}
+	})
 	p.bftMu.Lock()
 	p.stopBFTTimersLocked()
 	p.bftMu.Unlock()
