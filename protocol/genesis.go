@@ -155,8 +155,9 @@ func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ti
 			return err
 		}
 	}
-	e.candidates[sc.MinerAddr] = &CandidateRecord{
-		Commitment: sc,
+	scCopy := cloneSignedCommitment(sc)
+	e.candidates[scCopy.MinerAddr] = &CandidateRecord{
+		Commitment: scCopy,
 		Status:     StatusCommitted,
 	}
 	e.candidateOrder = append(e.candidateOrder, sc.MinerAddr)

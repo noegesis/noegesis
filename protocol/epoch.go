@@ -285,6 +285,41 @@ func SignReveal(
 	return sub, nil
 }
 
+// Clone returns a deep copy of RevealSubmission (including Brain, keys,
+// signature, and ClaimedSteps) so external callers cannot alias or mutate
+// consensus-owned reveal state (Consensus Invariant #5, Round-8 P1 #7).
+func (r *RevealSubmission) Clone() *RevealSubmission {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.MinerPubKey != nil {
+		cp.MinerPubKey = append([]byte(nil), r.MinerPubKey...)
+	}
+	if r.Signature != nil {
+		cp.Signature = append([]byte(nil), r.Signature...)
+	}
+	if r.ClaimedSteps != nil {
+		cp.ClaimedSteps = append([]ncrypto.Hash(nil), r.ClaimedSteps...)
+	}
+	cp.Brain = r.Brain.Clone()
+	return &cp
+}
+
+func cloneSignedCommitment(sc *ncrypto.SignedCommitment) *ncrypto.SignedCommitment {
+	if sc == nil {
+		return nil
+	}
+	cp := *sc
+	if sc.MinerPubKey != nil {
+		cp.MinerPubKey = append([]byte(nil), sc.MinerPubKey...)
+	}
+	if sc.Signature != nil {
+		cp.Signature = append([]byte(nil), sc.Signature...)
+	}
+	return &cp
+}
+
 // VerifyRevealSignature verifies the ML-DSA-65 signature on a reveal submission.
 func VerifyRevealSignature(r *RevealSubmission) error {
 	if r == nil || r.Brain == nil || r.Brain.Program == nil || r.Brain.Weights == nil {
@@ -461,11 +496,13 @@ func (l *Ledger) Clone() *Ledger {
 }
 
 // NewEpochEngine creates a Stage 1 (Commit) engine seeded with incumbent baseline M_{t-1}.
+// Clones baseline on entry so external mutations cannot alias consensus state (Invariant #5, Round-8 P1 #7).
 func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *evalvm.Brain) (*EpochEngine, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
-	if _, err := baseline.Validate(policy.Tier); err != nil {
+	baselineCopy := baseline.Clone()
+	if _, err := baselineCopy.Validate(policy.Tier); err != nil {
 		return nil, fmt.Errorf("protocol: invalid incumbent baseline: %w", err)
 	}
 	return &EpochEngine{
@@ -473,7 +510,7 @@ func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *
 		policy:           policy,
 		ledger:           ledger,
 		stage:            StageCommit,
-		baseline:         baseline,
+		baseline:         baselineCopy,
 		candidates:       make(map[ncrypto.Address]*CandidateRecord),
 		provisionalIndex: -1,
 	}, nil
@@ -523,11 +560,12 @@ func (e *EpochEngine) SubmitCommitment(sc *ncrypto.SignedCommitment) error {
 	if err := e.ledger.LockBond(sc.MinerAddr, sc.Bond); err != nil {
 		return err
 	}
-	e.candidates[sc.MinerAddr] = &CandidateRecord{
-		Commitment: sc,
+	scCopy := cloneSignedCommitment(sc)
+	e.candidates[scCopy.MinerAddr] = &CandidateRecord{
+		Commitment: scCopy,
 		Status:     StatusCommitted,
 	}
-	e.candidateOrder = append(e.candidateOrder, sc.MinerAddr)
+	e.candidateOrder = append(e.candidateOrder, scCopy.MinerAddr)
 	return nil
 }
 
@@ -549,11 +587,13 @@ func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canary
 	if futureBlockHash.IsZero() || canaryExam == nil || fullExam == nil || canaryExam.Steps() == 0 || fullExam.Steps() == 0 {
 		return ErrInvalidExam
 	}
+	canaryCopy := canaryExam.Clone()
+	fullCopy := fullExam.Clone()
 	e.stage = StageFutureReality
 	e.futureBlockHash = futureBlockHash
-	e.canaryExam = canaryExam
-	e.fullExam = fullExam
-	e.examRoot = ComputeCanonicalExamRoot(e.epoch, futureBlockHash, canaryExam.Hash(), fullExam.Hash())
+	e.canaryExam = canaryCopy
+	e.fullExam = fullCopy
+	e.examRoot = ComputeCanonicalExamRoot(e.epoch, futureBlockHash, canaryCopy.Hash(), fullCopy.Hash())
 	e.stage = StageReveal
 	return nil
 }
@@ -619,8 +659,9 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 		return ErrPlagiarismDetected
 	}
 
+	subCopy := sub.Clone()
 	if e.daStore != nil {
-		manifest, stats, err := e.daStore.PutBrain(sub.Brain)
+		manifest, stats, err := e.daStore.PutBrain(subCopy.Brain)
 		if err != nil {
 			return err
 		}
@@ -628,7 +669,7 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 		rec.DedupSavedBytes = stats.DedupSavedBytes
 	}
 
-	rec.Reveal = sub
+	rec.Reveal = subCopy
 	rec.Status = StatusRevealed
 	return nil
 }
@@ -977,7 +1018,7 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		summary.TotalBurnedInEpoch = e.totalBurnedEpoch
 		e.summary = summary
 		e.stage = StageFinalized
-		return summary, nil
+		return summary.Clone(), nil
 	}
 
 	winner := e.ProvisionalWinner()
@@ -1069,10 +1110,10 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 		winner.RewardMinted = reward
 		winner.BondReturned = winner.Commitment.Bond
 
-		// Irreversible Open-Source Ratchet: M_t <- M*
-		e.baseline = winner.Reveal.Brain
+		// Irreversible Open-Source Ratchet: M_t <- Clone(M*) (Consensus Invariant #5, Round-8 P1 #7).
+		e.baseline = winner.Reveal.Brain.Clone()
 		if winner.Manifest != nil {
-			e.baselineManifest = winner.Manifest
+			e.baselineManifest = winner.Manifest.Clone()
 		}
 
 		summary.Breakthrough = true
@@ -1119,5 +1160,5 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 	summary.TotalBurnedInEpoch = e.totalBurnedEpoch
 	e.summary = summary
 	e.stage = StageFinalized
-	return summary, nil
+	return summary.Clone(), nil
 }
