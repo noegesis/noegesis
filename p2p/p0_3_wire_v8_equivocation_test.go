@@ -170,7 +170,12 @@ func TestP0_3_PeerStateSelectiveVoteGossipPreVerifyDedupAndBadSigPenalty(t *test
 		t.Fatalf("PeerState leaked duplicate vote frames on repeat gossip: got %d, want %d", got, sentAfterInitial)
 	}
 
-	// Connecting nodes[2] (which lacks vm) -> GossipCurrentBFTVotes sends vm to nodes[2] ONCE!
+	// Connecting nodes[2] (which lacks vm) -> GossipCurrentBFTVotes sends vm to nodes[2] ONCE
+	// and sends 0 frames to nodes[1] (which already has vm in its PeerState).
+	// Clear nodes[0]'s PEX table so nodes[2] does not auto-dial nodes[1] via PEX during this check.
+	c.nodes[0].peersMu.Lock()
+	c.nodes[0].knownAddrs = make(map[string]struct{})
+	c.nodes[0].peersMu.Unlock()
 	if err := c.nodes[0].Connect(c.nodes[2].Addr()); err != nil {
 		t.Fatalf("connect 0->2: %v", err)
 	}
