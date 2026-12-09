@@ -490,7 +490,11 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 	if computedHdrHash != out.FinalizedBlockHash {
 		t.Fatalf("client header hash mismatch: computed %s != reported %s", computedHdrHash, out.FinalizedBlockHash)
 	}
-	if hex.EncodeToString(hdrBytes[120:152]) != out.ArchHash || hex.EncodeToString(hdrBytes[152:184]) != out.WeightRoot {
+	decFinalHdr, err := ledger.DecodeBlockHeader(hdrBytes)
+	if err != nil {
+		t.Fatalf("decode finalized_header_hex: %v", err)
+	}
+	if decFinalHdr.BaselineArchHash.Hex() != out.ArchHash || decFinalHdr.BaselineWeightRoot.Hex() != out.WeightRoot {
 		t.Fatalf("client header baseline roots do not match reported ArchHash/WeightRoot")
 	}
 
@@ -506,8 +510,10 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 		if ncrypto.DomainHash(ledger.DomainBlockHeader, hb).Hex() != blkHash {
 			t.Fatalf("%s header hash mismatch", label)
 		}
-		var txRoot ncrypto.Hash
-		copy(txRoot[:], hb[56:88])
+		decHdr, err := ledger.DecodeBlockHeader(hb)
+		if err != nil {
+			t.Fatalf("%s decode header: %v", label, err)
+		}
 		sibs := make([]ncrypto.Hash, len(proof.Siblings))
 		for i, s := range proof.Siblings {
 			sb, err := hex.DecodeString(s)
@@ -522,7 +528,7 @@ func TestBrainProvenanceEndpointProvidesClientVerifiableChainProofWithoutSigning
 			Siblings:  sibs,
 			IsRight:   proof.IsRight,
 		}
-		if !ncrypto.VerifyMerkleProofAt(txRoot, txID, mp.Index, mp) {
+		if !ncrypto.VerifyMerkleProofAt(decHdr.TxRoot, txID, mp.Index, int(decHdr.TxCount), mp) {
 			t.Fatalf("%s TxRoot Merkle inclusion proof failed", label)
 		}
 	}

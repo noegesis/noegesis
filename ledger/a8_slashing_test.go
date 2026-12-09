@@ -778,6 +778,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 		TimestampUnix:      1770000013,
 		PrevHash:           chain.Tip().Hash(),
 		TxRoot:             ComputeTxRoot(overCapTxs),
+		TxCount:            uint32(len(overCapTxs)),
 		Proposer:           prop13.Address,
 		BaselineArchHash:   chain.activeEpoch.Baseline().ArchHash(),
 		BaselineWeightRoot: chain.activeEpoch.Baseline().WeightRoot(),

@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"encoding/binary"
+	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
@@ -200,17 +201,22 @@ func (s EpochSchedule) Bounds(epoch uint64) (hStart, hCommit, hExam, hReveal, hF
 	return
 }
 
-// BlockHeader commits to chain history, fast-layer transactions, post-quantum
-// state root, the active global open-source intelligence baseline, the canonical
-// 32-byte ExamRoot locked at H_exam, and the BFT consensus round (0 = primary
-// proposer; >0 = view-change backup proposer).
+// BlockHeader commits to chain history, fast-layer transactions (TxRoot +
+// exact TxCount for RFC 6962 Merkle proofs), post-quantum state root, CometBFT
+// light-client validator-set hashes (ValidatorsHash = V_H.Hash() and
+// NextValidatorsHash = V_{H+1}.Hash()), the active global open-source
+// intelligence baseline, the canonical 32-byte ExamRoot locked at H_exam, and
+// the BFT consensus round (0 = primary proposer; >0 = view-change backup).
 type BlockHeader struct {
 	Height             uint64
 	PrevHash           ncrypto.Hash
 	Epoch              uint64
 	TimestampUnix      int64
 	TxRoot             ncrypto.Hash
+	TxCount            uint32
 	StateRoot          ncrypto.Hash
+	ValidatorsHash     ncrypto.Hash // Active committee V_H.Hash() (zero in non-BFT mode)
+	NextValidatorsHash ncrypto.Hash // Next-block committee V_{H+1}.Hash() (zero in non-BFT mode)
 	BaselineArchHash   ncrypto.Hash
 	BaselineWeightRoot ncrypto.Hash
 	ExamRoot           ncrypto.Hash // Zero during [0, H_exam]; canonical ExamRoot during [H_exam+1, H_final]
@@ -218,18 +224,21 @@ type BlockHeader struct {
 	Proposer           ncrypto.Address
 }
 
-// Encode serializes the BlockHeader into its canonical byte representation.
-// ExamRoot (32 B) is appended when non-zero, and Round (0xFF || be32(Round), 5 B)
-// is appended when > 0, keeping Genesis (Height 0) and Round-0 headers bit-identical
-// while ensuring unambiguous prefix-free encoding across all four combinations.
+// Encode serializes the Wire v9 BlockHeader into its canonical byte
+// representation (SPEC-003 §5.3). ExamRoot (32 B) is appended when non-zero,
+// and Round (0xFF || be32(Round), 5 B) is appended when > 0, giving exact
+// canonical lengths 284, 289, 316, or 321 bytes.
 func (h BlockHeader) Encode() []byte {
-	buf := make([]byte, 0, 8+32+8+8+32+32+32+32+32+32+5)
+	buf := make([]byte, 0, 284+32+5)
 	buf = binary.BigEndian.AppendUint64(buf, h.Height)
 	buf = append(buf, h.PrevHash[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, h.Epoch)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(h.TimestampUnix))
 	buf = append(buf, h.TxRoot[:]...)
+	buf = binary.BigEndian.AppendUint32(buf, h.TxCount)
 	buf = append(buf, h.StateRoot[:]...)
+	buf = append(buf, h.ValidatorsHash[:]...)
+	buf = append(buf, h.NextValidatorsHash[:]...)
 	buf = append(buf, h.BaselineArchHash[:]...)
 	buf = append(buf, h.BaselineWeightRoot[:]...)
 	buf = append(buf, h.Proposer[:]...)
@@ -241,6 +250,50 @@ func (h BlockHeader) Encode() []byte {
 		buf = binary.BigEndian.AppendUint32(buf, h.Round)
 	}
 	return buf
+}
+
+// DecodeBlockHeader decodes and strictly validates a canonical Wire v9
+// BlockHeader byte slice produced by BlockHeader.Encode() (SPEC-003 §5.3).
+func DecodeBlockHeader(raw []byte) (BlockHeader, error) {
+	if len(raw) != 284 && len(raw) != 289 && len(raw) != 316 && len(raw) != 321 {
+		return BlockHeader{}, fmt.Errorf("%w: unexpected canonical BlockHeader length %d (expected 284/289/316/321)", ErrInvalidBlock, len(raw))
+	}
+	var hdr BlockHeader
+	hdr.Height = binary.BigEndian.Uint64(raw[0:8])
+	copy(hdr.PrevHash[:], raw[8:40])
+	hdr.Epoch = binary.BigEndian.Uint64(raw[40:48])
+	hdr.TimestampUnix = int64(binary.BigEndian.Uint64(raw[48:56]))
+	copy(hdr.TxRoot[:], raw[56:88])
+	hdr.TxCount = binary.BigEndian.Uint32(raw[88:92])
+	copy(hdr.StateRoot[:], raw[92:124])
+	copy(hdr.ValidatorsHash[:], raw[124:156])
+	copy(hdr.NextValidatorsHash[:], raw[156:188])
+	copy(hdr.BaselineArchHash[:], raw[188:220])
+	copy(hdr.BaselineWeightRoot[:], raw[220:252])
+	copy(hdr.Proposer[:], raw[252:284])
+
+	rest := raw[284:]
+	if len(rest) == 32 || len(rest) == 37 {
+		copy(hdr.ExamRoot[:], rest[0:32])
+		if hdr.ExamRoot.IsZero() {
+			return BlockHeader{}, fmt.Errorf("%w: non-canonical explicit zero ExamRoot", ErrInvalidBlock)
+		}
+		rest = rest[32:]
+	}
+	if len(rest) == 5 {
+		if rest[0] != 0xFF {
+			return BlockHeader{}, fmt.Errorf("%w: non-canonical round marker 0x%02x (expected 0xFF)", ErrInvalidBlock, rest[0])
+		}
+		hdr.Round = binary.BigEndian.Uint32(rest[1:5])
+		if hdr.Round == 0 {
+			return BlockHeader{}, fmt.Errorf("%w: non-canonical explicit zero Round", ErrInvalidBlock)
+		}
+		rest = rest[5:]
+	}
+	if len(rest) != 0 {
+		return BlockHeader{}, fmt.Errorf("%w: unexpected trailing %d bytes in BlockHeader", ErrInvalidBlock, len(rest))
+	}
+	return hdr, nil
 }
 
 // Hash computes SHA256("noegesis/v0/block-header" || 0x00 || canonical_header).

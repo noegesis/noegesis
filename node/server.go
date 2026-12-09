@@ -847,6 +847,11 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		finalizedHeaderHex = hex.EncodeToString(g0.Header.Encode())
 	}
 
+	committeeMode := "static"
+	if n.Chain.AutoSyncValidators() {
+		committeeMode = "dynamic"
+	}
+
 	// SPEC-003 §5.3 & AGENTS.md §2.8: NEVER sign GET /api/brain/provenance with
 	// the node's validator or identity key. Clients independently verify the
 	// returned header, TxRoot Merkle proofs, commitment/reveal transactions,
@@ -857,6 +862,7 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 		"network_id":                n.Network.NetworkID,
 		"genesis_hash":              genesisHash,
 		"policy_hash":               policyHash,
+		"committee_mode":            committeeMode,
 		"genesis_anchor":            n.GenesisAnchor,
 		"height":                    curHeight,
 		"tip_hash":                  tipHash,

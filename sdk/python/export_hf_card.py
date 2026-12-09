@@ -278,27 +278,30 @@ git clone https://github.com/noegesis/noegesis.git && cd noegesis
 
 
 def verify_header_commitment(finalized_header_hex: str, finalized_block_hash: str, arch_hash: str, weight_root: str) -> None:
-    """Independently checks canonical BlockHeader hash and baseline roots per SPEC-003 §5.3."""
+    """Independently checks canonical Wire v9 BlockHeader hash and baseline roots per SPEC-003 §5.3."""
     hdr_bytes = bytes.fromhex(finalized_header_hex)
-    # BlockHeader.Encode() canonical layout (ledger/block.go):
+    # Wire v9 BlockHeader.Encode() canonical layout (ledger/block.go):
     #   [0:8]     Height (be64)
     #   [8:40]    PrevHash (32)
     #   [40:48]   Epoch (be64)
     #   [48:56]   TimestampUnix (be64)
     #   [56:88]   TxRoot (32)
-    #   [88:120]  StateRoot (32)
-    #   [120:152] BaselineArchHash (32)
-    #   [152:184] BaselineWeightRoot (32)
-    #   [184:216] Proposer (32)
+    #   [88:92]   TxCount (be32)
+    #   [92:124]  StateRoot (32)
+    #   [124:156] ValidatorsHash (32)
+    #   [156:188] NextValidatorsHash (32)
+    #   [188:220] BaselineArchHash (32)
+    #   [220:252] BaselineWeightRoot (32)
+    #   [252:284] Proposer (32)
     #   optional  ExamRoot (32, when non-zero)
     #   optional  0xFF || be32(Round) (5, when Round > 0)
-    if len(hdr_bytes) not in (216, 221, 248, 253):
-        raise RuntimeError(f"Unexpected finalized_header_hex length {len(hdr_bytes)} (expected 216/221/248/253)")
+    if len(hdr_bytes) not in (284, 289, 316, 321):
+        raise RuntimeError(f"Unexpected finalized_header_hex length {len(hdr_bytes)} (expected 284/289/316/321)")
     computed_hash = hashlib.sha256(b"noegesis/v0/block-header\x00" + hdr_bytes).hexdigest()
     if computed_hash != finalized_block_hash:
         raise RuntimeError(f"Header hash mismatch: computed {computed_hash} != reported {finalized_block_hash}")
-    hdr_arch = hdr_bytes[120:152].hex()
-    hdr_wroot = hdr_bytes[152:184].hex()
+    hdr_arch = hdr_bytes[188:220].hex()
+    hdr_wroot = hdr_bytes[220:252].hex()
     if hdr_arch != arch_hash:
         raise RuntimeError(f"Header BaselineArchHash {hdr_arch} != model.noe ArchHash {arch_hash}")
     if hdr_wroot != weight_root:
@@ -333,6 +336,7 @@ def main():
     network_id = "unverified"
     genesis_hash = "unverified"
     policy_hash = ""
+    committee_mode = ""
     genesis_anchor = ""
     height: Optional[int] = None
     tip_hash = ""
@@ -370,6 +374,7 @@ def main():
         network_id = str(prov.get("network_id", ""))
         genesis_hash = str(prov.get("genesis_hash", ""))
         policy_hash = str(prov.get("policy_hash", ""))
+        committee_mode = str(prov.get("committee_mode", ""))
         genesis_anchor = str(prov.get("genesis_anchor", ""))
         height = int(prov.get("height", 0))
         tip_hash = str(prov.get("tip_hash", ""))
@@ -472,6 +477,7 @@ def main():
         "network_id": network_id,
         "genesis_hash": genesis_hash,
         "policy_hash": policy_hash,
+        "committee_mode": committee_mode,
         "genesis_anchor": genesis_anchor,
         "height": height,
         "tip_hash": tip_hash,

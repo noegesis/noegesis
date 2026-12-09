@@ -261,7 +261,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	}
 
 	// Resolve genesis bootstrap BFT committee BEFORE sealing Block #0 so
-	// GenesisHash commits the exact committee (SPEC-003 §3.8).
+	// GenesisHash commits the exact committee (SPEC-003 §3.8). If both
+	// genesis.json committee AND -bft-committee / -bft-committee-seeds are
+	// provided, any disagreement MUST error (never silently override, P1 #6).
 	var bootstrapVS *ledger.ValidatorSet
 	if len(genesisCommitteeEntries) > 0 {
 		vs, err := ParseBFTCommittee(genesisCommitteeEntries)
@@ -269,16 +271,24 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			return nil, err
 		}
 		bootstrapVS = vs
-	} else if cfg.BFTCommitteeFile != "" {
+	}
+	if cfg.BFTCommitteeFile != "" {
 		vs, err := LoadBFTCommitteeFile(cfg.BFTCommitteeFile)
 		if err != nil {
 			return nil, err
 		}
+		if bootstrapVS != nil && vs.Hash() != bootstrapVS.Hash() {
+			return nil, fmt.Errorf("node: -bft-committee (%s) disagrees with genesis.json committee (%s); refusing silent override", vs.Hash().Short(), bootstrapVS.Hash().Short())
+		}
 		bootstrapVS = vs
-	} else if len(cfg.BFTCommitteeSeeds) > 0 {
+	}
+	if len(cfg.BFTCommitteeSeeds) > 0 {
 		vs, err := BuildBFTCommitteeFromSeeds(cfg.BFTCommitteeSeeds, 100*protocol.NoetsPerNOE)
 		if err != nil {
 			return nil, err
+		}
+		if bootstrapVS != nil && vs.Hash() != bootstrapVS.Hash() {
+			return nil, fmt.Errorf("node: -bft-committee-seeds (%s) disagrees with configured committee (%s); refusing silent override", vs.Hash().Short(), bootstrapVS.Hash().Short())
 		}
 		bootstrapVS = vs
 	}
