@@ -73,9 +73,13 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigLat, "-tripwire"}, &out, &errBuf); err == nil {
 		t.Fatalf("expected lattice leaf to fail under -tripwire")
 	}
+	// Mismatched default height (4) must reject height-3 signature (SPEC-003 §1.2).
+	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigHash, "-tripwire"}, &out, &errBuf); err == nil {
+		t.Fatalf("expected height-3 hash leaf to fail under default height-4 policy")
+	}
 	out.Reset()
-	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigHash, "-tripwire"}, &out, &errBuf); err != nil {
-		t.Fatalf("expected pure SHA-256 hash leaf to pass under -tripwire: %v", err)
+	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigHash, "-tripwire", "-hash-height", "3"}, &out, &errBuf); err != nil {
+		t.Fatalf("expected pure SHA-256 hash leaf to pass under -tripwire -hash-height 3: %v", err)
 	}
 
 	// 3. Query live node balance, client-signed send (-wallet), and client-signed stake (-wallet) via POST /api/tx/submit!
