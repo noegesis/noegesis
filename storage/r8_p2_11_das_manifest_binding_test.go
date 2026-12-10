@@ -94,7 +94,8 @@ func TestR8_P2_11_DASManifestBindsAllTensorMetaAndChunkMerkleRoot(t *testing.T) 
 		t.Fatalf("RunDASAuditAgainstRoot MUST reject forged self-consistent manifest against committed root, got %v", err)
 	}
 
-	// Round-9 P2 #8: Format-aware ByteLen & block-word alignment checks for Q8_B32 and Q4_B32.
+	// Round-9 P2 #8 / Round-10 P0 #1: Valid Q8_B32 and Q4_B32 manifests pass
+	// Validate, while unknown format or mismatched ByteLen != Rows*Cols*4 fail.
 	q8Valid := &evalvm.Brain{
 		Name:    "valid-q8-q4",
 		Program: brain.Program.Clone(),
@@ -112,25 +113,23 @@ func TestR8_P2_11_DASManifestBindsAllTensorMetaAndChunkMerkleRoot(t *testing.T) 
 	if err := qMan.Validate(qMan.WeightRoot); err != nil {
 		t.Fatalf("valid Q8_B32 + Q4_B32 manifest failed Validate: %v", err)
 	}
-	// Bad Q8_B32 cols (not multiple of Q8BlockWords=9) even with self-consistent recomputed leaf/root MUST fail.
-	badQ8 := qMan.Clone()
-	badQ8.TensorMeta[0].Cols = 4 // not divisible by 9
-	badQ8.TensorMeta[0].ByteLen = 2 * 4 * 4
-	badQ8.ChunkHashes[0] = evalvm.ComputeTensorLeaf(badQ8.TensorMeta[0], badQ8.TensorChunkRoots[0])
-	badQ8.WeightRoot = ncrypto.ComputeMerkleRoot(badQ8.ChunkHashes)
-	badQ8.ChunkMerkleRoot = badQ8.WeightRoot
-	if err := badQ8.Validate(badQ8.WeightRoot); !errors.Is(err, ErrManifestMismatch) {
-		t.Fatalf("Q8_B32 tensor with cols=%d (not multiple of %d) MUST fail Validate, got %v", badQ8.TensorMeta[0].Cols, evalvm.Q8BlockWords, err)
+	// Unknown format even with self-consistent recomputed leaf/root MUST fail.
+	badFmt := qMan.Clone()
+	badFmt.TensorMeta[0].Format = evalvm.TensorFormat(0xFF)
+	badFmt.ChunkHashes[0] = evalvm.ComputeTensorLeaf(badFmt.TensorMeta[0], badFmt.TensorChunkRoots[0])
+	badFmt.WeightRoot = ncrypto.ComputeMerkleRoot(badFmt.ChunkHashes)
+	badFmt.ChunkMerkleRoot = badFmt.WeightRoot
+	if err := badFmt.Validate(badFmt.WeightRoot); !errors.Is(err, ErrManifestMismatch) {
+		t.Fatalf("unknown tensor format 0xFF MUST fail Validate, got %v", err)
 	}
-	// Bad Q4_B32 cols (not multiple of Q4BlockWords=5) even with self-consistent recomputed leaf/root MUST fail.
-	badQ4 := qMan.Clone()
-	badQ4.TensorMeta[1].Cols = 4 // not divisible by 5
-	badQ4.TensorMeta[1].ByteLen = 3 * 4 * 4
-	badQ4.ChunkHashes[1] = evalvm.ComputeTensorLeaf(badQ4.TensorMeta[1], badQ4.TensorChunkRoots[1])
-	badQ4.WeightRoot = ncrypto.ComputeMerkleRoot(badQ4.ChunkHashes)
-	badQ4.ChunkMerkleRoot = badQ4.WeightRoot
-	if err := badQ4.Validate(badQ4.WeightRoot); !errors.Is(err, ErrManifestMismatch) {
-		t.Fatalf("Q4_B32 tensor with cols=%d (not multiple of %d) MUST fail Validate, got %v", badQ4.TensorMeta[1].Cols, evalvm.Q4BlockWords, err)
+	// ByteLen != Rows*Cols*4 even with self-consistent recomputed leaf/root MUST fail.
+	badLen := qMan.Clone()
+	badLen.TensorMeta[1].ByteLen = badLen.TensorMeta[1].ByteLen - 4
+	badLen.ChunkHashes[1] = evalvm.ComputeTensorLeaf(badLen.TensorMeta[1], badLen.TensorChunkRoots[1])
+	badLen.WeightRoot = ncrypto.ComputeMerkleRoot(badLen.ChunkHashes)
+	badLen.ChunkMerkleRoot = badLen.WeightRoot
+	if err := badLen.Validate(badLen.WeightRoot); !errors.Is(err, ErrManifestMismatch) {
+		t.Fatalf("mismatched TensorMeta ByteLen MUST fail Validate, got %v", err)
 	}
 
 	cases := []struct {
