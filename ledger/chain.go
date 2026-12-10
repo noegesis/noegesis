@@ -149,12 +149,16 @@ func NewChainWithCommittee(
 		return nil, err
 	}
 
+	// Clone genesisBaseline on entry so caller mutations cannot alias consensus
+	// state or Block #0 baseline commitments (Consensus Invariant #5, Round-8 P1 #7).
+	baselineCopy := genesisBaseline.Clone()
+
 	led := protocol.NewLedger()
 	// Deterministic sorted genesis seeding (bulk Trie32Builder on empty ledger)
 	addrs := ncrypto.SortedAddressKeys(genesisBalances)
 	led.SeedGenesisBalances(addrs, genesisBalances)
 
-	ep1, err := protocol.NewEpochEngine(1, policy, led, genesisBaseline)
+	ep1, err := protocol.NewEpochEngine(1, policy, led, baselineCopy)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +192,7 @@ func NewChainWithCommittee(
 		evPool:                newEvidencePool(),
 		activeEpoch:           ep1,
 		genesisBalances:       genBalancesCopy,
-		genesisBaseline:       genesisBaseline,
+		genesisBaseline:       baselineCopy,
 	}
 
 	// Seal Genesis block at Height 0
@@ -203,8 +207,8 @@ func NewChainWithCommittee(
 		StateRoot:          c.ComputeStateRoot(),
 		ValidatorsHash:     validatorSetHash(c.validators),
 		NextValidatorsHash: validatorSetHash(c.nextValidators),
-		BaselineArchHash:   genesisBaseline.ArchHash(),
-		BaselineWeightRoot: genesisBaseline.WeightRoot(),
+		BaselineArchHash:   baselineCopy.ArchHash(),
+		BaselineWeightRoot: baselineCopy.WeightRoot(),
 		Proposer:           genesisProposer.Address,
 	}
 	sig, err := genesisProposer.SignDeterministic(ContextBlock, genesisHeader.Encode())
@@ -788,6 +792,8 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	c.blockTouchedExtra = c.blockTouchedExtra[:0]
 	_, hCommit, hExam, hReveal, hFinal := c.schedule.Bounds(epoch)
 
+	examPayload = examPayload.Clone()
+
 	// Phase A2 + P0 #3: At height H_exam+1, the proposer includes a valid exam
 	// payload in the block body OR nil when live post-cutoff material is
 	// insufficient (fail-safe stagnant epoch: zero ExamRoot, 0 NOE minted, bonds refunded).
@@ -845,7 +851,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 			c.EvictMempoolTx(tx.ID())
 			continue
 		}
-		included = append(included, tx)
+		included = append(included, tx.Clone())
 		includedIDs[tx.ID()] = struct{}{}
 		blockTxBytes += txBytes
 	}
@@ -858,7 +864,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		if err := c.applyEvidence(ev, proposer.Address, nextHeight); err != nil {
 			continue
 		}
-		includedEvidence = append(includedEvidence, ev)
+		includedEvidence = append(includedEvidence, ev.Clone())
 	}
 	c.pruneEvidencePool(nextHeight)
 
