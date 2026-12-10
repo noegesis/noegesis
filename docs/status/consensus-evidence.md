@@ -12,8 +12,8 @@
   - 禁止共识包出现 `//go:build` / `// +build`、`//go:linkname`、`//go:cgo_*`。
   - 禁止共识包导出包级 `var`（全部哨兵错误改为不可变 `crypto.SentinelError` 常量，`evalvm.TierEdge/TierDesktop/TierFlagship` 改为返回值函数）。
   - `p2p/bft_*.go` 豁免严格按 `package+receiver+funcName` 匹配，并新增类型解析同包调用图扫描（审计全部 16 个被 `bft_*.go` 可达的 `p2p` 同包 helper）。
-  - 收紧标准库白名单：`runtime` 仅放行 `NumCPU`；`sync` 仅放行 `Mutex/RWMutex/Once`（禁 `sync.Map`/`sync.WaitGroup`）；共识包禁 `go` 语句；`crypto/` 移除 `crypto/rand`；禁 `json.NewDecoder` 及经接口调 `Decode/Unmarshal` 解码到 `any`。
-  - 共识包全面禁止直接 `for ... range <map>`（仅放行 `crypto.SortedKeys` / `crypto.SortedKeysFunc`）。
+  - 收紧标准库白名单：彻底移除 `runtime`（禁 `NumCPU` 等全部导出）；`sync` 仅放行 `Mutex/RWMutex/Once`（禁 `sync.Map`/`sync.WaitGroup`）；共识包禁 `go`、`select`、`chan`；`fmt` 禁 `%p`、`%#v`、指针/`chan`/`func`/非 `error` 接口（含 `any`/`[]any`/`args...`）、函数值逃逸与动态格式串；`crypto/` 移除 `crypto/rand`；禁 `json.NewDecoder` 及经接口调 `Decode/Unmarshal` 解码到 `any`。
+  - 共识包全面禁止直接 `for ... range <map>`（仅放行自然序 `crypto.SortedKeys` / `SortedAddressKeys` / `SortedHashKeys`）。
   - 不变量 #5：状态字段不导出 + 全部导出 getter（`Validators`/`BootstrapValidators`/`StakedValidators`/`Tip`/`BlockAt`/`BlocksSnapshot`/`MempoolSnapshot`/`EpochHistorySnapshot`/`ActiveEpochBaseline*`/`ActiveEpoch*Exam`/`Summary` 等）返回深拷贝，移除 `Chain.DAStore()`。
 - **对抗测试**：`TestA4ConsensusInvariantsASTGate`、`TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses`、`TestStatusTableAllowedValues`、`node/security_test.go` `TestP0_6_MutatingChainGetterReturnsDoesNotMutateChainState`。
 - **残余待验收**：等待架构师对 `e872126` 复验确认。
