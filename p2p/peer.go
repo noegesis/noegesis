@@ -1604,6 +1604,15 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		}
 		switch msgType {
 		case MsgHello:
+			// Round-9 P0 #3: A second MsgHello on an already-handshaked connection
+			// is an immediate protocol violation (disconnect + penalize).
+			if pc.helloSeen {
+				p.peersMu.Lock()
+				p.rejectedPeers++
+				p.peersMu.Unlock()
+				_ = p.penalizePeer(pc, 50)
+				return
+			}
 			var h HelloMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&h); err != nil {
 				p.peersMu.Lock()
@@ -1623,13 +1632,19 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			myHeight := p.Chain.Height()
 			p.chainMu.RUnlock()
 
+			markIncompatibleOutbound := func() {
+				// Round-9 P0 #3: incompatiblePeers MUST record ONLY our own outbound
+				// dialedAddr, NEVER an unauthenticated peer-advertised ListenAddr.
+				if !pc.inbound && pc.dialedAddr != "" {
+					p.incompatiblePeers[pc.dialedAddr] = struct{}{}
+				}
+			}
+
 			// Enforce strict NetworkID isolation (prevents mainnet <-> testnet cross-talk)
 			if h.NetworkID != "" && myNetID != "" && h.NetworkID != myNetID {
 				p.peersMu.Lock()
 				p.rejectedPeers++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return
 			}
@@ -1637,9 +1652,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if h.ProtocolVersion < myMinVer {
 				p.peersMu.Lock()
 				p.rejectedPeers++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return
 			}
@@ -1649,18 +1662,14 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.peersMu.Lock()
 				p.rejectedPeers++
 				p.policyMismatches++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return
 			}
 			if h.GenesisHash != myGenesis {
 				p.peersMu.Lock()
 				p.rejectedPeers++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return // incompatible chain
 			}

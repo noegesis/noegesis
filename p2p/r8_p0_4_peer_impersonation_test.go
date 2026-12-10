@@ -188,3 +188,103 @@ func TestR8_P0_4_ImpersonatingHonestPeerIDCannotEvictOrBlockHonestPeer(t *testin
 		return victim3.Height() == 1
 	}, "victim3 synced block #1 from honest3")
 }
+
+// TestAuditR9D_RepeatHelloPoisonsIncompatiblePeers reproduces and verifies the
+// Round-9 P0 #3 attack:
+//  1. An inbound attacker sends a valid MsgHello advertising an honest persistent
+//     peer's ListenAddr, then sends a SECOND MsgHello (either valid or with an
+//     incompatible NetworkID/GenesisHash) on the same TCP connection.
+//  2. The victim MUST immediately treat the second MsgHello as a protocol
+//     violation (disconnect + penalize), MUST NEVER insert the attacker's
+//     spoofed ListenAddr into incompatiblePeers (which records ONLY our own
+//     outbound dialedAddr), and its reconnect loop MUST still reconnect to the
+//     honest persistent peer.
+//  3. An inbound attacker sending an incompatible FIRST MsgHello claiming the
+//     honest peer's ListenAddr MUST also never poison incompatiblePeers.
+func TestAuditR9D_RepeatHelloPoisonsIncompatiblePeers(t *testing.T) {
+	waitCond := func(timeout time.Duration, fn func() bool, desc string) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if fn() {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timeout waiting for %s", desc)
+	}
+
+	chV, prop := newImpersonationTestChain(t)
+	chH, _ := newImpersonationTestChain(t)
+	victim := NewPeerNode("victim-r9d", chV)
+	honest := NewPeerNode("honest-r9d", chH)
+	for _, n := range []*PeerNode{victim, honest} {
+		n.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, DefaultMinPeerVersion, CurrentClientVersion)
+		if err := n.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		defer n.Close()
+	}
+
+	// Attack A: Inbound attacker completes Hello with honest.Addr() as ListenAddr,
+	// then sends a SECOND incompatible MsgHello on the same connection.
+	attA := dialAndSendSpoofedHello(t, victim, "attacker-a", honest.Addr())
+	defer attA.Close()
+	waitCond(2*time.Second, func() bool {
+		return victim.PeerCount() == 1
+	}, "attacker-a initial Hello accepted")
+
+	badSecondHello := HelloMsg{
+		PeerID:          "attacker-a",
+		NetworkID:       "evil-wrong-network",
+		ProtocolVersion: CurrentProtocolVersion,
+		MinPeerVersion:  DefaultMinPeerVersion,
+		ClientVersion:   CurrentClientVersion,
+		ListenAddr:      honest.Addr(),
+		PolicyHash:      victim.Chain.Policy().PolicyHash(),
+		GenesisHash:     ncrypto.DomainHash("evil", []byte("wrong-genesis")),
+	}
+	if err := writeFrame(attA, MsgHello, badSecondHello); err != nil {
+		t.Fatalf("write second MsgHello: %v", err)
+	}
+
+	// Victim MUST disconnect attacker-a AND increment rejectedPeers (protocol violation).
+	waitCond(2*time.Second, func() bool {
+		return victim.PeerCount() == 0 && victim.RejectedPeers() >= 1
+	}, "victim disconnected and penalized repeat MsgHello")
+
+	// Attack B: Inbound attacker sends an incompatible FIRST MsgHello claiming honest.Addr().
+	attB, err := net.DialTimeout("tcp", victim.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial victim for attack B: %v", err)
+	}
+	defer attB.Close()
+	if err := writeFrame(attB, MsgHello, badSecondHello); err != nil {
+		t.Fatalf("write incompatible first MsgHello: %v", err)
+	}
+	waitCond(2*time.Second, func() bool {
+		return victim.RejectedPeers() >= 2
+	}, "victim rejected incompatible first MsgHello")
+
+	// Verify incompatiblePeers was NOT poisoned with honest.Addr()!
+	victim.peersMu.RLock()
+	_, poisoned := victim.incompatiblePeers[honest.Addr()]
+	victim.peersMu.RUnlock()
+	if poisoned {
+		t.Fatalf("SECURITY BUG: attacker poisoned incompatiblePeers with spoofed ListenAddr %s", honest.Addr())
+	}
+
+	// Verify victim's persistent reconnect loop STILL dials and syncs with honest!
+	victim.AddPersistentPeers([]string{honest.Addr()})
+	victim.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
+	waitCond(3*time.Second, func() bool {
+		return victim.PeerCount() == 1 && honest.PeerCount() == 1
+	}, "victim reconnect loop connected to honest persistent peer")
+
+	if _, err := honest.ProduceAndBroadcast(prop, 1700000010); err != nil {
+		t.Fatalf("honest ProduceAndBroadcast: %v", err)
+	}
+	waitCond(2*time.Second, func() bool {
+		return victim.Height() == 1
+	}, "victim synced block #1 from honest persistent peer")
+}
