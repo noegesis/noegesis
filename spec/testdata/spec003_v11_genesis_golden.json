@@ -1,0 +1,21 @@
+{
+  "spec_version": "noegesis-genesis/v11",
+  "network": "testnet",
+  "network_id": "noegesis-testnet-1",
+  "external_anchor": "btc:880000:0000000000000000000123456789abcdef0123456789abcdef0123456789ab | Genesis \u003cv11\u003e \u0026 \"Fair\" \u003e Launch",
+  "genesis_time_unix": 1770000000,
+  "zero_premine": true,
+  "epoch_duration_blocks": 10,
+  "free_slots_per_epoch": 8,
+  "policy_hash": "b505c68cd288eb7fef6ef8f4f574c25689c490563ea08e29077a2b9ca7c4dfee",
+  "genesis_committee": [
+    {
+      "address": "noe1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqf4t3r8",
+      "pubkey_hex": "11111111",
+      "voting_power": 10000000000,
+      "gentx_sig_hex": "22222222"
+    }
+  ],
+  "genesis_committee_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+  "genesis_hash": "4444444444444444444444444444444444444444444444444444444444444444"
+}
