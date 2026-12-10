@@ -89,16 +89,8 @@ All compatibility statements below were **empirically tested** between tag
   sidecars, website footer `MIT License` links, mining license reminders in
   `README.md`/`docs/PUBLIC-TESTNET.md`, and patent-grant rationale in
   `CONTRIBUTING.md`.
-- **Complete official BIP-350 Bech32m test vectors & `SPEC-003 §5.2` address alignment**
-  (Round-7 P2 #13):
-  Expanded `crypto/bech32m_bip350_test.go` to cover all 5 official BIP-350 valid
-  SegWit v1–v16 Bech32m addresses (including 40-byte v1 and v16), rejection of
-  all 3 legacy v0 Bech32 addresses, and all 15 official BIP-350 invalid SegWit
-  addresses (removing the inline `if i == 3` special case); updated
-  `SPEC-003 §5.2` from legacy `noe1_<64-hex>` to canonical BIP-350 Bech32m
-  (`noe1...`).
 - **Cross-language `.noe` v2 decoder parity across Go, Python, and JavaScript**
-  (`SPEC-006 §6.1.1`, Round-7 P1 #10):
+  (`SPEC-006 §6.1.1`, Round-7 P1 #10, pending architect acceptance — JS BOM / `weightID` parity follow-up tracked in Round-8 P2 #12):
   Unified strict `.noe` v2 container validation across `miner/codec.go`,
   `sdk/python/noegesis_miner.py`, and `site/vm.js`: enforced `NameLen <= 1024`
   and strict valid UTF-8 names (`utf8.Valid`, Python `utf-8`, JS
@@ -107,7 +99,7 @@ All compatibility statements below were **empirically tested** between tag
   `Program`), and aligned `ProgLen` / `NumTensors` / `uint32` shape-overflow
   bounds across all three decoders with shared parity tests.
 - **`SPEC-004` Appendix A pure weighted-sampling library & multi-select distribution tests**
-  (`SPEC-004 Appendix A`, Round-7 P1 #9):
+  (`SPEC-004 Appendix A`, Round-7 P1 #9, pending architect acceptance — first-draw χ² library reuse follow-up tracked in Round-8 P2 #12):
   Moved Turner (2010) Q62 `log2` + 128-bit cross-multiplication weighted
   sampling into pure library functions in `protocol/exam_sampling.go`
   (`NegLog2Q62`, `CompareWeightedKeys`, `RankWeightedDocs`, `SelectWeightedDocs`,
@@ -117,7 +109,7 @@ All compatibility statements below were **empirically tested** between tag
   withholding bias) and added full without-replacement Plackett–Luce
   permutation goodness-of-fit tests.
 - **Unified trailing short-batch handling & `StepByteLens`-bound `TraceRoot`**
-  (`SPEC-004 §6.1`, Round-7 P1 #8):
+  (`SPEC-004 §6.1`, Round-7 P1 #8, pending architect acceptance — zero-byte cross-batch / `MaxDocBytes` follow-up tracked in Round-8 P2 #11):
   `EvaluateRawBytes` (both native 256-byte and BPE modes) and `EvaluateDocuments`
   now share `aggregateRawByteBatches` to preserve trailing short batches
   (`ceil(totalRawBytes / BatchBytes)`) and emit exact per-batch `BatchByteCounts`;
@@ -125,7 +117,7 @@ All compatibility statements below were **empirically tested** between tag
   into both `DocEvalResult.TraceRoot` and multi-document `TraceRoot` Merkle
   leaves (`be32(i) || docRoot_i || stepLensHash_i`).
 - **PolicyHash v2 hardening & Wire `v10` cutover**
-  (`SPEC-003 §3.8`, Round-7 P1 #7):
+  (`SPEC-003 §3.8`, Round-7 P1 #7, pending architect acceptance):
   Bumped `PolicyVersion` (`1 → 2`) and `CurrentProtocolVersion` /
   `DefaultMinPeerVersion` (`9 → 10`); `PolicyHash` now serializes
   `SignificanceBatchBytes`, `SignificanceMinBatches`, and `MaxFreeEntrySlots` as
@@ -138,7 +130,7 @@ All compatibility statements below were **empirically tested** between tag
   with `InterimExamOracleParams()` and strict `Validate()` cross-checks against
   `PhaseDurations.FutureDelayBlocks` and `NewChainWithCommittee` schedule parity.
 - **Compact Wire `v9` light-client proofs, `VerifyMerkleProofAt` WeightRootV2 & `-min-peer >= 9` floor**
-  (`SPEC-003 §5.3`, Round-7 P1 #6):
+  (`SPEC-003 §5.3`, Round-7 P1 #6, pending architect acceptance — genesis-header trust anchor & trusting-period sparse proof tracked in Round-8 P1 #5):
   `node/snapshot.go` and `cmd/noegesis-verify-proof` now omit unchanged `V_h`
   entries in `validator_set_chain_proof` (reusing `V_{h-1}` for `O(#changes × |V|)`
   proof size), unconditionally reject empty validator sets (including explicit
@@ -149,7 +141,7 @@ All compatibility statements below were **empirically tested** between tag
   verifier-committed `numTensors`; enforced `-min-peer >= 9` across
   `sign-release`, `node.Config`, and `p2p.Peer.SetProtocolIdentity`.
 - **Validator-set non-empty safety & CometBFT pre-removal initial priority**
-  (`SPEC-003 §4.5.1 #3/#4`, Round-7 P1 #5):
+  (`SPEC-003 §4.5.1 #3/#4`, Round-7 P1 #5, pending architect acceptance — `MaxTotalVotingPower` cap tracked in Round-8 P1 #5):
   BFT startup (static or `-dynamic-bft`) now requires a non-empty genesis
   committee (`ErrEmptyValidatorSet` otherwise); unstaking or slashing the last
   validator and `vNext == nil` fallbacks are unconditionally rejected;
@@ -157,14 +149,14 @@ All compatibility statements below were **empirically tested** between tag
   sets; `WithPrioritiesFrom` initializes newly joining validators using
   CometBFT's post-addition, pre-removal total voting power.
 - **Strict BFT WAL startup validation & single-copy block deduplication**
-  (`SPEC-003 §4.5.3`, Round-7 P1 #4):
+  (`SPEC-003 §4.5.3`, Round-7 P1 #4, pending architect acceptance — full stateless block-body/POL/trailing-byte & pre-broadcast WAL follow-up tracked in Round-8 P1 #6):
   `OpenSignStateStore` / `SetSignStatePath` now decode and verify every
   persisted `LockedBlockHex`/`ValidBlockHex` against its committed hash and
   height, refusing startup (`ErrSignStateCorrupt`) on corruption or mismatch
   instead of silently downgrading; `PersistLockAndValid` stores a single block
   copy on disk whenever `lockedValue` and `validValue` are identical.
 - **CometBFT `PeerRoundState` height-filtered vote gossip & zero-deep-copy validator cache**
-  (`SPEC-003 §4.1/§4.5.4/§4.5.6`, Round-7 P1 #3):
+  (`SPEC-003 §4.1/§4.5.4/§4.5.6`, Round-7 P1 #3, pending architect acceptance — `LastCommit` / `VoteSetMaj23` / `VoteSetBits` follow-up tracked in Round-8 P1 #9):
   Added `MsgNewRoundStep (0x13)` (`NewRoundStepMsg{Height, Round, Step}`) so
   peers advertise consensus height/round/step on handshake and every transition,
   filter vote transmission by `prsHeight == vote.Height`, mark votes sent only
@@ -235,7 +227,7 @@ All compatibility statements below were **empirically tested** between tag
   `main` source builds are clearly distinguished from archived `v0.9.0`.
 - **Release workflow (`release.yml`) least-privilege split & CI double-build verification**
   ([`02d0b0e`](https://github.com/noegesis/noegesis/commit/02d0b0e),
-  [`a03748f`](https://github.com/noegesis/noegesis/commit/a03748f), Round-7 P1 #12):
+  [`a03748f`](https://github.com/noegesis/noegesis/commit/a03748f), Round-7 P1 #12, pending architect acceptance — `publish` `GH_REPO` & fail-closed HTTP 404 check fixed in Round-8 P1 #10):
   Switched to tag-only workflow triggers with pinned Go toolchain (`go 1.27.2`),
   `-trimpath -buildvcs=false`, SHA-pinned Actions, `make ci` + `make e2e` gate,
   and least-privilege job separation: workflow-level `permissions: {}`, `build`
@@ -249,6 +241,17 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Fail-closed `release.yml` publish check (`GH_REPO` + explicit HTTP 404 vs error) & `README`/`CHANGELOG` honesty cleanup**
+  (Round-8 P1 #10, pending architect re-verification):
+  Added `GH_REPO: ${{ github.repository }}` and `--repo "${GH_REPO}"` to the
+  checkout-free `publish` job in `.github/workflows/release.yml` and replaced
+  the fail-open `gh release view` check with an explicit `gh api -i` HTTP
+  status check that proceeds ONLY on HTTP `404`, refuses overwrite on `200`,
+  and fails closed on any auth/network/CLI error; removed absolute
+  `"bit-identical ... across every CPU count ... enforced by a static AST
+  consensus gate"` phrasing in `README.md`, marked all Round-7 `CHANGELOG.md`
+  entries explicitly as `pending architect acceptance` (and deduplicated
+  Round-7 P2 #13).
 - **Entry-point `Clone` guards against input write-aliasing (Consensus Invariant #5)**
   (Round-8 P1 #7, pending architect re-verification):
   Cloned caller-supplied consensus inputs on entry in `ledger.Chain.SubmitTx`
@@ -275,7 +278,7 @@ All compatibility statements below were **empirically tested** between tag
   covering real `p2p` commit-path + wire-codec evidence blocks
   (`p2p/testdata/p2p_commit_replay_golden.json`).
 - **Slashing-window pruning of `validatorSetAtHeight` & DAS manifest `WeightRoot` verification**
-  (Round-7 P2 #15):
+  (Round-7 P2 #15, pending architect acceptance — `TensorMeta`/`ChunkHashes` binding follow-up tracked in Round-8 P2 #11):
   `ledger.Chain.advanceValidatorsForNextHeight` now prunes
   `validatorSetAtHeight` entries older than `Schedule.EpochDuration` (using
   `crypto.SortedKeys` to uphold Invariant #4) so historical committee snapshots
@@ -285,7 +288,7 @@ All compatibility statements below were **empirically tested** between tag
   `storage.VerifyChunkProof` now verifies `len(ChunkHashes) == len(TensorMeta)`
   and `WeightRoot == ComputeMerkleRoot(ChunkHashes)`.
 - **Docs/tests cleanup: `WHITEPAPER` wording, `TestKnownGap_*` renames, non-race `< 1ms` mempool gate & BFT event sync**
-  (Round-7 P2 #14):
+  (Round-7 P2 #14, pending architect acceptance — wall-clock `< 1ms` gate superseded by deterministic work bounds in Round-8 P1 #8):
   Removed `"Proof"` and `"windfall eliminated"` from `WHITEPAPER.md` §5.4 and
   replaced `"calibrated"` with `"assumed"` in `sim/montecarlo.go`; renamed
   known-gap scenarios (`#1`, `#2B`, and `#3` dual-source) in
@@ -296,7 +299,7 @@ All compatibility statements below were **empirically tested** between tag
   `TestA5TendermintSafetyNoConflictingCommits` with deterministic event-based
   wait for Round-0 prevote lock/commit.
 - **Complete official BIP-350 test vector suite & `SPEC-003 §5.2` Bech32m sync**
-  (Round-7 P2 #13):
+  (Round-7 P2 #13, pending architect acceptance):
   Expanded `crypto/bech32m_bip350_test.go` to cover all 7 valid and 14 invalid
   Bech32m strings, all 5 valid SegWit v1–v16 Bech32m addresses (including 40B v1
   and 2B v16), all 3 legacy v0 Bech32 rejections, and all 15 official BIP-350
@@ -323,9 +326,9 @@ All compatibility statements below were **empirically tested** between tag
 > Cross-reference: see [`SECURITY.md` Supported Versions & EOL table](SECURITY.md#supported-versions)
 > for the full list of known `v0.9.0` vulnerabilities closed on `main`.
 
-- **Atomic `ApplyBlock`, non-BFT proposer enforcement, and Invariant #5 write-aliasing closure**
+- **Atomic `ApplyBlock`, non-BFT proposer enforcement, and Invariant #5 getter/ApplyBlock write-aliasing hardening**
   ([`1559724`](https://github.com/noegesis/noegesis/commit/1559724);
-  [#15](https://github.com/noegesis/noegesis/pull/15), [`6f58113`](https://github.com/noegesis/noegesis/commit/6f58113)):
+  [#15](https://github.com/noegesis/noegesis/pull/15), [`6f58113`](https://github.com/noegesis/noegesis/commit/6f58113); additional entry-point input clones tracked in Round-8 P1 #7):
   `ApplyBlock` executes on a cloned chain before committing, clones inbound
   blocks, `ProduceBlock*` returns defensive clones, `EnableBFT` rejects calls
   above height 0, and `node.store` is unexported.
