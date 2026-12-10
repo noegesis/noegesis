@@ -51,6 +51,22 @@ func TestLedgerInvariantsRejectUnderflowAndOverdraw(t *testing.T) {
 	if err := led.CheckConservation(); err != nil {
 		t.Fatalf("CheckConservation failed after valid ops: %v", err)
 	}
+	if err := led.CheckConservationFull(); err != nil {
+		t.Fatalf("CheckConservationFull failed after valid ops: %v", err)
+	}
+
+	// 3b. Round-9 P0 #2: CheckConservationFull independently walks every account
+	//     and catches incremental counter drift that O(1) CheckConservation misses.
+	drift := led.Clone()
+	acct, _ := drift.accounts.Get(alice)
+	acct.Balance += 7
+	drift.accounts = drift.accounts.Set(alice, acct)
+	if err := drift.CheckConservation(); err != nil {
+		t.Fatalf("expected O(1) CheckConservation to see unchanged cached sum, got %v", err)
+	}
+	if err := drift.CheckConservationFull(); err == nil {
+		t.Fatalf("CheckConservationFull MUST detect incremental balance counter drift")
+	}
 
 	// 4. Corrupted TotalBurned > TotalGenesis + TotalMinted MUST fail CheckConservation
 	//    with ErrSupplyUnderflow and MUST panic in CirculatingSupply (never mask as 0).

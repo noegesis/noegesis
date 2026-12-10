@@ -563,7 +563,8 @@ func (n *DevnetNode) handleBalance(w http.ResponseWriter, r *http.Request) {
 	liquid := acct.Balance
 	locked := acct.LockedBond
 	nonce := acct.Nonce
-	pendingNonce := nonce + ms.PendingCountBySender[addr]
+	pendingCnt, _ := ms.PendingCountBySender.Get(addr)
+	pendingNonce := nonce + pendingCnt
 	if pendingNonce < nonce {
 		pendingNonce = nonce
 	}
@@ -839,11 +840,11 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, entry.toStatusRecord(txID))
 			return
 		}
-		if rec, ok := ms.PendingByID[txID]; ok {
-			writeJSON(w, http.StatusOK, rec)
+		if entry, ok := ms.PendingByID.Get(txID); ok {
+			writeJSON(w, http.StatusOK, entry.Rec)
 			return
 		}
-		if rec, ok := ms.TxStatuses[txID]; ok {
+		if rec, ok := ms.TxStatuses.Get(txID); ok {
 			writeJSON(w, http.StatusOK, rec)
 			return
 		}
@@ -851,9 +852,15 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pendingList := make([]TxStatusRecord, 0, ms.PendingByID.Len())
+	ms.PendingByID.ForEachSorted(func(_ [32]byte, entry memPendingEntry) bool {
+		pendingList = append(pendingList, entry.Rec)
+		return true
+	})
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mempool_count": len(ms.PendingList),
-		"pending":       ms.PendingList,
+		"mempool_count": ms.MempoolCount,
+		"pending":       pendingList,
 		"recent":        ms.RecentTxStatuses,
 	})
 }

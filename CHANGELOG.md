@@ -76,19 +76,23 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Incremental persistent-trie node snapshots, decoupled mempool snapshot, `txlookuplimit` & library-enforced `BlockRange`**
-  (Round-8 P0 #3, pending architect acceptance):
+- **Incremental HTTP snapshot (`crypto.Trie32`), `O(1)` mempool snapshot updates, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
+  (Round-8 P0 #3 & Round-9 P0 #2, pending architect acceptance):
   Added zero-dependency immutable structurally-shared 16-way compressed radix trie
-  `crypto.Trie32` powering incremental `O(touched × log16 N)` account state and
-  height-segmented `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`) `txID`
-  snapshots in `node/snapshot.go`, plus `O(1)` `Ledger.Clone()` /
-  `CheckConservation()` and a bit-exact 256-bucket CoW `ComputeStateRoot()`
-  account serialization cache in `ledger/chain.go`. Decoupled mempool/recent-tx
-  state into an independent `mempoolSnapshot` so `POST /api/tx/submit` and P2P
-  `OnTxDropped` never republish committed state; protected committed (`included`)
-  tx status from ever being overwritten by `rejected`; and removed the
-  caller-supplied `maxBlocks` parameter from `ledger.Chain.BlockRange(from, to)`
-  so `DefaultMaxBlockRange = 128` is strictly enforced by the library.
+  `crypto.Trie32` powering incremental `O(touched × log16 N)` **HTTP `nodeSnapshot`**
+  account state and height-segmented `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`)
+  `txID` snapshots in `node/snapshot.go`; decoupled `mempoolSnapshot` into
+  structurally-shared persistent tries so `POST /api/tx/submit` and P2P
+  `OnTxDropped` perform strictly `O(1)` work under consensus lock `n.mu` even at a
+  full 4,096-tx mempool (using cached `mempoolEntry.id` and single `tx.ID()`
+  computation); retained an independent full-sum `CheckConservationFull()` walk in
+  `Chain.VerifyChain()` and tests; protected committed (`included`) tx status from
+  ever being overwritten by `rejected`; and removed the caller-supplied `maxBlocks`
+  parameter from `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128`
+  is strictly enforced by the library. *Honest complexity boundary*: block
+  production and verification remain `O(accounts)` because `BlockHeader.StateRoot`
+  is still a flat hash (Merkle state trie is deferred to a separate spec after
+  Wire `v11`).
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

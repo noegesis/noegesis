@@ -130,16 +130,22 @@ type nodeTxIndexSegment struct {
 	ids    []ncrypto.Hash
 }
 
-// mempoolSnapshot is an independent, tiny lock-free snapshot updated on
-// POST /api/tx/submit, P2P OnTxDropped, and block commit. Updating it NEVER
-// touches or republishes committed chain state (Round-8 P0 #3).
+type memPendingEntry struct {
+	Rec    TxStatusRecord
+	Sender ncrypto.Address
+	Type   ledger.TxType
+}
+
+// mempoolSnapshot is an independent, lock-free structurally-shared snapshot
+// updated incrementally in O(1) on POST /api/tx/submit, P2P OnTxDropped, and
+// block commit (Round-8 P0 #3 & Round-9 P0 #2). Updating it NEVER touches
+// committed chain state and NEVER scans the mempool under n.mu.
 type mempoolSnapshot struct {
 	MempoolCount         int
 	PendingFreeSlots     int
-	PendingCountBySender map[ncrypto.Address]uint64
-	PendingByID          map[ncrypto.Hash]TxStatusRecord
-	PendingList          []TxStatusRecord
-	TxStatuses           map[ncrypto.Hash]TxStatusRecord
+	PendingCountBySender *ncrypto.Trie32[uint64]
+	PendingByID          *ncrypto.Trie32[memPendingEntry]
+	TxStatuses           *ncrypto.Trie32[TxStatusRecord]
 	RecentTxStatuses     []TxStatusRecord
 }
 
@@ -727,53 +733,53 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 	}
 
 	// Bounded recent blocks (max 15 for /api/blocks, max 12 for Synapse Pulse)
+	// using zero-tx-clone BlockSummaryAt so publish lock-hold is O(1) even when
+	// recent blocks contain thousands of ML-DSA-65 transactions (Round-9 P0 #2).
 	cnt := n.Chain.BlockCount()
-	var rawRecent []*ledger.Block
+	recentBlocks := make([]BlockDTO, 0, 15)
+	recentSynapse := make([]synapseBlockView, 0, 12)
 	if cnt > 0 {
 		start := uint64(0)
 		if cnt > 15 {
 			start = uint64(cnt - 15)
 		}
-		rawRecent = n.Chain.BlockRange(start, uint64(cnt-1))
-	}
-	recentBlocks := make([]BlockDTO, 0, len(rawRecent))
-	recentSynapse := make([]synapseBlockView, 0, 12)
-	for i := len(rawRecent) - 1; i >= 0; i-- {
-		b := rawRecent[i]
-		var examRootShort string
-		if !b.Header.ExamRoot.IsZero() {
-			examRootShort = b.Header.ExamRoot.Short()
-		}
-		recentBlocks = append(recentBlocks, BlockDTO{
-			Height:             b.Header.Height,
-			Hash:               b.Hash().Short(),
-			PrevHash:           b.Header.PrevHash.Short(),
-			Epoch:              b.Header.Epoch,
-			TxCount:            len(b.Txs),
-			TxRoot:             b.Header.TxRoot.Short(),
-			StateRoot:          b.Header.StateRoot.Short(),
-			BaselineArchHash:   b.Header.BaselineArchHash.Short(),
-			BaselineWeightRoot: b.Header.BaselineWeightRoot.Short(),
-			ExamRoot:           examRootShort,
-		})
-		if len(recentSynapse) < 12 {
-			qcVotes := 0
-			if b.QC != nil {
-				qcVotes = len(b.QC.Votes)
+		for h := uint64(cnt - 1); ; h-- {
+			if bs, ok := n.Chain.BlockSummaryAt(h); ok {
+				var examRootShort string
+				if !bs.Header.ExamRoot.IsZero() {
+					examRootShort = bs.Header.ExamRoot.Short()
+				}
+				recentBlocks = append(recentBlocks, BlockDTO{
+					Height:             bs.Header.Height,
+					Hash:               bs.Hash.Short(),
+					PrevHash:           bs.Header.PrevHash.Short(),
+					Epoch:              bs.Header.Epoch,
+					TxCount:            bs.TxCount,
+					TxRoot:             bs.Header.TxRoot.Short(),
+					StateRoot:          bs.Header.StateRoot.Short(),
+					BaselineArchHash:   bs.Header.BaselineArchHash.Short(),
+					BaselineWeightRoot: bs.Header.BaselineWeightRoot.Short(),
+					ExamRoot:           examRootShort,
+				})
+				if len(recentSynapse) < 12 {
+					recentSynapse = append(recentSynapse, synapseBlockView{
+						Height:       bs.Header.Height,
+						Round:        bs.Header.Round,
+						Epoch:        bs.Header.Epoch,
+						Hash:         bs.Hash.Hex(),
+						PrevHash:     bs.Header.PrevHash.Hex(),
+						ExamRoot:     bs.Header.ExamRoot.Hex(),
+						TxCount:      bs.TxCount,
+						QCVotes:      bs.QCVotes,
+						Proposer:     bs.Header.Proposer.Short(),
+						Timestamp:    bs.Header.TimestampUnix,
+						BaselineArch: bs.Header.BaselineArchHash.Hex(),
+					})
+				}
 			}
-			recentSynapse = append(recentSynapse, synapseBlockView{
-				Height:       b.Header.Height,
-				Round:        b.Header.Round,
-				Epoch:        b.Header.Epoch,
-				Hash:         b.Hash().Hex(),
-				PrevHash:     b.Header.PrevHash.Hex(),
-				ExamRoot:     b.Header.ExamRoot.Hex(),
-				TxCount:      len(b.Txs),
-				QCVotes:      qcVotes,
-				Proposer:     b.Header.Proposer.Short(),
-				Timestamp:    b.Header.TimestampUnix,
-				BaselineArch: b.Header.BaselineArchHash.Hex(),
-			})
+			if h == start {
+				break
+			}
 		}
 	}
 
@@ -900,24 +906,94 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 	n.committedPublishSeq.Add(1)
 }
 
-// publishMempoolSnapshotLocked builds and publishes the independent small
-// mempool & recent tx-status snapshot (O(|mempool| + |recent|), completely
-// independent of total account count and historical transaction count).
-func (n *DevnetNode) publishMempoolSnapshotLocked() {
+// addMempoolPendingLocked inserts a single admitted transaction into the
+// persistent mempool tries in O(log16 M) without scanning the pool (Round-9 P0 #2).
+func (n *DevnetNode) addMempoolPendingLocked(id ncrypto.Hash, sender ncrypto.Address, typ ledger.TxType, rec TxStatusRecord) {
+	if !n.memTrieInitialized {
+		n.rebuildMempoolTrieFullLocked()
+	}
+	if _, exists := n.memPendingTrie.Get(id); exists {
+		return
+	}
+	n.memPendingTrie = n.memPendingTrie.Set(id, memPendingEntry{
+		Rec:    rec,
+		Sender: sender,
+		Type:   typ,
+	})
+	cur, _ := n.memPendingBySenderTrie.Get(sender)
+	n.memPendingBySenderTrie = n.memPendingBySenderTrie.Set(sender, cur+1)
+	if typ == ledger.TxBootstrapCommit {
+		n.memPendingFreeSlots++
+	}
+}
+
+// removeMempoolPendingLocked removes a single included, evicted, or replaced
+// transaction from the persistent mempool tries in O(log16 M) (Round-9 P0 #2).
+func (n *DevnetNode) removeMempoolPendingLocked(id ncrypto.Hash) {
+	if !n.memTrieInitialized {
+		return
+	}
+	entry, ok := n.memPendingTrie.Get(id)
+	if !ok {
+		return
+	}
+	n.memPendingTrie = n.memPendingTrie.Delete(id)
+	if cur, ok := n.memPendingBySenderTrie.Get(entry.Sender); ok {
+		if cur <= 1 {
+			n.memPendingBySenderTrie = n.memPendingBySenderTrie.Delete(entry.Sender)
+		} else {
+			n.memPendingBySenderTrie = n.memPendingBySenderTrie.Set(entry.Sender, cur-1)
+		}
+	}
+	if entry.Type == ledger.TxBootstrapCommit && n.memPendingFreeSlots > 0 {
+		n.memPendingFreeSlots--
+	}
+}
+
+// storeMempoolSnapshotLocked publishes the current persistent mempool & recent
+// tx-status tries atomically in strictly O(1) under n.mu (copying at most 50
+// recent entries; zero mempool scan and zero txStatuses map copy, Round-9 P0 #2).
+func (n *DevnetNode) storeMempoolSnapshotLocked() {
+	if n.Chain == nil {
+		return
+	}
+	if !n.memTrieInitialized {
+		n.rebuildMempoolTrieFullLocked()
+	}
+	recent := make([]TxStatusRecord, 0, 50)
+	for i := len(n.txStatusOrder) - 1; i >= 0 && len(recent) < 50; i-- {
+		if rec, ok := n.txStatuses[n.txStatusOrder[i]]; ok && rec != nil {
+			recent = append(recent, *rec)
+		}
+	}
+	n.memSnap.Store(&mempoolSnapshot{
+		MempoolCount:         n.Chain.MempoolCount(),
+		PendingFreeSlots:     n.memPendingFreeSlots,
+		PendingCountBySender: n.memPendingBySenderTrie,
+		PendingByID:          n.memPendingTrie,
+		TxStatuses:           n.txStatusesTrie,
+		RecentTxStatuses:     recent,
+	})
+}
+
+// rebuildMempoolTrieFullLocked seeds the persistent mempool & txStatuses tries
+// once at startup or when white-box callers invoke PublishSnapshot(). Hot paths
+// (SubmitSignedTx, OnTxDropped, block commit) use strictly O(1) incremental
+// updates via add/removeMempoolPendingLocked + storeMempoolSnapshotLocked.
+func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 	if n.Chain == nil {
 		return
 	}
 	ep := n.Chain.ActiveEpochNumber()
 	memTxs := n.Chain.MempoolSummary()
+	var pendingBuilder ncrypto.Trie32Builder[memPendingEntry]
+	senderCounts := make(map[ncrypto.Address]uint64)
 	pendingFree := 0
-	pendingByID := make(map[ncrypto.Hash]TxStatusRecord, len(memTxs))
-	pendingList := make([]TxStatusRecord, 0, len(memTxs))
-	pendingCountBySender := make(map[ncrypto.Address]uint64)
 	for _, tx := range memTxs {
 		if tx.Type == ledger.TxBootstrapCommit {
 			pendingFree++
 		}
-		pendingCountBySender[tx.Sender]++
+		senderCounts[tx.Sender]++
 		rec := TxStatusRecord{
 			TxID:   tx.ID.Hex(),
 			Type:   tx.Type.String(),
@@ -926,32 +1002,37 @@ func (n *DevnetNode) publishMempoolSnapshotLocked() {
 			Status: "pending",
 			Epoch:  ep,
 		}
-		pendingByID[tx.ID] = rec
-		pendingList = append(pendingList, rec)
+		pendingBuilder.Set(tx.ID, memPendingEntry{
+			Rec:    rec,
+			Sender: tx.Sender,
+			Type:   tx.Type,
+		})
 	}
-
-	txStatuses := make(map[ncrypto.Hash]TxStatusRecord, len(n.txStatuses))
+	var senderBuilder ncrypto.Trie32Builder[uint64]
+	for addr, cnt := range senderCounts {
+		senderBuilder.Set(addr, cnt)
+	}
+	var statusBuilder ncrypto.Trie32Builder[TxStatusRecord]
 	for k, v := range n.txStatuses {
 		if v != nil {
-			txStatuses[k] = *v
+			statusBuilder.Set(k, *v)
 		}
 	}
-	recentTxStatuses := make([]TxStatusRecord, 0, 50)
-	for i := len(n.txStatusOrder) - 1; i >= 0 && len(recentTxStatuses) < 50; i-- {
-		if rec, ok := txStatuses[n.txStatusOrder[i]]; ok {
-			recentTxStatuses = append(recentTxStatuses, rec)
-		}
-	}
+	n.memPendingTrie = pendingBuilder.Build()
+	n.memPendingBySenderTrie = senderBuilder.Build()
+	n.memPendingFreeSlots = pendingFree
+	n.txStatusesTrie = statusBuilder.Build()
+	n.memTrieInitialized = true
+}
 
-	n.memSnap.Store(&mempoolSnapshot{
-		MempoolCount:         n.Chain.MempoolCount(),
-		PendingFreeSlots:     pendingFree,
-		PendingCountBySender: pendingCountBySender,
-		PendingByID:          pendingByID,
-		PendingList:          pendingList,
-		TxStatuses:           txStatuses,
-		RecentTxStatuses:     recentTxStatuses,
-	})
+// publishMempoolSnapshotLocked performs a full rebuild + atomic publish of
+// mempoolSnapshot (used on startup and white-box tests).
+func (n *DevnetNode) publishMempoolSnapshotLocked() {
+	if n.Chain == nil {
+		return
+	}
+	n.rebuildMempoolTrieFullLocked()
+	n.storeMempoolSnapshotLocked()
 }
 
 func (n *DevnetNode) loadSnapshot() *nodeSnapshot {

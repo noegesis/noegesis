@@ -307,6 +307,8 @@ func (l *Ledger) Mint(addr ncrypto.Address, amount uint64) {
 
 // CheckConservation verifies the fundamental accounting invariant in O(1):
 // sum(Balances) + sum(LockedBonds) == TotalGenesis + TotalMinted - TotalBurned.
+// CheckConservation verifies the O(1) incremental balance + locked bond counters
+// against CheckedCirculatingSupply on every block execution hot path.
 func (l *Ledger) CheckConservation() error {
 	want, err := l.CheckedCirculatingSupply()
 	if err != nil {
@@ -315,6 +317,46 @@ func (l *Ledger) CheckConservation() error {
 	sum := l.sumBalances + l.sumLockedBonds
 	if sum < l.sumBalances || sum != want {
 		return fmt.Errorf("ledger conservation violated: accounts+locked=%d != circulating=%d", sum, want)
+	}
+	return nil
+}
+
+// CheckConservationFull independently walks EVERY account in the persistent
+// accounts trie from scratch, summing all liquid balances and locked bonds and
+// asserting exact equality with BOTH the incremental counters (sumBalances,
+// sumLockedBonds) AND CheckedCirculatingSupply (Round-9 P0 #2). Called by
+// Chain.VerifyChain() and tests as an independent audit of the O(1) counters.
+func (l *Ledger) CheckConservationFull() error {
+	want, err := l.CheckedCirculatingSupply()
+	if err != nil {
+		return err
+	}
+	var fullBal, fullLocked uint64
+	var overflowErr error
+	l.accounts.ForEachSorted(func(_ [32]byte, acct LedgerAccount) bool {
+		if fullBal+acct.Balance < fullBal {
+			overflowErr = fmt.Errorf("ledger full conservation overflow summing balances")
+			return false
+		}
+		fullBal += acct.Balance
+		if fullLocked+acct.LockedBond < fullLocked {
+			overflowErr = fmt.Errorf("ledger full conservation overflow summing locked bonds")
+			return false
+		}
+		fullLocked += acct.LockedBond
+		return true
+	})
+	if overflowErr != nil {
+		return overflowErr
+	}
+	if fullBal != l.sumBalances || fullLocked != l.sumLockedBonds {
+		return fmt.Errorf("ledger incremental counter drift: full=(bal:%d,locked:%d) != cached=(bal:%d,locked:%d)",
+			fullBal, fullLocked, l.sumBalances, l.sumLockedBonds)
+	}
+	sum := fullBal + fullLocked
+	if sum < fullBal || sum != want {
+		return fmt.Errorf("ledger full conservation violated: accounts(%d)+locked(%d)=%d != circulating=%d",
+			fullBal, fullLocked, sum, want)
 	}
 	return nil
 }

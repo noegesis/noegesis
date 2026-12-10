@@ -52,6 +52,7 @@ type mempoolIndex struct {
 	queuedSenders  []ncrypto.Address
 	pendingCount   int
 	queuedCount    int
+	lastRemoved    []ncrypto.Hash // Non-consensus delta of tx IDs evicted/replaced by the latest SubmitTx
 }
 
 func newMempoolIndex() *mempoolIndex {
@@ -266,6 +267,35 @@ func (m *mempoolIndex) replaceEntry(oldE, newE *mempoolEntry) {
 		newE.queuedAt = oldE.queuedAt
 		m.queuedByAcct[sender][newE.tx.Nonce] = newE
 	}
+}
+
+func (m *mempoolIndex) snapshotSummaries() []MempoolTxSummary {
+	total := m.pendingCount + m.queuedCount
+	if total == 0 {
+		return nil
+	}
+	out := make([]MempoolTxSummary, 0, total)
+	for _, s := range m.pendingSenders {
+		for _, e := range sortedNonceEntries(m.pendingByAcct[s]) {
+			out = append(out, MempoolTxSummary{
+				ID:     e.id, // cached ID: zero SHA-256 recomputation
+				Type:   e.tx.Type,
+				Sender: e.tx.Sender,
+				Nonce:  e.tx.Nonce,
+			})
+		}
+	}
+	for _, s := range m.queuedSenders {
+		for _, e := range sortedNonceEntries(m.queuedByAcct[s]) {
+			out = append(out, MempoolTxSummary{
+				ID:     e.id, // cached ID: zero SHA-256 recomputation
+				Type:   e.tx.Type,
+				Sender: e.tx.Sender,
+				Nonce:  e.tx.Nonce,
+			})
+		}
+	}
+	return out
 }
 
 func (m *mempoolIndex) snapshotTxs() []*Tx {
@@ -532,6 +562,7 @@ func (c *Chain) promoteQueuedForSender(sender ncrypto.Address) {
 				return
 			}
 			mp.removePending(victim)
+			mp.lastRemoved = append(mp.lastRemoved, victim.id)
 		}
 		mp.removeQueued(cand)
 		mp.addPending(cand)
@@ -597,6 +628,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 		return ErrNilTx
 	}
 	mp := c.ensureMempool()
+	mp.lastRemoved = mp.lastRemoved[:0]
 	id := tx.ID()
 	if _, exists := mp.byID[id]; exists {
 		return nil
@@ -634,8 +666,10 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 		return fmt.Errorf("%w: cumulative mempool cost %d exceeds balance %d", ErrInsufficientFunds, newTotal, c.ledger.BalanceOf(tx.Sender))
 	}
 
+	// Store a deep clone so callers cannot mutate an already-verified mempool
+	// transaction after SubmitTx admission (Consensus Invariant #5).
 	entry := &mempoolEntry{
-		tx:   tx,
+		tx:   tx.Clone(),
 		id:   id,
 		size: txSize,
 		cost: cost,
@@ -649,6 +683,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 			return fmt.Errorf("%w: got %d < required %d (old %d)", ErrReplacementUnderpriced, tx.Fee, minFee, existing.tx.Fee)
 		}
 		mp.replaceEntry(existing, entry)
+		mp.lastRemoved = append(mp.lastRemoved, existing.id)
 		return nil
 	}
 
@@ -668,6 +703,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 				return fmt.Errorf("%w: %d/%d (fee/byte too low to evict lowest pending tx)", ErrMempoolFull, mp.pendingCount, maxPending)
 			}
 			mp.removePending(victim)
+			mp.lastRemoved = append(mp.lastRemoved, victim.id)
 		}
 		mp.addPending(entry)
 		c.promoteQueuedForSender(tx.Sender)
@@ -689,9 +725,22 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 			return fmt.Errorf("%w: queued %d/%d (fee/byte too low to evict lowest queued tx)", ErrMempoolFull, mp.queuedCount, maxQueued)
 		}
 		mp.removeQueued(victim)
+		mp.lastRemoved = append(mp.lastRemoved, victim.id)
 	}
 	mp.addQueued(entry, c.Height())
 	return nil
+}
+
+// DrainLastMempoolRemoved returns and clears the tx IDs evicted or replaced
+// during the most recent SubmitTx call so callers can update incremental
+// HTTP mempool snapshots in O(1) without scanning the pool (Round-9 P0 #2).
+func (c *Chain) DrainLastMempoolRemoved() []ncrypto.Hash {
+	if c.mp == nil || len(c.mp.lastRemoved) == 0 {
+		return nil
+	}
+	out := append([]ncrypto.Hash(nil), c.mp.lastRemoved...)
+	c.mp.lastRemoved = c.mp.lastRemoved[:0]
+	return out
 }
 
 // EvictMempoolTx removes a specific transaction ID from pending or queued mempool in O(1).

@@ -51,6 +51,7 @@ func (c *Chain) MempoolCount() int {
 }
 func (c *Chain) BlockCount() int                       { return len(c.blocks) }
 func (c *Chain) CheckConservation() error              { return c.ledger.CheckConservation() }
+func (c *Chain) CheckConservationFull() error          { return c.ledger.CheckConservationFull() }
 func (c *Chain) CirculatingSupply() uint64             { return c.ledger.CirculatingSupply() }
 func (c *Chain) TotalGenesis() uint64                  { return c.ledger.TotalGenesis() }
 func (c *Chain) TotalMinted() uint64                   { return c.ledger.TotalMinted() }
@@ -120,6 +121,38 @@ type MempoolTxSummary struct {
 	Type   TxType
 	Sender ncrypto.Address
 	Nonce  uint64
+}
+
+// BlockSummary holds lightweight value-only header and count metadata for a
+// committed block without deep-cloning its transaction or evidence slices
+// (Consensus Invariant #5; Round-9 P0 #2).
+type BlockSummary struct {
+	Header  BlockHeader
+	Hash    ncrypto.Hash
+	TxCount int
+	QCVotes int
+}
+
+// BlockSummaryAt returns value-only header & count metadata for height h in O(1)
+// with zero transaction cloning (Round-9 P0 #2).
+func (c *Chain) BlockSummaryAt(h uint64) (BlockSummary, bool) {
+	if h >= uint64(len(c.blocks)) {
+		return BlockSummary{}, false
+	}
+	b := c.blocks[h]
+	if b == nil {
+		return BlockSummary{}, false
+	}
+	qcVotes := 0
+	if b.QC != nil {
+		qcVotes = len(b.QC.Votes)
+	}
+	return BlockSummary{
+		Header:  b.Header,
+		Hash:    b.Hash(),
+		TxCount: len(b.Txs),
+		QCVotes: qcVotes,
+	}, true
 }
 
 // BlockRange returns deep copies of finalized blocks in the inclusive range [from, to],
@@ -217,9 +250,23 @@ func (c *Chain) recordTouchedForHeight(height uint64) {
 	total := len(ledTouched) + len(c.blockTouchedExtra)
 	var addrs []ncrypto.Address
 	if total > 0 {
-		addrs = make([]ncrypto.Address, 0, total)
-		addrs = append(addrs, ledTouched...)
-		addrs = append(addrs, c.blockTouchedExtra...)
+		// Deduplicate per-block touched addresses so multi-tx blocks from the same
+		// senders/proposer emit each unique account once (preventing O(txs)
+		// redundant Trie32.Set calls in node snapshot sync).
+		seen := make(map[ncrypto.Address]struct{}, 32)
+		addrs = make([]ncrypto.Address, 0, 32)
+		for _, a := range ledTouched {
+			if _, ok := seen[a]; !ok {
+				seen[a] = struct{}{}
+				addrs = append(addrs, a)
+			}
+		}
+		for _, a := range c.blockTouchedExtra {
+			if _, ok := seen[a]; !ok {
+				seen[a] = struct{}{}
+				addrs = append(addrs, a)
+			}
+		}
 		c.blockTouchedExtra = c.blockTouchedExtra[:0]
 	}
 	c.storeTouchedHeight(height, addrs)
@@ -277,22 +324,13 @@ func (c *Chain) NoncesSnapshot() map[ncrypto.Address]uint64 {
 }
 
 // MempoolSummary returns lightweight metadata for all pending and queued mempool
-// transactions without deep-cloning `.noe` brain weights or signatures.
+// transactions using cached mempoolEntry IDs (zero SHA-256 recomputation and
+// zero deep-cloning of `.noe` brain weights or signatures).
 func (c *Chain) MempoolSummary() []MempoolTxSummary {
 	if c.mp == nil {
 		return nil
 	}
-	raw := c.mp.snapshotTxs()
-	out := make([]MempoolTxSummary, len(raw))
-	for i, tx := range raw {
-		out[i] = MempoolTxSummary{
-			ID:     tx.ID(),
-			Type:   tx.Type,
-			Sender: tx.Sender,
-			Nonce:  tx.Nonce,
-		}
-	}
-	return out
+	return c.mp.snapshotSummaries()
 }
 
 // ValidatorStakesSnapshot returns a deep copy of all active on-chain validator stakes.

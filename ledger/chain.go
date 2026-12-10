@@ -829,7 +829,10 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		if tx.Nonce > expectedNonce {
 			continue
 		}
-		if err := c.applyTx(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
+		// Mempool entries already passed VerifyTx on admission and were cloned
+		// into immutable mempoolEntry copies; applyTxValidated skips duplicate
+		// ML-DSA-65 verification while ApplyBlock always verifies unconditionally.
+		if err := c.applyTxValidated(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
 			c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
 				TxID:   tx.ID(),
 				Type:   tx.Type,
@@ -1548,6 +1551,10 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 	if err := VerifyTx(tx); err != nil {
 		return err
 	}
+	return c.applyTxValidated(tx, proposerAddr, height, hCommit, hExam, hReveal, hFinal)
+}
+
+func (c *Chain) applyTxValidated(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, hExam, hReveal, hFinal uint64) error {
 	if tx.Nonce != c.NextNonce(tx.Sender) {
 		return ErrInvalidNonce
 	}
@@ -1820,6 +1827,14 @@ func (c *Chain) VerifyChain() error {
 	if replay.ComputeStateRoot() != c.ComputeStateRoot() {
 		return fmt.Errorf("%w: full replay state root %s != live chain %s",
 			ErrStateRootMismatch, replay.ComputeStateRoot().Short(), c.ComputeStateRoot().Short())
+	}
+	// Round-9 P0 #2: Independent full-sum conservation audit across every account
+	// in both live and replayed ledgers (cross-checks O(1) incremental counters).
+	if err := c.ledger.CheckConservationFull(); err != nil {
+		return fmt.Errorf("live chain full conservation check: %w", err)
+	}
+	if err := replay.ledger.CheckConservationFull(); err != nil {
+		return fmt.Errorf("replayed chain full conservation check: %w", err)
 	}
 	return nil
 }
