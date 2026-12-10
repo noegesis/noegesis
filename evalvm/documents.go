@@ -18,6 +18,15 @@ const (
 	DomainDocTraceLeaf = "noegesis/v1/doc-trace-leaf"
 	// DomainDocTraceRoot binds the document count to the Merkle root of document trace leaves.
 	DomainDocTraceRoot = "noegesis/v1/doc-trace-root"
+
+	// MaxDocBytes caps the total raw-byte span (overflow-checked sum of
+	// StepByteLens) of any single ExamDocument in EvaluateDocuments /
+	// BuildTokenizedExamDocument (SPEC-004 §6.1 & §9, Round-8 P2 #11).
+	MaxDocBytes uint64 = 64 * 1024
+
+	// MaxRawExamBytes caps total raw bytes accepted by aggregateRawByteBatches
+	// (covering multi-document offline CLI exams up to 16 MiB without overflow).
+	MaxRawExamBytes uint64 = 16 * 1024 * 1024
 )
 
 // ExamDocument is one self-contained document evaluated from a fresh VM state
@@ -86,28 +95,45 @@ func HashStepByteLens(steps uint64, stepByteLens []uint64) ncrypto.Hash {
 }
 
 // aggregateRawByteBatches splits per-step micro-nats into consecutive raw-byte
-// batches of batchBytes, preserving the trailing short batch (ceil(totalBytes /
-// batchBytes)) and attributing each step t to floor(byteOff_t / batchBytes).
-// Shared identically by EvaluateRawBytes and EvaluateDocuments (SPEC-004 §6.1).
-func aggregateRawByteBatches(stepLosses []int64, stepByteLens []uint64, batchBytes int) (totals []int64, byteCounts []uint64) {
-	if batchBytes <= 0 || len(stepLosses) == 0 {
-		return nil, nil
+// batches of batchBytes, preserving the trailing short batch and attributing
+// each step t to floor(byteOff_t / batchBytes). Any empty bucket (ByteCount==0,
+// e.g. when a multi-byte token straddles a BatchBytes boundary) is omitted so
+// every returned batch strictly satisfies ByteCount > 0 (preventing SPEC-004
+// §6.2 divide-by-zero; Round-8 P2 #11). Shared by EvaluateRawBytes & EvaluateDocuments.
+func aggregateRawByteBatches(stepLosses []int64, stepByteLens []uint64, batchBytes int) (totals []int64, byteCounts []uint64, err error) {
+	if batchBytes <= 0 {
+		return nil, nil, fmt.Errorf("%w: batchBytes must be > 0, got %d", ErrInvalidExam, batchBytes)
+	}
+	if len(stepLosses) == 0 {
+		return nil, nil, fmt.Errorf("%w: empty stepLosses", ErrInvalidExam)
 	}
 	var totalRawBytes uint64
 	if stepByteLens != nil {
-		for _, w := range stepByteLens {
+		if len(stepByteLens) != len(stepLosses) {
+			return nil, nil, fmt.Errorf("%w: stepByteLens len %d != stepLosses len %d", ErrInvalidExam, len(stepByteLens), len(stepLosses))
+		}
+		for i, w := range stepByteLens {
+			if w == 0 {
+				return nil, nil, fmt.Errorf("%w: step %d has zero byte length", ErrInvalidExam, i)
+			}
+			if w > MaxRawExamBytes || totalRawBytes > MaxRawExamBytes-w {
+				return nil, nil, fmt.Errorf("%w: raw exam bytes exceed MaxRawExamBytes %d (at step %d, len %d)", ErrInvalidExam, MaxRawExamBytes, i, w)
+			}
 			totalRawBytes += w
 		}
 	} else {
+		if uint64(len(stepLosses)) > MaxRawExamBytes {
+			return nil, nil, fmt.Errorf("%w: raw exam steps %d exceed MaxRawExamBytes %d", ErrInvalidExam, len(stepLosses), MaxRawExamBytes)
+		}
 		totalRawBytes = uint64(len(stepLosses))
 	}
 	if totalRawBytes == 0 {
-		return nil, nil
+		return nil, nil, fmt.Errorf("%w: zero raw bytes", ErrInvalidExam)
 	}
 	batchSizeU := uint64(batchBytes)
 	numBatches := int((totalRawBytes + batchSizeU - 1) / batchSizeU)
-	totals = make([]int64, numBatches)
-	byteCounts = make([]uint64, numBatches)
+	rawTotals := make([]int64, numBatches)
+	rawCounts := make([]uint64, numBatches)
 	var byteOff uint64
 	for i, loss := range stepLosses {
 		stepBytes := uint64(1)
@@ -116,10 +142,19 @@ func aggregateRawByteBatches(stepLosses []int64, stepByteLens []uint64, batchByt
 		}
 		bIdx := int(byteOff / batchSizeU)
 		byteOff += stepBytes
-		totals[bIdx] += loss
-		byteCounts[bIdx] += stepBytes
+		rawTotals[bIdx] += loss
+		rawCounts[bIdx] += stepBytes
 	}
-	return totals, byteCounts
+	totals = make([]int64, 0, numBatches)
+	byteCounts = make([]uint64, 0, numBatches)
+	for b := 0; b < numBatches; b++ {
+		if rawCounts[b] == 0 {
+			continue
+		}
+		totals = append(totals, rawTotals[b])
+		byteCounts = append(byteCounts, rawCounts[b])
+	}
+	return totals, byteCounts, nil
 }
 
 // ComputeMultiDocTraceRoot computes the canonical multi-document TraceRoot by
@@ -153,7 +188,13 @@ func BuildTokenizedExamDocument(contentHash ncrypto.Hash, rawDoc []byte, tok *By
 	if len(rawDoc) < 2 {
 		return ExamDocument{}, ErrInvalidExam
 	}
+	// Align BOTH native 256-byte mode and BPE mode to the same MaxDocBytes (65536) raw-byte cap.
+	if uint64(len(rawDoc)) > MaxDocBytes {
+		return ExamDocument{}, fmt.Errorf("%w: doc bytes %d exceeds MaxDocBytes %d", ErrInvalidExam, len(rawDoc), MaxDocBytes)
+	}
 	if tok == nil {
+		// Native 256-byte mode has no BOS token: byte 0 is initial context and
+		// is not predicted (steps = len(rawDoc)-1, SPEC-004 §6.1).
 		tokens := make([]uint32, len(rawDoc))
 		for i, b := range rawDoc {
 			tokens[i] = uint32(b)
@@ -205,9 +246,17 @@ func validateExamDocument(doc ExamDocument, vocabSize uint32) (steps uint64, tot
 			if bl == 0 {
 				return 0, 0, 0, fmt.Errorf("%w: step %d has zero byte length", ErrInvalidExam, i)
 			}
+			if bl > MaxDocBytes || totalRawBytes > MaxDocBytes-bl {
+				return 0, 0, 0, fmt.Errorf("%w: step byte lens sum exceeds MaxDocBytes %d (at step %d, len %d)", ErrInvalidExam, MaxDocBytes, i, bl)
+			}
 			totalRawBytes += bl
 		}
 	} else {
+		// Native mode (StepByteLens == nil): len(doc.Tokens) is raw document length,
+		// capped identically to BPE mode at MaxDocBytes (65536 raw bytes => <= 65535 steps).
+		if uint64(len(doc.Tokens)) > MaxDocBytes {
+			return 0, 0, 0, fmt.Errorf("%w: native doc bytes %d exceeds MaxDocBytes %d", ErrInvalidExam, len(doc.Tokens), MaxDocBytes)
+		}
 		totalRawBytes = steps
 	}
 	if doc.ScoreMask != nil {
@@ -313,6 +362,18 @@ func evaluateSingleDocument(
 		prevH = h
 	}
 
+	// Compact out any empty buckets (ByteCount == 0), e.g. when a multi-byte
+	// token straddles a BatchBytes boundary or ScoreMask masks all steps in a
+	// bucket, so every emitted batch strictly satisfies ByteCount > 0 (SPEC-004 §6.2).
+	nonEmptyBatches := make([]DocBatchResult, 0, len(batches))
+	for _, b := range batches {
+		if b.ByteCount == 0 {
+			continue
+		}
+		b.BatchIndex = len(nonEmptyBatches)
+		nonEmptyBatches = append(nonEmptyBatches, b)
+	}
+
 	stepLensHash := HashStepByteLens(steps, doc.StepByteLens)
 	docTraceRoot := ncrypto.DomainHash(DomainDocTrace, prevH[:], stepLensHash[:])
 
@@ -326,7 +387,7 @@ func evaluateSingleDocument(
 		TotalGas:         gasPerToken * steps,
 		StepByteLensHash: stepLensHash,
 		TraceRoot:        docTraceRoot,
-		Batches:          batches,
+		Batches:          nonEmptyBatches,
 	}, nil
 }
 

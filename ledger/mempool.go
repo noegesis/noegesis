@@ -819,6 +819,9 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	if tx == nil {
 		return ErrNilTx
 	}
+	// Clone on entry so caller mutations after SubmitTx cannot corrupt mempool
+	// entries, produced blocks, or state roots (Consensus Invariant #5, Round-8 P1 #7).
+	tx = tx.Clone()
 	mp := c.ensureMempool()
 	verifyBefore := ncrypto.VerifyCallCount()
 	txIDBefore := txIDComputeCount()
