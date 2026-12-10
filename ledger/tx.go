@@ -7,6 +7,7 @@ package ledger
 import (
 	"encoding/binary"
 	"fmt"
+	"sync"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/protocol"
@@ -242,8 +243,25 @@ func (tx *Tx) signBytes() []byte {
 	return buf
 }
 
+// txIDComputeMetrics counts actual (*Tx).ID() hash executions at the real
+// execution point (strictly non-consensus diagnostic telemetry, Round-9 P1 #5).
+var txIDComputeMetrics struct {
+	mu    sync.Mutex
+	calls uint64
+}
+
+func txIDComputeCount() uint64 {
+	txIDComputeMetrics.mu.Lock()
+	n := txIDComputeMetrics.calls
+	txIDComputeMetrics.mu.Unlock()
+	return n
+}
+
 // ID returns the canonical 32-byte SHA-256 transaction hash.
 func (tx *Tx) ID() ncrypto.Hash {
+	txIDComputeMetrics.mu.Lock()
+	txIDComputeMetrics.calls++
+	txIDComputeMetrics.mu.Unlock()
 	return ncrypto.DomainHashFields(DomainTx, tx.signBytes(), tx.Signature)
 }
 
