@@ -125,6 +125,7 @@ func (e *EpochEngine) RequiredFreeEntryDifficulty() (reqBits uint8, remaining in
 // verified CPU micro-PoW anti-Sybil ticket under the per-epoch bounded
 // adaptive-difficulty free-entry quota committed in e.policy (Round-7 P1 #7).
 func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ticket GenesisTicket) error {
+	sc = cloneSignedCommitment(sc)
 	if e.stage != StageCommit {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
@@ -155,9 +156,8 @@ func (e *EpochEngine) SubmitBootstrapCommitment(sc *ncrypto.SignedCommitment, ti
 			return err
 		}
 	}
-	scCopy := cloneSignedCommitment(sc)
-	e.candidates[scCopy.MinerAddr] = &CandidateRecord{
-		Commitment: scCopy,
+	e.candidates[sc.MinerAddr] = &CandidateRecord{
+		Commitment: sc,
 		Status:     StatusCommitted,
 	}
 	e.candidateOrder = append(e.candidateOrder, sc.MinerAddr)

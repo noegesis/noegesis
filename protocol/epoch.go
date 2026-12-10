@@ -539,6 +539,7 @@ func (e *EpochEngine) EnableDAS(store *storage.CASStore, samples int) error {
 
 // Stage 1: SubmitCommitment anchors a post-quantum signed blind commitment and locks bond B_i.
 func (e *EpochEngine) SubmitCommitment(sc *ncrypto.SignedCommitment) error {
+	sc = cloneSignedCommitment(sc)
 	if e.stage != StageCommit {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
@@ -560,12 +561,11 @@ func (e *EpochEngine) SubmitCommitment(sc *ncrypto.SignedCommitment) error {
 	if err := e.ledger.LockBond(sc.MinerAddr, sc.Bond); err != nil {
 		return err
 	}
-	scCopy := cloneSignedCommitment(sc)
-	e.candidates[scCopy.MinerAddr] = &CandidateRecord{
-		Commitment: scCopy,
+	e.candidates[sc.MinerAddr] = &CandidateRecord{
+		Commitment: sc,
 		Status:     StatusCommitted,
 	}
-	e.candidateOrder = append(e.candidateOrder, scCopy.MinerAddr)
+	e.candidateOrder = append(e.candidateOrder, sc.MinerAddr)
 	return nil
 }
 
@@ -623,6 +623,7 @@ func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
 // (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
 // Any attempt to copy/front-run another miner's revealed brain fails cryptographically.
 func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
+	sub = sub.Clone()
 	if e.noExamStagnant {
 		return ErrNoExamInEpoch
 	}
@@ -659,9 +660,8 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 		return ErrPlagiarismDetected
 	}
 
-	subCopy := sub.Clone()
 	if e.daStore != nil {
-		manifest, stats, err := e.daStore.PutBrain(subCopy.Brain)
+		manifest, stats, err := e.daStore.PutBrain(sub.Brain)
 		if err != nil {
 			return err
 		}
@@ -669,7 +669,7 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 		rec.DedupSavedBytes = stats.DedupSavedBytes
 	}
 
-	rec.Reveal = subCopy
+	rec.Reveal = sub
 	rec.Status = StatusRevealed
 	return nil
 }
