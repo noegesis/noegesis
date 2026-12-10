@@ -249,6 +249,20 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Entry-point `Clone` guards against input write-aliasing (Consensus Invariant #5)**
+  (Round-8 P1 #7, pending architect re-verification):
+  Cloned caller-supplied consensus inputs on entry in `ledger.Chain.SubmitTx`
+  (`tx.Clone()`), `ledger.NewChainWithCommittee`/`NewChain`
+  (`genesisBaseline.Clone()`), `ledger.Chain.produceBlockForRoundWithExamLocked`
+  (`examPayload.Clone()`, `tx.Clone()`, `ev.Clone()`),
+  `protocol.NewEpochEngine` (`baseline.Clone()`), `SubmitCommitment` /
+  `SubmitBootstrapCommitment` (`cloneSignedCommitment`),
+  `FinalizeFutureReality` (`canaryExam.Clone()`, `fullExam.Clone()`),
+  `SubmitReveal` (`sub.Clone()`), and `FinalizeRatchetAndMint`
+  (`winner.Reveal.Brain.Clone()`, `winner.Manifest.Clone()`, returning
+  `summary.Clone()`); added behavioral write-aliasing guard tests in
+  `protocol/r8_p1_7_input_aliasing_test.go` and
+  `ledger/r8_p1_7_input_write_aliasing_test.go`.
 - **BFT `commitWithQC` dropped `Block.Evidence` & CometBFT fatal-stop on committed-block apply failure**
   (Round-8 P0 #1, pending architect re-verification):
   Replaced manual field-by-field block reconstruction in
