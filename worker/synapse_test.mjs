@@ -28,6 +28,8 @@ function makeMemoryKV() {
 }
 
 function makeMockAssets() {
+  const staticSecurityTxt = fs.readFileSync(path.join(repoRoot, "site", ".well-known", "security.txt"), "utf8");
+  const staticSignerTxt = fs.readFileSync(path.join(repoRoot, "site", ".well-known", "noegesis-signer.txt"), "utf8");
   return {
     async fetch(req) {
       const url = new URL(req.url);
@@ -35,6 +37,18 @@ function makeMockAssets() {
         return new Response("<!doctype html><html><body>ok</body></html>", {
           status: 200,
           headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.pathname === "/.well-known/security.txt") {
+        return new Response(staticSecurityTxt, {
+          status: 200,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
+      if (url.pathname === "/.well-known/noegesis-signer.txt") {
+        return new Response(staticSignerTxt, {
+          status: 200,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
         });
       }
       if (url.pathname.startsWith("/brains/")) {
@@ -643,64 +657,148 @@ test("Worker review #4: same-height conflicting tip_hash is rejected with 409 wh
   assert.equal(advanced.status.tip_hash, "dddd4444");
 });
 
-test("Well-known review #2, #3 & #4: single-source parity, HEAD 200 headers, and 60-day Expires CI guard", async () => {
+// Strict RFC 9116 §2.5.5 Expires validator:
+//   - Case-sensitive "Expires:" field MUST appear strictly once (no duplicates, no lowercase)
+//   - Value MUST be strict RFC 3339 with explicit timezone (Z or [+-]HH:MM) and valid calendar date
+//   - Must be in the future and at most 365 days (1 year) ahead of nowMs
+//   - When enforceRenewalWindow=true (nightly / site-deploy CI only), also requires >= 60 days remaining
+function validateRFC9116Expires(txt, nowMs, enforceRenewalWindow = false) {
+  const lines = txt.split(/\r?\n/);
+  const expiresLines = [];
+  for (const line of lines) {
+    if (/^expires:/i.test(line)) {
+      if (!line.startsWith("Expires:")) {
+        return { ok: false, reason: `non-canonical Expires casing: ${line}` };
+      }
+      expiresLines.push(line.slice("Expires:".length).trim());
+    }
+  }
+  if (expiresLines.length === 0) {
+    return { ok: false, reason: "missing Expires field" };
+  }
+  if (expiresLines.length > 1) {
+    return { ok: false, reason: `duplicate Expires fields (${expiresLines.length})` };
+  }
+  const raw = expiresLines[0];
+  const rfc3339Re = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+  const m = raw.match(rfc3339Re);
+  if (!m) {
+    return { ok: false, reason: `Expires is not strict RFC 3339 with timezone: ${raw}` };
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return { ok: false, reason: `out-of-range RFC 3339 date/time components: ${raw}` };
+  }
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (checkDate.getUTCFullYear() !== year || checkDate.getUTCMonth() !== month - 1 || checkDate.getUTCDate() !== day) {
+    return { ok: false, reason: `invalid calendar date: ${raw}` };
+  }
+  if (m[7] !== "Z") {
+    const tzH = Number(m[7].slice(1, 3));
+    const tzM = Number(m[7].slice(4, 6));
+    if (tzH > 23 || tzM > 59) {
+      return { ok: false, reason: `invalid RFC 3339 timezone offset: ${raw}` };
+    }
+  }
+  const expiresMs = Date.parse(raw);
+  if (Number.isNaN(expiresMs)) {
+    return { ok: false, reason: `unparseable Expires timestamp: ${raw}` };
+  }
+  const remainingDays = (expiresMs - nowMs) / (86400 * 1000);
+  if (remainingDays <= 0) {
+    return { ok: false, reason: `Expires already expired (${remainingDays.toFixed(1)} days)` };
+  }
+  if (remainingDays > 365) {
+    return { ok: false, reason: `Expires exceeds RFC 9116 1-year maximum (${remainingDays.toFixed(1)} days > 365)` };
+  }
+  if (enforceRenewalWindow && remainingDays < 60) {
+    return { ok: false, reason: `Expires is only ${remainingDays.toFixed(1)} days away (< 60 days); renew Expires` };
+  }
+  return { ok: true, remainingDays };
+}
+
+test("Well-known Round-10 P1 #7: single-source fail-closed 503, HEAD 200 parity, non-canonical 404 & strict RFC 9116 Expires", async () => {
   const staticSecurityTxt = fs.readFileSync(path.join(repoRoot, "site", ".well-known", "security.txt"), "utf8");
   const staticSignerTxt = fs.readFileSync(path.join(repoRoot, "site", ".well-known", "noegesis-signer.txt"), "utf8");
 
-  // 1. Worker served with real static ASSETS AND fallback (without ASSETS) MUST match site/.well-known/* byte-for-byte.
-  const realWellKnownAssets = {
-    async fetch(req) {
-      const url = new URL(req.url);
-      if (url.pathname === "/.well-known/security.txt") {
-        return new Response(staticSecurityTxt, { status: 200 });
-      }
-      if (url.pathname === "/.well-known/noegesis-signer.txt") {
-        return new Response(staticSignerTxt, { status: 200 });
-      }
-      return new Response("Not Found", { status: 404 });
-    },
-  };
-
-  for (const [label, env] of [
-    ["ASSETS", { SYNAPSE_KV: makeMemoryKV(), ASSETS: realWellKnownAssets }],
-    ["fallback", { SYNAPSE_KV: makeMemoryKV(), ASSETS: makeMockAssets() }],
+  // 1. Serving from static ASSETS returns 200 with exact repo bytes and identical GET/HEAD headers.
+  const okEnv = { SYNAPSE_KV: makeMemoryKV(), ASSETS: makeMockAssets() };
+  for (const [pathname, expectedBody] of [
+    ["/.well-known/security.txt", staticSecurityTxt],
+    ["/.well-known/noegesis-signer.txt", staticSignerTxt],
   ]) {
-    for (const [pathname, expectedBody] of [
-      ["/.well-known/security.txt", staticSecurityTxt],
-      ["/.well-known/noegesis-signer.txt", staticSignerTxt],
-    ]) {
-      const getRes = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "GET" }), env, {});
-      assert.equal(getRes.status, 200, `${label} GET ${pathname} status`);
-      assertSecurityHeaders(getRes, `${label} GET ${pathname}`);
-      assert.equal(getRes.headers.get("Content-Type"), "text/plain; charset=utf-8");
-      assert.equal(getRes.headers.get("Cache-Control"), "public, max-age=300");
-      assert.equal(getRes.headers.get("Access-Control-Allow-Origin"), "*");
-      assert.equal(await getRes.text(), expectedBody, `${label} GET ${pathname} drifted from site${pathname}`);
+    const getRes = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "GET" }), okEnv, {});
+    assert.equal(getRes.status, 200, `GET ${pathname} status`);
+    assertSecurityHeaders(getRes, `GET ${pathname}`);
+    assert.equal(getRes.headers.get("Content-Type"), "text/plain; charset=utf-8");
+    assert.equal(getRes.headers.get("Cache-Control"), "public, max-age=300");
+    assert.equal(getRes.headers.get("Access-Control-Allow-Origin"), "*");
+    assert.equal(await getRes.text(), expectedBody, `GET ${pathname} drifted from site${pathname}`);
 
-      // HEAD MUST return 200 with identical headers and empty body (RFC 9110 §9.3.2)
-      const headRes = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "HEAD" }), env, {});
-      assert.equal(headRes.status, 200, `${label} HEAD ${pathname} status`);
-      assertSecurityHeaders(headRes, `${label} HEAD ${pathname}`);
-      assert.equal(headRes.headers.get("Content-Type"), getRes.headers.get("Content-Type"));
-      assert.equal(headRes.headers.get("Cache-Control"), getRes.headers.get("Cache-Control"));
-      assert.equal(headRes.headers.get("Access-Control-Allow-Origin"), getRes.headers.get("Access-Control-Allow-Origin"));
-      assert.equal(await headRes.text(), "", `${label} HEAD ${pathname} must have empty body`);
+    const headRes = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "HEAD" }), okEnv, {});
+    assert.equal(headRes.status, 200, `HEAD ${pathname} status`);
+    assert.deepEqual(
+      [...headRes.headers].sort((a, b) => a[0].localeCompare(b[0])),
+      [...getRes.headers].sort((a, b) => a[0].localeCompare(b[0])),
+      `HEAD ${pathname} headers must exactly match GET headers`
+    );
+    assert.equal(await headRes.text(), "", `HEAD ${pathname} must have empty body`);
+  }
+
+  // 2. Fail-closed (AuditR10H): when ASSETS fails (500, 304, throws, or absent),
+  //    Worker MUST return 5xx (503) and NEVER silently fall back to an embedded copy!
+  const failingEnvs = [
+    ["assets500", { SYNAPSE_KV: makeMemoryKV(), ASSETS: { async fetch() { return new Response("boom", { status: 500 }); } } }],
+    ["assets304", { SYNAPSE_KV: makeMemoryKV(), ASSETS: { async fetch() { return new Response(null, { status: 304 }); } } }],
+    ["assetsThrow", { SYNAPSE_KV: makeMemoryKV(), ASSETS: { async fetch() { throw new Error("assets down"); } } }],
+    ["assetsMissing", { SYNAPSE_KV: makeMemoryKV() }],
+  ];
+  for (const [label, env] of failingEnvs) {
+    for (const pathname of ["/.well-known/security.txt", "/.well-known/noegesis-signer.txt"]) {
+      const g = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "GET" }), env, {});
+      assert.equal(g.status, 503, `${label} GET ${pathname} must fail closed with 503 (got ${g.status})`);
+      assertSecurityHeaders(g, `${label} GET ${pathname}`);
+      assert.equal(g.headers.get("Cache-Control"), "no-store");
+      const h = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "HEAD" }), env, {});
+      assert.equal(h.status, 503, `${label} HEAD ${pathname} must fail closed with 503`);
+      assert.equal(await h.text(), "", `${label} HEAD ${pathname} must have empty body`);
     }
   }
 
-  // 2. site/_headers MUST also declare /.well-known/* headers for direct Cloudflare Static Assets serving.
+  // 3. Non-canonical paths MUST return 404 (not matched by well-known handler).
+  const nfEnv = { SYNAPSE_KV: makeMemoryKV(), ASSETS: { async fetch() { return new Response("nf", { status: 404 }); } } };
+  for (const p of ["/.well-known/security.txt/", "/.well-known/SECURITY.TXT", "/.well-known//security.txt", "/security.txt"]) {
+    const r = await worker.fetch(new Request("https://noegesis.com" + p), nfEnv, {});
+    assert.equal(r.status, 404, `non-canonical path ${p} must return 404`);
+  }
+
+  // 4. site/_headers MUST also declare /.well-known/* headers for direct Cloudflare Static Assets serving.
   const headersFile = fs.readFileSync(path.join(repoRoot, "site", "_headers"), "utf8");
   assert.match(headersFile, /^\/\.well-known\/\*/m);
 
-  // 3. RFC 9116 Expires CI guard: fail if security.txt expires in fewer than 60 days.
-  const expMatch = staticSecurityTxt.match(/^Expires:\s*(.+)$/m);
-  assert.ok(expMatch, "site/.well-known/security.txt must declare Expires");
-  const expiresMs = Date.parse(expMatch[1].trim());
-  assert.ok(!Number.isNaN(expiresMs), `invalid security.txt Expires timestamp: ${expMatch[1]}`);
-  const minDaysRemaining = 60;
-  const remainingDays = (expiresMs - Date.now()) / (86400 * 1000);
-  assert.ok(
-    remainingDays >= minDaysRemaining,
-    `security.txt Expires (${expMatch[1].trim()}) is only ${remainingDays.toFixed(1)} days away (< ${minDaysRemaining} days); renew Expires`
-  );
+  // 5. Strict RFC 9116 Expires validation on repo security.txt + adversarial inputs (AuditR10H).
+  const enforceRenewal = process.env.ENFORCE_SECURITY_TXT_EXPIRY === "1";
+  const repoCheck = validateRFC9116Expires(staticSecurityTxt, Date.now(), enforceRenewal);
+  assert.equal(repoCheck.ok, true, `site/.well-known/security.txt failed RFC 9116 check: ${repoCheck.reason}`);
+
+  const fixedNow = Date.parse("2026-12-10T00:00:00Z");
+  const adversarialExpires = {
+    tenYears: "Expires: 2036-12-01T00:00:00.000Z\n",
+    nonRFC3339: "Expires: June 1, 2027\n",
+    dupExpiresFirstFar: "Expires: 2027-06-01T00:00:00Z\nExpires: 2026-12-11T00:00:00Z\n",
+    lowercaseField: "expires: 2027-06-01T00:00:00Z\n",
+    noTZ: "Expires: 2027-06-01T00:00:00\n",
+    invalidCalendarDay: "Expires: 2027-02-30T00:00:00Z\n",
+  };
+  for (const [name, sample] of Object.entries(adversarialExpires)) {
+    const res = validateRFC9116Expires(sample, fixedNow, true);
+    assert.equal(res.ok, false, `adversarial Expires case ${name} MUST be rejected`);
+  }
+  assert.equal(validateRFC9116Expires("Expires: 2027-01-01T00:00:00Z\n", fixedNow, true).ok, false, "<60d must fail when enforceRenewal=true");
+  assert.equal(validateRFC9116Expires("Expires: 2027-01-01T00:00:00Z\n", fixedNow, false).ok, true, "<60d must not fail unrelated PRs when enforceRenewal=false");
 });
