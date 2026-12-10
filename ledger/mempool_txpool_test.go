@@ -429,9 +429,10 @@ func chainKeyTB(t testing.TB, label string) *ncrypto.KeyPair {
 }
 
 // checkFullPoolTransferSubmitStats enforces the deterministic per-SubmitTx
-// work invariant shared by both the main work-bounds test and its mutation guard
-// (Round-9 P1 #5: counters are captured at real execution points in crypto.Verify
-// and (*Tx).ID).
+// work invariant shared across pending eviction, RBF, queued eviction, and
+// rejection paths (Round-9 P1 #5 / Round-10 P2 #8: counters are captured at
+// real execution points in crypto.Verify, (*Tx).ID, crypto.DomainHash*, and
+// indexed min-heap transitions).
 func checkFullPoolTransferSubmitStats(stats SubmitTxWorkStats, maxAllowedTouched uint64) error {
 	if stats.VerifySigCalls != 1 {
 		return fmt.Errorf("expected exactly 1 ML-DSA crypto.Verify execution, got %d", stats.VerifySigCalls)
@@ -439,33 +440,93 @@ func checkFullPoolTransferSubmitStats(stats SubmitTxWorkStats, maxAllowedTouched
 	if stats.TxIDComputes != 1 {
 		return fmt.Errorf("expected exactly 1 (*Tx).ID() execution (incoming tx only, 0 existing recomputations), got %d", stats.TxIDComputes)
 	}
+	// A single TxTransfer admission executes <= 4 DomainHash/DomainHashFields calls
+	// (tx.ID + AddressFromPublicKey + signBytes). Any O(N) inline hashing (mutD)
+	// immediately exceeds this O(1) cap.
+	if stats.DomainHashCalls == 0 || stats.DomainHashCalls > 8 {
+		return fmt.Errorf("expected O(1) DomainHash/DomainHashFields calls in [1..8], got %d", stats.DomainHashCalls)
+	}
 	if stats.EvictionTouched > maxAllowedTouched {
 		return fmt.Errorf("eviction touched %d entries > bound %d", stats.EvictionTouched, maxAllowedTouched)
 	}
 	return nil
 }
 
+// seedSyntheticQueuedPool pre-populates a Chain's queued mempool to exact
+// capacity Q with numSenders x txsPerSender future-nonce entries (nonce >= 1)
+// using synthetic cached entry.id != entry.tx.ID().
+func seedSyntheticQueuedPool(t testing.TB, poolCap, numSenders, txsPerSender int) (*Chain, *ncrypto.KeyPair, *ncrypto.KeyPair) {
+	t.Helper()
+	proposer := chainKeyTB(t, "p28-q-proposer")
+	recipient := chainKeyTB(t, "p28-q-recipient")
+	whale := chainKeyTB(t, "p28-q-whale")
+
+	balances := map[ncrypto.Address]uint64{
+		whale.Address:     1_000_000 * protocol.NoetsPerNOE,
+		recipient.Address: 10 * protocol.NoetsPerNOE,
+	}
+	senderAddrs := make([]ncrypto.Address, numSenders)
+	for s := 0; s < numSenders; s++ {
+		addr := ncrypto.Address(ncrypto.DomainHash("p28-q-sender", []byte(fmt.Sprintf("%d", s))))
+		senderAddrs[s] = addr
+		balances[addr] = 100 * protocol.NoetsPerNOE
+	}
+	chain, err := NewChain(
+		DefaultTestnetSchedule(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
+		proposer,
+		balances,
+		testfixtures.NewGenesisUniformBrain(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain.MaxQueuedMempoolSize = poolCap
+	for s := 0; s < numSenders; s++ {
+		for n := uint64(1); n <= uint64(txsPerSender); n++ {
+			fee := DefaultMinMempoolFeeNoets + uint64(s+1)
+			tx := &Tx{
+				Type:   TxTransfer,
+				Sender: senderAddrs[s],
+				Nonce:  n, // future nonce (gap at 0) -> queued pool
+				Fee:    fee,
+				To:     recipient.Address,
+				Amount: 1_000,
+			}
+			id := ncrypto.DomainHash("p28-q-cached-id", senderAddrs[s][:], []byte(fmt.Sprintf("%d", n)))
+			chain.ensureMempool().addQueued(&mempoolEntry{
+				tx:   tx,
+				id:   id,
+				size: 3500,
+				cost: fee + 1_000,
+			}, 0)
+		}
+	}
+	if chain.QueuedMempoolCount() != poolCap {
+		t.Fatalf("expected full queued pool %d, got %d", poolCap, chain.QueuedMempoolCount())
+	}
+	return chain, recipient, whale
+}
+
 // TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds replaces the wall-clock
 // 1ms gate with deterministic, hardware-independent work assertions instrumented
-// at the real execution points (Round-8 P1 #8 / Round-9 P1 #5):
+// at the real execution points (Round-8 P1 #8 / Round-9 P1 #5 / Round-10 P2 #8):
 //  1. Every evicting SubmitTx executes EXACTLY 1 real crypto.Verify ML-DSA-65 call.
-//  2. Every evicting SubmitTx executes EXACTLY 1 real (*Tx).ID() hash (for the
-//     incoming tx only; zero existing mempool entries recompute Tx.ID(), also
-//     verified behaviorally via synthetic cached entry.id != entry.tx.ID()).
-//  3. Heap eviction & admission touches <= c*log2(N) entries at both N=512
-//     (512 distinct senders) and N=4096 (4096 distinct senders AND 64x64),
-//     proving sublinear O(log N) scaling (NOT 8x linear growth).
+//  2. Every evicting SubmitTx executes EXACTLY 1 real (*Tx).ID() hash AND <= 8
+//     total crypto.DomainHash/DomainHashFields calls (catching inline O(N) hash
+//     loops like mutD that bypass (*Tx).ID()).
+//  3. Total work and heap eviction entries scale sublinearly (<= 2x) from N=512
+//     to N=4096 across 512/4096 distinct senders AND 64x64 grouped senders.
 func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 	const samples = 16
 	const logFactor = 4 // strict O(log2 N) envelope covering find + remove + siftDown/Up + insert
 
-	measure := func(t *testing.T, poolCap, numSenders, txsPerSender int) uint64 {
+	measure := func(t *testing.T, poolCap, numSenders, txsPerSender int) (maxTouched, maxTotal uint64) {
 		t.Helper()
 		chain, recipient, whale, _ := seedSyntheticPendingPool(t, poolCap, numSenders, txsPerSender)
 		log2N := uint64(bits.Len(uint(poolCap)))
 		maxAllowedTouched := logFactor * log2N
 
-		var maxTouched uint64
 		for i := 0; i < samples; i++ {
 			tx, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000+uint64(i), uint64(i))
 			if err != nil {
@@ -473,11 +534,13 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 			}
 			verifyBefore := ncrypto.VerifyCallCount()
 			idBefore := txIDComputeCount()
+			dhBefore := ncrypto.DomainHashCallCount()
 			if err := chain.SubmitTx(tx); err != nil {
 				t.Fatalf("N=%d SubmitTx #%d failed: %v", poolCap, i, err)
 			}
 			verifyDelta := ncrypto.VerifyCallCount() - verifyBefore
 			idDelta := txIDComputeCount() - idBefore
+			dhDelta := ncrypto.DomainHashCallCount() - dhBefore
 			stats := chain.LastSubmitTxStats()
 			if stats.VerifySigCalls != verifyDelta {
 				t.Fatalf("N=%d sample #%d: LastSubmitTxStats.VerifySigCalls=%d != real crypto.Verify delta=%d",
@@ -487,11 +550,13 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 				t.Fatalf("N=%d sample #%d: LastSubmitTxStats.TxIDComputes=%d != real (*Tx).ID() delta=%d",
 					poolCap, i, stats.TxIDComputes, idDelta)
 			}
+			if stats.DomainHashCalls != dhDelta {
+				t.Fatalf("N=%d sample #%d: LastSubmitTxStats.DomainHashCalls=%d != real crypto.DomainHash* delta=%d",
+					poolCap, i, stats.DomainHashCalls, dhDelta)
+			}
 			if err := checkFullPoolTransferSubmitStats(stats, maxAllowedTouched); err != nil {
 				t.Fatalf("N=%d sample #%d: %v", poolCap, i, err)
 			}
-			// Behavioral proof of 0 existing Tx.ID() recomputations: mp.byID length
-			// MUST stay strictly == poolCap because synthetic cached entry.id != entry.tx.ID().
 			if gotByID := len(chain.ensureMempool().byID); gotByID != poolCap {
 				t.Fatalf("N=%d sample #%d: mp.byID leaked to %d (want %d) — eviction did not use cached entry.id", poolCap, i, gotByID, poolCap)
 			}
@@ -501,112 +566,191 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 			if stats.EvictionTouched > maxTouched {
 				maxTouched = stats.EvictionTouched
 			}
+			if tw := stats.TotalWork(); tw > maxTotal {
+				maxTotal = tw
+			}
 		}
-		t.Logf("N=%d (%d senders x %d txs): real VerifySigCalls=1, real TxIDComputes=1, maxEvictionTouched=%d (bound=%d)",
-			poolCap, numSenders, txsPerSender, maxTouched, maxAllowedTouched)
-		return maxTouched
+		t.Logf("N=%d (%d senders x %d txs): VerifySig=1, TxID=1, DomainHash<=8, maxEvictionTouched=%d (bound=%d), maxTotalWork=%d",
+			poolCap, numSenders, txsPerSender, maxTouched, maxAllowedTouched, maxTotal)
+		return maxTouched, maxTotal
 	}
 
-	// Compare N=512 (512 distinct senders) vs N=4096 (4096 distinct senders):
-	// 8x larger N must NOT scale touched entries linearly!
-	touched512 := measure(t, 512, 512, 1)
-	touched4096Distinct := measure(t, 4096, 4096, 1)
-	touched4096Grouped := measure(t, 4096, 64, 64)
+	touched512, total512 := measure(t, 512, 512, 1)
+	touched4096Distinct, total4096Distinct := measure(t, 4096, 4096, 1)
+	touched4096Grouped, total4096Grouped := measure(t, 4096, 64, 64)
 
-	if touched4096Distinct > 2*touched512 {
-		t.Fatalf("eviction work scaled super-logarithmically from N=512 (%d) to N=4096 (%d); expected <= 2x (O(log N), not 8x linear)",
-			touched512, touched4096Distinct)
+	if touched4096Distinct > 2*touched512 || total4096Distinct > 2*total512 {
+		t.Fatalf("pending eviction work scaled super-logarithmically from N=512 (touched=%d total=%d) to N=4096 (touched=%d total=%d); want <= 2x",
+			touched512, total512, touched4096Distinct, total4096Distinct)
 	}
-	if touched4096Grouped > 2*touched512 {
-		t.Fatalf("grouped 64x64 eviction work scaled super-logarithmically from N=512 (%d) to N=4096 (%d)",
-			touched512, touched4096Grouped)
+	if touched4096Grouped > 2*touched512 || total4096Grouped > 2*total512 {
+		t.Fatalf("grouped 64x64 pending eviction work scaled super-logarithmically from N=512 (touched=%d total=%d) to N=4096 (touched=%d total=%d); want <= 2x",
+			touched512, total512, touched4096Grouped, total4096Grouped)
 	}
 }
 
-// TestR9_P1_5_WorkCounterMutationGuardFailsOnExtraVerifyOrIDRecompute is the
-// Round-9 P1 #5 mutation guard proving that the real execution-point counters
-// immediately trip checkFullPoolTransferSubmitStats if:
-//  1. one extra VerifyTx / crypto.Verify call occurs during SubmitTx;
-//  2. one extra (*Tx).ID() call or an O(N) full-pool ID recomputation occurs.
-func TestR9_P1_5_WorkCounterMutationGuardFailsOnExtraVerifyOrIDRecompute(t *testing.T) {
-	const poolCap = 64
-	chain, recipient, whale, _ := seedSyntheticPendingPool(t, poolCap, 64, 1)
-	maxAllowedTouched := uint64(4 * bits.Len(uint(poolCap)))
+// TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection extends the real
+// execution-point work guards (VerifySigCalls, TxIDComputes, DomainHashCalls,
+// EvictionTouched, and TotalWork N=512 vs N=4096 <= 2x ratio) to cover:
+//  1. Same-(Sender, Nonce) RBF replacement (replaceEntry) on a full pending pool;
+//  2. Full queued-pool eviction (findLowestFeePerByteQueued) on future-nonce txs;
+//  3. Rejection paths (ErrMempoolFull underpriced pending tx & ErrReplacementUnderpriced).
+//
+// Both audit mutations mutD (inline O(N) DomainHashFields) and mutE (O(N) ID
+// recompute on replaceEntry / findLowestFeePerByteQueued) fail this test RED.
+func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
+	const samples = 8
+	const logFactor = 4
 
-	// Mutation 1: injecting 1 extra VerifyTx (crypto.Verify) MUST trip VerifySigCalls == 2.
-	tx1, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vBefore := ncrypto.VerifyCallCount()
-	idBefore := txIDComputeCount()
-	if err := chain.SubmitTx(tx1); err != nil {
-		t.Fatalf("SubmitTx #1 failed: %v", err)
-	}
-	if err := VerifyTx(tx1); err != nil {
-		t.Fatalf("extra VerifyTx failed: %v", err)
-	}
-	mutatedVerifyStats := SubmitTxWorkStats{
-		VerifySigCalls:  ncrypto.VerifyCallCount() - vBefore,
-		TxIDComputes:    txIDComputeCount() - idBefore,
-		EvictionTouched: chain.LastSubmitTxStats().EvictionTouched,
-	}
-	if mutatedVerifyStats.VerifySigCalls != 2 {
-		t.Fatalf("mutation 1: expected real VerifySigCalls=2 after extra VerifyTx, got %d", mutatedVerifyStats.VerifySigCalls)
-	}
-	if err := checkFullPoolTransferSubmitStats(mutatedVerifyStats, maxAllowedTouched); err == nil {
-		t.Fatalf("mutation 1 guard FAILED: extra VerifyTx was not rejected by checkFullPoolTransferSubmitStats")
-	}
-
-	// Mutation 2: injecting 1 extra (*Tx).ID() call MUST trip TxIDComputes == 2.
-	tx2, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_001, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vBefore = ncrypto.VerifyCallCount()
-	idBefore = txIDComputeCount()
-	if err := chain.SubmitTx(tx2); err != nil {
-		t.Fatalf("SubmitTx #2 failed: %v", err)
-	}
-	_ = tx2.ID()
-	mutatedSingleIDStats := SubmitTxWorkStats{
-		VerifySigCalls:  ncrypto.VerifyCallCount() - vBefore,
-		TxIDComputes:    txIDComputeCount() - idBefore,
-		EvictionTouched: chain.LastSubmitTxStats().EvictionTouched,
-	}
-	if mutatedSingleIDStats.TxIDComputes != 2 {
-		t.Fatalf("mutation 2a: expected real TxIDComputes=2 after 1 extra (*Tx).ID(), got %d", mutatedSingleIDStats.TxIDComputes)
-	}
-	if err := checkFullPoolTransferSubmitStats(mutatedSingleIDStats, maxAllowedTouched); err == nil {
-		t.Fatalf("mutation 2a guard FAILED: 1 extra (*Tx).ID() was not rejected by checkFullPoolTransferSubmitStats")
-	}
-
-	// Mutation 2b: O(N) full-pool ID recomputation MUST trip TxIDComputes == 1 + N.
-	tx3, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_002, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vBefore = ncrypto.VerifyCallCount()
-	idBefore = txIDComputeCount()
-	if err := chain.SubmitTx(tx3); err != nil {
-		t.Fatalf("SubmitTx #3 failed: %v", err)
-	}
-	mp := chain.ensureMempool()
-	for _, s := range ncrypto.SortedAddressKeys(mp.pendingByAcct) {
-		for _, e := range sortedNonceEntries(mp.pendingByAcct[s]) {
-			_ = e.tx.ID()
+	assertStatsMatchReal := func(t *testing.T, label string, stats SubmitTxWorkStats, vDelta, idDelta, dhDelta, maxTouched uint64, expectVerify bool) {
+		t.Helper()
+		if stats.VerifySigCalls != vDelta {
+			t.Fatalf("%s: LastSubmitTxStats.VerifySigCalls=%d != real delta=%d", label, stats.VerifySigCalls, vDelta)
+		}
+		if stats.TxIDComputes != idDelta {
+			t.Fatalf("%s: LastSubmitTxStats.TxIDComputes=%d != real delta=%d", label, stats.TxIDComputes, idDelta)
+		}
+		if stats.DomainHashCalls != dhDelta {
+			t.Fatalf("%s: LastSubmitTxStats.DomainHashCalls=%d != real delta=%d", label, stats.DomainHashCalls, dhDelta)
+		}
+		if expectVerify {
+			if err := checkFullPoolTransferSubmitStats(stats, maxTouched); err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+		} else {
+			if stats.VerifySigCalls > 1 || stats.TxIDComputes != 1 || stats.DomainHashCalls == 0 || stats.DomainHashCalls > 8 || stats.EvictionTouched > maxTouched {
+				t.Fatalf("%s: unexpected rejection work stats %+v (maxTouched=%d)", label, stats, maxTouched)
+			}
 		}
 	}
-	mutatedPoolIDStats := SubmitTxWorkStats{
-		VerifySigCalls:  ncrypto.VerifyCallCount() - vBefore,
-		TxIDComputes:    txIDComputeCount() - idBefore,
-		EvictionTouched: chain.LastSubmitTxStats().EvictionTouched,
+
+	// 1. RBF (replaceEntry) path at N=512 vs N=4096
+	measureRBF := func(poolCap int) uint64 {
+		chain, recipient, whale, _ := seedSyntheticPendingPool(t, poolCap, poolCap, 1)
+		maxAllowed := uint64(logFactor * bits.Len(uint(poolCap)))
+		// Admit initial whale tx at nonce 0 (evicting lowest fee) so subsequent RBF calls hit replaceEntry.
+		baseFee := uint64(1_000_000)
+		initTx, err := NewTransferTx(whale, recipient.Address, 1_000, baseFee, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chain.SubmitTx(initTx); err != nil {
+			t.Fatalf("RBF N=%d init SubmitTx: %v", poolCap, err)
+		}
+		var maxTotal uint64
+		fee := baseFee
+		for i := 0; i < samples; i++ {
+			fee = rbfMinFee(fee) + 100
+			rbfTx, err := NewTransferTx(whale, recipient.Address, 1_000, fee, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vb, ib, db := ncrypto.VerifyCallCount(), txIDComputeCount(), ncrypto.DomainHashCallCount()
+			if err := chain.SubmitTx(rbfTx); err != nil {
+				t.Fatalf("RBF N=%d iter %d failed: %v", poolCap, i, err)
+			}
+			stats := chain.LastSubmitTxStats()
+			assertStatsMatchReal(t, fmt.Sprintf("RBF(N=%d,i=%d)", poolCap, i), stats,
+				ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true)
+			if tw := stats.TotalWork(); tw > maxTotal {
+				maxTotal = tw
+			}
+		}
+		return maxTotal
 	}
-	if mutatedPoolIDStats.TxIDComputes != 1+uint64(poolCap) {
-		t.Fatalf("mutation 2b: expected real TxIDComputes=%d after O(N) pool scan, got %d", 1+poolCap, mutatedPoolIDStats.TxIDComputes)
+	rbf512 := measureRBF(512)
+	rbf4096 := measureRBF(4096)
+	t.Logf("RBF (replaceEntry) maxTotalWork: N=512 -> %d, N=4096 -> %d (ratio=%.2fx)", rbf512, rbf4096, float64(rbf4096)/float64(rbf512))
+	if rbf4096 > 2*rbf512 {
+		t.Fatalf("RBF work scaled super-logarithmically from N=512 (%d) to N=4096 (%d); want <= 2x", rbf512, rbf4096)
 	}
-	if err := checkFullPoolTransferSubmitStats(mutatedPoolIDStats, maxAllowedTouched); err == nil {
-		t.Fatalf("mutation 2b guard FAILED: O(N) pool (*Tx).ID() recomputation was not rejected")
+
+	// 2. Queued eviction (findLowestFeePerByteQueued) path at Q=512 vs Q=4096
+	measureQueued := func(poolCap int) uint64 {
+		chain, recipient, whale := seedSyntheticQueuedPool(t, poolCap, poolCap, 1)
+		maxAllowed := uint64(logFactor * bits.Len(uint(poolCap)))
+		var maxTotal uint64
+		for i := 0; i < samples; i++ {
+			// Future nonce (1+i, leaving gap at 0) forces queued pool admission + eviction.
+			qTx, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000+uint64(i), uint64(i+1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			vb, ib, db := ncrypto.VerifyCallCount(), txIDComputeCount(), ncrypto.DomainHashCallCount()
+			if err := chain.SubmitTx(qTx); err != nil {
+				t.Fatalf("Queued N=%d iter %d failed: %v", poolCap, i, err)
+			}
+			stats := chain.LastSubmitTxStats()
+			assertStatsMatchReal(t, fmt.Sprintf("QueuedEvict(Q=%d,i=%d)", poolCap, i), stats,
+				ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true)
+			if chain.QueuedMempoolCount() != poolCap {
+				t.Fatalf("Queued N=%d count=%d want=%d", poolCap, chain.QueuedMempoolCount(), poolCap)
+			}
+			if tw := stats.TotalWork(); tw > maxTotal {
+				maxTotal = tw
+			}
+		}
+		return maxTotal
+	}
+	q512 := measureQueued(512)
+	q4096 := measureQueued(4096)
+	t.Logf("Queued eviction (findLowestFeePerByteQueued) maxTotalWork: Q=512 -> %d, Q=4096 -> %d (ratio=%.2fx)", q512, q4096, float64(q4096)/float64(q512))
+	if q4096 > 2*q512 {
+		t.Fatalf("queued eviction work scaled super-logarithmically from Q=512 (%d) to Q=4096 (%d); want <= 2x", q512, q4096)
+	}
+
+	// 3. Rejection paths (underpriced ErrMempoolFull + underpriced RBF ErrReplacementUnderpriced) at N=512 vs N=4096
+	measureReject := func(poolCap int) uint64 {
+		chain, recipient, whale, _ := seedSyntheticPendingPool(t, poolCap, poolCap, 1)
+		maxAllowed := uint64(logFactor * bits.Len(uint(poolCap)))
+		var maxTotal uint64
+		// 3a. Underpriced tx against full pending pool -> ErrMempoolFull.
+		lowTx, err := NewTransferTx(whale, recipient.Address, 1_000, DefaultMinMempoolFeeNoets, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vb, ib, db := ncrypto.VerifyCallCount(), txIDComputeCount(), ncrypto.DomainHashCallCount()
+		err = chain.SubmitTx(lowTx)
+		if !errors.Is(err, ErrMempoolFull) {
+			t.Fatalf("Reject(N=%d) expected ErrMempoolFull, got %v", poolCap, err)
+		}
+		stats := chain.LastSubmitTxStats()
+		assertStatsMatchReal(t, fmt.Sprintf("RejectFull(N=%d)", poolCap), stats,
+			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, false)
+		if tw := stats.TotalWork(); tw > maxTotal {
+			maxTotal = tw
+		}
+
+		// 3b. Underpriced RBF against admitted whale tx -> ErrReplacementUnderpriced.
+		hiTx, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chain.SubmitTx(hiTx); err != nil {
+			t.Fatalf("Reject(N=%d) admit hiTx: %v", poolCap, err)
+		}
+		badRBF, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_001, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vb, ib, db = ncrypto.VerifyCallCount(), txIDComputeCount(), ncrypto.DomainHashCallCount()
+		err = chain.SubmitTx(badRBF)
+		if !errors.Is(err, ErrReplacementUnderpriced) {
+			t.Fatalf("RejectRBF(N=%d) expected ErrReplacementUnderpriced, got %v", poolCap, err)
+		}
+		stats = chain.LastSubmitTxStats()
+		assertStatsMatchReal(t, fmt.Sprintf("RejectRBF(N=%d)", poolCap), stats,
+			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, false)
+		if tw := stats.TotalWork(); tw > maxTotal {
+			maxTotal = tw
+		}
+		return maxTotal
+	}
+	rej512 := measureReject(512)
+	rej4096 := measureReject(4096)
+	t.Logf("Rejection path maxTotalWork: N=512 -> %d, N=4096 -> %d (ratio=%.2fx)", rej512, rej4096, float64(rej4096)/float64(rej512))
+	if rej4096 > 2*rej512 {
+		t.Fatalf("rejection work scaled super-logarithmically from N=512 (%d) to N=4096 (%d); want <= 2x", rej512, rej4096)
 	}
 }
 

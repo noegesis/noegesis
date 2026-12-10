@@ -76,6 +76,10 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Round-10 P2 #8 (`#40` follow-up) — `fmt` AST gate & full-path mempool work guards** *(pending architect acceptance)*:
+  - Closed `*types.TypeParam` generic formatting and non-`v/s/q/x/X/w` verbs on `error`/`Stringer` interfaces in `ledger/invariants_test.go`; incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass).
+  - Added real `crypto.DomainHashCallCount()` instrumentation to `SubmitTxWorkStats` and extended `ledger/mempool_txpool_test.go` `N=512` vs `N=4096` total-work ratio guards to RBF (`replaceEntry`), queued eviction (`findLowestFeePerByteQueued`), and rejection paths (verified RED against both `mutD` inline `O(N)` hashing and `mutE` RBF/queued `O(N)` ID recomputation); removed the synthetic test-side counter guard.
+
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

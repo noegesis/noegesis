@@ -458,6 +458,125 @@ func isDirectChanType(t types.Type, seen map[types.Type]bool) (string, bool) {
 	return "", false
 }
 
+func formatStringVerbsByArg(s string) (map[int][]byte, bool) {
+	verbs := make(map[int][]byte)
+	argIdx := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		i++
+		if i >= len(s) {
+			return nil, false
+		}
+		if s[i] == '%' {
+			continue
+		}
+		// Parse flags, optional [n], width (* or digits), precision (.* or .digits), optional [n], verb.
+		for i < len(s) {
+			c := s[i]
+			if c == '+' || c == '-' || c == '#' || c == ' ' || c == '0' {
+				i++
+				continue
+			}
+			break
+		}
+		parseIndex := func() (int, bool) {
+			if i >= len(s) || s[i] != '[' {
+				return -1, false
+			}
+			j := i + 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			if j == i+1 || j >= len(s) || s[j] != ']' {
+				return -1, false
+			}
+			n, err := strconv.Atoi(s[i+1 : j])
+			if err != nil || n <= 0 {
+				return -1, false
+			}
+			i = j + 1
+			return n - 1, true
+		}
+		explicitIdx := -1
+		if idx, ok := parseIndex(); ok {
+			explicitIdx = idx
+		}
+		if i < len(s) && s[i] == '*' {
+			if explicitIdx >= 0 {
+				argIdx = explicitIdx + 1
+				explicitIdx = -1
+			} else {
+				argIdx++
+			}
+			i++
+		} else {
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+		}
+		if i < len(s) && s[i] == '.' {
+			i++
+			if idx, ok := parseIndex(); ok {
+				explicitIdx = idx
+			}
+			if i < len(s) && s[i] == '*' {
+				if explicitIdx >= 0 {
+					argIdx = explicitIdx + 1
+					explicitIdx = -1
+				} else {
+					argIdx++
+				}
+				i++
+			} else {
+				for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+					i++
+				}
+			}
+		}
+		if idx, ok := parseIndex(); ok {
+			explicitIdx = idx
+		}
+		if i >= len(s) {
+			return nil, false
+		}
+		verb := s[i]
+		target := argIdx
+		if explicitIdx >= 0 {
+			target = explicitIdx
+		}
+		verbs[target] = append(verbs[target], verb)
+		argIdx = target + 1
+	}
+	return verbs, true
+}
+
+func isErrorOrStringerInterface(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if a, ok := t.(*types.Alias); ok {
+		t = types.Unalias(a)
+	}
+	named, ok := t.(*types.Named)
+	if !ok {
+		return false
+	}
+	if _, isIface := named.Underlying().(*types.Interface); !isIface {
+		return false
+	}
+	return implementsErrorOrStringer(named)
+}
+
+func isSafeStringerVerb(v byte) bool {
+	switch v {
+	case 'v', 's', 'q', 'x', 'X', 'w':
+		return true
+	}
+	return false
+}
+
 func formatStringForbiddenVerb(s string) (string, bool) {
 	for i := 0; i < len(s); i++ {
 		if s[i] != '%' {
@@ -544,6 +663,8 @@ func typeFmtNonDeterministicViolation(t types.Type, seen map[types.Type]bool) (s
 		return fmt.Sprintf("forbidden fmt formatting of chan type %q (prints non-deterministic memory address)", ty.String()), true
 	case *types.Signature:
 		return fmt.Sprintf("forbidden fmt formatting of func type %q (prints non-deterministic code pointer)", ty.String()), true
+	case *types.TypeParam:
+		return fmt.Sprintf("forbidden fmt formatting of generic type parameter %q (may instantiate to pointer/chan/func/interface at runtime)", ty.String()), true
 	case *types.Interface:
 		return fmt.Sprintf("forbidden fmt formatting of interface type %q (may hold pointer, chan, func, or map at runtime)", ty.String()), true
 	case *types.Named:
@@ -845,19 +966,40 @@ func inspectTypedASTNodes(
 				case "Append", "Appendln":
 					valArgStart = 1
 				}
+				var fmtStr string
+				hasFmtStr := false
 				if fmtStrIdx >= 0 && fmtStrIdx < len(node.Args) {
 					tv, ok := info.Types[node.Args[fmtStrIdx]]
 					if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
 						addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden non-constant format string in fmt.%s (Round-9 P1 #5)", fmtName))
-					} else if badVerb, bad := formatStringForbiddenVerb(constant.StringVal(tv.Value)); bad {
-						addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %s format verb in fmt.%s (Round-9 P1 #5)", badVerb, fmtName))
+					} else {
+						fmtStr = constant.StringVal(tv.Value)
+						hasFmtStr = true
+						if badVerb, bad := formatStringForbiddenVerb(fmtStr); bad {
+							addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %s format verb in fmt.%s (Round-9 P1 #5)", badVerb, fmtName))
+						}
 					}
 				}
 				if valArgStart >= 0 {
-					for _, arg := range node.Args[valArgStart:] {
+					var argVerbs map[int][]byte
+					verbsOK := false
+					if hasFmtStr {
+						argVerbs, verbsOK = formatStringVerbsByArg(fmtStr)
+					}
+					for idx, arg := range node.Args[valArgStart:] {
 						if argType := info.TypeOf(arg); argType != nil {
 							if reason, bad := typeFmtNonDeterministicViolation(argType, map[types.Type]bool{}); bad {
 								addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: %s (Round-9 P1 #5)", fmtName, reason))
+							} else if hasFmtStr && isErrorOrStringerInterface(argType) {
+								if !verbsOK {
+									addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: cannot statically verify verb for error/Stringer interface %q (Round-10 P2 #8)", fmtName, argType.String()))
+								} else {
+									for _, v := range argVerbs[idx] {
+										if !isSafeStringerVerb(v) {
+											addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: forbidden verb %%%c on error/Stringer interface %q (bypasses Error()/String() and may print concrete pointer addresses; only %%v/%%s/%%q/%%x/%%X/%%w allowed, Round-10 P2 #8)", fmtName, v, argType.String()))
+										}
+									}
+								}
 							}
 						}
 					}
