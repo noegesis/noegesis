@@ -192,6 +192,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.build.outputs.release_tag }}
     steps:
       - name: Download release binaries artifact (no repo checkout)
@@ -210,18 +211,30 @@ jobs:
         run: |
           (cd dist && sha256sum -c SHA256SUMS.txt)
 
-      - name: Create immutable GitHub Release (refuse overwrite)
+      - name: Create immutable GitHub Release (refuse overwrite; fail closed on API/command error)
         run: |
+          set -euo pipefail
           # Offline ML-DSA-65 signing policy: the release signer's private key NEVER
           # enters GitHub Actions. After this workflow publishes the CI-attested
           # binaries and SHA256SUMS.txt, the maintainer verifies SHA256SUMS.txt
           # locally, signs release-manifest-${TAG}.json offline with the air-gapped
           # ML-DSA-65 key (Bech32m noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal),
           # and uploads ONLY release-manifest-${TAG}.json to this release.
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            echo "ERROR: GitHub Release ${TAG} already exists; refusing to overwrite published release assets."
+          #
+          # Query the GitHub REST API explicitly with GH_REPO so HTTP 404 ("release
+          # does not exist") is unambiguously distinguished from HTTP 200 (already
+          # exists) and any 401/403/5xx/network/CLI error (fail-closed; never fail-open).
+          api_out="$(gh api -i "repos/${GH_REPO}/releases/tags/${TAG}" 2>&1 || true)"
+          http_code="$(printf '%s\n' "${api_out}" | awk 'toupper($1) ~ /^HTTP\// { c=$2 } END { print c }')"
+          if [ "${http_code}" = "200" ]; then
+            echo "ERROR: GitHub Release ${TAG} already exists on ${GH_REPO}; refusing to overwrite published release assets." >&2
+            exit 1
+          elif [ "${http_code}" != "404" ]; then
+            echo "ERROR: failed to check existing GitHub Release ${TAG} on ${GH_REPO} (HTTP status='${http_code:-unknown}'); refusing fail-open publish." >&2
+            printf '%s\n' "${api_out}" >&2
             exit 1
           fi
           gh release create "${TAG}" dist/* \
+            --repo "${GH_REPO}" \
             --title "Noegesis ${TAG}" \
             --notes-file release-meta/RELEASE_NOTES.md
