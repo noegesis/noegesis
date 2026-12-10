@@ -578,7 +578,7 @@
           num: "05", short: "Eval", name: "Stage 5 · Deterministic Evaluation", window: "(H_canary, H_eval]",
           desc: "Survivors rank by full-exam Loss_int64. The top model beating M_{t-1} by at least ΔL_min posts its step-checkpoint TraceRoot as provisional winner; otherwise the epoch enters zero-mint stagnation.",
           inp: "SPEC-001 pure-integer VM over full ExamRoot",
-          inv: "Bit-identical Loss_int64 across every compliant ISA & OS",
+          inv: "Deterministic pure-integer Loss_int64 verified on 5 CI platforms (linux/darwin/windows, amd64/arm64)",
           def: "Defends against: floating-point consensus forks"
         },
         {
