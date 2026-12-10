@@ -203,13 +203,16 @@ func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 	t.Fatalf("expected seedA to record IP AdvertiseAddr 203.0.113.42:9090 and collapsed 127.0.0.1:9091, got %v", seedA.KnownPeers())
 }
 
-// TestP1_11_PEXSimultaneousMutualDialDeduplicatesByPeerID verifies Round-5 #11:
-// when two or three nodes simultaneously mutual-dial each other (and also receive
-// PEX gossip), atomic pre-dial checks plus deterministic PeerID deduplication on
-// MsgHello ensure every node converges to strictly 1 connection per distinct peer
-// (exact PeerCount()==1 for 2 nodes, exact PeerCount()==2 for 3 nodes).
-func TestP1_11_PEXSimultaneousMutualDialDeduplicatesByPeerID(t *testing.T) {
-	// 1. Direct simultaneous mutual dial between 2 peers -> MUST settle at PeerCount == 1 each!
+// TestP1_11_ConcurrentOutboundDialDedupAndSelfDialRejection verifies that:
+//  1. Concurrent outbound Connect(target) calls from the same node atomically
+//     deduplicate via dialingAddrs + outbound dialedAddr to strictly 1 TCP link.
+//  2. Self-dial Connect(self) is rejected locally via selfAddr.
+//
+// Note (Round-8 P0 #4): Cross-direction mutual-dial deduplication by PeerID is
+// intentionally disabled until Wire v11 cryptographic mutual authentication
+// (MsgHelloAuth, SPEC-003 §4.2) lands so unauthenticated self-reported PeerID
+// can never be abused to evict or block honest connections.
+func TestP1_11_ConcurrentOutboundDialDedupAndSelfDialRejection(t *testing.T) {
 	cA := newUpgradeTestChain(t)
 	cB := newUpgradeTestChain(t)
 	nA := NewPeerNode("peer-A", cA)
@@ -222,19 +225,15 @@ func TestP1_11_PEXSimultaneousMutualDialDeduplicatesByPeerID(t *testing.T) {
 		defer n.Close()
 	}
 
+	// 1. Concurrent outbound dials from A -> B MUST settle at strictly 1 connection!
 	var wg sync.WaitGroup
 	startCh := make(chan struct{})
-	for i := 0; i < 4; i++ {
-		wg.Add(2)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-startCh
 			_ = nA.Connect(nB.Addr())
-		}()
-		go func() {
-			defer wg.Done()
-			<-startCh
-			_ = nB.Connect(nA.Addr())
 		}()
 	}
 	close(startCh)
@@ -249,58 +248,12 @@ func TestP1_11_PEXSimultaneousMutualDialDeduplicatesByPeerID(t *testing.T) {
 	}
 	time.Sleep(150 * time.Millisecond)
 	if nA.PeerCount() != 1 || nB.PeerCount() != 1 {
-		t.Fatalf("simultaneous mutual dial left duplicate connections: A=%d B=%d (want 1 each)",
+		t.Fatalf("concurrent outbound dial left duplicate connections: A=%d B=%d (want 1 each)",
 			nA.PeerCount(), nB.PeerCount())
 	}
 
-	// 2. Self-dial MUST be rejected cleanly.
+	// 2. Self-dial MUST be rejected cleanly locally via selfAddr.
 	if err := nA.Connect(nA.Addr()); err == nil {
 		t.Fatalf("expected self-dial Connect(self) to fail")
-	}
-
-	// 3. 3-node simultaneous full-mesh mutual dial -> MUST settle at exact PeerCount == 2 each!
-	c1, c2, c3 := newUpgradeTestChain(t), newUpgradeTestChain(t), newUpgradeTestChain(t)
-	peers := []*PeerNode{
-		NewPeerNode("mesh-1", c1),
-		NewPeerNode("mesh-2", c2),
-		NewPeerNode("mesh-3", c3),
-	}
-	for _, n := range peers {
-		n.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
-		if err := n.Start("127.0.0.1:0"); err != nil {
-			t.Fatalf("start %s: %v", n.ID, err)
-		}
-		defer n.Close()
-	}
-
-	var wg3 sync.WaitGroup
-	go3 := make(chan struct{})
-	for i := range peers {
-		for j := range peers {
-			if i == j {
-				continue
-			}
-			wg3.Add(1)
-			go func(from, to *PeerNode) {
-				defer wg3.Done()
-				<-go3
-				_ = from.Connect(to.Addr())
-			}(peers[i], peers[j])
-		}
-	}
-	close(go3)
-	wg3.Wait()
-
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if peers[0].PeerCount() == 2 && peers[1].PeerCount() == 2 && peers[2].PeerCount() == 2 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	time.Sleep(150 * time.Millisecond)
-	if peers[0].PeerCount() != 2 || peers[1].PeerCount() != 2 || peers[2].PeerCount() != 2 {
-		t.Fatalf("3-node simultaneous mutual dial left duplicate connections: %d, %d, %d (want 2 each)",
-			peers[0].PeerCount(), peers[1].PeerCount(), peers[2].PeerCount())
 	}
 }

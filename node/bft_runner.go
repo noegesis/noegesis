@@ -277,6 +277,39 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 	n.bftWG.Add(1)
 	n.bftMu.Unlock()
 
+	// Scale Tendermint Algorithm 1 liveness timeouts proportionally to interval
+	// under p.bftMu BEFORE launching the BFT runner goroutine so incoming P2P
+	// proposal/vote handlers never race on Timeout* fields.
+	tp := interval * 2
+	if tp < 250*time.Millisecond {
+		tp = 250 * time.Millisecond
+	}
+	if tp > 3*time.Second {
+		tp = 3 * time.Second
+	}
+	tv := interval
+	if tv < 120*time.Millisecond {
+		tv = 120 * time.Millisecond
+	}
+	if tv > 1*time.Second {
+		tv = 1 * time.Second
+	}
+	tc := interval
+	if tc < 120*time.Millisecond {
+		tc = 120 * time.Millisecond
+	}
+	if tc > 1*time.Second {
+		tc = 1 * time.Second
+	}
+	td := interval / 2
+	if td < 80*time.Millisecond {
+		td = 80 * time.Millisecond
+	}
+	if td > 500*time.Millisecond {
+		td = 500 * time.Millisecond
+	}
+	n.Peer.SetDefaultBFTTimeouts(tp, tv, tc, td)
+
 	go func() {
 		defer n.bftWG.Done()
 		ticker := time.NewTicker(interval)
@@ -288,48 +321,6 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 		}
 		if proposeTimeout > 10*time.Second {
 			proposeTimeout = 10 * time.Second
-		}
-		// Scale Tendermint Algorithm 1 liveness timeouts proportionally to interval
-		// when not explicitly configured on the PeerNode.
-		if n.Peer.TimeoutPropose <= 0 {
-			tp := interval * 2
-			if tp < 250*time.Millisecond {
-				tp = 250 * time.Millisecond
-			}
-			if tp > 3*time.Second {
-				tp = 3 * time.Second
-			}
-			n.Peer.TimeoutPropose = tp
-		}
-		if n.Peer.TimeoutPrevote <= 0 {
-			tv := interval
-			if tv < 120*time.Millisecond {
-				tv = 120 * time.Millisecond
-			}
-			if tv > 1*time.Second {
-				tv = 1 * time.Second
-			}
-			n.Peer.TimeoutPrevote = tv
-		}
-		if n.Peer.TimeoutPrecommit <= 0 {
-			tc := interval
-			if tc < 120*time.Millisecond {
-				tc = 120 * time.Millisecond
-			}
-			if tc > 1*time.Second {
-				tc = 1 * time.Second
-			}
-			n.Peer.TimeoutPrecommit = tc
-		}
-		if n.Peer.TimeoutDelta <= 0 {
-			td := interval / 2
-			if td < 80*time.Millisecond {
-				td = 80 * time.Millisecond
-			}
-			if td > 500*time.Millisecond {
-				td = 500 * time.Millisecond
-			}
-			n.Peer.TimeoutDelta = td
 		}
 
 		for {
