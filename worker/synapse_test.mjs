@@ -642,3 +642,65 @@ test("Worker review #4: same-height conflicting tip_hash is rejected with 409 wh
   assert.equal(advanced.status.height, 101);
   assert.equal(advanced.status.tip_hash, "dddd4444");
 });
+
+test("Well-known review #2, #3 & #4: single-source parity, HEAD 200 headers, and 60-day Expires CI guard", async () => {
+  const staticSecurityTxt = fs.readFileSync(path.join(repoRoot, "site", ".well-known", "security.txt"), "utf8");
+  const staticSignerTxt = fs.readFileSync(path.join(repoRoot, "site", ".well-known", "noegesis-signer.txt"), "utf8");
+
+  // 1. Worker served with real static ASSETS AND fallback (without ASSETS) MUST match site/.well-known/* byte-for-byte.
+  const realWellKnownAssets = {
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/.well-known/security.txt") {
+        return new Response(staticSecurityTxt, { status: 200 });
+      }
+      if (url.pathname === "/.well-known/noegesis-signer.txt") {
+        return new Response(staticSignerTxt, { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    },
+  };
+
+  for (const [label, env] of [
+    ["ASSETS", { SYNAPSE_KV: makeMemoryKV(), ASSETS: realWellKnownAssets }],
+    ["fallback", { SYNAPSE_KV: makeMemoryKV(), ASSETS: makeMockAssets() }],
+  ]) {
+    for (const [pathname, expectedBody] of [
+      ["/.well-known/security.txt", staticSecurityTxt],
+      ["/.well-known/noegesis-signer.txt", staticSignerTxt],
+    ]) {
+      const getRes = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "GET" }), env, {});
+      assert.equal(getRes.status, 200, `${label} GET ${pathname} status`);
+      assertSecurityHeaders(getRes, `${label} GET ${pathname}`);
+      assert.equal(getRes.headers.get("Content-Type"), "text/plain; charset=utf-8");
+      assert.equal(getRes.headers.get("Cache-Control"), "public, max-age=300");
+      assert.equal(getRes.headers.get("Access-Control-Allow-Origin"), "*");
+      assert.equal(await getRes.text(), expectedBody, `${label} GET ${pathname} drifted from site${pathname}`);
+
+      // HEAD MUST return 200 with identical headers and empty body (RFC 9110 §9.3.2)
+      const headRes = await worker.fetch(new Request(`https://noegesis.com${pathname}`, { method: "HEAD" }), env, {});
+      assert.equal(headRes.status, 200, `${label} HEAD ${pathname} status`);
+      assertSecurityHeaders(headRes, `${label} HEAD ${pathname}`);
+      assert.equal(headRes.headers.get("Content-Type"), getRes.headers.get("Content-Type"));
+      assert.equal(headRes.headers.get("Cache-Control"), getRes.headers.get("Cache-Control"));
+      assert.equal(headRes.headers.get("Access-Control-Allow-Origin"), getRes.headers.get("Access-Control-Allow-Origin"));
+      assert.equal(await headRes.text(), "", `${label} HEAD ${pathname} must have empty body`);
+    }
+  }
+
+  // 2. site/_headers MUST also declare /.well-known/* headers for direct Cloudflare Static Assets serving.
+  const headersFile = fs.readFileSync(path.join(repoRoot, "site", "_headers"), "utf8");
+  assert.match(headersFile, /^\/\.well-known\/\*/m);
+
+  // 3. RFC 9116 Expires CI guard: fail if security.txt expires in fewer than 60 days.
+  const expMatch = staticSecurityTxt.match(/^Expires:\s*(.+)$/m);
+  assert.ok(expMatch, "site/.well-known/security.txt must declare Expires");
+  const expiresMs = Date.parse(expMatch[1].trim());
+  assert.ok(!Number.isNaN(expiresMs), `invalid security.txt Expires timestamp: ${expMatch[1]}`);
+  const minDaysRemaining = 60;
+  const remainingDays = (expiresMs - Date.now()) / (86400 * 1000);
+  assert.ok(
+    remainingDays >= minDaysRemaining,
+    `security.txt Expires (${expMatch[1].trim()}) is only ${remainingDays.toFixed(1)} days away (< ${minDaysRemaining} days); renew Expires`
+  );
+});

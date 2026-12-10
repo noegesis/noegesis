@@ -77,7 +77,7 @@
             </tr>
             <tr>
               <td>真正独立渠道：DNSSEC 签名 DNS TXT、GPG/SSH 签名 Git Tag、多维护者门限签名</td>
-              <td>主网前待补齐（规划中）</td>
+              <td>尚未上线（目标时间表：公开测试网 / <code>v0.9.1</code> 发布前由域名管理员启用 DNSSEC 并发布 <code>_noegesis-signer.noegesis.com</code> TXT 记录）</td>
               <td>跨独立运维域与离线硬件密钥交叉背书，降低单点账号失陷风险</td>
               <td>尚未上线，当前切勿假定已具备跨组织独立多签保障</td>
             </tr>
@@ -139,6 +139,7 @@ chmod +x "./${BIN}"
       <ul style="color: var(--ink-muted); font-size: 0.92rem; line-height: 1.75; margin: 0; padding-left: 1.2rem;">
         <li><strong>请勿在公开 Issue 中披露未修复漏洞。</strong>请通过已启用的 <a href="https://github.com/noegesis/noegesis/security/advisories/new" target="_blank" rel="noopener">GitHub Private Vulnerability Reporting ↗</a> 提交私密安全报告。</li>
         <li>完整支持版本表、范围、已知缺口处理原则与维护响应说明请见 <a href="https://github.com/noegesis/noegesis/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md ↗</a>；机器可读发现文件见 <a href="/.well-known/security.txt">/.well-known/security.txt</a>（RFC 9116）。</li>
+        <li><strong>关于 <code>security.txt</code> 未做 OpenPGP 签名的说明</strong>：项目当前未配置常驻 OpenPGP 私钥（仅通过 GitHub Private Vulnerability Reporting 接收加密私密报告），因此 <code>/.well-known/security.txt</code> 目前以明文 RFC 9116 格式提供，其权威原文与仓库 <code>site/.well-known/security.txt</code> 及 <code>SECURITY.md</code> 一致，并由 CI 强制检查到期时间（到期前 60 天自动告警失败）。</li>
       </ul>
     </div>
   </main>

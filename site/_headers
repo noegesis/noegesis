@@ -7,3 +7,10 @@
 
 /brains/*
   Cache-Control: public, max-age=300, must-revalidate
+
+/.well-known/*
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Allow-Headers: Content-Type
