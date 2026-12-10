@@ -690,17 +690,19 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		// so GC sweeps from building 100,000 signed txs do not bias the probe window.
 		runtime.GC()
 
-		const warmup = 3
-		const rounds = 15
-		submitDurs := make([]time.Duration, 0, rounds)
-		publishDurs := make([]time.Duration, 0, rounds)
-		balanceDurs := make([]time.Duration, 0, rounds)
-
-		// Phase 1: Measure steady-state POST /api/tx/submit across warmup+rounds
-		// contiguous nonces BEFORE interleaving 200k-account ComputeStateRoot
-		// allocations so GC mark-assist from flat StateRoot does not distort HTTP submit.
-		for r := 0; r < warmup+rounds; r++ {
-			tx, err := ledger.NewTransferTx(aliceKP, carolKP.Address, 1000, DefaultBaseFee, uint64(r))
+		// Phase 1: Measure steady-state POST /api/tx/submit over a contiguous batch
+		// of 4 senders x 48 txs = 192 real HTTP submissions (~60-120ms total, well
+		// above Windows's 15.6ms clock tick granularity so neither 2k nor 200k
+		// quantizes to 0s). All payloads are pre-signed before the timed window.
+		const (
+			submitWarmup     = 4
+			submitSenders    = 4
+			submitPerSender  = 48
+			totalSubmitProbe = submitSenders * submitPerSender
+		)
+		warmupPayloads := make([][]byte, 0, submitWarmup)
+		for i := 0; i < submitWarmup; i++ {
+			tx, err := ledger.NewTransferTx(aliceKP, carolKP.Address, 1000, DefaultBaseFee, uint64(i))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -708,34 +710,60 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			payload, _ := json.Marshal(map[string]string{
-				"tx_base64": base64.StdEncoding.EncodeToString(raw),
-			})
-
-			seqBefore := dn.committedPublishSeq.Load()
-			tSub := time.Now()
-			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(payload))
-			subElapsed := time.Since(tSub)
-			if err != nil {
-				t.Fatalf("submit round %d: %v", r, err)
-			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("submit round %d status=%d", r, resp.StatusCode)
-			}
-			if dn.committedPublishSeq.Load() != seqBefore {
-				t.Fatalf("submit round %d unexpectedly republished committed snapshot", r)
-			}
-			if r >= warmup {
-				submitDurs = append(submitDurs, subElapsed)
+			p, _ := json.Marshal(map[string]string{"tx_base64": base64.StdEncoding.EncodeToString(raw)})
+			warmupPayloads = append(warmupPayloads, p)
+		}
+		probePayloads := make([][]byte, 0, totalSubmitProbe)
+		for s := 0; s < submitSenders; s++ {
+			baseNonce := srcChain.NextNonce(histKPs[s].Address)
+			for k := 0; k < submitPerSender; k++ {
+				tx, err := ledger.NewTransferTx(histKPs[s], carolKP.Address, 1000, DefaultBaseFee, baseNonce+uint64(k))
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := p2p.EncodeTx(tx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, _ := json.Marshal(map[string]string{"tx_base64": base64.StdEncoding.EncodeToString(raw)})
+				probePayloads = append(probePayloads, p)
 			}
 		}
 
-		// Commit the submitted batch of Alice txs in 1 block so Alice nonce advances to warmup+rounds.
+		for i, payload := range warmupPayloads {
+			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(payload))
+			if err != nil {
+				t.Fatalf("submit warmup %d: %v", i, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("submit warmup %d status=%d", i, resp.StatusCode)
+			}
+		}
+
+		seqBefore := dn.committedPublishSeq.Load()
+		tSubBatch := time.Now()
+		for i, payload := range probePayloads {
+			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(payload))
+			if err != nil {
+				t.Fatalf("submit probe %d: %v", i, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("submit probe %d status=%d", i, resp.StatusCode)
+			}
+		}
+		subBatchElapsed := time.Since(tSubBatch)
+		if dn.committedPublishSeq.Load() != seqBefore {
+			t.Fatalf("POST /api/tx/submit batch unexpectedly republished committed snapshot")
+		}
+		submitAvg := subBatchElapsed / totalSubmitProbe
+
+		// Commit the submitted batch in 1 block so Alice nonce advances to submitWarmup.
 		dn.mu.Lock()
 		tsInit := dn.BaseTime + int64(dn.Chain.Height()+1)
 		blkInit, err := dn.Chain.ProduceBlockWithExam(dn.Proposer, tsInit, nil)
-		if err != nil || blkInit == nil || len(blkInit.Txs) != warmup+rounds {
+		if err != nil || blkInit == nil || len(blkInit.Txs) != submitWarmup+totalSubmitProbe {
 			dn.mu.Unlock()
 			t.Fatalf("commit submit batch: err=%v blk=%v", err, blkInit)
 		}
@@ -747,9 +775,20 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		dn.mu.Unlock()
 
 		// Phase 2: Measure incremental publishCommittedSnapshotLocked() lock-hold
-		// across warmup+rounds real single-tx block commits + lock-free /api/balance reads.
-		for r := 0; r < warmup+rounds; r++ {
-			nonce := uint64(warmup + rounds + r)
+		// across real single-tx block commits. Each measured round executes pubReps=400
+		// full incremental trie-update + snapshot-publish passes from the pre-publish
+		// state of that committed block (~100ms total across rounds, immune to
+		// Windows's 15.6ms timer granularity) plus lock-free /api/balance reads.
+		const (
+			pubWarmup = 2
+			pubRounds = 5
+			pubReps   = 400
+		)
+		var totalPubElapsed time.Duration
+		balanceDurs := make([]time.Duration, 0, pubRounds)
+
+		for r := 0; r < pubWarmup+pubRounds; r++ {
+			nonce := uint64(submitWarmup + r)
 			tx, err := ledger.NewTransferTx(aliceKP, carolKP.Address, 1000, DefaultBaseFee, nonce)
 			if err != nil {
 				t.Fatal(err)
@@ -768,10 +807,27 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			dn.recordBlockExamLocked(blk)
 			dn.recordBlockTxsLocked(blk)
 			dn.syncLineageLocked()
-			tPub := time.Now()
-			dn.publishCommittedSnapshotLocked()
-			dn.storeMempoolSnapshotLocked()
-			pubElapsed := time.Since(tPub)
+			if r >= pubWarmup {
+				prevAcctTrie := dn.acctTrie
+				prevAcctH := dn.acctIndexedHeight
+				prevTxTrie := dn.txIndexTrie
+				prevTxQueue := dn.txIndexQueue
+				prevTxH := dn.txIndexedHeight
+				tPub := time.Now()
+				for rep := 0; rep < pubReps; rep++ {
+					dn.acctTrie = prevAcctTrie
+					dn.acctIndexedHeight = prevAcctH
+					dn.txIndexTrie = prevTxTrie
+					dn.txIndexQueue = prevTxQueue
+					dn.txIndexedHeight = prevTxH
+					dn.publishCommittedSnapshotLocked()
+					dn.storeMempoolSnapshotLocked()
+				}
+				totalPubElapsed += time.Since(tPub)
+			} else {
+				dn.publishCommittedSnapshotLocked()
+				dn.storeMempoolSnapshotLocked()
+			}
 			dn.mu.Unlock()
 
 			tBal := time.Now()
@@ -789,8 +845,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 				t.Fatalf("balance nonce=%v want=%d", balOut["nonce"], nonce+1)
 			}
 
-			if r >= warmup {
-				publishDurs = append(publishDurs, pubElapsed)
+			if r >= pubWarmup {
 				balanceDurs = append(balanceDurs, balElapsed)
 			}
 		}
@@ -818,8 +873,8 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			return ds[len(ds)/2]
 		}
 		return scaleMetrics{
-			publishMedian: median(publishDurs),
-			submitMedian:  median(submitDurs),
+			publishMedian: totalPubElapsed / (pubRounds * pubReps),
+			submitMedian:  submitAvg,
 			balanceMedian: median(balanceDurs),
 			txLookupEarly: earlyDur,
 			txLookupLate:  lateDur,
@@ -831,6 +886,10 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 	small := buildAndMeasure(2_000, 1)
 	large := buildAndMeasure(200_000, histBlocks)
 
+	if small.publishMedian <= 0 || small.submitMedian <= 0 {
+		t.Fatalf("non-positive baseline timing (timer granularity too coarse): publish=%v submit=%v",
+			small.publishMedian, small.submitMedian)
+	}
 	pubRatio := float64(large.publishMedian) / float64(small.publishMedian)
 	subRatio := float64(large.submitMedian) / float64(small.submitMedian)
 
