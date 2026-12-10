@@ -718,10 +718,13 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		}
 
 		// LOCAL DAS SELF-CHECK STUB (v0.9 / storage.DASModeLocalSelfCheck):
-		// Because v0.9 TxReveal carries the full Brain inline and SubmitReveal just
-		// inserted it into e.daStore, this local audit validates 4 KiB Merkle proof
-		// plumbing only (StatusDataWithholdingSlash is unreachable in live v0.9
-		// consensus). True network P2P anti-withholding DAS ships in Phase C (SPEC-006).
+		// Because v0.9 TxReveal carries the full Brain inline and SubmitReveal
+		// stores it in e.daStore, this local audit validates 4 KiB Merkle proof
+		// and manifest-integrity plumbing only — it is NOT a network
+		// anti-withholding proof (true P2P DAS ships in Phase C, SPEC-006).
+		// Note: StatusDataWithholdingSlash IS reachable whenever RunDASAuditAgainstRoot
+		// fails (e.g., manifest/root mismatch or missing chunk in e.daStore), so
+		// BrainManifest.Validate MUST never reject a Brain accepted by evalvm.Validate.
 		if e.daStore != nil && rec.Manifest != nil {
 			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.futureBlockHash[:], addr[:])
 			if err := storage.RunDASAuditAgainstRoot(e.daStore, rec.Reveal.Brain.WeightRoot(), rec.Manifest, dasSeed, e.daSamples); err != nil {
