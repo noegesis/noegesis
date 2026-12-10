@@ -10,42 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
-	"sync"
 )
-
-// mldsaVerifyMetrics counts actual FIPS 204 ML-DSA-65 verification executions
-// at the single cryptographic execution point in Verify (strictly non-consensus
-// diagnostic telemetry for deterministic work assertions, Round-9 P1 #5).
-var mldsaVerifyMetrics struct {
-	mu    sync.Mutex
-	calls uint64
-}
-
-// VerifyCallCount returns the cumulative number of ML-DSA-65 cryptographic
-// verifications executed via Verify in this process.
-func VerifyCallCount() uint64 {
-	mldsaVerifyMetrics.mu.Lock()
-	n := mldsaVerifyMetrics.calls
-	mldsaVerifyMetrics.mu.Unlock()
-	return n
-}
-
-// domainHashMetrics counts actual SHA-256 domain-hash executions across
-// DomainHash and DomainHashFields (strictly non-consensus diagnostic telemetry
-// for deterministic mempool work assertions, Round-10 P2 #8).
-var domainHashMetrics struct {
-	mu    sync.Mutex
-	calls uint64
-}
-
-// DomainHashCallCount returns the cumulative number of DomainHash and
-// DomainHashFields executions in this process.
-func DomainHashCallCount() uint64 {
-	domainHashMetrics.mu.Lock()
-	n := domainHashMetrics.calls
-	domainHashMetrics.mu.Unlock()
-	return n
-}
 
 const (
 	// SeedSize is the ML-DSA private key seed size in bytes (32).
@@ -148,9 +113,7 @@ func ParseAddress(s string) (Address, error) {
 // part is variable-length; use DomainHashFields whenever two or more parts
 // include variable-length data.
 func DomainHash(domain string, parts ...[]byte) Hash {
-	domainHashMetrics.mu.Lock()
-	domainHashMetrics.calls++
-	domainHashMetrics.mu.Unlock()
+	incDomainHashCallCount()
 	h := sha256.New()
 	h.Write([]byte(domain))
 	h.Write([]byte{0})
@@ -169,9 +132,7 @@ func DomainHash(domain string, parts ...[]byte) Hash {
 //
 // This guarantees DomainHashFields(d, "arxiv", "2612.0001") != DomainHashFields(d, "arxiv2612", ".0001").
 func DomainHashFields(domain string, fields ...[]byte) Hash {
-	domainHashMetrics.mu.Lock()
-	domainHashMetrics.calls++
-	domainHashMetrics.mu.Unlock()
+	incDomainHashCallCount()
 	h := sha256.New()
 	h.Write([]byte(domain))
 	h.Write([]byte{0})
@@ -263,9 +224,7 @@ func Verify(pubKeyBytes []byte, context string, msg, sig []byte) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
 	}
-	mldsaVerifyMetrics.mu.Lock()
-	mldsaVerifyMetrics.calls++
-	mldsaVerifyMetrics.mu.Unlock()
+	incVerifyCallCount()
 	if err := mldsa.Verify(pk, msg, sig, &mldsa.Options{Context: context}); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 	}

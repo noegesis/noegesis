@@ -76,9 +76,10 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Round-10 P2 #8 (`#40` follow-up) — `fmt` AST gate & full-path mempool work guards** *(pending architect acceptance)*:
-  - Closed `*types.TypeParam` generic formatting and non-`v/s/q/x/X/w` verbs on `error`/`Stringer` interfaces in `ledger/invariants_test.go`; incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass).
-  - Added real `crypto.DomainHashCallCount()` instrumentation to `SubmitTxWorkStats` and extended `ledger/mempool_txpool_test.go` `N=512` vs `N=4096` total-work ratio guards to RBF (`replaceEntry`), queued eviction (`findLowestFeePerByteQueued`), and rejection paths (verified RED against both `mutD` inline `O(N)` hashing and `mutE` RBF/queued `O(N)` ID recomputation); removed the synthetic test-side counter guard.
+- **Round-10 P2 #8 & Round-11 P2 #7 (`#40` follow-up) — deny-by-default `fmt` whitelist AST gate, lock-free `atomic.Uint64` counters & runtime alloc-byte mempool work guards** *(pending architect acceptance)*:
+  - Rewrote the consensus `fmt` AST gate in `ledger/invariants_test.go` from a blacklist to a strict deny-by-default whitelist: every formatted argument must recursively unwrap to basic integer, `bool`, `string`, `[]byte`, or fixed-size `[N]byte` values (no nested/unexported-field method exemptions); `error`/`fmt.Stringer` is allowed strictly at top level with `%v`/`%s`/`%q`/`%x`/`%X` (and `%w` strictly in `fmt.Errorf`, never `fmt.Sprintf`/`fmt.Appendf`); incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass) and `ledger/audit_r11F_fmtgate_test.go` (14/14 escapes caught).
+  - Moved `crypto.VerifyCallCount()` / `crypto.DomainHashCallCount()` to lock-free `atomic.Uint64` in dedicated `crypto/hash_metrics.go` (narrowly exempted for `sync/atomic` only on that single file in the consensus AST gate), eliminating parallel mutex contention (`crypto/audit_r11F_dhcost_test.go`).
+  - Tightened `ledger/mempool_txpool_test.go` to exact `DomainHash` counts (`4` on `TxTransfer` admission/post-verify rejection, `2` on duplicate-ID fast-path), added queued full-pool rejection and duplicate-ID resubmit work guards, and incorporated verbatim runtime allocation-bytes ratio guard `ledger/audit_r11F_workalloc_test.go` (`mutF`/`mutG`/`mutH`/`mutI` verified RED).
 
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):

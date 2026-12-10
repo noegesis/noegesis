@@ -52,6 +52,24 @@ var cryptoPkgExtraAllowlist = map[string]bool{
 	"crypto/mldsa": true,
 }
 
+// cryptoPkgTransitiveAllowlist adds sync/atomic strictly for package-level
+// transitive dep scanning of github.com/noegesis/noegesis/crypto; at file
+// granularity, sync/atomic is permitted ONLY inside crypto/hash_metrics.go
+// (Round-11 P2 #7).
+var cryptoPkgTransitiveAllowlist = map[string]bool{
+	"crypto/mldsa": true,
+	"sync/atomic":  true,
+}
+
+var cryptoFileExemptions = map[string]fileExemption{
+	"hash_metrics.go": {
+		extraImports: map[string]bool{
+			"sync/atomic": true,
+		},
+		rationale: "Round-11 P2 #7 lock-free atomic.Uint64 diagnostic counters for DomainHash/Verify work guards",
+	},
+}
+
 // allowedMapRangeFuncs lists the SOLE canonical natural-order sorted-keys helpers
 // permitted to execute `for ... range <map>` across all consensus packages
 // (Consensus Invariant #4, Architect P1 #11 / Round-5 #8: SortedKeysFunc deleted).
@@ -191,7 +209,7 @@ func getSharedImporter(fset *token.FileSet) (types.Importer, error) {
 			"time", "math", "math/big", "math/bits", "math/cmplx", "math/rand",
 			"crypto/rand", "strconv", "encoding/json", "fmt", "unsafe", "bytes",
 			"reflect", "expvar", "log", "hash/maphash", "context", "strings",
-			"runtime", "sync",
+			"runtime", "sync", "sync/atomic",
 		}
 		args := append([]string{"list", "-e", "-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, targets...)
 		cmd := exec.Command("go", args...)
@@ -552,32 +570,37 @@ func formatStringVerbsByArg(s string) (map[int][]byte, bool) {
 	return verbs, true
 }
 
-func isErrorOrStringerInterface(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	if a, ok := t.(*types.Alias); ok {
-		t = types.Unalias(a)
-	}
-	named, ok := t.(*types.Named)
-	if !ok {
-		return false
-	}
-	if _, isIface := named.Underlying().(*types.Interface); !isIface {
-		return false
-	}
-	return implementsErrorOrStringer(named)
-}
-
-func isSafeStringerVerb(v byte) bool {
+func isSafeStringerVerb(v byte, allowWrap bool) bool {
 	switch v {
-	case 'v', 's', 'q', 'x', 'X', 'w':
+	case 'v', 's', 'q', 'x', 'X':
 		return true
+	case 'w':
+		return allowWrap
 	}
 	return false
 }
 
-func formatStringForbiddenVerb(s string) (string, bool) {
+func implementsError(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	ms := types.NewMethodSet(t)
+	for i := 0; i < ms.Len(); i++ {
+		fn, ok := ms.At(i).Obj().(*types.Func)
+		if !ok || fn.Name() != "Error" {
+			continue
+		}
+		sig, ok := fn.Type().(*types.Signature)
+		if ok && sig.Params().Len() == 0 && sig.Results().Len() == 1 {
+			if b, ok := sig.Results().At(0).Type().(*types.Basic); ok && b.Kind() == types.String {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func formatStringForbiddenVerb(s string, fmtName string) (string, bool) {
 	for i := 0; i < len(s); i++ {
 		if s[i] != '%' {
 			continue
@@ -602,6 +625,9 @@ func formatStringForbiddenVerb(s string) (string, bool) {
 				}
 				if c == 'v' && hasSharp {
 					return "%#v", true
+				}
+				if c == 'w' && fmtName != "Errorf" {
+					return "%w", true
 				}
 				break
 			}
@@ -645,54 +671,117 @@ func implementsErrorOrStringer(t types.Type) bool {
 	return false
 }
 
-func typeFmtNonDeterministicViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
-	if t == nil || seen[t] {
-		return "", false
+// isByteType reports whether t's underlying type is uint8/byte.
+func isByteType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if a, ok := t.(*types.Alias); ok {
+		t = types.Unalias(a)
+	}
+	if b, ok := t.Underlying().(*types.Basic); ok {
+		return b.Kind() == types.Uint8
+	}
+	return false
+}
+
+// typeFmtWhitelistViolation enforces the Round-11 P2 #7 deny-by-default fmt
+// argument whitelist: after recursive unwrapping, ONLY basic integer, bool,
+// string, []byte, and fixed-size byte array ([N]byte) types are allowed.
+// Unexported fields, structs, maps, interfaces, pointers, chans, funcs,
+// TypeParams, and non-byte slices/arrays are denied by default.
+func typeFmtWhitelistViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil {
+		return "forbidden fmt formatting of nil/unknown type", true
+	}
+	if seen[t] {
+		return fmt.Sprintf("forbidden recursive fmt type %q", t.String()), true
 	}
 	seen[t] = true
+	defer delete(seen, t)
 	switch ty := t.(type) {
 	case *types.Alias:
-		return typeFmtNonDeterministicViolation(types.Unalias(ty), seen)
+		return typeFmtWhitelistViolation(types.Unalias(ty), seen)
 	case *types.Basic:
-		if ty.Kind() == types.UnsafePointer {
-			return "forbidden fmt formatting of unsafe.Pointer", true
+		info := ty.Info()
+		if (info&types.IsInteger) != 0 || (info&types.IsBoolean) != 0 || (info&types.IsString) != 0 {
+			return "", false
 		}
+		return fmt.Sprintf("forbidden fmt formatting of non-integer/bool/string basic type %q", ty.String()), true
+	case *types.Slice:
+		if isByteType(ty.Elem()) {
+			return "", false
+		}
+		return fmt.Sprintf("forbidden fmt formatting of non-byte slice type %q (only []byte allowed)", ty.String()), true
+	case *types.Array:
+		if isByteType(ty.Elem()) {
+			return "", false
+		}
+		return fmt.Sprintf("forbidden fmt formatting of non-byte array type %q (only [N]byte allowed)", ty.String()), true
+	case *types.Named:
+		return typeFmtWhitelistViolation(ty.Underlying(), seen)
+	case *types.Struct:
+		// Recursively allow composite structs ONLY if EVERY field (exported or
+		// unexported, with zero error/Stringer method exemptions at nested depth)
+		// unwraps strictly to whitelisted primitive types (int/bool/string/[]byte/[N]byte).
+		for i := 0; i < ty.NumFields(); i++ {
+			if r, bad := typeFmtWhitelistViolation(ty.Field(i).Type(), seen); bad {
+				return fmt.Sprintf("struct field %q: %s", ty.Field(i).Name(), r), true
+			}
+		}
+		return "", false
+	case *types.TypeParam:
+		return fmt.Sprintf("forbidden fmt formatting of generic type parameter %q (Round-11 P2 #7)", ty.String()), true
 	case *types.Pointer:
 		return fmt.Sprintf("forbidden fmt formatting of pointer type %q (prints non-deterministic memory address)", ty.String()), true
 	case *types.Chan:
 		return fmt.Sprintf("forbidden fmt formatting of chan type %q (prints non-deterministic memory address)", ty.String()), true
 	case *types.Signature:
 		return fmt.Sprintf("forbidden fmt formatting of func type %q (prints non-deterministic code pointer)", ty.String()), true
-	case *types.TypeParam:
-		return fmt.Sprintf("forbidden fmt formatting of generic type parameter %q (may instantiate to pointer/chan/func/interface at runtime)", ty.String()), true
 	case *types.Interface:
-		return fmt.Sprintf("forbidden fmt formatting of interface type %q (may hold pointer, chan, func, or map at runtime)", ty.String()), true
-	case *types.Named:
-		switch ty.Underlying().(type) {
-		case *types.Pointer, *types.Chan, *types.Signature:
-			return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
-		}
-		if implementsErrorOrStringer(ty) {
+		return fmt.Sprintf("forbidden fmt formatting of interface type %q (not top-level error/Stringer with allowed verb)", ty.String()), true
+	default:
+		return fmt.Sprintf("forbidden fmt formatting of composite/non-primitive type %q (Round-11 P2 #7 whitelist: only integer/bool/string/[]byte/[N]byte or top-level error/Stringer allowed)", t.String()), true
+	}
+}
+
+// checkFmtArgWhitelist enforces Round-11 P2 #7:
+//  1. Generic TypeParam, Pointer, Chan, and Signature are ALWAYS rejected.
+//  2. Top-level error / fmt.Stringer is allowed ONLY when:
+//     - no format string (Sprint/Sprintln/Append/Appendln, implicit %v), OR
+//     - every format verb targeting this arg is in {v, s, q, x, X}, or 'w'
+//     strictly when fmtName == "Errorf" and argType implements error.
+//     (Nested/unexported fields never inherit this exemption.)
+//  3. All other arguments must satisfy typeFmtWhitelistViolation (integers,
+//     bool, string, []byte, [N]byte only).
+func checkFmtArgWhitelist(fmtName string, hasFmtStr bool, verbs []byte, verbsOK bool, argType types.Type) (string, bool) {
+	if argType == nil {
+		return "unknown argument type", true
+	}
+	unaliased := argType
+	if a, ok := unaliased.(*types.Alias); ok {
+		unaliased = types.Unalias(a)
+	}
+	switch unaliased.(type) {
+	case *types.TypeParam, *types.Pointer, *types.Chan, *types.Signature:
+		return typeFmtWhitelistViolation(unaliased, map[types.Type]bool{})
+	}
+	if implementsErrorOrStringer(unaliased) {
+		if !hasFmtStr {
 			return "", false
 		}
-		return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
-	case *types.Slice:
-		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
-	case *types.Array:
-		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
-	case *types.Map:
-		if r, bad := typeFmtNonDeterministicViolation(ty.Key(), seen); bad {
-			return r, true
+		if !verbsOK || len(verbs) == 0 {
+			return fmt.Sprintf("cannot statically verify verb for top-level error/Stringer %q", argType.String()), true
 		}
-		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
-	case *types.Struct:
-		for i := 0; i < ty.NumFields(); i++ {
-			if r, bad := typeFmtNonDeterministicViolation(ty.Field(i).Type(), seen); bad {
-				return r, true
+		allowWrap := fmtName == "Errorf" && implementsError(unaliased)
+		for _, v := range verbs {
+			if !isSafeStringerVerb(v, allowWrap) {
+				return fmt.Sprintf("forbidden verb %%%c on top-level error/Stringer %q (only %%v/%%s/%%q/%%x/%%X allowed, plus %%w in fmt.Errorf only)", v, argType.String()), true
 			}
 		}
+		return "", false
 	}
-	return "", false
+	return typeFmtWhitelistViolation(unaliased, map[types.Type]bool{})
 }
 
 func resolveCalledObject(call *ast.CallExpr, info *types.Info) types.Object {
@@ -975,8 +1064,8 @@ func inspectTypedASTNodes(
 					} else {
 						fmtStr = constant.StringVal(tv.Value)
 						hasFmtStr = true
-						if badVerb, bad := formatStringForbiddenVerb(fmtStr); bad {
-							addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %s format verb in fmt.%s (Round-9 P1 #5)", badVerb, fmtName))
+						if badVerb, bad := formatStringForbiddenVerb(fmtStr, fmtName); bad {
+							addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %s format verb in fmt.%s (Round-11 P2 #7)", badVerb, fmtName))
 						}
 					}
 				}
@@ -988,18 +1077,8 @@ func inspectTypedASTNodes(
 					}
 					for idx, arg := range node.Args[valArgStart:] {
 						if argType := info.TypeOf(arg); argType != nil {
-							if reason, bad := typeFmtNonDeterministicViolation(argType, map[types.Type]bool{}); bad {
-								addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: %s (Round-9 P1 #5)", fmtName, reason))
-							} else if hasFmtStr && isErrorOrStringerInterface(argType) {
-								if !verbsOK {
-									addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: cannot statically verify verb for error/Stringer interface %q (Round-10 P2 #8)", fmtName, argType.String()))
-								} else {
-									for _, v := range argVerbs[idx] {
-										if !isSafeStringerVerb(v) {
-											addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: forbidden verb %%%c on error/Stringer interface %q (bypasses Error()/String() and may print concrete pointer addresses; only %%v/%%s/%%q/%%x/%%X/%%w allowed, Round-10 P2 #8)", fmtName, v, argType.String()))
-										}
-									}
-								}
+							if reason, bad := checkFmtArgWhitelist(fmtName, hasFmtStr, argVerbs[idx], verbsOK, argType); bad {
+								addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: %s (Round-11 P2 #7)", fmtName, reason))
 							}
 						}
 					}
@@ -1625,8 +1704,8 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 			var pkgEx *fileExemption
 			if pkg.ImportPath == "github.com/noegesis/noegesis/crypto" {
 				pkgEx = &fileExemption{
-					extraImports: cryptoPkgExtraAllowlist,
-					rationale:    "FIPS 204 ML-DSA-65 primitive (no crypto/rand)",
+					extraImports: cryptoPkgTransitiveAllowlist,
+					rationale:    "FIPS 204 ML-DSA-65 primitive + sync/atomic strictly inside crypto/hash_metrics.go (no crypto/rand)",
 				}
 			}
 			for _, impPath := range pkg.Imports {
@@ -1647,13 +1726,15 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 	checkedPkgs := make(map[string]*types.Package, len(hostLocalPkgs))
 	for _, pkg := range hostLocalPkgs {
 		var pkgEx *fileExemption
+		var fileEx map[string]fileExemption
 		if pkg.ImportPath == "github.com/noegesis/noegesis/crypto" {
 			pkgEx = &fileExemption{
 				extraImports: cryptoPkgExtraAllowlist,
 				rationale:    "FIPS 204 ML-DSA-65 primitive (no crypto/rand)",
 			}
+			fileEx = cryptoFileExemptions
 		}
-		n, _, tpkg, violations, err := inspectPackageDir(pkg.Dir, nil, nil, pkgEx, false)
+		n, _, tpkg, violations, err := inspectPackageDir(pkg.Dir, nil, fileEx, pkgEx, false)
 		if err != nil {
 			t.Fatalf("go/types invariant gate failed on %s (%s): %v", pkg.ImportPath, pkg.Dir, err)
 		}

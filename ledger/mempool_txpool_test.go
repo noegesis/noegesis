@@ -428,11 +428,26 @@ func chainKeyTB(t testing.TB, label string) *ncrypto.KeyPair {
 	return kp
 }
 
+const (
+	// exactTransferSubmitDomainHashCalls is the exact number of DomainHash /
+	// DomainHashFields calls executed by a single TxTransfer VerifyTx + tx.ID()
+	// admission or post-VerifyTx rejection path:
+	//   1. tx.ID() -> tx.signBytes()  (DomainHash)
+	//   2. tx.ID() -> DomainHashFields(DomainTx, ...)
+	//   3. VerifyTx -> AddressFromPublicKey (DomainHash)
+	//   4. VerifyTx -> tx.signBytes() (DomainHash)
+	exactTransferSubmitDomainHashCalls uint64 = 4
+	// exactDuplicateSubmitDomainHashCalls is the exact number of DomainHash /
+	// DomainHashFields calls executed by the duplicate-ID fast-path in SubmitTx
+	// (tx.ID() only: tx.signBytes() + DomainHashFields(DomainTx)).
+	exactDuplicateSubmitDomainHashCalls uint64 = 2
+)
+
 // checkFullPoolTransferSubmitStats enforces the deterministic per-SubmitTx
 // work invariant shared across pending eviction, RBF, queued eviction, and
-// rejection paths (Round-9 P1 #5 / Round-10 P2 #8: counters are captured at
-// real execution points in crypto.Verify, (*Tx).ID, crypto.DomainHash*, and
-// indexed min-heap transitions).
+// rejection paths (Round-9 P1 #5 / Round-10 P2 #8 / Round-11 P2 #7: counters
+// are captured at real execution points in crypto.Verify, (*Tx).ID,
+// crypto.DomainHash*, and indexed min-heap transitions).
 func checkFullPoolTransferSubmitStats(stats SubmitTxWorkStats, maxAllowedTouched uint64) error {
 	if stats.VerifySigCalls != 1 {
 		return fmt.Errorf("expected exactly 1 ML-DSA crypto.Verify execution, got %d", stats.VerifySigCalls)
@@ -440,11 +455,8 @@ func checkFullPoolTransferSubmitStats(stats SubmitTxWorkStats, maxAllowedTouched
 	if stats.TxIDComputes != 1 {
 		return fmt.Errorf("expected exactly 1 (*Tx).ID() execution (incoming tx only, 0 existing recomputations), got %d", stats.TxIDComputes)
 	}
-	// A single TxTransfer admission executes <= 4 DomainHash/DomainHashFields calls
-	// (tx.ID + AddressFromPublicKey + signBytes). Any O(N) inline hashing (mutD)
-	// immediately exceeds this O(1) cap.
-	if stats.DomainHashCalls == 0 || stats.DomainHashCalls > 8 {
-		return fmt.Errorf("expected O(1) DomainHash/DomainHashFields calls in [1..8], got %d", stats.DomainHashCalls)
+	if stats.DomainHashCalls != exactTransferSubmitDomainHashCalls {
+		return fmt.Errorf("expected exact DomainHash/DomainHashFields calls == %d, got %d", exactTransferSubmitDomainHashCalls, stats.DomainHashCalls)
 	}
 	if stats.EvictionTouched > maxAllowedTouched {
 		return fmt.Errorf("eviction touched %d entries > bound %d", stats.EvictionTouched, maxAllowedTouched)
@@ -570,8 +582,8 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 				maxTotal = tw
 			}
 		}
-		t.Logf("N=%d (%d senders x %d txs): VerifySig=1, TxID=1, DomainHash<=8, maxEvictionTouched=%d (bound=%d), maxTotalWork=%d",
-			poolCap, numSenders, txsPerSender, maxTouched, maxAllowedTouched, maxTotal)
+		t.Logf("N=%d (%d senders x %d txs): VerifySig=1, TxID=1, DomainHash=%d (exact), maxEvictionTouched=%d (bound=%d), maxTotalWork=%d",
+			poolCap, numSenders, txsPerSender, exactTransferSubmitDomainHashCalls, maxTouched, maxAllowedTouched, maxTotal)
 		return maxTouched, maxTotal
 	}
 
@@ -602,7 +614,7 @@ func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
 	const samples = 8
 	const logFactor = 4
 
-	assertStatsMatchReal := func(t *testing.T, label string, stats SubmitTxWorkStats, vDelta, idDelta, dhDelta, maxTouched uint64, expectVerify bool) {
+	assertStatsMatchReal := func(t *testing.T, label string, stats SubmitTxWorkStats, vDelta, idDelta, dhDelta, maxTouched uint64, expectVerify bool, wantDH uint64) {
 		t.Helper()
 		if stats.VerifySigCalls != vDelta {
 			t.Fatalf("%s: LastSubmitTxStats.VerifySigCalls=%d != real delta=%d", label, stats.VerifySigCalls, vDelta)
@@ -618,8 +630,8 @@ func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
 				t.Fatalf("%s: %v", label, err)
 			}
 		} else {
-			if stats.VerifySigCalls > 1 || stats.TxIDComputes != 1 || stats.DomainHashCalls == 0 || stats.DomainHashCalls > 8 || stats.EvictionTouched > maxTouched {
-				t.Fatalf("%s: unexpected rejection work stats %+v (maxTouched=%d)", label, stats, maxTouched)
+			if stats.VerifySigCalls != 0 || stats.TxIDComputes != 1 || stats.DomainHashCalls != wantDH || stats.EvictionTouched > maxTouched {
+				t.Fatalf("%s: unexpected fast-path work stats %+v (want VerifySig=0 TxID=1 DomainHash=%d maxTouched=%d)", label, stats, wantDH, maxTouched)
 			}
 		}
 	}
@@ -651,7 +663,7 @@ func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
 			}
 			stats := chain.LastSubmitTxStats()
 			assertStatsMatchReal(t, fmt.Sprintf("RBF(N=%d,i=%d)", poolCap, i), stats,
-				ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true)
+				ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true, exactTransferSubmitDomainHashCalls)
 			if tw := stats.TotalWork(); tw > maxTotal {
 				maxTotal = tw
 			}
@@ -682,7 +694,7 @@ func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
 			}
 			stats := chain.LastSubmitTxStats()
 			assertStatsMatchReal(t, fmt.Sprintf("QueuedEvict(Q=%d,i=%d)", poolCap, i), stats,
-				ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true)
+				ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true, exactTransferSubmitDomainHashCalls)
 			if chain.QueuedMempoolCount() != poolCap {
 				t.Fatalf("Queued N=%d count=%d want=%d", poolCap, chain.QueuedMempoolCount(), poolCap)
 			}
@@ -716,7 +728,7 @@ func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
 		}
 		stats := chain.LastSubmitTxStats()
 		assertStatsMatchReal(t, fmt.Sprintf("RejectFull(N=%d)", poolCap), stats,
-			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, false)
+			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true, exactTransferSubmitDomainHashCalls)
 		if tw := stats.TotalWork(); tw > maxTotal {
 			maxTotal = tw
 		}
@@ -740,7 +752,37 @@ func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
 		}
 		stats = chain.LastSubmitTxStats()
 		assertStatsMatchReal(t, fmt.Sprintf("RejectRBF(N=%d)", poolCap), stats,
-			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, false)
+			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true, exactTransferSubmitDomainHashCalls)
+		if tw := stats.TotalWork(); tw > maxTotal {
+			maxTotal = tw
+		}
+
+		// 3c. Duplicate-ID resubmit fast-path -> nil (0 sig verifies, 1 TxID, 1 DomainHash, 0 eviction touched; mutI red).
+		vb, ib, db = ncrypto.VerifyCallCount(), txIDComputeCount(), ncrypto.DomainHashCallCount()
+		if err := chain.SubmitTx(hiTx); err != nil {
+			t.Fatalf("DupResubmit(N=%d) unexpected error: %v", poolCap, err)
+		}
+		stats = chain.LastSubmitTxStats()
+		assertStatsMatchReal(t, fmt.Sprintf("DupResubmit(N=%d)", poolCap), stats,
+			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, 0, false, exactDuplicateSubmitDomainHashCalls)
+		if tw := stats.TotalWork(); tw > maxTotal {
+			maxTotal = tw
+		}
+
+		// 3d. Underpriced queued tx against full queued pool -> ErrMempoolFull (mutH red).
+		qChain, qRecip, qWhale := seedSyntheticQueuedPool(t, poolCap, poolCap, 1)
+		lowQTx, err := NewTransferTx(qWhale, qRecip.Address, 1_000, DefaultMinMempoolFeeNoets, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vb, ib, db = ncrypto.VerifyCallCount(), txIDComputeCount(), ncrypto.DomainHashCallCount()
+		err = qChain.SubmitTx(lowQTx)
+		if !errors.Is(err, ErrMempoolFull) {
+			t.Fatalf("RejectQueuedFull(Q=%d) expected ErrMempoolFull, got %v", poolCap, err)
+		}
+		stats = qChain.LastSubmitTxStats()
+		assertStatsMatchReal(t, fmt.Sprintf("RejectQueuedFull(Q=%d)", poolCap), stats,
+			ncrypto.VerifyCallCount()-vb, txIDComputeCount()-ib, ncrypto.DomainHashCallCount()-db, maxAllowed, true, exactTransferSubmitDomainHashCalls)
 		if tw := stats.TotalWork(); tw > maxTotal {
 			maxTotal = tw
 		}
