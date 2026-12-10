@@ -377,11 +377,12 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 				t.Fatalf("submit warmup %d status=%d", offset+i, resp.StatusCode)
 			}
 		}
-		// Measure full batch of probeRounds submits so sub-0.5ms Windows clock
-		// granularity never quantizes individual samples to 0s.
-		t0 := time.Now()
+		durs := make([]time.Duration, 0, probeRounds)
+		batchStart := time.Now()
 		for i := probeWarmup; i < probeWarmup+probeRounds; i++ {
+			t0 := time.Now()
 			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(probePayloads[offset+i]))
+			el := time.Since(t0)
 			if err != nil {
 				t.Fatalf("submit probe %d: %v", offset+i, err)
 			}
@@ -389,8 +390,15 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("submit probe %d status=%d", offset+i, resp.StatusCode)
 			}
+			durs = append(durs, el)
 		}
-		return time.Since(t0) / probeRounds
+		batchMean := time.Since(batchStart) / probeRounds
+		sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
+		if med := durs[len(durs)/2]; med > 0 {
+			return med
+		}
+		// Fallback only on coarse-clock OS (Windows 0.5ms tick) when median quantizes to 0.
+		return batchMean
 	}
 
 	// Stage 1: Fill 64 distinct senders with MaxMempoolSize=64 so every probe
