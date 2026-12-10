@@ -843,10 +843,12 @@ func (p *PeerNode) RejectedBlocks() int {
 	return p.rejected
 }
 
-// PeerCount returns the number of active, handshaked (helloSeen) P2P peers.
+// PeerCount returns the number of active, handshaked (helloSeen) P2P connections.
 // Pre-handshake TCP sockets that have not yet completed MsgHello validation
-// (NetworkID, GenesisHash, MinPeerVersion, PeerID deduplication) are excluded
-// so callers and Broadcast* paths share the exact same connectedness definition.
+// (NetworkID, GenesisHash, MinPeerVersion) are excluded so callers and
+// Broadcast* paths share the exact same connectedness definition. Note that
+// until Wire v11 STS authenticated deduplication lands, simultaneous mutual
+// dials with the same peer may keep both connections open.
 func (p *PeerNode) PeerCount() int {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
@@ -857,6 +859,25 @@ func (p *PeerNode) PeerCount() int {
 		}
 	}
 	return n
+}
+
+// ConnectedPeerIDs returns the sorted distinct remote PeerIDs of all active,
+// handshaked (helloSeen) peer connections.
+func (p *PeerNode) ConnectedPeerIDs() []string {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	seen := make(map[string]struct{}, len(p.peers))
+	for pc := range p.peers {
+		if pc.helloSeen && pc.remoteID != "" {
+			seen[pc.remoteID] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // activeConnCount returns the total number of open TCP sockets tracked in
