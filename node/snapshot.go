@@ -144,9 +144,9 @@ type mempoolSnapshot struct {
 	MempoolCount         int
 	PendingFreeSlots     int
 	PendingCountBySender *ncrypto.Trie32[uint64]
-	PendingByID          *ncrypto.Trie32[memPendingEntry]
-	TxStatuses           *ncrypto.Trie32[TxStatusRecord]
-	RecentTxStatuses     []TxStatusRecord
+	PendingByID          *ncrypto.Trie32[*memPendingEntry]
+	TxStatuses           *ncrypto.Trie32[*TxStatusRecord]
+	RecentTxStatuses     []*TxStatusRecord
 }
 
 func effectiveFreeEntryStatus(baseBits uint8, baseRem int, pendingFree int) (open bool, reqBits uint8) {
@@ -915,7 +915,7 @@ func (n *DevnetNode) addMempoolPendingLocked(id ncrypto.Hash, sender ncrypto.Add
 	if _, exists := n.memPendingTrie.Get(id); exists {
 		return
 	}
-	n.memPendingTrie = n.memPendingTrie.Set(id, memPendingEntry{
+	n.memPendingTrie = n.memPendingTrie.Set(id, &memPendingEntry{
 		Rec:    rec,
 		Sender: sender,
 		Type:   typ,
@@ -934,7 +934,7 @@ func (n *DevnetNode) removeMempoolPendingLocked(id ncrypto.Hash) {
 		return
 	}
 	entry, ok := n.memPendingTrie.Get(id)
-	if !ok {
+	if !ok || entry == nil {
 		return
 	}
 	n.memPendingTrie = n.memPendingTrie.Delete(id)
@@ -1001,19 +1001,13 @@ func (n *DevnetNode) storeMempoolSnapshotLocked() {
 	} else {
 		n.drainMempoolEventsLocked()
 	}
-	recent := make([]TxStatusRecord, 0, 50)
-	for i := len(n.txStatusOrder) - 1; i >= 0 && len(recent) < 50; i-- {
-		if rec, ok := n.txStatuses[n.txStatusOrder[i]]; ok && rec != nil {
-			recent = append(recent, *rec)
-		}
-	}
 	n.memSnap.Store(&mempoolSnapshot{
 		MempoolCount:         n.Chain.MempoolCount(),
 		PendingFreeSlots:     n.memPendingFreeSlots,
 		PendingCountBySender: n.memPendingBySenderTrie,
 		PendingByID:          n.memPendingTrie,
 		TxStatuses:           n.txStatusesTrie,
-		RecentTxStatuses:     recent,
+		RecentTxStatuses:     n.recentTxStatuses,
 	})
 }
 
@@ -1027,7 +1021,7 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 	n.Chain.EnableMempoolEvents()
 	ep := n.Chain.ActiveEpochNumber()
 	memTxs := n.Chain.MempoolSummary()
-	var pendingBuilder ncrypto.Trie32Builder[memPendingEntry]
+	var pendingBuilder ncrypto.Trie32Builder[*memPendingEntry]
 	senderCounts := make(map[ncrypto.Address]uint64)
 	pendingFree := 0
 	for _, tx := range memTxs {
@@ -1043,7 +1037,7 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 			Status: "pending",
 			Epoch:  ep,
 		}
-		pendingBuilder.Set(tx.ID, memPendingEntry{
+		pendingBuilder.Set(tx.ID, &memPendingEntry{
 			Rec:    rec,
 			Sender: tx.Sender,
 			Type:   tx.Type,
@@ -1053,10 +1047,10 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 	for addr, cnt := range senderCounts {
 		senderBuilder.Set(addr, cnt)
 	}
-	var statusBuilder ncrypto.Trie32Builder[TxStatusRecord]
+	var statusBuilder ncrypto.Trie32Builder[*TxStatusRecord]
 	for k, v := range n.txStatuses {
 		if v != nil {
-			statusBuilder.Set(k, *v)
+			statusBuilder.Set(k, v)
 		}
 	}
 	n.memPendingTrie = pendingBuilder.Build()

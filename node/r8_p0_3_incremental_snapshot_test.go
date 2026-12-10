@@ -263,7 +263,9 @@ func TestR8_P0_3_TxLookupLimitHeightPruning(t *testing.T) {
 	// Evict recent ring so GET /api/tx relies strictly on committed TxIndex.
 	dn.mu.Lock()
 	dn.txStatuses = make(map[ncrypto.Hash]*TxStatusRecord)
-	dn.txStatusOrder = nil
+	dn.txStatusRingPos = 0
+	dn.txStatusRingLen = 0
+	dn.recentTxStatuses = nil
 	dn.publishMempoolSnapshotLocked()
 	dn.mu.Unlock()
 
@@ -365,11 +367,21 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 
 	measureSubmit := func(offset int) time.Duration {
 		t.Helper()
-		durs := make([]time.Duration, 0, probeRounds)
-		for i := 0; i < probeWarmup+probeRounds; i++ {
-			t0 := time.Now()
+		for i := 0; i < probeWarmup; i++ {
 			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(probePayloads[offset+i]))
-			el := time.Since(t0)
+			if err != nil {
+				t.Fatalf("submit warmup %d: %v", offset+i, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("submit warmup %d status=%d", offset+i, resp.StatusCode)
+			}
+		}
+		// Measure full batch of probeRounds submits so sub-0.5ms Windows clock
+		// granularity never quantizes individual samples to 0s.
+		t0 := time.Now()
+		for i := probeWarmup; i < probeWarmup+probeRounds; i++ {
+			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(probePayloads[offset+i]))
 			if err != nil {
 				t.Fatalf("submit probe %d: %v", offset+i, err)
 			}
@@ -377,12 +389,8 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("submit probe %d status=%d", offset+i, resp.StatusCode)
 			}
-			if i >= probeWarmup {
-				durs = append(durs, el)
-			}
 		}
-		sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
-		return durs[len(durs)/2]
+		return time.Since(t0) / probeRounds
 	}
 
 	// Stage 1: Fill 64 distinct senders with MaxMempoolSize=64 so every probe
@@ -821,7 +829,18 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			cp := append([]time.Duration(nil), ds...)
 			sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
 			n := len(cp)
-			return cp[n/4], cp[n/2], cp[(3*n)/4]
+			med = cp[n/2]
+			// On Windows, 0.5ms clock ticks can quantize sub-millisecond per-block
+			// samples to 0; fall back to mean over all 25 distinct blocks (still 1x
+			// publish per distinct block, never repeating the same block).
+			if med <= 0 {
+				var sum time.Duration
+				for _, d := range cp {
+					sum += d
+				}
+				med = sum / time.Duration(n)
+			}
+			return cp[n/4], med, cp[(3*n)/4]
 		}
 		pubP25, pubMed, pubP75 := quartiles(pubDurs)
 		prodP25, prodMed, prodP75 := quartiles(prodDurs)

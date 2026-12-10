@@ -172,12 +172,15 @@ type DevnetNode struct {
 	provenanceValSets map[uint64]*ledger.ValidatorSet
 
 	// Operational transaction lifecycle tracker for GET /api/tx
-	txStatuses     map[ncrypto.Hash]*TxStatusRecord
-	txStatusOrder  []ncrypto.Hash
-	txStatusesTrie *ncrypto.Trie32[TxStatusRecord]
+	txStatuses       map[ncrypto.Hash]*TxStatusRecord
+	txStatusRing     [maxTrackedTxStatuses]ncrypto.Hash
+	txStatusRingPos  int
+	txStatusRingLen  int
+	recentTxStatuses []*TxStatusRecord
+	txStatusesTrie   *ncrypto.Trie32[*TxStatusRecord]
 
 	// Incremental O(1) persistent mempool state tries (Round-9 P0 #2)
-	memPendingTrie         *ncrypto.Trie32[memPendingEntry]
+	memPendingTrie         *ncrypto.Trie32[*memPendingEntry]
 	memPendingBySenderTrie *ncrypto.Trie32[uint64]
 	memPendingFreeSlots    int
 	memTrieInitialized     bool
@@ -1110,18 +1113,30 @@ func (n *DevnetNode) recordTxStatusLocked(id ncrypto.Hash, rec *TxStatusRecord) 
 	if rec != nil && rec.Status != "included" && n.isTxIncludedLocked(id) {
 		return
 	}
+	cp := *rec
+	recPtr := &cp
 	if _, exists := n.txStatuses[id]; !exists {
-		n.txStatusOrder = append(n.txStatusOrder, id)
-		if len(n.txStatusOrder) > maxTrackedTxStatuses {
-			evict := n.txStatusOrder[0]
-			n.txStatusOrder = n.txStatusOrder[1:]
+		if n.txStatusRingLen == maxTrackedTxStatuses {
+			evict := n.txStatusRing[n.txStatusRingPos]
 			delete(n.txStatuses, evict)
 			n.txStatusesTrie = n.txStatusesTrie.Delete(evict)
+		} else {
+			n.txStatusRingLen++
 		}
+		n.txStatusRing[n.txStatusRingPos] = id
+		n.txStatusRingPos = (n.txStatusRingPos + 1) % maxTrackedTxStatuses
 	}
-	cp := *rec
-	n.txStatuses[id] = &cp
-	n.txStatusesTrie = n.txStatusesTrie.Set(id, cp)
+	n.txStatuses[id] = recPtr
+	n.txStatusesTrie = n.txStatusesTrie.Set(id, recPtr)
+	const maxRecent = 50
+	newLen := len(n.recentTxStatuses)
+	if newLen >= maxRecent {
+		newLen = maxRecent - 1
+	}
+	nextRecent := make([]*TxStatusRecord, 1+newLen)
+	nextRecent[0] = recPtr
+	copy(nextRecent[1:], n.recentTxStatuses[:newLen])
+	n.recentTxStatuses = nextRecent
 }
 
 func (n *DevnetNode) recordBlockTxsLocked(blk *ledger.Block) {

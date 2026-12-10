@@ -840,12 +840,12 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, entry.toStatusRecord(txID))
 			return
 		}
-		if entry, ok := ms.PendingByID.Get(txID); ok {
+		if entry, ok := ms.PendingByID.Get(txID); ok && entry != nil {
 			writeJSON(w, http.StatusOK, entry.Rec)
 			return
 		}
-		if rec, ok := ms.TxStatuses.Get(txID); ok {
-			writeJSON(w, http.StatusOK, rec)
+		if rec, ok := ms.TxStatuses.Get(txID); ok && rec != nil {
+			writeJSON(w, http.StatusOK, *rec)
 			return
 		}
 		writeErr(w, http.StatusNotFound, fmt.Errorf("transaction %s not found", idHex))
@@ -853,15 +853,24 @@ func (n *DevnetNode) handleTxStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pendingList := make([]TxStatusRecord, 0, ms.PendingByID.Len())
-	ms.PendingByID.ForEachSorted(func(_ [32]byte, entry memPendingEntry) bool {
-		pendingList = append(pendingList, entry.Rec)
+	ms.PendingByID.ForEachSorted(func(_ [32]byte, entry *memPendingEntry) bool {
+		if entry != nil {
+			pendingList = append(pendingList, entry.Rec)
+		}
 		return true
 	})
+
+	recentList := make([]TxStatusRecord, 0, len(ms.RecentTxStatuses))
+	for _, r := range ms.RecentTxStatuses {
+		if r != nil {
+			recentList = append(recentList, *r)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mempool_count": ms.MempoolCount,
 		"pending":       pendingList,
-		"recent":        ms.RecentTxStatuses,
+		"recent":        recentList,
 	})
 }
 
