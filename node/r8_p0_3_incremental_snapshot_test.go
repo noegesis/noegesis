@@ -894,14 +894,15 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 	histLarge := buildAndMeasure(2_000, histCheckBlocks)
 	large := buildAndMeasure(200_000, histBlocks)
 
-	if small.produceMedian <= 0 || small.submitMedian <= 0 || (small.publishMedian <= 0 && runtime.GOOS != "windows") {
+	publishSubTick := runtime.GOOS == "windows" && small.publishP75 == 0
+	if small.produceMedian <= 0 || small.submitMedian <= 0 || (!publishSubTick && small.publishMedian <= 0) {
 		t.Fatalf("non-positive baseline timing (timer granularity too coarse): publish=%v produce=%v submit=%v",
 			small.publishMedian, small.produceMedian, small.submitMedian)
 	}
 	histProdRatio := float64(histLarge.produceMedian) / float64(small.produceMedian)
 	subRatio := float64(large.submitMedian) / float64(small.submitMedian)
 	var histPubRatio, pubRatio float64
-	if small.publishMedian > 0 {
+	if !publishSubTick && small.publishMedian > 0 {
 		histPubRatio = float64(histLarge.publishMedian) / float64(small.publishMedian)
 		pubRatio = float64(large.publishMedian) / float64(small.publishMedian)
 	}
@@ -922,7 +923,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		t.Errorf("per-block ProduceBlockWithExam grew with historical tx count: %.2fx > 1.75 (small=%v, histLarge=%v)",
 			histProdRatio, small.produceMedian, histLarge.produceMedian)
 	}
-	if small.publishMedian > 0 {
+	if !publishSubTick {
 		if histPubRatio > 1.75 {
 			t.Errorf("per-block publishCommittedSnapshotLocked grew with historical tx count: %.2fx > 1.75 (small=%v, histLarge=%v)",
 				histPubRatio, small.publishMedian, histLarge.publishMedian)
@@ -932,9 +933,10 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 				pubRatio, small.publishMedian, large.publishMedian)
 		}
 	} else {
-		// Windows 0.5ms coarse clock: all 25 distinct-block publishes at 2k accounts completed
-		// faster than 1 OS tick. Fail immediately if 100k-tx or 200k-account publish exceeds 1ms
-		// (an O(N) regression at 200k accounts takes tens of milliseconds).
+		// Windows 0.5ms coarse clock: >=75% of all 25 distinct-block publishes at 2k
+		// accounts completed in 0 ticks (IQR 0s..0s), so dividing 3 Poisson tick hits
+		// by 1 tick hit is pure quantization noise. Fail immediately if 100k-tx or
+		// 200k-account publish exceeds 1ms (an O(N) regression takes tens of ms).
 		if histLarge.publishMedian > time.Millisecond {
 			t.Errorf("per-block publishCommittedSnapshotLocked grew past 1ms with historical tx count on coarse-clock OS: %v", histLarge.publishMedian)
 		}
