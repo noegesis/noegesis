@@ -1018,9 +1018,10 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 // keys sent over HTTP, zero node-hosted user accounts), admits it into the
 // mempool, and gossips it across all connected P2P peers via MsgTx (0x0F).
 //
-// Round-9 P0 #2: Performs strictly O(1) incremental snapshot maintenance under
-// n.mu (never scanning the mempool or copying txStatuses) and computes tx.ID()
-// once before acquiring the consensus lock.
+// Round-9 P0 #2 / Round-11 P0 #3: Performs O(k log N) incremental snapshot
+// maintenance under n.mu (k = mempool events processed, persistent Trie32
+// updates + indexed min-heap eviction; never scanning the full mempool or
+// copying txStatuses) and computes tx.ID() once before acquiring n.mu.
 func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 	if tx == nil {
 		return 0, errors.New("node: nil signed transaction")

@@ -59,12 +59,27 @@ const (
 	MempoolEventRemoved
 )
 
+// MempoolEventReason classifies why a MempoolEvent transition occurred so
+// downstream snapshot consumers distinguish internal queue moves (promotion or
+// demotion of a still-live tx) from actual pool removals (included, evicted,
+// or RBF-replaced) (Round-11 P0 #3).
+type MempoolEventReason uint8
+
+const (
+	MempoolEventReasonNone MempoolEventReason = iota
+	MempoolEventReasonIncluded
+	MempoolEventReasonEvicted
+	MempoolEventReasonReplaced
+	MempoolEventReasonMoved
+)
+
 // MempoolEvent records one transaction entering or leaving Chain's mempool so
 // node-layer snapshots stay synchronized across HTTP submission, P2P gossip
 // admission, RBF replacement, capacity eviction, queue promotion/demotion, and
 // post-block pruning without full-pool scans.
 type MempoolEvent struct {
 	Kind   MempoolEventKind
+	Reason MempoolEventReason
 	TxID   ncrypto.Hash
 	Type   TxType
 	Sender ncrypto.Address
@@ -91,12 +106,13 @@ type mempoolIndex struct {
 	events          []MempoolEvent
 }
 
-func (m *mempoolIndex) recordEvent(kind MempoolEventKind, e *mempoolEntry) {
+func (m *mempoolIndex) recordEvent(kind MempoolEventKind, reason MempoolEventReason, e *mempoolEntry) {
 	if m == nil || !m.trackEvents || e == nil || e.tx == nil {
 		return
 	}
 	m.events = append(m.events, MempoolEvent{
 		Kind:   kind,
+		Reason: reason,
 		TxID:   e.id,
 		Type:   e.tx.Type,
 		Sender: e.tx.Sender,
@@ -386,6 +402,10 @@ func (m *mempoolIndex) recomputePendingTailAfterTailRemoval(sender ncrypto.Addre
 }
 
 func (m *mempoolIndex) addPending(e *mempoolEntry) {
+	m.addPendingWithReason(e, MempoolEventReasonNone)
+}
+
+func (m *mempoolIndex) addPendingWithReason(e *mempoolEntry, reason MempoolEventReason) {
 	e.pending = true
 	e.queuedAt = 0
 	e.pendingHeapIdx = -1
@@ -402,10 +422,14 @@ func (m *mempoolIndex) addPending(e *mempoolEntry) {
 	if curTail := m.pendingTails[e.tx.Sender]; curTail == nil || e.tx.Nonce >= curTail.tx.Nonce {
 		m.setPendingTail(e.tx.Sender, e)
 	}
-	m.recordEvent(MempoolEventAdded, e)
+	m.recordEvent(MempoolEventAdded, reason, e)
 }
 
 func (m *mempoolIndex) removePending(e *mempoolEntry) {
+	m.removePendingWithReason(e, MempoolEventReasonEvicted)
+}
+
+func (m *mempoolIndex) removePendingWithReason(e *mempoolEntry, reason MempoolEventReason) {
 	sender := e.tx.Sender
 	acct := m.pendingByAcct[sender]
 	if acct == nil {
@@ -417,7 +441,7 @@ func (m *mempoolIndex) removePending(e *mempoolEntry) {
 	delete(acct, e.tx.Nonce)
 	delete(m.byID, e.id)
 	m.pendingCount--
-	m.recordEvent(MempoolEventRemoved, e)
+	m.recordEvent(MempoolEventRemoved, reason, e)
 	if m.acctTotalCost[sender] >= e.cost {
 		m.acctTotalCost[sender] -= e.cost
 	} else {
@@ -437,6 +461,10 @@ func (m *mempoolIndex) removePending(e *mempoolEntry) {
 }
 
 func (m *mempoolIndex) addQueued(e *mempoolEntry, queuedAt uint64) {
+	m.addQueuedWithReason(e, queuedAt, MempoolEventReasonNone)
+}
+
+func (m *mempoolIndex) addQueuedWithReason(e *mempoolEntry, queuedAt uint64, reason MempoolEventReason) {
 	e.pending = false
 	e.queuedAt = queuedAt
 	e.pendingHeapIdx = -1
@@ -451,10 +479,14 @@ func (m *mempoolIndex) addQueued(e *mempoolEntry, queuedAt uint64) {
 	m.queuedCount++
 	m.acctTotalCost[e.tx.Sender] += e.cost
 	m.queuedHeapPush(e)
-	m.recordEvent(MempoolEventAdded, e)
+	m.recordEvent(MempoolEventAdded, reason, e)
 }
 
 func (m *mempoolIndex) removeQueued(e *mempoolEntry) {
+	m.removeQueuedWithReason(e, MempoolEventReasonEvicted)
+}
+
+func (m *mempoolIndex) removeQueuedWithReason(e *mempoolEntry, reason MempoolEventReason) {
 	sender := e.tx.Sender
 	acct := m.queuedByAcct[sender]
 	if acct == nil {
@@ -467,7 +499,7 @@ func (m *mempoolIndex) removeQueued(e *mempoolEntry) {
 	delete(m.byID, e.id)
 	m.queuedHeapRemove(e)
 	m.queuedCount--
-	m.recordEvent(MempoolEventRemoved, e)
+	m.recordEvent(MempoolEventRemoved, reason, e)
 	if m.acctTotalCost[sender] >= e.cost {
 		m.acctTotalCost[sender] -= e.cost
 	} else {
@@ -487,8 +519,8 @@ func (m *mempoolIndex) replaceEntry(oldE, newE *mempoolEntry) {
 	newE.queuedHeapIdx = -1
 	delete(m.byID, oldE.id)
 	m.byID[newE.id] = newE
-	m.recordEvent(MempoolEventRemoved, oldE)
-	m.recordEvent(MempoolEventAdded, newE)
+	m.recordEvent(MempoolEventRemoved, MempoolEventReasonReplaced, oldE)
+	m.recordEvent(MempoolEventAdded, MempoolEventReasonNone, newE)
 	if m.acctTotalCost[sender] >= oldE.cost {
 		m.acctTotalCost[sender] = m.acctTotalCost[sender] - oldE.cost + newE.cost
 	} else {
@@ -852,8 +884,8 @@ func (c *Chain) promoteQueuedForSender(sender ncrypto.Address) {
 			}
 			mp.removePending(victim)
 		}
-		mp.removeQueued(cand)
-		mp.addPending(cand)
+		mp.removeQueuedWithReason(cand, MempoolEventReasonMoved)
+		mp.addPendingWithReason(cand, MempoolEventReasonMoved)
 	}
 }
 
@@ -1090,17 +1122,17 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 		pendingList := sortedNonceEntries(mp.pendingByAcct[sender])
 		for _, e := range pendingList {
 			if _, done := includedIDs[e.id]; done {
-				mp.removePending(e)
+				mp.removePendingWithReason(e, MempoolEventReasonIncluded)
 				continue
 			}
 			if reason := c.mempoolEvictionReason(e.tx, nextH, activeEp, hC, hR, hF); reason != "" {
-				mp.removePending(e)
+				mp.removePendingWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, reason)
 				continue
 			}
 			// Cumulative balance filter (geth list.Filter(costLimit)).
 			if runningCost+e.cost < runningCost || runningCost+e.cost > bal {
-				mp.removePending(e)
+				mp.removePendingWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, fmt.Sprintf("%s: cumulative cost exceeds post-block balance %d", ErrInsufficientFunds.Error(), bal))
 				continue
 			}
@@ -1111,11 +1143,12 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 				continue
 			}
 			// Nonce gap opened in pending -> demote to queued (geth demoteUnexecutables)!
-			mp.removePending(e)
 			if len(mp.queuedByAcct[sender]) < maxQueuedPerSender && mp.queuedCount < maxQueued {
-				mp.addQueued(e, blockHeight)
+				mp.removePendingWithReason(e, MempoolEventReasonMoved)
+				mp.addQueuedWithReason(e, blockHeight, MempoolEventReasonMoved)
 				runningCost += e.cost
 			} else {
+				mp.removePendingWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, "demoted after nonce gap and queued pool full")
 			}
 		}
@@ -1124,23 +1157,23 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 		queuedList := sortedNonceEntries(mp.queuedByAcct[sender])
 		for _, e := range queuedList {
 			if _, done := includedIDs[e.id]; done {
-				mp.removeQueued(e)
+				mp.removeQueuedWithReason(e, MempoolEventReasonIncluded)
 				continue
 			}
 			if reason := c.mempoolEvictionReason(e.tx, nextH, activeEp, hC, hR, hF); reason != "" {
-				mp.removeQueued(e)
+				mp.removeQueuedWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, reason)
 				continue
 			}
 			if blockHeight >= e.queuedAt && blockHeight-e.queuedAt >= ttl {
-				mp.removeQueued(e)
+				mp.removeQueuedWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, fmt.Sprintf("queued future-nonce tx expired after %d blocks (TTL %d)", blockHeight-e.queuedAt, ttl))
 				continue
 			}
 			// Include already-counted demoted entries without double counting; for pre-existing queued entries check balance.
 			if e.queuedAt != blockHeight {
 				if runningCost+e.cost < runningCost || runningCost+e.cost > bal {
-					mp.removeQueued(e)
+					mp.removeQueuedWithReason(e, MempoolEventReasonEvicted)
 					recordDrop(e, fmt.Sprintf("%s: cumulative queued cost exceeds post-block balance %d", ErrInsufficientFunds.Error(), bal))
 					continue
 				}

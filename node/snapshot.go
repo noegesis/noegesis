@@ -1040,6 +1040,12 @@ func (n *DevnetNode) drainMempoolEventsLocked() {
 	}
 	ep := n.Chain.ActiveEpochNumber()
 	for _, ev := range events {
+		// Round-11 P0 #3: Internal queue moves (queued->pending promotion or
+		// pending->queued demotion) keep the transaction live in the pool and
+		// MUST NEVER mark its TxStatusRecord as evicted.
+		if ev.Reason == ledger.MempoolEventReasonMoved {
+			continue
+		}
 		switch ev.Kind {
 		case ledger.MempoolEventAdded:
 			rec := TxStatusRecord{
@@ -1053,10 +1059,17 @@ func (n *DevnetNode) drainMempoolEventsLocked() {
 			n.addMempoolPendingLocked(ev.TxID, ev.Sender, ev.Type, rec)
 		case ledger.MempoolEventRemoved:
 			n.removeMempoolPendingLocked(ev.TxID)
+			if ev.Reason == ledger.MempoolEventReasonIncluded {
+				continue
+			}
 			if cur, ok := n.txStatuses[ev.TxID]; ok && cur != nil && cur.Status == "pending" && !n.isTxIncludedLocked(ev.TxID) {
 				updated := *cur
 				updated.Status = "evicted"
-				updated.Reason = "evicted or replaced from mempool"
+				if ev.Reason == ledger.MempoolEventReasonReplaced {
+					updated.Reason = "replaced in mempool (RBF)"
+				} else {
+					updated.Reason = "evicted from mempool"
+				}
 				n.recordTxStatusLocked(ev.TxID, &updated)
 			}
 		}

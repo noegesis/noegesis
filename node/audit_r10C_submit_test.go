@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
-	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -107,11 +106,18 @@ func auditR10CNode(t *testing.T, funded []*ncrypto.KeyPair, carol ncrypto.Addres
 
 // Attacker-style: pending pool full of P DISTINCT senders (1 tx each). Every
 // higher-fee probe from a fresh sender forces an eviction victim search.
-// Measures SubmitSignedTx wall time (== n.mu hold + pre-lock ID) at P=64 vs P=4096.
+// Per Round-11 Discipline #2: gates strictly on deterministic counters
+// (EvictionTouched, VerifySigCalls, runtime TotalAlloc bytes per op) and logs
+// batched wall-clock ratios (with <= 0 => Fatal guard against coarse-clock NaN).
 func TestAuditR10CDistinctSenderEvictionLockHold(t *testing.T) {
 	carol := clientMustDemoKey(t, "Carol").Address
 	const probes = 41
-	measure := func(P int) time.Duration {
+	type res struct {
+		wallPerOp    time.Duration
+		allocPerOp   uint64
+		touchedPerOp uint64
+	}
+	measure := func(P int) res {
 		fill := auditR10CKeys(t, fmt.Sprintf("r10c-fill-%d", P), P)
 		probeKPs := auditR10CKeys(t, fmt.Sprintf("r10c-probe-%d", P), probes)
 		dn := auditR10CNode(t, append(append([]*ncrypto.KeyPair{}, fill...), probeKPs...), carol)
@@ -127,31 +133,69 @@ func TestAuditR10CDistinctSenderEvictionLockHold(t *testing.T) {
 			t.Fatalf("pool not full: %d", dn.Chain.PendingMempoolCount())
 		}
 		runtime.GC()
-		durs := make([]time.Duration, 0, probes)
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		var totalTouched uint64
+		tBatch := time.Now()
 		for i, tx := range probeTxs {
-			t0 := time.Now()
 			if _, err := dn.SubmitSignedTx(tx); err != nil {
 				t.Fatalf("probe %d: %v", i, err)
 			}
-			durs = append(durs, time.Since(t0))
+			st := dn.Chain.LastSubmitTxStats()
+			if st.VerifySigCalls != 1 {
+				t.Fatalf("probe %d VerifySigCalls=%d want 1", i, st.VerifySigCalls)
+			}
+			totalTouched += st.EvictionTouched
 		}
-		sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
-		return durs[len(durs)/2]
+		elapsed := time.Since(tBatch)
+		runtime.ReadMemStats(&m1)
+		if elapsed <= 0 {
+			t.Fatalf("non-positive batched wall-clock timing at P=%d: %v", P, elapsed)
+		}
+		allocBytes := uint64(0)
+		if m1.TotalAlloc > m0.TotalAlloc {
+			allocBytes = m1.TotalAlloc - m0.TotalAlloc
+		}
+		return res{
+			wallPerOp:    elapsed / probes,
+			allocPerOp:   allocBytes / probes,
+			touchedPerOp: totalTouched / probes,
+		}
 	}
 	small := measure(64)
 	large := measure(4096)
-	t.Logf("AUDIT-R10C distinct-sender eviction: submit@64=%v submit@4096=%v ratio=%.2fx", small, large, float64(large)/float64(small))
-	if float64(large)/float64(small) > 1.5 {
-		t.Errorf("submit under n.mu is not O(1) with distinct senders: ratio %.2fx", float64(large)/float64(small))
+	if small.allocPerOp == 0 || small.touchedPerOp == 0 {
+		t.Fatalf("degenerate deterministic baseline counters: alloc=%d touched=%d", small.allocPerOp, small.touchedPerOp)
+	}
+	allocRatio := float64(large.allocPerOp) / float64(small.allocPerOp)
+	touchedRatio := float64(large.touchedPerOp) / float64(small.touchedPerOp)
+	wallRatio := float64(large.wallPerOp) / float64(small.wallPerOp)
+	t.Logf("AUDIT-R10C distinct-sender eviction: P=64 (alloc=%dB touched=%d wall=%v) | P=4096 (alloc=%dB touched=%d wall=%v) | allocRatio=%.2fx touchedRatio=%.2fx wallRatio=%.2fx (log-only)",
+		small.allocPerOp, small.touchedPerOp, small.wallPerOp,
+		large.allocPerOp, large.touchedPerOp, large.wallPerOp,
+		allocRatio, touchedRatio, wallRatio)
+	if allocRatio > 1.5 {
+		t.Errorf("submit alloc bytes grew past 1.5x (P=64->4096): ratio %.2fx (%dB vs %dB)", allocRatio, large.allocPerOp, small.allocPerOp)
+	}
+	// log2(4096)/log2(64) = 12/6 = 2.0x; linear scan would be 64x.
+	if touchedRatio > 2.5 {
+		t.Errorf("pending eviction heap work not O(log N) (P=64->4096): touched ratio %.2fx (%d vs %d)", touchedRatio, large.touchedPerOp, small.touchedPerOp)
 	}
 }
 
 // Queued-pool attacker: queued pool full (Q entries, 16 per sender, nonce gap),
-// a higher-fee queued probe forces findLowestFeePerByteQueued (sorts every sender's queue).
+// a higher-fee queued probe forces findLowestFeePerByteQueued.
+// Per Round-11 Discipline #2: gates strictly on deterministic work/alloc ratios
+// and logs batched wall-clock ratios (with <= 0 => Fatal guard).
 func TestAuditR10CQueuedEvictionLockHold(t *testing.T) {
 	carol := clientMustDemoKey(t, "Carol").Address
 	const probes = 15
-	measure := func(senders int) time.Duration {
+	type res struct {
+		wallPerOp    time.Duration
+		allocPerOp   uint64
+		touchedPerOp uint64
+	}
+	measure := func(senders int) res {
 		fill := auditR10CKeys(t, fmt.Sprintf("r10c-qfill-%d", senders), senders)
 		probeKPs := auditR10CKeys(t, fmt.Sprintf("r10c-qprobe-%d", senders), probes)
 		dn := auditR10CNode(t, append(append([]*ncrypto.KeyPair{}, fill...), probeKPs...), carol)
@@ -166,22 +210,53 @@ func TestAuditR10CQueuedEvictionLockHold(t *testing.T) {
 		}
 		probeTxs := auditR10CSign(t, probeKPs, carol, DefaultBaseFee*3, func(int) uint64 { return 2 })
 		runtime.GC()
-		durs := make([]time.Duration, 0, probes)
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		var totalTouched uint64
+		tBatch := time.Now()
 		for i, tx := range probeTxs {
-			t0 := time.Now()
 			if _, err := dn.SubmitSignedTx(tx); err != nil {
 				t.Fatalf("qprobe %d: %v", i, err)
 			}
-			durs = append(durs, time.Since(t0))
+			st := dn.Chain.LastSubmitTxStats()
+			if st.VerifySigCalls != 1 {
+				t.Fatalf("qprobe %d VerifySigCalls=%d want 1", i, st.VerifySigCalls)
+			}
+			totalTouched += st.EvictionTouched
 		}
-		sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
-		return durs[len(durs)/2]
+		elapsed := time.Since(tBatch)
+		runtime.ReadMemStats(&m1)
+		if elapsed <= 0 {
+			t.Fatalf("non-positive batched wall-clock timing at Q=%d: %v", senders*16, elapsed)
+		}
+		allocBytes := uint64(0)
+		if m1.TotalAlloc > m0.TotalAlloc {
+			allocBytes = m1.TotalAlloc - m0.TotalAlloc
+		}
+		return res{
+			wallPerOp:    elapsed / probes,
+			allocPerOp:   allocBytes / probes,
+			touchedPerOp: totalTouched / probes,
+		}
 	}
 	small := measure(1)
 	large := measure(64)
-	t.Logf("AUDIT-R10C queued eviction: submit@Q=16=%v submit@Q=1024=%v ratio=%.2fx", small, large, float64(large)/float64(small))
-	if float64(large)/float64(small) > 1.5 {
-		t.Errorf("queued submit under n.mu is not O(1): ratio %.2fx", float64(large)/float64(small))
+	if small.allocPerOp == 0 || small.touchedPerOp == 0 {
+		t.Fatalf("degenerate deterministic baseline counters: alloc=%d touched=%d", small.allocPerOp, small.touchedPerOp)
+	}
+	allocRatio := float64(large.allocPerOp) / float64(small.allocPerOp)
+	touchedRatio := float64(large.touchedPerOp) / float64(small.touchedPerOp)
+	wallRatio := float64(large.wallPerOp) / float64(small.wallPerOp)
+	t.Logf("AUDIT-R10C queued eviction: Q=16 (alloc=%dB touched=%d wall=%v) | Q=1024 (alloc=%dB touched=%d wall=%v) | allocRatio=%.2fx touchedRatio=%.2fx wallRatio=%.2fx (log-only)",
+		small.allocPerOp, small.touchedPerOp, small.wallPerOp,
+		large.allocPerOp, large.touchedPerOp, large.wallPerOp,
+		allocRatio, touchedRatio, wallRatio)
+	if allocRatio > 1.5 {
+		t.Errorf("queued submit alloc bytes grew past 1.5x (Q=16->1024): ratio %.2fx (%dB vs %dB)", allocRatio, large.allocPerOp, small.allocPerOp)
+	}
+	// log2(1024)/log2(16) = 10/4 = 2.5x; linear scan would be 64x.
+	if touchedRatio > 3.0 {
+		t.Errorf("queued eviction heap work not O(log N) (Q=16->1024): touched ratio %.2fx (%d vs %d)", touchedRatio, large.touchedPerOp, small.touchedPerOp)
 	}
 }
 
