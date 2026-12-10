@@ -20,11 +20,13 @@ import (
 
 func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 	dir := t.TempDir()
+	comm, _, _ := testZeroPremineCommittee(t, "onboarding-val")
 
-	// 1. P0-1 & P1-1: Boot a zero-premine testnet node with DataDir.
+	// 1. P0-1 & P1-1: Boot a zero-premine testnet node with DataDir & genesis committee.
 	n1, err := NewDevnetNodeWithConfig(Config{
-		Network: NetworkTestnet,
-		DataDir: dir,
+		Network:          NetworkTestnet,
+		DataDir:          dir,
+		GenesisCommittee: comm,
 	})
 	if err != nil {
 		t.Fatalf("NewDevnetNodeWithConfig(testnet): %v", err)
@@ -224,8 +226,9 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 
 	// 5. P1-1 persistence across restart: reloading the same DataDir restores the exact same identity.
 	n2, err := NewDevnetNodeWithConfig(Config{
-		Network: NetworkTestnet,
-		DataDir: dir,
+		Network:          NetworkTestnet,
+		DataDir:          dir,
+		GenesisCommittee: comm,
 	})
 	if err != nil {
 		t.Fatalf("reload NewDevnetNodeWithConfig: %v", err)

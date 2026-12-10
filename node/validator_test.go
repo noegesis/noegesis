@@ -140,7 +140,8 @@ func TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL(t *testing.T
 	}
 	// Embed the genesis committee directly into genesis.json (SPEC-003 §3.8)
 	// so GenesisHash cryptographically commits every validator's pubkey & weight.
-	gSpec, err := BuildFairLaunchGenesisWithCommittee(NetworkTestnet, "auto-bft-cluster-test", 1770000000, pubEntries)
+	const bftTestAnchor = "btc:950000:00000000000000000002a7c4c1e48d76c5a37902165a270156b7a8d72728a054 | auto-bft-cluster-test"
+	gSpec, err := BuildFairLaunchGenesisWithCommittee(NetworkTestnet, bftTestAnchor, pubEntries)
 	if err != nil {
 		t.Fatalf("BuildFairLaunchGenesisWithCommittee: %v", err)
 	}
@@ -293,9 +294,10 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 	}
 
 	// Probe GenesisHash to identify the EXACT Round-0 primary leader for Height #1
+	const vcFailoverAnchor = "btc:950001:00000000000000000002a7c4c1e48d76c5a37902165a270156b7a8d72728a055 | vc-auto-failover-test"
 	probe, err := NewDevnetNodeWithConfig(Config{
 		Network:                NetworkTestnet,
-		GenesisAnchor:          "vc-auto-failover-test",
+		GenesisAnchor:          vcFailoverAnchor,
 		BFTCommitteeSeeds:      seeds,
 		AllowInsecureDemoSeeds: true,
 	})
@@ -324,7 +326,7 @@ func TestAutonomousFourNodeBFTViewChangeFailoverWhenPrimaryLeaderCrashes(t *test
 		}
 		nd, err := NewDevnetNodeWithConfig(Config{
 			Network:                NetworkTestnet,
-			GenesisAnchor:          "vc-auto-failover-test",
+			GenesisAnchor:          vcFailoverAnchor,
 			NodeID:                 s,
 			DataDir:                filepath.Join(t.TempDir(), s),
 			P2PAddr:                "127.0.0.1:0",

@@ -131,9 +131,8 @@ func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("genesis", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	network := fs.String("network", node.NetworkTestnet, "Zero-premine network: testnet or mainnet")
-	anchor := fs.String("anchor", "", "Public external anchor proving zero pre-mining (e.g. latest Bitcoin block hash + headline)")
-	committeeFile := fs.String("committee", "", "Optional public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
-	ts := fs.Int64("unix", time.Now().Unix(), "Agreed launch Unix timestamp")
+	anchor := fs.String("anchor", "", "Required public external anchor proving zero pre-mining: \"btc:<height>:<64-lowercase-hex-blockhash> | <headline>\"")
+	committeeFile := fs.String("committee", "", "Required public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
 	outPath := fs.String("out", "", "Optional file path to write genesis.json (prints to stdout if empty)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -141,19 +140,20 @@ func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	var committee []node.ValidatorPubEntry
-	if *committeeFile != "" {
-		entries, err := node.LoadBFTCommitteeEntries(*committeeFile)
-		if err != nil {
-			fmt.Fprintf(stderr, "genesis ceremony committee error: %v\n", err)
-			return 2
-		}
-		committee = entries
+	if strings.TrimSpace(*committeeFile) == "" {
+		fmt.Fprintf(stderr, "genesis ceremony error: %v\n", node.ErrGenesisRequiresCommittee)
+		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<height>:<64hex> | <public headline>\" -committee bft-committee.json [-out genesis.json]")
+		return 2
 	}
-	spec, err := node.BuildFairLaunchGenesisWithCommittee(*network, *anchor, *ts, committee)
+	committee, err := node.LoadBFTCommitteeEntries(*committeeFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "genesis ceremony committee error: %v\n", err)
+		return 2
+	}
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(*network, *anchor, committee)
 	if err != nil {
 		fmt.Fprintf(stderr, "genesis ceremony error: %v\n", err)
-		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-committee bft-committee.json] [-out genesis.json]")
+		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<height>:<64hex> | <public headline>\" -committee bft-committee.json [-out genesis.json]")
 		return 2
 	}
 	raw, _ := json.MarshalIndent(spec, "", "  ")
@@ -166,9 +166,7 @@ func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Fair-Launch Genesis written -> %s\n", *outPath)
 		fmt.Fprintf(stdout, "  Network     : %s (%s) | TotalGenesis = 0 NOE\n", spec.Network, spec.NetworkID)
 		fmt.Fprintf(stdout, "  Anchor      : %s\n", spec.ExternalAnchor)
-		if len(spec.GenesisCommittee) > 0 {
-			fmt.Fprintf(stdout, "  Committee   : %d validators | hash=%s\n", len(spec.GenesisCommittee), spec.GenesisCommitteeHash)
-		}
+		fmt.Fprintf(stdout, "  Committee   : %d validators | hash=%s\n", len(spec.GenesisCommittee), spec.GenesisCommitteeHash)
 		fmt.Fprintf(stdout, "  GenesisHash : %s\n", spec.GenesisHash)
 		fmt.Fprintf(stdout, "  CorpusRoot  : %s\n", spec.CorpusRoot)
 		return 0

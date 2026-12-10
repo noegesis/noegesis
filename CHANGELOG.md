@@ -76,6 +76,27 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Fair-launch genesis security hardening (mandatory committee, full-field `genesis.json` check, structured anchor)** *(genesis review, pending architect acceptance)*:
+  - **Mandatory BFT committee on ZeroPremine networks (`P1 #1`)**:
+    Removed committee-less `BuildFairLaunchGenesis`; `BuildFairLaunchGenesisWithCommittee`,
+    `VerifyGenesisFile`, `noegesis-node genesis -committee`, and `NewDevnetNodeWithConfig`
+    now strictly require a non-empty `genesis_committee` on `testnet` and `mainnet`
+    (`ErrGenesisRequiresCommittee`) and discard the deterministic Block #0 anchor key
+    (`node.Proposer = nil`) after Block #0 so publicly derivable keys can never produce
+    Block #1+ via `ApplyBlock` or P2P `MsgBlock` (single-proposer mode is restricted
+    strictly to `-network devnet`). Updated `scripts/ci/e2e_quickstart.sh` to verify
+    rejection of committee-less genesis and boot testnet with a committee-bound `genesis.json`.
+  - **Full-field `genesis.json` verification & removal of decorative `genesis_unix`/`-unix` (`P2 #2–#3`)**:
+    `LoadGenesisFile` now enforces `DisallowUnknownFields()` and rejects trailing JSON
+    tokens; `VerifyGenesisFile` verifies every field (`spec_version`, `free_slots_per_epoch`,
+    `epoch_duration_blocks`, canonical `genesis_committee`, etc.) against recomputation;
+    removed unconstrained `genesis_unix` from `GenesisFileSpec` and `-unix` from
+    `noegesis-node genesis`.
+  - **Offline structured `ExternalAnchor` format validation & trust-model docs (`P2 #4–#5`)**:
+    Added offline `ValidateExternalAnchor` requiring `btc:<height>:<64-lowercase-hex-blockhash> | <headline>`
+    (zero network I/O); documented mandatory committee rule and genesis trust model
+    (Block #1 proposer & 0-NOE staking bootstrap) in `docs/PUBLIC-TESTNET.md`,
+    `spec/SPEC-003-P2MR-AND-NETWORK.md §3.8`, and `docs/GLOSSARY.md`.
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

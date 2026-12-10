@@ -20,13 +20,14 @@ import (
 )
 
 func TestZeroPremineTestnetAndMainnet(t *testing.T) {
-	tn, err := NewDevnetNodeWithConfig(Config{Network: NetworkTestnet})
+	comm, _, _ := testZeroPremineCommittee(t, "zp-tm")
+	tn, err := NewDevnetNodeWithConfig(Config{Network: NetworkTestnet, GenesisCommittee: comm})
 	if err != nil {
 		t.Fatalf("init testnet: %v", err)
 	}
 	defer tn.Close()
 
-	mn, err := NewDevnetNodeWithConfig(Config{Network: NetworkMainnet})
+	mn, err := NewDevnetNodeWithConfig(Config{Network: NetworkMainnet, GenesisCommittee: comm})
 	if err != nil {
 		t.Fatalf("init mainnet: %v", err)
 	}
@@ -110,14 +111,16 @@ func TestCWDIndependentReplayWithRealityCorpusSnapshot(t *testing.T) {
 }
 
 func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
+	comm, _, _ := testZeroPremineCommittee(t, "upgrade-advisory")
 	nextProto := p2p.CurrentProtocolVersion + 1
 	seed, err := NewDevnetNodeWithConfig(Config{
-		Network:         NetworkTestnet,
-		NodeID:          "testnet-next-seed",
-		P2PAddr:         "127.0.0.1:0",
-		ProtocolVersion: nextProto,
-		MinPeerVersion:  p2p.DefaultMinPeerVersion,
-		ClientVersion:   "noegesis-node/0.9.9",
+		Network:          NetworkTestnet,
+		GenesisCommittee: comm,
+		NodeID:           "testnet-next-seed",
+		P2PAddr:          "127.0.0.1:0",
+		ProtocolVersion:  nextProto,
+		MinPeerVersion:   p2p.DefaultMinPeerVersion,
+		ClientVersion:    "noegesis-node/0.9.9",
 	})
 	if err != nil {
 		t.Fatalf("init seed: %v", err)
@@ -125,13 +128,14 @@ func TestStatusExposesNetworkAndUpgradeAdvisory(t *testing.T) {
 	defer seed.Close()
 
 	follower, err := NewDevnetNodeWithConfig(Config{
-		Network:         NetworkTestnet,
-		NodeID:          "testnet-cur-node",
-		P2PAddr:         "127.0.0.1:0",
-		Peers:           []string{seed.P2PAddr()},
-		ProtocolVersion: p2p.CurrentProtocolVersion,
-		MinPeerVersion:  p2p.DefaultMinPeerVersion,
-		ClientVersion:   "noegesis-node/0.9.1",
+		Network:          NetworkTestnet,
+		GenesisCommittee: comm,
+		NodeID:           "testnet-cur-node",
+		P2PAddr:          "127.0.0.1:0",
+		Peers:            []string{seed.P2PAddr()},
+		ProtocolVersion:  p2p.CurrentProtocolVersion,
+		MinPeerVersion:   p2p.DefaultMinPeerVersion,
+		ClientVersion:    "noegesis-node/0.9.1",
 	})
 	if err != nil {
 		t.Fatalf("init follower: %v", err)
@@ -185,12 +189,16 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	feedGH := mkFeed("github")
 	defer feedGH.Close()
 
-	// 1. Launch two zero-premine testnet nodes connected over real TCP P2P
+	// 1. Launch two zero-premine testnet nodes connected over real TCP P2P with a real BFT committee.
+	comm, valKeyPath, _ := testZeroPremineCommittee(t, "zp-e2e-val")
 	nodeA, err := NewDevnetNodeWithConfig(Config{
-		Network: NetworkTestnet,
-		NodeID:  "testnet-genesis-a",
-		DataDir: dataDir,
-		P2PAddr: "127.0.0.1:0",
+		Network:                NetworkTestnet,
+		NodeID:                 "testnet-genesis-a",
+		DataDir:                dataDir,
+		P2PAddr:                "127.0.0.1:0",
+		GenesisCommittee:       comm,
+		ValidatorKeyFile:       valKeyPath,
+		InitValidatorSignState: true,
 		RealityFeeds: map[string]string{
 			"arxiv":  feedArxiv.URL,
 			"github": feedGH.URL,
@@ -203,10 +211,11 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	nodeA.BaseTime = 1770000000
 
 	nodeB, err := NewDevnetNodeWithConfig(Config{
-		Network: NetworkTestnet,
-		NodeID:  "testnet-peer-b",
-		P2PAddr: "127.0.0.1:0",
-		Peers:   []string{nodeA.P2PAddr()},
+		Network:          NetworkTestnet,
+		NodeID:           "testnet-peer-b",
+		P2PAddr:          "127.0.0.1:0",
+		GenesisCommittee: comm,
+		Peers:            []string{nodeA.P2PAddr()},
 	})
 	if err != nil {
 		t.Fatalf("init nodeB: %v", err)
@@ -413,8 +422,9 @@ func TestZeroPremineTestnetEndToEndFirstNOEMintAndAutoRetire(t *testing.T) {
 	wantTip := aTip
 	nodeA.Close()
 	nodeAReplay, err := NewDevnetNodeWithConfig(Config{
-		Network: NetworkTestnet,
-		DataDir: dataDir,
+		Network:          NetworkTestnet,
+		DataDir:          dataDir,
+		GenesisCommittee: comm,
 	})
 	if err != nil {
 		t.Fatalf("cold WAL replay failed: %v", err)

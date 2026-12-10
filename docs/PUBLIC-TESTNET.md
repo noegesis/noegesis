@@ -59,15 +59,21 @@ A credible zero-premine launch requires a public pre-commitment **before** the e
    - Target future **Bitcoin mainnet block height** `H_btc` (chosen at least `1,008` blocks / ~1 week in the future so its hash is unknowable at announcement time),
    - Public list of initial bootstrap validator public keys (`bft-committee.json`) and operator identities (`SPEC-005 §5`),
    - Public seed endpoints and exact genesis deadline.
-2. **Structured External Anchor**: Once Bitcoin block `H_btc` is mined and confirmed, every operator independently constructs the identical anchor string:
+2. **Structured External Anchor (Offline Format-Validated)**: Once Bitcoin block `H_btc` is mined and confirmed, every operator independently constructs the identical canonical anchor string (validated offline by `ValidateExternalAnchor` with zero network I/O; free-form text goes strictly after ` | `):
    ```text
-   btc:<height>:<64-hex-blockhash> | <ISO8601-UTC-date> | <exact-agreed-headline>
+   btc:<height>:<64-lowercase-hex-blockhash> | <headline>
    ```
-3. **Deterministic Genesis Generation**:
+   Example:
+   ```text
+   btc:950000:0000000000000000000123456789abcdef0123456789abcdef0123456789abcd | 2026-12-15T00:00:00Z | Noegesis Phase D Fair Launch
+   ```
+3. **Deterministic Genesis Generation (Mandatory `-committee`)**:
+   > **Security Requirement**: A committee-less genesis is **forbidden on all public networks (`testnet` and `mainnet`)** and is unconditionally rejected by `noegesis-node genesis`, `verify-genesis`, and node startup (`ErrGenesisRequiresCommittee`). Committee-less single-proposer mode is restricted strictly to local `-network devnet`. `genesis.json` carries no unconstrained wall-clock `genesis_unix` field; launch timing is proven independently by the Bitcoin block timestamp referenced in `external_anchor`.
    ```bash
    ./noegesis-node genesis \
      -network testnet \
-     -anchor "btc:950000:000000000000000000012345... | 2026-12-15T00:00:00Z | Noegesis Phase D Fair Launch" \
+     -anchor "btc:950000:0000000000000000000123456789abcdef0123456789abcdef0123456789abcd | 2026-12-15T00:00:00Z | Noegesis Phase D Fair Launch" \
+     -committee ./bft-committee.json \
      -out genesis.json
 
    ./noegesis-node verify-genesis -file genesis.json
@@ -75,7 +81,7 @@ A credible zero-premine launch requires a public pre-commitment **before** the e
 
 ### 2.2 What `verify-genesis` Does — and Does NOT — Verify
 
-> **Important Security Caveat**: `noegesis-node verify-genesis` performs **zero network I/O**. It verifies **only internal file consistency**—namely that `genesis.json`'s `genesis_hash` matches `(network, external_anchor, corpus_root)` and `TotalGenesis == 0`. **A fabricated Bitcoin block hash will still print `GENESIS VERIFIED (file integrity only)`!**
+> **Important Security Caveat**: `noegesis-node verify-genesis` performs **zero network I/O**. It verifies **strict internal file integrity**—rejecting unknown JSON fields (`DisallowUnknownFields`), verifying every declared field (`spec_version`, `network`, `network_id`, `external_anchor` syntax, `free_slots_per_epoch`, `epoch_duration_blocks`, `policy_hash`, `genesis_committee`, `genesis_committee_hash`, `corpus_root`, `baseline_*`, `genesis_hash`), and enforcing `zero_premine == true` plus a non-empty `genesis_committee`. **A syntactically valid fabricated Bitcoin block hash will still print `GENESIS VERIFIED (file integrity only)`!**
 
 Before trusting any network's fair-launch claim, operators MUST independently check the external anchor against an untrusted-free Bitcoin source (your own `bitcoin-cli` or multiple independent block explorers):
 
@@ -95,16 +101,18 @@ On `main` (`v0.9.1+`), every running node exposes both `genesis_hash` and `genes
 
 ## 3. Running a Self-Hosted Testnet Cluster & Why Plain Nodes Do Not Produce Blocks
 
-### 3.1 Why Two Connected Plain `testnet` Nodes Stay at `height = 0`
+### 3.1 Why Plain Full Nodes Stay at `height = 0` & Mandatory Committee Security Rule
 
-If you launch two plain `-network testnet` nodes with the same `genesis.json` and connect them via `-peers`, they will establish a P2P mesh (`peer_count = 1`), **but block height will remain `0` (`stage = 1.COMMIT`) by design**.
+> **Mandatory Committee Rule**: A genesis without `genesis_committee` **cannot be used for any public network (`testnet` or `mainnet`)** and is rejected at generation, verification, and node startup. Every `testnet`/`mainnet` block at `Height >= 1` MUST be proposed by the scheduled member of the genesis BFT committee `V_0` (via CometBFT `ProposerPriority`) and backed by a `>2/3` ML-DSA-65 Quorum Certificate (`QC`).
+
+If you launch two plain `-network testnet` follower nodes with the same committee-bound `genesis.json` (and neither runs `-validator-key` from that committee), they will establish a P2P mesh (`peer_count = 1`), **and block height will remain `0` (`stage = 1.COMMIT`) — and any forged block signed by a non-committee key is rejected by both `ApplyBlock` and P2P `MsgBlock`**.
 
 On zero-premine `testnet` and `mainnet`:
 - **Plain full nodes (Neurons)** sync blocks, verify `SPEC-001/002` evaluations, and gossip transactions, **but never produce blocks**.
 - **Blocks are produced only by the BFT validator committee (Cortex nodes)** running with:
   - A local CSPRNG `0600` validator keyfile (`-validator-key <wallet.json>`),
-  - A shared `genesis.json` embedding the public-key-only genesis committee (`noegesis-node genesis -committee bft-committee.json -out genesis.json` — committed into `GenesisHash` per `SPEC-003 §3.8` so nodes with mismatched committees disconnect immediately at `MsgHello`; standalone `-bft-committee` is restricted to `devnet`),
-  - An autonomous proposer ticker (`-bft-interval 10s`), and optionally `-dynamic-bft` so any account staking `>= 100 NOE` via `noegesis-wallet stake` joins the rotating committee permissionlessly.
+  - A shared `genesis.json` embedding the mandatory public-key-only genesis committee (`noegesis-node genesis -committee bft-committee.json -out genesis.json` — committed into `GenesisHash` per `SPEC-003 §3.8` so nodes with mismatched committees disconnect immediately at `MsgHello`; standalone `-bft-committee` is restricted to `devnet`),
+  - An autonomous proposer ticker (`-bft-interval 10s`), and optionally `-dynamic-bft` so any miner who earns `NOE` from `0 NOE` via free-entry slots (`TxBootstrapCommit`) and stakes `>= 100 NOE` via `noegesis-wallet stake` joins the rotating committee permissionlessly after `H + 2` delay.
 
 For a quick local 3-validator BFT cluster on one machine (uses `-allow-insecure-demo-seeds` — **local demo only, never for public networks**):
 

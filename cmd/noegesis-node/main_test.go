@@ -104,7 +104,19 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 		t.Fatalf("expected SECURITY WARNING when passing -validator-seed, got: %s", errBuf.String())
 	}
 
-	// 3. genesis + verify-genesis end-to-end with embedded committee
+	// 3. genesis rejects missing -committee, then succeeds with embedded committee + canonical anchor
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{
+		"genesis",
+		"-network", "testnet",
+		"-anchor", "btc:950000:0000000000000000000000000000000000000000000000000000000000000001 | test-headline",
+		"-out", filepath.Join(dir, "genesis-nocomm.json"),
+	}, strings.NewReader(""), &out, &errBuf)
+	if code == 0 {
+		t.Fatalf("expected committee-less genesis to fail, got code=0")
+	}
+
 	committeePath := filepath.Join(dir, "bft-committee.json")
 	commRaw, _ := json.Marshal([]any{pubEntry})
 	if err := os.WriteFile(committeePath, commRaw, 0o644); err != nil {
@@ -116,9 +128,8 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 	code = runCLI([]string{
 		"genesis",
 		"-network", "testnet",
-		"-anchor", "btc:0000000000000000000000000000000000000000000000000000000000000001 | test-headline",
+		"-anchor", "btc:950000:0000000000000000000000000000000000000000000000000000000000000001 | test-headline",
 		"-committee", committeePath,
-		"-unix", "1770000000",
 		"-out", genesisPath,
 	}, strings.NewReader(""), &out, &errBuf)
 	if code != 0 {

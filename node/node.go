@@ -321,6 +321,20 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		bootstrapVS = vs
 	}
 
+	if cfg.GenesisAnchor != "" {
+		if err := ValidateExternalAnchor(cfg.GenesisAnchor); err != nil {
+			return nil, err
+		}
+	}
+
+	// Security P1 #1 (genesis review): ZeroPremine public networks (testnet/mainnet)
+	// MUST NEVER boot into committee-less single-proposer mode (where Block #0's
+	// publicly derivable anchor proposer would be accepted for Block #1+ by ledger).
+	// Single-proposer mode is strictly restricted to -network devnet.
+	if netSpec.ZeroPremine && bootstrapVS == nil {
+		return nil, ErrGenesisRequiresCommittee
+	}
+
 	var proposer *ncrypto.KeyPair
 	if cfg.GenesisAnchor != "" {
 		proposer, err = deriveFairLaunchProposer(netSpec.NetworkID, cfg.GenesisAnchor)
@@ -329,6 +343,13 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	// On ZeroPremine networks (testnet/mainnet), never retain the deterministic
+	// Block #0 anchor key on the running node; all blocks >= 1 MUST be produced
+	// and verified strictly under BFT consensus (n.ValidatorKey + bootstrapVS).
+	nodeProposer := proposer
+	if netSpec.ZeroPremine {
+		nodeProposer = nil
 	}
 
 	var names []string
@@ -391,7 +412,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		Network:       netSpec,
 		GenesisAnchor: cfg.GenesisAnchor,
 		CorpusRoot:    CorpusHash(realityCorpus),
-		Proposer:      proposer,
+		Proposer:      nodeProposer,
 		AccountAddrs:  accountAddrs,
 		AccOrder:      names,
 		TrainCorpus:   trainCorpus,
@@ -934,6 +955,8 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		var err error
 		if n.Chain.Validators() != nil {
 			blk, err = n.produceBFTBlockLocked(ts, examPayload)
+		} else if n.Proposer == nil {
+			err = ErrGenesisRequiresCommittee
 		} else {
 			blk, err = n.Chain.ProduceBlockWithExam(n.Proposer, ts, examPayload)
 		}

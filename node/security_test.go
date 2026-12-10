@@ -34,10 +34,12 @@ import (
 //  5. Explicit CORS allowlist echoes ONLY the configured origin (never `*`).
 //  6. Legitimate loopback client-signed TxBootstrapCommit via POST /api/tx/submit succeeds.
 func TestP0SecurityCrossOriginCSRFAndCustodialSigningBlocked(t *testing.T) {
+	comm, _, _ := testZeroPremineCommittee(t, "csrf-test")
 	tn, err := NewDevnetNodeWithConfig(Config{
-		Network:       NetworkTestnet,
-		GenesisAnchor: "noegesis-security-test",
-		DataDir:       t.TempDir(),
+		Network:          NetworkTestnet,
+		GenesisAnchor:    "btc:950003:00000000000000000002a7c4c1e48d76c5a37902165a270156b7a8d72728a057 | noegesis-security-test",
+		GenesisCommittee: comm,
+		DataDir:          t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("init testnet: %v", err)
@@ -140,8 +142,9 @@ func TestP0SecurityCrossOriginCSRFAndCustodialSigningBlocked(t *testing.T) {
 
 	// 7. Explicit CORS allowlist: allows only exact listed origin, ignores wildcard '*'.
 	tnCORS, err := NewDevnetNodeWithConfig(Config{
-		Network:     NetworkTestnet,
-		CORSOrigins: []string{"*", "https://trusted.example"},
+		Network:          NetworkTestnet,
+		GenesisCommittee: comm,
+		CORSOrigins:      []string{"*", "https://trusted.example"},
 	})
 	if err != nil {
 		t.Fatalf("init cors testnet: %v", err)
@@ -272,9 +275,17 @@ func TestP0MainnetUnconditionallyForbidsDemoSeedsAndSeparatesIdentity(t *testing
 //  2. Out-of-window TxBootstrapCommit after H_commit is rejected immediately with reason in GET /api/tx?id=...
 //  3. A stale mempool tx crossing H_commit is evicted during ApplyBlock (zero zombie mempool txs).
 func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
+	comm, valKeyPath, _ := testZeroPremineCommittee(t, "mempool-window-val")
 	tn, err := NewDevnetNodeWithConfig(Config{
-		Network: NetworkTestnet,
-		DataDir: t.TempDir(),
+		Network:                NetworkTestnet,
+		DataDir:                t.TempDir(),
+		GenesisCommittee:       comm,
+		ValidatorKeyFile:       valKeyPath,
+		InitValidatorSignState: true,
+		RealityFeeds: map[string]string{
+			"arxiv":  "https://export.arxiv.org/api/query",
+			"github": "https://github.com/noegesis/noegesis/commits.atom",
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -371,7 +382,7 @@ func TestP0MempoolWindowRejectionExpiryEvictionAndTxStatusAPI(t *testing.T) {
 	}
 
 	// 3. Adversarial ApplyBlock mempool eviction: simulate a stale commit already in mempool crossing H_commit
-	follower, err := NewDevnetNodeWithConfig(Config{Network: NetworkTestnet, DataDir: t.TempDir()})
+	follower, err := NewDevnetNodeWithConfig(Config{Network: NetworkTestnet, DataDir: t.TempDir(), GenesisCommittee: comm})
 	if err != nil {
 		t.Fatal(err)
 	}
