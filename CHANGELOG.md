@@ -255,6 +255,9 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:
+  Eliminated a data race between `StartBFTLoop` initializing default BFT round timeouts and concurrent timer/gossip readers (`TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL`).
+
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and
