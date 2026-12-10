@@ -265,6 +265,9 @@ func TestR8_P0_3_TxLookupLimitHeightPruning(t *testing.T) {
 	dn.txStatuses = make(map[ncrypto.Hash]*TxStatusRecord)
 	dn.txStatusRingPos = 0
 	dn.txStatusRingLen = 0
+	dn.recentTxRingPos = 0
+	dn.recentTxRingLen = 0
+	dn.recentTxStatusesDirty = false
 	dn.recentTxStatuses = nil
 	dn.publishMempoolSnapshotLocked()
 	dn.mu.Unlock()
@@ -377,28 +380,30 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 				t.Fatalf("submit warmup %d status=%d", offset+i, resp.StatusCode)
 			}
 		}
-		durs := make([]time.Duration, 0, probeRounds)
-		batchStart := time.Now()
-		for i := probeWarmup; i < probeWarmup+probeRounds; i++ {
-			t0 := time.Now()
-			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(probePayloads[offset+i]))
-			el := time.Since(t0)
-			if err != nil {
-				t.Fatalf("submit probe %d: %v", offset+i, err)
+		// Time 5 sub-batches of 5 probes each and take the median across sub-batches.
+		// Using the exact same sub-batch-median estimator for Stage 1 and Stage 2
+		// avoids Windows 0.5ms clock quantization (where single ~350us calls flip
+		// between 0 and 500us) while remaining immune to single-probe GC pauses.
+		const subBatchSize = 5
+		subBatchCount := probeRounds / subBatchSize
+		batchDurs := make([]time.Duration, 0, subBatchCount)
+		for b := 0; b < subBatchCount; b++ {
+			bStart := time.Now()
+			for j := 0; j < subBatchSize; j++ {
+				idx := offset + probeWarmup + b*subBatchSize + j
+				resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(probePayloads[idx]))
+				if err != nil {
+					t.Fatalf("submit probe %d: %v", idx, err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("submit probe %d status=%d", idx, resp.StatusCode)
+				}
 			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("submit probe %d status=%d", offset+i, resp.StatusCode)
-			}
-			durs = append(durs, el)
+			batchDurs = append(batchDurs, time.Since(bStart)/subBatchSize)
 		}
-		batchMean := time.Since(batchStart) / probeRounds
-		sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
-		if med := durs[len(durs)/2]; med > 0 {
-			return med
-		}
-		// Fallback only on coarse-clock OS (Windows 0.5ms tick) when median quantizes to 0.
-		return batchMean
+		sort.Slice(batchDurs, func(i, j int) bool { return batchDurs[i] < batchDurs[j] })
+		return batchDurs[len(batchDurs)/2]
 	}
 
 	// Stage 1: Fill 64 distinct senders with MaxMempoolSize=64 so every probe
@@ -719,23 +724,34 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			}
 		}
 
+		// Flush setup garbage before timing HTTP submits and take the median across
+		// 6 sub-batches of 32 submits so a single GC mark cycle on a 200k-account
+		// -race heap does not skew the measurement.
+		runtime.GC()
 		seqBefore := dn.committedPublishSeq.Load()
-		tSubBatch := time.Now()
-		for i, payload := range probePayloads {
-			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(payload))
-			if err != nil {
-				t.Fatalf("submit probe %d: %v", i, err)
+		const subBatchSize = 32
+		subBatchCount := totalSubmitProbe / subBatchSize
+		subBatchDurs := make([]time.Duration, 0, subBatchCount)
+		for b := 0; b < subBatchCount; b++ {
+			tSubBatch := time.Now()
+			for j := 0; j < subBatchSize; j++ {
+				i := b*subBatchSize + j
+				resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(probePayloads[i]))
+				if err != nil {
+					t.Fatalf("submit probe %d: %v", i, err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("submit probe %d status=%d", i, resp.StatusCode)
+				}
 			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("submit probe %d status=%d", i, resp.StatusCode)
-			}
+			subBatchDurs = append(subBatchDurs, time.Since(tSubBatch)/subBatchSize)
 		}
-		subBatchElapsed := time.Since(tSubBatch)
 		if dn.committedPublishSeq.Load() != seqBefore {
 			t.Fatalf("POST /api/tx/submit batch unexpectedly republished committed snapshot")
 		}
-		submitAvg := subBatchElapsed / totalSubmitProbe
+		sort.Slice(subBatchDurs, func(i, j int) bool { return subBatchDurs[i] < subBatchDurs[j] })
+		submitAvg := subBatchDurs[len(subBatchDurs)/2]
 
 		// Commit the submitted batch in 1 block so Alice nonce advances to submitWarmup.
 		dn.mu.Lock()
@@ -878,14 +894,17 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 	histLarge := buildAndMeasure(2_000, histCheckBlocks)
 	large := buildAndMeasure(200_000, histBlocks)
 
-	if small.publishMedian <= 0 || small.produceMedian <= 0 || small.submitMedian <= 0 {
+	if small.produceMedian <= 0 || small.submitMedian <= 0 || (small.publishMedian <= 0 && runtime.GOOS != "windows") {
 		t.Fatalf("non-positive baseline timing (timer granularity too coarse): publish=%v produce=%v submit=%v",
 			small.publishMedian, small.produceMedian, small.submitMedian)
 	}
 	histProdRatio := float64(histLarge.produceMedian) / float64(small.produceMedian)
-	histPubRatio := float64(histLarge.publishMedian) / float64(small.publishMedian)
-	pubRatio := float64(large.publishMedian) / float64(small.publishMedian)
 	subRatio := float64(large.submitMedian) / float64(small.submitMedian)
+	var histPubRatio, pubRatio float64
+	if small.publishMedian > 0 {
+		histPubRatio = float64(histLarge.publishMedian) / float64(small.publishMedian)
+		pubRatio = float64(large.publishMedian) / float64(small.publishMedian)
+	}
 
 	t.Logf("Round-10 P0 #4 realistic scale report (real ApplyBlock history, 1x publish/block over 25 distinct blocks):")
 	t.Logf("  [  2k accts, %6d real ApplyBlock txs] publishLock=%v (IQR %v..%v) | produceBlock=%v (IQR %v..%v) | submitHTTP=%v | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
@@ -903,13 +922,25 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		t.Errorf("per-block ProduceBlockWithExam grew with historical tx count: %.2fx > 1.75 (small=%v, histLarge=%v)",
 			histProdRatio, small.produceMedian, histLarge.produceMedian)
 	}
-	if histPubRatio > 1.75 {
-		t.Errorf("per-block publishCommittedSnapshotLocked grew with historical tx count: %.2fx > 1.75 (small=%v, histLarge=%v)",
-			histPubRatio, small.publishMedian, histLarge.publishMedian)
-	}
-	if pubRatio > 2.25 {
-		t.Errorf("per-block publishCommittedSnapshotLocked ratio 200k/2k = %.2fx > 2.25 (2k=%v, 200k=%v)",
-			pubRatio, small.publishMedian, large.publishMedian)
+	if small.publishMedian > 0 {
+		if histPubRatio > 1.75 {
+			t.Errorf("per-block publishCommittedSnapshotLocked grew with historical tx count: %.2fx > 1.75 (small=%v, histLarge=%v)",
+				histPubRatio, small.publishMedian, histLarge.publishMedian)
+		}
+		if pubRatio > 2.25 {
+			t.Errorf("per-block publishCommittedSnapshotLocked ratio 200k/2k = %.2fx > 2.25 (2k=%v, 200k=%v)",
+				pubRatio, small.publishMedian, large.publishMedian)
+		}
+	} else {
+		// Windows 0.5ms coarse clock: all 25 distinct-block publishes at 2k accounts completed
+		// faster than 1 OS tick. Fail immediately if 100k-tx or 200k-account publish exceeds 1ms
+		// (an O(N) regression at 200k accounts takes tens of milliseconds).
+		if histLarge.publishMedian > time.Millisecond {
+			t.Errorf("per-block publishCommittedSnapshotLocked grew past 1ms with historical tx count on coarse-clock OS: %v", histLarge.publishMedian)
+		}
+		if large.publishMedian > time.Millisecond {
+			t.Errorf("per-block publishCommittedSnapshotLocked grew past 1ms at 200k accounts on coarse-clock OS: %v", large.publishMedian)
+		}
 	}
 	if subRatio > 1.75 {
 		t.Errorf("POST /api/tx/submit ratio 200k/2k = %.2fx > 1.75 (2k=%v, 200k=%v)",

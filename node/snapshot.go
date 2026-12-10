@@ -733,55 +733,124 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 	}
 
 	// Bounded recent blocks (max 15 for /api/blocks, max 12 for Synapse Pulse)
-	// using zero-tx-clone BlockSummaryAt so publish lock-hold is O(1) even when
-	// recent blocks contain thousands of ML-DSA-65 transactions (Round-9 P0 #2).
+	// maintained incrementally via zero-tx-clone BlockSummaryAt so each committed
+	// block formats only the newly appended height (O(1) regardless of chain height).
 	cnt := n.Chain.BlockCount()
-	recentBlocks := make([]BlockDTO, 0, 15)
-	recentSynapse := make([]synapseBlockView, 0, 12)
-	if cnt > 0 {
-		start := uint64(0)
-		if cnt > 15 {
-			start = uint64(cnt - 15)
-		}
-		for h := uint64(cnt - 1); ; h-- {
-			if bs, ok := n.Chain.BlockSummaryAt(h); ok {
-				var examRootShort string
-				if !bs.Header.ExamRoot.IsZero() {
-					examRootShort = bs.Header.ExamRoot.Short()
+	if cnt != n.cachedRecentBlockCnt {
+		const maxRecentBlocks = 15
+		const maxRecentSynapse = 12
+		if cnt < n.cachedRecentBlockCnt || cnt-n.cachedRecentBlockCnt > maxRecentBlocks {
+			recentBlocks := make([]BlockDTO, 0, maxRecentBlocks)
+			recentSynapse := make([]synapseBlockView, 0, maxRecentSynapse)
+			if cnt > 0 {
+				start := uint64(0)
+				if cnt > maxRecentBlocks {
+					start = uint64(cnt - maxRecentBlocks)
 				}
-				recentBlocks = append(recentBlocks, BlockDTO{
-					Height:             bs.Header.Height,
-					Hash:               bs.Hash.Short(),
-					PrevHash:           bs.Header.PrevHash.Short(),
-					Epoch:              bs.Header.Epoch,
-					TxCount:            bs.TxCount,
-					TxRoot:             bs.Header.TxRoot.Short(),
-					StateRoot:          bs.Header.StateRoot.Short(),
-					BaselineArchHash:   bs.Header.BaselineArchHash.Short(),
-					BaselineWeightRoot: bs.Header.BaselineWeightRoot.Short(),
-					ExamRoot:           examRootShort,
-				})
-				if len(recentSynapse) < 12 {
-					recentSynapse = append(recentSynapse, synapseBlockView{
-						Height:       bs.Header.Height,
-						Round:        bs.Header.Round,
-						Epoch:        bs.Header.Epoch,
-						Hash:         bs.Hash.Hex(),
-						PrevHash:     bs.Header.PrevHash.Hex(),
-						ExamRoot:     bs.Header.ExamRoot.Hex(),
-						TxCount:      bs.TxCount,
-						QCVotes:      bs.QCVotes,
-						Proposer:     bs.Header.Proposer.Short(),
-						Timestamp:    bs.Header.TimestampUnix,
-						BaselineArch: bs.Header.BaselineArchHash.Hex(),
+				for h := uint64(cnt - 1); ; h-- {
+					if bs, ok := n.Chain.BlockSummaryAt(h); ok {
+						var examRootShort string
+						if !bs.Header.ExamRoot.IsZero() {
+							examRootShort = bs.Header.ExamRoot.Short()
+						}
+						recentBlocks = append(recentBlocks, BlockDTO{
+							Height:             bs.Header.Height,
+							Hash:               bs.Hash.Short(),
+							PrevHash:           bs.Header.PrevHash.Short(),
+							Epoch:              bs.Header.Epoch,
+							TxCount:            bs.TxCount,
+							TxRoot:             bs.Header.TxRoot.Short(),
+							StateRoot:          bs.Header.StateRoot.Short(),
+							BaselineArchHash:   bs.Header.BaselineArchHash.Short(),
+							BaselineWeightRoot: bs.Header.BaselineWeightRoot.Short(),
+							ExamRoot:           examRootShort,
+						})
+						if len(recentSynapse) < maxRecentSynapse {
+							recentSynapse = append(recentSynapse, synapseBlockView{
+								Height:       bs.Header.Height,
+								Round:        bs.Header.Round,
+								Epoch:        bs.Header.Epoch,
+								Hash:         bs.Hash.Hex(),
+								PrevHash:     bs.Header.PrevHash.Hex(),
+								ExamRoot:     bs.Header.ExamRoot.Hex(),
+								TxCount:      bs.TxCount,
+								QCVotes:      bs.QCVotes,
+								Proposer:     bs.Header.Proposer.Short(),
+								Timestamp:    bs.Header.TimestampUnix,
+								BaselineArch: bs.Header.BaselineArchHash.Hex(),
+							})
+						}
+					}
+					if h == start {
+						break
+					}
+				}
+			}
+			n.cachedRecentBlocks = recentBlocks
+			n.cachedRecentSynapse = recentSynapse
+		} else {
+			added := cnt - n.cachedRecentBlockCnt
+			newBlocks := make([]BlockDTO, 0, min(maxRecentBlocks, added+len(n.cachedRecentBlocks)))
+			newSynapse := make([]synapseBlockView, 0, min(maxRecentSynapse, added+len(n.cachedRecentSynapse)))
+			for h := uint64(cnt - 1); h >= uint64(n.cachedRecentBlockCnt); h-- {
+				if bs, ok := n.Chain.BlockSummaryAt(h); ok {
+					var examRootShort string
+					if !bs.Header.ExamRoot.IsZero() {
+						examRootShort = bs.Header.ExamRoot.Short()
+					}
+					newBlocks = append(newBlocks, BlockDTO{
+						Height:             bs.Header.Height,
+						Hash:               bs.Hash.Short(),
+						PrevHash:           bs.Header.PrevHash.Short(),
+						Epoch:              bs.Header.Epoch,
+						TxCount:            bs.TxCount,
+						TxRoot:             bs.Header.TxRoot.Short(),
+						StateRoot:          bs.Header.StateRoot.Short(),
+						BaselineArchHash:   bs.Header.BaselineArchHash.Short(),
+						BaselineWeightRoot: bs.Header.BaselineWeightRoot.Short(),
+						ExamRoot:           examRootShort,
 					})
+					if len(newSynapse) < maxRecentSynapse {
+						newSynapse = append(newSynapse, synapseBlockView{
+							Height:       bs.Header.Height,
+							Round:        bs.Header.Round,
+							Epoch:        bs.Header.Epoch,
+							Hash:         bs.Hash.Hex(),
+							PrevHash:     bs.Header.PrevHash.Hex(),
+							ExamRoot:     bs.Header.ExamRoot.Hex(),
+							TxCount:      bs.TxCount,
+							QCVotes:      bs.QCVotes,
+							Proposer:     bs.Header.Proposer.Short(),
+							Timestamp:    bs.Header.TimestampUnix,
+							BaselineArch: bs.Header.BaselineArchHash.Hex(),
+						})
+					}
+				}
+				if h == 0 {
+					break
 				}
 			}
-			if h == start {
-				break
+			remBlocks := maxRecentBlocks - len(newBlocks)
+			if remBlocks > len(n.cachedRecentBlocks) {
+				remBlocks = len(n.cachedRecentBlocks)
 			}
+			if remBlocks > 0 {
+				newBlocks = append(newBlocks, n.cachedRecentBlocks[:remBlocks]...)
+			}
+			remSynapse := maxRecentSynapse - len(newSynapse)
+			if remSynapse > len(n.cachedRecentSynapse) {
+				remSynapse = len(n.cachedRecentSynapse)
+			}
+			if remSynapse > 0 {
+				newSynapse = append(newSynapse, n.cachedRecentSynapse[:remSynapse]...)
+			}
+			n.cachedRecentBlocks = newBlocks
+			n.cachedRecentSynapse = newSynapse
 		}
+		n.cachedRecentBlockCnt = cnt
 	}
+	recentBlocks := n.cachedRecentBlocks
+	recentSynapse := n.cachedRecentSynapse
 
 	// Validators view
 	activeVS := n.Chain.Validators()
@@ -912,16 +981,19 @@ func (n *DevnetNode) addMempoolPendingLocked(id ncrypto.Hash, sender ncrypto.Add
 	if !n.memTrieInitialized {
 		n.rebuildMempoolTrieFullLocked()
 	}
-	if _, exists := n.memPendingTrie.Get(id); exists {
+	if _, exists := n.memPendingByID[id]; exists {
 		return
 	}
-	n.memPendingTrie = n.memPendingTrie.Set(id, &memPendingEntry{
+	entry := &memPendingEntry{
 		Rec:    rec,
 		Sender: sender,
 		Type:   typ,
-	})
-	cur, _ := n.memPendingBySenderTrie.Get(sender)
-	n.memPendingBySenderTrie = n.memPendingBySenderTrie.Set(sender, cur+1)
+	}
+	n.memPendingByID[id] = entry
+	n.memPendingTrie = n.memPendingTrie.Set(id, entry)
+	nextCnt := n.memPendingSenderCounts[sender] + 1
+	n.memPendingSenderCounts[sender] = nextCnt
+	n.memPendingBySenderTrie = n.memPendingBySenderTrie.Set(sender, nextCnt)
 	if typ == ledger.TxBootstrapCommit {
 		n.memPendingFreeSlots++
 	}
@@ -933,15 +1005,18 @@ func (n *DevnetNode) removeMempoolPendingLocked(id ncrypto.Hash) {
 	if !n.memTrieInitialized {
 		return
 	}
-	entry, ok := n.memPendingTrie.Get(id)
+	entry, ok := n.memPendingByID[id]
 	if !ok || entry == nil {
 		return
 	}
+	delete(n.memPendingByID, id)
 	n.memPendingTrie = n.memPendingTrie.Delete(id)
-	if cur, ok := n.memPendingBySenderTrie.Get(entry.Sender); ok {
+	if cur, ok := n.memPendingSenderCounts[entry.Sender]; ok {
 		if cur <= 1 {
+			delete(n.memPendingSenderCounts, entry.Sender)
 			n.memPendingBySenderTrie = n.memPendingBySenderTrie.Delete(entry.Sender)
 		} else {
+			n.memPendingSenderCounts[entry.Sender] = cur - 1
 			n.memPendingBySenderTrie = n.memPendingBySenderTrie.Set(entry.Sender, cur-1)
 		}
 	}
@@ -1001,6 +1076,7 @@ func (n *DevnetNode) storeMempoolSnapshotLocked() {
 	} else {
 		n.drainMempoolEventsLocked()
 	}
+	n.materializeRecentTxStatusesLocked()
 	n.memSnap.Store(&mempoolSnapshot{
 		MempoolCount:         n.Chain.MempoolCount(),
 		PendingFreeSlots:     n.memPendingFreeSlots,
@@ -1022,6 +1098,7 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 	ep := n.Chain.ActiveEpochNumber()
 	memTxs := n.Chain.MempoolSummary()
 	var pendingBuilder ncrypto.Trie32Builder[*memPendingEntry]
+	pendingByID := make(map[ncrypto.Hash]*memPendingEntry, len(memTxs))
 	senderCounts := make(map[ncrypto.Address]uint64)
 	pendingFree := 0
 	for _, tx := range memTxs {
@@ -1037,11 +1114,13 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 			Status: "pending",
 			Epoch:  ep,
 		}
-		pendingBuilder.Set(tx.ID, &memPendingEntry{
+		entry := &memPendingEntry{
 			Rec:    rec,
 			Sender: tx.Sender,
 			Type:   tx.Type,
-		})
+		}
+		pendingByID[tx.ID] = entry
+		pendingBuilder.Set(tx.ID, entry)
 	}
 	var senderBuilder ncrypto.Trie32Builder[uint64]
 	for addr, cnt := range senderCounts {
@@ -1053,6 +1132,8 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 			statusBuilder.Set(k, v)
 		}
 	}
+	n.memPendingByID = pendingByID
+	n.memPendingSenderCounts = senderCounts
 	n.memPendingTrie = pendingBuilder.Build()
 	n.memPendingBySenderTrie = senderBuilder.Build()
 	n.memPendingFreeSlots = pendingFree

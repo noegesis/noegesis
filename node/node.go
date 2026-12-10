@@ -172,14 +172,20 @@ type DevnetNode struct {
 	provenanceValSets map[uint64]*ledger.ValidatorSet
 
 	// Operational transaction lifecycle tracker for GET /api/tx
-	txStatuses       map[ncrypto.Hash]*TxStatusRecord
-	txStatusRing     [maxTrackedTxStatuses]ncrypto.Hash
-	txStatusRingPos  int
-	txStatusRingLen  int
-	recentTxStatuses []*TxStatusRecord
-	txStatusesTrie   *ncrypto.Trie32[*TxStatusRecord]
+	txStatuses            map[ncrypto.Hash]*TxStatusRecord
+	txStatusRing          [maxTrackedTxStatuses]ncrypto.Hash
+	txStatusRingPos       int
+	txStatusRingLen       int
+	recentTxRing          [maxRecentTxStatuses]*TxStatusRecord
+	recentTxRingPos       int
+	recentTxRingLen       int
+	recentTxStatusesDirty bool
+	recentTxStatuses      []*TxStatusRecord
+	txStatusesTrie        *ncrypto.Trie32[*TxStatusRecord]
 
-	// Incremental O(1) persistent mempool state tries (Round-9 P0 #2)
+	// Incremental O(1) persistent mempool state tries + O(1) writer-side mirrors (Round-9/10 P0 #4)
+	memPendingByID         map[ncrypto.Hash]*memPendingEntry
+	memPendingSenderCounts map[ncrypto.Address]uint64
 	memPendingTrie         *ncrypto.Trie32[*memPendingEntry]
 	memPendingBySenderTrie *ncrypto.Trie32[uint64]
 	memPendingFreeSlots    int
@@ -199,6 +205,9 @@ type DevnetNode struct {
 	cachedGCChunks        int
 	cachedLineage         []BrainGeneration
 	cachedProvenances     []brainProvenanceStatic
+	cachedRecentBlocks    []BlockDTO
+	cachedRecentSynapse   []synapseBlockView
+	cachedRecentBlockCnt  int
 	examVersion           uint64
 	cachedExamVersion     uint64
 	cachedExams           *nodeExamsSnapshot
@@ -1089,7 +1098,10 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 	return memCount, nil
 }
 
-const maxTrackedTxStatuses = 1024
+const (
+	maxTrackedTxStatuses = 1024
+	maxRecentTxStatuses  = 50
+)
 
 func (n *DevnetNode) isTxIncludedLocked(id ncrypto.Hash) bool {
 	if _, ok := n.txIndexTrie.Get(id); ok {
@@ -1128,15 +1140,29 @@ func (n *DevnetNode) recordTxStatusLocked(id ncrypto.Hash, rec *TxStatusRecord) 
 	}
 	n.txStatuses[id] = recPtr
 	n.txStatusesTrie = n.txStatusesTrie.Set(id, recPtr)
-	const maxRecent = 50
-	newLen := len(n.recentTxStatuses)
-	if newLen >= maxRecent {
-		newLen = maxRecent - 1
+	n.recentTxRing[n.recentTxRingPos] = recPtr
+	n.recentTxRingPos = (n.recentTxRingPos + 1) % maxRecentTxStatuses
+	if n.recentTxRingLen < maxRecentTxStatuses {
+		n.recentTxRingLen++
 	}
-	nextRecent := make([]*TxStatusRecord, 1+newLen)
-	nextRecent[0] = recPtr
-	copy(nextRecent[1:], n.recentTxStatuses[:newLen])
-	n.recentTxStatuses = nextRecent
+	n.recentTxStatusesDirty = true
+}
+
+func (n *DevnetNode) materializeRecentTxStatusesLocked() {
+	if !n.recentTxStatusesDirty {
+		return
+	}
+	n.recentTxStatusesDirty = false
+	if n.recentTxRingLen == 0 {
+		n.recentTxStatuses = nil
+		return
+	}
+	out := make([]*TxStatusRecord, n.recentTxRingLen)
+	for i := 0; i < n.recentTxRingLen; i++ {
+		idx := (n.recentTxRingPos - 1 - i + maxRecentTxStatuses) % maxRecentTxStatuses
+		out[i] = n.recentTxRing[idx]
+	}
+	n.recentTxStatuses = out
 }
 
 func (n *DevnetNode) recordBlockTxsLocked(blk *ledger.Block) {
