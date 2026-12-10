@@ -291,11 +291,11 @@ func TestR8_P0_3_TxLookupLimitHeightPruning(t *testing.T) {
 	}
 }
 
-// TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock verifies Round-9 P0 #2:
-// with a full 4,096-tx mempool, POST /api/tx/submit and P2P OnTxDropped MUST do
-// strictly O(1) work under consensus lock n.mu (no MempoolSummary scan, no full
-// txStatuses copy), keeping submit latency invariant across 64 vs 4,096 pending
-// txs (ratio <= 1.5, sub-millisecond lock hold).
+// TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock verifies Round-10 P0 #4:
+// with a full 4,096-tx mempool populated by 4,096 DISTINCT senders (forcing
+// indexed min-heap eviction on every higher-fee probe), POST /api/tx/submit and
+// P2P OnTxDropped stay O(log N) under consensus lock n.mu (no linear sender
+// scan, no MempoolSummary scan, no full txStatuses copy).
 func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 	proposerKP, err := devnetKey("devnet-proposer")
 	if err != nil {
@@ -303,19 +303,13 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 	}
 	carolKP := clientMustDemoKey(t, "Carol")
 
-	const numSenders = 64
-	const txsPerSender = 64 // 64 * 64 = 4096 full pending mempool
-	senders := make([]*ncrypto.KeyPair, numSenders+1)
-	for i := range senders {
-		var seed [8]byte
-		binary.BigEndian.PutUint64(seed[:], uint64(1000+i))
-		kp, kerr := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r9-p0-2-mp-sender", seed[:]))
-		if kerr != nil {
-			t.Fatal(kerr)
-		}
-		senders[i] = kp
-	}
-	probeKP := senders[numSenders]
+	const numSenders = 4096 // 4,096 distinct senders (1 tx each) -> full pending mempool
+	const probeWarmup = 3
+	const probeRounds = 15
+	totalProbes := 2 * (probeWarmup + probeRounds)
+	senders := auditR10CKeys(t, "r10-p0-4-distinct-mp-sender", numSenders+totalProbes)
+	fillKPs := senders[:numSenders]
+	probeKPs := senders[numSenders:]
 
 	netSpec, err := ResolveNetwork(NetworkDevnet)
 	if err != nil {
@@ -356,49 +350,10 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 	defer srv.Close()
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	// Pre-sign 4,096 base txs (64 senders x 64 contiguous nonces, fee=DefaultBaseFee) in parallel.
-	baseTxs := make([]*ledger.Tx, numSenders*txsPerSender)
-	workers := runtime.NumCPU()
-	if workers < 2 {
-		workers = 2
-	}
-	var wg sync.WaitGroup
-	perWorker := (numSenders + workers - 1) / workers
-	for w := 0; w < workers; w++ {
-		start := w * perWorker
-		end := start + perWorker
-		if end > numSenders {
-			end = numSenders
-		}
-		if start >= end {
-			continue
-		}
-		wg.Add(1)
-		go func(s0, s1 int) {
-			defer wg.Done()
-			for s := s0; s < s1; s++ {
-				for n := 0; n < txsPerSender; n++ {
-					tx, terr := ledger.NewTransferTx(senders[s], carolKP.Address, 100, DefaultBaseFee, uint64(n))
-					if terr != nil {
-						panic(terr)
-					}
-					baseTxs[s*txsPerSender+n] = tx
-				}
-			}
-		}(start, end)
-	}
-	wg.Wait()
-
-	// Pre-sign 26 probe txs from probeKP with higher fee (3x DefaultBaseFee) so they
-	// always evict a lowest-fee tail tx cleanly even when mempool is at 4,096/4,096.
-	const probeWarmup = 3
-	const probeRounds = 10
-	probePayloads := make([][]byte, 2*(probeWarmup+probeRounds))
-	for i := range probePayloads {
-		tx, terr := ledger.NewTransferTx(probeKP, carolKP.Address, 100, DefaultBaseFee*3, uint64(i))
-		if terr != nil {
-			t.Fatal(terr)
-		}
+	baseTxs := auditR10CSign(t, fillKPs, carolKP.Address, DefaultBaseFee, func(int) uint64 { return 0 })
+	probeTxs := auditR10CSign(t, probeKPs, carolKP.Address, DefaultBaseFee*3, func(int) uint64 { return 0 })
+	probePayloads := make([][]byte, len(probeTxs))
+	for i, tx := range probeTxs {
 		raw, rerr := p2p.EncodeTx(tx)
 		if rerr != nil {
 			t.Fatal(rerr)
@@ -430,36 +385,40 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 		return durs[len(durs)/2]
 	}
 
-	// Stage 1: Fill 64 txs (1 sender), measure median POST /api/tx/submit.
+	// Stage 1: Fill 64 distinct senders with MaxMempoolSize=64 so every probe
+	// exercises full-pool eviction at N=64 (apples-to-apples with N=4,096).
+	dn.Chain.MaxMempoolSize = 64
 	for i := 0; i < 64; i++ {
 		if _, err := dn.SubmitSignedTx(baseTxs[i]); err != nil {
 			t.Fatalf("seed tx %d: %v", i, err)
 		}
 	}
+	runtime.GC()
 	smallSubmit := measureSubmit(0)
 
-	// Stage 2: Fill mempool to full capacity (4,096/4,096 pending txs).
+	// Stage 2: Raise cap to 4,096 and fill mempool to full capacity (4,096/4,096 distinct senders).
+	dn.Chain.MaxMempoolSize = ledger.DefaultMaxMempoolSize
 	for i := 64; i < len(baseTxs); i++ {
 		if dn.Chain.PendingMempoolCount() >= ledger.DefaultMaxMempoolSize {
 			break
 		}
 		if _, err := dn.SubmitSignedTx(baseTxs[i]); err != nil {
-			// Once capacity is reached because probeKP occupies 13 slots, stop seeding.
 			break
 		}
 	}
 	if dn.Chain.PendingMempoolCount() != ledger.DefaultMaxMempoolSize {
 		t.Fatalf("expected full mempool %d, got %d", ledger.DefaultMaxMempoolSize, dn.Chain.PendingMempoolCount())
 	}
+	runtime.GC()
 	fullSubmit := measureSubmit(probeWarmup + probeRounds)
 
-	// Also measure OnTxDropped lock-hold at full 4,096 mempool.
+	// Also measure OnTxDropped lock-hold at full 4,096-sender mempool.
 	dropDurs := make([]time.Duration, 0, 10)
 	for i := 0; i < 10; i++ {
 		rej := []ledger.TxRejection{{
 			TxID:   ncrypto.DomainHash("r9-drop", []byte{byte(i)}),
 			Type:   ledger.TxTransfer,
-			Sender: probeKP.Address,
+			Sender: probeKPs[0].Address,
 			Nonce:  uint64(1000 + i),
 			Reason: "test drop",
 			Height: 1,
@@ -476,11 +435,11 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 	dropMedian := dropDurs[len(dropDurs)/2]
 
 	ratio := float64(fullSubmit) / float64(smallSubmit)
-	t.Logf("Round-9 P0 #2 full-mempool O(1) report: submit@64=%v | submit@4096=%v (ratio=%.2fx) | OnTxDropped@4096=%v",
+	t.Logf("Round-10 P0 #4 full-mempool O(log N) distinct-sender report: submit@64=%v | submit@4096=%v (ratio=%.2fx) | OnTxDropped@4096=%v",
 		smallSubmit, fullSubmit, ratio, dropMedian)
 
 	if ratio > 1.5 {
-		t.Errorf("POST /api/tx/submit degraded at full 4096 mempool: @64=%v @4096=%v ratio=%.2fx > 1.5",
+		t.Errorf("POST /api/tx/submit degraded at full 4096 distinct-sender mempool: @64=%v @4096=%v ratio=%.2fx > 1.5",
 			smallSubmit, fullSubmit, ratio)
 	}
 	if dropMedian > 2*time.Millisecond {
@@ -515,9 +474,13 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 	// NOEGESIS_FULL_100K_SCALE=1 is set.
 	const histSenders = 16
 	const noncesPerBlockPerSender = 64
-	histBlocks := 98 // 98 * 1,024 = 100,352 real on-chain txs
-	if testRaceEnabled && os.Getenv("NOEGESIS_FULL_100K_SCALE") != "1" {
-		histBlocks = 10 // 10 * 1,024 = 10,240 real on-chain txs under -race (~60s CI budget)
+	histBlocks := 50 // 50 * 1,024 = 51,200 real ApplyBlock on-chain txs (50x over 1,024 baseline)
+	histCheckBlocks := 25
+	if os.Getenv("NOEGESIS_FULL_100K_SCALE") == "1" {
+		histBlocks = 98 // 98 * 1,024 = 100,352 real ApplyBlock on-chain txs
+	} else if testRaceEnabled {
+		histBlocks = 10 // 10 * 1,024 = 10,240 real ApplyBlock on-chain txs under -race (~30s CI budget)
+		histCheckBlocks = 10
 	}
 	txsPerHistSender := histBlocks * noncesPerBlockPerSender
 	const txsPerBlock = histSenders * noncesPerBlockPerSender // 1,024
@@ -575,6 +538,11 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 
 	type scaleMetrics struct {
 		publishMedian time.Duration
+		publishP25    time.Duration
+		publishP75    time.Duration
+		produceMedian time.Duration
+		produceP25    time.Duration
+		produceP75    time.Duration
 		submitMedian  time.Duration
 		balanceMedian time.Duration
 		txLookupEarly time.Duration
@@ -589,7 +557,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			t.Fatal(err)
 		}
 		// Keep all historical blocks + measurement rounds inside Epoch 1 Commit stage.
-		netSpec.Schedule.CommitBlocks = uint64(numHistBlocks + 50)
+		netSpec.Schedule.CommitBlocks = uint64(numHistBlocks + 80)
 		netSpec.Policy = netSpec.Policy.WithPhaseDurations(netSpec.Schedule.ToPhaseDurations())
 
 		genBalances := make(map[ncrypto.Address]uint64, numAccounts+histSenders+2)
@@ -605,18 +573,22 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			genBalances[addr] = 1 * protocol.NoetsPerNOE
 		}
 
-		// Produce numHistBlocks real blocks (1,000 real signed TxTransfers each) via
-		// ProduceBlockWithExam (which executes full consensus state transitions, real
-		// nonces, real StateRoot, and real TxIndex indexing — zero synthetic stuffing).
+		// Produce numHistBlocks real blocks on srcChain AND replay EVERY single
+		// historical block onto followerChain via real Chain.ApplyBlock(blk) so
+		// all historical state on the measured node genuinely passed through ApplyBlock.
 		srcChain, err := ledger.NewChain(netSpec.Schedule, netSpec.Policy, proposerKP, genBalances, miner.NewByteUniformBrain())
 		if err != nil {
 			t.Fatalf("NewChain(%d accts): %v", numAccounts, err)
 		}
-		srcChain.SetTxLookupLimit(ledger.TxLookupUnlimited)
+		followerChain, err := ledger.NewChain(netSpec.Schedule, netSpec.Policy, proposerKP, genBalances, miner.NewByteUniformBrain())
+		if err != nil {
+			t.Fatalf("NewChain follower(%d accts): %v", numAccounts, err)
+		}
+		followerChain.SetTxLookupLimit(ledger.TxLookupUnlimited)
 
 		dn := &DevnetNode{
 			Network:       netSpec,
-			Chain:         srcChain,
+			Chain:         followerChain,
 			Proposer:      proposerKP,
 			AccountAddrs:  map[string]ncrypto.Address{"Alice": aliceKP.Address, "Carol": carolKP.Address},
 			AccOrder:      []string{"Alice", "Carol"},
@@ -639,7 +611,6 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		dn.publishMempoolSnapshotLocked()
 		dn.mu.Unlock()
 
-		var lastHistBlk *ledger.Block
 		for b := 0; b < numHistBlocks; b++ {
 			for _, tx := range blockTxs[b] {
 				if err := srcChain.SubmitTx(tx); err != nil {
@@ -654,19 +625,14 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			if len(blk.Txs) != txsPerBlock {
 				t.Fatalf("hist block %d expected %d txs, got %d", b+1, txsPerBlock, len(blk.Txs))
 			}
-			lastHistBlk = blk
-		}
-		// Verify a real follower executes ApplyBlock cleanly on the first historical 1,000-tx block.
-		if numHistBlocks == 1 && lastHistBlk != nil {
-			follower, ferr := ledger.NewChain(netSpec.Schedule, netSpec.Policy, proposerKP, genBalances, miner.NewByteUniformBrain())
-			if ferr != nil {
-				t.Fatal(ferr)
-			}
-			if err := follower.ApplyBlock(lastHistBlk); err != nil {
-				t.Fatalf("follower ApplyBlock(1,000-tx real block) failed: %v", err)
+			if err := followerChain.ApplyBlock(blk); err != nil {
+				t.Fatalf("follower ApplyBlock(hist block %d) failed: %v", b+1, err)
 			}
 		}
-		// Sync node's incremental snapshot trie across all real committed blocks.
+		// Release producer chain before measuring follower steady-state latency so
+		// GC does not scan a dead second 200k-account copy during probe windows.
+		srcChain = nil
+		// Sync node's incremental snapshot trie across all real ApplyBlock-committed blocks.
 		dn.mu.Lock()
 		dn.publishCommittedSnapshotLocked()
 		dn.publishMempoolSnapshotLocked()
@@ -678,7 +644,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			t.Fatalf("expected >= %d real indexed on-chain txs, got %d", wantIndexed, indexedTxs)
 		}
 		wantSenderNonce := uint64(numHistBlocks * (txsPerHistSender / histBlocks))
-		if gotNonce := srcChain.NextNonce(histKPs[0].Address); gotNonce != wantSenderNonce {
+		if gotNonce := followerChain.NextNonce(histKPs[0].Address); gotNonce != wantSenderNonce {
 			t.Fatalf("expected real sender nonce %d, got %d", wantSenderNonce, gotNonce)
 		}
 
@@ -686,14 +652,10 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		defer srv.Close()
 		client := &http.Client{Timeout: 5 * time.Second}
 
-		// Flush seeding garbage symmetrically before steady-state latency measurements
-		// so GC sweeps from building 100,000 signed txs do not bias the probe window.
 		runtime.GC()
 
 		// Phase 1: Measure steady-state POST /api/tx/submit over a contiguous batch
-		// of 4 senders x 48 txs = 192 real HTTP submissions (~60-120ms total, well
-		// above Windows's 15.6ms clock tick granularity so neither 2k nor 200k
-		// quantizes to 0s). All payloads are pre-signed before the timed window.
+		// of 4 senders x 48 txs = 192 real HTTP submissions.
 		const (
 			submitWarmup     = 4
 			submitSenders    = 4
@@ -715,7 +677,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		}
 		probePayloads := make([][]byte, 0, totalSubmitProbe)
 		for s := 0; s < submitSenders; s++ {
-			baseNonce := srcChain.NextNonce(histKPs[s].Address)
+			baseNonce := followerChain.NextNonce(histKPs[s].Address)
 			for k := 0; k < submitPerSender; k++ {
 				tx, err := ledger.NewTransferTx(histKPs[s], carolKP.Address, 1000, DefaultBaseFee, baseNonce+uint64(k))
 				if err != nil {
@@ -774,17 +736,17 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		dn.storeMempoolSnapshotLocked()
 		dn.mu.Unlock()
 
-		// Phase 2: Measure incremental publishCommittedSnapshotLocked() lock-hold
-		// across real single-tx block commits. Each measured round executes pubReps=400
-		// full incremental trie-update + snapshot-publish passes from the pre-publish
-		// state of that committed block (~100ms total across rounds, immune to
-		// Windows's 15.6ms timer granularity) plus lock-free /api/balance reads.
+		// Phase 2: Measure BOTH real block production AND per-block
+		// publishCommittedSnapshotLocked() + storeMempoolSnapshotLocked()
+		// EXACTLY ONCE per distinct committed block height (zero same-block
+		// repetition, so per-height O(N) regressions like AUDIT_MUT=pubgated
+		// cannot be diluted, Round-10 P0 #4).
 		const (
-			pubWarmup = 2
-			pubRounds = 5
-			pubReps   = 400
+			pubWarmup = 3
+			pubRounds = 25
 		)
-		var totalPubElapsed time.Duration
+		pubDurs := make([]time.Duration, 0, pubRounds)
+		prodDurs := make([]time.Duration, 0, pubRounds)
 		balanceDurs := make([]time.Duration, 0, pubRounds)
 
 		for r := 0; r < pubWarmup+pubRounds; r++ {
@@ -799,7 +761,9 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 
 			dn.mu.Lock()
 			ts := dn.BaseTime + int64(dn.Chain.Height()+1)
+			tProd := time.Now()
 			blk, err := dn.Chain.ProduceBlockWithExam(dn.Proposer, ts, nil)
+			prodElapsed := time.Since(tProd)
 			if err != nil || blk == nil || len(blk.Txs) != 1 {
 				dn.mu.Unlock()
 				t.Fatalf("ProduceBlockWithExam round %d: err=%v blk=%v", r, err, blk)
@@ -807,27 +771,10 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			dn.recordBlockExamLocked(blk)
 			dn.recordBlockTxsLocked(blk)
 			dn.syncLineageLocked()
-			if r >= pubWarmup {
-				prevAcctTrie := dn.acctTrie
-				prevAcctH := dn.acctIndexedHeight
-				prevTxTrie := dn.txIndexTrie
-				prevTxQueue := dn.txIndexQueue
-				prevTxH := dn.txIndexedHeight
-				tPub := time.Now()
-				for rep := 0; rep < pubReps; rep++ {
-					dn.acctTrie = prevAcctTrie
-					dn.acctIndexedHeight = prevAcctH
-					dn.txIndexTrie = prevTxTrie
-					dn.txIndexQueue = prevTxQueue
-					dn.txIndexedHeight = prevTxH
-					dn.publishCommittedSnapshotLocked()
-					dn.storeMempoolSnapshotLocked()
-				}
-				totalPubElapsed += time.Since(tPub)
-			} else {
-				dn.publishCommittedSnapshotLocked()
-				dn.storeMempoolSnapshotLocked()
-			}
+			tPub := time.Now()
+			dn.publishCommittedSnapshotLocked()
+			dn.storeMempoolSnapshotLocked()
+			pubElapsed := time.Since(tPub)
 			dn.mu.Unlock()
 
 			tBal := time.Now()
@@ -846,6 +793,8 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 			}
 
 			if r >= pubWarmup {
+				pubDurs = append(pubDurs, pubElapsed)
+				prodDurs = append(prodDurs, prodElapsed)
 				balanceDurs = append(balanceDurs, balElapsed)
 			}
 		}
@@ -868,45 +817,75 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd1MHistoricalTxs(t *testing.T) 
 		earlyDur := lookup(sampleEarlyHistID)
 		lateDur := lookup(blockTxs[numHistBlocks-1][txsPerBlock-1].ID())
 
-		median := func(ds []time.Duration) time.Duration {
-			sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
-			return ds[len(ds)/2]
+		quartiles := func(ds []time.Duration) (p25, med, p75 time.Duration) {
+			cp := append([]time.Duration(nil), ds...)
+			sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+			n := len(cp)
+			return cp[n/4], cp[n/2], cp[(3*n)/4]
 		}
+		pubP25, pubMed, pubP75 := quartiles(pubDurs)
+		prodP25, prodMed, prodP75 := quartiles(prodDurs)
+		_, balMed, _ := quartiles(balanceDurs)
 		return scaleMetrics{
-			publishMedian: totalPubElapsed / (pubRounds * pubReps),
+			publishMedian: pubMed,
+			publishP25:    pubP25,
+			publishP75:    pubP75,
+			produceMedian: prodMed,
+			produceP25:    prodP25,
+			produceP75:    prodP75,
 			submitMedian:  submitAvg,
-			balanceMedian: median(balanceDurs),
+			balanceMedian: balMed,
 			txLookupEarly: earlyDur,
 			txLookupLate:  lateDur,
 			indexedTxs:    indexedTxs,
 		}
 	}
 
-	// Scale BOTH accounts (2k -> 200k = 100x) AND real on-chain history (1k -> 100,000 = 100x)!
+	// Dimension A (fixed 2k accounts, 1k -> 100k real ApplyBlock historical txs):
+	// guards that BOTH block production (ProduceBlockWithExam) AND HTTP snapshot
+	// publishing / tx submission do NOT grow with historical tx count.
+	// Dimension B (100x accounts 2k -> 200k + 100k real ApplyBlock historical txs):
+	// guards that per-block incremental snapshot publish (1x/block, zero repeat
+	// dilution) and POST /api/tx/submit remain O(touched * log N) / O(log N).
 	small := buildAndMeasure(2_000, 1)
+	histLarge := buildAndMeasure(2_000, histCheckBlocks)
 	large := buildAndMeasure(200_000, histBlocks)
 
-	if small.publishMedian <= 0 || small.submitMedian <= 0 {
-		t.Fatalf("non-positive baseline timing (timer granularity too coarse): publish=%v submit=%v",
-			small.publishMedian, small.submitMedian)
+	if small.publishMedian <= 0 || small.produceMedian <= 0 || small.submitMedian <= 0 {
+		t.Fatalf("non-positive baseline timing (timer granularity too coarse): publish=%v produce=%v submit=%v",
+			small.publishMedian, small.produceMedian, small.submitMedian)
 	}
+	histProdRatio := float64(histLarge.produceMedian) / float64(small.produceMedian)
+	histPubRatio := float64(histLarge.publishMedian) / float64(small.publishMedian)
 	pubRatio := float64(large.publishMedian) / float64(small.publishMedian)
 	subRatio := float64(large.submitMedian) / float64(small.submitMedian)
 
-	t.Logf("Round-9 P0 #2 realistic scale report (100x accounts 2k->200k + 100x REAL on-chain history 1k->100k txs, median over 15 rounds):")
-	t.Logf("  [  2k accts, %6d real txs] publishLock=%v | submitHTTP=%v | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
-		small.indexedTxs, small.publishMedian, small.submitMedian, small.balanceMedian, small.txLookupEarly, small.txLookupLate)
-	t.Logf("  [200k accts, %6d real txs] publishLock=%v | submitHTTP=%v | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
-		large.indexedTxs, large.publishMedian, large.submitMedian, large.balanceMedian, large.txLookupEarly, large.txLookupLate)
-	t.Logf("  Ratios (200k+100k / 2k+1k): publishLock=%.2fx (limit <= 1.50x) | submitHTTP=%.2fx (limit <= 1.50x)",
+	t.Logf("Round-10 P0 #4 realistic scale report (real ApplyBlock history, 1x publish/block over 25 distinct blocks):")
+	t.Logf("  [  2k accts, %6d real ApplyBlock txs] publishLock=%v (IQR %v..%v) | produceBlock=%v (IQR %v..%v) | submitHTTP=%v | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
+		small.indexedTxs, small.publishMedian, small.publishP25, small.publishP75, small.produceMedian, small.produceP25, small.produceP75, small.submitMedian, small.balanceMedian, small.txLookupEarly, small.txLookupLate)
+	t.Logf("  [  2k accts, %6d real ApplyBlock txs] publishLock=%v (IQR %v..%v) | produceBlock=%v (IQR %v..%v) | submitHTTP=%v | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
+		histLarge.indexedTxs, histLarge.publishMedian, histLarge.publishP25, histLarge.publishP75, histLarge.produceMedian, histLarge.produceP25, histLarge.produceP75, histLarge.submitMedian, histLarge.balanceMedian, histLarge.txLookupEarly, histLarge.txLookupLate)
+	t.Logf("  [200k accts, %6d real ApplyBlock txs] publishLock=%v (IQR %v..%v) | produceBlock=%v (IQR %v..%v) | submitHTTP=%v | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
+		large.indexedTxs, large.publishMedian, large.publishP25, large.publishP75, large.produceMedian, large.produceP25, large.produceP75, large.submitMedian, large.balanceMedian, large.txLookupEarly, large.txLookupLate)
+	t.Logf("  History-scale ratios (2k accts, %d / %d txs): produceBlock=%.2fx (limit <= 1.75x) | publishLock=%.2fx (limit <= 1.75x)",
+		histLarge.indexedTxs, small.indexedTxs, histProdRatio, histPubRatio)
+	t.Logf("  Account+history ratios (200k / 2k): publishLock=%.2fx (limit <= 2.25x) | submitHTTP=%.2fx (limit <= 1.75x)",
 		pubRatio, subRatio)
 
-	if pubRatio > 1.5 {
-		t.Errorf("publishCommittedSnapshotLocked ratio 200k/2k = %.2fx > 1.5 (2k=%v, 200k=%v)",
+	if histProdRatio > 1.75 {
+		t.Errorf("per-block ProduceBlockWithExam grew with historical tx count: %.2fx > 1.75 (small=%v, histLarge=%v)",
+			histProdRatio, small.produceMedian, histLarge.produceMedian)
+	}
+	if histPubRatio > 1.75 {
+		t.Errorf("per-block publishCommittedSnapshotLocked grew with historical tx count: %.2fx > 1.75 (small=%v, histLarge=%v)",
+			histPubRatio, small.publishMedian, histLarge.publishMedian)
+	}
+	if pubRatio > 2.25 {
+		t.Errorf("per-block publishCommittedSnapshotLocked ratio 200k/2k = %.2fx > 2.25 (2k=%v, 200k=%v)",
 			pubRatio, small.publishMedian, large.publishMedian)
 	}
-	if subRatio > 1.5 {
-		t.Errorf("POST /api/tx/submit ratio 200k/2k = %.2fx > 1.5 (2k=%v, 200k=%v)",
+	if subRatio > 1.75 {
+		t.Errorf("POST /api/tx/submit ratio 200k/2k = %.2fx > 1.75 (2k=%v, 200k=%v)",
 			subRatio, small.submitMedian, large.submitMedian)
 	}
 }

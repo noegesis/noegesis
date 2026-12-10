@@ -656,6 +656,11 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.recordDroppedTxsLocked("BFT/P2P", dropped)
 			node.storeMempoolSnapshotLocked()
 		}
+		peer.OnMempoolChanged = func() {
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			node.storeMempoolSnapshotLocked()
+		}
 		// Seed P2P exam cache with any bundles restored from disk WAL before listening
 		for _, b := range node.ExamBundles {
 			_, _ = peer.PutExamBundle(b)
@@ -1062,9 +1067,6 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 			txID.Short(), txTypeStr, tx.Sender.Short(), tx.Nonce, err)
 		return 0, err
 	}
-	for _, removedID := range n.Chain.DrainLastMempoolRemoved() {
-		n.removeMempoolPendingLocked(removedID)
-	}
 	pendingRec := TxStatusRecord{
 		TxID:   txIDHex,
 		Type:   txTypeStr,
@@ -1073,7 +1075,6 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 		Status: "pending",
 		Epoch:  ep,
 	}
-	n.addMempoolPendingLocked(txID, tx.Sender, tx.Type, pendingRec)
 	if !n.isTxIncludedLocked(txID) {
 		n.recordTxStatusLocked(txID, &pendingRec)
 	}

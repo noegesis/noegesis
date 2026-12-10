@@ -49,6 +49,28 @@ type mempoolEntry struct {
 	queuedHeapIdx  int // index in mempoolIndex.queuedHeap, or -1 if not present
 }
 
+// MempoolEventKind classifies a single mempool membership transition emitted on
+// Chain's incremental mempool event stream (modeled after go-ethereum txpool
+// event feeds, Round-10 P0 #4).
+type MempoolEventKind uint8
+
+const (
+	MempoolEventAdded MempoolEventKind = iota + 1
+	MempoolEventRemoved
+)
+
+// MempoolEvent records one transaction entering or leaving Chain's mempool so
+// node-layer snapshots stay synchronized across HTTP submission, P2P gossip
+// admission, RBF replacement, capacity eviction, queue promotion/demotion, and
+// post-block pruning without full-pool scans.
+type MempoolEvent struct {
+	Kind   MempoolEventKind
+	TxID   ncrypto.Hash
+	Type   TxType
+	Sender ncrypto.Address
+	Nonce  uint64
+}
+
 // mempoolIndex maintains incremental O(1)/O(log N) indexes over pending
 // (executable) and queued (future-nonce) transactions using indexed binary
 // min-heaps for O(log N) eviction (zero linear sender scans, zero unsorted map
@@ -65,6 +87,21 @@ type mempoolIndex struct {
 	queuedCount     int
 	evictionTouched uint64
 	lastSubmitStats SubmitTxWorkStats
+	trackEvents     bool
+	events          []MempoolEvent
+}
+
+func (m *mempoolIndex) recordEvent(kind MempoolEventKind, e *mempoolEntry) {
+	if m == nil || !m.trackEvents || e == nil || e.tx == nil {
+		return
+	}
+	m.events = append(m.events, MempoolEvent{
+		Kind:   kind,
+		TxID:   e.id,
+		Type:   e.tx.Type,
+		Sender: e.tx.Sender,
+		Nonce:  e.tx.Nonce,
+	})
 }
 
 func newMempoolIndex() *mempoolIndex {
@@ -280,6 +317,7 @@ func (m *mempoolIndex) clone() *mempoolIndex {
 		acctTotalCost: make(map[ncrypto.Address]uint64, len(m.acctTotalCost)),
 		pendingCount:  m.pendingCount,
 		queuedCount:   m.queuedCount,
+		trackEvents:   m.trackEvents,
 	}
 	for _, s := range ncrypto.SortedAddressKeys(m.pendingByAcct) {
 		src := m.pendingByAcct[s]
@@ -364,6 +402,7 @@ func (m *mempoolIndex) addPending(e *mempoolEntry) {
 	if curTail := m.pendingTails[e.tx.Sender]; curTail == nil || e.tx.Nonce >= curTail.tx.Nonce {
 		m.setPendingTail(e.tx.Sender, e)
 	}
+	m.recordEvent(MempoolEventAdded, e)
 }
 
 func (m *mempoolIndex) removePending(e *mempoolEntry) {
@@ -378,6 +417,7 @@ func (m *mempoolIndex) removePending(e *mempoolEntry) {
 	delete(acct, e.tx.Nonce)
 	delete(m.byID, e.id)
 	m.pendingCount--
+	m.recordEvent(MempoolEventRemoved, e)
 	if m.acctTotalCost[sender] >= e.cost {
 		m.acctTotalCost[sender] -= e.cost
 	} else {
@@ -411,6 +451,7 @@ func (m *mempoolIndex) addQueued(e *mempoolEntry, queuedAt uint64) {
 	m.queuedCount++
 	m.acctTotalCost[e.tx.Sender] += e.cost
 	m.queuedHeapPush(e)
+	m.recordEvent(MempoolEventAdded, e)
 }
 
 func (m *mempoolIndex) removeQueued(e *mempoolEntry) {
@@ -426,6 +467,7 @@ func (m *mempoolIndex) removeQueued(e *mempoolEntry) {
 	delete(m.byID, e.id)
 	m.queuedHeapRemove(e)
 	m.queuedCount--
+	m.recordEvent(MempoolEventRemoved, e)
 	if m.acctTotalCost[sender] >= e.cost {
 		m.acctTotalCost[sender] -= e.cost
 	} else {
@@ -445,6 +487,8 @@ func (m *mempoolIndex) replaceEntry(oldE, newE *mempoolEntry) {
 	newE.queuedHeapIdx = -1
 	delete(m.byID, oldE.id)
 	m.byID[newE.id] = newE
+	m.recordEvent(MempoolEventRemoved, oldE)
+	m.recordEvent(MempoolEventAdded, newE)
 	if m.acctTotalCost[sender] >= oldE.cost {
 		m.acctTotalCost[sender] = m.acctTotalCost[sender] - oldE.cost + newE.cost
 	} else {
@@ -481,6 +525,35 @@ func (m *mempoolIndex) snapshotTxs() []*Tx {
 	for _, s := range ncrypto.SortedAddressKeys(m.queuedByAcct) {
 		for _, e := range sortedNonceEntries(m.queuedByAcct[s]) {
 			out = append(out, e.tx)
+		}
+	}
+	return out
+}
+
+func (m *mempoolIndex) snapshotSummaries() []MempoolTxSummary {
+	total := m.pendingCount + m.queuedCount
+	if total == 0 {
+		return nil
+	}
+	out := make([]MempoolTxSummary, 0, total)
+	for _, s := range ncrypto.SortedAddressKeys(m.pendingByAcct) {
+		for _, e := range sortedNonceEntries(m.pendingByAcct[s]) {
+			out = append(out, MempoolTxSummary{
+				ID:     e.id,
+				Type:   e.tx.Type,
+				Sender: e.tx.Sender,
+				Nonce:  e.tx.Nonce,
+			})
+		}
+	}
+	for _, s := range ncrypto.SortedAddressKeys(m.queuedByAcct) {
+		for _, e := range sortedNonceEntries(m.queuedByAcct[s]) {
+			out = append(out, MempoolTxSummary{
+				ID:     e.id,
+				Type:   e.tx.Type,
+				Sender: e.tx.Sender,
+				Nonce:  e.tx.Nonce,
+			})
 		}
 	}
 	return out
@@ -628,6 +701,28 @@ func (c *Chain) PendingMempoolCount() int {
 	return c.mp.pendingCount
 }
 
+// EnableMempoolEvents enables lossless incremental MempoolEvent recording on
+// this chain and resets any unconsumed backlog (called once when a node seeds
+// its incremental mempool snapshot, Round-10 P0 #4).
+func (c *Chain) EnableMempoolEvents() {
+	mp := c.ensureMempool()
+	mp.trackEvents = true
+	mp.events = nil
+}
+
+// DrainMempoolEvents atomically returns and clears all mempool membership
+// events recorded since the previous drain (across HTTP submit, P2P gossip,
+// RBF replacement, capacity eviction, queue promotion/demotion, and post-block
+// pruning).
+func (c *Chain) DrainMempoolEvents() []MempoolEvent {
+	if c.mp == nil || len(c.mp.events) == 0 {
+		return nil
+	}
+	out := c.mp.events
+	c.mp.events = nil
+	return out
+}
+
 // QueuedMempoolCount returns the number of non-executable (future-nonce) txs in the mempool.
 func (c *Chain) QueuedMempoolCount() int {
 	if c.mp == nil {
@@ -637,7 +732,7 @@ func (c *Chain) QueuedMempoolCount() int {
 }
 
 func (c *Chain) nextContiguousPendingNonce(sender ncrypto.Address) uint64 {
-	next := c.nonces[sender]
+	next := c.NextNonce(sender)
 	mp := c.ensureMempool()
 	acct := mp.pendingByAcct[sender]
 	if len(acct) == 0 {
@@ -988,7 +1083,7 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 
 	for _, sender := range senders {
 		bal := c.ledger.BalanceOf(sender)
-		expectedNonce := c.nonces[sender]
+		expectedNonce := c.NextNonce(sender)
 		var runningCost uint64
 
 		// 1. Prune, balance-filter, and demote unexecutables in pending.

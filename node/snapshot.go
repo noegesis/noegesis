@@ -950,15 +950,56 @@ func (n *DevnetNode) removeMempoolPendingLocked(id ncrypto.Hash) {
 	}
 }
 
-// storeMempoolSnapshotLocked publishes the current persistent mempool & recent
-// tx-status tries atomically in strictly O(1) under n.mu (copying at most 50
-// recent entries; zero mempool scan and zero txStatuses map copy, Round-9 P0 #2).
+// drainMempoolEventsLocked consumes all pending MempoolEvent additions and
+// removals emitted by ledger.Chain across HTTP submit, P2P gossip admission,
+// RBF replacement, capacity eviction, queue promotion/demotion, and post-block
+// pruning, applying each transition incrementally to the persistent mempool
+// tries in O(k log16 M) (Round-10 P0 #4).
+func (n *DevnetNode) drainMempoolEventsLocked() {
+	if n.Chain == nil || !n.memTrieInitialized {
+		return
+	}
+	events := n.Chain.DrainMempoolEvents()
+	if len(events) == 0 {
+		return
+	}
+	ep := n.Chain.ActiveEpochNumber()
+	for _, ev := range events {
+		switch ev.Kind {
+		case ledger.MempoolEventAdded:
+			rec := TxStatusRecord{
+				TxID:   ev.TxID.Hex(),
+				Type:   ev.Type.String(),
+				Sender: ev.Sender.String(),
+				Nonce:  ev.Nonce,
+				Status: "pending",
+				Epoch:  ep,
+			}
+			n.addMempoolPendingLocked(ev.TxID, ev.Sender, ev.Type, rec)
+		case ledger.MempoolEventRemoved:
+			n.removeMempoolPendingLocked(ev.TxID)
+			if cur, ok := n.txStatuses[ev.TxID]; ok && cur != nil && cur.Status == "pending" && !n.isTxIncludedLocked(ev.TxID) {
+				updated := *cur
+				updated.Status = "evicted"
+				updated.Reason = "evicted or replaced from mempool"
+				n.recordTxStatusLocked(ev.TxID, &updated)
+			}
+		}
+	}
+}
+
+// storeMempoolSnapshotLocked drains any pending Chain mempool events and
+// publishes the current persistent mempool & recent tx-status tries atomically
+// in O(k log16 M) under n.mu (zero full mempool scan and zero txStatuses map
+// copy, Round-10 P0 #4).
 func (n *DevnetNode) storeMempoolSnapshotLocked() {
 	if n.Chain == nil {
 		return
 	}
 	if !n.memTrieInitialized {
 		n.rebuildMempoolTrieFullLocked()
+	} else {
+		n.drainMempoolEventsLocked()
 	}
 	recent := make([]TxStatusRecord, 0, 50)
 	for i := len(n.txStatusOrder) - 1; i >= 0 && len(recent) < 50; i-- {
@@ -977,13 +1018,13 @@ func (n *DevnetNode) storeMempoolSnapshotLocked() {
 }
 
 // rebuildMempoolTrieFullLocked seeds the persistent mempool & txStatuses tries
-// once at startup or when white-box callers invoke PublishSnapshot(). Hot paths
-// (SubmitSignedTx, OnTxDropped, block commit) use strictly O(1) incremental
-// updates via add/removeMempoolPendingLocked + storeMempoolSnapshotLocked.
+// once at startup or when white-box callers invoke PublishSnapshot(), and enables
+// Chain's lossless MempoolEvent stream so all subsequent paths stay synchronized.
 func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 	if n.Chain == nil {
 		return
 	}
+	n.Chain.EnableMempoolEvents()
 	ep := n.Chain.ActiveEpochNumber()
 	memTxs := n.Chain.MempoolSummary()
 	var pendingBuilder ncrypto.Trie32Builder[memPendingEntry]

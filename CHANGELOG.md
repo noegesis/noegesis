@@ -76,23 +76,26 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Incremental HTTP snapshot (`crypto.Trie32`), `O(1)` mempool snapshot updates, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
-  (Round-8 P0 #3 & Round-9 P0 #2, pending architect acceptance):
+- **Incremental HTTP snapshot (`crypto.Trie32`), `MempoolEvent` stream (`O(log N)` updates), `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
+  (Round-8 P0 #3, Round-9 P0 #2 & Round-10 P0 #4, pending architect re-verification):
   Added zero-dependency immutable structurally-shared 16-way compressed radix trie
   `crypto.Trie32` powering incremental `O(touched × log16 N)` **HTTP `nodeSnapshot`**
   account state and height-segmented `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`)
-  `txID` snapshots in `node/snapshot.go`; decoupled `mempoolSnapshot` into
-  structurally-shared persistent tries so `POST /api/tx/submit` and P2P
-  `OnTxDropped` perform strictly `O(1)` work under consensus lock `n.mu` even at a
-  full 4,096-tx mempool (using cached `mempoolEntry.id` and single `tx.ID()`
-  computation); retained an independent full-sum `CheckConservationFull()` walk in
-  `Chain.VerifyChain()` and tests; protected committed (`included`) tx status from
-  ever being overwritten by `rejected`; and removed the caller-supplied `maxBlocks`
-  parameter from `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128`
-  is strictly enforced by the library. *Honest complexity boundary*: block
-  production and verification remain `O(accounts)` because `BlockHeader.StateRoot`
-  is still a flat hash (Merkle state trie is deferred to a separate spec after
-  Wire `v11`).
+  `txID` snapshots in `node/snapshot.go`; added a lossless `ledger.Chain`
+  `MempoolEvent` stream (`EnableMempoolEvents` / `DrainMempoolEvents`, preserved
+  across `commitFromClone`) consumed by `DevnetNode` across HTTP submission,
+  P2P gossip admission (`PeerNode.OnMempoolChanged`), `OnTxDropped`, block commit,
+  and post-block pruning so `mempoolSnapshot` stays synchronized with `O(k log N)`
+  trie/heap work under `n.mu` (zero full-account or full-mempool scans, using
+  `main`'s `O(log N)` indexed min-heaps for pending/queued eviction); retained an
+  independent full-sum `CheckConservationFull()` walk in `Chain.VerifyChain()`
+  and tests; protected committed (`included`) tx status from ever being
+  overwritten by `rejected`; removed the caller-supplied `maxBlocks` parameter
+  from `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128` is
+  strictly enforced by the library; and incorporated verbatim
+  `node/audit_r10C_submit_test.go` (3/3 pass). *Honest complexity boundary*:
+  `BlockHeader.StateRoot` remains a flat hash (incrementally cached in 256 CoW
+  buckets); a Merkle state trie is deferred to a separate spec after Wire `v11`.
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

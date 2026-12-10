@@ -1138,6 +1138,9 @@ func (c *Chain) commitFromClone(dry *Chain) {
 			c.storeTouchedHeight(h, addrs)
 		}
 	}
+	if c.mp != nil && c.mp.trackEvents && len(c.mp.events) > 0 && dry.mp != nil {
+		dry.mp.events = append(c.mp.events, dry.mp.events...)
+	}
 	c.mp = dry.mp
 	c.evPool = dry.evPool
 	c.LastDroppedTxs = dry.LastDroppedTxs
