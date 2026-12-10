@@ -687,8 +687,9 @@ func TestAttackAndFlowBFTBootstrapCommitMempoolToMint(t *testing.T) {
 	waitUntil(3*time.Second, func() bool {
 		return hasExactOtherPeers(nodes[0], "bft-v1", "bft-v2") &&
 			hasExactOtherPeers(nodes[1], "bft-v0", "bft-v2") &&
-			hasExactOtherPeers(nodes[2], "bft-v0", "bft-v1")
-	}, "all 3 BFT peers meshed with exact distinct peer IDs (2 other validators each)")
+			hasExactOtherPeers(nodes[2], "bft-v0", "bft-v1") &&
+			nodes[0].PeerCount() <= 4 && nodes[1].PeerCount() <= 4 && nodes[2].PeerCount() <= 4
+	}, "all 3 BFT peers meshed with exact distinct peer IDs (2 other validators each, PeerCount<=4)")
 
 	// Construct client-signed TxBootstrapCommit for 0-NOE miner (fee=0, bond=0, valid GenesisTicket).
 	m1 := testfixtures.NewBigramBrain()

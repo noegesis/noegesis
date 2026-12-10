@@ -189,11 +189,41 @@ func TestR8_P0_4_ImpersonatingHonestPeerIDCannotEvictOrBlockHonestPeer(t *testin
 	}, "victim3 synced block #1 from honest3")
 }
 
-// TestAuditR9D_RepeatHelloPoisonsIncompatiblePeers reproduces and verifies the
-// Round-9 P0 #3 attack:
+// auditR9DWait and auditR9DPair are shared test helpers used by verbatim
+// audit_r10D_repeathello_test.go.
+func auditR9DWait(t *testing.T, timeout time.Duration, fn func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", desc)
+}
+
+func auditR9DPair(t *testing.T, vID, hID string) (*PeerNode, *PeerNode) {
+	t.Helper()
+	chV, _ := newImpersonationTestChain(t)
+	chH, _ := newImpersonationTestChain(t)
+	v := NewPeerNode(vID, chV)
+	h := NewPeerNode(hID, chH)
+	for _, n := range []*PeerNode{v, h} {
+		n.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, DefaultMinPeerVersion, CurrentClientVersion)
+		n.MaxConnsPerIP = 1000 // isolate ID semantics from the loopback per-IP cap
+		if err := n.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.Close() })
+	}
+	return v, h
+}
+
+// TestR9_P0_3_RepeatHelloCannotPoisonIncompatiblePeers verifies the
+// Round-9 P0 #3 fix:
 //  1. An inbound attacker sends a valid MsgHello advertising an honest persistent
-//     peer's ListenAddr, then sends a SECOND MsgHello (either valid or with an
-//     incompatible NetworkID/GenesisHash) on the same TCP connection.
+//     peer's ListenAddr, then sends a SECOND MsgHello (incompatible) on the same TCP connection.
 //  2. The victim MUST immediately treat the second MsgHello as a protocol
 //     violation (disconnect + penalize), MUST NEVER insert the attacker's
 //     spoofed ListenAddr into incompatiblePeers (which records ONLY our own
@@ -201,7 +231,7 @@ func TestR8_P0_4_ImpersonatingHonestPeerIDCannotEvictOrBlockHonestPeer(t *testin
 //     honest persistent peer.
 //  3. An inbound attacker sending an incompatible FIRST MsgHello claiming the
 //     honest peer's ListenAddr MUST also never poison incompatiblePeers.
-func TestAuditR9D_RepeatHelloPoisonsIncompatiblePeers(t *testing.T) {
+func TestR9_P0_3_RepeatHelloCannotPoisonIncompatiblePeers(t *testing.T) {
 	waitCond := func(timeout time.Duration, fn func() bool, desc string) {
 		t.Helper()
 		deadline := time.Now().Add(timeout)

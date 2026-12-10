@@ -206,6 +206,20 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Changed
 
+- **Independent 5-platform CI replay matrix, tightened AST gate, and O(log N) mempool deterministic work assertions**
+  (Round-8 P1 #8, pending architect re-verification):
+  Split deterministic cross-platform replay in `.github/workflows/ci.yml` into a
+  dedicated fast 5-platform `replay` matrix job (decoupled from the full `-race`
+  suite) with `compare-state-roots` running under `needs: replay` + `if: always()`
+  so any missing platform report fails CI; tightened `ledger/invariants_test.go`
+  to remove `runtime` from the allowlist, forbid `select` statements and `chan`
+  types in consensus packages, and forbid `fmt` formatting of pointers, `chan`,
+  `func`, or `%p` verbs; upgraded `ledger/mempool.go` eviction to indexed binary
+  min-heaps (`pendingTailHeap`/`queuedHeap`) and replaced the wall-clock `1ms`
+  test with `TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds` (exact 1 ML-DSA
+  verify, 0 existing ID recomputations, `<= 4*log2(N)` eviction touches across
+  `N=512` and `N=4096`) plus a non-blocking warn-only `mempool-benchmark` CI job
+  running `BenchmarkFullPool4096SubmitTx`.
 - **`go.mod` toolchain split, EOL retraction, and `Dockerfile` version lock** (`go.mod` review):
   Separated minimum language version (`go 1.27.0`) from pinned reproducible
   toolchain (`toolchain go1.27.2`) in `go.mod` and documented the policy in
@@ -321,10 +335,11 @@ All compatibility statements below were **empirically tested** between tag
   to canonical BIP-350 Bech32m (`noe1...`).
 - **PEX duplicate-dial race & handshake-vs-broadcast sync race**
   ([#17](https://github.com/noegesis/noegesis/pull/17), [`4bb1592`](https://github.com/noegesis/noegesis/commit/4bb1592), [`def08d1`](https://github.com/noegesis/noegesis/commit/def08d1)):
-  Added atomic pre-dial guard under `peersMu`, deterministic `PeerID`
-  deduplication for simultaneous mutual dials, idempotent duplicate outbound
-  attach, and post-`helloSeen` catch-up push for blocks committed mid-handshake;
-  restored strict `== 2` PEX assertions.
+  Added atomic pre-dial guard under `peersMu`, idempotent duplicate outbound
+  attach, and post-`helloSeen` catch-up push for blocks committed mid-handshake
+  *(note: `#17`'s unauthenticated `PeerID` deduplication was superseded and
+  removed by Round-8 P0 #4 Part 1 below; authenticated deduplication moves to
+  Wire `v11` STS)*.
 - **Windows Winsock TCP RST in P2P tests**
   ([#13](https://github.com/noegesis/noegesis/pull/13), [`2fbb43c`](https://github.com/noegesis/noegesis/commit/2fbb43c)):
   Deferred client `conn.Close()` until after server frame processing so Winsock

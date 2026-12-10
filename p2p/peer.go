@@ -863,6 +863,10 @@ func (p *PeerNode) PeerCount() int {
 
 // ConnectedPeerIDs returns the sorted distinct remote PeerIDs of all active,
 // handshaked (helloSeen) peer connections.
+// SECURITY NOTE: prior to Wire v11 STS mutual authentication (SPEC PR #35),
+// these PeerIDs are unauthenticated, self-reported HelloMsg.PeerID strings
+// (not cryptographically bound to a node key) and MUST NOT be used for access
+// control, peer eviction, or identity trust decisions.
 func (p *PeerNode) ConnectedPeerIDs() []string {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
