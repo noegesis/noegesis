@@ -910,7 +910,12 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 
 	p.bftMu.Lock()
 	p.resetHeightLocked(nextH)
-	outbound, commitBlk, commitQC, _ = p.advanceBFTStateLocked(vs, genesisHash)
+	outbound, commitBlk, commitQC, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
+	if errors.Is(stateErr, ErrFatalWALPersist) {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(stateErr)
+		return
+	}
 
 	collectRound := func(r uint32) {
 		hr := hrKey{Height: nextH, Round: r}
@@ -1210,10 +1215,7 @@ func (p *PeerNode) castVoteLocked(vs *ledger.ValidatorSet, genesisHash ncrypto.H
 		}
 		return nil, ErrDoubleSignPrevented
 	}
-	if err := p.bft.signState.CheckAndPersistVote(h, r, voteType, blockHash); err != nil {
-		return nil, err
-	}
-	cv, err := ledger.SignBFTVote(kp, genesisHash, h, r, voteType, blockHash)
+	cv, err := p.bft.signState.SignAndPersistVote(kp, genesisHash, h, r, voteType, blockHash)
 	if err != nil {
 		return nil, err
 	}
@@ -1320,30 +1322,29 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 		// Rule 5 (Lines 36-43): Proposal + >= QuorumPower prevotes for v while step >= StepPrevote (first time).
 		if p.bft.step >= StepPrevote && prop != nil && prop.Valid && prop.Block != nil && !p.bft.lockedInRound[curR] {
 			if p.votePowerForHashLocked(vs, p.bft.prevotes, h, curR, prop.BlockHash) >= quorum {
-				p.bft.lockedInRound[curR] = true
 				polVotes := p.collectVotesLocked(vs, p.bft.prevotes, h, curR, prop.BlockHash)
 				blkWire, werr := encodeBlockForWAL(prop.Block)
 				if werr != nil {
-					return outbound, nil, nil, werr
+					return outbound, nil, nil, fmt.Errorf("%w: encode lock/valid block for WAL: %v", ErrFatalWALPersist, werr)
 				}
 				updateLock := p.bft.step == StepPrevote
+				nextLockedRound := p.bft.lockedRound
+				nextLockedHash := p.bft.lockedBlockHash
 				if updateLock {
-					p.bft.lockedValue = prop.Block
-					p.bft.lockedRound = int64(curR)
-					p.bft.lockedBlockHash = prop.BlockHash
+					nextLockedRound = int64(curR)
+					nextLockedHash = prop.BlockHash
 				}
-				// Unconditionally update validValue/validRound/validPOL even if already in StepPrecommit.
-				p.bft.validValue = prop.Block
-				p.bft.validRound = int64(curR)
-				p.bft.validPOL = polVotes
+				// Round-9 P1 #4 (CometBFT WAL discipline): Persist lock/valid state to
+				// disk BEFORE mutating any in-memory lock/valid fields; on error return
+				// ErrFatalWALPersist without mutating memory so callers halt fatally.
 				if p.bft.signState != nil {
 					if err := p.bft.signState.PersistLockAndValid(
 						h,
 						updateLock,
-						p.bft.lockedRound,
-						p.bft.lockedBlockHash,
+						nextLockedRound,
+						nextLockedHash,
 						blkWire,
-						p.bft.validRound,
+						int64(curR),
 						prop.BlockHash,
 						blkWire,
 						polVotes,
@@ -1351,6 +1352,16 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 						return outbound, nil, nil, err
 					}
 				}
+				p.bft.lockedInRound[curR] = true
+				if updateLock {
+					p.bft.lockedValue = prop.Block
+					p.bft.lockedRound = nextLockedRound
+					p.bft.lockedBlockHash = nextLockedHash
+				}
+				// Unconditionally update validValue/validRound/validPOL even if already in StepPrecommit.
+				p.bft.validValue = prop.Block
+				p.bft.validRound = int64(curR)
+				p.bft.validPOL = polVotes
 				if updateLock {
 					out, err := p.castVoteLocked(vs, genesisHash, h, curR, ledger.VoteTypeCommit, prop.BlockHash)
 					if err != nil {
@@ -1414,22 +1425,34 @@ func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 	var commitBlk *ledger.Block
 	var commitQC *ledger.QuorumCertificate
 
+	var fatalErr error
 	p.bftMu.Lock()
 	p.resetHeightLocked(height)
 	if p.bft.height == height && p.bft.round == round && p.bft.step == StepPropose {
 		out, err := p.castVoteLocked(vs, genesisHash, height, round, ledger.VoteTypePrevote, ncrypto.Hash{})
-		if err == nil {
+		if errors.Is(err, ErrFatalWALPersist) {
+			fatalErr = err
+		} else if err == nil {
 			if out != nil {
 				outbound = append(outbound, *out)
 			}
 			p.bft.step = StepPrevote
-			more, blk, qc, _ := p.advanceBFTStateLocked(vs, genesisHash)
-			outbound = append(outbound, more...)
-			commitBlk, commitQC = blk, qc
+			more, blk, qc, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
+			if errors.Is(stateErr, ErrFatalWALPersist) {
+				fatalErr = stateErr
+			} else {
+				outbound = append(outbound, more...)
+				commitBlk, commitQC = blk, qc
+			}
 		}
 	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
+
+	if fatalErr != nil {
+		p.triggerFatalConsensusStop(fatalErr)
+		return
+	}
 
 	if nrsChanged {
 		p.BroadcastNewRoundStep(nrs)
@@ -1455,22 +1478,34 @@ func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 	var commitBlk *ledger.Block
 	var commitQC *ledger.QuorumCertificate
 
+	var fatalErr error
 	p.bftMu.Lock()
 	p.resetHeightLocked(height)
 	if p.bft.height == height && p.bft.round == round && p.bft.step == StepPrevote {
 		out, err := p.castVoteLocked(vs, genesisHash, height, round, ledger.VoteTypeCommit, ncrypto.Hash{})
-		if err == nil {
+		if errors.Is(err, ErrFatalWALPersist) {
+			fatalErr = err
+		} else if err == nil {
 			if out != nil {
 				outbound = append(outbound, *out)
 			}
 			p.bft.step = StepPrecommit
-			more, blk, qc, _ := p.advanceBFTStateLocked(vs, genesisHash)
-			outbound = append(outbound, more...)
-			commitBlk, commitQC = blk, qc
+			more, blk, qc, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
+			if errors.Is(stateErr, ErrFatalWALPersist) {
+				fatalErr = stateErr
+			} else {
+				outbound = append(outbound, more...)
+				commitBlk, commitQC = blk, qc
+			}
 		}
 	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
+
+	if fatalErr != nil {
+		p.triggerFatalConsensusStop(fatalErr)
+		return
+	}
 
 	if nrsChanged {
 		p.BroadcastNewRoundStep(nrs)
@@ -1496,16 +1531,26 @@ func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
 	var commitBlk *ledger.Block
 	var commitQC *ledger.QuorumCertificate
 
+	var fatalErr error
 	p.bftMu.Lock()
 	p.resetHeightLocked(height)
 	if p.bft.height == height && p.bft.round == round && round < ledger.MaxBFTRound {
 		p.enterRoundLocked(height, round+1)
-		more, blk, qc, _ := p.advanceBFTStateLocked(vs, genesisHash)
-		outbound = append(outbound, more...)
-		commitBlk, commitQC = blk, qc
+		more, blk, qc, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
+		if errors.Is(stateErr, ErrFatalWALPersist) {
+			fatalErr = stateErr
+		} else {
+			outbound = append(outbound, more...)
+			commitBlk, commitQC = blk, qc
+		}
 	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
+
+	if fatalErr != nil {
+		p.triggerFatalConsensusStop(fatalErr)
+		return
+	}
 
 	if nrsChanged {
 		p.BroadcastNewRoundStep(nrs)
@@ -1541,14 +1586,14 @@ func (p *PeerNode) BuildSignedProposalMsg(round uint32, validRound int64, blk *l
 	}
 	p.chainMu.RUnlock()
 
-	wb, err := toWireBlock(blk)
+	emitBlk, sig, err := signState.SignAndPersistProposal(kp, genesisHash, round, validRound, blk)
 	if err != nil {
+		if errors.Is(err, ErrFatalWALPersist) {
+			p.triggerFatalConsensusStop(err)
+		}
 		return nil, err
 	}
-	if err := signState.CheckAndPersistProposal(blk.Header.Height, round, blk.Hash()); err != nil {
-		return nil, err
-	}
-	sig, err := ledger.SignProposal(kp, genesisHash, blk.Header.Height, round, validRound, blk.Hash())
+	wb, err := toWireBlock(emitBlk)
 	if err != nil {
 		return nil, err
 	}
@@ -1558,7 +1603,7 @@ func (p *PeerNode) BuildSignedProposalMsg(round uint32, validRound int64, blk *l
 		copy(polCopy, pol)
 	}
 	return &ProposalMsg{
-		Height:         blk.Header.Height,
+		Height:         emitBlk.Header.Height,
 		Round:          round,
 		ValidRound:     validRound,
 		Block:          wb,
@@ -1698,6 +1743,13 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		if err != nil {
 			return nil, err
 		}
+		// If SignAndPersistProposal re-emitted an earlier persisted block (same (h,r)
+		// crash-restart where only TimestampUnix differed), align cand to pm.Block.
+		if pm.Block != nil {
+			if restored, rerr := fromWireBlock(pm.Block); rerr == nil && restored != nil {
+				cand = restored
+			}
+		}
 	}
 
 	commitCh := make(chan *ledger.Block, 1)
@@ -1736,6 +1788,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	p.bftMu.Unlock()
 
 	if stateErr != nil {
+		if errors.Is(stateErr, ErrFatalWALPersist) {
+			p.triggerFatalConsensusStop(stateErr)
+		}
 		return nil, stateErr
 	}
 	if nrsChanged {
@@ -1984,6 +2039,11 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 		}
 		var stateErr error
 		outbound, commitBlk, commitQC, stateErr = p.advanceBFTStateLocked(vs, genesisHash)
+		if errors.Is(stateErr, ErrFatalWALPersist) {
+			p.bftMu.Unlock()
+			p.triggerFatalConsensusStop(stateErr)
+			return
+		}
 		if stateErr != nil {
 			p.bft.rejectedProposals++
 		}
@@ -2109,7 +2169,12 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		equivocation = p.recordEquivocationLocked(vs, genesisHash, existing, vm)
 	}
 	p.recordRoundSenderLocked(vm.Height, vm.Round, vm.Vote.ValidatorAddr)
-	outbound, commitBlk, commitQC, _ = p.advanceBFTStateLocked(vs, genesisHash)
+	outbound, commitBlk, commitQC, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
+	if errors.Is(stateErr, ErrFatalWALPersist) {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(stateErr)
+		return false
+	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 

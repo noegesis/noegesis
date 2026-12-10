@@ -249,20 +249,24 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
-- **Fail-closed BFT WAL block-body, POL, trailing-byte, and write-before-broadcast hardening**
-  (Round-8 P1 #6, pending architect re-verification):
+- **Fail-closed BFT WAL validation, persist-before-mutate fatal stop, dir `fsync` error propagation, and same-`(h,r)` restart re-emission**
+  (Round-8 P1 #6 & Round-9 P1 #4, pending architect re-verification):
   Hardened `p2p/bft_sign_state.go` and `p2p/bft_consensus.go` so WAL load
   (`OpenSignStateStore` / `SetSignStatePath`) strictly rejects trailing gob
-  bytes in `LockedBlockHex`/`ValidBlockHex`, performs full stateless block-body
-  validation (`ProposerPubKey`/`Header.Proposer` binding, ML-DSA-65
-  `ProposerSig` over `Header.Encode()`, `TxCount`/`TxRoot`, `EvidenceHash`,
-  size caps, and `ExamPayload`/`ExamRoot` + schedule bounds), mandates a
-  verified block body whenever `LockedHeight > 0`, and cryptographically
-  verifies `ValidPOLPrevotes` (`ledger.VerifyPOLPrevotes` + committee
-  membership) before startup; added CometBFT `SignStepPropose` WAL persistence
-  (`CheckAndPersistProposal`) inside `BuildSignedProposalMsg` so proposals are
-  atomically fsynced to `priv_validator_state.json` BEFORE signing or
-  broadcasting `MsgProposal` (`p2p/r8_p1_6_wal_fail_closed_test.go`).
+  bytes in `LockedBlockHex`/`ValidBlockHex`, validates every transaction via
+  `ledger.VerifyTx` (closing single-byte `SenderPubKey` flips), every evidence
+  entry via `ledger.VerifyEquivocationEvidence`, requires `QC == nil` on
+  pre-finality WAL blocks, checks `ProposerPubKey`/`ProposerSig`, `TxCount`/
+  `TxRoot`, `EvidenceHash`, size caps, `ExamPayload`/`ExamRoot` + schedule
+  bounds, and cryptographically verifies `ValidPOLPrevotes` before startup;
+  propagated parent-directory `fsync` errors out of `atomicWriteSyncJSON`;
+  moved `PersistLockAndValid` strictly BEFORE in-memory lock/valid mutation in
+  `advanceBFTStateLocked` and stopped discarding WAL persistence errors across
+  all BFT handlers (triggering `ErrFatalWALPersist` fatal stop on disk/fsync
+  failure per CometBFT); and persisted `LastSignBytes`/`LastSignature`/
+  `LastProposalBlockHex` so a crash-restarted proposer at the exact same
+  `(height, round)` re-emits its original block and signature when only
+  `TimestampUnix` changed (`p2p/r8_p1_6_wal_fail_closed_test.go`).
 - **BFT `commitWithQC` dropped `Block.Evidence` & CometBFT fatal-stop on committed-block apply failure**
   (Round-8 P0 #1, pending architect re-verification):
   Replaced manual field-by-field block reconstruction in

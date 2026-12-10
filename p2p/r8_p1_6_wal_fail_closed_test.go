@@ -12,7 +12,9 @@ import (
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func buildValidPOL(t *testing.T, kps []*ncrypto.KeyPair, genHash ncrypto.Hash, height uint64, round uint32, blkHash ncrypto.Hash, count int) []ledger.CommitVote {
@@ -482,13 +484,16 @@ func TestR8_P1_6_ProposalPersistedToWALBeforeBroadcast(t *testing.T) {
 		}
 	}
 	propKP := c.kps[propIdx]
-	blkAConflict, _, err := c.nodes[0].Chain.BuildCandidateBlockForRoundWithExamReport(propKP, 0, 1_800_000_009, nil)
+	blkATsOnly, _, err := c.nodes[0].Chain.BuildCandidateBlockForRoundWithExamReport(propKP, 0, 1_800_000_009, nil)
 	if err != nil {
-		t.Fatalf("build conflicting cand: %v", err)
+		t.Fatalf("build timestamp-only cand: %v", err)
 	}
-	if blkA.Hash() == blkAConflict.Hash() {
-		t.Fatalf("expected distinct hashes for blkA and blkAConflict")
+	if blkA.Hash() == blkATsOnly.Hash() {
+		t.Fatalf("expected distinct hashes for blkA and blkATsOnly")
 	}
+	blkAConflict := blkA.Clone()
+	blkAConflict.Header.StateRoot[0] ^= 0x55
+	signBlockHeader(t, propKP, blkAConflict)
 
 	// 1. No WAL -> BuildSignedProposalMsg MUST refuse with ErrSignStateRequired.
 	noWAL := NewPeerNode("no-wal-prop", c.nodes[0].Chain)
@@ -538,6 +543,14 @@ func TestR8_P1_6_ProposalPersistedToWALBeforeBroadcast(t *testing.T) {
 	}
 	if _, err := run2.BuildSignedProposalMsg(0, -1, blkAConflict, nil); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("restarted proposer must refuse conflicting proposal before prevote: got %v", err)
+	}
+	// Round-9 P1 #4 (CometBFT FilePV): timestamp-only diff at same (1, 0) MUST re-emit original signature & block!
+	pmTsReemit, err := run2.BuildSignedProposalMsg(0, -1, blkATsOnly, nil)
+	if err != nil {
+		t.Fatalf("same-(1,0) restart with timestamp-only diff must re-emit original proposal: %v", err)
+	}
+	if !bytes.Equal(pmTsReemit.ProposerSig, pmA.ProposerSig) {
+		t.Fatalf("re-emitted signature on timestamp-only diff must equal original pmA.ProposerSig")
 	}
 	if _, err := run2.BuildSignedProposalMsg(0, -1, blkA, nil); err != nil {
 		t.Fatalf("idempotent re-sign of exact same proposal at SignStepPropose failed: %v", err)
@@ -615,4 +628,361 @@ func TestR8_P1_6_ProposalPersistedToWALBeforeBroadcast(t *testing.T) {
 			stTCP, propBlk.Hash().Hex())
 	}
 	<-propDone
+}
+
+type failingWALDirSyncer struct {
+	err error
+}
+
+func (f failingWALDirSyncer) SyncDir(string) error {
+	return f.err
+}
+
+func buildR8WALTestChain(t *testing.T) ([]*ncrypto.KeyPair, *ledger.ValidatorSet, *ledger.Chain) {
+	t.Helper()
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]ledger.Validator, 4)
+	for i := 0; i < 4; i++ {
+		kp, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r9-p1-4-wal-val", []byte{byte(i + 1)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kps[i] = kp
+		vals[i] = ledger.Validator{
+			Address:     kp.Address,
+			PubKey:      kp.PublicKeyBytes(),
+			VotingPower: 100 * protocol.NoetsPerNOE,
+		}
+	}
+	vs, err := ledger.NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := ledger.DefaultTestnetSchedule()
+	pol := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+	chain, err := ledger.NewChainWithCommittee(sched, pol, kps[0], nil, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kps, vs, chain
+}
+
+// TestR9_P1_4_WALRejectsTxSenderPubKeyFlipAndNonNilQC reproduces the Round-9
+// P1 #4 single-byte flip scan audit finding:
+//  1. Flipping a byte in blk.Txs[0].SenderPubKey preserves Tx.ID(), TxRoot, and
+//     Block.Hash() under Wire v10, yet validateWALBlockStateless MUST call
+//     ledger.VerifyTx on every transaction and reject it with ErrSignStateCorrupt.
+//  2. Attaching a non-nil QC to a pre-finality WAL block MUST be rejected with
+//     ErrSignStateCorrupt.
+func TestR9_P1_4_WALRejectsTxSenderPubKeyFlipAndNonNilQC(t *testing.T) {
+	dir := t.TempDir()
+	kps, vs, chain := buildR8WALTestChain(t)
+	genHash := chain.GenesisHash()
+
+	// Build a real signed block containing a real ML-DSA-65 TxTransfer.
+	aliceKP, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r9-p1-4", []byte("alice")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobKP, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r9-p1-4", []byte("bob")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fund Alice in a fresh chain with the same committee.
+	sched := ledger.DefaultTestnetSchedule()
+	pol := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+	bals := map[ncrypto.Address]uint64{aliceKP.Address: 100 * protocol.NoetsPerNOE}
+	txChain, err := ledger.NewChainWithCommittee(sched, pol, kps[0], bals, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := ledger.NewTransferTx(aliceKP, bobKP.Address, 1*protocol.NoetsPerNOE, 10_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := txChain.SubmitTx(tx); err != nil {
+		t.Fatalf("SubmitTx: %v", err)
+	}
+	prop, err := vs.ProposerForRound(1, 0, txChain.TipHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var propKP *ncrypto.KeyPair
+	for _, kp := range kps {
+		if kp.Address == prop.Address {
+			propKP = kp
+			break
+		}
+	}
+	blk, err := txChain.BuildCandidateBlock(propKP, 1_800_000_001)
+	if err != nil || len(blk.Txs) != 1 {
+		t.Fatalf("BuildCandidateBlockWithExam: err=%v txs=%d", err, len(blk.Txs))
+	}
+	genHash = txChain.GenesisHash()
+
+	// Clean block passes stateless WAL validation.
+	if err := validateWALBlockStateless("clean", blk); err != nil {
+		t.Fatalf("clean block with real tx failed validateWALBlockStateless: %v", err)
+	}
+
+	// Attack 1: Flip a single byte in blk.Txs[0].SenderPubKey (leaving TxRoot & Block.Hash identical!).
+	tamperedPub := blk.Clone()
+	tamperedPub.Txs[0].SenderPubKey[0] ^= 0x01
+	if tamperedPub.Hash() != blk.Hash() {
+		t.Fatalf("expected Wire v10 SenderPubKey flip to preserve Block.Hash()")
+	}
+	if err := validateWALBlockStateless("tampered_tx_pubkey", tamperedPub); !errors.Is(err, ErrSignStateCorrupt) {
+		t.Fatalf("SenderPubKey single-byte flip MUST fail validateWALBlockStateless with ErrSignStateCorrupt, got %v", err)
+	}
+	// Persist the tampered block into priv_validator_state.json and verify OpenSignStateStore refuses startup!
+	tamperedWire, err := encodeBlockForWAL(tamperedPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walPath := filepath.Join(dir, "tampered_tx.json")
+	st := ValidatorSignState{
+		GenesisHashHex:  genHash.Hex(),
+		LastHeight:      1,
+		LastRound:       0,
+		LastStep:        ledger.VoteTypePrevote,
+		LastBlockHash:   blk.Hash().Hex(),
+		LockedHeight:    1,
+		LockedRound:     0,
+		LockedBlockHash: blk.Hash().Hex(),
+		LockedBlockHex:  hex.EncodeToString(tamperedWire),
+		ValidRound:      -1,
+	}
+	if err := atomicWriteSyncJSON(walPath, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSignStateStore(walPath, genHash); !errors.Is(err, ErrSignStateCorrupt) {
+		t.Fatalf("OpenSignStateStore MUST refuse WAL with tampered tx SenderPubKey, got %v", err)
+	}
+
+	// Attack 2: Non-nil QC on pre-finality WAL block MUST be rejected with ErrSignStateCorrupt.
+	withQC := blk.Clone()
+	withQC.QC = &ledger.QuorumCertificate{
+		Height:    1,
+		Round:     0,
+		BlockHash: blk.Hash(),
+	}
+	if err := validateWALBlockStateless("non_nil_qc", withQC); !errors.Is(err, ErrSignStateCorrupt) {
+		t.Fatalf("non-nil QC on pre-finality WAL block MUST fail with ErrSignStateCorrupt, got %v", err)
+	}
+}
+
+// TestR9_P1_4_WALPersistFailureTriggersFatalStopWithoutMutatingMemory verifies
+// Round-9 P1 #4:
+//  1. atomicWriteSyncJSONWithSyncer propagates parent directory fsync errors.
+//  2. When PersistLockAndValid / SignAndPersistVote fails inside advanceBFTStateLocked
+//     (via handleBFTVote or OnTimeoutPropose), the error is NEVER discarded,
+//     in-memory lock/valid state is NOT mutated prior to persistence, and the node
+//     triggers an unrecoverable fatal consensus stop (ErrFatalWALPersist).
+func TestR9_P1_4_WALPersistFailureTriggersFatalStopWithoutMutatingMemory(t *testing.T) {
+	dir := t.TempDir()
+	kps, vs, chain := buildR8WALTestChain(t)
+	genHash := chain.GenesisHash()
+
+	// 1. Direct dir-fsync failure propagation test.
+	fsyncBoom := errors.New("injected parent dir fsync EIO")
+	walDirErrPath := filepath.Join(dir, "dir_fsync_fail.json")
+	if err := atomicWriteSyncJSONWithSyncer(walDirErrPath, ValidatorSignState{
+		GenesisHashHex: genHash.Hex(),
+		LockedRound:    -1,
+		ValidRound:     -1,
+	}, failingWALDirSyncer{err: fsyncBoom}); !errors.Is(err, fsyncBoom) {
+		t.Fatalf("atomicWriteSyncJSONWithSyncer MUST return directory fsync error, got %v", err)
+	}
+
+	// 2. Wire failing dirSyncer onto a live validator PeerNode and drive Rule 5
+	//    (Proposal + >=2/3 Prevotes -> PersistLockAndValid). Memory MUST stay
+	//    unlocked and FatalError() MUST record ErrFatalWALPersist!
+	node := NewPeerNode("r9-wal-fatal", chain)
+	node.SetValidatorKey(kps[0])
+	walPath := filepath.Join(dir, "priv_validator_state.json")
+	if err := node.InitSignStatePath(walPath, 0); err != nil {
+		t.Fatalf("InitSignStatePath: %v", err)
+	}
+	fatalCh := make(chan error, 1)
+	node.OnFatalConsensusError = func(ferr error) {
+		select {
+		case fatalCh <- ferr:
+		default:
+		}
+	}
+
+	prop, err := vs.ProposerForRound(1, 0, chain.TipHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var propKP *ncrypto.KeyPair
+	for _, kp := range kps {
+		if kp.Address == prop.Address {
+			propKP = kp
+			break
+		}
+	}
+	cand, err := chain.BuildCandidateBlock(propKP, 1_800_000_001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blkHash := cand.Hash()
+
+	// Seed proposal & step=StepPrevote and inject directory fsync failure BEFORE Rule 5 fires.
+	node.bftMu.Lock()
+	node.resetHeightLocked(1)
+	node.bft.step = StepPrevote
+	node.bft.blocksByHash[blkHash] = cand
+	node.bft.proposalsByHR[hrKey{Height: 1, Round: 0}] = &storedProposal{
+		Block:     cand,
+		BlockHash: blkHash,
+		Valid:     true,
+		Timely:    true,
+	}
+	node.bft.signState.dirSyncer = failingWALDirSyncer{err: fsyncBoom}
+	node.bftMu.Unlock()
+
+	// Feed 3 valid prevotes (quorum = 3/4) through handleBFTVote -> triggers advanceBFTStateLocked Rule 5.
+	for i := 0; i < 3; i++ {
+		cv, serr := ledger.SignBFTVote(kps[i], genHash, 1, 0, ledger.VoteTypePrevote, blkHash)
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		var payload bytes.Buffer
+		if err := gob.NewEncoder(&payload).Encode(BFTVoteMsg{
+			Height:    1,
+			Round:     0,
+			VoteType:  ledger.VoteTypePrevote,
+			BlockHash: blkHash,
+			Vote:      cv,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		node.handleBFTVote(nil, MsgPrevote, payload.Bytes())
+	}
+
+	// Verify fatal stop fired with ErrFatalWALPersist AND in-memory lock/valid were NOT mutated!
+	if ferr := node.FatalError(); !errors.Is(ferr, ErrFatalWALPersist) {
+		t.Fatalf("expected FatalError wrapping ErrFatalWALPersist, got %v", ferr)
+	}
+	select {
+	case ferr := <-fatalCh:
+		if !errors.Is(ferr, ErrFatalWALPersist) {
+			t.Fatalf("OnFatalConsensusError got %v, want ErrFatalWALPersist", ferr)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("OnFatalConsensusError callback did not fire on WAL persist failure")
+	}
+	node.bftMu.Lock()
+	lockedR := node.bft.lockedRound
+	validR := node.bft.validRound
+	node.bftMu.Unlock()
+	if lockedR != -1 || validR != -1 {
+		t.Fatalf("in-memory lock/valid state was mutated BEFORE WAL persist succeeded: lockedRound=%d validRound=%d", lockedR, validR)
+	}
+}
+
+// TestR9_P1_4_SameHRRestartReEmitsOriginalSignatureWhenOnlyTimestampDiffers
+// verifies CometBFT FilePV restart re-signing semantics (Round-9 P1 #4):
+//  1. A proposer persists (h=1, r=0, SignStepPropose, blk1@T1, signBytes, sig1)
+//     to priv_validator_state.json, then crashes and restarts.
+//  2. On restart at the exact same (h=1, r=0), when the proposer constructs a
+//     candidate block blk2@T2 that differs ONLY in Header.TimestampUnix,
+//     SignAndPersistProposal / BuildSignedProposalMsg re-emits the EXACT
+//     original blk1@T1 and original sig1 (zero equivocation, full liveness).
+//  3. If a non-timestamp header field differs (e.g., StateRoot / TxRoot), it
+//     MUST refuse with ErrDoubleSignPrevented.
+//  4. Votes at the exact same (h, r, step, blockHash) after restart likewise
+//     re-emit the exact persisted LastSignature.
+func TestR9_P1_4_SameHRRestartReEmitsOriginalSignatureWhenOnlyTimestampDiffers(t *testing.T) {
+	dir := t.TempDir()
+	kps, vs, chain := buildR8WALTestChain(t)
+	genHash := chain.GenesisHash()
+	walPath := filepath.Join(dir, "priv_validator_state.json")
+
+	prop, err := vs.ProposerForRound(1, 0, chain.TipHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var propKP *ncrypto.KeyPair
+	for _, kp := range kps {
+		if kp.Address == prop.Address {
+			propKP = kp
+			break
+		}
+	}
+
+	store1, err := InitSignStateStore(walPath, genHash, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blkT1, err := chain.BuildCandidateBlock(propKP, 1_800_000_001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit1, sig1, err := store1.SignAndPersistProposal(propKP, genHash, 0, -1, blkT1)
+	if err != nil {
+		t.Fatalf("initial SignAndPersistProposal: %v", err)
+	}
+	if emit1.Hash() != blkT1.Hash() {
+		t.Fatalf("initial emitted block hash mismatch")
+	}
+
+	// Simulate crash-restart: reopen priv_validator_state.json from disk!
+	store2, err := OpenSignStateStore(walPath, genHash)
+	if err != nil {
+		t.Fatalf("reopen WAL after proposal crash: %v", err)
+	}
+	// Candidate with different timestamp T2 = T1 + 7 (all other consensus fields identical).
+	blkT2, err := chain.BuildCandidateBlock(propKP, 1_800_000_008)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blkT2.Hash() == blkT1.Hash() {
+		t.Fatalf("expected T1 and T2 blocks to have distinct hashes")
+	}
+
+	emit2, sig2, err := store2.SignAndPersistProposal(propKP, genHash, 0, -1, blkT2)
+	if err != nil {
+		t.Fatalf("same-(h,r) restart with timestamp-only difference MUST re-emit original signature, got err: %v", err)
+	}
+	if emit2.Hash() != blkT1.Hash() || emit2.Header.TimestampUnix != blkT1.Header.TimestampUnix {
+		t.Fatalf("expected original persisted block T1 (%s, ts=%d), got (%s, ts=%d)",
+			blkT1.Hash().Short(), blkT1.Header.TimestampUnix, emit2.Hash().Short(), emit2.Header.TimestampUnix)
+	}
+	if !bytes.Equal(sig2, sig1) {
+		t.Fatalf("re-emitted proposal signature must match original persisted signature byte-for-byte")
+	}
+
+	// Non-timestamp header mutation at same (h=1, r=0) MUST be refused with ErrDoubleSignPrevented!
+	blkConflict := blkT1.Clone()
+	blkConflict.Header.StateRoot[0] ^= 0xFF
+	sigConf, err := propKP.SignDeterministic(ledger.ContextBlock, blkConflict.Header.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blkConflict.ProposerSig = sigConf
+	if _, _, err := store2.SignAndPersistProposal(propKP, genHash, 0, -1, blkConflict); !errors.Is(err, ErrDoubleSignPrevented) {
+		t.Fatalf("conflicting non-timestamp proposal at same (h,r) MUST fail with ErrDoubleSignPrevented, got %v", err)
+	}
+
+	// Same-(h, r, step, blockHash) vote re-emission after crash-restart returns exact persisted LastSignature.
+	v1, err := store2.SignAndPersistVote(propKP, genHash, 1, 0, ledger.VoteTypePrevote, blkT1.Hash())
+	if err != nil {
+		t.Fatalf("SignAndPersistVote: %v", err)
+	}
+	store3, err := OpenSignStateStore(walPath, genHash)
+	if err != nil {
+		t.Fatalf("reopen WAL after prevote crash: %v", err)
+	}
+	v2, err := store3.SignAndPersistVote(propKP, genHash, 1, 0, ledger.VoteTypePrevote, blkT1.Hash())
+	if err != nil {
+		t.Fatalf("idempotent vote re-emit after restart failed: %v", err)
+	}
+	if !bytes.Equal(v1.Signature, v2.Signature) {
+		t.Fatalf("re-emitted vote signature did not match persisted LastSignature")
+	}
+	if _, err := store3.SignAndPersistVote(propKP, genHash, 1, 0, ledger.VoteTypePrevote, blkT2.Hash()); !errors.Is(err, ErrDoubleSignPrevented) {
+		t.Fatalf("conflicting prevote hash after restart MUST fail with ErrDoubleSignPrevented, got %v", err)
+	}
 }
