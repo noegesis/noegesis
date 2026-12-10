@@ -33,12 +33,19 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 	book := newPEXAddrBook("node-victim-r9")
 	book.nowFunc = func() int64 { return now }
 
-	// 1. Seed 40 honest verified peers in `tried` (40 distinct /16s) and
-	//    64 honest unverified peers in `new` (64 distinct /16s).
+	// 1. Seed 40 honest verified peers in distinct `tried` slots and
+	//    64 honest unverified peers in distinct `new` slots (skipping random
+	//    birthday collisions during setup so the retention test always starts
+	//    with exact 40 tried + 64 new honest entries).
 	honestTried := make([]string, 0, 40)
-	for i := 1; i <= 40; i++ {
-		addr := fmt.Sprintf("10.%d.1.1:19090", i)
-		book.Add(addr, pexNetGroup(fmt.Sprintf("10.%d.9.9:40000", i)))
+	for i := 1; len(honestTried) < 40; i++ {
+		addr := fmt.Sprintf("10.%d.%d.1:19090", (i%250)+1, (i/250)+1)
+		tb := book.triedBucket(addr)
+		tp := book.bucketPosition(false, tb, addr)
+		if book.tried[tb][tp] != nil {
+			continue
+		}
+		book.Add(addr, pexNetGroup(fmt.Sprintf("10.%d.9.9:40000", (i%250)+1)))
 		book.MarkGood(addr)
 		honestTried = append(honestTried, addr)
 	}
@@ -47,9 +54,9 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 	}
 
 	honestNew := make([]string, 0, 64)
-	for i := 1; i <= 64; i++ {
-		addr := fmt.Sprintf("172.%d.2.2:19090", i)
-		if book.Add(addr, pexNetGroup(fmt.Sprintf("172.%d.8.8:40000", i))) {
+	for i := 1; len(honestNew) < 64; i++ {
+		addr := fmt.Sprintf("172.%d.%d.2:19090", (i%250)+1, (i/250)+1)
+		if book.Add(addr, pexNetGroup(fmt.Sprintf("172.%d.8.8:40000", (i%250)+1))) {
 			honestNew = append(honestNew, addr)
 		}
 	}
