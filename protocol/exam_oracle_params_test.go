@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
 )
 
 func TestExamOracleParamSetHashSensitivityAndGolden(t *testing.T) {
@@ -101,14 +102,22 @@ func TestSpec004AppendixAQ62AccuracyAndTieBreak(t *testing.T) {
 		t.Fatalf("expected exact ratio tie to break on tieKey (tieHigh > tieLow), got %d", cmp)
 	}
 
-	// MaxDocBytes < 2^60 overflow bound check in ExamOracleParams.Validate() and RankWeightedDocs().
+	// Round-9 P2 #8: ExamOracleParams.Validate() enforces single-source
+	// evalvm.MaxDocBytes (65536) ceiling so protocol parameters cannot exceed
+	// evalvm's document limit, while RankWeightedDocs / SelectWeightedDocs
+	// independently enforce the 2^60-1 arithmetic overflow bound.
 	pOK := DefaultExamOracleParams()
-	pOK.MaxDocBytes = MaxExamDocBytesBound // 2^60 - 1
+	pOK.MaxDocBytes = evalvm.MaxDocBytes
 	if err := pOK.Validate(); err != nil {
-		t.Fatalf("MaxDocBytes = 2^60-1 should pass Validate(), got %v", err)
+		t.Fatalf("MaxDocBytes = evalvm.MaxDocBytes should pass Validate(), got %v", err)
+	}
+	pOverVM := DefaultExamOracleParams()
+	pOverVM.MaxDocBytes = evalvm.MaxDocBytes + 1
+	if err := pOverVM.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("MaxDocBytes = evalvm.MaxDocBytes+1 MUST fail Validate() with ErrInvalidPolicy, got %v", err)
 	}
 	pOver := DefaultExamOracleParams()
-	pOver.MaxDocBytes = uint64(1) << 60 // 2^60 -> overflows 16*w in uint64!
+	pOver.MaxDocBytes = uint64(1) << 60 // 2^60 -> also overflows 16*w in uint64!
 	if err := pOver.Validate(); !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("MaxDocBytes = 2^60 MUST fail Validate() with ErrInvalidPolicy, got %v", err)
 	}

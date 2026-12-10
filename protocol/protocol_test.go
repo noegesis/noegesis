@@ -437,7 +437,10 @@ func TestAdversarialLockedExamCannotBeReplaced(t *testing.T) {
 	if err := eng.FinalizeFutureReality(bh, evilCanary, evilFull); !errors.Is(err, ErrWrongStage) {
 		t.Fatalf("expected ErrWrongStage on second FinalizeFutureReality, got %v", err)
 	}
-	if eng.examRoot != lockedRoot || eng.canaryExam != canary || eng.fullExam != full {
+	if eng.canaryExam == canary || eng.fullExam == full {
+		t.Fatalf("FinalizeFutureReality must clone exams on entry instead of aliasing caller pointers")
+	}
+	if eng.examRoot != lockedRoot || eng.canaryExam.Hash() != canary.Hash() || eng.fullExam.Hash() != full.Hash() {
 		t.Fatalf("locked epoch exam/root was mutated by rejected FinalizeFutureReality call")
 	}
 }

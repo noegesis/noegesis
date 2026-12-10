@@ -52,9 +52,6 @@ func WriteBrain(w io.Writer, b *evalvm.Brain) error {
 	if !utf8.Valid(nameBytes) {
 		return fmt.Errorf("%w: invalid UTF-8 name", ErrBadBrainBin)
 	}
-	if hasUTF8BOM(nameBytes) {
-		return fmt.Errorf("%w: leading UTF-8 BOM is forbidden in name", ErrBadBrainBin)
-	}
 	if err := writeU32(uint32(len(nameBytes))); err != nil {
 		return err
 	}
@@ -186,9 +183,6 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 	if !utf8.Valid(nameBytes) {
 		return nil, fmt.Errorf("%w: invalid UTF-8 name", ErrBadBrainBin)
 	}
-	if hasUTF8BOM(nameBytes) {
-		return nil, fmt.Errorf("%w: leading UTF-8 BOM is forbidden in name", ErrBadBrainBin)
-	}
 
 	progLen, err := readU32()
 	if err != nil || progLen == 0 || progLen > MaxProgramBytes || int64(progLen) > rem {
@@ -261,37 +255,12 @@ func DecodeBrainReader(r io.Reader, totalBytes int64, maxBytes int64) (*evalvm.B
 	if rem != 0 {
 		return nil, fmt.Errorf("%w: trailing bytes (%d)", ErrBadBrainBin, rem)
 	}
-	for idx, inst := range prog.Instructions {
-		if opcodeUsesWeight(inst.Op) && uint32(inst.WeightID) >= numTensors {
-			return nil, fmt.Errorf("%w: instruction %d weightID %d out of range [0, %d)", ErrBadBrainBin, idx, inst.WeightID, numTensors)
-		}
-	}
 
 	return &evalvm.Brain{
 		Name:    string(nameBytes),
 		Program: prog,
 		Weights: &evalvm.Weights{Tensors: tensors},
 	}, nil
-}
-
-func hasUTF8BOM(b []byte) bool {
-	return len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF
-}
-
-func opcodeUsesWeight(op evalvm.Opcode) bool {
-	switch op {
-	case evalvm.OpEmbedLookup,
-		evalvm.OpMatVec,
-		evalvm.OpAddBias,
-		evalvm.OpQMatVecQ8,
-		evalvm.OpQMatVecQ4,
-		evalvm.OpRMSNormQ16,
-		evalvm.OpRoPEQ16,
-		evalvm.OpSSMScanStep:
-		return true
-	default:
-		return false
-	}
 }
 
 func decodeProgram(b []byte) (*evalvm.Program, error) {

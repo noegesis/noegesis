@@ -185,8 +185,6 @@ def encode_brain_noe(
     name_b = name.encode("utf-8")
     if len(name_b) > MAX_BRAIN_NAME_BYTES:
         raise ValueError(f"brain name exceeds {MAX_BRAIN_NAME_BYTES} UTF-8 bytes")
-    if name_b.startswith(b"\xef\xbb\xbf"):
-        raise ValueError("leading UTF-8 BOM is forbidden in .noe name")
     if len(prog_bytes) == 0 or len(prog_bytes) > MAX_PROGRAM_BYTES:
         raise ValueError(f"invalid program length {len(prog_bytes)}")
     decode_program(prog_bytes)
@@ -261,11 +259,8 @@ def decode_brain_noe(data: bytes):
     off += 4
     if name_len > MAX_BRAIN_NAME_BYTES or name_len > total - off:
         raise ValueError(f"invalid .noe name length {name_len}")
-    name_raw = data[off:off + name_len]
-    if name_raw.startswith(b"\xef\xbb\xbf"):
-        raise ValueError("leading UTF-8 BOM is forbidden in .noe name")
     try:
-        name = name_raw.decode("utf-8")
+        name = data[off:off + name_len].decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"invalid UTF-8 name in .noe: {exc}") from exc
     off += name_len
@@ -277,7 +272,7 @@ def decode_brain_noe(data: bytes):
         raise ValueError(f"invalid .noe program length {prog_len}")
     prog_bytes = data[off:off + prog_len]
     off += prog_len
-    _, _, _, _, instructions = decode_program(prog_bytes)
+    decode_program(prog_bytes)
     if off + 4 > total:
         raise ValueError("truncated .noe tensor count")
     num_tensors, = struct.unpack_from(">I", data, off)
@@ -303,10 +298,6 @@ def decode_brain_noe(data: bytes):
         tensors.append((rows, cols, vals, fmt))
     if off != total:
         raise ValueError(f"unexpected trailing bytes in .noe: {total - off}")
-    weight_indexing_ops = {0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x15, 0x18}
-    for idx, (op, _dst, _src_a, _src_b, w_id, _min_q, _max_q, _shift) in enumerate(instructions):
-        if op in weight_indexing_ops and w_id >= num_tensors:
-            raise ValueError(f"instruction {idx} weightID {w_id} out of range [0, {num_tensors})")
     return name, prog_bytes, tensors
 
 

@@ -75,20 +75,20 @@ func ValidatorKeyFromSeed(seedStr string) (*ncrypto.KeyPair, error) {
 	return ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis/v0/validator-key", []byte(seedStr)))
 }
 
-// readSecretKeyFile opens a private key file with O_NOFOLLOW|O_NONBLOCK (on
-// Unix), verifies via fstat on the open descriptor that it is a regular file
-// with mode 0600/0400 owned by the current effective UID, and reads at most
-// maxBytes from that same descriptor.
-func readSecretKeyFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := openSecretKeyFile(path)
+// ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from a 0600 (or 0400)
+// regular file owned by the current effective UID. Opens the file first, runs
+// fstat on the open descriptor (eliminating stat-then-read TOCTOU races), and
+// reads strictly from that same descriptor (Round-5 #10).
+func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("node: open key file %s: %w", path, err)
+		return nil, fmt.Errorf("node: open validator key %s: %w", path, err)
 	}
 	defer f.Close()
 
 	st, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("node: fstat key file %s: %w", path, err)
+		return nil, fmt.Errorf("node: fstat validator key %s: %w", path, err)
 	}
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInsecureKeyFileOwner, path)
@@ -96,25 +96,12 @@ func readSecretKeyFile(path string, maxBytes int64) ([]byte, error) {
 	if err := checkKeyFileOwnershipAndPerms(st, path); err != nil {
 		return nil, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, maxValidatorKeyFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("node: read key file %s: %w", path, err)
+		return nil, fmt.Errorf("node: read validator key %s: %w", path, err)
 	}
-	if int64(len(raw)) > maxBytes {
-		return nil, fmt.Errorf("node: key file %s exceeds %d-byte limit", path, maxBytes)
-	}
-	return raw, nil
-}
-
-// ValidatorKeyFromFile loads a validator ML-DSA-65 KeyPair from a 0600 (or 0400)
-// regular file owned by the current effective UID. Opens the file with
-// O_NOFOLLOW|O_NONBLOCK, runs fstat on the open descriptor (eliminating
-// stat-then-read TOCTOU races and symlink/FIFO attacks), and reads strictly
-// from that same descriptor (Round-5 #10, Round-8 P2 #12).
-func ValidatorKeyFromFile(path string) (*ncrypto.KeyPair, error) {
-	raw, err := readSecretKeyFile(path, maxValidatorKeyFileBytes)
-	if err != nil {
-		return nil, err
+	if len(raw) > maxValidatorKeyFileBytes {
+		return nil, fmt.Errorf("node: validator key %s exceeds %d-byte limit", path, maxValidatorKeyFileBytes)
 	}
 	return ValidatorKeyFromBytes(raw, path)
 }
@@ -277,39 +264,6 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 	n.bftWG.Add(1)
 	n.bftMu.Unlock()
 
-	// Scale Tendermint Algorithm 1 liveness timeouts proportionally to interval
-	// under p.bftMu BEFORE launching the BFT runner goroutine so incoming P2P
-	// proposal/vote handlers never race on Timeout* fields.
-	tp := interval * 2
-	if tp < 250*time.Millisecond {
-		tp = 250 * time.Millisecond
-	}
-	if tp > 3*time.Second {
-		tp = 3 * time.Second
-	}
-	tv := interval
-	if tv < 120*time.Millisecond {
-		tv = 120 * time.Millisecond
-	}
-	if tv > 1*time.Second {
-		tv = 1 * time.Second
-	}
-	tc := interval
-	if tc < 120*time.Millisecond {
-		tc = 120 * time.Millisecond
-	}
-	if tc > 1*time.Second {
-		tc = 1 * time.Second
-	}
-	td := interval / 2
-	if td < 80*time.Millisecond {
-		td = 80 * time.Millisecond
-	}
-	if td > 500*time.Millisecond {
-		td = 500 * time.Millisecond
-	}
-	n.Peer.SetDefaultBFTTimeouts(tp, tv, tc, td)
-
 	go func() {
 		defer n.bftWG.Done()
 		ticker := time.NewTicker(interval)
@@ -321,6 +275,48 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 		}
 		if proposeTimeout > 10*time.Second {
 			proposeTimeout = 10 * time.Second
+		}
+		// Scale Tendermint Algorithm 1 liveness timeouts proportionally to interval
+		// when not explicitly configured on the PeerNode.
+		if n.Peer.TimeoutPropose <= 0 {
+			tp := interval * 2
+			if tp < 250*time.Millisecond {
+				tp = 250 * time.Millisecond
+			}
+			if tp > 3*time.Second {
+				tp = 3 * time.Second
+			}
+			n.Peer.TimeoutPropose = tp
+		}
+		if n.Peer.TimeoutPrevote <= 0 {
+			tv := interval
+			if tv < 120*time.Millisecond {
+				tv = 120 * time.Millisecond
+			}
+			if tv > 1*time.Second {
+				tv = 1 * time.Second
+			}
+			n.Peer.TimeoutPrevote = tv
+		}
+		if n.Peer.TimeoutPrecommit <= 0 {
+			tc := interval
+			if tc < 120*time.Millisecond {
+				tc = 120 * time.Millisecond
+			}
+			if tc > 1*time.Second {
+				tc = 1 * time.Second
+			}
+			n.Peer.TimeoutPrecommit = tc
+		}
+		if n.Peer.TimeoutDelta <= 0 {
+			td := interval / 2
+			if td < 80*time.Millisecond {
+				td = 80 * time.Millisecond
+			}
+			if td > 500*time.Millisecond {
+				td = 500 * time.Millisecond
+			}
+			n.Peer.TimeoutDelta = td
 		}
 
 		for {

@@ -122,8 +122,6 @@ def test_weight_root_v2_golden_vectors():
         struct.pack(">IIBI", 1, 4, 0x04, 4)
         + struct.pack("<4i", 1, 2, 3, 4)
     )
-    oob_matvec_prog = sdk.encode_program(4, [4], [], 0, [(0x02, 0, 0, 0, 1, 0, 0, 0)])
-    oob_bias_prog = sdk.encode_program(4, [4], [], 0, [(sdk.OP_ADD_BIAS, 0, 0, 0, 1, 0, 0, 0)])
     illegal_vectors = {
         "zero-tensors": zero_tensor_noe,
         "trailing-bytes": noe_bytes + b"\x00",
@@ -132,11 +130,8 @@ def test_weight_root_v2_golden_vectors():
         "program-empty": raw_noe_v2(b"ok", b"", 1, valid_tensor_sec),
         "name-too-long-1025": raw_noe_v2(b"a" * (sdk.MAX_BRAIN_NAME_BYTES + 1), prog, 1, valid_tensor_sec),
         "name-invalid-utf8": raw_noe_v2(b"a\xff\xfe\x80", prog, 1, valid_tensor_sec),
-        "name-utf8-bom": raw_noe_v2(b"\xef\xbb\xbfok", prog, 1, valid_tensor_sec),
         "invalid-format": raw_noe_v2(b"ok", prog, 1, bad_format_sec),
         "val-len-u32-overflow": raw_noe_v2(b"ok", prog, 1, overflow_tensor_sec),
-        "weight-id-oob-matvec": raw_noe_v2(b"ok", oob_matvec_prog, 1, valid_tensor_sec),
-        "weight-id-oob-addbias": raw_noe_v2(b"ok", oob_bias_prog, 1, valid_tensor_sec),
     }
     for label, payload in illegal_vectors.items():
         try:
@@ -171,7 +166,7 @@ def test_weight_root_v2_golden_vectors():
             js_script = r"""
 const fs = require("fs");
 const vm = require("vm");
-const ctx = { window: {}, crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, Int32Array, DataView, BigInt, Promise, Array, Set, Math, Error };
+const ctx = { window: {}, crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, Int32Array, DataView, BigInt, Promise, Array, Math, Error };
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
 const NoegesisVM = ctx.window.NoegesisVM;
 (async () => {

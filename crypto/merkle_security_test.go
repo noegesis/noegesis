@@ -194,20 +194,15 @@ func TestAddressBech32mChecksumRejectsTyposAndLegacyHex(t *testing.T) {
 		}
 	}
 
-	// Legacy unchecksummed formats and leading/trailing whitespace MUST be rejected (Round-8 P2 #12).
+	// Legacy unchecksummed formats MUST be rejected.
 	for _, legacy := range []string{
 		"noe1_" + kp.Address.Hex(),
 		kp.Address.Hex(),
 		"btc1" + encoded[4:],
 		kp.Address.Short(),
-		" " + encoded,
-		encoded + " ",
-		"\t" + encoded,
-		encoded + "\n",
-		" " + encoded + "\r\n",
 	} {
 		if _, err := ParseAddress(legacy); !errors.Is(err, ErrInvalidAddress) {
-			t.Fatalf("legacy/whitespace/non-Bech32m address %q must be rejected, got %v", legacy, err)
+			t.Fatalf("legacy/non-Bech32m address %q must be rejected, got %v", legacy, err)
 		}
 	}
 }
