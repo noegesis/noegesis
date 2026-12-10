@@ -22,21 +22,22 @@ Pushes to `main` that modify `site/**` or `worker/**` run `node --test worker/sy
 
 ```bash
 node --test worker/synapse_test.mjs
-npx --yes wrangler deploy --dry-run --config worker/wrangler.toml
-npx --yes wrangler deploy --config worker/wrangler.toml
+npm ci --prefix worker --ignore-scripts
+./worker/node_modules/.bin/wrangler deploy --dry-run --config worker/wrangler.toml
+./worker/node_modules/.bin/wrangler deploy --config worker/wrangler.toml
 bash scripts/ci/smoke_site.sh https://noegesis.com
 ```
 
 Provisioning/rotating the ingest secret:
 ```bash
-npx --yes wrangler secret put SYNAPSE_INGEST_TOKEN --config worker/wrangler.toml
+./worker/node_modules/.bin/wrangler secret put SYNAPSE_INGEST_TOKEN --config worker/wrangler.toml
 ```
 
 ## Rollback
 
 ```bash
-npx --yes wrangler deployments list --name noegesis-site
-npx --yes wrangler rollback <version-id> --name noegesis-site
+./worker/node_modules/.bin/wrangler deployments list --name noegesis-site
+./worker/node_modules/.bin/wrangler rollback <version-id> --name noegesis-site
 ```
 
 Note: `wrangler rollback` reverts Worker code only and does not revert data already written to `SYNAPSE_KV`.
