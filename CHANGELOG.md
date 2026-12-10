@@ -83,31 +83,28 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Round-8 P2 #12 / Round-9 P1 #6 cross-package security & determinism hardening** *(pending architect acceptance)*:
-  - **Cross-language `.noe` v2 BOM & `weightID` parity (`SPEC-006 §6.1.1`)**:
-    Unified explicit rejection of leading UTF-8 BOM (`0xEF 0xBB 0xBF`) in `Name`
-    (with JS `TextDecoder("utf-8", { fatal: true, ignoreBOM: true })`) and
-    out-of-range `weightID >= NumTensors` on weight-indexing opcodes across Go
-    (`miner/codec.go`), Python (`sdk/python/noegesis_miner.py`), and JavaScript
-    (`site/vm.js`) with shared cross-language tests.
-  - **Address & P2MR hardening (`crypto/`, `cmd/noegesis-wallet/`)**:
-    `crypto.ParseAddress` now strictly rejects leading/trailing whitespace;
-    P2MR WOTS+ tree height is locked to the canonical protocol constant
-    `P2MRWOTSTreeHeight = 4` (removing per-call `WOTSTreeHeight` overrides).
+- **Round-8 P2 #12 / Round-10 P1 #5 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
+  - **Address whitespace hardening (`crypto/`, `cmd/noegesis-wallet/`)**:
+    `crypto.ParseAddress` now strictly rejects leading/trailing whitespace.
+    *(Note: `.noe` v2 BOM rejection and P2MR policy changes are deferred until Wire `v11` SPEC PR `#35` is accepted.)*
   - **Key-file & `node-identity.json` hardening (`node/`)**:
     Unix key opens (`ValidatorKeyFromFile` and `LoadOrCreateNodeIdentity`) now
     use `O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/mode `0600`/UID checks
     (no silent `chmod` on load); Windows POSIX permission subtests use explicit
     `t.Skip(...)` with documented rationale.
-  - **Bitcoin Core `addrman` two-table PEX (`p2p/pex_addrman.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
+  - **Bitcoin Core `addrman` two-table PEX (`p2p/pex_addrman.go`, `p2p/discovery.go`, `p2p/reconnect.go`, `p2p/peer.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
     Replaced flat `knownAddrs` with Bitcoin Core's two-table `addrman`
     (`new`: 1024 buckets × 64 slots, 64 buckets per `/16` IPv4 or `/32` IPv6
     source group, `IsTerrible`-only eviction; `tried`: 256 buckets × 64 slots,
-    8 buckets per address group, populated exclusively via `MarkGood` after
-    verified outbound `MsgHello` handshakes so `new`-table floods from 32+
-    attacker `/16` groups achieve 0% `tried` eviction); serialized
-    `activeConsensusContext` cache misses via single-flight `valSetFillMu` to
-    eliminate concurrent double-clone flakiness.
+    8 buckets per address group, populated exclusively via `MarkGood` with
+    **test-before-evict** collision probing so live `tried` occupants are never
+    evicted by attacker collisions); wired randomized 50/50 `tried`/`new`
+    `SelectMany()` into isolated reconnect (`p2p/reconnect.go`) and exam-bundle
+    fetches (`p2p/peer.go`) replacing lexicographic `All()`; restricted PEX and
+    `ValidatePeerAddr` strictly to IP literals (rejecting wildcard DNS hostnames);
+    persisted `peers.dat` with secret 32-byte `nKey` and removed predictable
+    fallback (fail-closed on CSPRNG error); serialized `activeConsensusContext`
+    cache misses via single-flight `valSetFillMu`.
   - **Protocol overflow & sampling test alignment (`protocol/`)**:
     Upgraded `SlashBondWithBountyBps` to 128-bit `bits.Mul64`/`bits.Div64`,
     capped `Ledger.CreditGenesis` at `MaxSupplyNoets` (checked in `ledger.Chain`),

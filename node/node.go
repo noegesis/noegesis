@@ -553,6 +553,11 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
 		peer.AdvertiseAddr = cfg.P2PAdvertise
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
+		if cfg.DataDir != "" {
+			if err := peer.SetPeersFilePath(filepath.Join(cfg.DataDir, "peers.dat")); err != nil {
+				return nil, fmt.Errorf("node: load peers.dat addrman: %w", err)
+			}
+		}
 		if node.ValidatorKey != nil {
 			peer.SetValidatorKey(node.ValidatorKey)
 			walPath := filepath.Join(cfg.DataDir, "priv_validator_state.json")

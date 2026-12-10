@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -538,6 +539,7 @@ type PeerNode struct {
 	peersMu           sync.RWMutex
 	peers             map[*peerConn]struct{}
 	addrBook          *pexAddrBook
+	peersFilePath     string
 	persistentPeers   map[string]struct{}
 	incompatiblePeers map[string]struct{}
 	bannedIPs         map[string]time.Time
@@ -1014,21 +1016,20 @@ func (p *PeerNode) FetchExamBundleByRootFromPeers(epoch uint64, expectedFutureBH
 	selfAddr := p.advertiseAddr()
 	p.peersMu.RLock()
 	seenAddr := make(map[string]bool)
+	if selfAddr != "" {
+		seenAddr[selfAddr] = true
+	}
 	var addrs []string
 	for pc := range p.peers {
-		if pc.remoteListen != "" && pc.remoteListen != selfAddr && !seenAddr[pc.remoteListen] {
+		if pc.remoteListen != "" && !seenAddr[pc.remoteListen] {
 			seenAddr[pc.remoteListen] = true
 			addrs = append(addrs, pc.remoteListen)
 		}
 	}
-	for _, a := range p.addrBook.All() {
-		if a != "" && a != selfAddr && !seenAddr[a] {
-			seenAddr[a] = true
-			addrs = append(addrs, a)
-		}
-	}
-	p.peersMu.RUnlock()
 	sort.Strings(addrs)
+	// Append randomized 50/50 tried/new addrman candidates (NEVER lexicographic All()).
+	addrs = append(addrs, p.addrBook.SelectMany(MaxAutoDialPeers, seenAddr)...)
+	p.peersMu.RUnlock()
 
 	for _, addr := range addrs {
 		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
@@ -1138,21 +1139,20 @@ func (p *PeerNode) FetchExamBundleFromPeers(epoch uint64, expectedFutureBH ncryp
 	selfAddr := p.advertiseAddr()
 	p.peersMu.RLock()
 	seenAddr := make(map[string]bool)
+	if selfAddr != "" {
+		seenAddr[selfAddr] = true
+	}
 	var addrs []string
 	for pc := range p.peers {
-		if pc.remoteListen != "" && pc.remoteListen != selfAddr && !seenAddr[pc.remoteListen] {
+		if pc.remoteListen != "" && !seenAddr[pc.remoteListen] {
 			seenAddr[pc.remoteListen] = true
 			addrs = append(addrs, pc.remoteListen)
 		}
 	}
-	for _, a := range p.addrBook.All() {
-		if a != selfAddr && !seenAddr[a] {
-			seenAddr[a] = true
-			addrs = append(addrs, a)
-		}
-	}
-	p.peersMu.RUnlock()
 	sort.Strings(addrs)
+	// Append randomized 50/50 tried/new addrman candidates (NEVER lexicographic All()).
+	addrs = append(addrs, p.addrBook.SelectMany(MaxAutoDialPeers, seenAddr)...)
+	p.peersMu.RUnlock()
 
 	for _, addr := range addrs {
 		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
@@ -1231,6 +1231,9 @@ func (p *PeerNode) Close() error {
 		err = p.ln.Close()
 	}
 	p.peersMu.Lock()
+	if p.peersFilePath != "" {
+		_ = p.addrBook.Save(p.peersFilePath)
+	}
 	for pc := range p.peers {
 		_ = pc.conn.Close()
 	}
@@ -1245,7 +1248,7 @@ func (p *PeerNode) Close() error {
 // duplicate TCP sockets to the same address (Round-5 #11).
 func (p *PeerNode) Connect(remoteAddr string) error {
 	norm := remoteAddr
-	if n, ok := ValidatePeerAddr(remoteAddr); ok {
+	if n, ok := ValidateDialAddr(remoteAddr); ok {
 		norm = n
 	}
 	selfAddr := p.advertiseAddr()
@@ -1490,6 +1493,10 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 	}
 	if norm, ok := ValidatePeerAddr(dialedAddr); ok {
 		pc.remoteListen = norm
+	} else if _, port, err := net.SplitHostPort(dialedAddr); err == nil && ip != "" {
+		if ipNorm, ok := ValidatePeerAddr(net.JoinHostPort(ip, port)); ok {
+			pc.remoteListen = ipNorm
+		}
 	}
 	now := time.Now()
 	p.peersMu.Lock()
@@ -1706,13 +1713,23 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				// promote to the eclipse-resistant `tried` table (Bitcoin addrman MarkGood).
 				p.addrBook.MarkGood(pc.remoteListen)
 			}
-			if norm, ok := ValidatePeerAddr(h.ListenAddr); ok && norm != selfAddr {
-				if !pc.inbound && norm == pc.remoteListen {
+			// Resolve advertised ListenAddr strictly to an IP literal: if the
+			// peer advertised a hostname (e.g. Docker service name), bind its
+			// advertised port to the observed TCP remote IP so hostnames never
+			// enter PEX/addrman.
+			advertisedIPAddr, advertisedOK := ValidatePeerAddr(h.ListenAddr)
+			if !advertisedOK && h.ListenAddr != "" {
+				if _, port, err := net.SplitHostPort(strings.TrimSpace(h.ListenAddr)); err == nil && pc.remoteIP != "" {
+					advertisedIPAddr, advertisedOK = ValidatePeerAddr(net.JoinHostPort(pc.remoteIP, port))
+				}
+			}
+			if advertisedOK && advertisedIPAddr != selfAddr {
+				if !pc.inbound && advertisedIPAddr == pc.remoteListen {
 					// Already promoted to `tried` above.
 				} else {
-					pc.remoteListen = norm
+					pc.remoteListen = advertisedIPAddr
 					srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
-					p.addrBook.Add(norm, srcGroup)
+					p.addrBook.Add(advertisedIPAddr, srcGroup)
 				}
 			}
 			st := p.computeUpgradeStatusLocked()
@@ -2331,27 +2348,4 @@ func (p *PeerNode) markSeen(h ncrypto.Hash) {
 	p.seenMu.Lock()
 	defer p.seenMu.Unlock()
 	p.seen.Add(h)
-}
-
-// SetDefaultBFTTimeouts configures unset (<= 0) Tendermint Algorithm 1 liveness
-// timeout fields under p.bftMu so concurrent proposal/vote handlers reading
-// timeout*Duration() never race with node startup.
-func (p *PeerNode) SetDefaultBFTTimeouts(propose, prevote, precommit, delta time.Duration) {
-	if p == nil {
-		return
-	}
-	p.bftMu.Lock()
-	defer p.bftMu.Unlock()
-	if p.TimeoutPropose <= 0 && propose > 0 {
-		p.TimeoutPropose = propose
-	}
-	if p.TimeoutPrevote <= 0 && prevote > 0 {
-		p.TimeoutPrevote = prevote
-	}
-	if p.TimeoutPrecommit <= 0 && precommit > 0 {
-		p.TimeoutPrecommit = precommit
-	}
-	if p.TimeoutDelta <= 0 && delta > 0 {
-		p.TimeoutDelta = delta
-	}
 }

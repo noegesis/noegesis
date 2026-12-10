@@ -16,12 +16,15 @@ func (p *PeerNode) AddPersistentPeers(addrs []string) {
 		p.persistentPeers = make(map[string]struct{})
 	}
 	for _, raw := range addrs {
-		norm, ok := ValidatePeerAddr(raw)
+		norm, ok := ValidateDialAddr(raw)
 		if !ok || norm == selfAddr {
 			continue
 		}
 		p.persistentPeers[norm] = struct{}{}
-		p.addrBook.Add(norm, "local-persistent:"+pexNetGroup(norm))
+		// Only IP-literal addresses enter the eclipse-resistant PEX addrman.
+		if ipNorm, ok := ValidatePeerAddr(norm); ok {
+			p.addrBook.Add(ipNorm, "local-persistent:"+pexNetGroup(ipNorm))
+		}
 	}
 }
 
@@ -124,23 +127,28 @@ func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 				seen[addr] = true
 				candidates = append(candidates, addr)
 			}
-			// If completely isolated (0 active peers), also heal from PEX addrBook
+			sort.Strings(candidates)
+			// If completely isolated (0 active peers), draw randomized 50/50
+			// tried/new candidates via addrman.SelectMany() (NEVER lexicographic All()).
 			if len(p.peers) == 0 {
-				for _, addr := range p.addrBook.All() {
-					if addr == selfAddr || seen[addr] {
-						continue
-					}
-					if _, bad := p.incompatiblePeers[addr]; bad {
-						continue
-					}
-					if p.dialingAddrs[addr] {
-						continue
-					}
+				exclude := make(map[string]bool, len(seen)+len(p.incompatiblePeers)+len(p.dialingAddrs)+1)
+				if selfAddr != "" {
+					exclude[selfAddr] = true
+				}
+				for a := range seen {
+					exclude[a] = true
+				}
+				for a := range p.incompatiblePeers {
+					exclude[a] = true
+				}
+				for a := range p.dialingAddrs {
+					exclude[a] = true
+				}
+				for _, addr := range p.addrBook.SelectMany(MaxAutoDialPeers, exclude) {
 					seen[addr] = true
 					candidates = append(candidates, addr)
 				}
 			}
-			sort.Strings(candidates)
 
 			var toDial []string
 			for _, addr := range candidates {
@@ -174,6 +182,7 @@ func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 				}
 				p.peersMu.Unlock()
 			}
+			p.resolveOneTriedCollision(baseInterval)
 		}
 
 		// Run an immediate sweep right after startup for out-of-order boot resilience
@@ -187,4 +196,36 @@ func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 			}
 		}
 	}()
+}
+
+// resolveOneTriedCollision implements Bitcoin Core's asynchronous feeler probe
+// for tried-table slot collisions: before an existing tried occupant can ever
+// be evicted, the node verifies whether the occupant is still connected or
+// TCP-reachable. Online occupants are refreshed and retained; only unreachable
+// occupants are demoted to make room for the colliding candidate.
+func (p *PeerNode) resolveOneTriedCollision(baseInterval time.Duration) {
+	p.peersMu.Lock()
+	cand, occ, ok := p.addrBook.PopTriedCollision()
+	if !ok {
+		p.peersMu.Unlock()
+		return
+	}
+	alreadyConnected := p.isConnectedToLocked(occ)
+	p.peersMu.Unlock()
+
+	alive := alreadyConnected
+	if !alive {
+		dialTimeout := 1 * time.Second
+		if baseInterval > 0 && baseInterval < 500*time.Millisecond {
+			dialTimeout = 300 * time.Millisecond
+		}
+		if conn, err := net.DialTimeout("tcp", occ, dialTimeout); err == nil {
+			_ = conn.Close()
+			alive = true
+		}
+	}
+
+	p.peersMu.Lock()
+	p.addrBook.ResolveTriedCollision(cand, alive)
+	p.peersMu.Unlock()
 }

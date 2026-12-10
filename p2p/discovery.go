@@ -24,8 +24,9 @@ type HostResolver interface {
 	LookupHost(ctx context.Context, host string) ([]string, error)
 }
 
-// ValidatePeerAddr validates a dialable "host:port" address and rejects empty,
-// oversized (>128 chars), port-0, or malformed entries before entering the PEX table.
+// ValidatePeerAddr validates a dialable IP-literal "ip:port" address for PEX
+// and addrman storage. Hostnames are strictly rejected so wildcard DNS cannot
+// bypass per-/16 (IPv4) or per-/32 (IPv6) address-group bucket caps.
 func ValidatePeerAddr(addr string) (string, bool) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" || len(addr) > 128 {
@@ -39,9 +40,35 @@ func ValidatePeerAddr(addr string) (string, bool) {
 	if err != nil || port <= 0 || port > 65535 {
 		return "", false
 	}
-	// Reject unspecified wildcard hosts (0.0.0.0 / ::) as non-dialable advertisements
-	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() {
 		return "", false
+	}
+	return net.JoinHostPort(ip.String(), strconv.Itoa(port)), true
+}
+
+// ValidateDialAddr validates an operator-configured dial target ("host:port"),
+// permitting explicit static hostnames (e.g., Docker Compose service names like
+// "seed:9090") for persistent peer dialing while rejecting malformed/wildcard
+// addresses. Hostnames validated here MUST NOT enter the PEX address book.
+func ValidateDialAddr(addr string) (string, bool) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || len(addr) > 128 {
+		return "", false
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return "", false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return "", false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsUnspecified() {
+			return "", false
+		}
+		return net.JoinHostPort(ip.String(), strconv.Itoa(port)), true
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port)), true
 }
