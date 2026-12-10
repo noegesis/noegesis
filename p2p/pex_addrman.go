@@ -1,7 +1,10 @@
 package p2p
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -45,14 +49,31 @@ const (
 	PEXMaxFailures             = 10             // >= 10 failed attempts over >= 7 days
 	PEXRecentTryGraceSec int64 = 60             // never evict an address tried in the last 60s
 
-	peersFileFormatVersion uint32 = 1
+	// Bitcoin Core test-before-evict protection & probe window constants
+	// (src/addrman_impl.h: ADDRMAN_REPLACEMENT_HOURS, ADDRMAN_TEST_WINDOW).
+	PEXReplacementSec     int64 = 4 * 3600 // 4h: occupant with last_success < 4h is kept WITHOUT probing
+	PEXTriedTestGraceSec  int64 = 60       // 60s: never evict or re-probe within 60s of a probe attempt
+	PEXTriedTestWindowSec int64 = 40 * 60  // 40m: failed probe confirms eviction only within [60s, 40m)
+
+	// peers.dat persistence bounds & cadence (matching Bitcoin Core DUMP_PEERS_INTERVAL).
+	peersFileFormatVersion   uint32 = 2
+	peersFileChecksumBytes          = 32
+	MaxPeersFileBytes        int64  = 16 << 20 // 16 MiB hard cap before reading into memory
+	MaxPeersFileEntries             = PEXNewBucketCount*PEXBucketSize + PEXTriedBucketCount*PEXBucketSize
+	DefaultPeersSaveInterval        = 15 * time.Minute
 )
 
 var (
 	// ErrPEXEntropyUnavailable is returned when OS CSPRNG fails to generate nKey.
 	ErrPEXEntropyUnavailable = errors.New("p2p: failed to read CSPRNG entropy for addrman nKey")
-	// ErrPeersFileCorrupt is returned when peers.dat has an invalid format, nKey, or entry.
+	// ErrPeersFileCorrupt is returned when peers.dat has an invalid format, checksum, nKey, or entry.
 	ErrPeersFileCorrupt = errors.New("p2p: corrupt peers.dat addrman file")
+	// ErrPeersFileTooLarge is returned when peers.dat exceeds MaxPeersFileBytes.
+	ErrPeersFileTooLarge = errors.New("p2p: peers.dat exceeds max size")
+	// ErrPeersFileInsecurePerms is returned when peers.dat is readable/writable by group or others on Unix.
+	ErrPeersFileInsecurePerms = errors.New("p2p: peers.dat has insecure file permissions (require 0600)")
+	// ErrPeersFileChecksum is returned when peers.dat fails Bitcoin SHA256d integrity verification.
+	ErrPeersFileChecksum = errors.New("p2p: peers.dat sha256d checksum mismatch")
 )
 
 type pexAddrEntry struct {
@@ -140,8 +161,9 @@ func (b *pexAddrBook) randIntn(n int) int {
 // network group:
 //   - IPv4 (non-loopback): /16 prefix ("ipv4:A.B.0.0/16")
 //   - IPv6 (non-loopback): /32 prefix ("ipv6:AAAA:BBBB::/32")
-//   - Loopback IP: exact ip:port so distinct local test peers remain distinct sources
-//     while each individual local peer is still strictly capped to PEXNewBucketsPerSourceGroup.
+//   - Loopback IP: single collapsed "loopback" group (NEVER grouped by ip:port,
+//     so 4096 loopback ports on one host remain strictly capped to
+//     PEXTriedBucketsPerGroup = 8 tried buckets).
 func pexNetGroup(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -156,7 +178,7 @@ func pexNetGroup(raw string) string {
 		return "invalid-non-ip"
 	}
 	if ip.IsLoopback() {
-		return "loopback:" + raw
+		return "loopback"
 	}
 	if ip4 := ip.To4(); ip4 != nil {
 		return fmt.Sprintf("ipv4:%d.%d.0.0/16", ip4[0], ip4[1])
@@ -390,8 +412,17 @@ func (b *pexAddrBook) MarkGood(addr string) bool {
 	tb := b.triedBucket(addr)
 	tp := b.bucketPosition(false, tb, addr)
 	if occupant := b.tried[tb][tp]; occupant != nil && occupant != e {
+		// Bitcoin Core ADDRMAN_REPLACEMENT (4h): an occupant that succeeded
+		// within the last 4 hours is kept WITHOUT probing or queueing a collision.
+		if occupant.lastSuccessUnix > 0 && now-occupant.lastSuccessUnix < PEXReplacementSec {
+			return false
+		}
+		// Bitcoin Core 60s grace: never queue/re-probe an occupant tried in the last 60s.
+		if occupant.lastTryUnix > 0 && now-occupant.lastTryUnix < PEXTriedTestGraceSec {
+			return false
+		}
 		// Bitcoin Core test-before-evict: NEVER evict an existing tried peer
-		// without probing it first. Record candidate for collision resolution.
+		// without a full P2P handshake probe + grace/window confirmation.
 		if !b.triedCollSet[addr] && len(b.triedCollisions) < PEXMaxTriedCollisions {
 			if _, inMap := b.entries[addr]; inMap {
 				b.triedCollSet[addr] = true
@@ -417,67 +448,21 @@ func (b *pexAddrBook) MarkGood(addr string) bool {
 	return true
 }
 
-// PopTriedCollision pops one pending tried-table collision (candidate, occupant)
-// for asynchronous test-before-evict probing.
-func (b *pexAddrBook) PopTriedCollision() (candidate string, occupant string, ok bool) {
-	if b == nil {
-		return "", "", false
+func (b *pexAddrBook) removeTriedCollision(cand string) {
+	if !b.triedCollSet[cand] {
+		return
 	}
-	for len(b.triedCollisions) > 0 {
-		cand := b.triedCollisions[0]
-		b.triedCollisions = b.triedCollisions[1:]
-		delete(b.triedCollSet, cand)
-		e, exists := b.entries[cand]
-		if !exists || e.inTried {
-			continue
+	delete(b.triedCollSet, cand)
+	for i, c := range b.triedCollisions {
+		if c == cand {
+			b.triedCollisions = append(b.triedCollisions[:i], b.triedCollisions[i+1:]...)
+			return
 		}
-		tb := b.triedBucket(cand)
-		tp := b.bucketPosition(false, tb, cand)
-		occ := b.tried[tb][tp]
-		if occ == nil {
-			// Slot became free in the meantime: promote immediately.
-			b.MarkGood(cand)
-			continue
-		}
-		return cand, occ.addr, true
 	}
-	return "", "", false
 }
 
-// ResolveTriedCollision applies the outcome of probing the current tried
-// occupant in a test-before-evict collision:
-//   - If occupantAlive == true: refresh occupant's lastSuccessUnix and KEEP it
-//     in `tried` (candidate stays in `new`, returns false).
-//   - If occupantAlive == false: demote the unreachable occupant to `new` (if
-//     its `new` slot is free or terrible; otherwise drop) and promote candidate
-//     into `tried` (returns true).
-func (b *pexAddrBook) ResolveTriedCollision(candidate string, occupantAlive bool) bool {
-	if b == nil {
-		return false
-	}
-	norm, ok := ValidatePeerAddr(candidate)
-	if !ok {
-		return false
-	}
-	e, exists := b.entries[norm]
-	if !exists || e.inTried {
-		return false
-	}
-	now := b.nowUnix()
-	tb := b.triedBucket(norm)
-	tp := b.bucketPosition(false, tb, norm)
-	occ := b.tried[tb][tp]
-	if occ == nil {
-		return b.MarkGood(norm)
-	}
-	if occupantAlive {
-		occ.lastSuccessUnix = now
-		occ.lastSeenUnix = now
-		occ.attempts = 0
-		return false
-	}
-
-	// Occupant failed liveness probe: demote occupant from tried -> new (or drop).
+func (b *pexAddrBook) replaceTriedOccupant(tb, tp int, occ, cand *pexAddrEntry, now int64) {
+	// Demote unreachable occupant from tried -> new (or drop if new slot healthy).
 	b.tried[tb][tp] = nil
 	b.removeFromTriedList(occ.addr)
 	b.triedCount--
@@ -501,18 +486,181 @@ func (b *pexAddrBook) ResolveTriedCollision(candidate string, occupantAlive bool
 	}
 
 	// Promote candidate into the now-vacant tried slot.
-	if e.bucket >= 0 && e.pos >= 0 && b.newTbl[e.bucket][e.pos] == e {
-		b.newTbl[e.bucket][e.pos] = nil
-		b.removeFromNewList(e.addr)
+	if cand.bucket >= 0 && cand.pos >= 0 && b.newTbl[cand.bucket][cand.pos] == cand {
+		b.newTbl[cand.bucket][cand.pos] = nil
+		b.removeFromNewList(cand.addr)
 		b.newCount--
 	}
-	e.inTried = true
-	e.bucket = tb
-	e.pos = tp
-	e.lastSuccessUnix = now
-	b.tried[tb][tp] = e
-	b.addToTriedList(e.addr)
+	cand.inTried = true
+	cand.bucket = tb
+	cand.pos = tp
+	cand.lastSuccessUnix = now
+	b.tried[tb][tp] = cand
+	b.addToTriedList(cand.addr)
 	b.triedCount++
+}
+
+// ResolveExpiredTriedCollisions mirrors Bitcoin Core CAddrManImpl::ResolveCollisions_:
+// for every pending collision whose occupant last succeeded >= 4h ago and was
+// probed without succeeding in [60s, 40m) (PEXTriedTestGraceSec..PEXTriedTestWindowSec),
+// it demotes the failed occupant and promotes the candidate into `tried`.
+// Occupants with last_success < 4h are dropped from the collision queue and kept;
+// occupants probed < 60s ago wait out grace; probes older than 40m (TEST_WINDOW)
+// are NOT evicted and remain queued for a fresh handshake probe.
+func (b *pexAddrBook) ResolveExpiredTriedCollisions() (promoted int) {
+	if b == nil || len(b.triedCollisions) == 0 {
+		return 0
+	}
+	now := b.nowUnix()
+	remaining := b.triedCollisions[:0]
+	for _, cand := range b.triedCollisions {
+		e, exists := b.entries[cand]
+		if !exists || e.inTried {
+			delete(b.triedCollSet, cand)
+			continue
+		}
+		tb := b.triedBucket(cand)
+		tp := b.bucketPosition(false, tb, cand)
+		occ := b.tried[tb][tp]
+		if occ == nil {
+			delete(b.triedCollSet, cand)
+			if b.MarkGood(cand) {
+				promoted++
+			}
+			continue
+		}
+		// Bitcoin Core ADDRMAN_REPLACEMENT (4h): fresh occupant wins without eviction.
+		if occ.lastSuccessUnix > 0 && now-occ.lastSuccessUnix < PEXReplacementSec {
+			delete(b.triedCollSet, cand)
+			continue
+		}
+		if occ.lastTryUnix > 0 && occ.lastSuccessUnix < occ.lastTryUnix {
+			elapsed := now - occ.lastTryUnix
+			if elapsed < PEXTriedTestGraceSec {
+				// Still inside 60s grace window: wait before deciding.
+				remaining = append(remaining, cand)
+				continue
+			}
+			if elapsed < PEXTriedTestWindowSec {
+				// Failed probe confirmed within [60s, 40m) TEST_WINDOW: evict occupant & promote candidate.
+				delete(b.triedCollSet, cand)
+				b.replaceTriedOccupant(tb, tp, occ, e, now)
+				promoted++
+				continue
+			}
+			// Elapsed >= 40m TEST_WINDOW: stale test; keep queued so PopTriedCollision re-probes.
+		}
+		remaining = append(remaining, cand)
+	}
+	b.triedCollisions = remaining
+	return promoted
+}
+
+// PopTriedCollision resolves any expired [60s, 40m) failed probes first, then
+// pops one pending tried-table collision (candidate, occupant) eligible for a
+// full P2P handshake probe (occupant last_success >= 4h and not probed within
+// the last 60s), recording occ.lastTryUnix = now.
+func (b *pexAddrBook) PopTriedCollision() (candidate string, occupant string, ok bool) {
+	if b == nil {
+		return "", "", false
+	}
+	b.ResolveExpiredTriedCollisions()
+	now := b.nowUnix()
+	for i := 0; i < len(b.triedCollisions); {
+		cand := b.triedCollisions[i]
+		e, exists := b.entries[cand]
+		if !exists || e.inTried {
+			b.triedCollisions = append(b.triedCollisions[:i], b.triedCollisions[i+1:]...)
+			delete(b.triedCollSet, cand)
+			continue
+		}
+		tb := b.triedBucket(cand)
+		tp := b.bucketPosition(false, tb, cand)
+		occ := b.tried[tb][tp]
+		if occ == nil {
+			b.triedCollisions = append(b.triedCollisions[:i], b.triedCollisions[i+1:]...)
+			delete(b.triedCollSet, cand)
+			b.MarkGood(cand)
+			continue
+		}
+		if occ.lastSuccessUnix > 0 && now-occ.lastSuccessUnix < PEXReplacementSec {
+			b.triedCollisions = append(b.triedCollisions[:i], b.triedCollisions[i+1:]...)
+			delete(b.triedCollSet, cand)
+			continue
+		}
+		if occ.lastTryUnix > 0 && now-occ.lastTryUnix < PEXTriedTestGraceSec {
+			// Still inside 60s grace window: do not re-probe; check next queued collision.
+			i++
+			continue
+		}
+		b.triedCollisions = append(b.triedCollisions[:i], b.triedCollisions[i+1:]...)
+		delete(b.triedCollSet, cand)
+		occ.lastTryUnix = now
+		return cand, occ.addr, true
+	}
+	return "", "", false
+}
+
+// ResolveTriedCollision applies the outcome of a full P2P handshake probe
+// against the current tried occupant in a test-before-evict collision:
+//   - If occupant last_success < 4h (ADDRMAN_REPLACEMENT): always keep occupant.
+//   - If occupantAlive == true: refresh occupant's lastSuccessUnix and KEEP it
+//     in `tried` (candidate stays in `new`, returns false).
+//   - If occupantAlive == false: enforce Bitcoin Core's 60s grace and 40m
+//     TEST_WINDOW. Only when PEXTriedTestGraceSec <= now-lastTryUnix < PEXTriedTestWindowSec
+//     is the unreachable occupant demoted to `new` (or dropped) and candidate
+//     promoted to `tried` (returns true). Otherwise candidate is re-queued to
+//     wait out the 60s grace or be freshly probed if TEST_WINDOW expired.
+func (b *pexAddrBook) ResolveTriedCollision(candidate string, occupantAlive bool) bool {
+	if b == nil {
+		return false
+	}
+	norm, ok := ValidatePeerAddr(candidate)
+	if !ok {
+		return false
+	}
+	e, exists := b.entries[norm]
+	if !exists || e.inTried {
+		return false
+	}
+	now := b.nowUnix()
+	tb := b.triedBucket(norm)
+	tp := b.bucketPosition(false, tb, norm)
+	occ := b.tried[tb][tp]
+	if occ == nil {
+		b.removeTriedCollision(norm)
+		return b.MarkGood(norm)
+	}
+	// Bitcoin Core ADDRMAN_REPLACEMENT (4h): never evict recently successful occupant.
+	if occ.lastSuccessUnix > 0 && now-occ.lastSuccessUnix < PEXReplacementSec {
+		b.removeTriedCollision(norm)
+		return false
+	}
+	if occupantAlive {
+		occ.lastSuccessUnix = now
+		occ.lastSeenUnix = now
+		occ.attempts = 0
+		b.removeTriedCollision(norm)
+		return false
+	}
+
+	occ.attempts++
+	if occ.lastTryUnix == 0 {
+		occ.lastTryUnix = now
+	}
+	elapsed := now - occ.lastTryUnix
+	if elapsed < PEXTriedTestGraceSec || elapsed >= PEXTriedTestWindowSec {
+		// Within 60s grace OR outside 40m TEST_WINDOW: do NOT evict yet; re-queue
+		// so ResolveExpiredTriedCollisions finalizes after 60s (or re-probes after 40m).
+		if !b.triedCollSet[norm] && len(b.triedCollisions) < PEXMaxTriedCollisions {
+			b.triedCollSet[norm] = true
+			b.triedCollisions = append(b.triedCollisions, norm)
+		}
+		return false
+	}
+
+	b.removeTriedCollision(norm)
+	b.replaceTriedOccupant(tb, tp, occ, e, now)
 	return true
 }
 
@@ -736,10 +884,16 @@ type persistedAddrBook struct {
 	Entries []persistedAddrEntry `json:"entries"`
 }
 
+func peersFileSHA256d(payload []byte) [32]byte {
+	h1 := sha256.Sum256(payload)
+	return sha256.Sum256(h1[:])
+}
+
 // Save atomically persists the addrman table AND its secret 32-byte nKey to
-// path (e.g. <DataDir>/peers.dat) using temp + fsync + rename + dir fsync
-// with mode 0600 so nKey stays constant across restarts (preventing restart
-// bucket-reshuffling eclipse attacks).
+// path (e.g. <DataDir>/peers.dat) wrapped with a 32-byte Bitcoin-style SHA256d
+// integrity trailer (SHA256(SHA256(payload))), using temp + fsync + rename +
+// dir fsync with mode 0600 so nKey stays constant across restarts and any
+// on-disk bit flip or truncation is rejected fail-closed on Load.
 func (b *pexAddrBook) Save(path string) error {
 	if b == nil || path == "" {
 		return nil
@@ -763,11 +917,18 @@ func (b *pexAddrBook) Save(path string) error {
 		KeyHex:  hex.EncodeToString(b.key[:]),
 		Entries: entries,
 	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
+	payload, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("p2p: marshal peers.dat: %w", err)
 	}
-	raw = append(raw, '\n')
+	payload = append(payload, '\n')
+	if int64(len(payload)+peersFileChecksumBytes) > MaxPeersFileBytes {
+		return fmt.Errorf("%w: serialized size %d exceeds %d", ErrPeersFileTooLarge, len(payload)+peersFileChecksumBytes, MaxPeersFileBytes)
+	}
+	checksum := peersFileSHA256d(payload)
+	raw := make([]byte, len(payload)+peersFileChecksumBytes)
+	copy(raw, payload)
+	copy(raw[len(payload):], checksum[:])
 
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -810,21 +971,64 @@ func (b *pexAddrBook) Save(path string) error {
 	return nil
 }
 
-// Load restores nKey and all tried/new entries from path (peers.dat).
+// Load restores nKey and all tried/new entries from path (peers.dat), enforcing:
+//  1. Regular file check + strict 0600 permissions on Unix (no group/other bits).
+//  2. MaxPeersFileBytes size cap via fstat BEFORE reading into memory (+ LimitReader).
+//  3. Bitcoin-style 32-byte SHA256d checksum trailer verification (constant-time).
+//  4. Strict JSON decoding (DisallowUnknownFields), format version, 32-byte nKey,
+//     and MaxPeersFileEntries cap.
 func (b *pexAddrBook) Load(path string) error {
 	if b == nil || path == "" {
 		return ErrPeersFileCorrupt
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%w: not a regular file", ErrPeersFileCorrupt)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%w: %w (got %04o)", ErrPeersFileCorrupt, ErrPeersFileInsecurePerms, st.Mode().Perm())
+	}
+	if st.Size() > MaxPeersFileBytes {
+		return fmt.Errorf("%w: %w (%d > %d)", ErrPeersFileCorrupt, ErrPeersFileTooLarge, st.Size(), MaxPeersFileBytes)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, MaxPeersFileBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) > MaxPeersFileBytes {
+		return fmt.Errorf("%w: %w (> %d bytes)", ErrPeersFileCorrupt, ErrPeersFileTooLarge, MaxPeersFileBytes)
+	}
+	if len(raw) < peersFileChecksumBytes+2 {
+		return fmt.Errorf("%w: %w (truncated file: %d bytes)", ErrPeersFileCorrupt, ErrPeersFileChecksum, len(raw))
+	}
+	payload := raw[:len(raw)-peersFileChecksumBytes]
+	gotSum := raw[len(raw)-peersFileChecksumBytes:]
+	wantSum := peersFileSHA256d(payload)
+	if subtle.ConstantTimeCompare(gotSum, wantSum[:]) != 1 {
+		return fmt.Errorf("%w: %w", ErrPeersFileCorrupt, ErrPeersFileChecksum)
+	}
+
 	var doc persistedAddrBook
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
 		return fmt.Errorf("%w: %v", ErrPeersFileCorrupt, err)
 	}
 	if doc.Version != peersFileFormatVersion {
 		return fmt.Errorf("%w: unsupported version %d", ErrPeersFileCorrupt, doc.Version)
+	}
+	if len(doc.Entries) > MaxPeersFileEntries {
+		return fmt.Errorf("%w: %w (entries %d > %d)", ErrPeersFileCorrupt, ErrPeersFileTooLarge, len(doc.Entries), MaxPeersFileEntries)
 	}
 	keyBytes, err := hex.DecodeString(doc.KeyHex)
 	if err != nil || len(keyBytes) != 32 {

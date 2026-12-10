@@ -83,10 +83,7 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Round-8 P2 #12 / Round-10 P1 #5 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
-  - **Address whitespace hardening (`crypto/`, `cmd/noegesis-wallet/`)**:
-    `crypto.ParseAddress` now strictly rejects leading/trailing whitespace.
-    *(Note: `.noe` v2 BOM rejection and P2MR policy changes are deferred until Wire `v11` SPEC PR `#35` is accepted.)*
+- **Round-8 P2 #12 / Round-10 P1 #5 / Round-11 P1 #6 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
   - **Key-file & `node-identity.json` hardening (`node/`)**:
     Unix key opens (`ValidatorKeyFromFile` and `LoadOrCreateNodeIdentity`) now
     use `O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/mode `0600`/UID checks
@@ -95,21 +92,32 @@ All compatibility statements below were **empirically tested** between tag
   - **Bitcoin Core `addrman` two-table PEX (`p2p/pex_addrman.go`, `p2p/discovery.go`, `p2p/reconnect.go`, `p2p/peer.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
     Replaced flat `knownAddrs` with Bitcoin Core's two-table `addrman`
     (`new`: 1024 buckets × 64 slots, 64 buckets per `/16` IPv4 or `/32` IPv6
-    source group, `IsTerrible`-only eviction; `tried`: 256 buckets × 64 slots,
-    8 buckets per address group, populated exclusively via `MarkGood` with
-    **test-before-evict** collision probing so live `tried` occupants are never
-    evicted by attacker collisions); wired randomized 50/50 `tried`/`new`
-    `SelectMany()` into isolated reconnect (`p2p/reconnect.go`) and exam-bundle
-    fetches (`p2p/peer.go`) replacing lexicographic `All()`; restricted PEX and
-    `ValidatePeerAddr` strictly to IP literals (rejecting wildcard DNS hostnames);
-    persisted `peers.dat` with secret 32-byte `nKey` and removed predictable
-    fallback (fail-closed on CSPRNG error); serialized `activeConsensusContext`
-    cache misses via single-flight `valSetFillMu`.
-  - **Protocol overflow & sampling test alignment (`protocol/`)**:
-    Upgraded `SlashBondWithBountyBps` to 128-bit `bits.Mul64`/`bits.Div64`,
-    capped `Ledger.CreditGenesis` at `MaxSupplyNoets` (checked in `ledger.Chain`),
-    and routed `TestSpec004AppendixAChiSquaredMillionDocs` directly through the
-    production `protocol.SelectWeightedDocs` function.
+    source group, single collapsed `"loopback"` group — never per `ip:port` —
+    and `IsTerrible`-only eviction; `tried`: 256 buckets × 64 slots, 8 buckets
+    per address group, populated exclusively via `MarkGood` with full Bitcoin
+    Core **test-before-evict**: 4h `ADDRMAN_REPLACEMENT` keeping recent
+    occupants without probing, 60s grace, 40m `TEST_WINDOW`, and a full P2P
+    `MsgHello` handshake probe instead of bare TCP connect); removed all direct
+    dialing from `MsgPeers` (addresses enter `addrman` only and all outbound PEX
+    dials go exclusively through `addrman.SelectMany()` in `p2p/reconnect.go`);
+    added `IsRoutableIP`/`IsRoutableAddr` filtering rejecting `0/8`, `127/8`,
+    `169.254/16`, `224/4` multicast, `240/4` + `255.255.255.255` broadcast,
+    `::`, `::1`, `fe80::/10`, `ff00::/8`, and RFC1918/CGNAT/ULA private ranges
+    unless operator-enabled via `-p2p-allow-private-addrs`; restricted PEX and
+    `ValidatePeerAddr` strictly to IP literals (rejecting wildcard DNS
+    hostnames); persisted `peers.dat` with secret 32-byte `nKey` and a 32-byte
+    Bitcoin-style SHA256d checksum trailer, enforcing `0600` Unix permissions
+    and `MaxPeersFileBytes` (16 MiB) cap on `Load`, periodic persistence in the
+    reconnect loop, and fail-loud error reporting (never swallowing save errors
+    on periodic flush or `Close()`); serialized `activeConsensusContext` cache
+    misses via single-flight `valSetFillMu`.
+  - **Protocol sampling test alignment (`protocol/`)**:
+    Routed `TestSpec004AppendixAChiSquaredMillionDocs` directly through the
+    production `protocol.SelectWeightedDocs` function. *(Note: un-specced
+    validity/state changes — `.noe` v2 BOM rejection, `CreditGenesis` cap,
+    128-bit `SlashBondWithBountyBps`, `ParseAddress` whitespace removal, and
+    forced P2MR height-4 CLI policy — are excluded from this PR and tracked
+    under Wire `v11` SPEC PR `#35`.)*
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

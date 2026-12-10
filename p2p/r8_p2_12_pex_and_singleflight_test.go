@@ -171,8 +171,14 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 
 	// 3. Test-before-evict on tried table: 32 /16s x 512 = 16,384 successful
 	//    attacker connections MUST NOT evict live honest tried occupants.
+	//    Phase A: while honest occupants succeeded < 4h ago (ADDRMAN_REPLACEMENT),
+	//    NO collisions are even queued (0 probes, 100% retained).
+	//    Phase B: after advancing clock >= 4h, collisions queue and require a
+	//    failed probe + 60s grace (within 40m TEST_WINDOW) before replacing an
+	//    unreachable occupant; live occupants stay and refresh lastSuccess.
+	tbeNow := now
 	tbeBook := newPEXAddrBook("tbe-victim")
-	tbeBook.nowFunc = func() int64 { return now }
+	tbeBook.nowFunc = func() int64 { return tbeNow }
 	tbeHonest := make([]string, 0, 40)
 	for i := 1; i <= 40; i++ {
 		a := fmt.Sprintf("10.%d.%d.1:19090", (i%250)+1, (i/250)+1)
@@ -199,27 +205,54 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 			tbeAfter++
 		}
 	}
-	t.Logf("test-before-evict after 16,384 attacker MarkGood conns (32 /16 x 512): honest tried=%d/%d (%.1f%%), queuedCollisions=%d",
+	t.Logf("test-before-evict (<4h ADDRMAN_REPLACEMENT) after 16,384 attacker MarkGood conns (32 /16 x 512): honest tried=%d/%d (%.1f%%), queuedCollisions=%d",
 		tbeAfter, tbeBefore, 100.0*float64(tbeAfter)/float64(tbeBefore), tbeBook.PendingTriedCollisions())
 	if tbeAfter != tbeBefore {
 		t.Fatalf("test-before-evict failed: attacker MarkGood evicted honest tried peers (%d/%d survived)", tbeAfter, tbeBefore)
 	}
-	// Resolve one collision: alive occupant stays; dead occupant gets replaced.
+	if tbeBook.PendingTriedCollisions() != 0 {
+		t.Fatalf("expected 0 queued collisions while all occupants have last_success < 4h, got %d", tbeBook.PendingTriedCollisions())
+	}
+
+	// Advance clock >= 4h so occupants become eligible for test-before-evict probing.
+	tbeNow += PEXReplacementSec + 10
+	for g := 1; g <= 32; g++ {
+		for k := 0; k < 512; k++ {
+			a := fmt.Sprintf("198.%d.%d.%d:19090", g, k/250, k%250+1)
+			tbeBook.MarkGood(a)
+		}
+	}
 	cand1, occ1, ok1 := tbeBook.PopTriedCollision()
 	if !ok1 {
-		t.Fatalf("expected queued tried collision after 16,384 attacker MarkGood calls")
+		t.Fatalf("expected queued tried collision after >=4h elapsed and 16,384 attacker MarkGood calls")
 	}
+	// Probe says occupant is alive: occupant stays and lastSuccess refreshes (protected for another 4h).
 	if tbeBook.ResolveTriedCollision(cand1, true) {
 		t.Fatalf("ResolveTriedCollision(alive=true) unexpectedly evicted live occupant %s", occ1)
 	}
 	if !tbeBook.HasTried(occ1) {
 		t.Fatalf("live occupant %s was removed from tried", occ1)
 	}
-	if !tbeBook.ResolveTriedCollision(cand1, false) {
-		t.Fatalf("ResolveTriedCollision(alive=false) failed to replace unreachable occupant %s with %s", occ1, cand1)
+	// Pick next collision where occupant fails probe: must respect 60s grace first,
+	// then replace once 60s <= dt < 40m (TEST_WINDOW).
+	cand2, occ2, ok2 := tbeBook.PopTriedCollision()
+	if !ok2 {
+		t.Fatalf("expected second queued tried collision")
 	}
-	if tbeBook.HasTried(occ1) || !tbeBook.HasTried(cand1) {
-		t.Fatalf("after dead occupant resolution: occ1Tried=%v cand1Tried=%v", tbeBook.HasTried(occ1), tbeBook.HasTried(cand1))
+	// Immediately after probe (dt=0 < 60s grace): MUST NOT evict yet!
+	if tbeBook.ResolveTriedCollision(cand2, false) {
+		t.Fatalf("ResolveTriedCollision(alive=false) evicted %s inside 60s grace window", occ2)
+	}
+	if !tbeBook.HasTried(occ2) || tbeBook.HasTried(cand2) {
+		t.Fatalf("occupant %s must stay in tried during 60s grace", occ2)
+	}
+	// Advance past 60s grace (within 40m TEST_WINDOW): now ResolveExpiredTriedCollisions replaces occ2!
+	tbeNow += PEXTriedTestGraceSec + 5
+	if promoted := tbeBook.ResolveExpiredTriedCollisions(); promoted == 0 {
+		t.Fatalf("expected ResolveExpiredTriedCollisions to replace dead occupant %s after 60s grace", occ2)
+	}
+	if tbeBook.HasTried(occ2) || !tbeBook.HasTried(cand2) {
+		t.Fatalf("after dead occupant resolution: occ2Tried=%v cand2Tried=%v", tbeBook.HasTried(occ2), tbeBook.HasTried(cand2))
 	}
 
 	// 5. IP-only PEX: reject all 4,096 wildcard DNS hostnames in ValidatePeerAddr
@@ -309,6 +342,7 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 	//    while inbound MsgPeers flood stays strictly in `new` and cannot evict `tried`.
 	c := newA5Cluster(t, "r10-p1-5-addrman-tcp", ledger.DefaultTestnetSchedule(), 1_800_000_000, false, true)
 	target := c.nodes[0]
+	target.allowLoopbackPEXForTest = true // Local loopback test verifies tried-vs-new isolation on live TCP
 	honestPeer := c.nodes[1]
 	if err := target.Connect(honestPeer.Addr()); err != nil {
 		t.Fatalf("target connect honestPeer: %v", err)

@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -109,12 +110,11 @@ func (a Address) String() string {
 }
 
 // ParseAddress strictly parses a BIP-350 Bech32m checksummed Noegesis address
-// ("noe1...", 62 chars). Legacy unchecksummed "noe1_<64-hex>", raw 64-char
-// hex strings, and any leading/trailing whitespace are strictly rejected to
-// prevent silent typo loss of funds or canonical-encoding ambiguity.
+// ("noe1...", 62 chars). Legacy unchecksummed "noe1_<64-hex>" and raw 64-char
+// hex strings are rejected to prevent silent typo loss of funds.
 func ParseAddress(s string) (Address, error) {
 	var a Address
-	hrp, raw, err := DecodeBech32m(s)
+	hrp, raw, err := DecodeBech32m(strings.TrimSpace(s))
 	if err != nil {
 		return a, fmt.Errorf("crypto: invalid address %q: %w", s, err)
 	}

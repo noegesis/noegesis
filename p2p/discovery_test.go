@@ -20,11 +20,16 @@ func TestPEXThreeNodeAutoMeshDiscovery(t *testing.T) {
 	nodeC := NewPeerNode("node-C", chainC)
 	for _, n := range []*PeerNode{seedA, nodeB, nodeC} {
 		n.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+		n.allowLoopbackPEXForTest = true // Local loopback PEX mesh unit test opt-in
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatalf("start %s: %v", n.ID, err)
 		}
 		defer n.Close()
 	}
+	// Round-11 P1 #6: MsgPeers never dials directly; PEX dials happen exclusively
+	// through addrman.Select in the reconnect loop.
+	nodeB.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
+	nodeC.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
 
 	// B dials ONLY Seed A
 	if err := nodeB.Connect(seedA.Addr()); err != nil {
@@ -150,6 +155,7 @@ func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 	nodeB := NewPeerNode("nat-node-B", chainB)
 	nodeC := NewPeerNode("host-node-C", chainC)
 	seedA.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+	seedA.allowLoopbackPEXForTest = true // Local loopback test verifies hostname->socket-IP collapse
 	nodeB.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
 	nodeC.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
 	// Valid IP-literal AdvertiseAddr is accepted directly into PEX.

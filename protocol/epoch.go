@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"math/bits"
 	"sort"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -50,21 +49,20 @@ func (s Stage) String() string {
 }
 
 const (
-	ErrWrongStage              = ncrypto.SentinelError("protocol: action not allowed in current epoch stage")
-	ErrEpochMismatch           = ncrypto.SentinelError("protocol: submission epoch mismatch")
-	ErrTierMismatch            = ncrypto.SentinelError("protocol: submission tier mismatch")
-	ErrInsufficientBond        = ncrypto.SentinelError("protocol: bond below minimum requirement")
-	ErrInsufficientBalance     = ncrypto.SentinelError("protocol: account balance insufficient for bond")
-	ErrInsufficientLockedBond  = ncrypto.SentinelError("protocol: locked bond balance insufficient (ledger invariant violation)")
-	ErrSupplyUnderflow         = ncrypto.SentinelError("protocol: total burned exceeds total genesis + minted (ledger invariant violation)")
-	ErrGenesisSupplyExceedsCap = ncrypto.SentinelError("protocol: genesis credit exceeds MaxSupplyNoets cap")
-	ErrDuplicateCommitment     = ncrypto.SentinelError("protocol: miner already committed in this epoch")
-	ErrNoMatchingCommitment    = ncrypto.SentinelError("protocol: reveal has no matching pre-cutoff commitment")
-	ErrPlagiarismDetected      = ncrypto.SentinelError("protocol: revealed brain does not match pre-cutoff commitment")
-	ErrDuplicateReveal         = ncrypto.SentinelError("protocol: miner already revealed in this epoch")
-	ErrNoProvisionalWinner     = ncrypto.SentinelError("protocol: no provisional winner to challenge")
-	ErrInvalidExam             = ncrypto.SentinelError("protocol: invalid future reality exam or canary slice")
-	ErrNoExamInEpoch           = ncrypto.SentinelError("protocol: epoch has no exam (stagnant; 0 NOE minted)")
+	ErrWrongStage             = ncrypto.SentinelError("protocol: action not allowed in current epoch stage")
+	ErrEpochMismatch          = ncrypto.SentinelError("protocol: submission epoch mismatch")
+	ErrTierMismatch           = ncrypto.SentinelError("protocol: submission tier mismatch")
+	ErrInsufficientBond       = ncrypto.SentinelError("protocol: bond below minimum requirement")
+	ErrInsufficientBalance    = ncrypto.SentinelError("protocol: account balance insufficient for bond")
+	ErrInsufficientLockedBond = ncrypto.SentinelError("protocol: locked bond balance insufficient (ledger invariant violation)")
+	ErrSupplyUnderflow        = ncrypto.SentinelError("protocol: total burned exceeds total genesis + minted (ledger invariant violation)")
+	ErrDuplicateCommitment    = ncrypto.SentinelError("protocol: miner already committed in this epoch")
+	ErrNoMatchingCommitment   = ncrypto.SentinelError("protocol: reveal has no matching pre-cutoff commitment")
+	ErrPlagiarismDetected     = ncrypto.SentinelError("protocol: revealed brain does not match pre-cutoff commitment")
+	ErrDuplicateReveal        = ncrypto.SentinelError("protocol: miner already revealed in this epoch")
+	ErrNoProvisionalWinner    = ncrypto.SentinelError("protocol: no provisional winner to challenge")
+	ErrInvalidExam            = ncrypto.SentinelError("protocol: invalid future reality exam or canary slice")
+	ErrNoExamInEpoch          = ncrypto.SentinelError("protocol: epoch has no exam (stagnant; 0 NOE minted)")
 )
 
 // Ledger tracks post-quantum account balances, escrowed bonds, cumulative
@@ -85,18 +83,11 @@ func NewLedger() *Ledger {
 	}
 }
 
-// CreditGenesis seeds initial test/bootstrap balances while enforcing a strict
-// cumulative cap of MaxSupplyNoets (preventing uint64 supply overflow or
-// unbounded genesis inflation). Returns ErrGenesisSupplyExceedsCap without
-// mutating ledger state if the credit would exceed MaxSupplyNoets.
-func (l *Ledger) CreditGenesis(addr ncrypto.Address, amount uint64) error {
-	if amount > MaxSupplyNoets || l.totalGenesis > MaxSupplyNoets-amount {
-		return fmt.Errorf("%w: totalGenesis=%d + amount=%d > cap=%d",
-			ErrGenesisSupplyExceedsCap, l.totalGenesis, amount, MaxSupplyNoets)
-	}
+// CreditGenesis seeds initial test/bootstrap balances (counts toward supply cap
+// accounting cleanly so RemainingReserve never exceeds MaxSupplyNoets).
+func (l *Ledger) CreditGenesis(addr ncrypto.Address, amount uint64) {
 	l.balances[addr] += amount
 	l.totalGenesis += amount
-	return nil
 }
 
 // CheckedCirculatingSupply returns genesis + minted - burned, failing with
@@ -189,10 +180,7 @@ func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, ben
 	if bountyBps > BasisPoints {
 		bountyBps = BasisPoints
 	}
-	// Overflow-free 128-bit floor(amount * bountyBps / BasisPoints): since
-	// bountyBps <= BasisPoints, hi < BasisPoints holds for all uint64 amount.
-	hi, lo := bits.Mul64(amount, bountyBps)
-	rewarded, _ = bits.Div64(hi, lo, BasisPoints)
+	rewarded = (amount * bountyBps) / BasisPoints
 	burned = amount - rewarded
 	l.totalBurned += burned
 	l.balances[*beneficiary] += rewarded

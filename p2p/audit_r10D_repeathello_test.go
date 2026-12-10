@@ -35,7 +35,7 @@ func TestAuditR10D_CompatibleRepeatHelloInboundDisconnectsNoMutation(t *testing.
 	time.Sleep(400 * time.Millisecond)
 	ids := v.ConnectedPeerIDs()
 	v.peersMu.RLock()
-	_, learned := v.knownAddrs["10.9.9.9:4242"]
+	learned := v.addrBook.Has("10.9.9.9:4242")
 	v.peersMu.RUnlock()
 	if v.PeerCount() != 0 || v.RejectedPeers() != rej0+1 || learned || len(ids) != 0 {
 		t.Fatalf("compatible repeat Hello not treated as violation: peers=%d rejected=%d->%d learnedListen=%v ids=%v",

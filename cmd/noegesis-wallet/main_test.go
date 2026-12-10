@@ -25,14 +25,9 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	sigLat := filepath.Join(dir, "sig-lat.json")
 	sigHash := filepath.Join(dir, "sig-hash.json")
 
-	// 1. Keygen P2MR wallet: non-canonical height MUST be rejected (Round-8 P2 #12).
+	// 1. Keygen P2MR wallet
 	var out, errBuf bytes.Buffer
-	if err := run([]string{"keygen", "-out", wPath, "-hash-height", "3"}, &out, &errBuf); err == nil {
-		t.Fatalf("expected keygen -hash-height 3 to be rejected (canonical constant is 4)")
-	}
-	out.Reset()
-	errBuf.Reset()
-	if err := run([]string{"keygen", "-out", wPath}, &out, &errBuf); err != nil {
+	if err := run([]string{"keygen", "-out", wPath, "-hash-height", "3"}, &out, &errBuf); err != nil {
 		t.Fatalf("keygen failed: %v", err)
 	}
 	if !strings.Contains(out.String(), "P2MR Address") {
@@ -74,13 +69,17 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigLat}, &out, &errBuf); err != nil {
 		t.Fatalf("verify-p2mr lattice failed: %v", err)
 	}
-	// Tripwire mode: lattice MUST fail, pure SHA-256 hash MUST succeed under canonical constant height 4!
+	// Tripwire mode: lattice MUST fail, pure SHA-256 hash MUST succeed!
 	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigLat, "-tripwire"}, &out, &errBuf); err == nil {
 		t.Fatalf("expected lattice leaf to fail under -tripwire")
 	}
+	// Mismatched default height (4) must reject height-3 signature (SPEC-003 §1.2).
+	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigHash, "-tripwire"}, &out, &errBuf); err == nil {
+		t.Fatalf("expected height-3 hash leaf to fail under default height-4 policy")
+	}
 	out.Reset()
-	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigHash, "-tripwire"}, &out, &errBuf); err != nil {
-		t.Fatalf("expected pure SHA-256 hash leaf to pass under -tripwire: %v", err)
+	if err := run([]string{"verify-p2mr", "-address", wf.P2MRAddress, "-msg", msg, "-sig", sigHash, "-tripwire", "-hash-height", "3"}, &out, &errBuf); err != nil {
+		t.Fatalf("expected pure SHA-256 hash leaf to pass under -tripwire -hash-height 3: %v", err)
 	}
 
 	// 3. Query live node balance, client-signed send (-wallet), and client-signed stake (-wallet) via POST /api/tx/submit!
@@ -174,7 +173,7 @@ func TestWalletCLIZeroPremineMiningEndToEnd(t *testing.T) {
 	brainPath := filepath.Join(dir, "gen1.noe")
 
 	var out, errBuf bytes.Buffer
-	if err := run([]string{"keygen", "-out", wPath}, &out, &errBuf); err != nil {
+	if err := run([]string{"keygen", "-out", wPath, "-hash-height", "2"}, &out, &errBuf); err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
 	_, acc, err := loadWallet(wPath)

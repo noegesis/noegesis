@@ -148,9 +148,7 @@ func NewChainWithCommittee(
 	// Deterministic sorted genesis seeding
 	addrs := ncrypto.SortedAddressKeys(genesisBalances)
 	for _, a := range addrs {
-		if err := led.CreditGenesis(a, genesisBalances[a]); err != nil {
-			return nil, fmt.Errorf("ledger: genesis balance exceeds supply cap: %w", err)
-		}
+		led.CreditGenesis(a, genesisBalances[a])
 	}
 
 	ep1, err := protocol.NewEpochEngine(1, policy, led, baselineCopy)
@@ -1677,9 +1675,7 @@ func (c *Chain) VerifyChain() error {
 	led := protocol.NewLedger()
 	addrs := ncrypto.SortedAddressKeys(c.genesisBalances)
 	for _, a := range addrs {
-		if err := led.CreditGenesis(a, c.genesisBalances[a]); err != nil {
-			return fmt.Errorf("replay genesis balance: %w", err)
-		}
+		led.CreditGenesis(a, c.genesisBalances[a])
 	}
 	ep1, err := protocol.NewEpochEngine(1, c.policy, led, c.genesisBaseline)
 	if err != nil {

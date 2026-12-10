@@ -205,12 +205,9 @@ Notes:
 func cmdKeygen(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	out := fs.String("out", defaultWalletPath(), "Output wallet JSON file path (mode 0600)")
-	height := fs.Uint("hash-height", uint(ncrypto.P2MRWOTSTreeHeight), "Canonical pure SHA-256 WOTS+ Merkle tree height (fixed to protocol constant 4)")
+	height := fs.Uint("hash-height", 4, "Pure SHA-256 WOTS+ backup Merkle tree height [1..10] (2^H slots)")
 	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
-	}
-	if *height != uint(ncrypto.P2MRWOTSTreeHeight) {
-		return fmt.Errorf("unsupported -hash-height %d: P2MR WOTS+ tree height is fixed to canonical protocol constant %d", *height, ncrypto.P2MRWOTSTreeHeight)
 	}
 
 	var seed [32]byte
@@ -940,8 +937,12 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 	msg := fs.String("msg", "", "Original message string")
 	sigPath := fs.String("sig", "", "Path to JSON P2MR signature file")
 	tripwire := fs.Bool("tripwire", false, "Simulate Lattice Tripwire active (disables ML-DSA-65 leaf)")
+	hashHeight := fs.Uint("hash-height", uint(ncrypto.P2MRWOTSTreeHeight), "Verifier-committed WOTS+ Merkle tree height [1..12]")
 	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
+	}
+	if *hashHeight == 0 || *hashHeight > 12 {
+		return fmt.Errorf("invalid -hash-height %d (must be in [1, 12])", *hashHeight)
 	}
 	addr, err := ncrypto.ParseAddress(*addrHex)
 	if err != nil {
@@ -959,6 +960,7 @@ func cmdVerifyP2MR(args []string, stdout io.Writer) error {
 
 	policy := ncrypto.P2MRPolicy{
 		LatticeTripwireTripped: *tripwire,
+		WOTSTreeHeight:         uint8(*hashHeight),
 	}
 	if err := ncrypto.VerifyP2MRSignature(addr, []byte(*msg), &sig, policy); err != nil {
 		return err

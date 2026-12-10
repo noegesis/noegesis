@@ -24,6 +24,66 @@ type HostResolver interface {
 	LookupHost(ctx context.Context, host string) ([]string, error)
 }
 
+// IsRoutableIP reports whether ip is a publicly routable peer address under
+// Bitcoin Core CNetAddr::IsRoutable rules. It unconditionally rejects
+// unspecified (0.0.0.0/8, ::), loopback (127.0.0.0/8, ::1), link-local
+// (169.254.0.0/16, fe80::/10), multicast (224.0.0.0/4, ff00::/8), reserved and
+// limited-broadcast (240.0.0.0/4, 255.255.255.255) ranges. RFC 1918 private
+// IPv4 (10/8, 172.16/12, 192.168/16), RFC 6598 CGNAT (100.64/10), and IPv6
+// ULA (fc00::/7) are rejected by default unless allowPrivate is true.
+func IsRoutableIP(ip net.IP, allowPrivate bool) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// 0.0.0.0/8 ("this network"), 127.0.0.0/8 (loopback),
+		// 169.254.0.0/16 (link-local), 224.0.0.0/4 (multicast) & 240.0.0.0/4
+		// (reserved + 255.255.255.255 broadcast).
+		if ip4[0] == 0 || ip4[0] == 127 || (ip4[0] == 169 && ip4[1] == 254) || ip4[0] >= 224 {
+			return false
+		}
+		// RFC 1918 private networks & RFC 6598 shared/CGNAT space.
+		if ip4[0] == 10 ||
+			(ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31) ||
+			(ip4[0] == 192 && ip4[1] == 168) ||
+			(ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127) {
+			return allowPrivate
+		}
+		return true
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	if ip.IsPrivate() {
+		return allowPrivate
+	}
+	return true
+}
+
+// IsRoutableAddr reports whether addr is a valid IP-literal "ip:port" whose IP
+// satisfies IsRoutableIP(ip, allowPrivate).
+func IsRoutableAddr(addr string, allowPrivate bool) bool {
+	_, ok := ValidateRoutablePeerAddr(addr, allowPrivate)
+	return ok
+}
+
+// ValidateRoutablePeerAddr validates that addr is an IP-literal "ip:port" AND
+// that its IP satisfies IsRoutableIP(ip, allowPrivate).
+func ValidateRoutablePeerAddr(addr string, allowPrivate bool) (string, bool) {
+	norm, ok := ValidatePeerAddr(addr)
+	if !ok {
+		return "", false
+	}
+	host, _, err := net.SplitHostPort(norm)
+	if err != nil {
+		return "", false
+	}
+	if !IsRoutableIP(net.ParseIP(host), allowPrivate) {
+		return "", false
+	}
+	return norm, true
+}
+
 // ValidatePeerAddr validates a dialable IP-literal "ip:port" address for PEX
 // and addrman storage. Hostnames are strictly rejected so wildcard DNS cannot
 // bypass per-/16 (IPv4) or per-/32 (IPv6) address-group bucket caps.
