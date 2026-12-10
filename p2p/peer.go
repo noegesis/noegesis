@@ -187,6 +187,7 @@ type peerConn struct {
 	wmu             sync.Mutex
 	inbound         bool
 	remoteIP        string
+	dialedAddr      string // Set ONLY for outbound connections we initiated (never overwritten by remote Hello)
 	helloSeen       bool
 	helloSentHeight uint64
 	remoteID        string
@@ -842,10 +843,12 @@ func (p *PeerNode) RejectedBlocks() int {
 	return p.rejected
 }
 
-// PeerCount returns the number of active, handshaked (helloSeen) P2P peers.
+// PeerCount returns the number of active, handshaked (helloSeen) P2P connections.
 // Pre-handshake TCP sockets that have not yet completed MsgHello validation
-// (NetworkID, GenesisHash, MinPeerVersion, PeerID deduplication) are excluded
-// so callers and Broadcast* paths share the exact same connectedness definition.
+// (NetworkID, GenesisHash, MinPeerVersion) are excluded so callers and
+// Broadcast* paths share the exact same connectedness definition. Note that
+// until Wire v11 STS authenticated deduplication lands, simultaneous mutual
+// dials with the same peer may keep both connections open.
 func (p *PeerNode) PeerCount() int {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
@@ -856,6 +859,29 @@ func (p *PeerNode) PeerCount() int {
 		}
 	}
 	return n
+}
+
+// ConnectedPeerIDs returns the sorted distinct remote PeerIDs of all active,
+// handshaked (helloSeen) peer connections.
+// SECURITY NOTE: prior to Wire v11 STS mutual authentication (SPEC PR #35),
+// these PeerIDs are unauthenticated, self-reported HelloMsg.PeerID strings
+// (not cryptographically bound to a node key) and MUST NOT be used for access
+// control, peer eviction, or identity trust decisions.
+func (p *PeerNode) ConnectedPeerIDs() []string {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	seen := make(map[string]struct{}, len(p.peers))
+	for pc := range p.peers {
+		if pc.helloSeen && pc.remoteID != "" {
+			seen[pc.remoteID] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // activeConnCount returns the total number of open TCP sockets tracked in
@@ -1258,7 +1284,7 @@ func (p *PeerNode) Connect(remoteAddr string) error {
 		p.peersMu.Unlock()
 		return fmt.Errorf("p2p: refusing self-dial to %s", remoteAddr)
 	}
-	if p.isConnectedToLocked(norm) || p.dialingAddrs[norm] {
+	if p.isOutboundConnectedToLocked(norm) || p.dialingAddrs[norm] {
 		p.peersMu.Unlock()
 		return nil
 	}
@@ -1492,8 +1518,11 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		remoteIP:     ip,
 		writeTimeout: p.WriteTimeout,
 	}
-	if norm, ok := ValidatePeerAddr(dialedAddr); ok {
-		pc.remoteListen = norm
+	if !inbound {
+		if norm, ok := ValidatePeerAddr(dialedAddr); ok {
+			pc.dialedAddr = norm
+			pc.remoteListen = norm
+		}
 	}
 	now := time.Now()
 	p.peersMu.Lock()
@@ -1529,8 +1558,8 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 			p.peersMu.Unlock()
 			return false, false
 		}
-	} else if pc.remoteListen != "" && p.isConnectedToLocked(pc.remoteListen) {
-		// Another connection to this listen address completed while dialing.
+	} else if pc.dialedAddr != "" && p.isOutboundConnectedToLocked(pc.dialedAddr) {
+		// Another outbound connection to this exact target completed while dialing.
 		p.peersMu.Unlock()
 		return false, true
 	}
@@ -1600,6 +1629,15 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		}
 		switch msgType {
 		case MsgHello:
+			// Round-9 P0 #3: A second MsgHello on an already-handshaked connection
+			// is an immediate protocol violation (disconnect + penalize).
+			if pc.helloSeen {
+				p.peersMu.Lock()
+				p.rejectedPeers++
+				p.peersMu.Unlock()
+				_ = p.penalizePeer(pc, 50)
+				return
+			}
 			var h HelloMsg
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&h); err != nil {
 				p.peersMu.Lock()
@@ -1619,13 +1657,19 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			myHeight := p.Chain.Height()
 			p.chainMu.RUnlock()
 
+			markIncompatibleOutbound := func() {
+				// Round-9 P0 #3: incompatiblePeers MUST record ONLY our own outbound
+				// dialedAddr, NEVER an unauthenticated peer-advertised ListenAddr.
+				if !pc.inbound && pc.dialedAddr != "" {
+					p.incompatiblePeers[pc.dialedAddr] = struct{}{}
+				}
+			}
+
 			// Enforce strict NetworkID isolation (prevents mainnet <-> testnet cross-talk)
 			if h.NetworkID != "" && myNetID != "" && h.NetworkID != myNetID {
 				p.peersMu.Lock()
 				p.rejectedPeers++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return
 			}
@@ -1633,9 +1677,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if h.ProtocolVersion < myMinVer {
 				p.peersMu.Lock()
 				p.rejectedPeers++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return
 			}
@@ -1645,56 +1687,26 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.peersMu.Lock()
 				p.rejectedPeers++
 				p.policyMismatches++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return
 			}
 			if h.GenesisHash != myGenesis {
 				p.peersMu.Lock()
 				p.rejectedPeers++
-				if pc.remoteListen != "" {
-					p.incompatiblePeers[pc.remoteListen] = struct{}{}
-				}
+				markIncompatibleOutbound()
 				p.peersMu.Unlock()
 				return // incompatible chain
 			}
 
-			// Record peer version metadata, deduplicate concurrent connections by PeerID
-			// (Round-5 #11), and evaluate decentralized upgrade signaling.
+			// Record peer version metadata and evaluate decentralized upgrade signaling.
+			// Round-8 P0 #4: Prior to cryptographic mutual peer authentication
+			// (Wire v11 MsgHelloAuth, SPEC-003 §4.2), NEVER disconnect, evict, or
+			// reject any peer connection based on an unauthenticated self-reported
+			// HelloMsg.PeerID (defeating the PEX impersonation eclipse primitive).
 			var trigger *UpgradeStatus
-			var dupConnToClose net.Conn
 			selfAddr := p.advertiseAddr()
 			p.peersMu.Lock()
-			if h.PeerID != "" && p.ID != "" && h.PeerID == p.ID {
-				// Reject self-connection cleanly.
-				p.peersMu.Unlock()
-				return
-			}
-			if h.PeerID != "" {
-				var existingDup *peerConn
-				for existing := range p.peers {
-					if existing != pc && existing.helloSeen && existing.remoteID == h.PeerID {
-						existingDup = existing
-						break
-					}
-				}
-				if existingDup != nil {
-					// Deterministic mutual-dial tie-breaker identical on both sides:
-					// if directions differ (simultaneous mutual dial), the smaller PeerID
-					// keeps its outbound connection and the larger PeerID keeps its inbound
-					// connection so both sides converge on the exact same single TCP link.
-					pcWins := existingDup.inbound != pc.inbound &&
-						((p.ID < h.PeerID && !pc.inbound) || (p.ID > h.PeerID && pc.inbound))
-					if !pcWins {
-						p.peersMu.Unlock()
-						return
-					}
-					delete(p.peers, existingDup)
-					dupConnToClose = existingDup.conn
-				}
-			}
 			// Seed PeerRoundState consensus height from Hello before publishing helloSeen=true
 			// so BroadcastBFTVote immediately knows the peer's active consensus height.
 			pc.initPeerRoundState(h.Height + 1)
@@ -1718,9 +1730,6 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				trigger = &cp
 			}
 			p.peersMu.Unlock()
-			if dupConnToClose != nil {
-				_ = dupConnToClose.Close()
-			}
 			if trigger != nil && p.OnUpgradeSignal != nil {
 				p.OnUpgradeSignal(*trigger)
 			}
@@ -1943,11 +1952,21 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			selfAddr := p.advertiseAddr()
 			var toDial []string
 			p.peersMu.Lock()
-			// Build set of already-connected remote listen addresses
+			// Build set of already-connected remote addresses (always trust our
+			// own outbound dialedAddr; for unauthenticated inbound peers, only
+			// consider remoteListen when its host IP matches the socket's remoteIP
+			// so off-host spoofers cannot suppress PEX auto-dials).
 			connected := make(map[string]bool, len(p.peers))
 			for existing := range p.peers {
+				if existing.dialedAddr != "" {
+					connected[existing.dialedAddr] = true
+				}
 				if existing.remoteListen != "" {
-					connected[existing.remoteListen] = true
+					if !existing.inbound {
+						connected[existing.remoteListen] = true
+					} else if host, _, err := net.SplitHostPort(existing.remoteListen); err == nil && rateLimitIPKey(host) == existing.remoteIP {
+						connected[existing.remoteListen] = true
+					}
 				}
 			}
 			for i, raw := range pm.Addrs {
@@ -2336,4 +2355,27 @@ func (p *PeerNode) markSeen(h ncrypto.Hash) {
 	p.seenMu.Lock()
 	defer p.seenMu.Unlock()
 	p.seen.Add(h)
+}
+
+// SetDefaultBFTTimeouts configures unset (<= 0) Tendermint Algorithm 1 liveness
+// timeout fields under p.bftMu so concurrent proposal/vote handlers reading
+// timeout*Duration() never race with node startup.
+func (p *PeerNode) SetDefaultBFTTimeouts(propose, prevote, precommit, delta time.Duration) {
+	if p == nil {
+		return
+	}
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	if p.TimeoutPropose <= 0 && propose > 0 {
+		p.TimeoutPropose = propose
+	}
+	if p.TimeoutPrevote <= 0 && prevote > 0 {
+		p.TimeoutPrevote = prevote
+	}
+	if p.TimeoutPrecommit <= 0 && precommit > 0 {
+		p.TimeoutPrecommit = precommit
+	}
+	if p.TimeoutDelta <= 0 && delta > 0 {
+		p.TimeoutDelta = delta
+	}
 }
