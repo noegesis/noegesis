@@ -724,7 +724,7 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		// consensus). True network P2P anti-withholding DAS ships in Phase C (SPEC-006).
 		if e.daStore != nil && rec.Manifest != nil {
 			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.futureBlockHash[:], addr[:])
-			if err := storage.RunDASAudit(e.daStore, rec.Manifest, dasSeed, e.daSamples); err != nil {
+			if err := storage.RunDASAuditAgainstRoot(e.daStore, rec.Reveal.Brain.WeightRoot(), rec.Manifest, dasSeed, e.daSamples); err != nil {
 				burned, _, serr := e.ledger.SlashBond(addr, rec.Commitment.Bond, nil)
 				if serr != nil {
 					return serr
