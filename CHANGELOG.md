@@ -255,6 +255,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Treat v0.9 local DAS self-check failure as fatal internal invariant error instead of slashing miner bond (Round-11 P1 #4, pending architect re-verification)**:
+  Updated `protocol.EpochEngine.RunCanaryScreening` so a `storage.RunDASAuditAgainstRoot` failure in v0.9 local self-check mode returns `protocol.ErrInternalDASInvariant` (CometBFT-style fatal internal invariant violation) and never slashes the miner's bond (`StatusDataWithholdingSlash` is reserved strictly for Phase C `SPEC-006` network P2P DAS); incorporated verbatim fuzz guard `storage/audit_r11D_dasfuzz_test.go` (`TestAuditR11D_DASFuzzVMValidNeverFailsAudit`: `Brain.Validate == nil => PutBrain && RunDASAuditAgainstRoot == nil`).
 - **Revert `8580621` Q8/Q4 `Cols` alignment rejection in `storage.BrainManifest.Validate` (Round-10 P0 #1)**:
   Restored `storage/store.go` `expectedTensorByteLen` to match `evalvm.Brain.Validate` and `PutBrain` (`ByteLen == Rows * Cols * 4`) so VM-valid reveals with non-aligned unreferenced Q8/Q4 tensors are not slashed as `SLASHED_DATA_WITHHOLDING` during canary screening; corrected the `StatusDataWithholdingSlash` reachability comment in `protocol/epoch.go` and incorporated verbatim Round-10 audit repro tests (`protocol/audit_r10E_das_slash_test.go`, `storage/audit_r10E_manifest_test.go`).
 - **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:

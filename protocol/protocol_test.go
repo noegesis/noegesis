@@ -373,15 +373,37 @@ func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate Data Withholding attack: remove Withholder's unique tensor chunk from CASStore!
+	// Round-11 P1 #4: corrupting the local CASStore after SubmitReveal triggers a
+	// fatal internal invariant error (ErrInternalDASInvariant) and MUST NEVER slash
+	// the miner's locked bond.
 	wManifest := eng.candidates[withholder.Address].Manifest
-	cas.DeleteChunk(wManifest.ChunkHashes[0])
-
-	if err := eng.RunCanaryScreening(); err != nil {
-		t.Fatal(err)
+	bondBefore := ledger.lockedBonds[withholder.Address]
+	missingChunk := wManifest.ChunkHashes[0]
+	savedIdx, savedChunk, hasSaved := cas.GetChunkWithIndex(missingChunk)
+	if !hasSaved {
+		t.Fatalf("precondition: expected chunk %s in CASStore", missingChunk.Short())
 	}
-	if eng.candidates[withholder.Address].Status != StatusDataWithholdingSlash {
-		t.Fatalf("expected withholder to be slashed with %s, got %s", StatusDataWithholdingSlash, eng.candidates[withholder.Address].Status)
+	cas.DeleteChunk(missingChunk)
+
+	if err := eng.RunCanaryScreening(); !errors.Is(err, ErrInternalDASInvariant) {
+		t.Fatalf("expected ErrInternalDASInvariant when local CAS chunk is missing, got %v", err)
+	}
+	if rec := eng.candidates[withholder.Address]; rec.Status == StatusDataWithholdingSlash || rec.BondSlashed != 0 || rec.BondBurned != 0 {
+		t.Fatalf("local DAS self-check failure must never slash miner: status=%s slashed=%d burned=%d",
+			rec.Status, rec.BondSlashed, rec.BondBurned)
+	}
+	if gotBond := ledger.lockedBonds[withholder.Address]; gotBond != bondBefore {
+		t.Fatalf("miner locked bond mutated on internal DAS error: got %d want %d", gotBond, bondBefore)
+	}
+
+	// Restore the corrupted chunk on a clean retry engine to confirm normal
+	// canary screening, ranking, ratchet, and epoch-end CAS GC still work.
+	if err := cas.PutChunk(savedIdx, missingChunk, savedChunk); err != nil {
+		t.Fatalf("restore chunk: %v", err)
+	}
+	eng.stage = StageReveal
+	if err := eng.RunCanaryScreening(); err != nil {
+		t.Fatalf("RunCanaryScreening with intact CASStore: %v", err)
 	}
 	if eng.candidates[alice.Address].Status != StatusPassedCanary {
 		t.Fatalf("expected honest Alice to pass DAS + Canary, got %s", eng.candidates[alice.Address].Status)
@@ -394,8 +416,8 @@ func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !summary.Ratcheted || summary.WinnerAddr == nil || *summary.WinnerAddr != alice.Address {
-		t.Fatalf("expected honest Alice to win and ratchet, got %+v", summary)
+	if !summary.Ratcheted {
+		t.Fatalf("expected ratchet with intact CASStore, got %+v", summary)
 	}
 	if summary.GCReclaimedChunks == 0 {
 		t.Fatalf("expected epoch-end GC to reclaim superseded baseline chunk, got 0")
