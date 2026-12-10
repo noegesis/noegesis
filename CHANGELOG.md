@@ -73,24 +73,26 @@ All compatibility statements below were **empirically tested** between tag
    | `POST /api/miner/train_epoch` | Off-chain training via `sdk/python/` or `cmd/noegesis-miner` |
    | `POST /api/block/produce` | Autonomous BFT (`-dev-solo-validator` or BFT committee) |
    | `POST /api/bounties/create`, `POST /api/bounties/settle` | Removed (violated Invariant #5; deferred to on-chain tx design) |
+6. **SDK `testnet`/`mainnet` license gate (breaking CLI change)**:
+   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
+   `sdk/python/rsi_agent.py` now **refuse** submissions (including `--resume`
+   reveals) on `testnet`/`mainnet` unless a permitted `docs/CONTENT-LICENSE.md §2.1`
+   SPDX license is supplied via a `weight_root`-bound `<brain>.noe.meta.json`
+   sidecar, `--license <spdx>`, or `--i-have-redistribution-rights <spdx>`.
+   Local `devnet` emits a warning only.
 
 ### Added
 
-- **SDK pre-submit content license enforcement, `noegesis-import` sidecars & exam-text license policy**
-  (`docs/CONTENT-LICENSE.md` review):
+- **SDK client-side pre-submit & `--resume` content license gate**
+  (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
-  `sdk/python/rsi_agent.py` now read `<brain>.noe.meta.json` (or `--license <spdx>`)
-  before committing and enforce `docs/CONTENT-LICENSE.md §2.1`: `unknown` or
-  unlisted licenses are refused on `testnet`/`mainnet` (with explicit
-  `--i-have-redistribution-rights <spdx>` attestation override) and emit a
-  warning only on `devnet`; `cmd/noegesis-import` now auto-detects upstream
-  license metadata from `README.md`/`config.json` (or `-license`, defaulting to
-  `unknown`) and writes `<out>.meta.json`; added `TxExamData` exam-text
-  licensing rules (`docs/CONTENT-LICENSE.md §2.2`, referenced from
-  `spec/SPEC-004-EXAM-ORACLE.md §3.6`), ShareAlike preservation notice in
-  `sdk/python/export_hf_card.py`, and training-corpus commit + SHA-256
-  reproducibility requirements for future official `.noe` sidecars
-  (`docs/CONTENT-LICENSE.md §4`).
+  `sdk/python/rsi_agent.py` enforce `docs/CONTENT-LICENSE.md §2.1` before both
+  commit and `--resume` reveal: `<brain>.noe.meta.json` sidecars are
+  cryptographically bound to the decoded `.noe` binary's `weight_root` (foreign
+  or unbound sidecars are refused); `--license` cannot silently override a
+  conflicting sidecar (explicit `--i-have-redistribution-rights <spdx>`
+  attestation is required); `unknown`, unlisted, or non-exact-`devnet`
+  submissions fail closed on `testnet`/`mainnet` and warn only on `devnet`.
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

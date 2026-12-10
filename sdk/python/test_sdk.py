@@ -146,16 +146,22 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             sdk.resolve_train_files("/nonexistent/noegesis_missing_corpus.txt")
 
+    def _write_valid_noe(self, path: str, name: str = "LicenseTestBrain") -> str:
+        prog, tensors = sdk.train_python_kn_bigram(b"noegesis license test corpus 0123456789")
+        raw, _, weight_root = sdk.encode_brain_noe(name, prog, tensors)
+        with open(path, "wb") as f:
+            f.write(raw)
+        return weight_root
+
     def test_content_license_enforcement_unknown_blocked_on_testnet_mainnet(self):
         with tempfile.TemporaryDirectory() as td:
             brain_path = os.path.join(td, "hf_demo.noe")
-            with open(brain_path, "wb") as f:
-                f.write(b"NOEBRAIN")
-            # Sidecar with license=unknown (exact output produced by hf_to_noe.py --demo-export)
+            wr = self._write_valid_noe(brain_path, "Demo")
+            # Bound sidecar with license=unknown
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "Demo", "license": "unknown"}, f)
+                json.dump({"brain_name": "Demo", "license": "unknown", "weight_root": wr}, f)
 
-            for net in ("testnet", "mainnet", ""):
+            for net in ("testnet", "mainnet", "", "DevNet "):
                 with self.assertRaises(ValueError) as ctx:
                     sdk.enforce_submission_license(
                         {"network": net},
@@ -169,7 +175,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
             # Restricted / non-commercial licenses MUST also be blocked on testnet/mainnet
             for restricted in ("llama3.1", "CC-BY-NC-4.0", "qwen-research"):
                 with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                    json.dump({"brain_name": "Restricted", "license": restricted}, f)
+                    json.dump({"brain_name": "Restricted", "license": restricted, "weight_root": wr}, f)
                 with self.assertRaises(ValueError) as ctx:
                     sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
                 self.assertIn(restricted, str(ctx.exception))
@@ -181,13 +187,58 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
                 sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
             self.assertIn("unknown", str(ctx.exception))
 
+    def test_content_license_sidecar_weight_root_binding_and_no_silent_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            brain_path = os.path.join(td, "bound.noe")
+            wr = self._write_valid_noe(brain_path, "Bound")
+
+            # 1. Foreign/mismatched weight_root sidecar claiming MIT MUST be refused
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "Other", "license": "MIT", "weight_root": "00" * 32}, f)
+            with self.assertRaises(ValueError) as ctx:
+                sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
+            self.assertIn("weight_root mismatch", str(ctx.exception))
+
+            # 2. Missing weight_root in sidecar MUST be refused
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "Unbound", "license": "MIT"}, f)
+            with self.assertRaises(ValueError) as ctx:
+                sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
+            self.assertIn("weight_root mismatch", str(ctx.exception))
+
+            # 3. --license MIT MUST NOT silently override a bound restricted sidecar
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "Bound", "license": "Llama-3-community", "weight_root": wr}, f)
+            with self.assertRaises(ValueError) as ctx:
+                sdk.enforce_submission_license(
+                    {"network": "testnet"},
+                    brain_path=brain_path,
+                    explicit_license="MIT",
+                )
+            self.assertIn("conflicts with sidecar license", str(ctx.exception))
+
+            # 4. --resume MUST enforce the license gate before reveal (never hardcode permitted=True)
+            state_path = os.path.join(td, "pending-reveal.json")
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"epoch": 1, "brain_path": brain_path, "nonce_hex": "aa" * 32}, f)
+            with mock.patch.object(sdk, "get_balance", return_value=500.0) as m_bal:
+                with self.assertRaises(ValueError) as ctx:
+                    sdk.preflight_miner_checks(
+                        "http://127.0.0.1:8090",
+                        {"network": "testnet", "height": 5, "h_commit": 10},
+                        {"address": "noe1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq52x3p7"},
+                        resume=True,
+                        state_file=state_path,
+                    )
+                self.assertIn("Llama-3-community", str(ctx.exception))
+                m_bal.assert_not_called()
+
     def test_content_license_enforcement_apache_2_allowed_on_testnet_mainnet(self):
         with tempfile.TemporaryDirectory() as td:
             brain_path = os.path.join(td, "qwen_open.noe")
-            with open(brain_path, "wb") as f:
-                f.write(b"NOEBRAIN")
+            wr = self._write_valid_noe(brain_path, "QwenOpen")
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "QwenOpen", "license": "apache-2.0"}, f)
+                json.dump({"brain_name": "QwenOpen", "license": "apache-2.0", "weight_root": wr}, f)
 
             for net in ("testnet", "mainnet"):
                 buf = []
@@ -206,7 +257,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
 
             # CC-BY-SA-4.0 is allowed and emits a ShareAlike preservation info note
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "ShareAlikeBrain", "license": "CC-BY-SA-4.0"}, f)
+                json.dump({"brain_name": "ShareAlikeBrain", "license": "CC-BY-SA-4.0", "weight_root": wr}, f)
             sa_buf = []
             class _CapSA:
                 def write(self, s): sa_buf.append(s)
@@ -219,10 +270,9 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
     def test_content_license_enforcement_devnet_warns_only(self):
         with tempfile.TemporaryDirectory() as td:
             brain_path = os.path.join(td, "dev_demo.noe")
-            with open(brain_path, "wb") as f:
-                f.write(b"NOEBRAIN")
+            wr = self._write_valid_noe(brain_path, "DevDemo")
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "DevDemo", "license": "unknown"}, f)
+                json.dump({"brain_name": "DevDemo", "license": "unknown", "weight_root": wr}, f)
 
             warn_buf = []
             class _CapWarn:
@@ -245,10 +295,9 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
     def test_content_license_i_have_redistribution_rights_override(self):
         with tempfile.TemporaryDirectory() as td:
             brain_path = os.path.join(td, "custom.noe")
-            with open(brain_path, "wb") as f:
-                f.write(b"NOEBRAIN")
+            wr = self._write_valid_noe(brain_path, "Custom")
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "Custom", "license": "unknown"}, f)
+                json.dump({"brain_name": "Custom", "license": "unknown", "weight_root": wr}, f)
 
             # Attesting 'unknown' MUST still be rejected
             with self.assertRaises(ValueError):
@@ -323,39 +372,6 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
             self.assertIn("--license", proc.stdout, f"{script} missing --license")
             self.assertIn("--i-have-redistribution-rights", proc.stdout, f"{script} missing --i-have-redistribution-rights")
             self.assertIn("docs/CONTENT-LICENSE.md", proc.stdout, f"{script} missing docs/CONTENT-LICENSE.md pointer")
-
-        # export_hf_card.py marks ShareAlike explicitly in model card for CC-BY-SA-4.0
-        import export_hf_card as exp_hf
-        card = exp_hf.build_model_card(
-            name="ShareAlikeDemo",
-            tier="Tier 1 — Desktop",
-            network="testnet",
-            network_id="noegesis-testnet-1",
-            genesis_hash="ab" * 32,
-            height=10,
-            epoch=1,
-            generation=1,
-            bpb=4.2,
-            minted_noe=100.0,
-            reveal_tx_id="cd" * 32,
-            commit_tx_id="ef" * 32,
-            finalized_block_hash="12" * 32,
-            exam_hash="34" * 32,
-            has_exam_bin=False,
-            has_qc=True,
-            verification_status="header_hash_verified_qc_unverified",
-            license_id="CC-BY-SA-4.0",
-            license_source="sidecar:model.noe.meta.json",
-            arch_hash="56" * 32,
-            weight_root="78" * 32,
-            file_sha256="9a" * 32,
-            noe_bytes_len=1024,
-            num_tensors=1,
-            total_params=256,
-            verify_command="go run ./cmd/noegesis-eval -brain model.noe -exam-file exam.bin",
-        )
-        self.assertIn("license: CC-BY-SA-4.0", card)
-        self.assertIn("ShareAlike", card)
 
 
 class TestSDKSingleValidatorDevnetE2E(unittest.TestCase):

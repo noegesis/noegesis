@@ -127,16 +127,6 @@ It becomes an **off-chain contributor tool**: fetch arXiv/GitHub/Atom content, t
 submit it as `TxExamData`. It is no longer called from any consensus path.
 `node -reality-feeds` becomes an optional contributor daemon.
 
-### 3.6 Content licensing (informative policy pointer)
-
-Because `TxExamData.Content` is stored inline inside blocks and replicated permanently by
-archive nodes, contributors MUST submit only text whose copyright status permits public
-redistribution (e.g., `CC0-1.0`, `CC-BY-4.0`, public domain, or permissive open-source
-documentation), and SHOULD record source attribution / SPDX metadata in `SourceMeta`.
-See [`docs/CONTENT-LICENSE.md §2.2`](../docs/CONTENT-LICENSE.md) for the full exam-text
-licensing policy. Consensus nodes perform **no** legal or copyright checks in `applyTx`;
-compliance rests solely with the account signing `TxExamData`.
-
 ---
 
 ## 4. Randomness Beacon
