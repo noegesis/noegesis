@@ -181,7 +181,25 @@ To eliminate zero-risk Byzantine double-signing followed by immediate stake exit
   ```
 - **Crash-Safe Anti-Double-Sign & Proposal-Block WAL (`p2p/bft_sign_state.go`)**: Analogous to CometBFT `priv_validator_state.json` + consensus WAL, validators MUST atomically persist (`temp + fsync + rename + dir fsync`) `(GenesisHash, LastHeight, LastRound, LastStep, LastBlockHash, LockedHeight, LockedRound, LockedBlockHash, LockedBlock, ValidHeight, ValidRound, ValidBlock, ValidPOLPrevotes, SkippedHeight)` to `<DataDir>/priv_validator_state.json` **before** emitting any `MsgPrevote` or `MsgPrecommit` signature or locking on a block, preventing accidental equivocation or lock-body loss across restarts. Validators refuse startup when the WAL is missing unless explicitly initialized via `init-validator-state`.
 - **Independent Block Evidence & CometBFT Evidence Pool (`Block.Evidence`, `BlockHeader.EvidenceHash`, `ledger/evidence_pool.go`)**: Following CometBFT, equivocation evidence is **removed from the account-nonce transaction mempool** (`TxEquivocationEvidence` (`0x08`) is deleted). Evidence has **no sender, no nonce, and no fee**—eliminating zero-balance Sybil future-nonce squatting and front-running. Under Tendermint (with POL unlock across rounds), voting for a different `BlockHash` in a higher round after a valid POL is legal; slashable equivocation is signing two conflicting votes at the **same** `(GenesisHash, Height, Round, VoteType)` with distinct `BlockHashA != BlockHashB`.
-  - **Full-Field Evidence Commitment (Wire `v11`, S3)**: Every field of `EquivocationEvidence{GenesisHash, Height, Round, RoundB, VoteType, BlockHashA, BlockHashB, OffenderPubKey, VoteA{ValidatorAddr, Signature}, VoteB{ValidatorAddr, Signature}}` MUST be committed in `ev.Hash()` under domain `"noegesis/v1/equivocation-evidence"` using `DomainHashFields`—explicitly including **both `VoteA.ValidatorAddr` and `VoteB.ValidatorAddr`** (closing the Wire `v9`/`v10` omission where mutating `VoteB.ValidatorAddr` preserved `EvidenceHash` while causing `VerifyEquivocationEvidence` to fail). `BlockHeader.EvidenceHash` commits `ComputeMerkleRoot([ev.Hash() for ev in Block.Evidence])`.
+  - **Full-Field Evidence Commitment (`EvidenceHash v1`, Wire `v11`, S3)**: Every field of `EquivocationEvidence` MUST be serialized in fixed order under domain `"noegesis/v1/equivocation-evidence"` using `DomainHashFields` (each field prefixed by `be32(len(field))`), explicitly including **both `VoteA.ValidatorAddr` and `VoteB.ValidatorAddr`** (closing the Wire `v9`/`v10` omission where mutating `VoteB.ValidatorAddr` preserved `EvidenceHash` while causing `VerifyEquivocationEvidence` to fail):
+    ```text
+    EquivocationEvidence.Hash() = DomainHashFields("noegesis/v1/equivocation-evidence",
+        GenesisHash[32],
+        be64(Height),
+        be32(Round),
+        be32(RoundB),
+        uint8(VoteType),
+        BlockHashA[32],
+        BlockHashB[32],
+        OffenderPubKey,
+        VoteA.ValidatorAddr[32],
+        VoteA.Signature,
+        VoteB.ValidatorAddr[32],
+        VoteB.Signature)
+    ```
+    `BlockHeader.EvidenceHash` commits `ComputeMerkleRoot([ev.Hash() for ev in Block.Evidence])` (empty slice → `DomainMerkleEmpty`).
+    - **Normative `EvidenceHash v1` Golden Vector**: For `GenesisHash = 0x01*32`, `Height = 10`, `Round = 2`, `RoundB = 2`, `VoteType = 0x02`, `BlockHashA = 0xaa*32`, `BlockHashB = 0xbb*32`, `OffenderPubKey = 0xcc*4`, `VoteA = {0xdd*32, 0xee*4}`, `VoteB = {0xdd*32, 0xff*4}`:
+      `EvidenceHash_v1 = 3423723361f636b4135296cfc4d4ae15461287d30763b332328c9b88cf9fd43e`
   - **Validity Decoupled from Current Stake (Wire `v11`, Round-8 P0 #2)**: Following CometBFT, evidence validity depends **exclusively** on `(evidence itself, ValidatorSetAtHeight[Height], age)` and **NEVER** on the offender's current remaining stake (`ErrNothingToSlash` is deleted as an invalidation reason). If an offender's current slashable stake is already `0` (or the offender was already removed), valid evidence MUST still be accepted and executed with `slashed = 0` so a valid block containing valid evidence can never be rejected due to concurrent unstaking/slashing.
   - **Historical Validator-Set Retention Window (Wire `v11`, S5)**: Nodes MUST retain historical `ValidatorSetAtHeight[h]` snapshots for at least **`Schedule.EpochDuration()`** heights behind tip (`retentionWindow >= Schedule.EpochDuration()`, covering `MaxEvidenceAgeBlocks = Schedule.EpochDuration() - 1` plus the active height) so every unexpired evidence item can be deterministically verified against the exact committee active at `ev.Height`.
   - **Cheap Checks Before Signature Verification (Anti-DoS)**: Both **independent `EvidencePool` admission** and **consensus execution (`applyEvidence` inside `applyBlock`)** MUST evaluate cheap structural/state checks (items 1–5 below) **BEFORE** performing any ML-DSA-65 signature verification (item 6), ensuring far-future heights, stale heights, and non-members never burn CPU on signature verification:
@@ -271,9 +289,28 @@ To prevent silent network splits caused by operators passing mismatched out-of-b
    - **Normative v2 Golden Vectors** (locked by `TestPolicyHashDeterministicAndFieldSensitive`):
      - `DefaultEdgePolicy().PolicyHash()`: `b505c68cd288eb7fef6ef8f4f574c25689c490563ea08e29077a2b9ca7c4dfee`
      - `InterimDevnetDesktopPolicy().PolicyHash()`: `8601ad72ee818c5bd60141cef05b179d70b541ae729173feab677aa5bde9b965`
-2. **Canonical Genesis Spec & Genesis-Staked Single-Mode BFT (`genesis.json`, Wire `v11`, Round-8 P0 #2)**:
-   - `GenesisFileSpec` carries `policy_hash` (`NichePolicy.PolicyHash()`), `genesis_committee: []ValidatorPubEntry` (each entry containing canonical `address`, ML-DSA-65 `pubkey_hex`, and `voting_power`, sorted ascending by `address`), and `genesis_committee_hash` (`ValidatorSet.Hash()`).
-   - **Genesis Stake Backing (Cosmos `gentx` model — Single Stake-Derived BFT Mode)**: Static vs. dynamic dual BFT modes (`EnableDynamicStakedBFT` vs static `EnableBFT`) and permanent merging of `bootstrapValidators` into `effectiveValidators` are **removed in Wire `v11`**. Whenever BFT mode is enabled, the active validator set at EVERY height (`H >= 0`) is derived **exclusively from `ValidatorStakes`**. Each genesis committee member's `VotingPower` is initialized at Block #0 as ordinary locked genesis validator stake (`ValidatorStakes[v.Address] = v.VotingPower`, `LockedBonds[v.Address] = v.VotingPower`, accounted in `TotalGenesis` so `CheckConservation()` holds identically). Genesis validators are ordinary validators: they can be **slashed (90% burned / 10% proposer)**, **tombstoned**, **unstaked**, and **removed** after `H + 2` delay; any mutation (unstake or slash) that would empty the entire validator set MUST still be rejected (`ErrEmptyValidatorSet`).
+2. **Canonical Genesis Spec, Cosmos `gentx` Self-Signed Committee & Single Stake-Derived BFT (`genesis.json`, Wire `v11`, Round-8 P0 #2 / Round-10 P1 #6)**:
+   - Wire `v11` requires a **fresh genesis** (chain data from Wire `v <= 10` is NOT replayed across the `v11` cutover, and legacy `genesis_unix` is removed from `GenesisFileSpec`).
+   - `GenesisFileSpec` carries: `spec_version`, `network`, `network_id`, `external_anchor`, `zero_premine`, `epoch_duration_blocks`, `free_slots_per_epoch`, `policy_hash` (`NichePolicy.PolicyHash()`), `genesis_committee: []GenesisValidatorTx` (sorted ascending by `address`), `genesis_committee_hash` (`ValidatorSet.Hash()`), and `genesis_hash` (`Block_0.Hash()`).
+   - **Self-Signed Genesis Validator Transactions (`gentx` Proof of Possession & Consent)**: Each genesis committee entry `v` in `genesis_committee` carries `{address, pubkey_hex, voting_power, gentx_sig_hex}` where `voting_power >= MinValidatorStakeNoets` and `gentx_sig_hex` is a valid **FIPS 204 ML-DSA-65** signature by `v`'s private key under context `"noegesis/v1/sig/genesis-gentx"` over:
+     ```text
+     GentxDigest = DomainHashFields("noegesis/v1/genesis-gentx",
+         UTF8(NetworkID),
+         UTF8(ExternalAnchor),
+         PolicyHash[32],
+         Address[32],
+         PubKey,
+         be64(VotingPower))
+     ```
+     Requiring each genesis validator to self-sign its `gentx` prevents a genesis coordinator from inserting non-consenting public keys into the committee (which could otherwise halt Block #1 if `> 1/3` of listed keys never participate).
+   - **Genesis Stake Backing & Single Stake-Derived BFT Mode (Resolving `TotalGenesis` Accounting)**: Static vs. dynamic dual BFT modes (`EnableDynamicStakedBFT` vs static `EnableBFT`) and permanent merging of `bootstrapValidators` into `effectiveValidators` are **removed in Wire `v11`**. Whenever BFT mode is enabled, the active validator set at EVERY height (`H >= 0`) is derived **exclusively from `ValidatorStakes`**. Each valid `gentx` initializes locked validator stake directly at Block #0: `ValidatorStakes[v.Address] = v.VotingPower`, `LockedBonds[v.Address] = v.VotingPower`, `Balances[v.Address] = 0`, with `TotalGenesis = sum(v.VotingPower)` and **zero liquid premine (`TotalLiquidPremine = 0`)** so `CheckConservation()` holds identically without contradiction. Genesis validators are ordinary validators: they can be **slashed (90% burned / 10% proposer)**, **tombstoned**, **unstaked** (entering the 1-epoch unbonding queue), and **removed** after the `H + 2` pipeline delay; any mutation that would empty the validator set MUST be rejected (`ErrEmptyValidatorSet`).
+   - **Mandatory Non-Empty Committee on Public Networks & Removal of Publicly-Derivable Proposer Key**: For `testnet` and `mainnet` (`zero_premine == true` public networks), `BuildFairLaunchGenesisWithCommittee` and `VerifyGenesisFile` MUST require `len(genesis_committee) >= 1` valid `gentx` entries (rejecting empty committees). Non-BFT single-proposer mode is restricted strictly to `devnet`. The legacy publicly-derivable proposer key (`deriveFairLaunchProposer`) is **removed** in Wire `v11`: Block #0 is canonically constructed with deterministic `Header_0` (`ValidatorsHash = V_0.Hash()`, `NextValidatorsHash = V_0.Hash()`, `Proposer = zero`, empty `ProposerSig`), committing `ExternalAnchor` via Block #0's `StateRoot` / `GenesisHash`.
+   - **Structured `ExternalAnchor` Format & Control/Bidi Rejection**: On `testnet` and `mainnet`, `external_anchor` MUST match the structured format:
+     ```text
+     btc:<height>:<64-lowercase-hex> | <headline>
+     ```
+     where `<height>` is a canonical base-10 `uint64 >= 1` (no leading zeros), `<64-lowercase-hex>` matches `^[0-9a-f]{64}$`, and `<headline>` (`1..200` valid UTF-8 bytes) MUST reject ALL ASCII control characters (`0x00..0x1F` including `\t`, `\r`, `\n`, `\x1b` ESC, and `0x7F` DEL), Unicode line/paragraph separators (`U+2028`, `U+2029`), and Unicode bidirectional override/isolate/mark characters (`U+061C`, `U+200E`, `U+200F`, `U+202A..U+202E`, `U+2066..U+2069`). `devnet` allows either this structured format or an explicit `devnet:` anchor (still rejecting all control and bidi characters). `ExternalAnchor` is committed directly into `GenesisHash` (`Header_0`).
+   - **Strict Canonical `genesis.json` Parsing (Byte-Exact Verification)**: `LoadGenesisFile` and `VerifyGenesisFile` MUST reject: leading UTF-8 BOM (`0xEF 0xBB 0xBF`), duplicate JSON keys (including case-variant duplicates), case-variant or Unicode-folded field names (e.g., `GENESIS_HASH`, `PUBKEY_HEX`, `networK`), unknown fields at any nesting level, trailing tokens/objects/garbage after the root object, and non-object top-level JSON values. Implementations MUST verify raw JSON tokens for zero duplicate/unknown/case-variant keys and verify **byte-for-byte equality** between the input (trimmed of at most a single trailing `\n`) and canonical re-encoding (`json.Marshal(spec)` or `json.MarshalIndent(spec, "", "  ")`), in addition to verifying every `gentx` signature and recomputing `policy_hash`, `genesis_committee_hash`, and `genesis_hash`.
    - **Total Voting Power Cap (`MaxTotalVotingPower`, CometBFT overflow guard, Round-8 P1 #5)**: Both `NewValidatorSet` (genesis and runtime) and `TxValidatorStake` MUST enforce `TotalPower <= MaxTotalVotingPower = math.MaxInt64 / 8` (`1,152,921,504,606,846,975`), guaranteeing zero `uint64` overflow in `QuorumPower = (2 * TotalPower) / 3 + 1` and zero `int64` overflow in `ProposerPriority` arithmetic.
 3. **Validator Set Hash Domain, Block #0 Header & `GenesisHash` Commitment (Wire `v11`, Round-8 P1 #5 & P2 #12)**:
    - Following CometBFT, `ValidatorSet.Hash()` uses explicit domain tag **`DomainValSet = "noegesis/v0/validator-set"`**:
@@ -349,22 +386,36 @@ To defeat both unauthenticated `PeerID` spoofing and active MitM relay / frame-i
    - Initiator (`I`) additionally generates a fresh ephemeral **ML-KEM-768** decapsulation key `dk_I` via `crypto/mlkem.GenerateKey768()` and sets `EphKEMPub = dk_I.EncapsulationKey().Bytes()` (`1,184` bytes). Responder (`R`) sets `EphKEMPub = nil` (empty).
    - Both sides transmit `HelloMsg{NetworkID, ProtocolVersion, MinPeerVersion, ClientVersion, ListenAddr, PolicyHash, GenesisHash, Height, NodePubKey, Nonce, EphXPub, EphKEMPub}`.
    - On receiving the remote `MsgHello`: reject and disconnect immediately if `NetworkID != local.NetworkID`, `ProtocolVersion < local.MinPeerVersion`, `PolicyHash != local.PolicyHash`, `GenesisHash != local.GenesisHash`, `len(NodePubKey) != MLDSA65PubKeySize`, `EphXPub` is not a valid 32-byte X25519 public key, or (for `R` receiving from `I`) `len(EphKEMPub) != 1184` (or for `I` receiving from `R`, `len(EphKEMPub) != 0`).
+   - **Handshake Frame Size Cap (`MaxHandshakeFrameBytes = 16 KiB`)**: Prior to completing `MsgHelloAuth`, BOTH cleartext `MsgHello` and `MsgHelloAuth` frames MUST enforce a dedicated maximum frame size of **`MaxHandshakeFrameBytes = 16,384` bytes (`16 KiB`)** (rather than the post-auth `16 MiB` `MaxFrameBytes`), bounding pre-authentication memory exposure.
+   - **Optional Outbound Expected-ID Verification (`<peer_id>@<host:port>`)**: Operators and peer configs MAY specify an expected peer identity in `<peer_id>@<host:port>` form (where `<peer_id>` is canonical Bech32m `noe1...` or 64-hex `Address`). When an expected `PeerID` is configured for an outbound dial, Initiator (`I`) MUST verify `AddressFromPublicKey(remote.NodePubKey) == expectedPeerID` upon receiving Responder (`R`)'s `MsgHello` and immediately close the connection on mismatch (matching CometBFT's `ID@host:port` authenticated dial).
    - **Strict Second-`MsgHello` Protocol Violation**: Receiving a second `MsgHello` (or second `MsgHelloAuth`) on the same TCP connection — either before or after handshake completion — MUST immediately disconnect and penalize the peer (`penalizePeer`).
    - **Zero Unauthenticated Eviction Rule**: Before `MsgHelloAuth` succeeds, a node MUST NEVER disconnect, evict, or reject any existing peer connection based on the remote's claimed `NodePubKey` / derived `PeerID`.
-3. **Step 2 — Hybrid Shared Secret, Transcript Binding & `MsgHelloAuth (0x14)`**:
+3. **Step 2 — Hybrid Shared Secret, Full-Hello Transcript Binding & `MsgHelloAuth (0x14)`**:
+   - Define the canonical binary encoding of a `HelloMsg` (where `lenBytes(b) = be32(len(b)) || b`), covering **all** `HelloMsg` fields including `NetworkID`, `ProtocolVersion`, `MinPeerVersion`, `ClientVersion`, `ListenAddr`, `PolicyHash`, `GenesisHash`, `Height`, `NodePubKey`, `Nonce`, `EphXPub`, and `EphKEMPub`:
+     ```text
+     CanonicalHelloBytes(h) =
+         lenBytes(UTF8(h.NetworkID)) ||
+         be32(h.ProtocolVersion) ||
+         be32(h.MinPeerVersion) ||
+         lenBytes(UTF8(h.ClientVersion)) ||
+         lenBytes(UTF8(h.ListenAddr)) ||
+         h.PolicyHash[32] ||
+         h.GenesisHash[32] ||
+         be64(h.Height) ||
+         lenBytes(h.NodePubKey) ||
+         h.Nonce[32] ||
+         h.EphXPub[32] ||
+         lenBytes(h.EphKEMPub)
+     ```
    - Responder (`R`), upon validating `I`'s `MsgHello`:
      1. Computes `ss_x25519 = ephXPriv_R.ECDH(EphXPub_I)` (rejecting error / low-order all-zero shared secret).
      2. Parses `ek_I = mlkem.NewEncapsulationKey768(EphKEMPub_I)` and computes `ss_mlkem, ct_R = ek_I.Encapsulate()` (`ss_mlkem` = 32 B, `ct_R` = 1,088 B).
-     3. Computes the canonical **STS Session Transcript Hash** binding both peers' ephemeral keys, KEM ciphertext, nonces, chain identity, policy, protocol versions, and long-term identity public keys:
+     3. Computes the canonical **STS Session Transcript Hash** covering both peers' full canonical `HelloMsg` encodings and `ct_R`:
         ```text
         TranscriptHash = DomainHashFields("noegesis/v1/p2p-sts-transcript",
-            GenesisHash[32],
-            PolicyHash[32],
-            be32(ProtocolVersion_I), be32(ProtocolVersion_R),
-            NodePubKey_I, NodePubKey_R,
-            Nonce_I[32], Nonce_R[32],
-            EphXPub_I[32], EphXPub_R[32],
-            EphKEMPub_I[1184], ct_R[1088])
+            CanonicalHelloBytes(Hello_I),
+            CanonicalHelloBytes(Hello_R),
+            ct_R[1088])
         ```
      4. Derives directional **AES-256-GCM** keys via **`crypto/hkdf`** (`SHA-256`, `IKM = ss_x25519[32] || ss_mlkem[32]`, `salt = TranscriptHash[32]`):
         ```text
@@ -372,6 +423,10 @@ To defeat both unauthenticated `PeerID` spoofing and active MitM relay / frame-i
         key_R2I = HKDF-SHA256(ikm, salt=TranscriptHash, info="noegesis/v1/p2p-aead-r2i", len=32)
         ```
      5. Signs `DomainHash("noegesis/v1/p2p-sts-auth-r", TranscriptHash)` with `R.NodePrivKey` under ML-DSA-65 context `"noegesis/v1/sig/p2p-handshake"` and sends `HelloAuthMsg{KEMCiphertext: ct_R, Signature: sig_R}`.
+   - **Normative STS Transcript & HKDF Golden Vector**: For `Hello_I = {"noegesis-testnet-1", 11, 11, "noegesis-node/0.9.1", "198.51.100.1:9090", 0x21*32, 0x22*32, 42, 0x31*4, 0x41*32, 0x51*32, 0x61*4}`, `Hello_R = {"noegesis-testnet-1", 11, 11, "noegesis-node/0.9.1", "198.51.100.2:9090", 0x21*32, 0x22*32, 43, 0x32*4, 0x42*32, 0x52*32, nil}`, `ct_R = 0x71*4`, and `IKM = 0x81*32 || 0x82*32`:
+     - `STS_TranscriptHash = add7657ef2c4b4d590d99b4ec9ea50d594dbd2dcbfa23044eccd404e65b45715`
+     - `HKDF_key_I2R       = bc2d440beda8cc83bcc1a821485910989738d67a964d1651bec98b2a667c8e1f`
+     - `HKDF_key_R2I       = 433798cfeabce83aee4649d678eb89fd49b4437866303e618870a2f7d7d053e1`
    - Initiator (`I`), upon validating `R`'s `MsgHello` and receiving `R`'s `MsgHelloAuth`:
      1. Requires `len(KEMCiphertext) == 1088`, computes `ss_x25519 = ephXPriv_I.ECDH(EphXPub_R)` and `ss_mlkem = dk_I.Decapsulate(ct_R)`.
      2. Recomputes the identical `TranscriptHash`, verifies `crypto.Verify(NodePubKey_R, "noegesis/v1/sig/p2p-handshake", DomainHash("noegesis/v1/p2p-sts-auth-r", TranscriptHash), sig_R)`, and derives `(key_I2R, key_R2I)`.
@@ -379,12 +434,19 @@ To defeat both unauthenticated `PeerID` spoofing and active MitM relay / frame-i
    - Responder (`R`), upon receiving `I`'s `MsgHelloAuth`:
      1. Requires `len(KEMCiphertext) == 0` and verifies `crypto.Verify(NodePubKey_I, "noegesis/v1/sig/p2p-handshake", DomainHash("noegesis/v1/p2p-sts-auth-i", TranscriptHash), sig_I)`.
    - Any verification failure or out-of-order frame prior to handshake completion immediately disconnects and penalizes the peer.
-   - **MitM Relay Resistance**: A relay attacker `E` sitting between `A` and `B` cannot substitute ephemeral keys without breaking `TranscriptHash` signatures, and if `E` forwards `A` and `B`'s handshake frames verbatim, `A` and `B` derive `(key_I2R, key_R2I)` unknown to `E`, making frame injection, modification, reordering, or silent dropping impossible under AEAD counter authentication.
+   - **MitM Relay Resistance**: A relay attacker `E` sitting between `A` and `B` cannot substitute ephemeral keys or mutate any `HelloMsg` field (including `ListenAddr` or `Height`) without breaking `TranscriptHash` signatures. If `E` forwards `A` and `B`'s handshake frames verbatim, `A` and `B` derive `(key_I2R, key_R2I)` unknown to `E`, preventing undetected frame injection, modification, reordering, or selective mid-stream frame deletion (any omitted mid-stream frame causes subsequent sequence-counter mismatch and GCM authentication failure; an on-path adversary can still terminate or stall the TCP stream, which is detected by read/liveness timeouts).
 4. **Step 3 — Mandatory Post-Handshake AES-256-GCM AEAD Framing**:
    - Immediately after `MsgHelloAuth` succeeds on both sides, ALL subsequent P2P messages MUST be transported inside authenticated **AES-256-GCM** frames (`[be32(cipherLen)] [ciphertext || 16-byte GCM tag]` where plaintext is `[uint8(msgType)] [payload]`, `1 <= len(plaintext) <= MaxFrameBytes`).
-   - Initiator encrypts outbound frames with `key_I2R` and decrypts inbound frames with `key_R2I`; Responder encrypts with `key_R2I` and decrypts with `key_I2R`.
-   - **96-Bit Counter Nonce & Overflow Disconnect**: Each direction maintains an independent `uint64` frame counter starting at `0`, encoded into the 12-byte GCM nonce as `[0x00, 0x00, 0x00, 0x00] || be64(counter)`. Before encrypting/decrypting, if `counter == math.MaxUint64`, the node MUST immediately close the connection (zero nonce wrap/reuse). Any GCM authentication failure immediately disconnects and penalizes the peer.
-5. **Post-Authentication `PeerID` Deduplication**: ONLY after `MsgHelloAuth` succeeds and the AEAD channel is active does the node set `pc.authenticated = true`, `pc.remoteID = AddressFromPublicKey(remote.NodePubKey)`, reject authenticated self-connections (`pc.remoteID == local.PeerID`), and apply deterministic mutual-dial deduplication by authenticated `PeerID` (smaller `PeerID` keeps outbound, larger keeps inbound).
+   - Initiator encrypts outbound frames with `key_I2R` (`dir = 0x01`) and decrypts inbound frames with `key_R2I` (`dir = 0x02`); Responder encrypts with `key_R2I` (`dir = 0x02`) and decrypts with `key_I2R` (`dir = 0x01`).
+   - **Explicit AES-256-GCM Associated Data (`AAD`)**: Every frame's `Seal` / `Open` MUST pass directional sequence-bound associated data:
+     ```text
+     AAD(dir, seq) = UTF8("noegesis/v1/p2p-frame") || 0x00 || uint8(dir) || be64(seq)
+     ```
+     where `dir = 0x01` (Initiator→Responder) or `dir = 0x02` (Responder→Initiator), and `seq` is the frame's `uint64` counter.
+   - **96-Bit Counter Nonce & Overflow Disconnect**: Each direction maintains an independent `uint64` frame counter `seq` starting at `0`, encoded into the 12-byte GCM nonce as `[0x00, 0x00, 0x00, 0x00] || be64(seq)`. Before encrypting/decrypting, if `seq == math.MaxUint64`, the node MUST immediately close the connection (zero nonce wrap/reuse). Any GCM authentication failure immediately disconnects and penalizes the peer.
+5. **Post-Authentication `PeerID` Deduplication (CometBFT Semantics)**: ONLY after `MsgHelloAuth` succeeds and the AEAD channel is active does the node set `pc.authenticated = true`, `pc.remoteID = AddressFromPublicKey(remote.NodePubKey)`, reject authenticated self-connections (`pc.remoteID == local.PeerID`), and apply deduplication against any existing authenticated connection with the same `remoteID`:
+   - **Same Direction** (existing inbound + new inbound, OR existing outbound + new outbound): **keep the existing authenticated connection and reject/close the new connection** (matching CometBFT `Switch` semantics; prevents duplicate-dial churn against a live session).
+   - **Opposite Directions** (simultaneous mutual dial: one outbound + one inbound): deterministic tie-break — smaller `PeerID` keeps outbound, larger `PeerID` keeps inbound.
 6. **Non-Security Informational Upgrade Hint**: Counting authenticated peers advertising `remoteProto > localProto` (`>= 30%` sets `UpgradeRecommended`; `remoteMin > localProto` sets `UpgradeRequired`) remains **strictly non-security telemetry**—an attacker operating Sybil keys can trivially trigger the 30% threshold. Nodes MUST NEVER auto-download or auto-execute binaries, and operators MUST verify any release independently via `noegesis-node check-update -manifest <url> -trusted-signer <pinned_noe1_addr> -verify-file <binary>` (§5).
 
 ### 4.3 PEX Bounds & DNS Seeds (`p2p/discovery.go`)
@@ -459,7 +521,7 @@ Each validator $p$ maintains the following state for height `h_p`:
 - **Strict Startup Integrity Refusal (`ErrSignStateCorrupt`)**: Opening `priv_validator_state.json` (`OpenSignStateStore` / `SetSignStatePath`) MUST decode every persisted block body (`LockedBlockHex` / `ValidBlockHex`) and verify `blk.Hash() == committedHash` and `blk.Header.Height == committedHeight` (as well as non-missing `ValidBlockHex` whenever `ValidHeight > 0` and not deduplicated against `LockedBlockHex`). Any hex/gob decode error or hash/height mismatch MUST refuse startup immediately (never silently downgrading to an unlocked/empty state).
 Persisting and strictly validating the serialized proposal block (matching CometBFT's consensus WAL) guarantees that even if $\ge f+1$ or all validators restart while locked at round `r` and the wall clock advances past the PBTS timeliness window, recovered validators restore `lockedValue`, `validValue`, `validPOL`, and `blocksByHash` from disk and finalize the height via a POL re-proposal (`ValidRound >= 0`).
 
-#### 4.5.6 CometBFT PeerRoundState Vote Gossip, LastCommit, VoteSetMaj23/VoteSetBits & Bitcoin-wtxid Mempool Rejection Cache (Wire `v11`)
+#### 4.5.6 CometBFT PeerRoundState Vote Gossip, LastCommit, VoteSetMaj23/VoteSetBits & `WireFrameHash` Mempool Rejection Cache (Wire `v11`)
 
 1. **Per-Peer `PeerRoundState` Vote & LastCommit Gossip (`p2p/bft_consensus.go`, `p2p/peer.go`, Round-8 P1 #9)**:
    - Each authenticated `peerConn` maintains a CometBFT `PeerRoundState` tracking the peer's latest announced consensus `(Height, Round, Step, LastCommitRound)` alongside a height-scoped known-vote set `(Height, Round, VoteType, ValidatorAddr, BlockHash)`.
@@ -468,18 +530,18 @@ Persisting and strictly validating the serialized proposal block (matching Comet
    - **LastCommit Precommit Gossip**: When `pc.prsHeight == localHeight - 1` (peer is exactly one height behind local tip), the node MUST gossip the committed `LastCommit` (`QC.Votes` precommits from committed block `localHeight - 1`) to `pc` so the lagging peer can finalize `localHeight - 1` without waiting for a full block sync round-trip.
    - **VoteSetMaj23 & VoteSetBits Repair Path (`0x15` / `0x16`, S4 DoS Bounds)**:
      - Whenever a node observes a `+2/3` majority (`>= QuorumPower`) of prevotes or precommits for `(Height, Round, VoteType, BlockHash)`, it sends `MsgVoteSetMaj23{Height, Round, VoteType, BlockHash}` to peers at `Height` whose known votes may lag.
-     - **Per-Peer Rate Limit, Height Window & Single-Reply Dedup (S4)**:
+     - **Per-Peer Rate Limit, Height/Round Window & Bounded Single-Reply Dedup (S4)**:
        1. Both `MsgVoteSetMaj23` and `MsgVoteSetBits` MUST be gated by a per-peer token-bucket rate limiter (default burst `16`, sustained `4 msg/s`; excess messages are dropped and penalized).
-       2. Incoming `MsgVoteSetMaj23` and `MsgVoteSetBits` MUST ONLY be accepted for `Height ∈ [curHeight - 1, curHeight + 1]`; messages outside this window MUST be ignored without allocating or replying.
-       3. For each connected peer, a node MUST reply to `MsgVoteSetMaj23` (with `MsgVoteSetBits`) and to `MsgVoteSetBits` (with missing votes) **at most once per `(Height, Round, VoteType, BlockHash)` tuple** (tracked per peer and cleared when consensus advances height).
+       2. Incoming `MsgVoteSetMaj23` and `MsgVoteSetBits` MUST ONLY be accepted for `Height ∈ [curHeight - 1, curHeight + 1]` AND `Round <= ledger.MaxBFTRound` (`4096`); messages with `Round > MaxBFTRound` MUST be rejected and penalized, and messages outside the height window MUST be ignored without allocating or replying.
+       3. For each connected peer, a node MUST reply to `MsgVoteSetMaj23` (with `MsgVoteSetBits`) and to `MsgVoteSetBits` (with missing votes) **at most once per `(Height, Round, VoteType, BlockHash)` tuple** (tracked per peer in a bounded set capped at **`MaxVoteSetDedupPerPeer = 4096`** entries and cleared when consensus advances height; once the cap is reached at the current height, additional repair queries from that peer are ignored without allocating).
      - Upon receiving a valid, in-window, un-replied `MsgVoteSetMaj23`, a peer replies with `MsgVoteSetBits{Height, Round, VoteType, BlockHash, BitArray, BitCount}`, where `BitCount == len(ValidatorSetAtHeight[Height].Validators)` and bit `i` (LSB-first in `BitArray[i/8]`) is `1` iff the peer already possesses validator `i`'s vote for `(Height, Round, VoteType, BlockHash)`.
      - Upon receiving a valid, in-window, un-replied `MsgVoteSetBits`, the sender validates `BitCount == len(ValidatorSetAtHeight[Height].Validators)` and `len(BitArray) == (BitCount+7)/8` (penalizing malformed bitmaps) and sends ONLY the missing votes (`bit == 0`) that it holds locally.
    - **Monotonic PeerRoundState & Immediate Catch-Up Push**: `MsgNewRoundStep` rejects invalid fields (`Height == 0`, `Round > MaxBFTRound`, `Step > StepPrecommit`) with peer penalty and ignores stale backward `(Height, Round, Step)` regressions. When `MsgNewRoundStep` advances `pc.prsHeight`, `pc`'s per-height known-vote set is cleared and missing votes (or `LastCommit` precommits if `pc.prsHeight == localHeight - 1`) are pushed immediately.
    - **Pre-Verification Deduplication Before Validator-Set Lookup (Zero Per-Vote Deep Copy)**: Upon receiving `MsgPrevote`/`MsgPrecommit`, the node checks `(Height, Round, VoteType, ValidatorAddr, BlockHash)` against its active-height vote log **before** acquiring the chain lock or fetching the validator set. For non-duplicate votes and gossip ticks, `p2p/` reuses a per-height immutable cached `*ledger.ValidatorSet` keyed by `(Height, TipHash)` (plus `ValidatorsHash` at height 0) populated via single-flight under a lock rather than deep-copying `ValidatorSet` on every vote. If `BlockHash` differs for the same `(Height, Round, VoteType, ValidatorAddr)`, `VerifyBFTVote` still executes so equivocation is detected, admitted to `EvidencePool`, and gossiped via `MsgEvidence`.
    - **Invalid Signature Penalty**: Any vote with an invalid ML-DSA-65 signature (or unknown validator) increments the sending peer's DoS penalty score (`penalizePeer`).
-2. **Bitcoin-wtxid Mempool Rejection Cache (`p2p/peer.go`)**:
+2. **Wire-Frame Mempool Rejection Cache (`WireFrameHash`, `p2p/peer.go`)**:
    - Because `Tx.ID()` commits to `Sender` (address) rather than raw `SenderPubKey` wire bytes, keying `rejectedTxLRU` by `Tx.ID()` allows a peer to poison the cache with a mismatched `SenderPubKey` and suppress the genuine transaction.
-   - `rejectedTxLRU` MUST therefore be keyed by the full wire-bytes hash `wtxid = DomainHash("noegesis/v0/wtxid", wirePayload)` (analogous to Bitcoin BIP-141 `wtxid`).
+   - `rejectedTxLRU` MUST therefore be keyed by the raw `MsgTx` wire-frame payload digest **`WireFrameHash = DomainHash("noegesis/v0/wire-tx-frame", wirePayload)`** (distinct from the consensus full-transaction commitment **`Tx.WTxID()`** in §4.5.8, which hashes canonical language-neutral `CanonicalTxBytes(tx)` for `Header.TxRoot`).
    - Cache hits MUST be silently dropped with **zero peer penalty** so honest relayers forwarding a previously rejected payload are never penalized or banned.
 
 #### 4.5.4 Wire `v11` BFT Messages (`p2p/wire.go`)
@@ -574,25 +636,63 @@ Persisting and strictly validating the serialized proposal block (matching Comet
 
 To guarantee that no malicious relay can mutate any non-committed byte of a `+2/3`-finalized block to trigger a false fatal halt on honest nodes, Wire `v11` commits **every byte of the block body** into `BlockHeader` commitments and strictly separates **peer fault** from **fatal consensus divergence**:
 
-1. **Canonical Wire Transaction Hash (`Tx.WTxID()`) as `Header.TxRoot` Leaves**:
-   - In Wire `v9`/`v10`, `Header.TxRoot` hashed `Tx.ID() = DomainHashFields(DomainTx, signBytes, Signature)`, which omitted `SenderPubKey` as well as `Commitment.{MinerAddr, MinerPubKey, Signature}` and `Reveal.{MinerAddr, MinerPubKey, Nonce, ClaimedSteps, Signature, Brain.Name}` — allowing a relay to flip a byte in `SenderPubKey` without changing `TxRoot` or `Block.Hash()`.
-   - In Wire `v11`, `Tx.ID()` (`txid`) remains the stable user/mempool lookup identifier, while **`Header.TxRoot` MUST commit `Tx.WTxID()`** for every transaction in `Block.Txs`:
+1. **Full Injective Wire Transaction Hash (`Tx.WTxID()`) as `Header.TxRoot` Leaves (S3-1, S3-2)**:
+   - In Wire `v9`/`v10`, `Header.TxRoot` hashed `Tx.ID() = DomainHashFields(DomainTx, signBytes, Signature)`, which omitted `SenderPubKey` as well as `Commitment.{MinerAddr, MinerPubKey, Signature}`, `Reveal.{MinerAddr, MinerPubKey, Nonce, ClaimedSteps, Signature, Brain.Name}`, and any type-irrelevant struct fields — allowing a relay to smuggle a payload (such as attaching `Reveal` or `ChallengeEpoch = 99` onto a `TxTransfer`) without changing `TxRoot` or `Block.Hash()`.
+   - In Wire `v11`, `Tx.ID()` (`txid`) remains the stable user/mempool lookup identifier, while **`Header.TxRoot` MUST commit `Tx.WTxID()`** (distinct from `p2p/`'s raw-frame `WireFrameHash` rejection-cache key in §4.5.6) for every transaction in `Block.Txs`:
      ```text
      Tx.WTxID()    = DomainHash("noegesis/v1/wtxid", CanonicalTxBytes(tx))
      Header.TxRoot = ComputeMerkleRoot([tx.WTxID() for tx in Block.Txs])
      ```
-     where `CanonicalTxBytes(tx)` is a pure deterministic big-endian binary encoding (in `ledger/`, zero `encoding/gob` dependency) serializing EVERY field of `tx`:
-     - Common header: `uint8(Type) || Sender[32] || lenBytes(SenderPubKey) || be64(Nonce) || be64(Fee) || lenBytes(Signature)` (where `lenBytes(b) = be32(len(b)) || b`).
-     - Type-specific canonical payload (unused fields for `tx.Type` MUST be zero/nil; any non-zero unused field is rejected as invalid):
-       - `TxTransfer (0x01)`: `To[32] || be64(Amount)`
-       - `TxCommit (0x02)`: `Commitment.MinerAddr[32] || lenBytes(Commitment.MinerPubKey) || be32(Commitment.Tier) || be64(Commitment.Epoch) || be64(Commitment.Bond) || Commitment.Commitment[32] || lenBytes(Commitment.Signature)`
-       - `TxBootstrapCommit (0x05)`: full `Commitment` encoding above `|| GenesisTicket.MinerAddr[32] || be64(Epoch) || be32(Tier) || CommitHash[32] || be64(PowNonce)`
-       - `TxReveal (0x03)`: `Reveal.MinerAddr[32] || lenBytes(Reveal.MinerPubKey) || be32(Tier) || be64(Epoch) || be64(Nonce) || be64(uint64(ClaimedCanaryLoss)) || be64(uint64(ClaimedFullLoss)) || ClaimedTraceRoot[32] || be32(len(ClaimedSteps)) || concat(ClaimedSteps) || lenBytes(Reveal.Signature) || lenBytes(CanonicalNOEv2Bytes(Reveal.Brain))` (where `CanonicalNOEv2Bytes` conforms strictly to `SPEC-006 §6.1.1`, including leading UTF-8 BOM rejection)
-       - `TxChallenge (0x04)`: `be64(ChallengeEpoch) || be32(ChallengeTier)`
-       - `TxValidatorStake (0x06)` / `TxValidatorUnstake (0x07)`: `be64(Amount)`
-2. **Full-Field Commitment Audit Across All Remaining Block Components**:
-   - **`Block.Evidence` (`Header.EvidenceHash`)**: `EquivocationEvidence.Hash()` under `"noegesis/v1/equivocation-evidence"` commits ALL fields including **both `VoteA.ValidatorAddr` and `VoteB.ValidatorAddr`** (§3.6). Zero fields are uncommitted.
-   - **`Block.ExamPayload` (`Header.ExamRoot`, Phase A2 interim)**: `CanonicalExamRoot` v1 (`DomainHashFields("noegesis/v1/exam-root", be64(epoch), futureBlockHash, canaryHash, fullHash, UTF8(Name))`) commits `Name` in addition to `CanaryTokens` and `FullTokens`, with `len(Name) <= 256` and valid UTF-8 enforced in `BlockExamPayload.Validate()`. Zero fields are uncommitted.
+     where `CanonicalTxBytes(tx)` is a **full injective deterministic big-endian serialization of the ENTIRE `ledger.Tx` struct regardless of `tx.Type`** (in `ledger/`, zero `encoding/gob` dependency, `lenBytes(b) = be32(len(b)) || b`). Every scalar field is always encoded and every optional pointer carries an explicit 1-byte presence tag (`0x00` = `nil`, `0x01` = non-nil followed by all sub-fields):
+     ```text
+     CanonicalTxBytes(tx) =
+         uint8(tx.Type) ||
+         tx.Sender[32] ||
+         lenBytes(tx.SenderPubKey) ||
+         be64(tx.Nonce) ||
+         be64(tx.Fee) ||
+         lenBytes(tx.Signature) ||
+         tx.To[32] ||
+         be64(tx.Amount) ||
+         optCommitment(tx.Commitment) ||
+         optGenesisTicket(tx.GenesisTicket) ||
+         optReveal(tx.Reveal) ||
+         be64(tx.ChallengeEpoch) ||
+         be32(tx.ChallengeTier)
+     ```
+     where:
+     - `optCommitment(c)`: `0x00` if `c == nil`; else `0x01 || c.MinerAddr[32] || lenBytes(c.MinerPubKey) || be32(c.Tier) || be64(c.Epoch) || be64(c.Bond) || c.Commitment[32] || lenBytes(c.Signature)`.
+     - `optGenesisTicket(g)`: `0x00` if `g == nil`; else `0x01 || g.MinerAddr[32] || be64(g.Epoch) || be32(g.Tier) || g.CommitHash[32] || be64(g.PowNonce)`.
+     - `optReveal(r)`: `0x00` if `r == nil`; else `0x01 || r.MinerAddr[32] || lenBytes(r.MinerPubKey) || be32(r.Tier) || be64(r.Epoch) || r.Nonce[32] || be64(uint64(r.ClaimedCanaryLoss)) || be64(uint64(r.ClaimedFullLoss)) || r.ClaimedTraceRoot[32] || be32(len(r.ClaimedSteps)) || concat(r.ClaimedSteps) || lenBytes(r.Signature) || optBrain(r.Brain)` (note: `r.Nonce` is the full 32-byte `[32]byte` array `crypto.NonceSize = 32`, NOT `be64`).
+     - `optBrain(b)`: `0x00` if `b == nil`; else `0x01 || lenBytes(CanonicalNOEv2Bytes(b))` (where `CanonicalNOEv2Bytes` conforms strictly to `SPEC-006 §6.1.1`, including leading UTF-8 BOM rejection).
+   - **Relay Smuggling Resistance & Stateless Unused-Field Rule**: Because `CanonicalTxBytes(tx)` encodes every field unconditionally, any relay modification or smuggling of an unused field (e.g., attaching `Reveal` or setting `ChallengeEpoch = 99` on a `TxTransfer`) alters `Tx.WTxID()` and fails the Pre-Execution Gate's `Header.TxRoot` check (classified cleanly as **Case A — Peer Fault**, never Case B fatal). Independently, `ledger.VerifyTx` MUST continue enforcing the **stateless transaction validity rule** that all fields unused by `tx.Type` MUST be zero/nil (`ErrInvalidTxPayload`).
+   - **Normative `Tx.WTxID()` Golden Vectors** (using `Type = 0x01`, `Sender = 0x11*32`, `SenderPubKey = 0x22*4`, `Nonce = 7`, `Fee = 1000`, `Signature = 0x33*4`, `To = 0x44*32`, `Amount = 500000`, `Commitment = nil`, `GenesisTicket = nil`, `Reveal = nil`, `ChallengeTier = 0`):
+     - Clean (`ChallengeEpoch = 0`): `c1af6243f1d4002e061a308db169e25afadaa74de04fcf1473c0a99710139eb2`
+     - Smuggled (`ChallengeEpoch = 99`): `fab9c1b69cc4f92496e5e6148f97c5d22e3881ee99f8a99e505274778c286df7` (distinct digest → `TxRoot` mismatch → Peer Fault)
+2. **Full-Field Commitment Audit Across Remaining Block Components (S3-3)**:
+   - **`Block.Evidence` (`Header.EvidenceHash`)**: `EquivocationEvidence.Hash()` commits every field in fixed order under `"noegesis/v1/equivocation-evidence"` via `DomainHashFields`, including both `VoteA.ValidatorAddr` and `VoteB.ValidatorAddr` (exact field order and golden vector `3423723361f636b4135296cfc4d4ae15461287d30763b332328c9b88cf9fd43e` defined in §3.6).
+   - **`Block.ExamPayload` (`Header.ExamRoot`, `ExamRoot v1`, Phase A2 interim)**:
+     - Define token-sequence digest `evalvm.Exam.Hash(tokens)`:
+       ```text
+       Exam.Hash(tokens) = DomainHash("noegesis/v0/exam", be32(len(tokens)) || concat_{t in tokens}(be32(t)))
+       canaryHash        = Exam.Hash(CanaryTokens)
+       fullHash          = Exam.Hash(FullTokens)
+       ```
+     - Define **`CanonicalExamRootV1`** (Wire `v11`), which **replaces `protocol.ComputeCanonicalExamRoot`** across both `protocol.EpochEngine.FinalizeFutureReality` and `ledger.BlockExamPayload.CanonicalExamRoot` so `EpochEngine.ExamRoot()` and `BlockHeader.ExamRoot` share one identical v1 formula:
+       ```text
+       CanonicalExamRootV1(epoch, futureBlockHash, canaryHash, fullHash, name) =
+           DomainHashFields("noegesis/v1/exam-root",
+               be64(epoch),
+               futureBlockHash[32],
+               canaryHash[32],
+               fullHash[32],
+               UTF8(name))
+       ```
+       `BlockExamPayload.Validate()` enforces `len(Name) <= 256` and valid UTF-8.
+     - **Normative `ExamRoot v1` Golden Vector** (`epoch = 1`, `futureBlockHash = 0x05*32`, `CanaryTokens = [1, 2]`, `FullTokens = [1, 2, 3, 4]`, `Name = "ep1-exam"`):
+       - `CanaryExamHash = 26793b111b3453ec1db5d149cbcba1dd39f2fdc022943127157bd727678a7830`
+       - `FullExamHash   = 430e4c83e1db4dfdf8d5ad85a8fd7805d953bc1f1b5910b90c4d38e523c92321`
+       - `ExamRoot_v1    = b2f8e627b94b9965fb3fe2988a6e1bef369b20a1eab1355631dcfb5dd37e4608`
    - **`Block.QC` (`QuorumCertificate` / `CommitVote`) & `ProposerPubKey` / `ProposerSig`**: Intentionally outside `BlockHeader.Hash()` so POL re-proposals preserve `BlockHash` (§4.5.1 #2). `VerifyQuorumCertificate` strictly rejects ANY duplicate `ValidatorAddr`, unknown validator, out-of-range round, or invalid ML-DSA-65 signature across ALL entries in `QC.Votes` (no unverified/extra trailing votes permitted), and `VerifyBlockProposerSig` strictly verifies `AddressFromPublicKey(ProposerPubKey) == Header.Proposer` and the proposer's ML-DSA-65 signature over `Header.Hash()`.
 3. **Normative Fatal vs. Peer-Fault Classification**:
    When any node receives a BFT block `B` (via `MsgBlock` sync or `MsgProposal` + precommit quorum) for height `H = tip.Height + 1`:
@@ -728,7 +828,8 @@ MMRRoot(count, bagged)  = DomainHash("noegesis/v1/mmr-root", be64(count) || bagg
 
 #### Returned Artifacts & Normative Offline Verification (`cmd/noegesis-verify-proof`, Wire `v11`, S2)
 
-1. **Returned Consensus Artifacts**:
+1. **API Query & Returned Consensus Artifacts**:
+   - **Explicit Checkpoint Query Parameter (`?checkpoint_height=<H_ckpt>`)**: `GET /api/brain/provenance` MUST accept optional query parameter `?checkpoint_height=<H_ckpt>` (defaulting to the node's current tip height when omitted; returning `400` if invalid or `< finalized_block_height`, and `404` if `> tip.Height`) so offline verifiers can fetch MMR proofs anchored to their exact out-of-band trusted checkpoint `(H_ckpt, Hash_ckpt)` even as the node advances.
    - **Chain Identity & Checkpoint Header**: `network`, `network_id`, `genesis_hash`, `policy_hash`, `verification_status`, `checkpoint_height` (`H_ckpt >= finalized_block_height`), `checkpoint_block_hash`, `checkpoint_header_hex`, `checkpoint_validators` (`V_{H_ckpt}` non-empty `[]ValidatorPubEntry`), `checkpoint_qc` (`{height, round, block_hash, votes}`), and `genesis_mmr_proof` (proving `Header_0` with hash `genesis_hash` is leaf `0` of `Header_{H_ckpt}.HistoryRoot` when `H_ckpt > 0`).
    - Winning brain roots: `generation`, `epoch`, `arch_hash`, `weight_root`, `loss_micro_nats`.
    - On-chain `commit_tx_*`, `reveal_tx_*`, and `finalized_block_*`: canonical headers (`commit_header_hex`, `reveal_header_hex`, `finalized_header_hex`), RFC 6962 `TxRoot` inclusion proofs (over `Tx.WTxID()` with verifier-committed `header.TxCount`), and `O(log H_ckpt)` MMR inclusion proofs (`commit_mmr_proof`, `reveal_mmr_proof`, `finalized_mmr_proof`) proving each block header is committed in `Header_{H_ckpt}.HistoryRoot` (omitted only if that header's height equals `H_ckpt`).
@@ -736,10 +837,11 @@ MMRRoot(count, bagged)  = DomainHash("noegesis/v1/mmr-root", be64(count) || bagg
    - **Verifier Inputs**:
      - `-genesis-hash` (or `-genesis-file`): required chain identity anchor.
      - **Out-of-Band Trusted Checkpoint** (`-trusted-checkpoint-height`, `-trusted-checkpoint-hash`): required for `"verified"` status, obtained by the operator from an independent trusted channel (block explorer, peer consensus, or own node).
-     - `-trusting-period-sec` (default derived from trusted network unbonding window, e.g., `2/3` of `EpochDuration`): local freshness threshold.
+     - `-trusting-period-sec` (strictly in **seconds**, `uint64 > 0`; default `1209600` seconds = 14 days on mainnet or `<= 2/3` of the network's configured unbonding window duration in seconds): local weak-subjectivity freshness threshold.
+     - **`MaxClockSkewSec = 600`** (`10` minutes, matching CometBFT light-client future-timestamp skew tolerance): maximum tolerated forward clock skew between `Header_ckpt.TimestampUnix` and the verifier's local clock.
    - **Step A — Checkpoint Identity, Freshness & QC Verification**:
      1. Decode `checkpoint_header_hex`, assert `Header_ckpt.Height == H_ckpt` and `Header_ckpt.Hash() == Hash_ckpt`.
-     2. If `-trusted-checkpoint-height` & `-trusted-checkpoint-hash` were supplied: assert exact match with `(H_ckpt, Hash_ckpt)` AND enforce **weak-subjectivity freshness strictly inside `cmd/noegesis-verify-proof`** (NEVER in consensus packages): `localClockUnix - Header_ckpt.TimestampUnix <= TrustingPeriodSec` (and `Header_ckpt.TimestampUnix <= localClockUnix + MaxClockSkewSec`). If stale, fail verification immediately.
+     2. If `-trusted-checkpoint-height` & `-trusted-checkpoint-hash` were supplied: assert exact match with `(H_ckpt, Hash_ckpt)` AND enforce **weak-subjectivity freshness strictly inside `cmd/noegesis-verify-proof`** (NEVER in consensus packages): `localClockUnix - Header_ckpt.TimestampUnix <= TrustingPeriodSec` AND `Header_ckpt.TimestampUnix <= localClockUnix + MaxClockSkewSec` (`MaxClockSkewSec = 600` seconds). If stale or excessively in the future, fail verification immediately.
      3. Build non-empty `V_{H_ckpt}` from `checkpoint_validators` (`TotalPower <= MaxTotalVotingPower`), assert `V_{H_ckpt}.Hash() == Header_ckpt.ValidatorsHash`, and verify `ledger.VerifyQuorumCertificate(V_{H_ckpt}, trustedGenesisHash, Header_ckpt, checkpoint_qc)` (`>2/3` of `V_{H_ckpt}`).
      4. Verify `genesis_mmr_proof` proves leaf `(h = 0, trustedGenesisHash)` in `Header_ckpt.HistoryRoot` (anchoring the checkpoint to the exact chain identity `-genesis-hash`).
    - **Step B — `O(log H_ckpt)` MMR Historical Header & Transaction Verification**:
