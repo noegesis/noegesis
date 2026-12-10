@@ -428,12 +428,30 @@ func chainKeyTB(t testing.TB, label string) *ncrypto.KeyPair {
 	return kp
 }
 
+// checkFullPoolTransferSubmitStats enforces the deterministic per-SubmitTx
+// work invariant shared by both the main work-bounds test and its mutation guard
+// (Round-9 P1 #5: counters are captured at real execution points in crypto.Verify
+// and (*Tx).ID).
+func checkFullPoolTransferSubmitStats(stats SubmitTxWorkStats, maxAllowedTouched uint64) error {
+	if stats.VerifySigCalls != 1 {
+		return fmt.Errorf("expected exactly 1 ML-DSA crypto.Verify execution, got %d", stats.VerifySigCalls)
+	}
+	if stats.TxIDComputes != 1 {
+		return fmt.Errorf("expected exactly 1 (*Tx).ID() execution (incoming tx only, 0 existing recomputations), got %d", stats.TxIDComputes)
+	}
+	if stats.EvictionTouched > maxAllowedTouched {
+		return fmt.Errorf("eviction touched %d entries > bound %d", stats.EvictionTouched, maxAllowedTouched)
+	}
+	return nil
+}
+
 // TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds replaces the wall-clock
-// 1ms gate with deterministic, hardware-independent work assertions (Round-8 P1 #8):
-//  1. Every evicting SubmitTx executes EXACTLY 1 ML-DSA-65 verification.
-//  2. Zero existing mempool entries recompute Tx.ID() (verified both via counter
-//     and behaviorally via synthetic cached entry.id != entry.tx.ID() so any
-//     recomputation leaks mp.byID).
+// 1ms gate with deterministic, hardware-independent work assertions instrumented
+// at the real execution points (Round-8 P1 #8 / Round-9 P1 #5):
+//  1. Every evicting SubmitTx executes EXACTLY 1 real crypto.Verify ML-DSA-65 call.
+//  2. Every evicting SubmitTx executes EXACTLY 1 real (*Tx).ID() hash (for the
+//     incoming tx only; zero existing mempool entries recompute Tx.ID(), also
+//     verified behaviorally via synthetic cached entry.id != entry.tx.ID()).
 //  3. Heap eviction & admission touches <= c*log2(N) entries at both N=512
 //     (512 distinct senders) and N=4096 (4096 distinct senders AND 64x64),
 //     proving sublinear O(log N) scaling (NOT 8x linear growth).
@@ -453,18 +471,24 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			verifyBefore := ncrypto.VerifyCallCount()
+			idBefore := txIDComputeCount()
 			if err := chain.SubmitTx(tx); err != nil {
 				t.Fatalf("N=%d SubmitTx #%d failed: %v", poolCap, i, err)
 			}
+			verifyDelta := ncrypto.VerifyCallCount() - verifyBefore
+			idDelta := txIDComputeCount() - idBefore
 			stats := chain.LastSubmitTxStats()
-			if stats.VerifySigCalls != 1 {
-				t.Fatalf("N=%d sample #%d: expected exactly 1 ML-DSA verify, got %d", poolCap, i, stats.VerifySigCalls)
+			if stats.VerifySigCalls != verifyDelta {
+				t.Fatalf("N=%d sample #%d: LastSubmitTxStats.VerifySigCalls=%d != real crypto.Verify delta=%d",
+					poolCap, i, stats.VerifySigCalls, verifyDelta)
 			}
-			if stats.IncomingIDComputes != 1 {
-				t.Fatalf("N=%d sample #%d: expected exactly 1 incoming Tx.ID() compute, got %d", poolCap, i, stats.IncomingIDComputes)
+			if stats.TxIDComputes != idDelta {
+				t.Fatalf("N=%d sample #%d: LastSubmitTxStats.TxIDComputes=%d != real (*Tx).ID() delta=%d",
+					poolCap, i, stats.TxIDComputes, idDelta)
 			}
-			if stats.ExistingIDRecomputes != 0 {
-				t.Fatalf("N=%d sample #%d: expected 0 existing Tx.ID() recomputations, got %d", poolCap, i, stats.ExistingIDRecomputes)
+			if err := checkFullPoolTransferSubmitStats(stats, maxAllowedTouched); err != nil {
+				t.Fatalf("N=%d sample #%d: %v", poolCap, i, err)
 			}
 			// Behavioral proof of 0 existing Tx.ID() recomputations: mp.byID length
 			// MUST stay strictly == poolCap because synthetic cached entry.id != entry.tx.ID().
@@ -474,15 +498,11 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 			if chain.PendingMempoolCount() != poolCap {
 				t.Fatalf("N=%d sample #%d: expected pool size %d, got %d", poolCap, i, poolCap, chain.PendingMempoolCount())
 			}
-			if stats.EvictionTouched > maxAllowedTouched {
-				t.Fatalf("N=%d sample #%d: eviction touched %d entries > %d (%d*log2(%d))",
-					poolCap, i, stats.EvictionTouched, maxAllowedTouched, logFactor, poolCap)
-			}
 			if stats.EvictionTouched > maxTouched {
 				maxTouched = stats.EvictionTouched
 			}
 		}
-		t.Logf("N=%d (%d senders x %d txs): VerifySigCalls=1, ExistingIDRecomputes=0, maxEvictionTouched=%d (bound=%d)",
+		t.Logf("N=%d (%d senders x %d txs): real VerifySigCalls=1, real TxIDComputes=1, maxEvictionTouched=%d (bound=%d)",
 			poolCap, numSenders, txsPerSender, maxTouched, maxAllowedTouched)
 		return maxTouched
 	}
@@ -500,6 +520,93 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 	if touched4096Grouped > 2*touched512 {
 		t.Fatalf("grouped 64x64 eviction work scaled super-logarithmically from N=512 (%d) to N=4096 (%d)",
 			touched512, touched4096Grouped)
+	}
+}
+
+// TestR9_P1_5_WorkCounterMutationGuardFailsOnExtraVerifyOrIDRecompute is the
+// Round-9 P1 #5 mutation guard proving that the real execution-point counters
+// immediately trip checkFullPoolTransferSubmitStats if:
+//  1. one extra VerifyTx / crypto.Verify call occurs during SubmitTx;
+//  2. one extra (*Tx).ID() call or an O(N) full-pool ID recomputation occurs.
+func TestR9_P1_5_WorkCounterMutationGuardFailsOnExtraVerifyOrIDRecompute(t *testing.T) {
+	const poolCap = 64
+	chain, recipient, whale, _ := seedSyntheticPendingPool(t, poolCap, 64, 1)
+	maxAllowedTouched := uint64(4 * bits.Len(uint(poolCap)))
+
+	// Mutation 1: injecting 1 extra VerifyTx (crypto.Verify) MUST trip VerifySigCalls == 2.
+	tx1, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vBefore := ncrypto.VerifyCallCount()
+	idBefore := txIDComputeCount()
+	if err := chain.SubmitTx(tx1); err != nil {
+		t.Fatalf("SubmitTx #1 failed: %v", err)
+	}
+	if err := VerifyTx(tx1); err != nil {
+		t.Fatalf("extra VerifyTx failed: %v", err)
+	}
+	mutatedVerifyStats := SubmitTxWorkStats{
+		VerifySigCalls:  ncrypto.VerifyCallCount() - vBefore,
+		TxIDComputes:    txIDComputeCount() - idBefore,
+		EvictionTouched: chain.LastSubmitTxStats().EvictionTouched,
+	}
+	if mutatedVerifyStats.VerifySigCalls != 2 {
+		t.Fatalf("mutation 1: expected real VerifySigCalls=2 after extra VerifyTx, got %d", mutatedVerifyStats.VerifySigCalls)
+	}
+	if err := checkFullPoolTransferSubmitStats(mutatedVerifyStats, maxAllowedTouched); err == nil {
+		t.Fatalf("mutation 1 guard FAILED: extra VerifyTx was not rejected by checkFullPoolTransferSubmitStats")
+	}
+
+	// Mutation 2: injecting 1 extra (*Tx).ID() call MUST trip TxIDComputes == 2.
+	tx2, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_001, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vBefore = ncrypto.VerifyCallCount()
+	idBefore = txIDComputeCount()
+	if err := chain.SubmitTx(tx2); err != nil {
+		t.Fatalf("SubmitTx #2 failed: %v", err)
+	}
+	_ = tx2.ID()
+	mutatedSingleIDStats := SubmitTxWorkStats{
+		VerifySigCalls:  ncrypto.VerifyCallCount() - vBefore,
+		TxIDComputes:    txIDComputeCount() - idBefore,
+		EvictionTouched: chain.LastSubmitTxStats().EvictionTouched,
+	}
+	if mutatedSingleIDStats.TxIDComputes != 2 {
+		t.Fatalf("mutation 2a: expected real TxIDComputes=2 after 1 extra (*Tx).ID(), got %d", mutatedSingleIDStats.TxIDComputes)
+	}
+	if err := checkFullPoolTransferSubmitStats(mutatedSingleIDStats, maxAllowedTouched); err == nil {
+		t.Fatalf("mutation 2a guard FAILED: 1 extra (*Tx).ID() was not rejected by checkFullPoolTransferSubmitStats")
+	}
+
+	// Mutation 2b: O(N) full-pool ID recomputation MUST trip TxIDComputes == 1 + N.
+	tx3, err := NewTransferTx(whale, recipient.Address, 1_000, 1_000_002, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vBefore = ncrypto.VerifyCallCount()
+	idBefore = txIDComputeCount()
+	if err := chain.SubmitTx(tx3); err != nil {
+		t.Fatalf("SubmitTx #3 failed: %v", err)
+	}
+	mp := chain.ensureMempool()
+	for _, s := range ncrypto.SortedAddressKeys(mp.pendingByAcct) {
+		for _, e := range sortedNonceEntries(mp.pendingByAcct[s]) {
+			_ = e.tx.ID()
+		}
+	}
+	mutatedPoolIDStats := SubmitTxWorkStats{
+		VerifySigCalls:  ncrypto.VerifyCallCount() - vBefore,
+		TxIDComputes:    txIDComputeCount() - idBefore,
+		EvictionTouched: chain.LastSubmitTxStats().EvictionTouched,
+	}
+	if mutatedPoolIDStats.TxIDComputes != 1+uint64(poolCap) {
+		t.Fatalf("mutation 2b: expected real TxIDComputes=%d after O(N) pool scan, got %d", 1+poolCap, mutatedPoolIDStats.TxIDComputes)
+	}
+	if err := checkFullPoolTransferSubmitStats(mutatedPoolIDStats, maxAllowedTouched); err == nil {
+		t.Fatalf("mutation 2b guard FAILED: O(N) pool (*Tx).ID() recomputation was not rejected")
 	}
 }
 

@@ -26,13 +26,13 @@ const (
 	MaxBlockEvidenceBytes         uint64 = 256 * 1024      // CometBFT-style per-block equivocation evidence byte cap (256 KiB)
 )
 
-// SubmitTxWorkStats records deterministic, wall-clock-free work counters for
-// the most recent Chain.SubmitTx invocation (Round-8 P1 #8).
+// SubmitTxWorkStats records deterministic, wall-clock-free work counters
+// captured at the real execution points (crypto.Verify, (*Tx).ID, and heap
+// index transitions) for the most recent Chain.SubmitTx invocation (Round-9 P1 #5).
 type SubmitTxWorkStats struct {
-	VerifySigCalls       uint64 // Exact ML-DSA-65 signature verifications executed during SubmitTx
-	IncomingIDComputes   uint64 // Exact Tx.ID() hashes computed for the incoming tx (0 or 1)
-	ExistingIDRecomputes uint64 // Existing mempool entry Tx.ID() recomputations (always 0)
-	EvictionTouched      uint64 // Heap/index entries inspected or moved during eviction/admission
+	VerifySigCalls  uint64 // Real delta of crypto.Verify() ML-DSA-65 executions during SubmitTx
+	TxIDComputes    uint64 // Real delta of (*Tx).ID() hash executions during SubmitTx (incoming + any existing)
+	EvictionTouched uint64 // Heap/index entries inspected or moved during eviction/admission
 }
 
 // mempoolEntry caches immutable per-transaction metadata (ID, encoded byte size,
@@ -820,20 +820,21 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 		return ErrNilTx
 	}
 	mp := c.ensureMempool()
+	verifyBefore := ncrypto.VerifyCallCount()
+	txIDBefore := txIDComputeCount()
 	mp.evictionTouched = 0
 	mp.lastSubmitStats = SubmitTxWorkStats{}
 	defer func() {
+		mp.lastSubmitStats.VerifySigCalls = ncrypto.VerifyCallCount() - verifyBefore
+		mp.lastSubmitStats.TxIDComputes = txIDComputeCount() - txIDBefore
 		mp.lastSubmitStats.EvictionTouched = mp.evictionTouched
 	}()
 
 	id := tx.ID()
-	mp.lastSubmitStats.IncomingIDComputes = 1
 	if _, exists := mp.byID[id]; exists {
 		return nil
 	}
-	sigChecks, err := c.checkTxMempoolEligibilityWithSigCount(tx)
-	mp.lastSubmitStats.VerifySigCalls = sigChecks
-	if err != nil {
+	if err := c.CheckTxMempoolEligibility(tx); err != nil {
 		return err
 	}
 	cost, err := c.txMaxCost(tx)

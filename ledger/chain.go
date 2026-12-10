@@ -525,28 +525,22 @@ func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
 // spam, unfunded, or out-of-window transactions are rejected before entering
 // the mempool.
 func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
-	_, err := c.checkTxMempoolEligibilityWithSigCount(tx)
-	return err
-}
-
-func (c *Chain) checkTxMempoolEligibilityWithSigCount(tx *Tx) (uint64, error) {
-	sigChecks, err := verifyTxWithSigCount(tx)
-	if err != nil {
-		return sigChecks, err
+	if err := VerifyTx(tx); err != nil {
+		return err
 	}
 	expectedNonce := c.nonces[tx.Sender]
 	if tx.Nonce < expectedNonce {
-		return sigChecks, fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, expectedNonce)
+		return fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, expectedNonce)
 	}
 	if tx.Nonce > expectedNonce+DefaultMaxNonceGap {
-		return sigChecks, fmt.Errorf("%w: tx nonce %d exceeds max future gap (%d + %d)", ErrInvalidNonce, tx.Nonce, expectedNonce, DefaultMaxNonceGap)
+		return fmt.Errorf("%w: tx nonce %d exceeds max future gap (%d + %d)", ErrInvalidNonce, tx.Nonce, expectedNonce, DefaultMaxNonceGap)
 	}
 	if !c.isZeroFeeExempt(tx) && tx.Fee < c.minMempoolFee() {
-		return sigChecks, fmt.Errorf("%w: fee %d < min %d", ErrFeeTooLow, tx.Fee, c.minMempoolFee())
+		return fmt.Errorf("%w: fee %d < min %d", ErrFeeTooLow, tx.Fee, c.minMempoolFee())
 	}
 	bal := c.ledger.BalanceOf(tx.Sender)
 	if bal < tx.Fee {
-		return sigChecks, ErrInsufficientFunds
+		return ErrInsufficientFunds
 	}
 	nextHeight := c.Height() + 1
 	epoch := c.activeEpoch.Epoch()
@@ -556,65 +550,65 @@ func (c *Chain) checkTxMempoolEligibilityWithSigCount(tx *Tx) (uint64, error) {
 	case TxTransfer, TxValidatorStake:
 		totalCost := tx.Amount + tx.Fee
 		if totalCost < tx.Amount || bal < totalCost {
-			return sigChecks, ErrInsufficientFunds
+			return ErrInsufficientFunds
 		}
 	case TxCommit:
 		totalCost := tx.Fee + tx.Commitment.Bond
 		if totalCost < tx.Fee || bal < totalCost {
-			return sigChecks, ErrInsufficientFunds
+			return ErrInsufficientFunds
 		}
 		if tx.Commitment.Epoch != epoch {
-			return sigChecks, fmt.Errorf("%w: commitment epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Commitment.Epoch, epoch)
+			return fmt.Errorf("%w: commitment epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Commitment.Epoch, epoch)
 		}
 		if nextHeight > hCommit {
-			return sigChecks, fmt.Errorf("%w: commit window for epoch %d closed at H_commit=%d (next block #%d); wait for epoch %d (height #%d)",
+			return fmt.Errorf("%w: commit window for epoch %d closed at H_commit=%d (next block #%d); wait for epoch %d (height #%d)",
 				ErrTxWindowClosed, epoch, hCommit, nextHeight, epoch+1, hFinal)
 		}
 		if c.activeEpoch.HasCandidate(tx.Sender) {
-			return sigChecks, protocol.ErrDuplicateCommitment
+			return protocol.ErrDuplicateCommitment
 		}
 	case TxBootstrapCommit:
 		if tx.Fee > 0 || tx.Commitment.Bond > 0 {
 			totalCost := tx.Fee + tx.Commitment.Bond
 			if totalCost < tx.Fee || bal < totalCost {
-				return sigChecks, ErrInsufficientFunds
+				return ErrInsufficientFunds
 			}
 		}
 		if tx.Commitment.Epoch != epoch {
-			return sigChecks, fmt.Errorf("%w: commitment epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Commitment.Epoch, epoch)
+			return fmt.Errorf("%w: commitment epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Commitment.Epoch, epoch)
 		}
 		if nextHeight > hCommit {
-			return sigChecks, fmt.Errorf("%w: commit window for epoch %d closed at H_commit=%d (next block #%d); wait for epoch %d (height #%d)",
+			return fmt.Errorf("%w: commit window for epoch %d closed at H_commit=%d (next block #%d); wait for epoch %d (height #%d)",
 				ErrTxWindowClosed, epoch, hCommit, nextHeight, epoch+1, hFinal)
 		}
 		if c.activeEpoch.HasCandidate(tx.Sender) {
-			return sigChecks, protocol.ErrDuplicateCommitment
+			return protocol.ErrDuplicateCommitment
 		}
 		if c.activeEpoch.FreeSlotsUsed() >= c.policy.MaxFreeEntrySlots {
-			return sigChecks, protocol.ErrFreeSlotsExhausted
+			return protocol.ErrFreeSlotsExhausted
 		}
 	case TxReveal:
 		if tx.Reveal.Epoch != epoch {
-			return sigChecks, fmt.Errorf("%w: reveal epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Reveal.Epoch, epoch)
+			return fmt.Errorf("%w: reveal epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.Reveal.Epoch, epoch)
 		}
 		if nextHeight <= hExam || nextHeight > hReveal {
-			return sigChecks, fmt.Errorf("%w: reveal for epoch %d at next block #%d outside (%d, %d]",
+			return fmt.Errorf("%w: reveal for epoch %d at next block #%d outside (%d, %d]",
 				ErrTxWindowClosed, epoch, nextHeight, hExam, hReveal)
 		}
 	case TxChallenge:
 		totalCost := tx.Fee + c.policy.ChallengeBondNoets
 		if totalCost < tx.Fee || bal < totalCost {
-			return sigChecks, ErrInsufficientFunds
+			return ErrInsufficientFunds
 		}
 		if tx.ChallengeEpoch != epoch {
-			return sigChecks, fmt.Errorf("%w: challenge epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.ChallengeEpoch, epoch)
+			return fmt.Errorf("%w: challenge epoch %d != active epoch %d", protocol.ErrEpochMismatch, tx.ChallengeEpoch, epoch)
 		}
 		if nextHeight <= hReveal || nextHeight > hFinal {
-			return sigChecks, fmt.Errorf("%w: challenge for epoch %d at next block #%d outside (%d, %d]",
+			return fmt.Errorf("%w: challenge for epoch %d at next block #%d outside (%d, %d]",
 				ErrTxWindowClosed, epoch, nextHeight, hReveal, hFinal)
 		}
 	}
-	return sigChecks, nil
+	return nil
 }
 
 // ProduceBlock mines/seals the next Fast Layer block at Height+1 (Round 0), executes all
