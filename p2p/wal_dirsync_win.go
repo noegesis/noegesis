@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"syscall"
 )
 
 func syncWALDir(dirPath string) error {
@@ -16,10 +17,9 @@ func syncWALDir(dirPath string) error {
 	syncErr := dir.Sync()
 	closeErr := dir.Close()
 	// On Windows, FlushFileBuffers on a directory handle opened read-only via
-	// os.Open returns ERROR_ACCESS_DENIED (matched by os.ErrPermission) or
-	// ERROR_INVALID_HANDLE (matched by os.ErrInvalid). Ignore ONLY those
-	// expected directory-handle errors and fail closed on every other I/O error.
-	if syncErr != nil && !errors.Is(syncErr, os.ErrPermission) && !errors.Is(syncErr, os.ErrInvalid) {
+	// os.Open returns ERROR_ACCESS_DENIED. Ignore ONLY that expected error and
+	// fail closed on every other I/O error (Round-11 P1 #5).
+	if syncErr != nil && !errors.Is(syncErr, syscall.ERROR_ACCESS_DENIED) {
 		return fmt.Errorf("p2p: fsync sign state dir %s: %w", dirPath, syncErr)
 	}
 	if closeErr != nil {

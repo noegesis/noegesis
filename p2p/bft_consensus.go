@@ -445,7 +445,7 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 					if raw, err := hex.DecodeString(st.LastBlockHash); err == nil && len(raw) == 32 {
 						var bh ncrypto.Hash
 						copy(bh[:], raw)
-						if cv, err := ledger.SignBFTVote(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, bh); err == nil {
+						if cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, bh); err == nil {
 							if p.bft.prevotes[hr] == nil {
 								p.bft.prevotes[hr] = make(map[ncrypto.Address]BFTVoteMsg)
 							}
@@ -462,7 +462,7 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 					if raw, err := hex.DecodeString(st.LastPrevoteBlockHash); err == nil && len(raw) == 32 {
 						var pbh ncrypto.Hash
 						copy(pbh[:], raw)
-						if cv, err := ledger.SignBFTVote(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, pbh); err == nil {
+						if cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, pbh); err == nil {
 							if p.bft.prevotes[hr] == nil {
 								p.bft.prevotes[hr] = make(map[ncrypto.Address]BFTVoteMsg)
 							}
@@ -476,7 +476,7 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 					if raw, err := hex.DecodeString(st.LastBlockHash); err == nil && len(raw) == 32 {
 						var bh ncrypto.Hash
 						copy(bh[:], raw)
-						if cv, err := ledger.SignBFTVote(kp, genHash, nextH, st.LastRound, ledger.VoteTypeCommit, bh); err == nil {
+						if cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypeCommit, bh); err == nil {
 							if p.bft.precommits[hr] == nil {
 								p.bft.precommits[hr] = make(map[ncrypto.Address]BFTVoteMsg)
 							}

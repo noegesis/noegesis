@@ -79,6 +79,19 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	if err := st2.PersistLock(5, 1, hashB, nil); !errors.Is(err, ErrSignStateCorrupt) {
 		t.Fatalf("PersistLock without block body must fail with ErrSignStateCorrupt, got %v", err)
 	}
+	// Round-11 P1 #5: ErrSignStateCorrupt immediately latches s.fatalErr inside
+	// SignStateStore so no subsequent signing/persist call can succeed on that handle.
+	if !errors.Is(st2.FatalError(), ErrSignStateCorrupt) {
+		t.Fatalf("expected ErrSignStateCorrupt to latch st2.FatalError immediately, got %v", st2.FatalError())
+	}
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 6, 0, ledger.VoteTypePrevote, hashC); !errors.Is(err, ErrSignStateCorrupt) {
+		t.Fatalf("latched SignStateStore must refuse subsequent vote signing, got %v", err)
+	}
+	// Reopen from the untouched on-disk WAL to verify valid PersistLock round-trip.
+	st2, err = OpenSignStateStore(walPath, genesisA)
+	if err != nil {
+		t.Fatalf("reopen clean WAL after rejected PersistLock: %v", err)
+	}
 	lockKP := p2pKey(t, "wal-lock-proposer")
 	lockHdr := ledger.BlockHeader{
 		Height:        5,

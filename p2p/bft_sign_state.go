@@ -58,29 +58,31 @@ const (
 // ValidatorSignState is the on-disk JSON schema for crash-safe Tendermint Wire v8+
 // anti-equivocation & Proof-of-Lock persistence (SPEC-003 §3.6 & §4.5.3).
 type ValidatorSignState struct {
-	GenesisHashHex         string              `json:"genesis_hash"`
-	LastHeight             uint64              `json:"last_height"`
-	LastRound              uint32              `json:"last_round"`
-	LastStep               ledger.VoteType     `json:"last_step"`
-	LastBlockHash          string              `json:"last_block_hash,omitempty"`
-	LastSignBytesHex       string              `json:"last_sign_bytes_hex,omitempty"`
-	LastSignatureHex       string              `json:"last_signature_hex,omitempty"`
-	LastProposalRound      uint32              `json:"last_proposal_round,omitempty"`
-	LastProposalValidRound int64               `json:"last_proposal_valid_round,omitempty"`
-	LastProposalBlockHash  string              `json:"last_proposal_block_hash,omitempty"`
-	LastProposalBlockHex   string              `json:"last_proposal_block_hex,omitempty"`
-	LastPrevoteRound       uint32              `json:"last_prevote_round,omitempty"`
-	LastPrevoteBlockHash   string              `json:"last_prevote_block_hash,omitempty"`
-	LockedHeight           uint64              `json:"locked_height,omitempty"`
-	LockedRound            int64               `json:"locked_round"`
-	LockedBlockHash        string              `json:"locked_block_hash,omitempty"`
-	LockedBlockHex         string              `json:"locked_block_hex,omitempty"`
-	ValidHeight            uint64              `json:"valid_height,omitempty"`
-	ValidRound             int64               `json:"valid_round"`
-	ValidBlockHash         string              `json:"valid_block_hash,omitempty"`
-	ValidBlockHex          string              `json:"valid_block_hex,omitempty"`
-	ValidPOLPrevotes       []ledger.CommitVote `json:"valid_pol_prevotes,omitempty"`
-	SkippedHeight          bool                `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
+	GenesisHashHex          string              `json:"genesis_hash"`
+	LastHeight              uint64              `json:"last_height"`
+	LastRound               uint32              `json:"last_round"`
+	LastStep                ledger.VoteType     `json:"last_step"`
+	LastBlockHash           string              `json:"last_block_hash,omitempty"`
+	LastSignBytesHex        string              `json:"last_sign_bytes_hex,omitempty"`
+	LastSignatureHex        string              `json:"last_signature_hex,omitempty"`
+	LastProposalRound       uint32              `json:"last_proposal_round,omitempty"`
+	LastProposalValidRound  int64               `json:"last_proposal_valid_round,omitempty"`
+	LastProposalBlockHash   string              `json:"last_proposal_block_hash,omitempty"`
+	LastProposalBlockHex    string              `json:"last_proposal_block_hex,omitempty"`
+	LastPrevoteRound        uint32              `json:"last_prevote_round,omitempty"`
+	LastPrevoteBlockHash    string              `json:"last_prevote_block_hash,omitempty"`
+	LastPrevoteSignBytesHex string              `json:"last_prevote_sign_bytes_hex,omitempty"`
+	LastPrevoteSignatureHex string              `json:"last_prevote_signature_hex,omitempty"`
+	LockedHeight            uint64              `json:"locked_height,omitempty"`
+	LockedRound             int64               `json:"locked_round"`
+	LockedBlockHash         string              `json:"locked_block_hash,omitempty"`
+	LockedBlockHex          string              `json:"locked_block_hex,omitempty"`
+	ValidHeight             uint64              `json:"valid_height,omitempty"`
+	ValidRound              int64               `json:"valid_round"`
+	ValidBlockHash          string              `json:"valid_block_hash,omitempty"`
+	ValidBlockHex           string              `json:"valid_block_hex,omitempty"`
+	ValidPOLPrevotes        []ledger.CommitVote `json:"valid_pol_prevotes,omitempty"`
+	SkippedHeight           bool                `json:"skipped_height,omitempty"` // Set by explicit init to skip the in-progress height
 }
 
 // walDirSyncer abstracts parent-directory fsync on atomic WAL persistence so
@@ -134,6 +136,13 @@ func (s *SignStateStore) LockOutFatal(err error) {
 		s.fatalErr = err
 	}
 	s.mu.Unlock()
+}
+
+func (s *SignStateStore) latchCorruptLocked(err error) error {
+	if s != nil && err != nil && errors.Is(err, ErrSignStateCorrupt) && s.fatalErr == nil {
+		s.fatalErr = err
+	}
+	return err
 }
 
 func (s *SignStateStore) syncer() walDirSyncer {
@@ -340,7 +349,7 @@ func validateWALSignState(st *ValidatorSignState) error {
 		return fmt.Errorf("%w: invalid last_step %d", ErrSignStateCorrupt, st.LastStep)
 	}
 	if st.LastHeight == 0 {
-		if st.LastRound != 0 || st.LastStep != SignStepPropose || st.LastBlockHash != "" || st.LastSignBytesHex != "" || st.LastSignatureHex != "" || st.LastPrevoteBlockHash != "" || st.LastProposalBlockHash != "" || st.LastProposalBlockHex != "" || st.SkippedHeight {
+		if st.LastRound != 0 || st.LastStep != SignStepPropose || st.LastBlockHash != "" || st.LastSignBytesHex != "" || st.LastSignatureHex != "" || st.LastPrevoteBlockHash != "" || st.LastPrevoteSignBytesHex != "" || st.LastPrevoteSignatureHex != "" || st.LastProposalBlockHash != "" || st.LastProposalBlockHex != "" || st.SkippedHeight {
 			return fmt.Errorf("%w: non-empty vote/proposal metadata with last_height=0", ErrSignStateCorrupt)
 		}
 	}
@@ -366,6 +375,9 @@ func validateWALSignState(st *ValidatorSignState) error {
 			return err
 		}
 		if st.LastProposalBlockHex != "" {
+			if st.LastSignBytesHex == "" || st.LastSignatureHex == "" {
+				return fmt.Errorf("%w: last_proposal_block_hex requires non-empty last_sign_bytes_hex and last_signature_hex", ErrSignStateCorrupt)
+			}
 			if _, err := decodeAndVerifyWALBlock("last_proposal_block_hex", st.LastProposalBlockHex, st.LastHeight, lastPropHash); err != nil {
 				return err
 			}
@@ -376,6 +388,17 @@ func validateWALSignState(st *ValidatorSignState) error {
 	if st.LastPrevoteBlockHash != "" {
 		if _, err := decodeWALHashHex("last_prevote_block_hash", st.LastPrevoteBlockHash); err != nil {
 			return err
+		}
+	}
+	if st.LastPrevoteSignBytesHex != "" {
+		if _, err := hex.DecodeString(st.LastPrevoteSignBytesHex); err != nil {
+			return fmt.Errorf("%w: invalid last_prevote_sign_bytes_hex: %v", ErrSignStateCorrupt, err)
+		}
+	}
+	if st.LastPrevoteSignatureHex != "" {
+		sig, err := hex.DecodeString(st.LastPrevoteSignatureHex)
+		if err != nil || len(sig) != ncrypto.SignatureSize {
+			return fmt.Errorf("%w: invalid last_prevote_signature_hex (len=%d)", ErrSignStateCorrupt, len(sig))
 		}
 	}
 
@@ -458,10 +481,15 @@ func validateWALSignState(st *ValidatorSignState) error {
 // committee for activeHeight (failing closed with ErrSignStateCorrupt on any
 // signature, membership, or quorum mismatch). When activeHeight == 0, every
 // persisted height is verified against vsForHeight(h).
-func (s *SignStateStore) VerifyConsensusContext(activeHeight uint64, sched *ledger.EpochSchedule, vsForHeight func(uint64) *ledger.ValidatorSet) error {
+func (s *SignStateStore) VerifyConsensusContext(activeHeight uint64, sched *ledger.EpochSchedule, vsForHeight func(uint64) *ledger.ValidatorSet) (retErr error) {
 	if s == nil {
 		return ErrSignStateRequired
 	}
+	defer func() {
+		if retErr != nil && errors.Is(retErr, ErrSignStateCorrupt) {
+			s.LockOutFatal(retErr)
+		}
+	}()
 	st := s.State()
 
 	var lockedBlk *ledger.Block
@@ -659,12 +687,12 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 				if cur.LastProposalBlockHex != "" {
 					persistedHash, herr := decodeWALHashHex("last_proposal_block_hash", cur.LastBlockHash)
 					if herr != nil {
-						return nil, nil, herr
+						return nil, nil, s.latchCorruptLocked(herr)
 					}
 					var berr error
 					persistedBlk, berr = decodeAndVerifyWALBlock("last_proposal_block_hex", cur.LastProposalBlockHex, height, persistedHash)
 					if berr != nil {
-						return nil, nil, berr
+						return nil, nil, s.latchCorruptLocked(berr)
 					}
 				}
 				sameBlock := cur.LastBlockHash == hashHex
@@ -679,34 +707,27 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 				}
 				emitHash := emitBlk.Hash()
 				wantSignBytes := ledger.BFTProposalSignBytes(genesisHash, height, round, validRound, emitHash)
-				if cur.LastSignatureHex != "" || cur.LastSignBytesHex != "" {
-					// CometBFT FilePV invariant (Round-10 P0 #3): once a signature and
-					// sign bytes are persisted for (h, r, SignStepPropose), re-emission
-					// is permitted ONLY when wantSignBytes matches savedSB byte-for-byte
-					// (same genesisHash, height, round, validRound, and blockHash). Any
-					// difference beyond timestamp (including validRound!) MUST fail closed.
-					savedSB, err1 := hex.DecodeString(cur.LastSignBytesHex)
-					savedSig, err2 := hex.DecodeString(cur.LastSignatureHex)
-					if err1 == nil && err2 == nil && bytes.Equal(savedSB, wantSignBytes) &&
-						ncrypto.Verify(kp.PublicKeyBytes(), ledger.ContextBFTProposal, savedSB, savedSig) == nil {
-						return emitBlk, savedSig, nil
-					}
-					return nil, nil, fmt.Errorf("%w: conflicting proposal sign bytes at (h=%d, r=%d) validRound=%d (persisted validRound=%d)",
-						ErrDoubleSignPrevented, height, round, validRound, cur.LastProposalValidRound)
+				// CometBFT FilePV fail-closed invariant (Round-11 P1 #5): no legacy
+				// re-sign fallback. Same-(h, r) proposal re-emission requires persisted
+				// LastSignBytesHex and LastSignatureHex matching wantSignBytes byte-for-byte.
+				if cur.LastSignatureHex == "" || cur.LastSignBytesHex == "" {
+					return nil, nil, fmt.Errorf("%w: missing persisted proposal signature/signBytes at (h=%d, r=%d)",
+						ErrDoubleSignPrevented, height, round)
 				}
-				// Legacy WAL without cached signature/signBytes: allow deterministic
-				// re-sign ONLY for the exact persisted block hash.
-				sig, err := ledger.SignProposal(kp, genesisHash, height, round, validRound, emitHash)
-				if err != nil {
-					return nil, nil, err
+				savedSB, err1 := hex.DecodeString(cur.LastSignBytesHex)
+				savedSig, err2 := hex.DecodeString(cur.LastSignatureHex)
+				if err1 == nil && err2 == nil && bytes.Equal(savedSB, wantSignBytes) &&
+					ncrypto.Verify(kp.PublicKeyBytes(), ledger.ContextBFTProposal, savedSB, savedSig) == nil {
+					return emitBlk, savedSig, nil
 				}
-				return emitBlk, sig, nil
+				return nil, nil, fmt.Errorf("%w: conflicting proposal sign bytes at (h=%d, r=%d) validRound=%d (persisted validRound=%d)",
+					ErrDoubleSignPrevented, height, round, validRound, cur.LastProposalValidRound)
 			}
 		}
 	}
 
 	if err := validateWALBlockStateless("last_proposal_block_hex", blk); err != nil {
-		return nil, nil, err
+		return nil, nil, s.latchCorruptLocked(err)
 	}
 	blkWire, err := encodeBlockForWAL(blk)
 	if err != nil {
@@ -719,29 +740,31 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 	}
 
 	next := ValidatorSignState{
-		GenesisHashHex:         s.genesisHash.Hex(),
-		LastHeight:             height,
-		LastRound:              round,
-		LastStep:               SignStepPropose,
-		LastBlockHash:          hashHex,
-		LastSignBytesHex:       hex.EncodeToString(signBytes),
-		LastSignatureHex:       hex.EncodeToString(sig),
-		LastProposalRound:      round,
-		LastProposalValidRound: validRound,
-		LastProposalBlockHash:  hashHex,
-		LastProposalBlockHex:   hex.EncodeToString(blkWire),
-		LastPrevoteRound:       cur.LastPrevoteRound,
-		LastPrevoteBlockHash:   cur.LastPrevoteBlockHash,
-		LockedHeight:           cur.LockedHeight,
-		LockedRound:            cur.LockedRound,
-		LockedBlockHash:        cur.LockedBlockHash,
-		LockedBlockHex:         cur.LockedBlockHex,
-		ValidHeight:            cur.ValidHeight,
-		ValidRound:             cur.ValidRound,
-		ValidBlockHash:         cur.ValidBlockHash,
-		ValidBlockHex:          cur.ValidBlockHex,
-		ValidPOLPrevotes:       cur.ValidPOLPrevotes,
-		SkippedHeight:          false,
+		GenesisHashHex:          s.genesisHash.Hex(),
+		LastHeight:              height,
+		LastRound:               round,
+		LastStep:                SignStepPropose,
+		LastBlockHash:           hashHex,
+		LastSignBytesHex:        hex.EncodeToString(signBytes),
+		LastSignatureHex:        hex.EncodeToString(sig),
+		LastProposalRound:       round,
+		LastProposalValidRound:  validRound,
+		LastProposalBlockHash:   hashHex,
+		LastProposalBlockHex:    hex.EncodeToString(blkWire),
+		LastPrevoteRound:        cur.LastPrevoteRound,
+		LastPrevoteBlockHash:    cur.LastPrevoteBlockHash,
+		LastPrevoteSignBytesHex: cur.LastPrevoteSignBytesHex,
+		LastPrevoteSignatureHex: cur.LastPrevoteSignatureHex,
+		LockedHeight:            cur.LockedHeight,
+		LockedRound:             cur.LockedRound,
+		LockedBlockHash:         cur.LockedBlockHash,
+		LockedBlockHex:          cur.LockedBlockHex,
+		ValidHeight:             cur.ValidHeight,
+		ValidRound:              cur.ValidRound,
+		ValidBlockHash:          cur.ValidBlockHash,
+		ValidBlockHex:           cur.ValidBlockHex,
+		ValidPOLPrevotes:        cur.ValidPOLPrevotes,
+		SkippedHeight:           false,
 	}
 	if height > cur.LastHeight {
 		next.LockedHeight = 0
@@ -755,9 +778,13 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 		next.ValidPOLPrevotes = nil
 		next.LastPrevoteRound = 0
 		next.LastPrevoteBlockHash = ""
+		next.LastPrevoteSignBytesHex = ""
+		next.LastPrevoteSignatureHex = ""
 	} else if round > cur.LastRound {
 		next.LastPrevoteRound = 0
 		next.LastPrevoteBlockHash = ""
+		next.LastPrevoteSignBytesHex = ""
+		next.LastPrevoteSignatureHex = ""
 	}
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
 		s.fatalErr = fmt.Errorf("%w: fsync proposal sign state %s: %v", ErrFatalWALPersist, s.path, err)
@@ -835,29 +862,31 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 		return ledger.CommitVote{}, err
 	}
 	next := ValidatorSignState{
-		GenesisHashHex:         s.genesisHash.Hex(),
-		LastHeight:             height,
-		LastRound:              round,
-		LastStep:               step,
-		LastBlockHash:          hashHex,
-		LastSignBytesHex:       hex.EncodeToString(signBytes),
-		LastSignatureHex:       hex.EncodeToString(cv.Signature),
-		LastProposalRound:      cur.LastProposalRound,
-		LastProposalValidRound: cur.LastProposalValidRound,
-		LastProposalBlockHash:  cur.LastProposalBlockHash,
-		LastProposalBlockHex:   cur.LastProposalBlockHex,
-		LastPrevoteRound:       cur.LastPrevoteRound,
-		LastPrevoteBlockHash:   cur.LastPrevoteBlockHash,
-		LockedHeight:           cur.LockedHeight,
-		LockedRound:            cur.LockedRound,
-		LockedBlockHash:        cur.LockedBlockHash,
-		LockedBlockHex:         cur.LockedBlockHex,
-		ValidHeight:            cur.ValidHeight,
-		ValidRound:             cur.ValidRound,
-		ValidBlockHash:         cur.ValidBlockHash,
-		ValidBlockHex:          cur.ValidBlockHex,
-		ValidPOLPrevotes:       cur.ValidPOLPrevotes,
-		SkippedHeight:          false,
+		GenesisHashHex:          s.genesisHash.Hex(),
+		LastHeight:              height,
+		LastRound:               round,
+		LastStep:                step,
+		LastBlockHash:           hashHex,
+		LastSignBytesHex:        hex.EncodeToString(signBytes),
+		LastSignatureHex:        hex.EncodeToString(cv.Signature),
+		LastProposalRound:       cur.LastProposalRound,
+		LastProposalValidRound:  cur.LastProposalValidRound,
+		LastProposalBlockHash:   cur.LastProposalBlockHash,
+		LastProposalBlockHex:    cur.LastProposalBlockHex,
+		LastPrevoteRound:        cur.LastPrevoteRound,
+		LastPrevoteBlockHash:    cur.LastPrevoteBlockHash,
+		LastPrevoteSignBytesHex: cur.LastPrevoteSignBytesHex,
+		LastPrevoteSignatureHex: cur.LastPrevoteSignatureHex,
+		LockedHeight:            cur.LockedHeight,
+		LockedRound:             cur.LockedRound,
+		LockedBlockHash:         cur.LockedBlockHash,
+		LockedBlockHex:          cur.LockedBlockHex,
+		ValidHeight:             cur.ValidHeight,
+		ValidRound:              cur.ValidRound,
+		ValidBlockHash:          cur.ValidBlockHash,
+		ValidBlockHex:           cur.ValidBlockHex,
+		ValidPOLPrevotes:        cur.ValidPOLPrevotes,
+		SkippedHeight:           false,
 	}
 	if height > cur.LastHeight {
 		next.LockedHeight = 0
@@ -875,10 +904,14 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 		next.LastProposalBlockHex = ""
 		next.LastPrevoteRound = 0
 		next.LastPrevoteBlockHash = ""
+		next.LastPrevoteSignBytesHex = ""
+		next.LastPrevoteSignatureHex = ""
 	}
 	if step == ledger.VoteTypePrevote {
 		next.LastPrevoteRound = round
 		next.LastPrevoteBlockHash = hashHex
+		next.LastPrevoteSignBytesHex = hex.EncodeToString(signBytes)
+		next.LastPrevoteSignatureHex = hex.EncodeToString(cv.Signature)
 		if height == cur.LastHeight && round > cur.LastRound {
 			next.LastProposalRound = 0
 			next.LastProposalValidRound = 0
@@ -892,6 +925,8 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 		next.LastProposalBlockHex = ""
 		next.LastPrevoteRound = 0
 		next.LastPrevoteBlockHash = ""
+		next.LastPrevoteSignBytesHex = ""
+		next.LastPrevoteSignatureHex = ""
 	}
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
 		s.fatalErr = fmt.Errorf("%w: fsync sign state %s: %v", ErrFatalWALPersist, s.path, err)
@@ -899,6 +934,51 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 	}
 	s.state = next
 	return cv, nil
+}
+
+// RecoverVoteFromWAL reconstructs the validator's already-signed vote for
+// (height, round, step, blockHash) strictly from the SignStateStore's cached
+// signature and sign bytes (Round-11 P1 #5), without calling ledger.SignBFTVote
+// directly during crash recovery. Refuses if the store is fatally locked or if
+// the persisted sign bytes / signature do not verify against kp.
+func (s *SignStateStore) RecoverVoteFromWAL(kp *ncrypto.KeyPair, genesisHash ncrypto.Hash, height uint64, round uint32, step ledger.VoteType, blockHash ncrypto.Hash) (ledger.CommitVote, error) {
+	if s == nil {
+		return ledger.CommitVote{}, ErrSignStateRequired
+	}
+	if kp == nil {
+		return ledger.CommitVote{}, ErrNoValidatorKey
+	}
+	hashHex := hex.EncodeToString(blockHash[:])
+	wantSB := ledger.BFTVoteSignBytes(genesisHash, height, round, step, blockHash)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fatalErr != nil {
+		return ledger.CommitVote{}, s.fatalErr
+	}
+	cur := s.state
+	var sbHex, sigHex string
+	switch {
+	case cur.LastHeight == height && cur.LastRound == round && cur.LastStep == step && cur.LastBlockHash == hashHex:
+		sbHex = cur.LastSignBytesHex
+		sigHex = cur.LastSignatureHex
+	case step == ledger.VoteTypePrevote && cur.LastHeight == height && cur.LastRound == round && cur.LastStep == ledger.VoteTypeCommit &&
+		cur.LastPrevoteRound == round && cur.LastPrevoteBlockHash == hashHex:
+		sbHex = cur.LastPrevoteSignBytesHex
+		sigHex = cur.LastPrevoteSignatureHex
+	default:
+		return ledger.CommitVote{}, fmt.Errorf("%w: no persisted vote at (h=%d, r=%d, step=%d)", ErrDoubleSignPrevented, height, round, step)
+	}
+	if sbHex == "" || sigHex == "" {
+		return ledger.CommitVote{}, s.latchCorruptLocked(fmt.Errorf("%w: missing cached vote signature at (h=%d, r=%d, step=%d)", ErrSignStateCorrupt, height, round, step))
+	}
+	savedSB, err1 := hex.DecodeString(sbHex)
+	savedSig, err2 := hex.DecodeString(sigHex)
+	if err1 != nil || err2 != nil || !bytes.Equal(savedSB, wantSB) ||
+		ncrypto.Verify(kp.PublicKeyBytes(), ledger.ContextBFTCommit, savedSB, savedSig) != nil {
+		return ledger.CommitVote{}, s.latchCorruptLocked(fmt.Errorf("%w: persisted vote signature mismatch at (h=%d, r=%d, step=%d)", ErrSignStateCorrupt, height, round, step))
+	}
+	return ledger.CommitVote{ValidatorAddr: kp.Address, Signature: savedSig}, nil
 }
 
 // PersistLock atomically fsyncs the validator's Tendermint Proof-of-Lock state
@@ -999,7 +1079,7 @@ func (s *SignStateStore) PersistLockAndValid(
 	// Fail closed BEFORE writing to disk: never persist a WAL state that fails
 	// stateless block-body / POL / mandatory-body validation on reload (Round-8 P1 #6).
 	if err := validateWALSignState(&next); err != nil {
-		return err
+		return s.latchCorruptLocked(err)
 	}
 
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
