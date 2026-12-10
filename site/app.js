@@ -49,7 +49,7 @@
         { k: "节点（Node / 神经元）", v: "运行在电脑上的客户端软件（noegesis-node），负责同步账本、验证模型真伪和本地推理。" },
         { k: "验证者（Validator / 皮层）", v: "负责出块和 2/3+ BFT 共识签名的节点。新用户需先通过挖矿获得 ≥100 NOE 后本地签名质押加入。" },
         { k: "实时事件流（SSE / 突触脉冲）", v: "替代老式区块链轮询 RPC 的实时推送通道，让网页秒级看到测试网最新高度、考卷和进化记录。" },
-        { k: "Q16.16 纯整数 & gas/byte", v: "验收时禁用浮点数，用固定小数位整数运算，目标是让符合规范的纯整数实现算出一致分数（已在 CI 中跨 linux/darwin/windows 与 amd64/arm64 黄金向量验证）；gas/byte 是单字节计算成本上限。" },
+        { k: "Q16.16 纯整数 & gas/byte", v: "验收时禁用浮点数，用固定小数位整数运算，目标是让符合规范的纯整数实现算出一致分数（已在 CI 的 5 个 OS/arch 目标上通过黄金向量验证）；gas/byte 是单字节计算成本上限。" },
         { k: "0-NOE 免费槽（SPEC-003）", v: "每个纪元重置并永久保留 8 个免费参赛席位，零持币新手用几毫秒 CPU 微 PoW 门票即可代替 100 NOE 押金参赛。" }
       ],
       s_play_num: "LIVE · 与线上测试网完全同步的 3 代真实 .noe 模型",
@@ -121,8 +121,8 @@
         },
         {
           idx: "AXIOM 03",
-          title: "训练自由、验收逐 bit 确定（Deterministic Truth）",
-          body: "链下训练不限算法与硬件（BF16/FP8/进化搜索/神经符号）；全网验收运行在纯整数定点张量沙箱（SPEC-001）下，零浮点、固定规约顺序，已在 CI 中验证 linux/darwin/windows 的 amd64 与 arm64 平台算出的 Loss_int64 一致。",
+          title: "训练自由、纯整数确定性验收（Deterministic Truth）",
+          body: "链下训练不限算法与硬件（BF16/FP8/进化搜索/神经符号）；全网验收运行在纯整数定点张量沙箱（SPEC-001）下，零浮点、固定规约顺序，已在 CI 的 5 个 OS/arch 目标（linux/amd64、linux/arm64、darwin/arm64、darwin/amd64、windows/amd64）上验证 Loss_int64 一致。",
           formula: "qmul(a, b) = sat32((int64(a) * int64(b)) >> 16)   →   Loss_int64 ∈ ℤ (micro-nats)"
         },
         {
@@ -202,7 +202,7 @@
           num: "05", short: "确定性评估", name: "Stage 5 · 确定性评估（Deterministic Eval）", window: "(H_canary, H_eval]",
           desc: "通过金丝雀快筛的候选者按全量考卷 Loss_int64 排序。最优者若满足 ΔL ≥ ΔL_min，提交步级检查点根 TraceRoot 成为暂定胜者；否则进入无突破零增发路径。",
           inp: "SPEC-001 纯整数虚拟机全量考卷执行",
-          inv: "全网任意硬件得出逐 bit 相同的 Loss_int64",
+          inv: "纯整数确定性 Loss_int64（已在 CI 的 5 个 OS/arch 目标上验证一致）",
           def: "防御：浮点漂移共识分叉"
         },
         {
@@ -256,7 +256,7 @@
       frontiers: [
         { tag: "Open 01", title: "无信任预言机的现实语料流规范化", body: "第二层形式化题已完全无预言机；但第一层真实世界流如何抗女巫灌水、抗审查且让全网节点拼出逐字节一致的 ExamRoot，仍是最难问题。" },
         { tag: "Open 02", title: "交叉熵与具身/长程智能间的古德哈特定律", body: "词元压缩率虽强相关世界模型，但长程规划与工具使用需靠第二层形式化验证与第三层市场悬赏合理配权，避免代理指标过拟合。" },
-        { tag: "Open 03", title: "纯整数确定性 VM 与前沿加速卡的速度差", body: "纯整数逐 bit 确定性消除了分叉，但需协同设计固定规约树的 INT8/INT16 原语，使其在现代 GPU/NPU 上接近原生吞吐。" },
+        { tag: "Open 03", title: "纯整数确定性 VM 与前沿加速卡的速度差", body: "纯整数 SPEC-001 避免了 VM 计分中的浮点舍入分歧（已在 CI 的 5 个 OS/arch 目标上交叉验证），但需协同设计固定规约树的 INT8/INT16 原语，使其在现代 GPU/NPU 上接近原生吞吐。" },
         { tag: "Open 04", title: "大体积开源大脑的去中心化数据可用性", body: "揭示阶段分发数十 GB 级权重需要可验证纠删码存储与带宽激励，避免重新依赖中心化云盘或 CDN。" },
         { tag: "Open 05", title: "跨架构公平的确定性 Gas 定价", body: "在稠密矩阵乘、稀疏 MoE、循环状态与随机访存之间建立忠实反映物理能耗的 Gas 价目表，避免暗中偏袒某一种神经网络范式。" },
         { tag: "Open 06", title: "不可阻挡开源超级智能的双用途安全边界", body: "永久开源消除了巨头垄断，却带来高危双用途能力扩散难题；如何在不重设中心化审查开关的前提下设计考卷过滤与安全悬赏仍是文明级课题。" }
@@ -339,9 +339,9 @@
           qTag: "Q9",
           q: "「这套机制的核心在于防透题——如何限制并防御透题与污染？」",
           a: [
-            "Noegesis 不依赖「考官签保密协议」，而是按 SPEC-004 区分两层防线：第一层公开数据流只能证明截止后上链，无法在物理上证明首次创作时间，因此通过 100% 销毁数据费与双侧 10% 截尾配对比较在经济上压制污染（v0.9 原型第一层仍由出块者组装）；第二层形式化题由后置随机信标现场生成。",
+            "Noegesis 不依赖「考官签保密协议」，而是按 SPEC-004 区分两层防线：第一层公开数据流只能证明截止后上链，无法在物理上证明首次创作时间，设计目标（Phase B，未实现）是通过 100% 销毁 DataFee 与双侧 10% 截尾配对比较在经济上压制污染（v0.9 原型第一层仍由出块者组装）；第二层形式化题由后置随机信标现场生成。",
             "第二层（形式化数学/逻辑/代码验收题）按后置随机信标现场程序化生成（Phase B SPEC-004 升级为带罚没的验证者 commit-reveal 信标，替代原型中的未来区块哈希），在诚实多数假设下交卷前难以提前预测具体题目。",
-            "第一层（真实世界公开流）证明数据在 H_commit 之后上链，并辅以多源与截尾统计约束；第三层（市场悬赏）同样在全网交卷锁死后再揭示隐藏测试集。真正需防御的是交卷后的「反向现实灌水」，由销毁数据费 + 双侧截尾配对比较 + 第二层形式化不退化共同制约（详见 Section 07 Open 01）。"
+            "第一层（真实世界公开流）证明数据在 H_commit 之后上链；第三层（市场悬赏）同样在全网交卷锁死后再揭示隐藏测试集。真正需防御的是交卷后的「反向现实灌水」，Phase B 设计目标（未实现）是由销毁 DataFee + 双侧截尾配对比较 + 第二层形式化不退化共同制约（详见 Section 07 Open 01）。"
           ]
         },
         {
@@ -425,7 +425,7 @@
         { k: "Node (Neuron)", v: "The local software (noegesis-node) that syncs blocks, verifies models deterministically in pure-integer SPEC-001/002, and serves local inference." },
         { k: "Validator (Cortex)", v: "A BFT consensus node signing 2/3+ blocks. New participants acquire >=100 NOE via mining, then sign TxValidatorStake locally via noegesis-wallet." },
         { k: "Live Event Stream (SSE / Synapse)", v: "Server-Sent Events pushing live chain state, Layer 1 & Layer 2 exams to browsers—replacing legacy pull-only JSON-RPC polling." },
-        { k: "Q16.16 Pure-Int & gas/byte", v: "Zero floating-point math during verification so every CPU computes the exact same score bit-for-bit; gas/byte caps compute cost per byte." },
+        { k: "Q16.16 Pure-Int & gas/byte", v: "Zero floating-point math during verification so conforming pure-integer implementations compute identical scores (verified in CI across 5 OS/arch targets); gas/byte caps compute cost per byte." },
         { k: "0-NOE Free Slots (SPEC-003)", v: "8 free slots reset every epoch so zero-balance miners can submit via tiny CPU micro-PoW tickets instead of a 100 NOE bond." }
       ],
       s_play_num: "LIVE · Synced With Live Testnet's 3 Real .noe Generations",
@@ -497,8 +497,8 @@
         },
         {
           idx: "AXIOM 03",
-          title: "Unconstrained Training, Bit-Exact Verification",
-          body: "Off-chain training is unconstrained (BF16/FP8/evolution/neuro-symbolic). Consensus verification runs in pure-integer SPEC-001 with fixed reduction order, verified in CI to produce identical Loss_int64 across linux/darwin/windows on amd64 and arm64.",
+          title: "Unconstrained Training, Pure-Integer Verification",
+          body: "Off-chain training is unconstrained (BF16/FP8/evolution/neuro-symbolic). Consensus verification runs in pure-integer SPEC-001 with fixed reduction order, verified in CI to produce identical Loss_int64 across 5 OS/arch targets (linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64).",
           formula: "qmul(a, b) = sat32((int64(a) * int64(b)) >> 16)   →   Loss_int64 ∈ ℤ (micro-nats)"
         },
         {
@@ -578,7 +578,7 @@
           num: "05", short: "Eval", name: "Stage 5 · Deterministic Evaluation", window: "(H_canary, H_eval]",
           desc: "Survivors rank by full-exam Loss_int64. The top model beating M_{t-1} by at least ΔL_min posts its step-checkpoint TraceRoot as provisional winner; otherwise the epoch enters zero-mint stagnation.",
           inp: "SPEC-001 pure-integer VM over full ExamRoot",
-          inv: "Deterministic pure-integer Loss_int64 verified on 5 CI platforms (linux/darwin/windows, amd64/arm64)",
+          inv: "Deterministic pure-integer Loss_int64 verified on 5 CI OS/arch targets",
           def: "Defends against: floating-point consensus forks"
         },
         {
@@ -715,7 +715,7 @@
           qTag: "Q9",
           q: "\"Everything hinges on preventing exam leakage—how do you actually defend against leakage and contamination?\"",
           a: [
-            "Noegesis does not rely on NDA-bound committees. Instead, it separates two defenses (SPEC-004): Layer 1 open-world data proves post-commit on-chain inclusion and bounds contamination economically via 100% burned DataFee and 10% trimmed paired comparison (v0.9 prototype Layer 1 remains proposer-mediated), while Layer 2 formal items are seeded after H_commit.",
+            "Noegesis does not rely on NDA-bound committees. Instead, it separates two defenses (SPEC-004): Layer 1 open-world data proves post-commit on-chain inclusion, with a Phase B design target (not yet implemented) to bound contamination economically via 100% burned DataFee and 10% trimmed paired comparison (v0.9 prototype Layer 1 remains proposer-mediated), while Layer 2 formal items are seeded after H_commit.",
             "Layer 2 (formal math/logic/code verifiers) is generated deterministically from a post-cutoff randomness seed (upgrading from future blockhash in the v0.9 prototype to a slashed validator commit-reveal beacon in Phase B SPEC-004), making pre-commit prediction infeasible under an honest-majority assumption.",
             "Layer 1 ingests only public papers/code timestamped strictly after H_commit, and Layer 3 market bounties reveal their committed hidden test suites only after miners freeze. The real residual risk is post-cutoff reality poisoning on Layer 1—mitigated by multi-source curated feeds plus unpoisonable Layer 2 formal truth (see Section 07 Open 01)."
           ]
@@ -1464,7 +1464,7 @@ function initPlayground() {
         const { brain, hashes } = await loadBrain(activeIdx);
         const archMatch = hashes.archHashHex.startsWith(g.expectedArch);
         const wrootMatch = hashes.weightRootHex.startsWith(g.expectedWRoot);
-        const canarySample = "SPEC-001 pure-integer Q16.16 deterministic evaluation is verified in CI to produce identical Loss_int64 across linux/darwin/windows on amd64 and arm64.";
+        const canarySample = "SPEC-001 pure-integer Q16.16 deterministic evaluation is verified in CI to produce identical Loss_int64 across 5 OS/arch targets.";
         const canaryRes = window.NoegesisVM.analyzePrompt(brain, canarySample);
         const memOK = brain.byteLength <= 512 * 1024;
         const gasOK = brain.gasPerToken <= 131072;
