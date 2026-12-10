@@ -3,7 +3,7 @@
 .PHONY: help build clean ci ci-full e2e docker-e2e stress-race fmt-check zero-deps vet gates changelog-check test-race cross-lang cross-build
 
 GOTESTFLAGS    ?=
-EXPECTED_GATES ?= 4
+EXPECTED_GATES ?= 5
 E2E_PORT       ?= 18090
 
 BUILD_VERSION  := $(shell (git describe --tags --always --dirty 2>/dev/null || echo dev) | sed 's/^v//')
@@ -67,7 +67,7 @@ gates:
 	@out="$$(mktemp)"; \
 	trap 'rm -f "$$out"' EXIT; \
 	rc=0; \
-	go test -v -count=1 -run "TestA4|TestStatusTableAllowedValues|TestGlossaryAndTerminologyDiscipline" ./ledger/ >"$$out" 2>&1 || rc=$$?; \
+	go test -v -count=1 -run "TestA4|TestStatusTable|TestGlossaryAndTerminologyDiscipline" ./ledger/ >"$$out" 2>&1 || rc=$$?; \
 	cat "$$out"; \
 	if [ "$$rc" -ne 0 ]; then exit "$$rc"; fi; \
 	passed="$$(grep -c '^--- PASS: ' "$$out" || true)"; \

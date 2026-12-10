@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -2114,6 +2115,260 @@ func TestStatusTableAllowedValues(t *testing.T) {
 	badRows, badViolations := validateStatusTableMarkdown(illegalDoc)
 	if badRows != 5 || len(badViolations) != 5 {
 		t.Fatalf("adversarial status-table check expected 5/5 rejections, got rows=%d violations=%v", badRows, badViolations)
+	}
+}
+
+func parseP2PCurrentProtocolVersion(repoRoot string) (uint64, error) {
+	wirePath := filepath.Join(repoRoot, "p2p", "wire.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, wirePath, nil, 0)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", wirePath, err)
+	}
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if name.Name != "CurrentProtocolVersion" || i >= len(vs.Values) {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.INT {
+					return 0, fmt.Errorf("p2p/wire.go CurrentProtocolVersion is not an integer literal")
+				}
+				v, err := strconv.ParseUint(lit.Value, 10, 64)
+				if err != nil {
+					return 0, fmt.Errorf("parse CurrentProtocolVersion=%q: %w", lit.Value, err)
+				}
+				return v, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("CurrentProtocolVersion constant not found in %s", wirePath)
+}
+
+func collectAllRepoTestNames(repoRoot string) (map[string]bool, error) {
+	defined := make(map[string]bool)
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name != "." && (strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		file, perr := parser.ParseFile(fset, path, nil, 0)
+		if perr != nil {
+			return fmt.Errorf("parse %s: %w", path, perr)
+		}
+		for _, decl := range file.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil || fd.Name == nil {
+				continue
+			}
+			if strings.HasPrefix(fd.Name.Name, "Test") {
+				defined[fd.Name.Name] = true
+			}
+		}
+		return nil
+	})
+	return defined, err
+}
+
+func extractDirectionSection5(md string) (string, error) {
+	start := strings.Index(md, "## 5.")
+	if start < 0 {
+		return "", fmt.Errorf("section '## 5.' not found in docs/ARCHITECTURE-DIRECTION.md")
+	}
+	rest := md[start:]
+	if end := strings.Index(rest, "\n## 6."); end >= 0 {
+		return rest[:end], nil
+	}
+	return rest, nil
+}
+
+var (
+	reEvidenceTestName = regexp.MustCompile(`\bTest[A-Za-z0-9_]+\b`)
+	reEvidenceShortSHA = regexp.MustCompile("`([0-9a-f]{7})`")
+	reEvidenceWireVer  = regexp.MustCompile("Wire\\s+`?v(\\d+)`?")
+	reCurrentWireVer   = regexp.MustCompile("当前\\s+Wire\\s+`?v(\\d+)`?")
+)
+
+func validateEvidenceDocFreshness(
+	repoRoot, label, text string,
+	curWire uint64,
+	definedTests map[string]bool,
+	shaCache map[string]bool,
+	strictAllWire bool,
+	allowedHistoricalTests map[string]bool,
+	allowedUnmergedSHAs map[string]bool,
+) []string {
+	var violations []string
+
+	// (a) Every Test* symbol referenced MUST exist in *_test.go across the repo.
+	seenTests := make(map[string]bool)
+	for _, name := range reEvidenceTestName.FindAllString(text, -1) {
+		if seenTests[name] {
+			continue
+		}
+		seenTests[name] = true
+		if !definedTests[name] && !allowedHistoricalTests[name] {
+			violations = append(violations, fmt.Sprintf("%s: referenced test %q does not exist in any *_test.go", label, name))
+		}
+	}
+
+	// (b) Every backticked 7-hex commit SHA MUST be an ancestor of HEAD.
+	seenSHAs := make(map[string]bool)
+	for _, m := range reEvidenceShortSHA.FindAllStringSubmatch(text, -1) {
+		sha := m[1]
+		if seenSHAs[sha] || allowedUnmergedSHAs[sha] {
+			continue
+		}
+		seenSHAs[sha] = true
+		ok, cached := shaCache[sha]
+		if !cached {
+			cmd := exec.Command("git", "-C", repoRoot, "merge-base", "--is-ancestor", sha, "HEAD")
+			ok = cmd.Run() == nil
+			shaCache[sha] = ok
+		}
+		if !ok {
+			violations = append(violations, fmt.Sprintf("%s: referenced commit %q is not an ancestor of HEAD", label, sha))
+		}
+	}
+
+	// (c) Wire vN version references MUST match p2p.CurrentProtocolVersion.
+	if strictAllWire {
+		matches := reEvidenceWireVer.FindAllStringSubmatch(text, -1)
+		if len(matches) == 0 {
+			violations = append(violations, fmt.Sprintf("%s: missing explicit 'Wire v%d' declaration", label, curWire))
+		}
+		for _, m := range matches {
+			got, _ := strconv.ParseUint(m[1], 10, 64)
+			if got != curWire {
+				violations = append(violations, fmt.Sprintf("%s: stale %q (p2p.CurrentProtocolVersion = %d)", label, m[0], curWire))
+			}
+		}
+	} else {
+		matches := reCurrentWireVer.FindAllStringSubmatch(text, -1)
+		if len(matches) == 0 {
+			violations = append(violations, fmt.Sprintf("%s: missing explicit '当前 Wire v%d' declaration in §5", label, curWire))
+		}
+		for _, m := range matches {
+			got, _ := strconv.ParseUint(m[1], 10, 64)
+			if got != curWire {
+				violations = append(violations, fmt.Sprintf("%s: stale %q (p2p.CurrentProtocolVersion = %d)", label, m[0], curWire))
+			}
+		}
+	}
+
+	return violations
+}
+
+// TestStatusTableEvidenceFreshness prevents silent staleness in
+// docs/status/consensus-evidence.md and docs/ARCHITECTURE-DIRECTION.md §5:
+//
+//	(a) every referenced Test* identifier exists in a *_test.go file;
+//	(b) every backticked 7-hex commit SHA is an ancestor of HEAD;
+//	(c) active Wire vN declarations match p2p.CurrentProtocolVersion.
+func TestStatusTableEvidenceFreshness(t *testing.T) {
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	if out, err := exec.Command("git", "-C", repoRoot, "rev-parse", "--is-shallow-repository").Output(); err == nil {
+		if strings.TrimSpace(string(out)) == "true" {
+			t.Fatalf("git repository is shallow; full commit history (fetch-depth: 0) is required to verify evidence commit ancestry")
+		}
+	}
+
+	curWire, err := parseP2PCurrentProtocolVersion(repoRoot)
+	if err != nil {
+		t.Fatalf("parse p2p.CurrentProtocolVersion: %v", err)
+	}
+	definedTests, err := collectAllRepoTestNames(repoRoot)
+	if err != nil {
+		t.Fatalf("collect repo test names: %v", err)
+	}
+	if len(definedTests) < 100 {
+		t.Fatalf("expected >= 100 repo Test* definitions, found %d", len(definedTests))
+	}
+
+	shaCache := make(map[string]bool)
+
+	// 1. docs/status/consensus-evidence.md — ZERO exemptions across (a), (b), (c).
+	evRaw, err := os.ReadFile(filepath.Join(repoRoot, "docs", "status", "consensus-evidence.md"))
+	if err != nil {
+		t.Fatalf("read docs/status/consensus-evidence.md: %v", err)
+	}
+	for _, v := range validateEvidenceDocFreshness(
+		repoRoot,
+		"docs/status/consensus-evidence.md",
+		string(evRaw),
+		curWire,
+		definedTests,
+		shaCache,
+		true,
+		nil,
+		nil,
+	) {
+		t.Errorf("EVIDENCE FRESHNESS VIOLATION: %s", v)
+	}
+
+	// 2. docs/ARCHITECTURE-DIRECTION.md §5 — allow strictly documented historical
+	// architect acceptance quotes (removed test names & explicitly unmerged branch SHA).
+	dirRaw, err := os.ReadFile(filepath.Join(repoRoot, "docs", "ARCHITECTURE-DIRECTION.md"))
+	if err != nil {
+		t.Fatalf("read docs/ARCHITECTURE-DIRECTION.md: %v", err)
+	}
+	s5, err := extractDirectionSection5(string(dirRaw))
+	if err != nil {
+		t.Fatalf("extract §5: %v", err)
+	}
+	historicalS5Tests := map[string]bool{
+		"TestP0_1_NoProductionBlocksSnapshotCalls":                true, // explicitly noted as deleted in §5 BFT row
+		"TestAuditR5_MerkleIndexNotUniqueWithoutTrustedLeafCount": true, // architect external audit quote in 83cc94d
+	}
+	unmergedS5SHAs := map[string]bool{
+		"e429eae": true, // explicitly noted as unmerged feature branch in 83cc94d
+	}
+	for _, v := range validateEvidenceDocFreshness(
+		repoRoot,
+		"docs/ARCHITECTURE-DIRECTION.md#§5",
+		s5,
+		curWire,
+		definedTests,
+		shaCache,
+		false,
+		historicalS5Tests,
+		unmergedS5SHAs,
+	) {
+		t.Errorf("EVIDENCE FRESHNESS VIOLATION: %s", v)
+	}
+
+	// 3. Adversarial self-tests: corrupted test name, non-ancestor SHA, and stale Wire vN MUST fail.
+	badEvidence := fmt.Sprintf("Commit `deadbee` on Wire v%d verified by `TestDoesNotExistAnywhereInRepo`.", curWire-1)
+	badV := validateEvidenceDocFreshness(repoRoot, "synthetic-bad-evidence", badEvidence, curWire, definedTests, shaCache, true, nil, nil)
+	if len(badV) != 3 {
+		t.Fatalf("adversarial freshness check expected 3 violations (missing test, non-ancestor SHA, stale Wire vN), got %d: %v", len(badV), badV)
+	}
+	badDir := fmt.Sprintf("| BFT | 部分 | 当前 Wire v%d |", curWire-1)
+	badDirV := validateEvidenceDocFreshness(repoRoot, "synthetic-bad-s5", badDir, curWire, definedTests, shaCache, false, nil, nil)
+	if len(badDirV) != 1 {
+		t.Fatalf("adversarial §5 Wire version check expected 1 violation, got %d: %v", len(badDirV), badDirV)
 	}
 }
 

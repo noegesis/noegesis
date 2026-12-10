@@ -76,6 +76,18 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Evidence-doc freshness CI gate & `docs/status/consensus-evidence.md` sync**
+  (`consensus-evidence.md` review):
+  Updated `docs/status/consensus-evidence.md` (and `docs/ARCHITECTURE-DIRECTION.md §5`
+  evidence column) to current `Wire v10` (`v8 → v9 → v10` progression), synced §1
+  (`635c431`/`3e7ffbc`/`99ded07`), §3 (`TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds`),
+  and §5 (`152c7f9`/`a523880` resolved gaps vs remaining Phase B gaps), clarified
+  per-section architect acceptance status, and added verified `go test` repro
+  commands for every section; added `TestStatusTableEvidenceFreshness` in
+  `ledger/invariants_test.go` (wired into `make gates` 5/5 & `.github/workflows/ci.yml`
+  with `fetch-depth: 0`) enforcing that every referenced `Test*` exists, every
+  7-hex commit SHA is an ancestor of `HEAD`, and active `Wire vN` declarations
+  match `p2p.CurrentProtocolVersion`.
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight

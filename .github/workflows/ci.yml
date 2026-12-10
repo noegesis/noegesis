@@ -76,6 +76,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go from go.mod
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -154,12 +156,12 @@ jobs:
           out="$(mktemp)"
           trap 'rm -f "$out"' EXIT
           rc=0
-          go test -v -count=1 -run "TestA4|TestStatusTableAllowedValues|TestGlossaryAndTerminologyDiscipline" ./ledger/ >"$out" 2>&1 || rc=$?
+          go test -v -count=1 -run "TestA4|TestStatusTable|TestGlossaryAndTerminologyDiscipline" ./ledger/ >"$out" 2>&1 || rc=$?
           cat "$out"
           [ "$rc" -eq 0 ] || exit "$rc"
           passed="$(grep -c '^--- PASS: ' "$out" || true)"
-          if [ "$passed" -lt 4 ]; then
-            echo "ERROR: expected >= 4 gate passes, got $passed" >&2
+          if [ "$passed" -lt 5 ]; then
+            echo "ERROR: expected >= 5 gate passes, got $passed" >&2
             exit 1
           fi
 
@@ -232,6 +234,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go from go.mod
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -274,6 +278,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Python 3.12
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -311,6 +317,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go from go.mod
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -351,6 +359,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go from go.mod
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
