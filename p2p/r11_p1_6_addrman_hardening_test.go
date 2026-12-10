@@ -241,11 +241,13 @@ func TestR11_P1_6_TestBeforeEvict4hReplacement60sGrace40mWindowAndFullHandshakeP
 	}
 
 	// 2. 60s grace and 40m TEST_WINDOW transitions.
+	// Search inside occ's own /16 group (198.51.0.0/16) so candidates share occ's
+	// 8 tried buckets (1/512 per candidate -> deterministic <1ms search).
 	findCollider := func(b *pexAddrBook, occ string, seed int) string {
 		tb := b.triedBucket(occ)
 		tp := b.bucketPosition(false, tb, occ)
-		for k := seed; k < seed+5_000_000; k++ {
-			c := fmt.Sprintf("203.%d.%d.%d:19090", 1+k%200, (k/200)%250, 1+(k/50000)%250)
+		for k := seed; k < seed+100_000; k++ {
+			c := fmt.Sprintf("198.51.%d.%d:19090", (k/250)%250+1, (k%250)+1)
 			if c == occ {
 				continue
 			}

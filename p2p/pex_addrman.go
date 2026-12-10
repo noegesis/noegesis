@@ -423,7 +423,10 @@ func (b *pexAddrBook) MarkGood(addr string) bool {
 		}
 		// Bitcoin Core test-before-evict: NEVER evict an existing tried peer
 		// without a full P2P handshake probe + grace/window confirmation.
-		if !b.triedCollSet[addr] && len(b.triedCollisions) < PEXMaxTriedCollisions {
+		// Keep at most one pending collision candidate per (tb, tp) tried slot so
+		// flooding a single slot cannot starve PEXMaxTriedCollisions or race an
+		// in-flight probe resolution for that slot.
+		if !b.triedCollSet[addr] && len(b.triedCollisions) < PEXMaxTriedCollisions && !b.hasPendingCollisionForSlot(tb, tp) {
 			if _, inMap := b.entries[addr]; inMap {
 				b.triedCollSet[addr] = true
 				b.triedCollisions = append(b.triedCollisions, addr)
@@ -446,6 +449,16 @@ func (b *pexAddrBook) MarkGood(addr string) bool {
 	b.addToTriedList(addr)
 	b.triedCount++
 	return true
+}
+
+func (b *pexAddrBook) hasPendingCollisionForSlot(tb, tp int) bool {
+	for _, c := range b.triedCollisions {
+		cb := b.triedBucket(c)
+		if cb == tb && b.bucketPosition(false, cb, c) == tp {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *pexAddrBook) removeTriedCollision(cand string) {
