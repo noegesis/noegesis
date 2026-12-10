@@ -1701,10 +1701,19 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			pc.remoteMin = h.MinPeerVersion
 			pc.remoteClient = h.ClientVersion
 			pc.remoteHeight = h.Height
+			if !pc.inbound && pc.remoteListen != "" && pc.remoteListen != selfAddr {
+				// Verified outbound connection completed MsgHello handshake:
+				// promote to the eclipse-resistant `tried` table (Bitcoin addrman MarkGood).
+				p.addrBook.MarkGood(pc.remoteListen)
+			}
 			if norm, ok := ValidatePeerAddr(h.ListenAddr); ok && norm != selfAddr {
-				pc.remoteListen = norm
-				srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
-				p.addrBook.Add(norm, srcGroup)
+				if !pc.inbound && norm == pc.remoteListen {
+					// Already promoted to `tried` above.
+				} else {
+					pc.remoteListen = norm
+					srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
+					p.addrBook.Add(norm, srcGroup)
+				}
 			}
 			st := p.computeUpgradeStatusLocked()
 			if (st.UpgradeRecommended || st.UpgradeRequired) && st.HighestPeerProtocol > p.lastAlertProto {
@@ -1967,7 +1976,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 						return
 					default:
 					}
-					_ = p.connectReserved(target, 5*time.Second)
+					if err := p.connectReserved(target, 5*time.Second); err != nil {
+						p.peersMu.Lock()
+						p.addrBook.MarkAttempt(target)
+						p.peersMu.Unlock()
+					}
 				}(addr)
 			}
 
