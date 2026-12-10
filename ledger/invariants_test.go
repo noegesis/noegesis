@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -38,7 +39,6 @@ var consensusStdlibAllowlist = map[string]bool{
 	"fmt":             true, // Sprintf/Errorf only; Print*/Fprint* forbidden
 	"math/big":        true, // Int only; Float/NewFloat/ParseFloat forbidden
 	"math/bits":       true,
-	"runtime":         true, // ONLY runtime.NumCPU permitted (all other runtime.* forbidden)
 	"slices":          true,
 	"sort":            true,
 	"strconv":         true, // integer formatting/parsing only; *Float forbidden
@@ -66,12 +66,15 @@ var allowedMapRangeFuncs = map[string]bool{
 // same-package helpers). Every function-level exemption is keyed strictly by
 // exact `package + receiver + funcName` (e.g. "p2p.(*PeerNode).isProposalTimestampTimely").
 type fileExemption struct {
-	isP2P             bool
-	extraImports      map[string]bool
-	timeAllowFuncs    map[string]bool // Exact package+receiver+funcName keys allowed to use time.*
-	goStmtAllowFuncs  map[string]bool // Exact package+receiver+funcName keys allowed to use `go` statements
-	mapRangeAllowFunc map[string]bool // Exact package+receiver+funcName keys in p2p networking helpers allowed map range
-	rationale         string
+	isP2P               bool
+	allowStructChanDecl bool // Allows package-scope struct field chan declarations (e.g., bftState.commitWaiters)
+	extraImports        map[string]bool
+	timeAllowFuncs      map[string]bool // Exact package+receiver+funcName keys allowed to use time.*
+	goStmtAllowFuncs    map[string]bool // Exact package+receiver+funcName keys allowed to use `go` statements
+	selectAllowFuncs    map[string]bool // Exact package+receiver+funcName keys allowed to use `select` statements
+	chanAllowFuncs      map[string]bool // Exact package+receiver+funcName keys allowed to use `chan` types/ops
+	mapRangeAllowFunc   map[string]bool // Exact package+receiver+funcName keys in p2p networking helpers allowed map range
+	rationale           string
 }
 
 // p2pBFTExemptions lists the ONLY architect-approved exemptions in p2p/bft_*.go
@@ -86,7 +89,8 @@ var p2pBFTExemptions = map[string]fileExemption{
 		rationale: "SPEC-003 §3.6 crash-safe priv_validator_state.json WAL fsync",
 	},
 	"bft_consensus.go": {
-		isP2P: true,
+		isP2P:               true,
+		allowStructChanDecl: true,
 		extraImports: map[string]bool{
 			"encoding/gob": true,
 			"time":         true,
@@ -110,6 +114,23 @@ var p2pBFTExemptions = map[string]fileExemption{
 		goStmtAllowFuncs: map[string]bool{
 			"p2p.(*PeerNode).startBFTVoteGossipLoop": true,
 		},
+		selectAllowFuncs: map[string]bool{
+			"p2p.(*PeerNode).scheduleProposeTimerLocked":     true,
+			"p2p.(*PeerNode).schedulePrevoteTimerLocked":     true,
+			"p2p.(*PeerNode).schedulePrecommitTimerLocked":   true,
+			"p2p.(*PeerNode).startBFTVoteGossipLoop":         true,
+			"p2p.(*PeerNode).onBFTHeightCommitted":           true,
+			"p2p.(*PeerNode).ProposeBFTBlockOverP2PForRound": true,
+		},
+		chanAllowFuncs: map[string]bool{
+			"p2p.newBFTState": true,
+			"p2p.(*PeerNode).scheduleProposeTimerLocked":     true,
+			"p2p.(*PeerNode).schedulePrevoteTimerLocked":     true,
+			"p2p.(*PeerNode).schedulePrecommitTimerLocked":   true,
+			"p2p.(*PeerNode).startBFTVoteGossipLoop":         true,
+			"p2p.(*PeerNode).onBFTHeightCommitted":           true,
+			"p2p.(*PeerNode).ProposeBFTBlockOverP2PForRound": true,
+		},
 		rationale: "SPEC-003 §3.5 & §4.5 CometBFT PBTS timeliness & Algorithm 1 round timeouts (package+receiver+func scoped)",
 	},
 }
@@ -120,6 +141,9 @@ var p2pHelperExemption = fileExemption{
 	isP2P: true,
 	timeAllowFuncs: map[string]bool{
 		"p2p.(*peerConn).send": true, // TCP socket SetWriteDeadline
+	},
+	chanAllowFuncs: map[string]bool{
+		"p2p.(*PeerNode).triggerFatalConsensusStop": true, // close(p.closed) fatal stop signal
 	},
 	mapRangeAllowFunc: map[string]bool{
 		"p2p.(*PeerNode).connectedPeers":      true, // peer socket map snapshot for P2P broadcast
@@ -354,6 +378,202 @@ func containsEmptyInterface(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
+func typeChanViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil || seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	switch ty := t.(type) {
+	case *types.Alias:
+		return typeChanViolation(types.Unalias(ty), seen)
+	case *types.Named:
+		return typeChanViolation(ty.Underlying(), seen)
+	case *types.Chan:
+		return fmt.Sprintf("forbidden channel type %q", ty.String()), true
+	case *types.Pointer:
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Slice:
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Array:
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Map:
+		if r, bad := typeChanViolation(ty.Key(), seen); bad {
+			return r, true
+		}
+		return typeChanViolation(ty.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < ty.NumFields(); i++ {
+			if r, bad := typeChanViolation(ty.Field(i).Type(), seen); bad {
+				return r, true
+			}
+		}
+	case *types.Tuple:
+		for i := 0; i < ty.Len(); i++ {
+			if r, bad := typeChanViolation(ty.At(i).Type(), seen); bad {
+				return r, true
+			}
+		}
+	case *types.Signature:
+		if r, bad := typeChanViolation(ty.Params(), seen); bad {
+			return r, true
+		}
+		return typeChanViolation(ty.Results(), seen)
+	}
+	return "", false
+}
+
+func isDirectChanType(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil || seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	switch ty := t.(type) {
+	case *types.Alias:
+		return isDirectChanType(types.Unalias(ty), seen)
+	case *types.Chan:
+		return fmt.Sprintf("forbidden channel type %q", ty.String()), true
+	case *types.Pointer:
+		return isDirectChanType(ty.Elem(), seen)
+	case *types.Slice:
+		return isDirectChanType(ty.Elem(), seen)
+	case *types.Array:
+		return isDirectChanType(ty.Elem(), seen)
+	case *types.Map:
+		if r, bad := isDirectChanType(ty.Key(), seen); bad {
+			return r, true
+		}
+		return isDirectChanType(ty.Elem(), seen)
+	case *types.Tuple:
+		for i := 0; i < ty.Len(); i++ {
+			if r, bad := isDirectChanType(ty.At(i).Type(), seen); bad {
+				return r, true
+			}
+		}
+	case *types.Signature:
+		if r, bad := isDirectChanType(ty.Params(), seen); bad {
+			return r, true
+		}
+		return isDirectChanType(ty.Results(), seen)
+	}
+	return "", false
+}
+
+func formatStringForbiddenVerb(s string) (string, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		i++
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '%' {
+			continue
+		}
+		hasSharp := false
+		// Skip flags, width, precision, and argument index [n]
+		for i < len(s) {
+			c := s[i]
+			if c == '#' {
+				hasSharp = true
+			}
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				if c == 'p' {
+					return "%p", true
+				}
+				if c == 'v' && hasSharp {
+					return "%#v", true
+				}
+				break
+			}
+			i++
+		}
+	}
+	return "", false
+}
+
+func isFmtFormatFuncObj(obj types.Object) bool {
+	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "fmt" {
+		return false
+	}
+	switch obj.Name() {
+	case "Sprintf", "Errorf", "Sprint", "Sprintln", "Appendf", "Append", "Appendln":
+		return true
+	}
+	return false
+}
+
+func implementsErrorOrStringer(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	ms := types.NewMethodSet(t)
+	for i := 0; i < ms.Len(); i++ {
+		fn, ok := ms.At(i).Obj().(*types.Func)
+		if !ok {
+			continue
+		}
+		sig, ok := fn.Type().(*types.Signature)
+		if !ok || sig.Params().Len() != 0 || sig.Results().Len() != 1 {
+			continue
+		}
+		if b, ok := sig.Results().At(0).Type().(*types.Basic); ok && b.Kind() == types.String {
+			if fn.Name() == "Error" || fn.Name() == "String" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func typeFmtNonDeterministicViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil || seen[t] {
+		return "", false
+	}
+	seen[t] = true
+	switch ty := t.(type) {
+	case *types.Alias:
+		return typeFmtNonDeterministicViolation(types.Unalias(ty), seen)
+	case *types.Basic:
+		if ty.Kind() == types.UnsafePointer {
+			return "forbidden fmt formatting of unsafe.Pointer", true
+		}
+	case *types.Pointer:
+		return fmt.Sprintf("forbidden fmt formatting of pointer type %q (prints non-deterministic memory address)", ty.String()), true
+	case *types.Chan:
+		return fmt.Sprintf("forbidden fmt formatting of chan type %q (prints non-deterministic memory address)", ty.String()), true
+	case *types.Signature:
+		return fmt.Sprintf("forbidden fmt formatting of func type %q (prints non-deterministic code pointer)", ty.String()), true
+	case *types.Interface:
+		return fmt.Sprintf("forbidden fmt formatting of interface type %q (may hold pointer, chan, func, or map at runtime)", ty.String()), true
+	case *types.Named:
+		switch ty.Underlying().(type) {
+		case *types.Pointer, *types.Chan, *types.Signature:
+			return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
+		}
+		if implementsErrorOrStringer(ty) {
+			return "", false
+		}
+		return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
+	case *types.Slice:
+		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
+	case *types.Array:
+		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
+	case *types.Map:
+		if r, bad := typeFmtNonDeterministicViolation(ty.Key(), seen); bad {
+			return r, true
+		}
+		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < ty.NumFields(); i++ {
+			if r, bad := typeFmtNonDeterministicViolation(ty.Field(i).Type(), seen); bad {
+				return r, true
+			}
+		}
+	}
+	return "", false
+}
+
 func resolveCalledObject(call *ast.CallExpr, info *types.Info) types.Object {
 	switch fn := call.Fun.(type) {
 	case *ast.Ident:
@@ -395,6 +615,15 @@ func inspectTypedASTNodes(
 	})
 
 	isP2P := ex != nil && ex.isP2P
+	isChanAllowed := func(curFuncKey string) bool {
+		if !isP2P || ex == nil {
+			return false
+		}
+		if curFuncKey == "" {
+			return ex.allowStructChanDecl
+		}
+		return ex.chanAllowFuncs[curFuncKey]
+	}
 
 	var walkNode func(n ast.Node, curFuncKey string)
 	walkNode = func(n ast.Node, curFuncKey string) {
@@ -419,6 +648,30 @@ func inspectTypedASTNodes(
 				addViolation(node.Pos(), fmt.Sprintf("forbidden goroutine launch `go` statement in %q (Architect P0 #6)", curFuncKey))
 			}
 
+		case *ast.SelectStmt:
+			// Round-8 P1 #8 / Round-9 P1 #5: Forbid `select` statements in consensus packages
+			// and permit in p2p ONLY for exact package+receiver+funcName allowlisted functions.
+			if !(isP2P && ex != nil && curFuncKey != "" && ex.selectAllowFuncs[curFuncKey]) {
+				addViolation(node.Pos(), fmt.Sprintf("forbidden select statement in %q (Round-9 P1 #5)", curFuncKey))
+			}
+
+		case *ast.ChanType:
+			// Round-8 P1 #8 / Round-9 P1 #5: Forbid `chan` types in consensus packages
+			// and permit in p2p ONLY for exact package+receiver+funcName allowlisted functions.
+			if !isChanAllowed(curFuncKey) {
+				addViolation(node.Pos(), fmt.Sprintf("forbidden chan type in %q (Round-9 P1 #5)", curFuncKey))
+			}
+
+		case *ast.SendStmt:
+			if !isChanAllowed(curFuncKey) {
+				addViolation(node.Pos(), fmt.Sprintf("forbidden channel send in %q (Round-9 P1 #5)", curFuncKey))
+			}
+
+		case *ast.UnaryExpr:
+			if node.Op == token.ARROW && !isChanAllowed(curFuncKey) {
+				addViolation(node.Pos(), fmt.Sprintf("forbidden channel receive in %q (Round-9 P1 #5)", curFuncKey))
+			}
+
 		case *ast.RangeStmt:
 			// P0 #6 / Round-5 #8: Forbid direct `for ... range <map>` AND generic
 			// type parameters constrained to map types across ALL consensus packages
@@ -440,7 +693,8 @@ func inspectTypedASTNodes(
 			}
 
 		case *ast.SelectorExpr:
-			// Audit Bypass #4: forbid taking method/function value of json.Unmarshal/Decode/NewDecoder.
+			// Audit Bypass #4 & Round-9 P1 #5: forbid taking method/function value of
+			// json.Unmarshal/Decode/NewDecoder or fmt formatting functions.
 			if !callFunNodes[node] {
 				var obj types.Object
 				if sel, ok := info.Selections[node]; ok && sel != nil {
@@ -451,6 +705,9 @@ func inspectTypedASTNodes(
 				if isJSONDecodeOrUnmarshalObj(obj) {
 					addViolation(node.Pos(), fmt.Sprintf("forbidden method/function value of encoding/json.%s (must call json.Unmarshal directly with concrete typed struct)", obj.Name()))
 				}
+				if isFmtFormatFuncObj(obj) {
+					addViolation(node.Pos(), fmt.Sprintf("forbidden function value of fmt.%s (Round-9 P1 #5: must call directly with checked format string and concrete typed args)", obj.Name()))
+				}
 			}
 
 		case *ast.Ident:
@@ -458,10 +715,28 @@ func inspectTypedASTNodes(
 				if reason, bad := typeFloatViolation(obj.Type(), map[types.Type]bool{}); bad {
 					addViolation(node.Pos(), fmt.Sprintf("definition %q uses %s", node.Name, reason))
 				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(obj.Type(), map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("definition %q uses %s (Round-8 P1 #8)", node.Name, reason))
+					}
+				} else if !isChanAllowed(curFuncKey) {
+					if reason, bad := isDirectChanType(obj.Type(), map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("definition %q in %q uses %s (Round-9 P1 #5)", node.Name, curFuncKey, reason))
+					}
+				}
 			}
 			if obj := info.Uses[node]; obj != nil {
 				if reason, bad := typeFloatViolation(obj.Type(), map[types.Type]bool{}); bad {
 					addViolation(node.Pos(), fmt.Sprintf("identifier %q uses %s", node.Name, reason))
+				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(obj.Type(), map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("identifier %q uses %s (Round-8 P1 #8)", node.Name, reason))
+					}
+				} else if !isChanAllowed(curFuncKey) {
+					if reason, bad := isDirectChanType(obj.Type(), map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("identifier %q in %q uses %s (Round-9 P1 #5)", node.Name, curFuncKey, reason))
+					}
 				}
 				if b, isBuiltin := obj.(*types.Builtin); isBuiltin {
 					if b.Name() == "print" || b.Name() == "println" {
@@ -473,10 +748,8 @@ func inspectTypedASTNodes(
 					name := obj.Name()
 					switch pkgPath {
 					case "runtime":
-						// P0 #6: runtime ONLY permits runtime.NumCPU.
-						if name != "NumCPU" {
-							addViolation(node.Pos(), fmt.Sprintf("forbidden runtime.%s (P0 #6: only runtime.NumCPU is allowed)", name))
-						}
+						// Round-8 P1 #8: runtime is completely removed from the consensus allowlist.
+						addViolation(node.Pos(), fmt.Sprintf("forbidden runtime.%s (Round-8 P1 #8: runtime removed from allowlist)", name))
 					case "sync":
 						// P0 #6 / Round-5 #8: sync ONLY permits Mutex, RWMutex, Once.
 						// sync.WaitGroup is narrowed strictly to allowlisted p2p background
@@ -543,8 +816,53 @@ func inspectTypedASTNodes(
 				if reason, bad := typeFloatViolation(tv.Type, map[types.Type]bool{}); bad {
 					addViolation(node.Pos(), fmt.Sprintf("call expression produces %s", reason))
 				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(tv.Type, map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("call expression produces %s (Round-8 P1 #8)", reason))
+					}
+				} else if !isChanAllowed(curFuncKey) {
+					if reason, bad := isDirectChanType(tv.Type, map[types.Type]bool{}); bad {
+						addViolation(node.Pos(), fmt.Sprintf("call expression in %q produces %s (Round-9 P1 #5)", curFuncKey, reason))
+					}
+				}
 			}
 			obj := resolveCalledObject(node, info)
+			if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "fmt" {
+				// Round-8 P1 #8 / Round-9 P1 #5: Forbid non-constant format strings,
+				// %p / %#v verbs, and pointer/chan/func/interface (any, []any, args...) values.
+				fmtName := obj.Name()
+				valArgStart := -1
+				fmtStrIdx := -1
+				switch fmtName {
+				case "Sprintf", "Errorf":
+					fmtStrIdx = 0
+					valArgStart = 1
+				case "Sprint", "Sprintln":
+					valArgStart = 0
+				case "Appendf":
+					fmtStrIdx = 1
+					valArgStart = 2
+				case "Append", "Appendln":
+					valArgStart = 1
+				}
+				if fmtStrIdx >= 0 && fmtStrIdx < len(node.Args) {
+					tv, ok := info.Types[node.Args[fmtStrIdx]]
+					if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+						addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden non-constant format string in fmt.%s (Round-9 P1 #5)", fmtName))
+					} else if badVerb, bad := formatStringForbiddenVerb(constant.StringVal(tv.Value)); bad {
+						addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %s format verb in fmt.%s (Round-9 P1 #5)", badVerb, fmtName))
+					}
+				}
+				if valArgStart >= 0 {
+					for _, arg := range node.Args[valArgStart:] {
+						if argType := info.TypeOf(arg); argType != nil {
+							if reason, bad := typeFmtNonDeterministicViolation(argType, map[types.Type]bool{}); bad {
+								addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: %s (Round-9 P1 #5)", fmtName, reason))
+							}
+						}
+					}
+				}
+			}
 			if isJSONDecodeOrUnmarshalObj(obj) {
 				var targetArg ast.Expr
 				if obj.Name() == "Unmarshal" && len(node.Args) >= 2 {
@@ -585,6 +903,15 @@ func inspectTypedASTNodes(
 			if tv, exists := info.Types[expr]; exists {
 				if reason, bad := typeFloatViolation(tv.Type, map[types.Type]bool{}); bad {
 					addViolation(expr.Pos(), fmt.Sprintf("expression has %s", reason))
+				}
+				if !isP2P {
+					if reason, bad := typeChanViolation(tv.Type, map[types.Type]bool{}); bad {
+						addViolation(expr.Pos(), fmt.Sprintf("expression has %s (Round-8 P1 #8)", reason))
+					}
+				} else if !isChanAllowed(curFuncKey) {
+					if reason, bad := isDirectChanType(tv.Type, map[types.Type]bool{}); bad {
+						addViolation(expr.Pos(), fmt.Sprintf("expression in %q has %s (Round-9 P1 #5)", curFuncKey, reason))
+					}
 				}
 			}
 		}
@@ -1107,10 +1434,11 @@ func inspectConsensusDirTree(rootDir string) (int, []string, error) {
 //     deny-by-default import allowlist, zero crypto/rand in crypto/, zero
 //     external deps, zero native/cgo files, and zero //go:build tags.
 //  2. Zero exported package-level `var`s in consensus packages.
-//  3. Tightened stdlib rules: runtime.NumCPU only; sync.Mutex/RWMutex/Once only;
-//     zero `go` statements and zero sync.Map; zero json.NewDecoder or json into any
-//     (including via interfaces).
-//  4. Zero direct `for ... range <map>` outside crypto.SortedKeys / crypto.SortedKeysFunc.
+//  3. Tightened stdlib rules: runtime completely removed from allowlist;
+//     sync.Mutex/RWMutex/Once only; zero `go`/`select`/`chan` and zero sync.Map;
+//     zero json.NewDecoder or json into any (including via interfaces);
+//     zero non-deterministic fmt formatting (%p/%#v/pointers/interfaces/any/fn-val/dynamic fmt).
+//  4. Zero direct `for ... range <map>` outside crypto.SortedKeys / SortedAddressKeys / SortedHashKeys.
 //  5. p2p/bft_*.go exemptions matched strictly by package+receiver+funcName PLUS
 //     transitive scanning of all same-package helpers called by p2p/bft_*.go.
 //  6. Compiler-enforced Invariant #5: zero exported mutable fields on consensus
@@ -1387,6 +1715,43 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 			src:  "package evil\nimport \"runtime\"\nfunc f() int { return runtime.GOMAXPROCS(0) }\n",
 		},
 		{
+			name: "r8_p18_runtime_numcpu_forbidden",
+			src:  "package evil\nimport \"runtime\"\nfunc f() int { return runtime.NumCPU() }\n",
+		},
+		{
+			name: "r8_p18_select_statement_forbidden",
+			src:  "package evil\nfunc f() { select { default: } }\n",
+		},
+		{
+			name: "r8_p18_chan_type_forbidden",
+			src:  "package evil\nfunc f() int { ch := make(chan int, 1); ch <- 1; return <-ch }\n",
+		},
+		{
+			name: "r8_p18_struct_with_chan_field_forbidden",
+			src:  "package evil\ntype box struct { c chan struct{} }\nfunc f(b box) bool { return b.c == nil }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_pointer_v_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f(x int) string { p := &x; return fmt.Sprintf(\"%v\", p) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_pointer_p_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f(x int) string { return fmt.Sprintf(\"%p\", &x) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_func_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc g() {}\nfunc f() string { return fmt.Sprintf(\"%v\", g) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_struct_with_pointer_forbidden",
+			src:  "package evil\nimport \"fmt\"\ntype wrap struct { p *int }\nfunc f(x int) string { return fmt.Sprintf(\"%+v\", wrap{p: &x}) }\n",
+		},
+		{
+			name: "r8_p18_fmt_sprintf_chan_forbidden_even_in_p2p",
+			src:  "package p2p\nimport \"fmt\"\nfunc f(ch chan int) string { return fmt.Sprintf(\"%v\", ch) }\n",
+			ex:   bftConsensusEx(),
+		},
+		{
 			name: "p06_sync_map_forbidden",
 			src:  "package evil\nimport \"sync\"\nfunc f() { var m sync.Map; m.Store(\"k\", 1) }\n",
 		},
@@ -1490,7 +1855,7 @@ func TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses(t *testing.T) {
 		t.Fatalf("bypass #8: structural Invariant #5 check failed to catch exported Balances field!")
 	}
 
-	// Clean pure-integer consensus code (allowlisted imports, runtime.NumCPU, sync.Mutex,
+	// Clean pure-integer consensus code (allowlisted imports, sync.Mutex,
 	// typed json.Unmarshal, crypto.SortedKeys) MUST pass with zero violations!
 	cleanSrc := `package ok
 
@@ -1498,7 +1863,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/bits"
-	"runtime"
 	"sync"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -1521,7 +1885,7 @@ func f(raw []byte, m map[string]uint64) (string, error) {
 	for _, k := range ncrypto.SortedKeys(m) {
 		acc += uint64(bits.LeadingZeros64(m[k]))
 	}
-	return fmt.Sprintf("%d:%d:%d", c.Count, acc, runtime.NumCPU()), nil
+	return fmt.Sprintf("%d:%d", c.Count, acc), nil
 }
 `
 	violations, err := inspectSingleSourceForTest("clean.go", cleanSrc, nil)
@@ -1608,6 +1972,57 @@ func (p *PeerNode) isProposalTimestampTimely(ts int64) bool { return ts <= time.
 	// 7. sync.WaitGroup outside allowlisted startBFTVoteGossipLoop in p2p MUST be rejected.
 	if v, err := inspectSingleSourceForTest("bft_consensus.go", "package p2p\nimport \"sync\"\ntype PeerNode struct{}\nfunc (p *PeerNode) sneakWG() { var wg sync.WaitGroup; wg.Wait() }\n", bftConsensusEx()); err != nil || len(v) == 0 {
 		t.Fatalf("expected sync.WaitGroup outside startBFTVoteGossipLoop in p2p to be rejected, err=%v v=%v", err, v)
+	}
+
+	// Round-9 P1 #5 adversarial bypasses:
+	r9Cases := []struct {
+		name string
+		src  string
+		ex   *fileExemption
+	}{
+		{
+			name: "r9_fmt_any_interface_hides_pointer",
+			src:  "package evil\nimport \"fmt\"\nfunc f() string { x := 42; var v any = &x; return fmt.Sprintf(\"%v\", v) }\n",
+		},
+		{
+			name: "r9_fmt_custom_interface_forbidden",
+			src:  "package evil\nimport \"fmt\"\ntype tagger interface { Tag() int }\nfunc f(t tagger) string { return fmt.Sprintf(\"%v\", t) }\n",
+		},
+		{
+			name: "r9_fmt_slice_any_variadic_spread_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f() string { x := 7; args := []any{&x}; return fmt.Sprintf(\"%v\", args...) }\n",
+		},
+		{
+			name: "r9_fmt_sprintf_func_value_escape_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f() string { x := 7; fn := fmt.Sprintf; return fn(\"%v\", &x) }\n",
+		},
+		{
+			name: "r9_fmt_dynamic_format_string_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f(verb string) string { x := 7; return fmt.Sprintf(verb, x) }\n",
+		},
+		{
+			name: "r9_fmt_go_syntax_sharp_v_forbidden",
+			src:  "package evil\nimport \"fmt\"\nfunc f(err error) string { return fmt.Sprintf(\"%#v\", err) }\n",
+		},
+		{
+			name: "r9_p2p_non_allowlisted_select_rejected",
+			src:  "package p2p\ntype PeerNode struct{ closed chan struct{} }\nfunc (p *PeerNode) sneakSelect() { select { case <-p.closed: default: } }\n",
+			ex:   bftConsensusEx(),
+		},
+		{
+			name: "r9_p2p_non_allowlisted_chan_rejected",
+			src:  "package p2p\ntype PeerNode struct{}\nfunc (p *PeerNode) sneakChan() { ch := make(chan int, 1); ch <- 1; <-ch }\n",
+			ex:   bftConsensusEx(),
+		},
+	}
+	for _, tc := range r9Cases {
+		violations, err := inspectSingleSourceForTest(tc.name+".go", tc.src, tc.ex)
+		if err != nil {
+			t.Fatalf("Round-9 case %s error: %v", tc.name, err)
+		}
+		if len(violations) == 0 {
+			t.Fatalf("Round-9 adversarial case %s was NOT rejected by consensus invariant gate!", tc.name)
+		}
 	}
 }
 
