@@ -8,6 +8,13 @@ on:
       - 'worker/**'
       - 'scripts/ci/smoke_site.sh'
       - '.github/workflows/deploy-site.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'worker/**'
+      - 'scripts/ci/smoke_site.sh'
+      - '.github/workflows/deploy-site.yml'
   schedule:
     # Nightly RFC 9116 security.txt 60-day renewal check (never blocks unrelated Go PRs).
     - cron: '0 4 * * *'
@@ -43,7 +50,7 @@ jobs:
     name: Deploy to Cloudflare Workers (production, main only)
     needs: test
     # Production deployments are strictly restricted to refs/heads/main (never PRs, forks, or nightly schedule).
-    if: github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'schedule' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
