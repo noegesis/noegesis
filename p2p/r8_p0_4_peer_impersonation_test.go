@@ -29,8 +29,9 @@ func dialAndSendSpoofedHello(t *testing.T, target *PeerNode, spoofID, spoofListe
 		Height:          0,
 	}
 	if err := writeFrame(conn, MsgHello, hello); err != nil {
-		conn.Close()
-		t.Fatalf("write spoofed Hello: %v", err)
+		// Target may close excess connections immediately (e.g. per-IP cap);
+		// return conn so callers asserting connection caps observe the refusal.
+		return conn
 	}
 	return conn
 }
