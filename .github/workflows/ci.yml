@@ -172,6 +172,73 @@ jobs:
         shell: bash
         run: go test -v -count=1 ./...
 
+      - name: Verify cross-language WeightRootV2 golden vectors (Unix)
+        if: "!matrix.is_windows"
+        run: make cross-lang
+
+      - name: Verify cross-language WeightRootV2 golden vectors (Windows)
+        if: matrix.is_windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          python sdk/python/test_weight_root_v2.py
+          node --test worker/synapse_test.mjs
+
+      - name: Run Phase 0 simulator & README Quick Start end-to-end (shared scripts/ci/e2e_quickstart.sh)
+        if: matrix.run_e2e
+        run: make e2e
+
+      - name: Verify cross-architecture builds
+        if: matrix.cross_build
+        run: make cross-build
+
+      - name: Verify Docker scratch image and 3-node PEX & Wire v9 BFT Compose clusters (shared scripts/ci/docker_e2e.sh)
+        if: matrix.docker_e2e
+        run: make docker-e2e
+
+  replay:
+    name: Replay (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux/amd64
+            slug: linux-amd64
+            os: ubuntu-latest
+            is_windows: false
+          - name: linux/arm64
+            slug: linux-arm64
+            os: ubuntu-24.04-arm
+            is_windows: false
+          - name: darwin/arm64
+            slug: darwin-arm64
+            os: macos-latest
+            is_windows: false
+          - name: darwin/amd64
+            slug: darwin-amd64
+            os: macos-15-intel
+            is_windows: false
+          - name: windows/amd64
+            slug: windows-amd64
+            os: windows-latest
+            is_windows: true
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: matrix.is_windows
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Run deterministic block-by-block ledger & P2P-commit wire replay and export platform reports
         shell: bash
         env:
@@ -198,33 +265,10 @@ jobs:
           path: p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
           retention-days: 7
 
-      - name: Verify cross-language WeightRootV2 golden vectors (Unix)
-        if: "!matrix.is_windows"
-        run: make cross-lang
-
-      - name: Verify cross-language WeightRootV2 golden vectors (Windows)
-        if: matrix.is_windows
-        shell: bash
-        run: |
-          set -euo pipefail
-          python sdk/python/test_weight_root_v2.py
-          node --test worker/synapse_test.mjs
-
-      - name: Run Phase 0 simulator & README Quick Start end-to-end (shared scripts/ci/e2e_quickstart.sh)
-        if: matrix.run_e2e
-        run: make e2e
-
-      - name: Verify cross-architecture builds
-        if: matrix.cross_build
-        run: make cross-build
-
-      - name: Verify Docker scratch image and 3-node PEX & Wire v9 BFT Compose clusters (shared scripts/ci/docker_e2e.sh)
-        if: matrix.docker_e2e
-        run: make docker-e2e
-
   compare-state-roots:
     name: Cross-Platform StateRoot Comparison
-    needs: verify
+    needs: replay
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -248,14 +292,56 @@ jobs:
           pattern: p2p-replay-state-roots-*
           path: p2p-replay-artifacts
 
-      - name: Compare block-by-block StateRoots across all 5 platforms (ledger + P2P commit/wire evidence replay)
+      - name: Compare block-by-block StateRoots across all 5 platforms (fail if ANY platform report missing)
         run: |
+          set -euo pipefail
+          mkdir -p replay-artifacts p2p-replay-artifacts
           python3 scripts/ci/compare_replay_roots.py \
             --golden ledger/testdata/deterministic_replay_golden.json \
             --reports-dir replay-artifacts
           python3 scripts/ci/compare_replay_roots.py \
             --golden p2p/testdata/p2p_commit_replay_golden.json \
             --reports-dir p2p-replay-artifacts
+
+  mempool-benchmark:
+    name: Mempool Benchmark (Warn-Only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Run full-pool 4096 SubmitTx benchmark and warn if median exceeds 1ms
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(mktemp)"
+          trap 'rm -f "$out"' EXIT
+          go test -run '^$' -bench '^BenchmarkFullPool4096SubmitTx$' -benchtime=50x -count=3 ./ledger/ | tee "$out"
+          python3 - "$out" <<'PY'
+          import re, statistics, sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          ns_vals = []
+          for line in lines:
+              m = re.search(r"BenchmarkFullPool4096SubmitTx\S*\s+\d+\s+([0-9.]+)\s+ns/op", line)
+              if m:
+                  ns_vals.append(float(m.group(1)))
+          if not ns_vals:
+              print("::warning title=Mempool Benchmark::No ns/op samples parsed from BenchmarkFullPool4096SubmitTx")
+              sys.exit(0)
+          med_ns = statistics.median(ns_vals)
+          med_ms = med_ns / 1_000_000.0
+          print(f"BenchmarkFullPool4096SubmitTx median = {med_ms:.3f} ms/op (samples={ns_vals})")
+          if med_ns > 1_000_000.0:
+              print(f"::warning title=Mempool SubmitTx Latency::Full-pool 4096 SubmitTx median {med_ms:.3f} ms/op exceeds 1.000 ms advisory target")
+          PY
 
   nightly-stress-race:
     name: Nightly Concurrency Stress (-race -count=5)
