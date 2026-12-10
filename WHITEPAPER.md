@@ -271,7 +271,7 @@ Layer 2 (future-beacon-seeded formal verification) is oracle-free, whereas Layer
 Lower byte-level cross-entropy strongly correlates with world modeling, yet long-horizon planning, tool execution, and causal reasoning are not completely captured by passive sequence prediction. Balancing Layer 1 compression with adaptive Layer 2 formal reasoning (`SPEC-004 §6.5`) and Layer 3 market bounties without creating gameable proxy metrics requires empirical iteration.
 
 ### 7.3 Integer-VM Efficiency vs. Frontier Accelerator Utilization
-Enforcing strict bit-identical pure-integer verification (`SPEC-001`/`SPEC-002`) eliminates floating-point consensus forks, but pure-CPU evaluation (`~49 tok/s` for `Qwen2.5-0.5B`) currently restricts full-node re-verification to **Edge (Tier 0)**. Making Desktop and Flagship tiers practical requires both Phase C interactive bisection and native GPU/NPU integer `BDOT32` kernels (`DP4A`/`IMMA`/`AMX`) verified against locked golden vectors.
+Using pure-integer verification (`SPEC-001`/`SPEC-002`) avoids floating-point rounding drift across tested CI platforms, while pure-CPU evaluation (`~49 tok/s` for `Qwen2.5-0.5B`) currently restricts full-node re-verification to **Edge (Tier 0)**. Making Desktop and Flagship tiers practical requires both Phase C interactive bisection and native GPU/NPU integer `BDOT32` kernels (`DP4A`/`IMMA`/`AMX`) verified against locked golden vectors.
 
 ### 7.4 Decentralized Data Availability for Large Open Brains
 Permanently publishing multi-gigabyte models during Reveal requires chunked submission (removing the `v0.9` `16 MiB` single-frame `TxReveal` cap) and true network-level Merkle Data Availability Sampling (Phase C), replacing the current local-store self-check stub.
