@@ -2356,3 +2356,26 @@ func (p *PeerNode) markSeen(h ncrypto.Hash) {
 	defer p.seenMu.Unlock()
 	p.seen.Add(h)
 }
+
+// SetDefaultBFTTimeouts configures unset (<= 0) Tendermint Algorithm 1 liveness
+// timeout fields under p.bftMu so concurrent proposal/vote handlers reading
+// timeout*Duration() never race with node startup.
+func (p *PeerNode) SetDefaultBFTTimeouts(propose, prevote, precommit, delta time.Duration) {
+	if p == nil {
+		return
+	}
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	if p.TimeoutPropose <= 0 && propose > 0 {
+		p.TimeoutPropose = propose
+	}
+	if p.TimeoutPrevote <= 0 && prevote > 0 {
+		p.TimeoutPrevote = prevote
+	}
+	if p.TimeoutPrecommit <= 0 && precommit > 0 {
+		p.TimeoutPrecommit = precommit
+	}
+	if p.TimeoutDelta <= 0 && delta > 0 {
+		p.TimeoutDelta = delta
+	}
+}
