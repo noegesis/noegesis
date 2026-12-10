@@ -200,7 +200,10 @@ Output: an ordered list of exam **documents**, the canary subset, Layer 2 items,
   or a Layer 2 `ScoreMask` masks every step in a bucket, any resulting bucket with
   `ByteCount == 0` MUST be omitted and remaining batches compacted sequentially
   (`BatchIndex = 0, 1, ...`) so EVERY emitted batch strictly satisfies
-  `ByteCount > 0` (preventing division by zero in §6.2). Both `EvaluateDocuments`
+  `ByteCount > 0` (preventing division by zero in §6.2). Because each token is
+  attributed atomically to the bucket of its starting byte offset, a batch's
+  `ByteCount` MAY exceed `BatchBytes` to accommodate a cross-batch multibyte
+  token. Both `EvaluateDocuments`
   and `EvaluateRawBytes` emit per-batch `TotalMicroNats(batch)` and exact
   `ByteCount(batch)` (counting strictly scored raw bytes when a Layer 2
   `ScoreMask` is present). Batches never cross document boundaries, so every
@@ -213,9 +216,10 @@ Output: an ordered list of exam **documents**, the canary subset, Layer 2 items,
   Both `EvaluateRawBytes` and `BuildTokenizedExamDocument`/`EvaluateDocuments`
   MUST follow this exact convention.
 - **Document byte cap (`MaxDocBytes`)**: Every `StepByteLens[t]` MUST be `>= 1`,
-  and the overflow-checked sum `sum(StepByteLens)` MUST NOT exceed `MaxDocBytes`
-  (`64 KiB` default, §9; `evalvm.MaxDocBytes`), preventing integer wraparound
-  or unbounded batch allocation panics.
+  the raw document length in BOTH native 256-byte mode (`len(rawDoc)`) and BPE
+  mode (`sum(StepByteLens) == len(rawDoc)`) MUST NOT exceed `evalvm.MaxDocBytes`
+  (`65536` bytes, §9; single source of truth enforced by `ExamOracleParams.Validate()`),
+  preventing integer wraparound or unbounded batch allocation panics.
 - Required VM API addition: `EvaluateDocuments(brain, docs, limits)`. It returns
   per-batch totals and byte counts, per-document totals, and a `TraceRoot` over
   the document trace roots in exam order. To prevent byte-attribution fraud

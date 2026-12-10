@@ -65,7 +65,10 @@ func SampleIndices(challengeSeed ncrypto.Hash, numChunks, k int) []int {
 // ProveChunk builds a 4 KiB chunk availability proof on demand from the stored
 // tensor covering globalChunkIdx (chunks are never stored separately).
 func (s *CASStore) ProveChunk(m *BrainManifest, globalChunkIdx int) (*ChunkAvailabilityProof, error) {
-	if err := m.Validate(); err != nil {
+	if m == nil {
+		return nil, ErrManifestMismatch
+	}
+	if err := m.Validate(m.WeightRoot); err != nil {
 		return nil, err
 	}
 	tensorIdx, localChunkIdx, ok := m.LocateDataChunk(globalChunkIdx)
@@ -108,22 +111,24 @@ func (s *CASStore) ProveChunk(m *BrainManifest, globalChunkIdx int) (*ChunkAvail
 	}, nil
 }
 
-// VerifyChunkProof independently verifies a 4 KiB ChunkAvailabilityProof
-// against manifest m for the exact requested expectedGlobalChunkIndex (P1 #8):
-//  1. p.GlobalChunkIndex MUST equal expectedGlobalChunkIndex.
-//  2. m.LocateDataChunk(expectedGlobalChunkIndex) MUST map to the exact
+// VerifyChunkProofAgainstRoot independently verifies a 4 KiB
+// ChunkAvailabilityProof against manifest m anchored to an external committed
+// expectedWeightRoot for the exact requested expectedGlobalChunkIndex (P1 #8,
+// Round-9 P2 #8):
+//  1. m.Validate(expectedWeightRoot) MUST pass across ALL tensors and match expectedWeightRoot.
+//  2. p.GlobalChunkIndex MUST equal expectedGlobalChunkIndex.
+//  3. m.LocateDataChunk(expectedGlobalChunkIndex) MUST map to the exact
 //     (p.Tensor.Index, p.Chunk.ChunkIndex) coordinates committed in m.TensorMeta.
-//  3. Both chunk and tensor Merkle proofs MUST bind those exact indices and
-//     open cleanly against m.WeightRoot via evalvm.VerifyChunkOpening.
-func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAvailabilityProof) bool {
+//  4. Both chunk and tensor Merkle proofs MUST bind those exact indices and
+//     open cleanly against expectedWeightRoot via evalvm.VerifyChunkOpening.
+func VerifyChunkProofAgainstRoot(expectedWeightRoot ncrypto.Hash, m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAvailabilityProof) bool {
 	if m == nil || p == nil || expectedGlobalChunkIndex < 0 {
 		return false
 	}
-	// Round-7 P2 #15 & Round-8 P2 #11: verify full manifest integrity across ALL
-	// tensors (binding every TensorMeta[i] + TensorChunkRoots[i] to ChunkHashes[i],
-	// WeightRoot == Merkle(ChunkHashes), and ChunkMerkleRoot == WeightRoot) so
-	// unsampled tensors cannot be shrunk to reduce the DAS sampling space.
-	if err := m.Validate(); err != nil {
+	// Round-7 P2 #15, Round-8 P2 #11, Round-9 P2 #8: verify full manifest
+	// integrity across ALL tensors anchored to expectedWeightRoot so neither
+	// unsampled tensors nor the entire manifest root can be forged.
+	if err := m.Validate(expectedWeightRoot); err != nil {
 		return false
 	}
 	if p.GlobalChunkIndex != expectedGlobalChunkIndex {
@@ -145,25 +150,36 @@ func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAv
 	if p.TensorProof == nil || p.TensorProof.Index != int(wantTensorIdx) {
 		return false
 	}
-	if err := evalvm.VerifyChunkOpening(m.WeightRoot, uint32(len(m.ChunkHashes)), p.Tensor, p.Chunk, p.TensorProof); err != nil {
+	if err := evalvm.VerifyChunkOpening(expectedWeightRoot, uint32(len(m.ChunkHashes)), p.Tensor, p.Chunk, p.TensorProof); err != nil {
 		return false
 	}
 	// Also enforce RFC 6962 verifier-committed tensor leaf count (len(m.ChunkHashes))
-	// against m.WeightRoot so prover-supplied LeafCount is never trusted (Round-5 P1 #7).
-	return ncrypto.VerifyMerkleProofAt(m.WeightRoot, m.ChunkHashes[wantTensorIdx], int(wantTensorIdx), len(m.ChunkHashes), p.TensorProof)
+	// against expectedWeightRoot so prover-supplied LeafCount is never trusted (Round-5 P1 #7).
+	return ncrypto.VerifyMerkleProofAt(expectedWeightRoot, m.ChunkHashes[wantTensorIdx], int(wantTensorIdx), len(m.ChunkHashes), p.TensorProof)
 }
 
-// RunDASAudit executes a randomized Data Availability Sampling audit of k
-// 4 KiB chunks against store. Any missing or tampered chunk fails immediately
-// with ErrDataWithholding.
+// VerifyChunkProof verifies a ChunkAvailabilityProof against m using m.WeightRoot.
+// Consensus and Phase C verifiers MUST call VerifyChunkProofAgainstRoot with the
+// on-chain committed WeightRoot anchor instead of trusting a prover-supplied root.
+func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAvailabilityProof) bool {
+	if m == nil {
+		return false
+	}
+	return VerifyChunkProofAgainstRoot(m.WeightRoot, m, expectedGlobalChunkIndex, p)
+}
+
+// RunDASAuditAgainstRoot executes a randomized Data Availability Sampling audit
+// of k 4 KiB chunks against store anchored to an external committed
+// expectedWeightRoot. Any root mismatch, missing chunk, or tampered proof fails
+// immediately with ErrDataWithholding.
 //
 // STUB NOTICE (v0.9 / DASModeLocalSelfCheck): when called on the same local
 // CASStore that TxReveal just populated from an inline Brain, this audit is a
 // local self-check tautology (unreachable slash path in live v0.9 consensus;
 // only reachable in unit tests that delete chunks directly). True network DAS
 // over P2P chunked reveal lands in Phase C (SPEC-006).
-func RunDASAudit(store *CASStore, m *BrainManifest, challengeSeed ncrypto.Hash, samples int) error {
-	if err := m.Validate(); err != nil {
+func RunDASAuditAgainstRoot(store *CASStore, expectedWeightRoot ncrypto.Hash, m *BrainManifest, challengeSeed ncrypto.Hash, samples int) error {
+	if err := m.Validate(expectedWeightRoot); err != nil {
 		return fmt.Errorf("%w: %v", ErrDataWithholding, err)
 	}
 	totalChunks := m.TotalDataChunks()
@@ -176,9 +192,19 @@ func RunDASAudit(store *CASStore, m *BrainManifest, challengeSeed ncrypto.Hash, 
 		if err != nil {
 			return err
 		}
-		if !VerifyChunkProof(m, globalIdx, cp) {
+		if !VerifyChunkProofAgainstRoot(expectedWeightRoot, m, globalIdx, cp) {
 			return fmt.Errorf("%w: invalid 4 KiB chunk merkle proof for global chunk %d", ErrDataWithholding, globalIdx)
 		}
 	}
 	return nil
+}
+
+// RunDASAudit executes RunDASAuditAgainstRoot anchored to m.WeightRoot.
+// Consensus callers should prefer RunDASAuditAgainstRoot with the externally
+// committed WeightRoot.
+func RunDASAudit(store *CASStore, m *BrainManifest, challengeSeed ncrypto.Hash, samples int) error {
+	if m == nil {
+		return fmt.Errorf("%w: %v", ErrDataWithholding, ErrManifestMismatch)
+	}
+	return RunDASAuditAgainstRoot(store, m.WeightRoot, m, challengeSeed, samples)
 }

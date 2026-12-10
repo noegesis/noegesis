@@ -51,7 +51,10 @@ func TestR8_P2_11_CrossBatchMultibyteTokenNeverProducesZeroByteBatch(t *testing.
 	if len(resA.Batches) != 1 || resA.Batches[0].ByteCount != 4097 || resA.Batches[0].BatchIndex != 0 {
 		t.Fatalf("Case A expected 1 non-empty batch with 4097 bytes, got %+v", resA.Batches)
 	}
-	rawTotalsA, rawCountsA := aggregateRawByteBatches(make([]int64, len(lensA)), lensA, 4096)
+	rawTotalsA, rawCountsA, err := aggregateRawByteBatches(make([]int64, len(lensA)), lensA, 4096)
+	if err != nil {
+		t.Fatalf("Case A aggregateRawByteBatches: %v", err)
+	}
 	if len(rawCountsA) != 1 || rawCountsA[0] != 4097 || len(rawTotalsA) != 1 {
 		t.Fatalf("Case A aggregateRawByteBatches parity failed: counts=%v", rawCountsA)
 	}
@@ -130,14 +133,20 @@ func TestR8_P2_11_StepByteLensOverflowAndMaxDocBytesRejectWithoutPanic(t *testin
 			if _, err := EvaluateDocuments(brain, []ExamDocument{doc}, limits); !errors.Is(err, ErrInvalidExam) {
 				t.Fatalf("%s: expected ErrInvalidExam, got %v", tc.name, err)
 			}
-			// Direct aggregateRawByteBatches must also never panic on overflowing inputs.
-			totals, counts := aggregateRawByteBatches(make([]int64, len(tc.lens)), tc.lens, 4096)
+			// Direct aggregateRawByteBatches must also return ErrInvalidExam on
+			// overflowing inputs (never silently return empty slice + nil error).
+			totals, counts, aggErr := aggregateRawByteBatches(make([]int64, len(tc.lens)), tc.lens, 4096)
 			if tc.name == "uint64_wraparound" || tc.name == "int_overflow_numBatches" {
-				if totals != nil || counts != nil {
-					t.Fatalf("%s: aggregateRawByteBatches should reject overflow, got %v %v", tc.name, totals, counts)
+				if !errors.Is(aggErr, ErrInvalidExam) || totals != nil || counts != nil {
+					t.Fatalf("%s: aggregateRawByteBatches must fail with ErrInvalidExam, got err=%v totals=%v counts=%v", tc.name, aggErr, totals, counts)
 				}
 			}
 		})
+	}
+
+	// Oversized aggregateRawByteBatches (> MaxRawExamBytes) MUST return ErrInvalidExam, not empty slice + nil!
+	if totals, counts, err := aggregateRawByteBatches([]int64{0, 0}, []uint64{MaxRawExamBytes, 1}, 4096); !errors.Is(err, ErrInvalidExam) || totals != nil || counts != nil {
+		t.Fatalf("aggregateRawByteBatches > MaxRawExamBytes must return ErrInvalidExam, got err=%v totals=%v counts=%v", err, totals, counts)
 	}
 
 	// Exact MaxDocBytes boundary MUST succeed cleanly.
@@ -155,12 +164,28 @@ func TestR8_P2_11_StepByteLensOverflowAndMaxDocBytesRejectWithoutPanic(t *testin
 		t.Fatalf("expected TotalScoredBytes=%d, got %d", MaxDocBytes, res.TotalScoredBytes)
 	}
 
-	// BuildTokenizedExamDocument enforces MaxDocBytes for native mode (len-1 <= MaxDocBytes).
-	if _, err := BuildTokenizedExamDocument(ncrypto.Hash{}, make([]byte, MaxDocBytes+2), nil, 4096); !errors.Is(err, ErrInvalidExam) {
-		t.Fatalf("BuildTokenizedExamDocument native > MaxDocBytes must fail with ErrInvalidExam, got %v", err)
+	// Round-9 P2 #8: native mode raw document length cap is aligned strictly to
+	// MaxDocBytes (65536 bytes; 65537 bytes MUST be rejected in both
+	// BuildTokenizedExamDocument and validateExamDocument).
+	if _, err := BuildTokenizedExamDocument(ncrypto.Hash{}, make([]byte, MaxDocBytes+1), nil, 4096); !errors.Is(err, ErrInvalidExam) {
+		t.Fatalf("BuildTokenizedExamDocument native len=MaxDocBytes+1 (65537) must fail with ErrInvalidExam, got %v", err)
 	}
-	if _, err := BuildTokenizedExamDocument(ncrypto.Hash{}, make([]byte, MaxDocBytes+1), nil, 4096); err != nil {
-		t.Fatalf("BuildTokenizedExamDocument native with len=MaxDocBytes+1 (scored bytes == MaxDocBytes) should pass, got %v", err)
+	if _, err := BuildTokenizedExamDocument(ncrypto.Hash{}, make([]byte, MaxDocBytes), nil, 4096); err != nil {
+		t.Fatalf("BuildTokenizedExamDocument native len=MaxDocBytes (65536) should pass, got %v", err)
+	}
+	if _, _, _, err := validateExamDocument(ExamDocument{
+		ContentHash: ncrypto.DomainHash("test/r9-native-cap", []byte("over")),
+		Tokens:      make([]uint32, MaxDocBytes+1),
+		BatchBytes:  4096,
+	}, 256); !errors.Is(err, ErrInvalidExam) {
+		t.Fatalf("validateExamDocument native len(Tokens)=MaxDocBytes+1 (65537) must fail with ErrInvalidExam, got %v", err)
+	}
+	if _, _, _, err := validateExamDocument(ExamDocument{
+		ContentHash: ncrypto.DomainHash("test/r9-native-cap", []byte("exact")),
+		Tokens:      make([]uint32, MaxDocBytes),
+		BatchBytes:  4096,
+	}, 256); err != nil {
+		t.Fatalf("validateExamDocument native len(Tokens)=MaxDocBytes (65536) should pass, got %v", err)
 	}
 }
 

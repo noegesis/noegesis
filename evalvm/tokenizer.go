@@ -349,7 +349,10 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 		if err != nil {
 			return nil, err
 		}
-		batchTotals, batchCounts := aggregateRawByteBatches(res.StepLosses, nil, DefaultBatchBytes)
+		batchTotals, batchCounts, err := aggregateRawByteBatches(res.StepLosses, nil, DefaultBatchBytes)
+		if err != nil {
+			return nil, err
+		}
 		return &ByteEvalResult{
 			Eval:                 res,
 			RawBytes:             len(rawExam),
@@ -396,7 +399,10 @@ func EvaluateRawBytes(brain *Brain, tok *ByteTokenizer, rawExam []byte, limits T
 	for i, tokID := range encoded {
 		stepLens[i] = uint64(len(tok.Vocab[tokID]))
 	}
-	batchTotals, batchCounts := aggregateRawByteBatches(res.StepLosses, stepLens, DefaultBatchBytes)
+	batchTotals, batchCounts, err := aggregateRawByteBatches(res.StepLosses, stepLens, DefaultBatchBytes)
+	if err != nil {
+		return nil, err
+	}
 
 	return &ByteEvalResult{
 		Eval:                 res,

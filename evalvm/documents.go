@@ -100,29 +100,35 @@ func HashStepByteLens(steps uint64, stepByteLens []uint64) ncrypto.Hash {
 // e.g. when a multi-byte token straddles a BatchBytes boundary) is omitted so
 // every returned batch strictly satisfies ByteCount > 0 (preventing SPEC-004
 // §6.2 divide-by-zero; Round-8 P2 #11). Shared by EvaluateRawBytes & EvaluateDocuments.
-func aggregateRawByteBatches(stepLosses []int64, stepByteLens []uint64, batchBytes int) (totals []int64, byteCounts []uint64) {
-	if batchBytes <= 0 || len(stepLosses) == 0 {
-		return nil, nil
+func aggregateRawByteBatches(stepLosses []int64, stepByteLens []uint64, batchBytes int) (totals []int64, byteCounts []uint64, err error) {
+	if batchBytes <= 0 {
+		return nil, nil, fmt.Errorf("%w: batchBytes must be > 0, got %d", ErrInvalidExam, batchBytes)
+	}
+	if len(stepLosses) == 0 {
+		return nil, nil, fmt.Errorf("%w: empty stepLosses", ErrInvalidExam)
 	}
 	var totalRawBytes uint64
 	if stepByteLens != nil {
 		if len(stepByteLens) != len(stepLosses) {
-			return nil, nil
+			return nil, nil, fmt.Errorf("%w: stepByteLens len %d != stepLosses len %d", ErrInvalidExam, len(stepByteLens), len(stepLosses))
 		}
-		for _, w := range stepByteLens {
-			if w == 0 || w > MaxRawExamBytes || totalRawBytes > MaxRawExamBytes-w {
-				return nil, nil
+		for i, w := range stepByteLens {
+			if w == 0 {
+				return nil, nil, fmt.Errorf("%w: step %d has zero byte length", ErrInvalidExam, i)
+			}
+			if w > MaxRawExamBytes || totalRawBytes > MaxRawExamBytes-w {
+				return nil, nil, fmt.Errorf("%w: raw exam bytes exceed MaxRawExamBytes %d (at step %d, len %d)", ErrInvalidExam, MaxRawExamBytes, i, w)
 			}
 			totalRawBytes += w
 		}
 	} else {
 		if uint64(len(stepLosses)) > MaxRawExamBytes {
-			return nil, nil
+			return nil, nil, fmt.Errorf("%w: raw exam steps %d exceed MaxRawExamBytes %d", ErrInvalidExam, len(stepLosses), MaxRawExamBytes)
 		}
 		totalRawBytes = uint64(len(stepLosses))
 	}
 	if totalRawBytes == 0 {
-		return nil, nil
+		return nil, nil, fmt.Errorf("%w: zero raw bytes", ErrInvalidExam)
 	}
 	batchSizeU := uint64(batchBytes)
 	numBatches := int((totalRawBytes + batchSizeU - 1) / batchSizeU)
@@ -148,7 +154,7 @@ func aggregateRawByteBatches(stepLosses []int64, stepByteLens []uint64, batchByt
 		totals = append(totals, rawTotals[b])
 		byteCounts = append(byteCounts, rawCounts[b])
 	}
-	return totals, byteCounts
+	return totals, byteCounts, nil
 }
 
 // ComputeMultiDocTraceRoot computes the canonical multi-document TraceRoot by
@@ -182,12 +188,13 @@ func BuildTokenizedExamDocument(contentHash ncrypto.Hash, rawDoc []byte, tok *By
 	if len(rawDoc) < 2 {
 		return ExamDocument{}, ErrInvalidExam
 	}
+	// Align BOTH native 256-byte mode and BPE mode to the same MaxDocBytes (65536) raw-byte cap.
+	if uint64(len(rawDoc)) > MaxDocBytes {
+		return ExamDocument{}, fmt.Errorf("%w: doc bytes %d exceeds MaxDocBytes %d", ErrInvalidExam, len(rawDoc), MaxDocBytes)
+	}
 	if tok == nil {
 		// Native 256-byte mode has no BOS token: byte 0 is initial context and
 		// is not predicted (steps = len(rawDoc)-1, SPEC-004 §6.1).
-		if uint64(len(rawDoc)-1) > MaxDocBytes {
-			return ExamDocument{}, fmt.Errorf("%w: native doc scored bytes %d exceeds MaxDocBytes %d", ErrInvalidExam, len(rawDoc)-1, MaxDocBytes)
-		}
 		tokens := make([]uint32, len(rawDoc))
 		for i, b := range rawDoc {
 			tokens[i] = uint32(b)
@@ -197,9 +204,6 @@ func BuildTokenizedExamDocument(contentHash ncrypto.Hash, rawDoc []byte, tok *By
 			Tokens:      tokens,
 			BatchBytes:  batchBytes,
 		}, nil
-	}
-	if uint64(len(rawDoc)) > MaxDocBytes {
-		return ExamDocument{}, fmt.Errorf("%w: doc bytes %d exceeds MaxDocBytes %d", ErrInvalidExam, len(rawDoc), MaxDocBytes)
 	}
 	encoded := tok.EncodeGreedyLongest(rawDoc)
 	if len(encoded) == 0 {
@@ -248,8 +252,10 @@ func validateExamDocument(doc ExamDocument, vocabSize uint32) (steps uint64, tot
 			totalRawBytes += bl
 		}
 	} else {
-		if steps > MaxDocBytes {
-			return 0, 0, 0, fmt.Errorf("%w: doc steps %d exceeds MaxDocBytes %d", ErrInvalidExam, steps, MaxDocBytes)
+		// Native mode (StepByteLens == nil): len(doc.Tokens) is raw document length,
+		// capped identically to BPE mode at MaxDocBytes (65536 raw bytes => <= 65535 steps).
+		if uint64(len(doc.Tokens)) > MaxDocBytes {
+			return 0, 0, 0, fmt.Errorf("%w: native doc bytes %d exceeds MaxDocBytes %d", ErrInvalidExam, len(doc.Tokens), MaxDocBytes)
 		}
 		totalRawBytes = steps
 	}
