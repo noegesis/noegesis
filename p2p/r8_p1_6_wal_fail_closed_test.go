@@ -555,13 +555,13 @@ func TestR8_P1_6_ProposalPersistedToWALBeforeBroadcast(t *testing.T) {
 	if _, err := run2.BuildSignedProposalMsg(0, -1, blkA, nil); err != nil {
 		t.Fatalf("idempotent re-sign of exact same proposal at SignStepPropose failed: %v", err)
 	}
-	if err := run2.bft.signState.CheckAndPersistVote(1, 0, ledger.VoteTypePrevote, blkA.Hash()); err != nil {
+	if _, err := run2.bft.signState.SignAndPersistVote(propKP, run2.Chain.GenesisHash(), 1, 0, ledger.VoteTypePrevote, blkA.Hash()); err != nil {
 		t.Fatalf("advancing from SignStepPropose to VoteTypePrevote at (1,0) failed: %v", err)
 	}
 	if _, err := run2.BuildSignedProposalMsg(0, -1, blkA, nil); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("proposing after already prevoting at (1,0) must fail step regression, got %v", err)
 	}
-	if err := run2.bft.signState.CheckAndPersistProposal(1, 1, blkAConflict.Hash()); err != nil {
+	if _, _, err := run2.bft.signState.SignAndPersistProposal(propKP, run2.Chain.GenesisHash(), 1, -1, blkAConflict); err != nil {
 		t.Fatalf("proposing at higher round (1,1) must succeed, got %v", err)
 	}
 
@@ -984,5 +984,75 @@ func TestR9_P1_4_SameHRRestartReEmitsOriginalSignatureWhenOnlyTimestampDiffers(t
 	}
 	if _, err := store3.SignAndPersistVote(propKP, genHash, 1, 0, ledger.VoteTypePrevote, blkT2.Hash()); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("conflicting prevote hash after restart MUST fail with ErrDoubleSignPrevented, got %v", err)
+	}
+}
+
+// TestR10_P0_3_SignStateStorePermanentLockoutAndProposalQCRefusal verifies
+// Round-10 P0 #3: once SignStateStore hits a disk/fsync failure it permanently
+// latches fatalErr and refuses all subsequent signing even if disk recovers,
+// and processProposalMsg rejects proposals carrying a non-nil QC at entry.
+func TestR10_P0_3_SignStateStorePermanentLockoutAndProposalQCRefusal(t *testing.T) {
+	dir := t.TempDir()
+	kps, vs, chain := buildR8WALTestChain(t)
+	genHash := chain.GenesisHash()
+	propKP := auditR10BProposerKP(t, kps, vs, chain)
+
+	// 1. Direct SignStateStore permanent lockout after transient EIO.
+	walPath := filepath.Join(dir, "lockout_pv.json")
+	st, err := InitSignStateStore(walPath, genHash, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk, err := chain.BuildCandidateBlock(propKP, 1_800_000_001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.dirSyncer = failingWALDirSyncer{err: errors.New("transient EIO")}
+	if _, _, err := st.SignAndPersistProposal(propKP, genHash, 0, -1, blk); !errors.Is(err, ErrFatalWALPersist) {
+		t.Fatalf("expected ErrFatalWALPersist on EIO, got %v", err)
+	}
+	// Disk recovers: SignStateStore MUST remain permanently locked out.
+	st.dirSyncer = nil
+	if _, _, err := st.SignAndPersistProposal(propKP, genHash, 0, -1, blk); !errors.Is(err, ErrFatalWALPersist) {
+		t.Fatalf("SignAndPersistProposal must stay locked out after fatal persist, got %v", err)
+	}
+	if _, err := st.SignAndPersistVote(propKP, genHash, 1, 0, ledger.VoteTypePrevote, blk.Hash()); !errors.Is(err, ErrFatalWALPersist) {
+		t.Fatalf("SignAndPersistVote must stay locked out after fatal persist, got %v", err)
+	}
+	if st.FatalError() == nil {
+		t.Fatal("expected non-nil SignStateStore.FatalError()")
+	}
+
+	// 2. processProposalMsg rejects ProposalMsg whose block carries junk QC at entry.
+	node := NewPeerNode("r10-prop-qc-entry", chain)
+	node.SetValidatorKey(kps[0])
+	if err := node.InitSignStatePath(filepath.Join(dir, "entry_pv.json"), 0); err != nil {
+		t.Fatal(err)
+	}
+	pm, err := node.BuildSignedProposalMsg(0, -1, blk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Relay attaches junk QC to the wire block without invalidating ProposerSig.
+	junkBlk := blk.Clone()
+	junkBlk.QC = &ledger.QuorumCertificate{Height: 1, Round: 0, BlockHash: blk.Hash()}
+	wb, err := toWireBlock(junkBlk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm.Block = wb
+
+	recv := NewPeerNode("r10-prop-qc-recv", chain)
+	recv.SetValidatorKey(kps[1])
+	if err := recv.InitSignStatePath(filepath.Join(dir, "recv_pv.json"), 0); err != nil {
+		t.Fatal(err)
+	}
+	recv.processProposalMsg(nil, pm)
+	recv.bftMu.Lock()
+	_, stored := recv.bft.proposalsByHR[hrKey{Height: 1, Round: 0}]
+	rej := recv.bft.rejectedProposals
+	recv.bftMu.Unlock()
+	if stored || rej == 0 {
+		t.Fatalf("proposal with junk QC must be rejected at processProposalMsg entry: stored=%v rejected=%d", stored, rej)
 	}
 }

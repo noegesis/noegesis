@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/constant"
 	"go/importer"
 	"go/parser"
@@ -1201,6 +1202,15 @@ func inspectPackageDir(
 		name := entry.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
+		}
+		if fileFilter != nil && !fileFilter(name) {
+			matched, merr := build.Default.MatchFile(dir, name)
+			if merr != nil {
+				return 0, 0, nil, nil, fmt.Errorf("match build tags %s: %w", filepath.Join(dir, name), merr)
+			}
+			if !matched {
+				continue
+			}
 		}
 		fullPath := filepath.Join(dir, name)
 		parsed, err := parser.ParseFile(fset, fullPath, nil, parser.ParseComments)

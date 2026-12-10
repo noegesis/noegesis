@@ -256,23 +256,31 @@ All compatibility statements below were **empirically tested** between tag
 ### Fixed
 
 - **Fail-closed BFT WAL validation, persist-before-mutate fatal stop, dir `fsync` error propagation, and same-`(h,r)` restart re-emission**
-  (Round-8 P1 #6 & Round-9 P1 #4, pending architect re-verification):
-  Hardened `p2p/bft_sign_state.go` and `p2p/bft_consensus.go` so WAL load
-  (`OpenSignStateStore` / `SetSignStatePath`) strictly rejects trailing gob
-  bytes in `LockedBlockHex`/`ValidBlockHex`, validates every transaction via
-  `ledger.VerifyTx` (closing single-byte `SenderPubKey` flips), every evidence
-  entry via `ledger.VerifyEquivocationEvidence`, requires `QC == nil` on
-  pre-finality WAL blocks, checks `ProposerPubKey`/`ProposerSig`, `TxCount`/
-  `TxRoot`, `EvidenceHash`, size caps, `ExamPayload`/`ExamRoot` + schedule
-  bounds, and cryptographically verifies `ValidPOLPrevotes` before startup;
-  propagated parent-directory `fsync` errors out of `atomicWriteSyncJSON`;
-  moved `PersistLockAndValid` strictly BEFORE in-memory lock/valid mutation in
-  `advanceBFTStateLocked` and stopped discarding WAL persistence errors across
-  all BFT handlers (triggering `ErrFatalWALPersist` fatal stop on disk/fsync
-  failure per CometBFT); and persisted `LastSignBytes`/`LastSignature`/
-  `LastProposalBlockHex` so a crash-restarted proposer at the exact same
-  `(height, round)` re-emits its original block and signature when only
-  `TimestampUnix` changed (`p2p/r8_p1_6_wal_fail_closed_test.go`).
+  (Round-8 P1 #6, Round-9 P1 #4 & Round-10 P0 #3, pending architect re-verification):
+  Hardened `ledger/chain.go`, `p2p/bft_sign_state.go`, `p2p/wal_dirsync_*.go`,
+  and `p2p/bft_consensus.go` so:
+  - Proposal entry (`processProposalMsg`, `BuildSignedProposalMsg`, and
+    `ledger.Chain.VerifyCandidateBlock`) rejects non-nil `blk.QC` before voting
+    or WAL persistence (closing junk-QC liveness stalls).
+  - WAL load (`OpenSignStateStore` / `SetSignStatePath`) strictly rejects
+    trailing gob bytes in `LockedBlockHex`/`ValidBlockHex`, validates every tx
+    via `ledger.VerifyTx`, every evidence entry via `VerifyEquivocationEvidence`,
+    requires `QC == nil`, checks proposer sig, `TxCount`/`TxRoot`,
+    `EvidenceHash`, size caps, `ExamPayload`/`ExamRoot` + schedule bounds, and
+    cryptographically verifies `ValidPOLPrevotes`.
+  - Parent-directory `fsync` uses explicit build-tag files
+    (`wal_dirsync_nonwin.go` / `wal_dirsync_win.go`), failing closed on Unix and
+    ignoring only Windows directory-handle permission/invalid-handle errors.
+  - `SignStateStore` permanently latches `fatalErr` on any WAL persistence
+    failure and refuses all subsequent signing calls; `PeerNode` gates all
+    signing/gossip/timeout/propose handlers on `FatalError()`/`halted` and
+    treats both `ErrFatalWALPersist` and `ErrSignStateCorrupt` from
+    `PersistLockAndValid` as fatal consensus stops.
+  - Same-`(h,r)` FilePV re-emission strictly compares persisted `LastSignBytes`
+    (refusing differing `validRound` with `ErrDoubleSignPrevented`; legacy
+    re-sign fallback applies only when no signature was persisted); removed
+    unused `CheckAndPersistProposal` / `CheckAndPersistVote`; incorporated
+    verbatim `p2p/audit_r10B_wal_test.go` (3/3 pass).
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and

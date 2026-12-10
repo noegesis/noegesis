@@ -36,7 +36,8 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	if _, err := InitSignStateStore(walPath, genesisA, 0); !errors.Is(err, ErrSignStateAlreadyExists) {
 		t.Fatalf("expected ErrSignStateAlreadyExists on duplicate init, got %v", err)
 	}
-	if err := st1.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); err != nil {
+	kp := p2pKey(t, "wal-voter-kp")
+	if _, err := st1.SignAndPersistVote(kp, genesisA, 5, 0, ledger.VoteTypeCommit, hashA); err != nil {
 		t.Fatalf("initial persist failed: %v", err)
 	}
 
@@ -47,30 +48,30 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	}
 
 	// 1. Conflicting block hash at same (H=5, R=0, Commit) MUST be refused.
-	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashB); !errors.Is(err, ErrDoubleSignPrevented) {
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 5, 0, ledger.VoteTypeCommit, hashB); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("expected ErrDoubleSignPrevented for conflicting hash after restart, got %v", err)
 	}
 	// 2. Regressing height or step MUST be refused.
-	if err := st2.CheckAndPersistVote(4, 0, ledger.VoteTypeCommit, hashC); !errors.Is(err, ErrDoubleSignPrevented) {
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 4, 0, ledger.VoteTypeCommit, hashC); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("expected ErrDoubleSignPrevented for regressing height, got %v", err)
 	}
-	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypePrevote, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 5, 0, ledger.VoteTypePrevote, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("expected ErrDoubleSignPrevented for regressing step, got %v", err)
 	}
 	// 3. Re-signing the exact same (H=5, R=0, Commit, hashA) is idempotent.
-	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); err != nil {
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 5, 0, ledger.VoteTypeCommit, hashA); err != nil {
 		t.Fatalf("idempotent re-sign must succeed, got %v", err)
 	}
 	// 4. Wire v8 (Tendermint with POL): advancing to a HIGHER round (round=1) at the
 	// same height IS allowed (for POL unlock / nil progression), while regressing back
 	// to round 0 or equivocating in the same (H=5, R=1, Commit) MUST be refused!
-	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashB); err != nil {
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 5, 1, ledger.VoteTypeCommit, hashB); err != nil {
 		t.Fatalf("Tendermint v8 WAL must allow higher round vote at same height, got %v", err)
 	}
-	if err := st2.CheckAndPersistVote(5, 1, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 5, 1, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("Tendermint v8 WAL must refuse conflicting hash at same (H=5, R=1, Commit), got %v", err)
 	}
-	if err := st2.CheckAndPersistVote(5, 0, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
+	if _, err := st2.SignAndPersistVote(kp, genesisA, 5, 0, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("Tendermint v8 WAL must refuse round regression, got %v", err)
 	}
 	// PersistLock requires a valid signed block body (Round-8 P1 #6), survives
@@ -112,7 +113,7 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 		t.Fatalf("persisted Tendermint lock not restored after restart: %+v", got)
 	}
 	// 5. Advancing height succeeds and clears the previous height's lock.
-	if err := stLockReload.CheckAndPersistVote(6, 0, ledger.VoteTypeCommit, hashC); err != nil {
+	if _, err := stLockReload.SignAndPersistVote(kp, genesisA, 6, 0, ledger.VoteTypeCommit, hashC); err != nil {
 		t.Fatalf("advancing height must succeed, got %v", err)
 	}
 	if got := stLockReload.State(); got.LockedRound != -1 {
@@ -129,10 +130,10 @@ func TestA8SignStateStoreCrashRestartRefusesConflictingVote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InitSignStateStore(skip=10): %v", err)
 	}
-	if err := stSkip.CheckAndPersistVote(10, 0, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
+	if _, err := stSkip.SignAndPersistVote(kp, genesisA, 10, 0, ledger.VoteTypeCommit, hashA); !errors.Is(err, ErrDoubleSignPrevented) {
 		t.Fatalf("skipped height 10 must be refused after init, got %v", err)
 	}
-	if err := stSkip.CheckAndPersistVote(11, 0, ledger.VoteTypeCommit, hashC); err != nil {
+	if _, err := stSkip.SignAndPersistVote(kp, genesisA, 11, 0, ledger.VoteTypeCommit, hashC); err != nil {
 		t.Fatalf("height 11 after skipped height 10 must succeed, got %v", err)
 	}
 }
