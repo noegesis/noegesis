@@ -146,6 +146,217 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             sdk.resolve_train_files("/nonexistent/noegesis_missing_corpus.txt")
 
+    def test_content_license_enforcement_unknown_blocked_on_testnet_mainnet(self):
+        with tempfile.TemporaryDirectory() as td:
+            brain_path = os.path.join(td, "hf_demo.noe")
+            with open(brain_path, "wb") as f:
+                f.write(b"NOEBRAIN")
+            # Sidecar with license=unknown (exact output produced by hf_to_noe.py --demo-export)
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "Demo", "license": "unknown"}, f)
+
+            for net in ("testnet", "mainnet", ""):
+                with self.assertRaises(ValueError) as ctx:
+                    sdk.enforce_submission_license(
+                        {"network": net},
+                        brain_path=brain_path,
+                    )
+                msg = str(ctx.exception)
+                self.assertIn("unknown", msg)
+                self.assertIn("docs/CONTENT-LICENSE.md", msg)
+                self.assertIn("--i-have-redistribution-rights", msg)
+
+            # Restricted / non-commercial licenses MUST also be blocked on testnet/mainnet
+            for restricted in ("llama3.1", "CC-BY-NC-4.0", "qwen-research"):
+                with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                    json.dump({"brain_name": "Restricted", "license": restricted}, f)
+                with self.assertRaises(ValueError) as ctx:
+                    sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
+                self.assertIn(restricted, str(ctx.exception))
+                self.assertIn("docs/CONTENT-LICENSE.md", str(ctx.exception))
+
+            # Missing sidecar on testnet MUST fail closed as unknown
+            os.unlink(brain_path + ".meta.json")
+            with self.assertRaises(ValueError) as ctx:
+                sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
+            self.assertIn("unknown", str(ctx.exception))
+
+    def test_content_license_enforcement_apache_2_allowed_on_testnet_mainnet(self):
+        with tempfile.TemporaryDirectory() as td:
+            brain_path = os.path.join(td, "qwen_open.noe")
+            with open(brain_path, "wb") as f:
+                f.write(b"NOEBRAIN")
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "QwenOpen", "license": "apache-2.0"}, f)
+
+            for net in ("testnet", "mainnet"):
+                buf = []
+                class _Cap:
+                    def write(self, s): buf.append(s)
+                    def flush(self): pass
+                res = sdk.enforce_submission_license(
+                    {"network": net},
+                    brain_path=brain_path,
+                    stream=_Cap(),
+                )
+                self.assertEqual(res["license"], "Apache-2.0")
+                self.assertTrue(res["permitted"])
+                self.assertEqual(res["warning"], "")
+                self.assertEqual("".join(buf), "")
+
+            # CC-BY-SA-4.0 is allowed and emits a ShareAlike preservation info note
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "ShareAlikeBrain", "license": "CC-BY-SA-4.0"}, f)
+            sa_buf = []
+            class _CapSA:
+                def write(self, s): sa_buf.append(s)
+                def flush(self): pass
+            sa_res = sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path, stream=_CapSA())
+            self.assertEqual(sa_res["license"], "CC-BY-SA-4.0")
+            self.assertTrue(sa_res["permitted"])
+            self.assertIn("ShareAlike", "".join(sa_buf))
+
+    def test_content_license_enforcement_devnet_warns_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            brain_path = os.path.join(td, "dev_demo.noe")
+            with open(brain_path, "wb") as f:
+                f.write(b"NOEBRAIN")
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "DevDemo", "license": "unknown"}, f)
+
+            warn_buf = []
+            class _CapWarn:
+                def write(self, s): warn_buf.append(s)
+                def flush(self): pass
+
+            res = sdk.enforce_submission_license(
+                {"network": "devnet"},
+                brain_path=brain_path,
+                stream=_CapWarn(),
+            )
+            self.assertEqual(res["license"], "unknown")
+            self.assertFalse(res["permitted"])
+            self.assertEqual(res["network"], "devnet")
+            captured = "".join(warn_buf)
+            self.assertIn("[WARNING]", captured)
+            self.assertIn("devnet only", captured)
+            self.assertIn("docs/CONTENT-LICENSE.md", captured)
+
+    def test_content_license_i_have_redistribution_rights_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            brain_path = os.path.join(td, "custom.noe")
+            with open(brain_path, "wb") as f:
+                f.write(b"NOEBRAIN")
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"brain_name": "Custom", "license": "unknown"}, f)
+
+            # Attesting 'unknown' MUST still be rejected
+            with self.assertRaises(ValueError):
+                sdk.enforce_submission_license(
+                    {"network": "testnet"},
+                    brain_path=brain_path,
+                    attested_license="unknown",
+                )
+
+            # Attesting a §2.1 SPDX ID overrides an unknown sidecar cleanly on testnet
+            res = sdk.enforce_submission_license(
+                {"network": "testnet"},
+                brain_path=brain_path,
+                attested_license="MIT",
+            )
+            self.assertEqual(res["license"], "MIT")
+            self.assertTrue(res["attested"])
+            self.assertTrue(res["permitted"])
+
+            # Attesting a non-table SPDX ID emits a responsibility warning and proceeds
+            att_buf = []
+            class _CapAtt:
+                def write(self, s): att_buf.append(s)
+                def flush(self): pass
+            res2 = sdk.enforce_submission_license(
+                {"network": "testnet"},
+                brain_path=brain_path,
+                attested_license="MPL-2.0",
+                stream=_CapAtt(),
+            )
+            self.assertEqual(res2["license"], "MPL-2.0")
+            self.assertTrue(res2["attested"])
+            self.assertIn("[WARNING]", "".join(att_buf))
+            self.assertIn("sole legal responsibility", "".join(att_buf))
+
+    def test_preflight_and_cli_scripts_wire_license_gate_and_help(self):
+        # preflight_miner_checks blocks before get_balance/training on testnet when license is unknown
+        with tempfile.TemporaryDirectory() as td:
+            corpus = os.path.join(td, "corpus.txt")
+            with open(corpus, "w", encoding="utf-8") as f:
+                f.write("sample training corpus")
+            with mock.patch.object(sdk, "get_balance", return_value=500.0) as m_bal:
+                with self.assertRaises(ValueError) as ctx:
+                    sdk.preflight_miner_checks(
+                        "http://127.0.0.1:8090",
+                        {"network": "testnet", "height": 1, "h_commit": 10},
+                        {"address": "noe1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq52x3p7"},
+                        train_files=[corpus],
+                    )
+                self.assertIn("docs/CONTENT-LICENSE.md", str(ctx.exception))
+                m_bal.assert_not_called()
+
+                # Providing --license Apache-2.0 passes preflight on testnet
+                pf = sdk.preflight_miner_checks(
+                    "http://127.0.0.1:8090",
+                    {"network": "testnet", "height": 1, "h_commit": 10},
+                    {"address": "noe1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq52x3p7"},
+                    train_files=[corpus],
+                    license_id="Apache-2.0",
+                )
+                self.assertEqual(pf["license"], "Apache-2.0")
+                self.assertTrue(pf["license_permitted"])
+
+        # All 3 miner CLIs expose --license, --i-have-redistribution-rights, and docs/CONTENT-LICENSE.md in --help
+        for script in ("noegesis_miner.py", "train_ssm_miner.py", "rsi_agent.py"):
+            proc = subprocess.run(
+                [sys.executable, os.path.join(SDK_DIR, script), "--help"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("--license", proc.stdout, f"{script} missing --license")
+            self.assertIn("--i-have-redistribution-rights", proc.stdout, f"{script} missing --i-have-redistribution-rights")
+            self.assertIn("docs/CONTENT-LICENSE.md", proc.stdout, f"{script} missing docs/CONTENT-LICENSE.md pointer")
+
+        # export_hf_card.py marks ShareAlike explicitly in model card for CC-BY-SA-4.0
+        import export_hf_card as exp_hf
+        card = exp_hf.build_model_card(
+            name="ShareAlikeDemo",
+            tier="Tier 1 — Desktop",
+            network="testnet",
+            network_id="noegesis-testnet-1",
+            genesis_hash="ab" * 32,
+            height=10,
+            epoch=1,
+            generation=1,
+            bpb=4.2,
+            minted_noe=100.0,
+            reveal_tx_id="cd" * 32,
+            commit_tx_id="ef" * 32,
+            finalized_block_hash="12" * 32,
+            exam_hash="34" * 32,
+            has_exam_bin=False,
+            has_qc=True,
+            verification_status="header_hash_verified_qc_unverified",
+            license_id="CC-BY-SA-4.0",
+            license_source="sidecar:model.noe.meta.json",
+            arch_hash="56" * 32,
+            weight_root="78" * 32,
+            file_sha256="9a" * 32,
+            noe_bytes_len=1024,
+            num_tensors=1,
+            total_params=256,
+            verify_command="go run ./cmd/noegesis-eval -brain model.noe -exam-file exam.bin",
+        )
+        self.assertIn("license: CC-BY-SA-4.0", card)
+        self.assertIn("ShareAlike", card)
+
 
 class TestSDKSingleValidatorDevnetE2E(unittest.TestCase):
     @unittest.skipUnless(shutil.which("go") or os.environ.get("NOEGESIS_TEST_NODE_BIN"), "go toolchain required")

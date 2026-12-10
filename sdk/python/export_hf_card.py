@@ -225,7 +225,14 @@ def build_model_card(
         license_notice = (
             "\n> **License Notice**: Upstream license is `unknown` (omitted from YAML frontmatter so "
             "third-party weights are never mislabeled as MIT). Verify upstream redistribution and "
-            "commercial terms before deploying (see `WHITEPAPER.md` FAQ Q5 and Section 10).\n"
+            "commercial terms before deploying (see `docs/CONTENT-LICENSE.md`, `WHITEPAPER.md` FAQ Q5 and Section 10).\n"
+        )
+    elif license_id.lower().startswith("cc-by-sa"):
+        license_notice = (
+            f"\n> **ShareAlike License Notice (`{license_id}`)**: This model carries a Creative Commons "
+            "ShareAlike license. Downstream fine-tunes and derivative `.noe` weights may inherit ShareAlike "
+            "obligations; preserve the `CC-BY-SA` license tag in both `<brain>.noe.meta.json` and downstream "
+            "model cards (see `docs/CONTENT-LICENSE.md §2.1`).\n"
         )
 
     exam_line = (
