@@ -484,10 +484,14 @@ func TestP0_2ValidatorRefusesMissingWALAndEmptyDataDirAndSkipsHeightOnInit(t *te
 	if snap.LastHeight != 3 || !snap.SkippedHeight {
 		t.Fatalf("expected WAL to skip in-progress height 3 (tip+1), got %+v", snap)
 	}
-	if err := st.CheckAndPersistVote(3, 0, ledger.VoteTypeCommit, ncrypto.DomainHash("h3", []byte("a"))); !errors.Is(err, p2p.ErrDoubleSignPrevented) {
+	kp, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("test-skip-val", []byte("v1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SignAndPersistVote(kp, genHash, 3, 0, ledger.VoteTypeCommit, ncrypto.DomainHash("h3", []byte("a"))); !errors.Is(err, p2p.ErrDoubleSignPrevented) {
 		t.Fatalf("expected skipped height 3 to be refused, got %v", err)
 	}
-	if err := st.CheckAndPersistVote(4, 0, ledger.VoteTypeCommit, ncrypto.DomainHash("h4", []byte("b"))); err != nil {
+	if _, err := st.SignAndPersistVote(kp, genHash, 4, 0, ledger.VoteTypeCommit, ncrypto.DomainHash("h4", []byte("b"))); err != nil {
 		t.Fatalf("expected height 4 after skip to succeed, got %v", err)
 	}
 }

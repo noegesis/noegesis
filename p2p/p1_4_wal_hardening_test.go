@@ -69,24 +69,38 @@ func TestP1_4_WALRefusesStartupOnCorruptOrMismatchedBlockBody(t *testing.T) {
 		return p
 	}
 
-	baseValid := ValidatorSignState{
-		GenesisHashHex:  genHash.Hex(),
-		LastHeight:      1,
-		LastRound:       0,
-		LastStep:        ledger.VoteTypeCommit,
-		LastBlockHash:   blkA.Hash().Hex(),
-		LockedHeight:    1,
-		LockedRound:     0,
-		LockedBlockHash: blkA.Hash().Hex(),
-		LockedBlockHex:  hex.EncodeToString(wireA),
-		ValidHeight:     1,
-		ValidRound:      0,
-		ValidBlockHash:  blkA.Hash().Hex(),
-		ValidBlockHex:   "", // single-copy deduplicated
+	var polA []ledger.CommitVote
+	for i := 0; i < 3; i++ {
+		cv, err := ledger.SignPrevote(c.kps[i], genHash, 1, 0, blkA.Hash())
+		if err != nil {
+			t.Fatalf("sign polA[%d]: %v", i, err)
+		}
+		polA = append(polA, cv)
 	}
-	// Sanity: untampered WAL opens cleanly.
+
+	baseValid := ValidatorSignState{
+		GenesisHashHex:   genHash.Hex(),
+		LastHeight:       1,
+		LastRound:        0,
+		LastStep:         ledger.VoteTypeCommit,
+		LastBlockHash:    blkA.Hash().Hex(),
+		LockedHeight:     1,
+		LockedRound:      0,
+		LockedBlockHash:  blkA.Hash().Hex(),
+		LockedBlockHex:   hex.EncodeToString(wireA),
+		ValidHeight:      1,
+		ValidRound:       0,
+		ValidBlockHash:   blkA.Hash().Hex(),
+		ValidBlockHex:    "", // single-copy deduplicated
+		ValidPOLPrevotes: polA,
+	}
+	// Sanity: untampered WAL opens cleanly both statelessly and with validator-set verification.
 	if _, err := OpenSignStateStore(writeState(t, baseValid), genHash); err != nil {
 		t.Fatalf("expected clean WAL to open, got %v", err)
+	}
+	sanityNode := NewPeerNode("wal-sanity", c.nodes[0].Chain)
+	if err := sanityNode.SetSignStatePath(writeState(t, baseValid)); err != nil {
+		t.Fatalf("expected clean WAL to pass SetSignStatePath, got %v", err)
 	}
 
 	cases := []struct {

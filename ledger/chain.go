@@ -1262,7 +1262,11 @@ func (c *Chain) BuildCandidateBlockForRoundWithExamReport(proposer *ncrypto.KeyP
 
 // VerifyCandidateBlock independently validates a proposed BFT block (prior to QC
 // attachment) on an isolated dry-run clone without mutating live chain state.
+// Pre-finality proposals MUST NOT carry a non-nil QuorumCertificate (Round-10 P0 #3).
 func (c *Chain) VerifyCandidateBlock(blk *Block) error {
+	if blk == nil || blk.QC != nil {
+		return ErrInvalidBlock
+	}
 	dry := c.CloneForProposal()
 	return dry.applyBlock(blk, false)
 }
