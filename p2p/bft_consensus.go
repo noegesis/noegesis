@@ -620,9 +620,9 @@ func decodeBlockFromWAL(raw []byte) (*ledger.Block, error) {
 	return fromWireBlock(&wb)
 }
 
-func (p *PeerNode) resetHeightLocked(nextH uint64) {
+func (p *PeerNode) resetHeightLocked(nextH uint64) error {
 	if p.bft.height == nextH {
-		return
+		return nil
 	}
 	p.stopBFTTimersLocked()
 	p.bft.height = nextH
@@ -724,15 +724,21 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 					if raw, err := hex.DecodeString(st.LastBlockHash); err == nil && len(raw) == 32 {
 						var bh ncrypto.Hash
 						copy(bh[:], raw)
-						if cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, bh); err == nil {
-							if p.bft.prevotes[hr] == nil {
-								p.bft.prevotes[hr] = make(map[ncrypto.Address]BFTVoteMsg)
-							}
-							p.bft.prevotes[hr][kp.Address] = BFTVoteMsg{
-								Height: nextH, Round: st.LastRound, VoteType: ledger.VoteTypePrevote, BlockHash: bh, Vote: cv,
-							}
-							p.recordRoundSenderLocked(nextH, st.LastRound, kp.Address)
+						cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, bh)
+						if err != nil {
+							recErr := fmt.Errorf("%w: recover prevote from WAL at h=%d r=%d: %w", ErrSignStateCorrupt, nextH, st.LastRound, err)
+							p.bft.signState.LockOutFatal(recErr)
+							p.bft.halted = true
+							p.stopBFTTimersLocked()
+							return recErr
 						}
+						if p.bft.prevotes[hr] == nil {
+							p.bft.prevotes[hr] = make(map[ncrypto.Address]BFTVoteMsg)
+						}
+						p.bft.prevotes[hr][kp.Address] = BFTVoteMsg{
+							Height: nextH, Round: st.LastRound, VoteType: ledger.VoteTypePrevote, BlockHash: bh, Vote: cv,
+						}
+						p.recordRoundSenderLocked(nextH, st.LastRound, kp.Address)
 					}
 				}
 			case ledger.VoteTypeCommit:
@@ -741,13 +747,19 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 					if raw, err := hex.DecodeString(st.LastPrevoteBlockHash); err == nil && len(raw) == 32 {
 						var pbh ncrypto.Hash
 						copy(pbh[:], raw)
-						if cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, pbh); err == nil {
-							if p.bft.prevotes[hr] == nil {
-								p.bft.prevotes[hr] = make(map[ncrypto.Address]BFTVoteMsg)
-							}
-							p.bft.prevotes[hr][kp.Address] = BFTVoteMsg{
-								Height: nextH, Round: st.LastRound, VoteType: ledger.VoteTypePrevote, BlockHash: pbh, Vote: cv,
-							}
+						cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypePrevote, pbh)
+						if err != nil {
+							recErr := fmt.Errorf("%w: recover prevote (commit step) from WAL at h=%d r=%d: %w", ErrSignStateCorrupt, nextH, st.LastRound, err)
+							p.bft.signState.LockOutFatal(recErr)
+							p.bft.halted = true
+							p.stopBFTTimersLocked()
+							return recErr
+						}
+						if p.bft.prevotes[hr] == nil {
+							p.bft.prevotes[hr] = make(map[ncrypto.Address]BFTVoteMsg)
+						}
+						p.bft.prevotes[hr][kp.Address] = BFTVoteMsg{
+							Height: nextH, Round: st.LastRound, VoteType: ledger.VoteTypePrevote, BlockHash: pbh, Vote: cv,
 						}
 					}
 				}
@@ -755,15 +767,21 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 					if raw, err := hex.DecodeString(st.LastBlockHash); err == nil && len(raw) == 32 {
 						var bh ncrypto.Hash
 						copy(bh[:], raw)
-						if cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypeCommit, bh); err == nil {
-							if p.bft.precommits[hr] == nil {
-								p.bft.precommits[hr] = make(map[ncrypto.Address]BFTVoteMsg)
-							}
-							p.bft.precommits[hr][kp.Address] = BFTVoteMsg{
-								Height: nextH, Round: st.LastRound, VoteType: ledger.VoteTypeCommit, BlockHash: bh, Vote: cv,
-							}
-							p.recordRoundSenderLocked(nextH, st.LastRound, kp.Address)
+						cv, err := p.bft.signState.RecoverVoteFromWAL(kp, genHash, nextH, st.LastRound, ledger.VoteTypeCommit, bh)
+						if err != nil {
+							recErr := fmt.Errorf("%w: recover precommit from WAL at h=%d r=%d: %w", ErrSignStateCorrupt, nextH, st.LastRound, err)
+							p.bft.signState.LockOutFatal(recErr)
+							p.bft.halted = true
+							p.stopBFTTimersLocked()
+							return recErr
 						}
+						if p.bft.precommits[hr] == nil {
+							p.bft.precommits[hr] = make(map[ncrypto.Address]BFTVoteMsg)
+						}
+						p.bft.precommits[hr][kp.Address] = BFTVoteMsg{
+							Height: nextH, Round: st.LastRound, VoteType: ledger.VoteTypeCommit, BlockHash: bh, Vote: cv,
+						}
+						p.recordRoundSenderLocked(nextH, st.LastRound, kp.Address)
 					}
 				}
 			default:
@@ -771,6 +789,7 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 			}
 		}
 	}
+	return nil
 }
 
 func (p *PeerNode) scheduleProposeTimerLocked(height uint64, round uint32) {
@@ -855,11 +874,15 @@ func (p *PeerNode) SetValidatorKey(kp *ncrypto.KeyPair) {
 
 	p.bftMu.Lock()
 	p.bft.validatorKey = kp
+	var recErr error
 	if p.bft.signState != nil {
 		p.bft.height = 0 // re-replay persisted WAL votes with validatorKey now set
-		p.resetHeightLocked(nextH)
+		recErr = p.resetHeightLocked(nextH)
 	}
 	p.bftMu.Unlock()
+	if recErr != nil {
+		p.triggerFatalConsensusStop(recErr)
+	}
 }
 
 // SetSignStatePath strictly loads an existing crash-safe priv_validator_state.json
@@ -898,8 +921,12 @@ func (p *PeerNode) SetSignStatePath(path string) error {
 	p.bftMu.Lock()
 	p.bft.signState = store
 	p.bft.height = 0 // force reload of persisted lock for nextH
-	p.resetHeightLocked(nextH)
+	recErr := p.resetHeightLocked(nextH)
 	p.bftMu.Unlock()
+	if recErr != nil {
+		p.triggerFatalConsensusStop(recErr)
+		return recErr
+	}
 	return nil
 }
 
@@ -923,8 +950,12 @@ func (p *PeerNode) InitSignStatePath(path string, skipThroughHeight uint64) erro
 	p.bftMu.Lock()
 	p.bft.signState = store
 	p.bft.height = 0
-	p.resetHeightLocked(nextH)
+	recErr := p.resetHeightLocked(nextH)
 	p.bftMu.Unlock()
+	if recErr != nil {
+		p.triggerFatalConsensusStop(recErr)
+		return recErr
+	}
 	return nil
 }
 
@@ -1205,7 +1236,11 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 		p.bftMu.Unlock()
 		return
 	}
-	p.resetHeightLocked(nextH)
+	if recErr := p.resetHeightLocked(nextH); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return
+	}
 	outbound, commitBlk, commitQC, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
 	if isFatalWALError(stateErr) {
 		p.bftMu.Unlock()
@@ -1287,7 +1322,11 @@ func (p *PeerNode) EnsureBFTHeight(height uint64) {
 		p.bftMu.Unlock()
 		return
 	}
-	p.resetHeightLocked(height)
+	if recErr := p.resetHeightLocked(height); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return
+	}
 	if p.bft.step == StepPropose {
 		p.scheduleProposeTimerLocked(p.bft.height, p.bft.round)
 	}
@@ -1451,13 +1490,16 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 	}
 	waiters := p.bft.commitWaiters[h]
 	delete(p.bft.commitWaiters, h)
+	var recErr error
 	if p.bft.height <= h {
-		p.resetHeightLocked(nextH)
+		recErr = p.resetHeightLocked(nextH)
 	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
-	if nrsChanged {
+	if recErr != nil {
+		p.triggerFatalConsensusStop(recErr)
+	} else if nrsChanged {
 		p.BroadcastNewRoundStep(nrs)
 	}
 	for _, ch := range waiters {
@@ -1852,7 +1894,11 @@ func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 		p.bftMu.Unlock()
 		return
 	}
-	p.resetHeightLocked(height)
+	if recErr := p.resetHeightLocked(height); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return
+	}
 	if p.bft.height == height && p.bft.round == round && p.bft.step == StepPropose {
 		out, err := p.castVoteLocked(vs, genesisHash, height, round, ledger.VoteTypePrevote, ncrypto.Hash{})
 		if isFatalWALError(err) {
@@ -1909,7 +1955,11 @@ func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 		p.bftMu.Unlock()
 		return
 	}
-	p.resetHeightLocked(height)
+	if recErr := p.resetHeightLocked(height); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return
+	}
 	if p.bft.height == height && p.bft.round == round && p.bft.step == StepPrevote {
 		out, err := p.castVoteLocked(vs, genesisHash, height, round, ledger.VoteTypeCommit, ncrypto.Hash{})
 		if isFatalWALError(err) {
@@ -1966,7 +2016,11 @@ func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
 		p.bftMu.Unlock()
 		return
 	}
-	p.resetHeightLocked(height)
+	if recErr := p.resetHeightLocked(height); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return
+	}
 	if p.bft.height == height && p.bft.round == round && round < ledger.MaxBFTRound {
 		p.enterRoundLocked(height, round+1)
 		more, blk, qc, stateErr := p.advanceBFTStateLocked(vs, genesisHash)
@@ -2116,7 +2170,11 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	var existingPM *ProposalMsg
 
 	p.bftMu.Lock()
-	p.resetHeightLocked(nextH)
+	if recErr := p.resetHeightLocked(nextH); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return nil, recErr
+	}
 	if round > p.bft.round {
 		p.enterRoundLocked(nextH, round)
 	}
@@ -2207,7 +2265,11 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		p.bftMu.Unlock()
 		return nil, err
 	}
-	p.resetHeightLocked(nextH)
+	if recErr := p.resetHeightLocked(nextH); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return nil, recErr
+	}
 	if p.bft.signState != nil {
 		st := p.bft.signState.State()
 		if st.LastHeight > nextH ||
@@ -2384,7 +2446,11 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 			verifiedPOL = pm.POLPrevotes
 		} else {
 			p.bftMu.Lock()
-			p.resetHeightLocked(pm.Height)
+			if recErr := p.resetHeightLocked(pm.Height); recErr != nil {
+				p.bftMu.Unlock()
+				p.triggerFatalConsensusStop(recErr)
+				return 0
+			}
 			hasLocalPOL := p.votePowerForHashLocked(vs, p.bft.prevotes, pm.Height, uint32(pm.ValidRound), blkHash) >= vs.QuorumPower()
 			p.bftMu.Unlock()
 			if !hasLocalPOL {
@@ -2403,7 +2469,11 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		p.bftMu.Unlock()
 		return 0
 	}
-	p.resetHeightLocked(pm.Height)
+	if recErr := p.resetHeightLocked(pm.Height); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return 0
+	}
 	matchesPendingQuorum := p.bft.pendingQuorumQC != nil && p.bft.pendingQuorumHeight == pm.Height && p.bft.pendingQuorumHash == blkHash
 	if prev := p.bft.proposalsByHR[hr]; prev != nil && !matchesPendingQuorum {
 		// Recovery re-send: if exact same proposal arrives again, re-send our vote
@@ -2476,7 +2546,11 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		p.bftMu.Unlock()
 		return 0
 	}
-	p.resetHeightLocked(pm.Height)
+	if recErr := p.resetHeightLocked(pm.Height); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return 0
+	}
 	// Ingest verified POL prevotes into our local prevote log for ValidRound.
 	if len(verifiedPOL) > 0 {
 		polKey := hrKey{Height: pm.Height, Round: uint32(pm.ValidRound)}
@@ -2766,7 +2840,11 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		return false
 	}
 
-	p.resetHeightLocked(vm.Height)
+	if recErr := p.resetHeightLocked(vm.Height); recErr != nil {
+		p.bftMu.Unlock()
+		p.triggerFatalConsensusStop(recErr)
+		return false
+	}
 	var targetMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
 	if vm.VoteType == ledger.VoteTypePrevote {
 		targetMap = p.bft.prevotes
