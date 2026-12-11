@@ -76,29 +76,39 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Incremental HTTP snapshot (`crypto.Trie32`), `MempoolEvent` stream with explicit `MempoolEventReason` (`O(log N)` updates), `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
-  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4 & Round-11 P0 #3, pending architect re-verification):
+- **Incremental HTTP snapshot (`crypto.Trie32`), `MempoolEvent` stream with explicit `MempoolEventReason` (`O(log N)` updates), real execution-point counted iterators + AST gate, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
+  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3 & Round-12 P0 #3, pending architect re-verification):
   Added zero-dependency immutable structurally-shared 16-way compressed radix trie
-  `crypto.Trie32` powering incremental `O(touched × log16 N)` **HTTP `nodeSnapshot`**
-  account state and height-segmented `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`)
-  `txID` snapshots in `node/snapshot.go`; added a lossless `ledger.Chain`
-  `MempoolEvent` stream with explicit `MempoolEventReason` (`Included` / `Evicted` /
-  `Replaced` / `Moved`, preserved across `commitFromClone`) so queued→pending
-  promotions and pending→queued demotions never mislabel still-live transactions
-  as `"evicted"` (`node/audit_r11C_mempool_events_test.go`, 2,500-step randomized
-  dual-node event-stream check passes with 0 mislabels); used `main`'s `O(log N)`
-  indexed min-heaps for pending/queued eviction (`ledger/audit_r11C_evict_heap_test.go`,
-  `P=64/4096/262144` deterministic touched-entry ratio guard); switched scale
-  gates to deterministic work/allocation-byte ratios (`<= 1.5x`, wall-clock ratios
-  logged for diagnostics only, Windows coarse-clock fallback removed) over 100k
-  real `ApplyBlock` historical transactions and 2k→200k accounts; retained an
-  independent full-sum `CheckConservationFull()` walk in `Chain.VerifyChain()`
-  and tests; protected committed (`included`) tx status from ever being
-  overwritten by `rejected`; removed the caller-supplied `maxBlocks` parameter
-  from `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128` is
-  strictly enforced by the library. *Honest complexity boundary*: block
-  production and block validation (`ProduceBlockWithExam` / `ApplyBlock`) remain
-  `O(accounts)` (~0.8 ms at 2k accounts vs ~8–10 ms at 200k accounts) because
+  `crypto.Trie32` (instrumented with real execution-point `Trie32NodeVisitCount`)
+  powering incremental `O(touched × log16 N)` **HTTP `nodeSnapshot`** account
+  state and height-segmented `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`)
+  `txID` snapshots in `node/snapshot.go`; added sanctioned counted iterators in
+  `ledger/work_iterators.go` (`forEachBlock`, `forEachByID`, `forEachStateRootBucket`,
+  `SnapshotWorkCounters`) plus AST gate `TestR12_P0_3_NoDirectRangeOverBlocksMempoolOrAccountTables`
+  forbidding direct `range`/`len` loops over `blocks`, `byID`, or account tables
+  outside those iterators (empirically verified RED on Round-12 audit mutations
+  `m_a.diff`, `m_b.diff`, `m_c.diff` both via AST gate and via counted-iterator
+  runtime ratio gates); added a lossless `ledger.Chain` `MempoolEvent` stream
+  with explicit `MempoolEventReason` (`Included` / `Evicted` / `Replaced` /
+  `Moved`, preserved across `commitFromClone`) and refreshed stale non-`included`
+  `TxStatuses` entries back to `"pending"` on `MempoolEventAdded` re-admission
+  (`node/audit_r12C_readmit_test.go`, `node/audit_r11C_mempool_events_test.go`
+  with follower-applied `incB` passing across seeds `1, 9, 11, 20261210` with 0
+  mislabels); removed the last two wall-clock gates in
+  `TestR10_P0_4_FullMempool4096SubmitAndOnTxDroppedNoFullScan` (wall-clock timings
+  logged for diagnostics only across all scale tests) and gated strictly on real
+  execution-point `WorkCounters` + `TotalAlloc` ratios over `2k → 200k` accounts
+  and real `ApplyBlock` historical transactions (`100,352` txs in non-race;
+  `10,240` txs under `-race` CI unless `NOEGESIS_FULL_100K_SCALE=1`); used
+  `main`'s `O(log N)` indexed min-heaps for pending/queued eviction
+  (`ledger/audit_r11C_evict_heap_test.go`); retained an independent full-sum
+  `CheckConservationFull()` walk in `Chain.VerifyChain()` and tests; protected
+  committed (`included`) tx status from ever being overwritten by `rejected`;
+  removed the caller-supplied `maxBlocks` parameter from
+  `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128` is strictly
+  enforced by the library. *Honest complexity boundary*: block production and
+  block validation (`ProduceBlockWithExam` / `ApplyBlock`) remain `O(accounts)`
+  (~0.8 ms at 2k accounts vs ~8–10 ms at 200k accounts) because
   `BlockHeader.StateRoot` hashes the flat serialized account table; a Merkle
   state trie is deferred to a separate spec after Wire `v11`.
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**

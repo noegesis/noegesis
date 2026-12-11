@@ -1,5 +1,34 @@
 package crypto
 
+import "sync"
+
+// trie32WorkMetrics counts actual Trie32 node visits at the real execution
+// points inside Get, Set, Delete, ForEachSorted, Iter, and Trie32Builder.Set
+// (strictly non-consensus diagnostic telemetry for deterministic complexity
+// gates, Round-12 P0 #3).
+var trie32WorkMetrics struct {
+	mu         sync.Mutex
+	nodeVisits uint64
+}
+
+func addTrie32NodeVisits(n uint64) {
+	if n == 0 {
+		return
+	}
+	trie32WorkMetrics.mu.Lock()
+	trie32WorkMetrics.nodeVisits += n
+	trie32WorkMetrics.mu.Unlock()
+}
+
+// Trie32NodeVisitCount returns the cumulative number of Trie32 nodes visited
+// across all Trie32 operations in this process.
+func Trie32NodeVisitCount() uint64 {
+	trie32WorkMetrics.mu.Lock()
+	n := trie32WorkMetrics.nodeVisits
+	trie32WorkMetrics.mu.Unlock()
+	return n
+}
+
 // Trie32 is an immutable, structurally-shared persistent 16-way compressed
 // radix trie keyed by 32-byte fixed keys (Address or Hash).
 //
@@ -47,9 +76,12 @@ func (t *Trie32[V]) Get(key [32]byte) (V, bool) {
 		var zero V
 		return zero, false
 	}
+	var visits uint64
 	cur := t.root
 	for depth := 0; cur != nil; depth++ {
+		visits++
 		if cur.isLeaf {
+			addTrie32NodeVisits(visits)
 			if cur.key == key {
 				return cur.val, true
 			}
@@ -58,6 +90,7 @@ func (t *Trie32[V]) Get(key [32]byte) (V, bool) {
 		}
 		cur = cur.children[trie32NibbleAt(key, depth)]
 	}
+	addTrie32NodeVisits(visits)
 	var zero V
 	return zero, false
 }
@@ -71,7 +104,9 @@ func (t *Trie32[V]) Set(key [32]byte, val V) *Trie32[V] {
 		oldRoot = t.root
 		oldSize = t.size
 	}
-	newRoot, added := trie32SetNode(oldRoot, 0, key, val)
+	var visits uint64
+	newRoot, added := trie32SetNode(oldRoot, 0, key, val, &visits)
+	addTrie32NodeVisits(visits)
 	newSize := oldSize
 	if added {
 		newSize++
@@ -82,7 +117,8 @@ func (t *Trie32[V]) Set(key [32]byte, val V) *Trie32[V] {
 	}
 }
 
-func trie32SetNode[V any](n *trie32Node[V], depth int, key [32]byte, val V) (*trie32Node[V], bool) {
+func trie32SetNode[V any](n *trie32Node[V], depth int, key [32]byte, val V, visits *uint64) (*trie32Node[V], bool) {
+	*visits++
 	if n == nil {
 		return &trie32Node[V]{isLeaf: true, key: key, val: val}, true
 	}
@@ -99,13 +135,13 @@ func trie32SetNode[V any](n *trie32Node[V], depth int, key [32]byte, val V) (*tr
 			br.childCount = 2
 			return br, true
 		}
-		child, added := trie32SetNode(n, depth+1, key, val)
+		child, added := trie32SetNode(n, depth+1, key, val, visits)
 		br.children[n1] = child
 		br.childCount = 1
 		return br, added
 	}
 	nib := trie32NibbleAt(key, depth)
-	newChild, added := trie32SetNode(n.children[nib], depth+1, key, val)
+	newChild, added := trie32SetNode(n.children[nib], depth+1, key, val, visits)
 	cp := *n
 	if cp.children[nib] == nil {
 		cp.childCount++
@@ -120,7 +156,9 @@ func (t *Trie32[V]) Delete(key [32]byte) *Trie32[V] {
 	if t == nil || t.root == nil {
 		return t
 	}
-	newRoot, deleted := trie32DeleteNode(t.root, 0, key)
+	var visits uint64
+	newRoot, deleted := trie32DeleteNode(t.root, 0, key, &visits)
+	addTrie32NodeVisits(visits)
 	if !deleted {
 		return t
 	}
@@ -133,7 +171,8 @@ func (t *Trie32[V]) Delete(key [32]byte) *Trie32[V] {
 	}
 }
 
-func trie32DeleteNode[V any](n *trie32Node[V], depth int, key [32]byte) (*trie32Node[V], bool) {
+func trie32DeleteNode[V any](n *trie32Node[V], depth int, key [32]byte, visits *uint64) (*trie32Node[V], bool) {
+	*visits++
 	if n == nil {
 		return nil, false
 	}
@@ -148,7 +187,7 @@ func trie32DeleteNode[V any](n *trie32Node[V], depth int, key [32]byte) (*trie32
 	if oldChild == nil {
 		return n, false
 	}
-	newChild, deleted := trie32DeleteNode(oldChild, depth+1, key)
+	newChild, deleted := trie32DeleteNode(oldChild, depth+1, key, visits)
 	if !deleted {
 		return n, false
 	}
@@ -179,19 +218,22 @@ func (t *Trie32[V]) ForEachSorted(fn func(key [32]byte, val V) bool) {
 	if t == nil || t.root == nil {
 		return
 	}
-	trie32Walk(t.root, fn)
+	var visits uint64
+	trie32Walk(t.root, fn, &visits)
+	addTrie32NodeVisits(visits)
 }
 
-func trie32Walk[V any](n *trie32Node[V], fn func(key [32]byte, val V) bool) bool {
+func trie32Walk[V any](n *trie32Node[V], fn func(key [32]byte, val V) bool, visits *uint64) bool {
 	if n == nil {
 		return true
 	}
+	*visits++
 	if n.isLeaf {
 		return fn(n.key, n.val)
 	}
 	for i := 0; i < 16; i++ {
 		if child := n.children[i]; child != nil {
-			if !trie32Walk(child, fn) {
+			if !trie32Walk(child, fn, visits) {
 				return false
 			}
 		}
@@ -207,11 +249,12 @@ type trie32IterFrame[V any] struct {
 // Trie32Iter iterates a *Trie32[V] in exact ascending [32]byte order without
 // per-step heap allocations.
 type Trie32Iter[V any] struct {
-	stack [65]trie32IterFrame[V]
-	top   int
-	key   [32]byte
-	val   V
-	valid bool
+	stack  [65]trie32IterFrame[V]
+	top    int
+	key    [32]byte
+	val    V
+	valid  bool
+	visits uint64
 }
 
 // Iter initializes a sorted iterator positioned before the first element.
@@ -265,11 +308,16 @@ func (it *Trie32Iter[V]) Next() bool {
 	for it.top > 0 {
 		f := &it.stack[it.top-1]
 		n := f.node
+		it.visits++
 		if n.isLeaf {
 			it.key = n.key
 			it.val = n.val
 			it.valid = true
 			it.top--
+			if it.visits >= 256 {
+				addTrie32NodeVisits(it.visits)
+				it.visits = 0
+			}
 			return true
 		}
 		advanced := false
@@ -286,6 +334,10 @@ func (it *Trie32Iter[V]) Next() bool {
 		if !advanced {
 			it.top--
 		}
+	}
+	if it.visits > 0 {
+		addTrie32NodeVisits(it.visits)
+		it.visits = 0
 	}
 	it.valid = false
 	return false
@@ -307,6 +359,7 @@ type Trie32Builder[V any] struct {
 	root   *trie32Node[V]
 	size   int
 	sealed bool
+	visits uint64
 }
 
 // Set inserts or updates key inside the unsealed builder.
@@ -315,7 +368,7 @@ func (b *Trie32Builder[V]) Set(key [32]byte, val V) {
 		panic("crypto: Trie32Builder used after Build")
 	}
 	var added bool
-	b.root, added = trie32SetNodeMut(b.root, 0, key, val)
+	b.root, added = trie32SetNodeMut(b.root, 0, key, val, &b.visits)
 	if added {
 		b.size++
 	}
@@ -324,6 +377,10 @@ func (b *Trie32Builder[V]) Set(key [32]byte, val V) {
 // Build seals the builder and returns the resulting immutable *Trie32[V].
 func (b *Trie32Builder[V]) Build() *Trie32[V] {
 	b.sealed = true
+	if b.visits > 0 {
+		addTrie32NodeVisits(b.visits)
+		b.visits = 0
+	}
 	if b.root == nil {
 		return nil
 	}
@@ -333,7 +390,8 @@ func (b *Trie32Builder[V]) Build() *Trie32[V] {
 	}
 }
 
-func trie32SetNodeMut[V any](n *trie32Node[V], depth int, key [32]byte, val V) (*trie32Node[V], bool) {
+func trie32SetNodeMut[V any](n *trie32Node[V], depth int, key [32]byte, val V, visits *uint64) (*trie32Node[V], bool) {
+	*visits++
 	if n == nil {
 		return &trie32Node[V]{isLeaf: true, key: key, val: val}, true
 	}
@@ -351,14 +409,14 @@ func trie32SetNodeMut[V any](n *trie32Node[V], depth int, key [32]byte, val V) (
 			br.childCount = 2
 			return br, true
 		}
-		child, added := trie32SetNodeMut(n, depth+1, key, val)
+		child, added := trie32SetNodeMut(n, depth+1, key, val, visits)
 		br.children[n1] = child
 		br.childCount = 1
 		return br, added
 	}
 	nib := trie32NibbleAt(key, depth)
 	hadChild := n.children[nib] != nil
-	newChild, added := trie32SetNodeMut(n.children[nib], depth+1, key, val)
+	newChild, added := trie32SetNodeMut(n.children[nib], depth+1, key, val, visits)
 	if !hadChild {
 		n.childCount++
 	}

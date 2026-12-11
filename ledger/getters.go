@@ -362,9 +362,10 @@ func (c *Chain) EpochSummaryAt(idx int) (*protocol.EpochSummary, bool) {
 // and lock-hold duration remain independent of total chain length (Round-6 P0 #1).
 func (c *Chain) BlocksSnapshot() []*Block {
 	out := make([]*Block, len(c.blocks))
-	for i, blk := range c.blocks {
+	c.forEachBlock(0, func(i int, blk *Block) bool {
 		out[i] = blk.Clone()
-	}
+		return true
+	})
 	return out
 }
 

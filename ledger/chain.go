@@ -346,11 +346,12 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 			}
 		}
 	}
-	for b := 0; b < 256; b++ {
-		if len(c.stateRootBuckets[b]) > 0 {
-			h.Write(c.stateRootBuckets[b])
+	c.forEachStateRootBucket(func(_ int, data []byte) bool {
+		if len(data) > 0 {
+			h.Write(data)
 		}
-	}
+		return true
+	})
 
 	var tail []byte
 	if c.stakedValidators != nil {
@@ -1131,13 +1132,14 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	if c.txIndex == nil {
 		c.txIndex = make(map[ncrypto.Hash]TxLocation)
 	}
-	for i := oldBlockCount; i < len(c.blocks); i++ {
-		c.indexBlockTxs(c.blocks[i])
-		h := c.blocks[i].Header.Height
+	c.forEachBlock(oldBlockCount, func(_ int, blk *Block) bool {
+		c.indexBlockTxs(blk)
+		h := blk.Header.Height
 		if addrs, ok := dry.touchedByHeight[h]; ok {
 			c.storeTouchedHeight(h, addrs)
 		}
-	}
+		return true
+	})
 	if c.mp != nil && c.mp.trackEvents && len(c.mp.events) > 0 && dry.mp != nil {
 		dry.mp.events = append(c.mp.events, dry.mp.events...)
 	}
@@ -1712,39 +1714,49 @@ func (c *Chain) VerifyHeaders() error {
 		return ErrChainLinkBroken
 	}
 	genesisProposer := c.blocks[0].Header.Proposer
-	for i, blk := range c.blocks {
+	var verifyErr error
+	c.forEachBlock(0, func(i int, blk *Block) bool {
 		if blk.Header.Height != uint64(i) {
-			return fmt.Errorf("%w: index %d has height %d", ErrChainLinkBroken, i, blk.Header.Height)
+			verifyErr = fmt.Errorf("%w: index %d has height %d", ErrChainLinkBroken, i, blk.Header.Height)
+			return false
 		}
 		if i > 0 {
 			if blk.Header.PrevHash != c.blocks[i-1].Hash() {
-				return fmt.Errorf("%w: height %d prev hash mismatch", ErrChainLinkBroken, i)
+				verifyErr = fmt.Errorf("%w: height %d prev hash mismatch", ErrChainLinkBroken, i)
+				return false
 			}
 			if err := ValidateBlockTimestamp(c.blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
-				return fmt.Errorf("%w: height %d parent=%d got=%d", err, i, c.blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix)
+				verifyErr = fmt.Errorf("%w: height %d parent=%d got=%d", err, i, c.blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix)
+				return false
 			}
 		}
 		if ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
-			return fmt.Errorf("%w: height %d proposer address mismatch", ErrInvalidBlock, i)
+			verifyErr = fmt.Errorf("%w: height %d proposer address mismatch", ErrInvalidBlock, i)
+			return false
 		}
 		if err := ncrypto.Verify(blk.ProposerPubKey, ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
-			return fmt.Errorf("%w: height %d signature: %v", ErrInvalidBlock, i, err)
+			verifyErr = fmt.Errorf("%w: height %d signature: %v", ErrInvalidBlock, i, err)
+			return false
 		}
 		if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
-			return fmt.Errorf("%w: height %d tx root mismatch", ErrInvalidBlock, i)
+			verifyErr = fmt.Errorf("%w: height %d tx root mismatch", ErrInvalidBlock, i)
+			return false
 		}
 		if i > 0 {
 			vs, hasSnap := c.validatorSetAtHeight[blk.Header.Height]
 			if hasSnap && vs != nil {
 				expectedProp, err := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, c.blocks[i-1].Hash())
 				if err != nil {
-					return fmt.Errorf("height %d: %w", i, err)
+					verifyErr = fmt.Errorf("height %d: %w", i, err)
+					return false
 				}
 				if blk.Header.Proposer != expectedProp.Address {
-					return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+					verifyErr = fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+					return false
 				}
 				if err := VerifyQuorumCertificate(vs, c.blocks[0].Hash(), blk.Header, blk.QC); err != nil {
-					return fmt.Errorf("height %d QC: %w", i, err)
+					verifyErr = fmt.Errorf("height %d QC: %w", i, err)
+					return false
 				}
 			} else if c.validators != nil {
 				// Height older than the evidence slashing window has been pruned from
@@ -1754,31 +1766,42 @@ func (c *Chain) VerifyHeaders() error {
 				tipH := c.Height()
 				epDur := c.schedule.EpochDuration()
 				if epDur == 0 || blk.Header.Height+epDur > tipH {
-					return fmt.Errorf("%w: height %d missing validator-set snapshot inside slashing window (tip=%d)", ErrInvalidBlock, i, tipH)
+					verifyErr = fmt.Errorf("%w: height %d missing validator-set snapshot inside slashing window (tip=%d)", ErrInvalidBlock, i, tipH)
+					return false
 				}
 				if blk.Header.ValidatorsHash.IsZero() {
-					return fmt.Errorf("%w: height %d zero ValidatorsHash in BFT mode", ErrInvalidBlock, i)
+					verifyErr = fmt.Errorf("%w: height %d zero ValidatorsHash in BFT mode", ErrInvalidBlock, i)
+					return false
 				}
 				if i == 1 {
 					if c.bootstrapValidators != nil && blk.Header.ValidatorsHash != c.bootstrapValidators.Hash() {
-						return fmt.Errorf("%w: height 1 ValidatorsHash mismatch against genesis committee", ErrInvalidBlock)
+						verifyErr = fmt.Errorf("%w: height 1 ValidatorsHash mismatch against genesis committee", ErrInvalidBlock)
+						return false
 					}
 				} else if blk.Header.ValidatorsHash != c.blocks[i-1].Header.NextValidatorsHash {
-					return fmt.Errorf("%w: height %d ValidatorsHash mismatch against parent NextValidatorsHash", ErrInvalidBlock, i)
+					verifyErr = fmt.Errorf("%w: height %d ValidatorsHash mismatch against parent NextValidatorsHash", ErrInvalidBlock, i)
+					return false
 				}
 				if blk.QC == nil || blk.QC.Height != blk.Header.Height || blk.QC.BlockHash != blk.Hash() {
-					return fmt.Errorf("%w: height %d missing or mismatched QC", ErrInvalidBlock, i)
+					verifyErr = fmt.Errorf("%w: height %d missing or mismatched QC", ErrInvalidBlock, i)
+					return false
 				}
 			} else if blk.Header.Proposer != genesisProposer {
-				return fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
+				verifyErr = fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
 					ErrUnexpectedProposer, i, blk.Header.Proposer.Short(), genesisProposer.Short())
+				return false
 			}
 		}
 		for _, tx := range blk.Txs {
 			if err := VerifyTx(tx); err != nil {
-				return fmt.Errorf("%w: height %d tx %s: %v", ErrInvalidBlock, i, tx.ID().Short(), err)
+				verifyErr = fmt.Errorf("%w: height %d tx %s: %v", ErrInvalidBlock, i, tx.ID().Short(), err)
+				return false
 			}
 		}
+		return true
+	})
+	if verifyErr != nil {
+		return verifyErr
 	}
 	return c.ledger.CheckConservation()
 }
@@ -1832,10 +1855,16 @@ func (c *Chain) VerifyChain() error {
 		genesisBalances:       c.genesisBalances,
 		genesisBaseline:       c.genesisBaseline,
 	}
-	for i := 1; i < len(c.blocks); i++ {
-		if err := replay.ApplyBlock(c.blocks[i]); err != nil {
-			return fmt.Errorf("replay height %d: %w", i, err)
+	var replayErr error
+	c.forEachBlock(1, func(i int, blk *Block) bool {
+		if err := replay.ApplyBlock(blk); err != nil {
+			replayErr = fmt.Errorf("replay height %d: %w", i, err)
+			return false
 		}
+		return true
+	})
+	if replayErr != nil {
+		return replayErr
 	}
 	if replay.ComputeStateRoot() != c.ComputeStateRoot() {
 		return fmt.Errorf("%w: full replay state root %s != live chain %s",

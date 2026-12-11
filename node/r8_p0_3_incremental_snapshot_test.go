@@ -369,7 +369,13 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 		})
 	}
 
-	measureSubmit := func(offset int) time.Duration {
+	type submitProbeReport struct {
+		wallMedian      time.Duration
+		workPerTx       ledger.WorkCounters
+		maxEvictTouched uint64
+		totalEvictSteps uint64
+	}
+	measureSubmit := func(offset int) submitProbeReport {
 		t.Helper()
 		for i := 0; i < probeWarmup; i++ {
 			resp, err := client.Post(srv.URL+"/api/tx/submit", "application/json", bytes.NewReader(probePayloads[offset+i]))
@@ -381,13 +387,11 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 				t.Fatalf("submit warmup %d status=%d", offset+i, resp.StatusCode)
 			}
 		}
-		// Time 5 sub-batches of 5 probes each and take the median across sub-batches.
-		// Using the exact same sub-batch-median estimator for Stage 1 and Stage 2
-		// avoids Windows 0.5ms clock quantization (where single ~350us calls flip
-		// between 0 and 500us) while remaining immune to single-probe GC pauses.
 		const subBatchSize = 5
 		subBatchCount := probeRounds / subBatchSize
 		batchDurs := make([]time.Duration, 0, subBatchCount)
+		wcBefore := ledger.SnapshotWorkCounters()
+		var maxEvict, sumEvict uint64
 		for b := 0; b < subBatchCount; b++ {
 			bStart := time.Now()
 			for j := 0; j < subBatchSize; j++ {
@@ -400,11 +404,22 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 				if resp.StatusCode != http.StatusOK {
 					t.Fatalf("submit probe %d status=%d", idx, resp.StatusCode)
 				}
+				st := dn.Chain.LastSubmitTxStats()
+				if st.EvictionTouched > maxEvict {
+					maxEvict = st.EvictionTouched
+				}
+				sumEvict += st.EvictionTouched
 			}
 			batchDurs = append(batchDurs, time.Since(bStart)/subBatchSize)
 		}
+		wcDelta := ledger.SnapshotWorkCounters().Delta(wcBefore)
 		sort.Slice(batchDurs, func(i, j int) bool { return batchDurs[i] < batchDurs[j] })
-		return batchDurs[len(batchDurs)/2]
+		return submitProbeReport{
+			wallMedian:      batchDurs[len(batchDurs)/2],
+			workPerTx:       wcDelta,
+			maxEvictTouched: maxEvict,
+			totalEvictSteps: sumEvict,
+		}
 	}
 
 	// Stage 1: Fill 64 distinct senders with MaxMempoolSize=64 so every probe
@@ -434,8 +449,9 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 	runtime.GC()
 	fullSubmit := measureSubmit(probeWarmup + probeRounds)
 
-	// Also measure OnTxDropped lock-hold at full 4,096-sender mempool.
+	// Also measure OnTxDropped deterministic execution-point work at full 4,096-sender mempool.
 	dropDurs := make([]time.Duration, 0, 10)
+	dropWCBefore := ledger.SnapshotWorkCounters()
 	for i := 0; i < 10; i++ {
 		rej := []ledger.TxRejection{{
 			TxID:   ncrypto.DomainHash("r9-drop", []byte{byte(i)}),
@@ -453,19 +469,69 @@ func TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock(t *testing.T) {
 		dn.mu.Unlock()
 		dropDurs = append(dropDurs, time.Since(t0))
 	}
+	dropWC := ledger.SnapshotWorkCounters().Delta(dropWCBefore)
 	sort.Slice(dropDurs, func(i, j int) bool { return dropDurs[i] < dropDurs[j] })
 	dropMedian := dropDurs[len(dropDurs)/2]
 
-	ratio := float64(fullSubmit) / float64(smallSubmit)
-	t.Logf("Round-10 P0 #4 full-mempool O(log N) distinct-sender report: submit@64=%v | submit@4096=%v (ratio=%.2fx) | OnTxDropped@4096=%v",
-		smallSubmit, fullSubmit, ratio, dropMedian)
-
-	if ratio > 1.5 {
-		t.Errorf("POST /api/tx/submit degraded at full 4096 distinct-sender mempool: @64=%v @4096=%v ratio=%.2fx > 1.5",
-			smallSubmit, fullSubmit, ratio)
+	var wallRatio float64
+	if smallSubmit.wallMedian > 0 {
+		wallRatio = float64(fullSubmit.wallMedian) / float64(smallSubmit.wallMedian)
 	}
-	if dropMedian > 2*time.Millisecond {
-		t.Errorf("OnTxDropped lock hold at 4096 mempool too slow: %v (limit=2ms)", dropMedian)
+	if smallSubmit.workPerTx.Trie32NodeVisits == 0 {
+		t.Fatalf("degenerate zero Trie32NodeVisits baseline at M=64")
+	}
+	trieSubmitRatio := float64(fullSubmit.workPerTx.Trie32NodeVisits) / float64(smallSubmit.workPerTx.Trie32NodeVisits)
+	evictRatio := float64(fullSubmit.totalEvictSteps) / float64(smallSubmit.totalEvictSteps)
+
+	// Round-12 P0 #3 (B1/B2): Wall-clock timings are diagnostic log-only; all
+	// hard gates assert real execution-point deterministic work counters.
+	t.Logf("Round-12 P0 #3 full-mempool O(log N) distinct-sender report (wall-clock log-only):")
+	t.Logf("  wall: submit@64=%v | submit@4096=%v (ratio=%.2fx) | OnTxDropped@4096=%v",
+		smallSubmit.wallMedian, fullSubmit.wallMedian, wallRatio, dropMedian)
+	t.Logf("  work@64   (%d submits): verify=%d txID=%d byID=%d blocks=%d acct=%d evictSum=%d(max=%d) trieVisits=%d",
+		probeRounds, smallSubmit.workPerTx.VerifySigCalls, smallSubmit.workPerTx.TxIDComputes, smallSubmit.workPerTx.MempoolByIDSteps,
+		smallSubmit.workPerTx.BlockIterSteps, smallSubmit.workPerTx.AccountTableSteps,
+		smallSubmit.totalEvictSteps, smallSubmit.maxEvictTouched, smallSubmit.workPerTx.Trie32NodeVisits)
+	t.Logf("  work@4096 (%d submits): verify=%d txID=%d byID=%d blocks=%d acct=%d evictSum=%d(max=%d) trieVisits=%d | trieRatio=%.2fx evictRatio=%.2fx",
+		probeRounds, fullSubmit.workPerTx.VerifySigCalls, fullSubmit.workPerTx.TxIDComputes, fullSubmit.workPerTx.MempoolByIDSteps,
+		fullSubmit.workPerTx.BlockIterSteps, fullSubmit.workPerTx.AccountTableSteps,
+		fullSubmit.totalEvictSteps, fullSubmit.maxEvictTouched, fullSubmit.workPerTx.Trie32NodeVisits, trieSubmitRatio, evictRatio)
+	t.Logf("  OnTxDropped@4096 (10 calls): byID=%d blocks=%d acct=%d trieVisits=%d (%.1f/call)",
+		dropWC.MempoolByIDSteps, dropWC.BlockIterSteps, dropWC.AccountTableSteps, dropWC.Trie32NodeVisits, float64(dropWC.Trie32NodeVisits)/10.0)
+
+	if smallSubmit.workPerTx.VerifySigCalls != probeRounds || fullSubmit.workPerTx.VerifySigCalls != probeRounds {
+		t.Errorf("expected exact 1 ML-DSA verify per submit: @64=%d @4096=%d want=%d",
+			smallSubmit.workPerTx.VerifySigCalls, fullSubmit.workPerTx.VerifySigCalls, probeRounds)
+	}
+	if smallSubmit.workPerTx.TxIDComputes != fullSubmit.workPerTx.TxIDComputes || fullSubmit.workPerTx.TxIDComputes > 3*probeRounds {
+		t.Errorf("expected O(1) Tx.ID() computes per HTTP submit (independent of pool size): @64=%d @4096=%d limit=%d",
+			smallSubmit.workPerTx.TxIDComputes, fullSubmit.workPerTx.TxIDComputes, 3*probeRounds)
+	}
+	if smallSubmit.workPerTx.MempoolByIDSteps != 0 || fullSubmit.workPerTx.MempoolByIDSteps != 0 {
+		t.Errorf("POST /api/tx/submit scanned mempool byID linearly: @64=%d @4096=%d (want 0)",
+			smallSubmit.workPerTx.MempoolByIDSteps, fullSubmit.workPerTx.MempoolByIDSteps)
+	}
+	if smallSubmit.workPerTx.BlockIterSteps != 0 || fullSubmit.workPerTx.BlockIterSteps != 0 ||
+		smallSubmit.workPerTx.AccountTableSteps != 0 || fullSubmit.workPerTx.AccountTableSteps != 0 {
+		t.Errorf("POST /api/tx/submit unexpectedly scanned blocks/accounts: @64=(blk=%d,acct=%d) @4096=(blk=%d,acct=%d)",
+			smallSubmit.workPerTx.BlockIterSteps, smallSubmit.workPerTx.AccountTableSteps,
+			fullSubmit.workPerTx.BlockIterSteps, fullSubmit.workPerTx.AccountTableSteps)
+	}
+	if fullSubmit.maxEvictTouched > 48 { // <= 4 * log2(4096)
+		t.Errorf("full-mempool eviction touched %d > 48 (4*log2(4096))", fullSubmit.maxEvictTouched)
+	}
+	if evictRatio > 2.5 {
+		t.Errorf("full-mempool eviction steps grew super-logarithmically across 64x pool size: %.2fx > 2.5x", evictRatio)
+	}
+	if trieSubmitRatio > 2.0 {
+		t.Errorf("POST /api/tx/submit Trie32 node visits grew super-logarithmically across 64x pool size: %.2fx > 2.0x (@64=%d, @4096=%d)",
+			trieSubmitRatio, smallSubmit.workPerTx.Trie32NodeVisits, fullSubmit.workPerTx.Trie32NodeVisits)
+	}
+	if dropWC.MempoolByIDSteps != 0 || dropWC.BlockIterSteps != 0 || dropWC.AccountTableSteps != 0 {
+		t.Errorf("OnTxDropped scanned mempool/blocks/accounts linearly: %+v", dropWC)
+	}
+	if dropWC.Trie32NodeVisits > 640 { // <= 64 node visits per drop across 10 calls
+		t.Errorf("OnTxDropped@4096 Trie32 node visits too high: %d across 10 calls (limit 640)", dropWC.Trie32NodeVisits)
 	}
 }
 
@@ -570,6 +636,9 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 		publishAllocBytes uint64
 		produceAllocBytes uint64
 		submitAllocBytes  uint64
+		submitWork        ledger.WorkCounters
+		produceWork       ledger.WorkCounters
+		publishWork       ledger.WorkCounters
 		indexedTxs        int
 	}
 
@@ -752,6 +821,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 		seqBefore := dn.committedPublishSeq.Load()
 		var msSub0, msSub1 runtime.MemStats
 		runtime.ReadMemStats(&msSub0)
+		wcSub0 := ledger.SnapshotWorkCounters()
 		const subBatchSize = 32
 		subBatchCount := totalSubmitProbe / subBatchSize
 		subBatchDurs := make([]time.Duration, 0, subBatchCount)
@@ -770,6 +840,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 			}
 			subBatchDurs = append(subBatchDurs, time.Since(tSubBatch)/subBatchSize)
 		}
+		submitWork := ledger.SnapshotWorkCounters().Delta(wcSub0)
 		runtime.ReadMemStats(&msSub1)
 		submitAllocBytes := uint64(0)
 		if msSub1.TotalAlloc > msSub0.TotalAlloc {
@@ -809,6 +880,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 		prodDurs := make([]time.Duration, 0, pubRounds)
 		balanceDurs := make([]time.Duration, 0, pubRounds)
 		var totalPubAlloc, totalProdAlloc uint64
+		var totalProdWork, totalPubWork ledger.WorkCounters
 
 		for r := 0; r < pubWarmup+pubRounds; r++ {
 			nonce := uint64(submitWarmup + r)
@@ -823,13 +895,22 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 			dn.mu.Lock()
 			ts := dn.BaseTime + int64(dn.Chain.Height()+1)
 			var mProd0, mProd1 runtime.MemStats
+			var wcProd0 ledger.WorkCounters
 			if r >= pubWarmup {
 				runtime.ReadMemStats(&mProd0)
+				wcProd0 = ledger.SnapshotWorkCounters()
 			}
 			tProd := time.Now()
 			blk, err := dn.Chain.ProduceBlockWithExam(dn.Proposer, ts, nil)
 			prodElapsed := time.Since(tProd)
 			if r >= pubWarmup {
+				dProd := ledger.SnapshotWorkCounters().Delta(wcProd0)
+				totalProdWork.BlockIterSteps += dProd.BlockIterSteps
+				totalProdWork.MempoolByIDSteps += dProd.MempoolByIDSteps
+				totalProdWork.AccountTableSteps += dProd.AccountTableSteps
+				totalProdWork.VerifySigCalls += dProd.VerifySigCalls
+				totalProdWork.TxIDComputes += dProd.TxIDComputes
+				totalProdWork.Trie32NodeVisits += dProd.Trie32NodeVisits
 				runtime.ReadMemStats(&mProd1)
 				if mProd1.TotalAlloc > mProd0.TotalAlloc {
 					totalProdAlloc += mProd1.TotalAlloc - mProd0.TotalAlloc
@@ -843,14 +924,23 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 			dn.recordBlockTxsLocked(blk)
 			dn.syncLineageLocked()
 			var mPub0, mPub1 runtime.MemStats
+			var wcPub0 ledger.WorkCounters
 			if r >= pubWarmup {
 				runtime.ReadMemStats(&mPub0)
+				wcPub0 = ledger.SnapshotWorkCounters()
 			}
 			tPub := time.Now()
 			dn.publishCommittedSnapshotLocked()
 			dn.storeMempoolSnapshotLocked()
 			pubElapsed := time.Since(tPub)
 			if r >= pubWarmup {
+				dPub := ledger.SnapshotWorkCounters().Delta(wcPub0)
+				totalPubWork.BlockIterSteps += dPub.BlockIterSteps
+				totalPubWork.MempoolByIDSteps += dPub.MempoolByIDSteps
+				totalPubWork.AccountTableSteps += dPub.AccountTableSteps
+				totalPubWork.VerifySigCalls += dPub.VerifySigCalls
+				totalPubWork.TxIDComputes += dPub.TxIDComputes
+				totalPubWork.Trie32NodeVisits += dPub.Trie32NodeVisits
 				runtime.ReadMemStats(&mPub1)
 				if mPub1.TotalAlloc > mPub0.TotalAlloc {
 					totalPubAlloc += mPub1.TotalAlloc - mPub0.TotalAlloc
@@ -921,6 +1011,9 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 			publishAllocBytes: totalPubAlloc / pubRounds,
 			produceAllocBytes: totalProdAlloc / pubRounds,
 			submitAllocBytes:  submitAllocBytes,
+			submitWork:        submitWork,
+			produceWork:       totalProdWork,
+			publishWork:       totalPubWork,
 			indexedTxs:        indexedTxs,
 		}
 	}
@@ -969,10 +1062,20 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 		t.Fatalf("degenerate zero deterministic allocation baseline: pub=%dB prod=%dB sub=%dB",
 			small.publishAllocBytes, small.produceAllocBytes, small.submitAllocBytes)
 	}
+	if small.publishWork.Trie32NodeVisits == 0 || small.produceWork.Trie32NodeVisits == 0 || small.submitWork.Trie32NodeVisits == 0 {
+		t.Fatalf("degenerate zero Trie32NodeVisits baseline: pub=%d prod=%d sub=%d",
+			small.publishWork.Trie32NodeVisits, small.produceWork.Trie32NodeVisits, small.submitWork.Trie32NodeVisits)
+	}
 	histProdAllocRatio := float64(histLarge.produceAllocBytes) / float64(small.produceAllocBytes)
 	histPubAllocRatio := float64(histLarge.publishAllocBytes) / float64(small.publishAllocBytes)
 	pubAllocRatio := float64(large.publishAllocBytes) / float64(small.publishAllocBytes)
 	subAllocRatio := float64(large.submitAllocBytes) / float64(small.submitAllocBytes)
+
+	histProdTrieRatio := float64(histLarge.produceWork.Trie32NodeVisits) / float64(small.produceWork.Trie32NodeVisits)
+	histPubTrieRatio := float64(histLarge.publishWork.Trie32NodeVisits) / float64(small.publishWork.Trie32NodeVisits)
+	pubTrieRatio := float64(large.publishWork.Trie32NodeVisits) / float64(small.publishWork.Trie32NodeVisits)
+	subTrieRatio := float64(large.submitWork.Trie32NodeVisits) / float64(small.submitWork.Trie32NodeVisits)
+	histProdAcctRatio := float64(histLarge.produceWork.AccountTableSteps) / float64(small.produceWork.AccountTableSteps)
 
 	var histProdWallRatio, histPubWallRatio, pubWallRatio, subWallRatio float64
 	if small.produceMedian > 0 {
@@ -986,17 +1089,76 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 		subWallRatio = float64(large.submitMedian) / float64(small.submitMedian)
 	}
 
-	t.Logf("Round-11 P0 #3 realistic scale report (real ApplyBlock history, 1x publish/block over 25 distinct blocks; deterministic alloc gates <= 1.5x, wall-clock log-only):")
+	t.Logf("Round-12 P0 #3 realistic scale report (real ApplyBlock history, 1x publish/block over 25 distinct blocks; real execution-point WorkCounters + alloc gates, wall-clock log-only):")
 	t.Logf("  [  2k accts, %6d real ApplyBlock txs] publishAlloc=%dB (wall %v IQR %v..%v) | produceAlloc=%dB (wall %v IQR %v..%v) | submitAlloc=%dB (wall %v) | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
 		small.indexedTxs, small.publishAllocBytes, small.publishMedian, small.publishP25, small.publishP75, small.produceAllocBytes, small.produceMedian, small.produceP25, small.produceP75, small.submitAllocBytes, small.submitMedian, small.balanceMedian, small.txLookupEarly, small.txLookupLate)
+	t.Logf("    work: prod(blk=%d,byID=%d,acct=%d,trie=%d) pub(blk=%d,byID=%d,acct=%d,trie=%d) sub(blk=%d,byID=%d,acct=%d,trie=%d)",
+		small.produceWork.BlockIterSteps, small.produceWork.MempoolByIDSteps, small.produceWork.AccountTableSteps, small.produceWork.Trie32NodeVisits,
+		small.publishWork.BlockIterSteps, small.publishWork.MempoolByIDSteps, small.publishWork.AccountTableSteps, small.publishWork.Trie32NodeVisits,
+		small.submitWork.BlockIterSteps, small.submitWork.MempoolByIDSteps, small.submitWork.AccountTableSteps, small.submitWork.Trie32NodeVisits)
 	t.Logf("  [  2k accts, %6d real ApplyBlock txs] publishAlloc=%dB (wall %v IQR %v..%v) | produceAlloc=%dB (wall %v IQR %v..%v) | submitAlloc=%dB (wall %v) | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
 		histLarge.indexedTxs, histLarge.publishAllocBytes, histLarge.publishMedian, histLarge.publishP25, histLarge.publishP75, histLarge.produceAllocBytes, histLarge.produceMedian, histLarge.produceP25, histLarge.produceP75, histLarge.submitAllocBytes, histLarge.submitMedian, histLarge.balanceMedian, histLarge.txLookupEarly, histLarge.txLookupLate)
+	t.Logf("    work: prod(blk=%d,byID=%d,acct=%d,trie=%d) pub(blk=%d,byID=%d,acct=%d,trie=%d) sub(blk=%d,byID=%d,acct=%d,trie=%d)",
+		histLarge.produceWork.BlockIterSteps, histLarge.produceWork.MempoolByIDSteps, histLarge.produceWork.AccountTableSteps, histLarge.produceWork.Trie32NodeVisits,
+		histLarge.publishWork.BlockIterSteps, histLarge.publishWork.MempoolByIDSteps, histLarge.publishWork.AccountTableSteps, histLarge.publishWork.Trie32NodeVisits,
+		histLarge.submitWork.BlockIterSteps, histLarge.submitWork.MempoolByIDSteps, histLarge.submitWork.AccountTableSteps, histLarge.submitWork.Trie32NodeVisits)
 	t.Logf("  [200k accts, %6d real ApplyBlock txs] publishAlloc=%dB (wall %v IQR %v..%v) | produceAlloc=%dB (wall %v IQR %v..%v) | submitAlloc=%dB (wall %v) | balanceHTTP=%v | lookupEarly=%v | lookupLate=%v",
 		large.indexedTxs, large.publishAllocBytes, large.publishMedian, large.publishP25, large.publishP75, large.produceAllocBytes, large.produceMedian, large.produceP25, large.produceP75, large.submitAllocBytes, large.submitMedian, large.balanceMedian, large.txLookupEarly, large.txLookupLate)
-	t.Logf("  History-scale alloc ratios (2k accts, %d / %d txs): produceBlock=%.2fx (limit <= 1.50x, wall %.2fx) | publishLock=%.2fx (limit <= 1.50x, wall %.2fx)",
-		histLarge.indexedTxs, small.indexedTxs, histProdAllocRatio, histProdWallRatio, histPubAllocRatio, histPubWallRatio)
-	t.Logf("  Account+history alloc ratios (200k / 2k): publishLock=%.2fx (limit <= 1.50x, wall %.2fx) | submitHTTP=%.2fx (limit <= 1.50x, wall %.2fx)",
-		pubAllocRatio, pubWallRatio, subAllocRatio, subWallRatio)
+	t.Logf("    work: prod(blk=%d,byID=%d,acct=%d,trie=%d) pub(blk=%d,byID=%d,acct=%d,trie=%d) sub(blk=%d,byID=%d,acct=%d,trie=%d)",
+		large.produceWork.BlockIterSteps, large.produceWork.MempoolByIDSteps, large.produceWork.AccountTableSteps, large.produceWork.Trie32NodeVisits,
+		large.publishWork.BlockIterSteps, large.publishWork.MempoolByIDSteps, large.publishWork.AccountTableSteps, large.publishWork.Trie32NodeVisits,
+		large.submitWork.BlockIterSteps, large.submitWork.MempoolByIDSteps, large.submitWork.AccountTableSteps, large.submitWork.Trie32NodeVisits)
+	t.Logf("  History-scale ratios (2k accts, %d / %d txs): produce(alloc=%.2fx, trie=%.2fx, acct=%.2fx, wall=%.2fx) | publish(alloc=%.2fx, trie=%.2fx, wall=%.2fx)",
+		histLarge.indexedTxs, small.indexedTxs, histProdAllocRatio, histProdTrieRatio, histProdAcctRatio, histProdWallRatio, histPubAllocRatio, histPubTrieRatio, histPubWallRatio)
+	t.Logf("  Account+history ratios (200k / 2k): publish(alloc=%.2fx, trie=%.2fx, wall=%.2fx) | submit(alloc=%.2fx, trie=%.2fx, wall=%.2fx)",
+		pubAllocRatio, pubTrieRatio, pubWallRatio, subAllocRatio, subTrieRatio, subWallRatio)
+
+	// Hard execution-point work-counter gates (Round-12 P0 #3 B2):
+	// 1. ProduceBlockWithExam must touch exact 1 block per round (25 total), zero byID scans,
+	//    and constant Trie32/AccountTable work across historical tx scaling.
+	if small.produceWork.BlockIterSteps != 25 || histLarge.produceWork.BlockIterSteps != 25 || large.produceWork.BlockIterSteps != 25 {
+		t.Errorf("ProduceBlockWithExam scanned historical blocks linearly: small=%d histLarge=%d large=%d (want 25 = 1/block)",
+			small.produceWork.BlockIterSteps, histLarge.produceWork.BlockIterSteps, large.produceWork.BlockIterSteps)
+	}
+	if small.produceWork.MempoolByIDSteps != 0 || histLarge.produceWork.MempoolByIDSteps != 0 || large.produceWork.MempoolByIDSteps != 0 {
+		t.Errorf("ProduceBlockWithExam scanned mempool byID linearly: small=%d histLarge=%d large=%d (want 0)",
+			small.produceWork.MempoolByIDSteps, histLarge.produceWork.MempoolByIDSteps, large.produceWork.MempoolByIDSteps)
+	}
+	if histProdTrieRatio > 1.5 {
+		t.Errorf("ProduceBlockWithExam Trie32 node visits grew with history: %.2fx > 1.5 (small=%d, histLarge=%d)",
+			histProdTrieRatio, small.produceWork.Trie32NodeVisits, histLarge.produceWork.Trie32NodeVisits)
+	}
+	if histProdAcctRatio > 1.5 {
+		t.Errorf("ProduceBlockWithExam AccountTableSteps grew with history: %.2fx > 1.5 (small=%d, histLarge=%d)",
+			histProdAcctRatio, small.produceWork.AccountTableSteps, histLarge.produceWork.AccountTableSteps)
+	}
+	// 2. publishCommittedSnapshotLocked + storeMempoolSnapshotLocked must perform ZERO full
+	//    block/byID/account-table scans and grow strictly logarithmically in Trie32 node visits.
+	if small.publishWork.BlockIterSteps != 0 || histLarge.publishWork.BlockIterSteps != 0 || large.publishWork.BlockIterSteps != 0 ||
+		small.publishWork.MempoolByIDSteps != 0 || histLarge.publishWork.MempoolByIDSteps != 0 || large.publishWork.MempoolByIDSteps != 0 ||
+		small.publishWork.AccountTableSteps != 0 || histLarge.publishWork.AccountTableSteps != 0 || large.publishWork.AccountTableSteps != 0 {
+		t.Errorf("publishCommittedSnapshotLocked performed linear scan: small=%+v histLarge=%+v large=%+v",
+			small.publishWork, histLarge.publishWork, large.publishWork)
+	}
+	if histPubTrieRatio > 1.5 {
+		t.Errorf("publishCommittedSnapshotLocked Trie32 node visits grew with history: %.2fx > 1.5 (small=%d, histLarge=%d)",
+			histPubTrieRatio, small.publishWork.Trie32NodeVisits, histLarge.publishWork.Trie32NodeVisits)
+	}
+	if pubTrieRatio > 2.0 {
+		t.Errorf("publishCommittedSnapshotLocked Trie32 node visits 200k/2k = %.2fx > 2.0 (2k=%d, 200k=%d)",
+			pubTrieRatio, small.publishWork.Trie32NodeVisits, large.publishWork.Trie32NodeVisits)
+	}
+	// 3. POST /api/tx/submit must perform ZERO block/byID/account-table scans and logarithmic Trie32 visits.
+	if small.submitWork.BlockIterSteps != 0 || histLarge.submitWork.BlockIterSteps != 0 || large.submitWork.BlockIterSteps != 0 ||
+		small.submitWork.MempoolByIDSteps != 0 || histLarge.submitWork.MempoolByIDSteps != 0 || large.submitWork.MempoolByIDSteps != 0 ||
+		small.submitWork.AccountTableSteps != 0 || histLarge.submitWork.AccountTableSteps != 0 || large.submitWork.AccountTableSteps != 0 {
+		t.Errorf("POST /api/tx/submit performed linear scan: small=%+v histLarge=%+v large=%+v",
+			small.submitWork, histLarge.submitWork, large.submitWork)
+	}
+	if subTrieRatio > 2.0 {
+		t.Errorf("POST /api/tx/submit Trie32 node visits 200k/2k = %.2fx > 2.0 (2k=%d, 200k=%d)",
+			subTrieRatio, small.submitWork.Trie32NodeVisits, large.submitWork.Trie32NodeVisits)
+	}
 
 	if histProdAllocRatio > 1.5 {
 		t.Errorf("per-block ProduceBlockWithExam alloc grew with historical tx count: %.2fx > 1.5 (small=%dB, histLarge=%dB)",

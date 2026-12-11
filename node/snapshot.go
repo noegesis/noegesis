@@ -1057,6 +1057,16 @@ func (n *DevnetNode) drainMempoolEventsLocked() {
 				Epoch:  ep,
 			}
 			n.addMempoolPendingLocked(ev.TxID, ev.Sender, ev.Type, rec)
+			// Round-12 P0 #3 (N1): When a previously evicted/dropped tx is
+			// re-admitted (e.g., via gossip or HTTP), refresh its stale
+			// non-included TxStatusRecord back to "pending" so live in-pool
+			// transactions are never mislabeled "evicted".
+			if !n.isTxIncludedLocked(ev.TxID) {
+				if cur, ok := n.txStatuses[ev.TxID]; !ok || cur == nil || cur.Status != "included" {
+					recCopy := rec
+					n.recordTxStatusLocked(ev.TxID, &recCopy)
+				}
+			}
 		case ledger.MempoolEventRemoved:
 			n.removeMempoolPendingLocked(ev.TxID)
 			if ev.Reason == ledger.MempoolEventReasonIncluded {

@@ -142,7 +142,8 @@ func TestAuditR11CRandomizedMempoolEventStream(t *testing.T) {
 	}
 	fees := []uint64{DefaultBaseFee, DefaultBaseFee * 2, DefaultBaseFee * 3, DefaultBaseFee * 5, DefaultBaseFee * 9}
 	seen := map[ncrypto.Hash]bool{}
-	inc := map[ncrypto.Hash]bool{}
+	incA := map[ncrypto.Hash]bool{}
+	incB := map[ncrypto.Hash]bool{}
 	ops := map[string]int{}
 	errs := map[string]int{}
 	chkA, chkB := &auditR11CCheck{}, &auditR11CCheck{}
@@ -185,7 +186,7 @@ func TestAuditR11CRandomizedMempoolEventStream(t *testing.T) {
 			}
 			for _, b := range blks {
 				for _, tx := range b.Txs {
-					inc[tx.ID()] = true
+					incA[tx.ID()] = true
 				}
 			}
 			followerLag = append(followerLag, blks...)
@@ -196,11 +197,14 @@ func TestAuditR11CRandomizedMempoolEventStream(t *testing.T) {
 				if err := auditR11CFollowerApply(B, b); err != nil {
 					t.Fatalf("step %d follower apply h=%d: %v", step, b.Header.Height, err)
 				}
+				for _, tx := range b.Txs {
+					incB[tx.ID()] = true
+				}
 			}
 			followerLag = followerLag[:0]
 		}
-		auditR11CAssert(t, "A", step, A, seen, inc, chkA)
-		auditR11CAssert(t, "B", step, B, seen, inc, chkB)
+		auditR11CAssert(t, "A", step, A, seen, incA, chkA)
+		auditR11CAssert(t, "B", step, B, seen, incB, chkB)
 	}
 	keys := make([]string, 0, len(ops))
 	for k := range ops {
@@ -210,8 +214,8 @@ func TestAuditR11CRandomizedMempoolEventStream(t *testing.T) {
 	for _, k := range keys {
 		t.Logf("op %-15s n=%d rejected=%d", k, ops[k], errs[k])
 	}
-	t.Logf("seed=%d steps=%d seen=%d included=%d heightA=%d heightB=%d; in-pool txs whose TxStatuses says 'evicted' (sum over steps): A=%d B=%d",
-		seed, steps, len(seen), len(inc), A.Chain.Height(), B.Chain.Height(), chkA.promotedEvicted, chkB.promotedEvicted)
+	t.Logf("seed=%d steps=%d seen=%d includedA=%d includedB=%d heightA=%d heightB=%d; in-pool txs whose TxStatuses says 'evicted' (sum over steps): A=%d B=%d",
+		seed, steps, len(seen), len(incA), len(incB), A.Chain.Height(), B.Chain.Height(), chkA.promotedEvicted, chkB.promotedEvicted)
 	if chkA.promotedEvicted != 0 || chkB.promotedEvicted != 0 {
 		t.Errorf("live in-pool txs mislabeled 'evicted' in TxStatuses: A=%d B=%d", chkA.promotedEvicted, chkB.promotedEvicted)
 	}
