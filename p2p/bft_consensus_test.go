@@ -362,9 +362,25 @@ func TestCrossProcessBFTViewChangeOnCrashedPrimaryLeaderAndPrematureHijackDefens
 	if err != nil {
 		t.Fatalf("build premature round-2 cand: %v", err)
 	}
-	prematurePM, err := backup2Node.BuildSignedProposalMsg(2, -1, prematureCand, nil)
+	// Construct the Byzantine premature Round-2 proposal directly without
+	// mutating backup2Node's honest WAL (since honest BuildSignedProposalMsg
+	// now fsyncs Round 2 into priv_validator_state.json before signing).
+	prematureWB, err := toWireBlock(prematureCand)
+	if err != nil {
+		t.Fatalf("toWireBlock premature cand: %v", err)
+	}
+	prematureSig, err := ledger.SignProposal(backup2KP, genHash, prematureCand.Header.Height, 2, -1, prematureCand.Hash())
 	if err != nil {
 		t.Fatalf("sign premature proposal: %v", err)
+	}
+	prematurePM := &ProposalMsg{
+		Height:         prematureCand.Header.Height,
+		Round:          2,
+		ValidRound:     -1,
+		Block:          prematureWB,
+		Proposer:       backup2KP.Address,
+		ProposerPubKey: backup2KP.PublicKeyBytes(),
+		ProposerSig:    prematureSig,
 	}
 	backup2Node.BroadcastProposalMsg(prematurePM, nil)
 
