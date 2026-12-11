@@ -29,10 +29,33 @@ func dialAndSendSpoofedHello(t *testing.T, target *PeerNode, spoofID, spoofListe
 		Height:          0,
 	}
 	if err := writeFrame(conn, MsgHello, hello); err != nil {
-		// Target may close excess connections immediately (e.g. per-IP cap);
-		// return conn so callers asserting connection caps observe the refusal.
-		return conn
+		t.Fatalf("write spoofed hello to %s: %v", target.Addr(), err)
 	}
+	return conn
+}
+
+// dialAndSendSpoofedHelloAllowReject is strictly for per-IP connection-cap tests
+// where the target is expected to close excess connections immediately during
+// the handshake write. Impersonation tests MUST use dialAndSendSpoofedHello so a
+// dropped Hello can never pass vacuously (Round-12 P2 #10).
+func dialAndSendSpoofedHelloAllowReject(t *testing.T, target *PeerNode, spoofID, spoofListen string) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", target.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", target.Addr(), err)
+	}
+	hello := HelloMsg{
+		PeerID:          spoofID,
+		NetworkID:       target.NetworkID,
+		ProtocolVersion: CurrentProtocolVersion,
+		MinPeerVersion:  DefaultMinPeerVersion,
+		ClientVersion:   CurrentClientVersion,
+		ListenAddr:      spoofListen,
+		PolicyHash:      target.Chain.Policy().PolicyHash(),
+		GenesisHash:     target.Chain.GenesisHash(),
+		Height:          0,
+	}
+	_ = writeFrame(conn, MsgHello, hello)
 	return conn
 }
 

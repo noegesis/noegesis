@@ -59,7 +59,7 @@ func TestAuditR11D_R9Dcopy_PerIPCapStillBoundsDuplicates(t *testing.T) {
 	}
 	defer v.Close()
 	for i := 0; i < 20; i++ {
-		c := dialAndSendSpoofedHello(t, v, "node-X", "")
+		c := dialAndSendSpoofedHelloAllowReject(t, v, "node-X", "")
 		defer c.Close()
 	}
 	time.Sleep(500 * time.Millisecond)
