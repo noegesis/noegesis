@@ -273,9 +273,6 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 	if p.VocabSize < 2 {
 		return 0, fmt.Errorf("%w: vocab size must be >= 2", ErrInvalidProgram)
 	}
-	if len(ws.Tensors) == 0 {
-		return 0, fmt.Errorf("%w: brain must contain at least 1 weight tensor", ErrEmptyTensor)
-	}
 	if len(p.RegisterDims) == 0 {
 		return 0, fmt.Errorf("%w: at least one register required", ErrInvalidProgram)
 	}
@@ -536,6 +533,10 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 		if gasPerToken > limits.MaxGasPerToken {
 			return 0, fmt.Errorf("%w: %d > %d gas/token", ErrGasLimitExceed, gasPerToken, limits.MaxGasPerToken)
 		}
+	}
+
+	if len(ws.Tensors) == 0 {
+		return 0, fmt.Errorf("%w: brain must contain at least 1 weight tensor", ErrEmptyTensor)
 	}
 
 	return gasPerToken, nil
