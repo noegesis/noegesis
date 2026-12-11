@@ -23,9 +23,12 @@ on:
 permissions:
   contents: read
 
+# Isolate PR verification runs from main production deployments so PR runs
+# can never queue behind, block, or displace a live production deployment
+# (Round-12 P2 #7 follow-up to PR #46).
 concurrency:
-  group: deploy-site-production
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('deploy-site-pr-{0}', github.ref) || 'deploy-site-production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
