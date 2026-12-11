@@ -139,7 +139,7 @@ func TestAuditR10D_IncompatibleRecordsOnlyDialedAddr(t *testing.T) {
 		v.peersMu.RLock()
 		defer v.peersMu.RUnlock()
 		_, ok := v.incompatiblePeers[norm]
-		return ok && v.RejectedPeers() >= 2
+		return ok && v.rejectedPeers >= 2
 	}, "outbound dialedAddr recorded")
 	v.peersMu.RLock()
 	defer v.peersMu.RUnlock()

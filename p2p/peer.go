@@ -607,8 +607,18 @@ type PeerNode struct {
 // node, or nil if the node is healthy.
 func (p *PeerNode) FatalError() error {
 	p.fatalMu.Lock()
-	defer p.fatalMu.Unlock()
-	return p.fatalErr
+	err := p.fatalErr
+	p.fatalMu.Unlock()
+	if err != nil {
+		return err
+	}
+	p.bftMu.Lock()
+	ss := p.bft.signState
+	p.bftMu.Unlock()
+	if ss != nil {
+		return ss.FatalError()
+	}
+	return nil
 }
 
 // triggerFatalConsensusStop records an unrecoverable consensus commit failure,
@@ -627,6 +637,9 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 
 	p.bftMu.Lock()
 	p.bft.halted = true
+	if p.bft.signState != nil {
+		p.bft.signState.LockOutFatal(err)
+	}
 	p.stopBFTTimersLocked()
 	p.bftMu.Unlock()
 
