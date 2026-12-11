@@ -2209,6 +2209,31 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 
+			p.chainMu.RLock()
+			curHPre := p.Chain.Height()
+			schedSync := p.Chain.Schedule()
+			p.chainMu.RUnlock()
+			if blk.Header.Height > curHPre+1 {
+				// We are missing intermediate blocks -> request catch-up from peer
+				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: curHPre + 1})
+				continue
+			}
+			if blk.Header.Height <= curHPre {
+				continue
+			}
+			// Round-11/12 P0 #1: Run the shared stateless block-body gate BEFORE
+			// acquiring the consensus write lock or calling ApplyBlock. Any body
+			// commitment/signature/tx/evidence defect is strictly a peer fault.
+			if err := validateBlockBodyStateless(blk, &schedSync, false); err != nil {
+				p.chainMu.Lock()
+				p.rejected++
+				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+
 			p.chainMu.Lock()
 			if p.IsBFTHalted() || p.FatalError() != nil {
 				p.chainMu.Unlock()
