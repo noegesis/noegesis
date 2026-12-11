@@ -267,6 +267,11 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Revert `8580621` Q8/Q4 `Cols` alignment rejection in `storage.BrainManifest.Validate` (Round-10 P0 #1)**:
+  Restored `storage/store.go` `expectedTensorByteLen` to match `evalvm.Brain.Validate` and `PutBrain` (`ByteLen == Rows * Cols * 4`) so VM-valid reveals with non-aligned unreferenced Q8/Q4 tensors are not slashed as `SLASHED_DATA_WITHHOLDING` during canary screening; corrected the `StatusDataWithholdingSlash` reachability comment in `protocol/epoch.go` and incorporated verbatim Round-10 audit repro tests (`protocol/audit_r10E_das_slash_test.go`, `storage/audit_r10E_manifest_test.go`).
+- **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:
+  Eliminated a data race between `StartBFTLoop` initializing default BFT round timeouts and concurrent timer/gossip readers (`TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL`).
+
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and
@@ -347,10 +352,11 @@ All compatibility statements below were **empirically tested** between tag
   to canonical BIP-350 Bech32m (`noe1...`).
 - **PEX duplicate-dial race & handshake-vs-broadcast sync race**
   ([#17](https://github.com/noegesis/noegesis/pull/17), [`4bb1592`](https://github.com/noegesis/noegesis/commit/4bb1592), [`def08d1`](https://github.com/noegesis/noegesis/commit/def08d1)):
-  Added atomic pre-dial guard under `peersMu`, deterministic `PeerID`
-  deduplication for simultaneous mutual dials, idempotent duplicate outbound
-  attach, and post-`helloSeen` catch-up push for blocks committed mid-handshake;
-  restored strict `== 2` PEX assertions.
+  Added atomic pre-dial guard under `peersMu`, idempotent duplicate outbound
+  attach, and post-`helloSeen` catch-up push for blocks committed mid-handshake
+  *(note: `#17`'s unauthenticated `PeerID` deduplication was superseded and
+  removed by Round-8 P0 #4 Part 1 below; authenticated deduplication moves to
+  Wire `v11` STS)*.
 - **Windows Winsock TCP RST in P2P tests**
   ([#13](https://github.com/noegesis/noegesis/pull/13), [`2fbb43c`](https://github.com/noegesis/noegesis/commit/2fbb43c)):
   Deferred client `conn.Close()` until after server frame processing so Winsock
@@ -365,6 +371,21 @@ All compatibility statements below were **empirically tested** between tag
 > Cross-reference: see [`SECURITY.md` Supported Versions & EOL table](SECURITY.md#supported-versions)
 > for the full list of known `v0.9.0` vulnerabilities closed on `main`.
 
+- **Remove unauthenticated `PeerID` eviction/blocking eclipse primitive & close repeat-`MsgHello` `incompatiblePeers` poisoning**
+  (Round-8 P0 #4 Part 1 & Round-9 P0 #3, pending architect acceptance):
+  Removed all pre-authentication `HelloMsg.PeerID`-based peer disconnection,
+  eviction, and rejection in `p2p/peer.go` (defeating PEX identity-spoofing
+  eclipse attacks prior to Wire `v11` STS mutual authentication specified in PR
+  #35); treated a second `MsgHello` on an already-handshaked connection as an
+  immediate protocol violation (disconnect + penalize); restricted
+  `incompatiblePeers` recording strictly to this node's own outbound
+  `dialedAddr` (never peer-advertised `ListenAddr`); and isolated outbound
+  `dialedAddr` from inbound `remoteListen` so spoofed inbound `ListenAddr`
+  advertisements cannot block outbound `Connect` or poison persistent-peer
+  reconnects. Verified by
+  `TestR8_P0_4_ImpersonatingHonestPeerIDCannotEvictOrBlockHonestPeer` and
+  `TestAuditR9D_RepeatHelloPoisonsIncompatiblePeers`.
+- **Atomic `ApplyBlock`, non-BFT proposer enforcement, and Invariant #5 write-aliasing closure**
 - **Atomic `ApplyBlock`, non-BFT proposer enforcement, and Invariant #5 getter/ApplyBlock write-aliasing hardening**
   ([`1559724`](https://github.com/noegesis/noegesis/commit/1559724);
   [#15](https://github.com/noegesis/noegesis/pull/15), [`6f58113`](https://github.com/noegesis/noegesis/commit/6f58113); additional entry-point input clones tracked in Round-8 P1 #7):
