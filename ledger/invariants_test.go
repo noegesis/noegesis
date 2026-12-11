@@ -747,6 +747,10 @@ func isByteType(t types.Type) bool {
 	return false
 }
 
+func isForbiddenSyncFmtPkg(pkgPath string) bool {
+	return pkgPath == "sync" || pkgPath == "sync/atomic" || pkgPath == "internal/sync"
+}
+
 // typeFmtWhitelistViolation enforces the Round-11 P2 #7 deny-by-default fmt
 // argument whitelist: after recursive unwrapping, ONLY basic integer, bool,
 // string, []byte, and fixed-size byte array ([N]byte) types are allowed.
@@ -782,7 +786,7 @@ func typeFmtWhitelistViolation(t types.Type, seen map[types.Type]bool) (string, 
 		return fmt.Sprintf("forbidden fmt formatting of non-byte array type %q (only [N]byte allowed)", ty.String()), true
 	case *types.Named:
 		if obj := ty.Obj(); obj != nil && obj.Pkg() != nil {
-			if p := obj.Pkg().Path(); p == "sync" || p == "sync/atomic" {
+			if p := obj.Pkg().Path(); isForbiddenSyncFmtPkg(p) {
 				return fmt.Sprintf("forbidden fmt formatting of %s type %q (prints scheduling-dependent lock/atomic state, Round-12 P2 #6)", p, ty.String()), true
 			}
 		}
@@ -790,10 +794,18 @@ func typeFmtWhitelistViolation(t types.Type, seen map[types.Type]bool) (string, 
 	case *types.Struct:
 		// Recursively allow composite structs ONLY if EVERY field (exported or
 		// unexported, with zero error/Stringer method exemptions at nested depth)
-		// unwraps strictly to whitelisted primitive types (int/bool/string/[]byte/[N]byte).
+		// unwraps strictly to whitelisted primitive types (int/bool/string/[]byte/[N]byte)
+		// AND does not originate from sync / sync/atomic / internal/sync (catches
+		// custom types derived from sync types, e.g. `type MyMu sync.Mutex`, by
+		// underlying field package origin without relying on stdlib internal noCopy,
+		// Round-13 P2 #6).
 		for i := 0; i < ty.NumFields(); i++ {
-			if r, bad := typeFmtWhitelistViolation(ty.Field(i).Type(), seen); bad {
-				return fmt.Sprintf("struct field %q: %s", ty.Field(i).Name(), r), true
+			f := ty.Field(i)
+			if f.Pkg() != nil && isForbiddenSyncFmtPkg(f.Pkg().Path()) {
+				return fmt.Sprintf("forbidden fmt formatting of type derived from %s (underlying field %q originates in %s, Round-13 P2 #6)", f.Pkg().Path(), f.Name(), f.Pkg().Path()), true
+			}
+			if r, bad := typeFmtWhitelistViolation(f.Type(), seen); bad {
+				return fmt.Sprintf("struct field %q: %s", f.Name(), r), true
 			}
 		}
 		return "", false
