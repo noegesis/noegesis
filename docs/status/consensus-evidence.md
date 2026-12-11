@@ -1,7 +1,7 @@
 # Phase A 共识与工程实现证据归档
 
 > 本文件仅记录 [`docs/ARCHITECTURE-DIRECTION.md`](../ARCHITECTURE-DIRECTION.md) §5 状态表中核心高密项的代码事实、关键提交、测试列表与本地复现命令，避免 §5 表格单元格过长影响速览。  
-> **验收口径**：一切架构验收结论与状态列晋升均以 [`docs/ARCHITECTURE-DIRECTION.md §5`](../ARCHITECTURE-DIRECTION.md#5-实现状态表最近架构验收8efcd692026-12-10证据持续同步) 架构师记录为准，本文件不写任何验收裁决。  
+> **验收口径**：一切架构验收结论与状态列晋升均以 [`docs/ARCHITECTURE-DIRECTION.md §5`](../ARCHITECTURE-DIRECTION.md) 架构师记录为准，本文件不写任何验收裁决。  
 > **当前线协议版本**：`Wire v10`（`p2p/wire.go` `CurrentProtocolVersion = 10`、`DefaultMinPeerVersion = 10`）。
 
 ---
