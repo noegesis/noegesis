@@ -301,38 +301,91 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
    ```text
    MaxBootstrapVotingPower = 10_000_000_000_000   // 100,000 NOE-equivalent (< 0.48% of MaxSupply)
    ```
-   distinct from CometBFT's `MaxTotalVotingPower = math.MaxInt64 / 8` overflow guard.
+   distinct from CometBFT's `MaxTotalVotingPower = math.MaxInt64 / 8` overflow guard, so
+   initial bootstrap power stays bounded relative to the policy-committed `S_handover`
+   threshold and `D`-epoch gradual handover schedule (§5.2).
    Bootstrap weight can never increase after Block #0 and obeys strict conservation:
    `sum(BootstrapValidatorStakes) + sum(BootstrapUnbondingQueue) + TotalBootstrapBurned == InitialBootstrapWeight <= MaxBootstrapVotingPower`.
-2. **Deterministic Bootstrap Sunset Exit Path (`SPEC-003 §3.8.2`, R3b).** At the end of
-   every epoch at `H_final` (after Stage 7 minting and matured unbondings, before
-   `advanceValidatorsForNextHeight`), while `BootstrapSunsetCompleted == false`, consensus
-   evaluates:
-   - Let `TotalActiveNOEStake = sum(ValidatorStakes[v] for all non-tombstoned v)`.
-   - **Sunset Trigger**:
-     1. `(epoch >= K_sunset OR TotalActiveNOEStake >= S_handover)`, where
-        `K_sunset = 26` epochs (*calibrate*, ≈ 6 months on mainnet) and
-        `S_handover = InitialBootstrapWeight` (*calibrate*, real staked NOE reaches
-        parity with initial bootstrap weight); **AND**
-     2. **Non-Empty Committee Liveness Guard**: `TotalActiveNOEStake >= MinValidatorStakeNoets`
-        (at least one non-tombstoned validator holds active real NOE stake). If
-        `epoch >= K_sunset` is reached while `TotalActiveNOEStake < MinValidatorStakeNoets`,
-        sunset is deferred to the next `H_final` at which at least one active NOE-staked
-        validator exists, preventing an `ErrEmptyValidatorSet` chain halt.
-   - **Atomic Zeroing & Burn Transition**: When the trigger holds at `H_final`:
-     1. Set `BootstrapSunsetCompleted = true` and `BootstrapSunsetEpoch = epoch`
-        (both committed deterministically into `BlockHeader.StateRoot`).
-     2. For every validator `v` with `BootstrapValidatorStakes[v] > 0` (iterated in
-        sorted `Address` order), add `BootstrapValidatorStakes[v]` to
-        `TotalBootstrapBurned` and delete `BootstrapValidatorStakes[v]`.
-     3. Any already-unbonding entries in `BootstrapUnbondingQueue` remain slashable
-        until their `UnlockHeight` (preserving full 1-epoch equivocation accountability
-        for blocks signed prior to `H_final + 2`), and burn into `TotalBootstrapBurned`
-        upon maturity (never unlocking to `Balances`).
-     4. Following CometBFT's `H + 2` validator-set pipeline (`SPEC-003 §4.5.1 #4`),
-        `Header_{H_final+1}.NextValidatorsHash` commits the pure NOE-staked committee
-        (`ActivePower(v) = ValidatorStakes[v]`), and from height `H_final + 2` onward
-        bootstrap voting power is permanently `0` and the committee is 100% stake-based.
+2. **Safe Gradual Bootstrap Sunset Exit Path (`SPEC-003 §3.8.1–§3.8.2`, R9).** All sunset
+   and signing-window parameters — `K_sunset` (`SunsetMinEpoch`), `S_handover`
+   (`SunsetHandoverStakeNoets`), `N_min` (`SunsetMinValidators`), `D`
+   (`SunsetDecayEpochs`), `SignedBlocksWindow`, and `MinSignedPerWindowBps` — are
+   committed directly into `PolicyHash` v3 (`SPEC-003 §3.8.1`). Consensus maintains a
+   deterministic per-validator sliding signing window of the most recent
+   `SignedBlocksWindow` blocks (updated strictly in `ApplyBlock` from `Block.QC.Votes`,
+   mirroring Cosmos's `signed_blocks_window`; `ValidatorSigningInfo` is committed into
+   `BlockHeader.StateRoot`).
+
+   At the end of every epoch at `H_final` (after Stage 7 minting and matured unbondings,
+   before `advanceValidatorsForNextHeight`), while `BootstrapSunsetCompleted == false`,
+   consensus evaluates:
+   - **Qualifying Active NOE Validator Set (`QualifyingSet`)**: A validator `v` is included
+     in `QualifyingSet` iff ALL of:
+     1. `v` is NOT in `TombstonedValidators`;
+     2. `ValidatorStakes[v] >= MinValidatorStakeNoets` (holds active real NOE stake);
+     3. **Signed-Blocks Liveness Window (Cosmos model)**: `v` has been in the active
+        validator set for at least `ObservedBlocks >= SignedBlocksWindow` blocks AND its
+        signed-block count over the last `SignedBlocksWindow` blocks satisfies:
+        ```text
+        SignedCount * 10_000 >= SignedBlocksWindow * uint64(MinSignedPerWindowBps)
+        ```
+        (pure integer arithmetic, zero floats; defaults: `SignedBlocksWindow = 1000`
+        mainnet / `100` testnet, `MinSignedPerWindowBps = 8000` = 80%, *calibrate*).
+        Offline or newly-staked validators who have not yet proven liveness across a full
+        signing window are excluded from `QualifyingSet`.
+   - Let `TotalQualifyingNOEStake = sum(ValidatorStakes[v] for v in QualifyingSet)`.
+   - **Simultaneous Handover Conditions**: Decay advances at `H_final` **if and only if
+     ALL FIVE conditions hold simultaneously**:
+     1. **Epoch maturation floor**: `epoch >= K_sunset` (`SunsetMinEpoch >= 1`; default
+        `26` epochs, *calibrate*);
+     2. **Total qualifying NOE stake**: `TotalQualifyingNOEStake >= S_handover`
+        (`SunsetHandoverStakeNoets >= N_min * MinValidatorStakeNoets`; mainnet default
+        `10_000_000_000_000` = 100,000 NOE, testnet default `100_000_000_000` = 1,000 NOE,
+        *calibrate*);
+     3. **Minimum distinct qualifying validators**: `len(QualifyingSet) >= N_min`, where
+        `N_min >= 4` (hard consensus floor guaranteeing BFT fault tolerance `f >= 1`);
+     4. **Per-validator concentration bound (`<= 1/3`)**: for EVERY `v in QualifyingSet`,
+        ```text
+        3 * ValidatorStakes[v] <= TotalQualifyingNOEStake
+        ```
+        (pure integer arithmetic, zero floats — no single qualifying NOE validator may
+        control more than `1/3` of `TotalQualifyingNOEStake`, preventing single-entity
+        takeover or liveness veto);
+     5. **Liveness gate**: enforced by `QualifyingSet` membership above, so if `> 1/3` of
+        NOE stakers go offline, they drop out of `QualifyingSet` and prevent unsafe
+        handover.
+   - **Linear Decay Over `D` Epochs (Pause & Resume, Never One-Shot Burn)**:
+     Consensus tracks `BootstrapDecayStep uint32` (`0..D`) and immutable
+     `BootstrapInitialStakes[v]` (Block #0 initial bootstrap weight per validator), both
+     committed into `BlockHeader.StateRoot`:
+     - **If ANY handover condition above fails at `H_final`**: consensus **PAUSES** decay
+       (`BootstrapDecayStep` is unchanged; `0` bootstrap weight is burned at this
+       `H_final`). Conditions are re-evaluated at every subsequent `H_final`; decay
+       resumes automatically once all conditions hold again.
+     - **If ALL handover conditions hold at `H_final`**:
+       1. Increment `BootstrapDecayStep = BootstrapDecayStep + 1` (`1 <= step <= D`,
+          where `D = SunsetDecayEpochs`, `1 <= D <= 1024`; mainnet default `13` epochs,
+          testnet default `4` epochs, *calibrate*).
+       2. For every validator `v` with `BootstrapValidatorStakes[v] > 0` (iterated in
+          sorted `Address` order), compute the exact remaining weight cap:
+          ```text
+          targetRemaining(v) = floor(BootstrapInitialStakes[v] * uint64(D - step) / uint64(D))
+          ```
+          If `BootstrapValidatorStakes[v] > targetRemaining(v)`, set
+          `burn = BootstrapValidatorStakes[v] - targetRemaining(v)`, subtract `burn` from
+          `BootstrapValidatorStakes[v]` (deleting the key when `0`), and add `burn` to
+          `TotalBootstrapBurned`. (If `v` already unstaked or was slashed below
+          `targetRemaining(v)`, `burn = 0` for `v`.)
+       3. When `BootstrapDecayStep == D`, `targetRemaining(v) == 0` for every `v`, so all
+          remaining `BootstrapValidatorStakes` reach `0`; set
+          `BootstrapSunsetCompleted = true` and `BootstrapSunsetEpoch = epoch`.
+       4. Any already-unbonding entries in `BootstrapUnbondingQueue` remain slashable
+          until their `UnlockHeight` (preserving full 1-epoch equivocation accountability)
+          and burn into `TotalBootstrapBurned` upon maturity (never unlocking to
+          `Balances`).
+       5. Following CometBFT's `H + 2` validator-set pipeline (`SPEC-003 §4.5.1 #4`),
+          each decay step takes effect in `V_{H_final + 2}`; after step `D`, bootstrap
+          voting power is permanently `0` and the committee is 100% stake-based.
 3. **Slashing and unbonding** are as specified in Phase A8 and `SPEC-003 §3.6`:
    equivocation evidence (with permanent tombstoning), an unbonding period of at least one
    full epoch, and two disjoint queues (`UnbondingQueue` unlocking NOE vs.
@@ -361,7 +414,7 @@ custodial pool. It is implemented after §1–§5.
 | 1 | §2 log-relative reward with path-independent drawdown + §3 significance gate | Splitting a gain of `n ∈ {0.3, 1, 6, 20}` units into up to 20 epochs never pays more than a one-shot reveal + 100 noets; `r_unit` multiples reproduce the v0.9 envelope at `n = 1`; the Q48 constants are regenerated and match; a noise-only "improvement" (same model, re-quantized) fails the significance gate; integer results identical on amd64/arm64 golden vectors |
 | 2 | §4.1–4.3 fees, pool, bonds | Copy-the-baseline spam has strictly negative expected value; a fraudulent bonded winner loses 100% of the bond and the runner-up is promoted; pool distribution is deterministic and sums exactly |
 | 3 | §4.4 free slots | A squatter submitting 1000 cheap tickets cannot take the slots without out-working honest miners; the difficulty floor is enforced |
-| 4 | §5 bootstrap sunset | Bootstrap power drops to 0 at the trigger, and the chain keeps running on staked validators only |
+| 4 | §5 bootstrap sunset (R9) | Linear decay over `D` epochs brings bootstrap power to `0` while the chain keeps running on NOE-staked validators; **Counterexample 1 ("100 NOE attacker")**: a lone validator staking `100 NOE` (`MinValidatorStakeNoets`) at/after `K_sunset` cannot advance decay or take over the committee (blocked by `S_handover`, `N_min >= 4`, and `<= 1/3` concentration bound); **Counterexample 2 (">1/3 offline NOE stakers")**: when `> 1/3` of NOE stakers go offline and fail `MinSignedPerWindowBps` over `SignedBlocksWindow`, decay pauses while bootstrap power preserves chain liveness and never halts, resuming automatically once online qualifying validators restore all conditions |
 | 5 | §1 Epoch 0 tournament | Two independent compiles of the same upstream commit produce identical roots; a nomination whose weights postdate the anchor is rejected |
 | 6 | §6 payout split | The split sums exactly, and remainder dust is assigned deterministically |
 
