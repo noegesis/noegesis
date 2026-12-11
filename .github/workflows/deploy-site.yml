@@ -23,13 +23,6 @@ on:
 permissions:
   contents: read
 
-# Isolate PR verification runs from main production deployments so PR runs
-# can never queue behind, block, or displace a live production deployment
-# (Round-12 P2 #7 follow-up to PR #46).
-concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('deploy-site-pr-{0}', github.ref) || 'deploy-site-production' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   test:
     name: Verify Worker, Static Assets & RFC 9116 Expiry
@@ -54,6 +47,12 @@ jobs:
     needs: test
     # Production deployments are strictly restricted to refs/heads/main (never PRs, forks, or nightly schedule).
     if: github.event_name != 'schedule' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # Job-level concurrency so ONLY runs that actually execute a production deploy
+    # enter deploy-site-production; skipped PR, schedule, and non-main dispatch runs
+    # can never queue in or displace a pending main production deployment (Round-13 P2 #11).
+    concurrency:
+      group: deploy-site-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
