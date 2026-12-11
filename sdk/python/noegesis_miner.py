@@ -108,11 +108,11 @@ def _is_valid_spdx_token(value: str) -> bool:
 
 def _read_bound_sidecar_license(brain_path: str) -> Tuple[Optional[str], str]:
     """
-    Reads `<brain_path>.meta.json` and cryptographically binds its `weight_root`
-    to the actual `.noe` binary at `brain_path` (Round-11 P2 #8).
+    Reads `<brain_path>.meta.json` and cryptographically binds its `weight_root_v2`
+    to the actual `.noe` binary at `brain_path` (Round-11 P2 #8 / Round-12 P2 #9).
     Returns `(license_or_none, source_label)`:
       - Raises ValueError if a sidecar exists but is unreadable/malformed or its
-        `weight_root` is missing or does not match the decoded `.noe` binary.
+        `weight_root_v2` is missing or does not match the decoded `.noe` binary.
       - Returns `(None, "missing_sidecar:...")` if no sidecar file exists.
     """
     bp = os.path.expanduser((brain_path or "").strip())
@@ -126,7 +126,7 @@ def _read_bound_sidecar_license(brain_path: str) -> Tuple[Optional[str], str]:
             meta = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(
-            f"Malformed sidecar {meta_path}: {exc}. Fix the sidecar or pass --i-have-redistribution-rights <spdx>."
+            f"Malformed sidecar {meta_path}: {exc}. Fix or remove the corrupted sidecar before submitting."
         ) from exc
     if not isinstance(meta, dict):
         raise ValueError(f"Malformed sidecar {meta_path}: expected JSON object.")
@@ -137,12 +137,12 @@ def _read_bound_sidecar_license(brain_path: str) -> Tuple[Optional[str], str]:
         _, _, _, actual_weight_root = inspect_noe_file(bp)
     except Exception as exc:
         raise ValueError(
-            f"Cannot verify sidecar weight_root binding because {bp} is not a valid .noe binary: {exc}"
+            f"Cannot verify sidecar weight_root_v2 binding because {bp} is not a valid .noe binary: {exc}"
         ) from exc
-    declared_wr = str(meta.get("weight_root") or "").strip().lower()
+    declared_wr = str(meta.get("weight_root_v2") or "").strip().lower()
     if not declared_wr or declared_wr != actual_weight_root.lower():
         raise ValueError(
-            f"Sidecar {os.path.basename(meta_path)} weight_root mismatch "
+            f"Sidecar {os.path.basename(meta_path)} weight_root_v2 mismatch "
             f"(sidecar={declared_wr or '<missing>'}, actual={actual_weight_root}): "
             f"refusing foreign/unbound sidecar. See {CONTENT_LICENSE_DOC}."
         )
@@ -159,11 +159,13 @@ def resolve_submission_license(
     attested_license: str = "",
 ) -> Tuple[str, str, bool]:
     """
-    Resolves the SPDX license for an on-chain model submission (Round-11 P2 #8):
-      1. --i-have-redistribution-rights <spdx> (explicit legal attestation; rejects 'unknown')
-      2. Bound <brain_path>.meta.json sidecar (weight_root MUST match decoded .noe binary)
-      3. --license <spdx> (MUST NOT silently override a conflicting sidecar license)
-      4. 'unknown' (fail-closed on testnet/mainnet; never defaults to MIT)
+    Resolves the SPDX license for an on-chain model submission (Round-11 P2 #8 / Round-12 P2 #9):
+      1. If `<brain_path>.meta.json` exists, it is ALWAYS validated and cryptographically bound
+         via `weight_root_v2` against the decoded `.noe` binary (including on the attestation path).
+      2. --i-have-redistribution-rights <spdx> (explicit legal attestation; rejects 'unknown')
+      3. Bound `<brain_path>.meta.json` sidecar license
+      4. --license <spdx> (MUST NOT silently override a conflicting sidecar license)
+      5. 'unknown' (fail-closed on testnet/mainnet; never defaults to MIT)
     Returns (spdx_id, source_label, attested).
     """
     att = (attested_license or "").strip()
@@ -174,6 +176,8 @@ def resolve_submission_license(
                 "must be a non-empty printable-ASCII SPDX identifier (1..64 chars) and never 'unknown'. "
                 f"See {CONTENT_LICENSE_DOC} ({CONTENT_LICENSE_URL})."
             )
+        # Round-12 P2 #9: Attestation MUST NOT bypass sidecar integrity / weight_root_v2 binding.
+        _read_bound_sidecar_license(brain_path)
         return PERMITTED_WEIGHT_LICENSES.get(att.lower(), att), "cli:--i-have-redistribution-rights", True
 
     exp = (explicit_license or "").strip()
@@ -214,12 +218,13 @@ def enforce_submission_license(
     stream=None,
 ) -> Dict:
     """
-    Client-side pre-submit gate enforcing docs/CONTENT-LICENSE.md §2.1:
-      - Permitted §2.1 SPDX identifiers pass on all networks.
+    Client-side pre-submit gate enforcing docs/CONTENT-LICENSE.md §2:
+      - Permitted §2 SPDX identifiers pass on all networks.
       - 'unknown' or unlisted licenses are REFUSED on testnet/mainnet (and any non-'devnet' network),
         and emit a WARNING only on exact local 'devnet'.
       - --i-have-redistribution-rights <spdx> explicitly attests redistribution rights for a
-        non-'unknown' SPDX identifier (warns if outside the standard §2.1 table).
+        non-'unknown' SPDX identifier (warns if outside the standard §2 table; still enforces
+        sidecar `weight_root_v2` binding when a sidecar file is present).
     """
     out_stream = sys.stderr if stream is None else stream
     raw_net = (status or {}).get("network")

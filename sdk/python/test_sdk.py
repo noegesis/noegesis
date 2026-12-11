@@ -159,7 +159,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
             wr = self._write_valid_noe(brain_path, "Demo")
             # Bound sidecar with license=unknown
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "Demo", "license": "unknown", "weight_root": wr}, f)
+                json.dump({"brain_name": "Demo", "license": "unknown", "weight_root_v2": wr}, f)
 
             for net in ("testnet", "mainnet", "", "DevNet "):
                 with self.assertRaises(ValueError) as ctx:
@@ -175,7 +175,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
             # Restricted / non-commercial licenses MUST also be blocked on testnet/mainnet
             for restricted in ("llama3.1", "CC-BY-NC-4.0", "qwen-research"):
                 with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                    json.dump({"brain_name": "Restricted", "license": restricted, "weight_root": wr}, f)
+                    json.dump({"brain_name": "Restricted", "license": restricted, "weight_root_v2": wr}, f)
                 with self.assertRaises(ValueError) as ctx:
                     sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
                 self.assertIn(restricted, str(ctx.exception))
@@ -192,23 +192,43 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
             brain_path = os.path.join(td, "bound.noe")
             wr = self._write_valid_noe(brain_path, "Bound")
 
-            # 1. Foreign/mismatched weight_root sidecar claiming MIT MUST be refused
+            # 1. Foreign/mismatched weight_root_v2 sidecar claiming MIT MUST be refused
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "Other", "license": "MIT", "weight_root": "00" * 32}, f)
+                json.dump({"brain_name": "Other", "license": "MIT", "weight_root_v2": "00" * 32}, f)
             with self.assertRaises(ValueError) as ctx:
                 sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
-            self.assertIn("weight_root mismatch", str(ctx.exception))
+            self.assertIn("weight_root_v2 mismatch", str(ctx.exception))
 
-            # 2. Missing weight_root in sidecar MUST be refused
+            # 1b. Attestation path MUST NOT bypass foreign/mismatched sidecar binding (Round-12 P2 #9)
+            with self.assertRaises(ValueError) as ctx:
+                sdk.enforce_submission_license(
+                    {"network": "testnet"},
+                    brain_path=brain_path,
+                    attested_license="MIT",
+                )
+            self.assertIn("weight_root_v2 mismatch", str(ctx.exception))
+
+            # 2. Missing weight_root_v2 (including legacy-only weight_root key) MUST be refused
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "Unbound", "license": "MIT"}, f)
+                json.dump({"brain_name": "Unbound", "license": "MIT", "weight_root": wr}, f)
             with self.assertRaises(ValueError) as ctx:
                 sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
-            self.assertIn("weight_root mismatch", str(ctx.exception))
+            self.assertIn("weight_root_v2 mismatch", str(ctx.exception))
+
+            # 2b. Malformed sidecar JSON MUST also be refused even with attestation
+            with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
+                f.write("{broken json")
+            with self.assertRaises(ValueError) as ctx:
+                sdk.enforce_submission_license(
+                    {"network": "testnet"},
+                    brain_path=brain_path,
+                    attested_license="MIT",
+                )
+            self.assertIn("Malformed sidecar", str(ctx.exception))
 
             # 3. --license MIT MUST NOT silently override a bound restricted sidecar
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "Bound", "license": "Llama-3-community", "weight_root": wr}, f)
+                json.dump({"brain_name": "Bound", "license": "Llama-3-community", "weight_root_v2": wr}, f)
             with self.assertRaises(ValueError) as ctx:
                 sdk.enforce_submission_license(
                     {"network": "testnet"},
@@ -233,12 +253,41 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
                 self.assertIn("Llama-3-community", str(ctx.exception))
                 m_bal.assert_not_called()
 
+    def test_content_license_official_site_brain_sidecars_pass_gate(self):
+        # Round-12 P2 #9: all 3 official site/brains/gen{0,1,2}.noe + .meta.json sidecars
+        # MUST pass the unified weight_root_v2 license gate on testnet and mainnet.
+        repo_root = REPO_ROOT
+        for gen in (0, 1, 2):
+            brain_path = os.path.join(repo_root, "site", "brains", f"gen{gen}.noe")
+            self.assertTrue(os.path.isfile(brain_path), f"missing {brain_path}")
+            self.assertTrue(os.path.isfile(brain_path + ".meta.json"), f"missing {brain_path}.meta.json")
+            for net in ("testnet", "mainnet"):
+                res = sdk.enforce_submission_license({"network": net}, brain_path=brain_path)
+                self.assertEqual(res["license"], "MIT")
+                self.assertTrue(res["permitted"])
+                self.assertFalse(res["attested"])
+                self.assertEqual(res["source"], f"sidecar:gen{gen}.noe.meta.json")
+
+        # hf_to_noe.write_license_sidecar also emits weight_root_v2 and passes the gate
+        import hf_to_noe
+        with tempfile.TemporaryDirectory() as td:
+            brain_path = os.path.join(td, "compiled.noe")
+            wr = self._write_valid_noe(brain_path, "Compiled")
+            meta_p = hf_to_noe.write_license_sidecar(brain_path, "Compiled", "00" * 32, wr, "Apache-2.0", "unit-test")
+            with open(meta_p, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            self.assertEqual(meta.get("weight_root_v2"), wr)
+            self.assertNotIn("weight_root", meta)
+            res = sdk.enforce_submission_license({"network": "testnet"}, brain_path=brain_path)
+            self.assertEqual(res["license"], "Apache-2.0")
+            self.assertTrue(res["permitted"])
+
     def test_content_license_enforcement_apache_2_allowed_on_testnet_mainnet(self):
         with tempfile.TemporaryDirectory() as td:
             brain_path = os.path.join(td, "qwen_open.noe")
             wr = self._write_valid_noe(brain_path, "QwenOpen")
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "QwenOpen", "license": "apache-2.0", "weight_root": wr}, f)
+                json.dump({"brain_name": "QwenOpen", "license": "apache-2.0", "weight_root_v2": wr}, f)
 
             for net in ("testnet", "mainnet"):
                 buf = []
@@ -257,7 +306,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
 
             # CC-BY-SA-4.0 is allowed and emits a ShareAlike preservation info note
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "ShareAlikeBrain", "license": "CC-BY-SA-4.0", "weight_root": wr}, f)
+                json.dump({"brain_name": "ShareAlikeBrain", "license": "CC-BY-SA-4.0", "weight_root_v2": wr}, f)
             sa_buf = []
             class _CapSA:
                 def write(self, s): sa_buf.append(s)
@@ -272,7 +321,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
             brain_path = os.path.join(td, "dev_demo.noe")
             wr = self._write_valid_noe(brain_path, "DevDemo")
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "DevDemo", "license": "unknown", "weight_root": wr}, f)
+                json.dump({"brain_name": "DevDemo", "license": "unknown", "weight_root_v2": wr}, f)
 
             warn_buf = []
             class _CapWarn:
@@ -297,7 +346,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
             brain_path = os.path.join(td, "custom.noe")
             wr = self._write_valid_noe(brain_path, "Custom")
             with open(brain_path + ".meta.json", "w", encoding="utf-8") as f:
-                json.dump({"brain_name": "Custom", "license": "unknown", "weight_root": wr}, f)
+                json.dump({"brain_name": "Custom", "license": "unknown", "weight_root_v2": wr}, f)
 
             # Attesting 'unknown' MUST still be rejected
             with self.assertRaises(ValueError):
@@ -307,7 +356,7 @@ class TestSDKCodecAndHelpers(unittest.TestCase):
                     attested_license="unknown",
                 )
 
-            # Attesting a §2.1 SPDX ID overrides an unknown sidecar cleanly on testnet
+            # Attesting a §2 SPDX ID overrides a bound unknown sidecar cleanly on testnet
             res = sdk.enforce_submission_license(
                 {"network": "testnet"},
                 brain_path=brain_path,
