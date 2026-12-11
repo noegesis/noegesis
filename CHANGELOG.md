@@ -262,6 +262,38 @@ All compatibility statements below were **empirically tested** between tag
 - **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:
   Eliminated a data race between `StartBFTLoop` initializing default BFT round timeouts and concurrent timer/gossip readers (`TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL`).
 
+- **Fail-closed BFT WAL validation, persist-before-mutate fatal stop, dir `fsync` error propagation, and same-`(h,r)` restart re-emission**
+  (Round-8 P1 #6, Round-9 P1 #4, Round-10 P0 #3 & Round-11 P1 #5, pending architect re-verification):
+  Hardened `ledger/chain.go`, `p2p/bft_sign_state.go`, `p2p/wal_dirsync_*.go`,
+  `p2p/bft_consensus.go`, and `ledger/invariants_test.go` so:
+  - Proposal entry (`processProposalMsg`, `BuildSignedProposalMsg`, and
+    `ledger.Chain.VerifyCandidateBlock`) rejects non-nil `blk.QC` before voting
+    or WAL persistence (closing junk-QC liveness stalls).
+  - WAL load (`OpenSignStateStore` / `SetSignStatePath`) strictly rejects
+    trailing gob bytes in `LockedBlockHex`/`ValidBlockHex`, validates every tx
+    via `ledger.VerifyTx`, every evidence entry via `VerifyEquivocationEvidence`,
+    requires `QC == nil`, checks proposer sig, `TxCount`/`TxRoot`,
+    `EvidenceHash`, size caps, `ExamPayload`/`ExamRoot` + schedule bounds, and
+    cryptographically verifies `ValidPOLPrevotes`; whenever `LastProposalBlockHex`
+    is present, `LastSignBytesHex` and `LastSignatureHex` are required (fail-closed).
+  - Parent-directory `fsync` uses explicit build-tag files
+    (`wal_dirsync_nonwin.go` / `wal_dirsync_win.go`), failing closed on Unix and
+    ignoring ONLY `syscall.ERROR_ACCESS_DENIED` on Windows; `ledger/invariants_test.go`
+    scans `p2p/bft_*.go` and reachable helpers across `GOOS={linux,darwin,windows}`
+    (no build-tag skipping).
+  - `SignStateStore` permanently latches `fatalErr` inside the store on any
+    WAL persistence failure OR `ErrSignStateCorrupt` and refuses all subsequent
+    signing/persistence calls; `PeerNode` gates all signing/gossip/timeout/propose
+    handlers on `FatalError()`/`halted`; `resetHeightLocked` crash recovery reuses
+    cached signatures via `SignStateStore.RecoverVoteFromWAL` (no direct
+    `ledger.SignBFTVote`).
+  - Same-`(h,r)` FilePV re-emission strictly compares persisted `LastSignBytes`
+    with zero legacy re-sign fallback (refusing differing `validRound` or missing
+    cached signature with `ErrDoubleSignPrevented`); removed unused
+    `CheckAndPersistProposal` / `CheckAndPersistVote`; incorporated verbatim
+    `p2p/audit_r10B_wal_test.go` (3/3 pass) and `p2p/audit_r11B_wal_test.go`
+    (`TestAuditR11B_FatalLocksEverySigningEntrypoint` and
+    `TestAuditR11B_SameHRProposalMatrix`, 6/6 subcases pass).
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and
