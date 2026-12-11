@@ -211,10 +211,10 @@ Because every epoch draws a brand-new post-cutoff exam with different intrinsic 
 
 On the current engineering testnet (`noegesis-testnet-1`), starting from a `Gen #0` uniform prior (`8.000 bpb`) meant that two early testnet addresses minted `28,710.94 + 8,620.20 = 37,331.14 NOE` using simple `KN-Bigram` and `NeuralSSM-d32` models before public TCP seed nodes were provisioned. If mainnet launched the same way, early insiders or fast porters of existing open models would capture a huge initial share—making "zero premine" nominal rather than credible (`docs/ARCHITECTURE-DIRECTION.md §6.2 E5`).
 
-Mainnet (`noegesis-mainnet-1`) addresses this at the protocol level via three hard rules:
+Mainnet (`noegesis-mainnet-1`) is designed to mitigate this at the protocol level via three rules (Epoch 0 tournament currently design-only, `SPEC-005 §1.1`):
 
 1. **Zero Carry-Over from Testnet**: All testnet balances (`noegesis-testnet-1` and any subsequent public testnets) have **zero monetary value** and are **completely discarded** at mainnet genesis (`Height 0`, `TotalGenesis = 0 NOE`).
-2. **Epoch 0 Baseline Tournament (`SPEC-005 §1`, Zero Issuance)**: Before mainnet genesis, an open public nomination window accepts any publicly downloadable, redistributable open-weights Edge model compiled bit-reproducibly via `noegesis-import`. All valid nominations are scored deterministically on a post-anchor exam; the strongest model becomes mainnet's genesis baseline `M_0` (committed in `genesis.json`), earning **0 NOE**. Porting models that already existed before launch therefore earns **zero** windfall; minting rewards *only* intelligence progress created after mainnet launch.
+2. **Epoch 0 Baseline Tournament (`SPEC-005 §1.1`, Zero Issuance, design-only)**: Before mainnet genesis, an open public nomination window is designed to accept any publicly downloadable, redistributable open-weights Edge model compiled bit-reproducibly via `noegesis-import`. Valid nominations are scored deterministically on a post-anchor exam, with the strongest model intended to become mainnet's genesis baseline `M_0` (committed in `genesis.json`) for **0 NOE**—mitigating windfalls from porting pre-launch models so issuance targets intelligence progress created after mainnet launch.
 3. **Simultaneous Open Genesis Ceremony (`SPEC-003 §3`)**: Mainnet parameters (`PolicyHash`), `M_0` roots, public TCP seed nodes, and reproducible build checksums will be published weeks in advance, with the genesis block hash bound to a pre-announced future external entropy anchor (e.g., a future Bitcoin block hash and UTC cutoff). This guarantees that the initial zero-supply bootstrap window ($S_t < 1{,}000\text{ NOE}$) and `SPEC-005 §4.4` best-work free slots open simultaneously to every participant worldwide—not privately to any operator.
 
 **Quantitative Fair-Launch Analysis (Why Epoch 0 `M_0` Replaces Early Caps & Preserves Free-Slot Minting)**:
@@ -619,18 +619,18 @@ $$R(t, c) = \begin{cases} 0 & \text{若 } r < r_{\min} \text{ 或未通过批均
 
 在当前工程测试网（`noegesis-testnet-1`）中，由于创世基线为 `8.000 bpb` 均匀分布且公网 TCP 种子尚未上线，两个早期测试地址分别凭 `KN-Bigram` 与 `NeuralSSM-d32` 铸出了 `28,710.94 + 8,620.20 = 37,331.14 NOE`。如果主网沿用这一方式，最先搬运现有开源模型或熟悉工具链的内部人就会拿走早期最大一笔铸币，使「零预挖」流于名义（`docs/ARCHITECTURE-DIRECTION.md §6.2 E5`）。
 
-主网（`noegesis-mainnet-1`）通过三条硬机制从协议层根治：
+主网（`noegesis-mainnet-1`）计划通过三条机制在协议层缓解（其中纪元 0 锦标赛当前为仅设计，`SPEC-005 §1.1`）：
 
 1. **测试网币绝不延续到主网**：`noegesis-testnet-1` 及后续所有公开测试网的 `NOE` **价值归零、彻底清零**；主网从全新创世块（`Height 0`、`TotalGenesis = 0 NOE`）启动。
-2. **纪元 0 基线锦标赛（`SPEC-005 §1`，零奖励）**：主网创世前开设公开提名窗口，任何人均可提名上线前公开可下载、许可证允许再分发且可用 `noegesis-import` 逐 bit 复现编译的 Edge 开源权重模型。所有有效提名在同一份锚定后考卷上确定性评测，最优者写入 `genesis.json` 成为主网创世基线 `M_0`，**提名者获得 0 NOE**。由此彻底堵死「搬运上线前存量开源模型领暴利」的漏洞——主网铸币只奖励主网上线*之后*产生的新增进步。
+2. **纪元 0 基线锦标赛（`SPEC-005 §1.1`，零奖励，仅设计）**：主网创世前拟开设公开提名窗口，接受上线前公开可下载、许可证允许再分发且可用 `noegesis-import` 逐 bit 复现编译的 Edge 开源权重模型；所有有效提名在同一份锚定后考卷上确定性评测，最优者写入 `genesis.json` 作为主网创世基线 `M_0`，**提名者获得 0 NOE**，以缓解「搬运上线前存量开源模型领暴利」问题，使主网铸币主要面向主网上线*之后*产生的新增进步。
 3. **全球同步公开创世仪式（`SPEC-003 §3`）**：主网参数（`PolicyHash`）、`M_0` 根哈希、公网 TCP 种子节点与可复现构建校验和将提前数周公开；创世块哈希绑定到一个提前公告的未来外部熵源（如未来某一比特币区块哈希与 UTC 截止时间），确保零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）与 `SPEC-005 §4.4` 最佳工作量免费槽竞争对全球所有人**同一时刻开放**。
 
 **公平启动量化论证（为何用纪元 0 强基线 `M_0`，而非前 N 期封顶或禁止免费槽铸币）**：
-在路径无关的 Edge 档指数提取公式下（$U = 21{,}000{,}000\text{ NOE}$、$w_c = 25\%$、`r_unit = 3361`），若直接从 `8.000 bpb` 均匀分布（`5.545 nat/B`）启动，搬运一个普通存量 `~1.01 nat/B` 模型（`5.5×` 降幅）即可在第 1 纪元一次铸出 **`671,046.99 NOE`（总上限的 `3.20%`）**。主网不采用两类表面补丁——**前 N 期加奖励封顶**会重新引入 `E9` 藏私拆期套利，而**禁止免费槽位铸币**会让零预挖冷启动（$S_0 = 0\text{ NOE}$，无人持币交押金）永久死锁。采用 `SPEC-005 §1` 纪元 0 零奖励锦标赛把起点直接锚定在上线时最强公开 Edge 模型 `M_0`（例如 `1.150 nat/B ≈ 1.66 bpb`）后，上线后的真实增量进步全部落在温和且与贡献成正比的区间（纯整数 Q48 `ComputeEpochReward` 实算）：
+在路径无关的 Edge 档指数提取公式下（$U = 21{,}000{,}000\text{ NOE}$、$w_c = 25\%$、`r_unit = 3361`），若直接从 `8.000 bpb` 均匀分布（`5.545 nat/B`）启动，搬运一个普通存量 `~1.01 nat/B` 模型（`5.5×` 降幅）即可在第 1 纪元一次铸出 **`671,046.99 NOE`（总上限的 `3.20%`）**。主网不采用两类表面补丁——**前 N 期加奖励封顶**会重新引入 `E9` 藏私拆期套利，而**禁止免费槽位铸币**会让零预挖冷启动（$S_0 = 0\text{ NOE}$，无人持币交押金）永久死锁。采用 `SPEC-005 §1.1`（仅设计）纪元 0 零奖励锦标赛把起点直接锚定在上线时最强公开 Edge 模型 `M_0`（例如 `1.150 nat/B ≈ 1.66 bpb`）后，上线后的真实增量进步全部落在温和且与贡献成正比的区间（纯整数 Q48 `ComputeEpochReward` 实算）：
 
 | 场景（Edge 档，$U = 2100\text{ 万 NOE}$） | $L_{\text{base}} \to L_{\text{new}}$ (nat/B) | $r_{\text{Q16}}$ | 精确铸币奖励 | 占 2100 万上限比例 |
 | :--- | :---: | :---: | :---: | :---: |
-| *已否决：均匀分布 `8.0 bpb` 起步（`5.5×` 跳变）* | `5.545 → 1.008` | `111,718` | `671,046.99 NOE` | **`3.20%`** *（已被 `M_0` 消除）* |
+| *已否决：均匀分布 `8.0 bpb` 起步（`5.5×` 跳变）* | `5.545 → 1.008` | `111,718` | `671,046.99 NOE` | **`3.20%`** *（拟由仅设计的纪元 0 `M_0` 锦标赛缓解，`SPEC-005 §1.1`）* |
 | **主网强基线 `M_0` 相对进步 +1%** | `1.150 → 1.139` | `650` | **`3,967.56 NOE`** | `0.019%` |
 | **主网强基线 `M_0` 相对进步 +5%** | `1.150 → 1.095` | `3,196` | **`19,501.28 NOE`** | `0.093%` |
 | **主网强基线 `M_0` 相对进步 +10%** | `1.150 → 1.045` | `6,244` | **`38,082.89 NOE`** | `0.181%` |
@@ -722,7 +722,7 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
    - 每个档位都有硬性 $(S_{\max}, G_{\max}, W_{\max})$ 上限（`SPEC-002 §6` 目标：`Edge ≤ 2 GiB`、`Desktop ≤ 16 GiB`、`Flagship ≤ 256 GiB`），70B+ 巨型模型不经蒸馏量化无法进入 Edge 档。
    - 实测纯整数 CPU 评估 `Qwen2.5-0.5B` 约 `49 tok/s`，在 `544 KiB` 考卷上每节点单纪元需 `~1.5–2` 小时（文档级并行前，`SPEC-004 §9`），这对 **Edge 档**可行；但 **Desktop（7B–24B）与 Flagship（70B+）在全节点 CPU 复算模式下不可行**，必须等待 Phase C 真正交互式二分与 GPU 整数加速落地后才会开放。因此 Noegesis 仅能在**当前已开放档位的预算与验证能力范围内**吸收开源生态。
 2. **协议对「搬运外部开源模型」的明确立场**：
-   - **主网上线前的存量模型：0 奖励**：通过纪元 0 基线锦标赛（`SPEC-005 §1`）零铸币吸收为创世基线 `M_0`，杜绝开局搬运暴利。
+   - **主网上线前的存量模型：设计为 0 奖励**：纪元 0 基线锦标赛（`SPEC-005 §1.1`，仅设计）拟将上线前公开可再分发的最强 Edge 模型以零铸币吸收为创世基线 `M_0`，以缓解开局搬运暴利。
    - **主网上线后的外部新开源模型：允许编译提交**：无许可共识无法在密码学上区分「从零自训」与「编译/量化外部新权重」，且将外部新突破及时纳入确定性公共主干本就是协议目标（`SPEC-005 §1.2`）。但在 `SPEC-005 §2` 对数相对进步公式与 `SPEC-004 §6.5` Layer 2 推理题约束下，单纯搬运只能获得与其相对增益成比例的增量奖励，而后续任何在此基础上做蒸馏、微调或架构创新的人将赢得下一纪元。
 3. **许可证兼容性（「技术公开」与「法律永久开源」的区分）**：
    - 链上共识只能验证 `.noe` 字节与 `WeightRoot` 匹配且公开可下载（**技术公开可用**），**无法在链上执行著作权与开源许可法**。
