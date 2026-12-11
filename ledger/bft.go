@@ -431,6 +431,18 @@ func (qc *QuorumCertificate) Clone() *QuorumCertificate {
 	return &cp
 }
 
+// BFTVoteSignBytes returns the canonical Wire v8+ ML-DSA-65 signing payload
+// for a Tendermint prevote or precommit vote (SPEC-003 §3.6 & §4.5.1 #5).
+func BFTVoteSignBytes(genesisHash ncrypto.Hash, height uint64, round uint32, voteType VoteType, blockHash ncrypto.Hash) []byte {
+	return bftVoteSignBytes(genesisHash, height, round, voteType, blockHash)
+}
+
+// BFTProposalSignBytes returns the canonical Wire v8+ ML-DSA-65 signing payload
+// for a Tendermint proposal (SPEC-003 §4.5.1 #5).
+func BFTProposalSignBytes(genesisHash ncrypto.Hash, height uint64, round uint32, validRound int64, blockHash ncrypto.Hash) []byte {
+	return bftProposalSignBytes(genesisHash, height, round, validRound, blockHash)
+}
+
 func bftVoteSignBytes(genesisHash ncrypto.Hash, height uint64, round uint32, voteType VoteType, blockHash ncrypto.Hash) []byte {
 	buf := make([]byte, 0, len(DomainBFTVote)+1+32+8+4+1+32)
 	buf = append(buf, []byte(DomainBFTVote)...)

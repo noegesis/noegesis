@@ -73,8 +73,16 @@ All compatibility statements below were **empirically tested** between tag
    | `POST /api/miner/train_epoch` | Off-chain training via `sdk/python/` or `cmd/noegesis-miner` |
    | `POST /api/block/produce` | Autonomous BFT (`-dev-solo-validator` or BFT committee) |
    | `POST /api/bounties/create`, `POST /api/bounties/settle` | Removed (violated Invariant #5; deferred to on-chain tx design) |
+6. **BFT Validator WAL (`priv_validator_state.json`) upgrade & load-vs-recovery validation boundary** (Round-11 P1 #5 / Round-12 P1 #5):
+   - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
+   - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
 
 ### Added
+
+- **Round-10 P2 #8 & Round-11 P2 #7 (`#40` follow-up) — deny-by-default `fmt` whitelist AST gate, lock-free `atomic.Uint64` counters & runtime alloc-byte mempool work guards** *(pending architect acceptance)*:
+  - Rewrote the consensus `fmt` AST gate in `ledger/invariants_test.go` from a blacklist to a strict deny-by-default whitelist: every formatted argument must recursively unwrap to basic integer, `bool`, `string`, `[]byte`, or fixed-size `[N]byte` values (no nested/unexported-field method exemptions); `error`/`fmt.Stringer` is allowed strictly at top level with `%v`/`%s`/`%q`/`%x`/`%X` (and `%w` strictly in `fmt.Errorf`, never `fmt.Sprintf`/`fmt.Appendf`); incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass) and `ledger/audit_r11F_fmtgate_test.go` (14/14 escapes caught).
+  - Moved `crypto.VerifyCallCount()` / `crypto.DomainHashCallCount()` to lock-free `atomic.Uint64` in dedicated `crypto/hash_metrics.go` (narrowly exempted for `sync/atomic` only on that single file in the consensus AST gate), eliminating parallel mutex contention (`crypto/audit_r11F_dhcost_test.go`).
+  - Tightened `ledger/mempool_txpool_test.go` to exact `DomainHash` counts (`4` on `TxTransfer` admission/post-verify rejection, `2` on duplicate-ID fast-path), added queued full-pool rejection and duplicate-ID resubmit work guards, and incorporated verbatim runtime allocation-bytes ratio guard `ledger/audit_r11F_workalloc_test.go` (`mutF`/`mutG`/`mutH`/`mutI` verified RED).
 
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
@@ -257,11 +265,45 @@ All compatibility statements below were **empirically tested** between tag
 
 - **Incorporate verbatim Round-11 follow-up audit guards for PR #37 and PR #49 (Round-11 P2 #9 / Round-12 P2 #10, pending architect re-verification)**:
   Added verbatim `p2p/audit_r11D_r9dcopy_test.go` (4/4 pass) and `node/audit_r11D_timeoutrace_test.go` (`TestAuditR11D_StartBFTLoopTimeoutInitVsConcurrentReaders`, `-race` clean), added `node/audit_r12_timeoutrace_loop_test.go` looping startup/init 24 times per invocation so reverting `a8eb36b` fails reliably in a single `-race` run, restored `t.Fatalf` on `MsgHello` write failure in `p2p/r8_p0_4_peer_impersonation_test.go` (`dialAndSendSpoofedHello`) while isolating rejection-tolerant dialing (`dialAndSendSpoofedHelloAllowReject`) strictly to `TestAuditR11D_R9Dcopy_PerIPCapStillBoundsDuplicates`, moved the `PeerCount() <= 4` check in `sim/attack_scenarios_test.go` into a standalone post-`waitUntil` assertion, and aligned the `docs/ARCHITECTURE-DIRECTION.md §5` evidence entry to cite the exact files in the repository.
+- **Route `resetHeightLocked` `RecoverVoteFromWAL` errors to `LockOutFatal`, document WAL load/recovery asymmetry, and expand invariant gate to `GOARCH=arm64` (Round-12 P1 #5, `#38` follow-up, pending architect re-verification)**:
+  Updated `p2p/bft_consensus.go` (`resetHeightLocked` and all callers) so any `RecoverVoteFromWAL` error immediately locks out `SignStateStore.LockOutFatal`, sets `bft.halted = true`, and invokes `triggerFatalConsensusStop` (and `PeerNode.FatalError()` also surfaces latched `SignStateStore.FatalError()`); documented the WAL load-path vs recovery-path validation asymmetry in Breaking/Migration item #6; expanded `ledger/invariants_test.go` multi-platform transitive dependency and `p2p/bft_*.go` AST scanning from `GOARCH=amd64` only to all 5 CI `GOOS/GOARCH` pairs (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`); added `p2p/r12_p1_5_wal_recover_fatal_test.go`.
 - **Revert `8580621` Q8/Q4 `Cols` alignment rejection in `storage.BrainManifest.Validate` (Round-10 P0 #1)**:
   Restored `storage/store.go` `expectedTensorByteLen` to match `evalvm.Brain.Validate` and `PutBrain` (`ByteLen == Rows * Cols * 4`) so VM-valid reveals with non-aligned unreferenced Q8/Q4 tensors are not slashed as `SLASHED_DATA_WITHHOLDING` during canary screening; corrected the `StatusDataWithholdingSlash` reachability comment in `protocol/epoch.go` and incorporated verbatim Round-10 audit repro tests (`protocol/audit_r10E_das_slash_test.go`, `storage/audit_r10E_manifest_test.go`).
 - **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:
   Eliminated a data race between `StartBFTLoop` initializing default BFT round timeouts and concurrent timer/gossip readers (`TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL`).
 
+- **Fail-closed BFT WAL validation, persist-before-mutate fatal stop, dir `fsync` error propagation, and same-`(h,r)` restart re-emission**
+  (Round-8 P1 #6, Round-9 P1 #4, Round-10 P0 #3 & Round-11 P1 #5, pending architect re-verification):
+  Hardened `ledger/chain.go`, `p2p/bft_sign_state.go`, `p2p/wal_dirsync_*.go`,
+  `p2p/bft_consensus.go`, and `ledger/invariants_test.go` so:
+  - Proposal entry (`processProposalMsg`, `BuildSignedProposalMsg`, and
+    `ledger.Chain.VerifyCandidateBlock`) rejects non-nil `blk.QC` before voting
+    or WAL persistence (closing junk-QC liveness stalls).
+  - WAL load (`OpenSignStateStore` / `SetSignStatePath`) strictly rejects
+    trailing gob bytes in `LockedBlockHex`/`ValidBlockHex`, validates every tx
+    via `ledger.VerifyTx`, every evidence entry via `VerifyEquivocationEvidence`,
+    requires `QC == nil`, checks proposer sig, `TxCount`/`TxRoot`,
+    `EvidenceHash`, size caps, `ExamPayload`/`ExamRoot` + schedule bounds, and
+    cryptographically verifies `ValidPOLPrevotes`; whenever `LastProposalBlockHex`
+    is present, `LastSignBytesHex` and `LastSignatureHex` are required (fail-closed).
+  - Parent-directory `fsync` uses explicit build-tag files
+    (`wal_dirsync_nonwin.go` / `wal_dirsync_win.go`), failing closed on Unix and
+    ignoring ONLY `syscall.ERROR_ACCESS_DENIED` on Windows; `ledger/invariants_test.go`
+    scans `p2p/bft_*.go` and reachable helpers across `GOOS={linux,darwin,windows}`
+    (no build-tag skipping).
+  - `SignStateStore` permanently latches `fatalErr` inside the store on any
+    WAL persistence failure OR `ErrSignStateCorrupt` and refuses all subsequent
+    signing/persistence calls; `PeerNode` gates all signing/gossip/timeout/propose
+    handlers on `FatalError()`/`halted`; `resetHeightLocked` crash recovery reuses
+    cached signatures via `SignStateStore.RecoverVoteFromWAL` (no direct
+    `ledger.SignBFTVote`).
+  - Same-`(h,r)` FilePV re-emission strictly compares persisted `LastSignBytes`
+    with zero legacy re-sign fallback (refusing differing `validRound` or missing
+    cached signature with `ErrDoubleSignPrevented`); removed unused
+    `CheckAndPersistProposal` / `CheckAndPersistVote`; incorporated verbatim
+    `p2p/audit_r10B_wal_test.go` (3/3 pass) and `p2p/audit_r11B_wal_test.go`
+    (`TestAuditR11B_FatalLocksEverySigningEntrypoint` and
+    `TestAuditR11B_SameHRProposalMatrix`, 6/6 subcases pass).
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and

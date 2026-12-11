@@ -88,10 +88,11 @@ func TestP0_1_AllValidatorsRestartAfterH1R2RecoversAndProducesBlocks(t *testing.
 	for i := 0; i < 4; i++ {
 		nodes[i] = buildRestartableNode(t, fmt.Sprintf("v%d-before", i), kps[0], kps[i], vs, sched, walPaths[i], true, t0)
 		// Persist votes at (h=1, r=2) directly into each validator's WAL as if rounds 0,1,2 timed out before crash.
-		if err := nodes[i].bft.signState.CheckAndPersistVote(1, 2, ledger.VoteTypePrevote, ncrypto.Hash{}); err != nil {
+		genHash := nodes[i].Chain.GenesisHash()
+		if _, err := nodes[i].bft.signState.SignAndPersistVote(kps[i], genHash, 1, 2, ledger.VoteTypePrevote, ncrypto.Hash{}); err != nil {
 			t.Fatalf("persist prevote v%d: %v", i, err)
 		}
-		if err := nodes[i].bft.signState.CheckAndPersistVote(1, 2, ledger.VoteTypeCommit, ncrypto.Hash{}); err != nil {
+		if _, err := nodes[i].bft.signState.SignAndPersistVote(kps[i], genHash, 1, 2, ledger.VoteTypeCommit, ncrypto.Hash{}); err != nil {
 			t.Fatalf("persist precommit v%d: %v", i, err)
 		}
 	}
@@ -205,10 +206,11 @@ func TestP0_1_QuorumMinorityFPlusOneRestartRecovers(t *testing.T) {
 		nodes[i] = buildRestartableNode(t, fmt.Sprintf("v%d", i), kps[0], kps[i], vs, sched, walPaths[i], true, t0)
 	}
 	for i := 0; i < 2; i++ {
-		if err := nodes[i].bft.signState.CheckAndPersistVote(1, 2, ledger.VoteTypePrevote, ncrypto.Hash{}); err != nil {
+		genHash := nodes[i].Chain.GenesisHash()
+		if _, err := nodes[i].bft.signState.SignAndPersistVote(kps[i], genHash, 1, 2, ledger.VoteTypePrevote, ncrypto.Hash{}); err != nil {
 			t.Fatalf("persist prevote v%d: %v", i, err)
 		}
-		if err := nodes[i].bft.signState.CheckAndPersistVote(1, 2, ledger.VoteTypeCommit, ncrypto.Hash{}); err != nil {
+		if _, err := nodes[i].bft.signState.SignAndPersistVote(kps[i], genHash, 1, 2, ledger.VoteTypeCommit, ncrypto.Hash{}); err != nil {
 			t.Fatalf("persist precommit v%d: %v", i, err)
 		}
 		_ = nodes[i].Close()
