@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -318,7 +319,10 @@ func TestAuditR12G_PeersDatEdgeCases(t *testing.T) {
 	linkErr := newPEXAddrBook("z").Load(dir + "/link.dat")
 	t.Logf("ok=%v\n perm0644=%v\n perm0640=%v\n trunc-1=%v\n trunc10=%v\n bitflip=%v\n trailing=%v\n oversize=%v\n empty=%v\n symlink->0600=%v",
 		ok, perm, perm640, trunc, trunc2, flipErr, trailErr, bigErr, empty, linkErr)
-	if ok != nil || perm == nil || perm640 == nil || trunc == nil || trunc2 == nil || flipErr == nil || trailErr == nil || bigErr == nil || empty == nil {
+	// Note: Windows does not implement POSIX 0644/0640 group/other mode bits
+	// (os.Chmod only toggles FILE_ATTRIBUTE_READONLY), so perm/perm640 assertions
+	// apply strictly on Unix (matching LoadWithOptions & r11_p1_6).
+	if ok != nil || (runtime.GOOS != "windows" && (perm == nil || perm640 == nil)) || trunc == nil || trunc2 == nil || flipErr == nil || trailErr == nil || bigErr == nil || empty == nil {
 		t.Fatalf("peers.dat edge case accepted/rejected wrongly")
 	}
 
