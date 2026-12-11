@@ -35,7 +35,7 @@ var consensusStdlibAllowlist = map[string]bool{
 	"crypto/sha256":   true,
 	"encoding/binary": true,
 	"encoding/hex":    true,
-	"encoding/json":   true, // json.Unmarshal/Marshal into concrete typed structs ONLY; NewDecoder & any/interface{} forbidden
+	"encoding/json":   true, // json.Unmarshal/Marshal on concrete typed structs ONLY; NewDecoder/NewEncoder & any/interface{} forbidden
 	"errors":          true,
 	"fmt":             true, // Sprintf/Errorf only; Print*/Fprint* forbidden
 	"math/big":        true, // Int only; Float/NewFloat/ParseFloat forbidden
@@ -51,6 +51,24 @@ var consensusStdlibAllowlist = map[string]bool{
 // primitive inside github.com/noegesis/noegesis/crypto (NO crypto/rand!).
 var cryptoPkgExtraAllowlist = map[string]bool{
 	"crypto/mldsa": true,
+}
+
+// cryptoPkgTransitiveAllowlist adds sync/atomic strictly for package-level
+// transitive dep scanning of github.com/noegesis/noegesis/crypto; at file
+// granularity, sync/atomic is permitted ONLY inside crypto/hash_metrics.go
+// (Round-11 P2 #7).
+var cryptoPkgTransitiveAllowlist = map[string]bool{
+	"crypto/mldsa": true,
+	"sync/atomic":  true,
+}
+
+var cryptoFileExemptions = map[string]fileExemption{
+	"hash_metrics.go": {
+		extraImports: map[string]bool{
+			"sync/atomic": true,
+		},
+		rationale: "Round-11 P2 #7 lock-free atomic.Uint64 diagnostic counters for DomainHash/Verify work guards",
+	},
 }
 
 // allowedMapRangeFuncs lists the SOLE canonical natural-order sorted-keys helpers
@@ -181,12 +199,16 @@ var (
 	goosImporters   = make(map[string]*exportMapImporter)
 )
 
-func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error) {
+func getImporterForPlatform(fset *token.FileSet, goos, goarch string) (types.Importer, error) {
 	if goos == "" {
 		return getSharedImporter(fset)
 	}
+	if goarch == "" {
+		goarch = "amd64"
+	}
+	platKey := goos + "/" + goarch
 	goosImportersMu.Lock()
-	impMap, ok := goosImporters[goos]
+	impMap, ok := goosImporters[platKey]
 	goosImportersMu.Unlock()
 	if !ok {
 		exports := make(map[string]string)
@@ -195,10 +217,10 @@ func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error
 		}
 		args := append([]string{"list", "-e", "-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, targets...)
 		cmd := exec.Command("go", args...)
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0")
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 		out, err := cmd.Output()
 		if err != nil {
-			return nil, fmt.Errorf("go list -export (GOOS=%s) failed: %w", goos, err)
+			return nil, fmt.Errorf("go list -export (%s) failed: %w", platKey, err)
 		}
 		for _, line := range strings.Split(string(out), "\n") {
 			parts := strings.SplitN(strings.TrimSpace(line), "\t", 2)
@@ -208,7 +230,7 @@ func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error
 		}
 		impMap = &exportMapImporter{exports: exports}
 		goosImportersMu.Lock()
-		goosImporters[goos] = impMap
+		goosImporters[platKey] = impMap
 		goosImportersMu.Unlock()
 	}
 	lookup := func(path string) (io.ReadCloser, error) {
@@ -217,14 +239,14 @@ func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error
 		impMap.mu.Unlock()
 		if !ok || expPath == "" {
 			cmd := exec.Command("go", "list", "-e", "-export", "-f", "{{.Export}}", path)
-			cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0")
+			cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 			out, err := cmd.Output()
 			if err != nil {
-				return nil, fmt.Errorf("resolve export for %q (GOOS=%s): %w", path, goos, err)
+				return nil, fmt.Errorf("resolve export for %q (%s): %w", path, platKey, err)
 			}
 			expPath = strings.TrimSpace(string(out))
 			if expPath == "" {
-				return nil, fmt.Errorf("no export file for package %q (GOOS=%s)", path, goos)
+				return nil, fmt.Errorf("no export file for package %q (%s)", path, platKey)
 			}
 			impMap.mu.Lock()
 			impMap.exports[path] = expPath
@@ -249,7 +271,7 @@ func getSharedImporter(fset *token.FileSet) (types.Importer, error) {
 			"time", "math", "math/big", "math/bits", "math/cmplx", "math/rand",
 			"crypto/rand", "strconv", "encoding/json", "fmt", "unsafe", "bytes",
 			"reflect", "expvar", "log", "hash/maphash", "context", "strings",
-			"runtime", "sync",
+			"runtime", "sync", "sync/atomic",
 		}
 		args := append([]string{"list", "-e", "-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, targets...)
 		cmd := exec.Command("go", args...)
@@ -516,7 +538,131 @@ func isDirectChanType(t types.Type, seen map[types.Type]bool) (string, bool) {
 	return "", false
 }
 
-func formatStringForbiddenVerb(s string) (string, bool) {
+func formatStringVerbsByArg(s string) (map[int][]byte, bool) {
+	verbs := make(map[int][]byte)
+	argIdx := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		i++
+		if i >= len(s) {
+			return nil, false
+		}
+		if s[i] == '%' {
+			continue
+		}
+		// Parse flags, optional [n], width (* or digits), precision (.* or .digits), optional [n], verb.
+		for i < len(s) {
+			c := s[i]
+			if c == '+' || c == '-' || c == '#' || c == ' ' || c == '0' {
+				i++
+				continue
+			}
+			break
+		}
+		parseIndex := func() (int, bool) {
+			if i >= len(s) || s[i] != '[' {
+				return -1, false
+			}
+			j := i + 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			if j == i+1 || j >= len(s) || s[j] != ']' {
+				return -1, false
+			}
+			n, err := strconv.Atoi(s[i+1 : j])
+			if err != nil || n <= 0 {
+				return -1, false
+			}
+			i = j + 1
+			return n - 1, true
+		}
+		explicitIdx := -1
+		if idx, ok := parseIndex(); ok {
+			explicitIdx = idx
+		}
+		if i < len(s) && s[i] == '*' {
+			if explicitIdx >= 0 {
+				argIdx = explicitIdx + 1
+				explicitIdx = -1
+			} else {
+				argIdx++
+			}
+			i++
+		} else {
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+		}
+		if i < len(s) && s[i] == '.' {
+			i++
+			if idx, ok := parseIndex(); ok {
+				explicitIdx = idx
+			}
+			if i < len(s) && s[i] == '*' {
+				if explicitIdx >= 0 {
+					argIdx = explicitIdx + 1
+					explicitIdx = -1
+				} else {
+					argIdx++
+				}
+				i++
+			} else {
+				for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+					i++
+				}
+			}
+		}
+		if idx, ok := parseIndex(); ok {
+			explicitIdx = idx
+		}
+		if i >= len(s) {
+			return nil, false
+		}
+		verb := s[i]
+		target := argIdx
+		if explicitIdx >= 0 {
+			target = explicitIdx
+		}
+		verbs[target] = append(verbs[target], verb)
+		argIdx = target + 1
+	}
+	return verbs, true
+}
+
+func isSafeStringerVerb(v byte, allowWrap bool) bool {
+	switch v {
+	case 'v', 's', 'q', 'x', 'X':
+		return true
+	case 'w':
+		return allowWrap
+	}
+	return false
+}
+
+func implementsError(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	ms := types.NewMethodSet(t)
+	for i := 0; i < ms.Len(); i++ {
+		fn, ok := ms.At(i).Obj().(*types.Func)
+		if !ok || fn.Name() != "Error" {
+			continue
+		}
+		sig, ok := fn.Type().(*types.Signature)
+		if ok && sig.Params().Len() == 0 && sig.Results().Len() == 1 {
+			if b, ok := sig.Results().At(0).Type().(*types.Basic); ok && b.Kind() == types.String {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func formatStringForbiddenVerb(s string, fmtName string) (string, bool) {
 	for i := 0; i < len(s); i++ {
 		if s[i] != '%' {
 			continue
@@ -541,6 +687,9 @@ func formatStringForbiddenVerb(s string) (string, bool) {
 				}
 				if c == 'v' && hasSharp {
 					return "%#v", true
+				}
+				if c == 'w' && fmtName != "Errorf" {
+					return "%w", true
 				}
 				break
 			}
@@ -584,18 +733,72 @@ func implementsErrorOrStringer(t types.Type) bool {
 	return false
 }
 
-func typeFmtNonDeterministicViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
-	if t == nil || seen[t] {
-		return "", false
+// isByteType reports whether t's underlying type is uint8/byte.
+func isByteType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if a, ok := t.(*types.Alias); ok {
+		t = types.Unalias(a)
+	}
+	if b, ok := t.Underlying().(*types.Basic); ok {
+		return b.Kind() == types.Uint8
+	}
+	return false
+}
+
+// typeFmtWhitelistViolation enforces the Round-11 P2 #7 deny-by-default fmt
+// argument whitelist: after recursive unwrapping, ONLY basic integer, bool,
+// string, []byte, and fixed-size byte array ([N]byte) types are allowed.
+// Unexported fields, structs, maps, interfaces, pointers, chans, funcs,
+// TypeParams, and non-byte slices/arrays are denied by default.
+func typeFmtWhitelistViolation(t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil {
+		return "forbidden fmt formatting of nil/unknown type", true
+	}
+	if seen[t] {
+		return fmt.Sprintf("forbidden recursive fmt type %q", t.String()), true
 	}
 	seen[t] = true
+	defer delete(seen, t)
 	switch ty := t.(type) {
 	case *types.Alias:
-		return typeFmtNonDeterministicViolation(types.Unalias(ty), seen)
+		return typeFmtWhitelistViolation(types.Unalias(ty), seen)
 	case *types.Basic:
-		if ty.Kind() == types.UnsafePointer {
-			return "forbidden fmt formatting of unsafe.Pointer", true
+		info := ty.Info()
+		if (info&types.IsInteger) != 0 || (info&types.IsBoolean) != 0 || (info&types.IsString) != 0 {
+			return "", false
 		}
+		return fmt.Sprintf("forbidden fmt formatting of non-integer/bool/string basic type %q", ty.String()), true
+	case *types.Slice:
+		if isByteType(ty.Elem()) {
+			return "", false
+		}
+		return fmt.Sprintf("forbidden fmt formatting of non-byte slice type %q (only []byte allowed)", ty.String()), true
+	case *types.Array:
+		if isByteType(ty.Elem()) {
+			return "", false
+		}
+		return fmt.Sprintf("forbidden fmt formatting of non-byte array type %q (only [N]byte allowed)", ty.String()), true
+	case *types.Named:
+		if obj := ty.Obj(); obj != nil && obj.Pkg() != nil {
+			if p := obj.Pkg().Path(); p == "sync" || p == "sync/atomic" {
+				return fmt.Sprintf("forbidden fmt formatting of %s type %q (prints scheduling-dependent lock/atomic state, Round-12 P2 #6)", p, ty.String()), true
+			}
+		}
+		return typeFmtWhitelistViolation(ty.Underlying(), seen)
+	case *types.Struct:
+		// Recursively allow composite structs ONLY if EVERY field (exported or
+		// unexported, with zero error/Stringer method exemptions at nested depth)
+		// unwraps strictly to whitelisted primitive types (int/bool/string/[]byte/[N]byte).
+		for i := 0; i < ty.NumFields(); i++ {
+			if r, bad := typeFmtWhitelistViolation(ty.Field(i).Type(), seen); bad {
+				return fmt.Sprintf("struct field %q: %s", ty.Field(i).Name(), r), true
+			}
+		}
+		return "", false
+	case *types.TypeParam:
+		return fmt.Sprintf("forbidden fmt formatting of generic type parameter %q (Round-11 P2 #7)", ty.String()), true
 	case *types.Pointer:
 		return fmt.Sprintf("forbidden fmt formatting of pointer type %q (prints non-deterministic memory address)", ty.String()), true
 	case *types.Chan:
@@ -603,33 +806,49 @@ func typeFmtNonDeterministicViolation(t types.Type, seen map[types.Type]bool) (s
 	case *types.Signature:
 		return fmt.Sprintf("forbidden fmt formatting of func type %q (prints non-deterministic code pointer)", ty.String()), true
 	case *types.Interface:
-		return fmt.Sprintf("forbidden fmt formatting of interface type %q (may hold pointer, chan, func, or map at runtime)", ty.String()), true
-	case *types.Named:
-		switch ty.Underlying().(type) {
-		case *types.Pointer, *types.Chan, *types.Signature:
-			return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
-		}
-		if implementsErrorOrStringer(ty) {
+		return fmt.Sprintf("forbidden fmt formatting of interface type %q (not top-level error/Stringer with allowed verb)", ty.String()), true
+	default:
+		return fmt.Sprintf("forbidden fmt formatting of composite/non-primitive type %q (Round-11 P2 #7 whitelist: only integer/bool/string/[]byte/[N]byte or top-level error/Stringer allowed)", t.String()), true
+	}
+}
+
+// checkFmtArgWhitelist enforces Round-11 P2 #7:
+//  1. Generic TypeParam, Pointer, Chan, and Signature are ALWAYS rejected.
+//  2. Top-level error / fmt.Stringer is allowed ONLY when:
+//     - no format string (Sprint/Sprintln/Append/Appendln, implicit %v), OR
+//     - every format verb targeting this arg is in {v, s, q, x, X}, or 'w'
+//     strictly when fmtName == "Errorf" and argType implements error.
+//     (Nested/unexported fields never inherit this exemption.)
+//  3. All other arguments must satisfy typeFmtWhitelistViolation (integers,
+//     bool, string, []byte, [N]byte only).
+func checkFmtArgWhitelist(fmtName string, hasFmtStr bool, verbs []byte, verbsOK bool, argType types.Type) (string, bool) {
+	if argType == nil {
+		return "unknown argument type", true
+	}
+	unaliased := argType
+	if a, ok := unaliased.(*types.Alias); ok {
+		unaliased = types.Unalias(a)
+	}
+	switch unaliased.(type) {
+	case *types.TypeParam, *types.Pointer, *types.Chan, *types.Signature:
+		return typeFmtWhitelistViolation(unaliased, map[types.Type]bool{})
+	}
+	if implementsErrorOrStringer(unaliased) {
+		if !hasFmtStr {
 			return "", false
 		}
-		return typeFmtNonDeterministicViolation(ty.Underlying(), seen)
-	case *types.Slice:
-		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
-	case *types.Array:
-		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
-	case *types.Map:
-		if r, bad := typeFmtNonDeterministicViolation(ty.Key(), seen); bad {
-			return r, true
+		if !verbsOK || len(verbs) == 0 {
+			return fmt.Sprintf("cannot statically verify verb for top-level error/Stringer %q", argType.String()), true
 		}
-		return typeFmtNonDeterministicViolation(ty.Elem(), seen)
-	case *types.Struct:
-		for i := 0; i < ty.NumFields(); i++ {
-			if r, bad := typeFmtNonDeterministicViolation(ty.Field(i).Type(), seen); bad {
-				return r, true
+		allowWrap := fmtName == "Errorf" && implementsError(unaliased)
+		for _, v := range verbs {
+			if !isSafeStringerVerb(v, allowWrap) {
+				return fmt.Sprintf("forbidden verb %%%c on top-level error/Stringer %q (only %%v/%%s/%%q/%%x/%%X allowed, plus %%w in fmt.Errorf only)", v, argType.String()), true
 			}
 		}
+		return "", false
 	}
-	return "", false
+	return typeFmtWhitelistViolation(unaliased, map[types.Type]bool{})
 }
 
 func resolveCalledObject(call *ast.CallExpr, info *types.Info) types.Object {
@@ -650,6 +869,32 @@ func isJSONDecodeOrUnmarshalObj(obj types.Object) bool {
 		return false
 	}
 	return obj.Name() == "Unmarshal" || obj.Name() == "Decode" || obj.Name() == "NewDecoder"
+}
+
+func isJSONMarshalObj(obj types.Object) bool {
+	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "encoding/json" {
+		return false
+	}
+	return obj.Name() == "Marshal" || obj.Name() == "MarshalIndent"
+}
+
+func isStringOrErrorMethod(fn *ast.FuncDecl, info *types.Info) bool {
+	if fn == nil || fn.Recv == nil || fn.Name == nil {
+		return false
+	}
+	if fn.Name.Name != "String" && fn.Name.Name != "Error" {
+		return false
+	}
+	obj, ok := info.Defs[fn.Name].(*types.Func)
+	if !ok || obj == nil {
+		return false
+	}
+	sig, ok := obj.Type().(*types.Signature)
+	if !ok || sig == nil || sig.Params().Len() != 0 || sig.Results().Len() != 1 {
+		return false
+	}
+	resBasic, ok := sig.Results().At(0).Type().(*types.Basic)
+	return ok && resBasic.Kind() == types.String
 }
 
 // inspectTypedASTNodes inspects an AST subtree (whole file or individual helper FuncDecl)
@@ -683,19 +928,20 @@ func inspectTypedASTNodes(
 		return ex.chanAllowFuncs[curFuncKey]
 	}
 
-	var walkNode func(n ast.Node, curFuncKey string)
-	walkNode = func(n ast.Node, curFuncKey string) {
+	var walkNode func(n ast.Node, curFuncKey string, inStringOrError bool)
+	walkNode = func(n ast.Node, curFuncKey string, inStringOrError bool) {
 		if n == nil {
 			return
 		}
 		switch node := n.(type) {
 		case *ast.FuncDecl:
 			nextKey := formatFuncKey(pkgName, node)
+			nextInStrErr := isStringOrErrorMethod(node, info)
 			if node.Type != nil {
-				walkNode(node.Type, nextKey)
+				walkNode(node.Type, nextKey, nextInStrErr)
 			}
 			if node.Body != nil {
-				walkNode(node.Body, nextKey)
+				walkNode(node.Body, nextKey, nextInStrErr)
 			}
 			return
 
@@ -832,9 +1078,9 @@ func inspectTypedASTNodes(
 							addViolation(node.Pos(), fmt.Sprintf("forbidden sync.%s in %q (Round-5 #8: only sync.Mutex/RWMutex/Once allowed)", name, curFuncKey))
 						}
 					case "encoding/json":
-						// P0 #6: Forbid json.NewDecoder (prevents interface-wrapped Decode(any) bypasses).
-						if name == "NewDecoder" || name == "Decoder" {
-							addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s (P0 #6: use json.Unmarshal directly into concrete typed struct)", name))
+						// P0 #6 / Round-12 P2 #6: Forbid json.NewDecoder / NewEncoder (prevents interface-wrapped Decode/Encode(any) bypasses).
+						if name == "NewDecoder" || name == "Decoder" || name == "NewEncoder" || name == "Encoder" {
+							addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s (P0 #6: use json.Unmarshal/Marshal directly with concrete typed struct)", name))
 						}
 					case "strconv":
 						if name == "ParseFloat" || name == "FormatFloat" || name == "AppendFloat" {
@@ -885,6 +1131,23 @@ func inspectTypedASTNodes(
 				}
 			}
 			obj := resolveCalledObject(node, info)
+			if b, isBuiltin := obj.(*types.Builtin); isBuiltin && b.Name() == "panic" {
+				// Round-12 P2 #6: fmt's catchPanic formats panic values from String()/Error()
+				// (and any helper they call) using %v, which leaks pointer addresses /
+				// scheduling state for non-whitelisted types. Require every panic() argument
+				// in consensus packages to satisfy strict typeFmtWhitelistViolation
+				// (primitives/[]byte/[N]byte/primitive-only structs; no pointers/interfaces/sync.*).
+				if len(node.Args) >= 1 {
+					argType := info.TypeOf(node.Args[0])
+					if reason, bad := typeFmtWhitelistViolation(argType, map[types.Type]bool{}); bad {
+						if inStringOrError {
+							addViolation(node.Args[0].Pos(), fmt.Sprintf("panic inside String/Error method %q: %s (Round-12 P2 #6)", curFuncKey, reason))
+						} else {
+							addViolation(node.Args[0].Pos(), fmt.Sprintf("panic: %s (Round-12 P2 #6)", reason))
+						}
+					}
+				}
+			}
 			if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "fmt" {
 				// Round-8 P1 #8 / Round-9 P1 #5: Forbid non-constant format strings,
 				// %p / %#v verbs, and pointer/chan/func/interface (any, []any, args...) values.
@@ -903,19 +1166,30 @@ func inspectTypedASTNodes(
 				case "Append", "Appendln":
 					valArgStart = 1
 				}
+				var fmtStr string
+				hasFmtStr := false
 				if fmtStrIdx >= 0 && fmtStrIdx < len(node.Args) {
 					tv, ok := info.Types[node.Args[fmtStrIdx]]
 					if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
 						addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden non-constant format string in fmt.%s (Round-9 P1 #5)", fmtName))
-					} else if badVerb, bad := formatStringForbiddenVerb(constant.StringVal(tv.Value)); bad {
-						addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %s format verb in fmt.%s (Round-9 P1 #5)", badVerb, fmtName))
+					} else {
+						fmtStr = constant.StringVal(tv.Value)
+						hasFmtStr = true
+						if badVerb, bad := formatStringForbiddenVerb(fmtStr, fmtName); bad {
+							addViolation(node.Args[fmtStrIdx].Pos(), fmt.Sprintf("forbidden %s format verb in fmt.%s (Round-11 P2 #7)", badVerb, fmtName))
+						}
 					}
 				}
 				if valArgStart >= 0 {
-					for _, arg := range node.Args[valArgStart:] {
+					var argVerbs map[int][]byte
+					verbsOK := false
+					if hasFmtStr {
+						argVerbs, verbsOK = formatStringVerbsByArg(fmtStr)
+					}
+					for idx, arg := range node.Args[valArgStart:] {
 						if argType := info.TypeOf(arg); argType != nil {
-							if reason, bad := typeFmtNonDeterministicViolation(argType, map[types.Type]bool{}); bad {
-								addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: %s (Round-9 P1 #5)", fmtName, reason))
+							if reason, bad := checkFmtArgWhitelist(fmtName, hasFmtStr, argVerbs[idx], verbsOK, argType); bad {
+								addViolation(arg.Pos(), fmt.Sprintf("fmt.%s: %s (Round-11 P2 #7)", fmtName, reason))
 							}
 						}
 					}
@@ -932,6 +1206,13 @@ func inspectTypedASTNodes(
 					argType := info.TypeOf(targetArg)
 					if containsEmptyInterface(argType, map[types.Type]bool{}) {
 						addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s into empty interface type %v (silently decodes numbers as float64)", obj.Name(), argType))
+					}
+				}
+			} else if isJSONMarshalObj(obj) {
+				if len(node.Args) >= 1 {
+					argType := info.TypeOf(node.Args[0])
+					if containsEmptyInterface(argType, map[types.Type]bool{}) {
+						addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s on empty interface type %v (Round-12 P2 #6: use concrete typed struct)", obj.Name(), argType))
 					}
 				}
 			} else if fileHasJSONImport && obj != nil {
@@ -978,11 +1259,11 @@ func inspectTypedASTNodes(
 			if child == n || child == nil {
 				return true
 			}
-			walkNode(child, curFuncKey)
+			walkNode(child, curFuncKey, inStringOrError)
 			return false
 		})
 	}
-	walkNode(root, "")
+	walkNode(root, "", false)
 }
 
 // inspectTypedFile enforces Consensus Invariants #1-#4 and P0 #6 over a full Go file.
@@ -1237,12 +1518,13 @@ func inspectPackageDir(
 	pkgEx *fileExemption,
 	scanReachableHelpers bool,
 ) (int, int, *types.Package, []string, error) {
-	return inspectPackageDirForGOOS(dir, "", fileFilter, exemptions, pkgEx, scanReachableHelpers)
+	return inspectPackageDirForPlatform(dir, "", "", fileFilter, exemptions, pkgEx, scanReachableHelpers)
 }
 
-func inspectPackageDirForGOOS(
+func inspectPackageDirForPlatform(
 	dir string,
 	goos string,
+	goarch string,
 	fileFilter func(base string) bool,
 	exemptions map[string]fileExemption,
 	pkgEx *fileExemption,
@@ -1265,9 +1547,12 @@ func inspectPackageDirForGOOS(
 
 	var matchCtx build.Context
 	if goos != "" {
+		if goarch == "" {
+			goarch = "amd64"
+		}
 		matchCtx = build.Default
 		matchCtx.GOOS = goos
-		matchCtx.GOARCH = "amd64"
+		matchCtx.GOARCH = goarch
 		matchCtx.CgoEnabled = false
 	}
 
@@ -1282,7 +1567,7 @@ func inspectPackageDirForGOOS(
 		if goos != "" {
 			matched, merr := matchCtx.MatchFile(dir, name)
 			if merr != nil {
-				return 0, 0, nil, nil, fmt.Errorf("match build tags %s (GOOS=%s): %w", filepath.Join(dir, name), goos, merr)
+				return 0, 0, nil, nil, fmt.Errorf("match build tags %s (%s/%s): %w", filepath.Join(dir, name), goos, goarch, merr)
 			}
 			if !matched {
 				continue
@@ -1305,7 +1590,7 @@ func inspectPackageDirForGOOS(
 		return 0, 0, nil, nativeViolations, nil
 	}
 
-	imp, err := getImporterForGOOS(fset, goos)
+	imp, err := getImporterForPlatform(fset, goos, goarch)
 	if err != nil {
 		return 0, 0, nil, nil, err
 	}
@@ -1443,15 +1728,18 @@ type goListPkg struct {
 	CgoFiles   []string `json:"CgoFiles"`
 }
 
-func listTransitiveDepsForGOOS(goos string, pkgPatterns ...string) ([]goListPkg, error) {
+func listTransitiveDepsForPlatform(goos, goarch string, pkgPatterns ...string) ([]goListPkg, error) {
 	args := append([]string{"list", "-deps", "-json"}, pkgPatterns...)
 	cmd := exec.Command("go", args...)
 	if goos != "" {
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
+		if goarch == "" {
+			goarch = "amd64"
+		}
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list -deps -json (GOOS=%s) %v: %w", goos, pkgPatterns, err)
+		return nil, fmt.Errorf("go list -deps -json (%s/%s) %v: %w", goos, goarch, pkgPatterns, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(out))
 	var pkgs []goListPkg
@@ -1461,7 +1749,7 @@ func listTransitiveDepsForGOOS(goos string, pkgPatterns ...string) ([]goListPkg,
 			if err == io.EOF {
 				break
 			}
-			return nil, fmt.Errorf("decode go list json (GOOS=%s): %w", goos, err)
+			return nil, fmt.Errorf("decode go list json (%s/%s): %w", goos, goarch, err)
 		}
 		pkgs = append(pkgs, p)
 	}
@@ -1537,23 +1825,31 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 		"github.com/noegesis/noegesis/evalvm",
 	}
 
-	// 1. Multi-GOOS dependency closure check across linux, darwin, windows (P0 #6).
+	// 1. Multi-platform dependency closure check across all CI GOOS x GOARCH targets (P0 #6 + Round-12 P1 #5).
+	scanPlatforms := []struct{ goos, goarch string }{
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+		{"windows", "amd64"},
+	}
 	var hostLocalPkgs []goListPkg
-	for _, goos := range []string{"linux", "darwin", "windows"} {
-		deps, err := listTransitiveDepsForGOOS(goos, consensusRoots...)
+	for _, plat := range scanPlatforms {
+		goos, goarch := plat.goos, plat.goarch
+		deps, err := listTransitiveDepsForPlatform(goos, goarch, consensusRoots...)
 		if err != nil {
-			t.Fatalf("transitive dep scan (GOOS=%s) failed: %v", goos, err)
+			t.Fatalf("transitive dep scan (%s/%s) failed: %v", goos, goarch, err)
 		}
 		var localPkgs []goListPkg
 		for _, pkg := range deps {
 			if pkg.Standard {
 				if pkg.ImportPath == "crypto/rand" {
-					t.Errorf("P0 #6 VIOLATION (GOOS=%s): consensus transitive closure imports crypto/rand", goos)
+					t.Errorf("P0 #6 VIOLATION (%s/%s): consensus transitive closure imports crypto/rand", goos, goarch)
 				}
 				continue
 			}
 			if !strings.HasPrefix(pkg.ImportPath, localModulePrefix) {
-				t.Errorf("FORBIDDEN EXTERNAL DEPENDENCY (GOOS=%s): %s", goos, pkg.ImportPath)
+				t.Errorf("FORBIDDEN EXTERNAL DEPENDENCY (%s/%s): %s", goos, goarch, pkg.ImportPath)
 				continue
 			}
 			localPkgs = append(localPkgs, pkg)
@@ -1563,19 +1859,19 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 		})
 		for _, pkg := range localPkgs {
 			if len(pkg.SFiles)+len(pkg.CFiles)+len(pkg.CXXFiles)+len(pkg.MFiles)+len(pkg.HFiles)+len(pkg.CgoFiles) > 0 {
-				t.Errorf("NATIVE/CGO/ASSEMBLY VIOLATION (GOOS=%s) in %s: S=%v C=%v Cgo=%v",
-					goos, pkg.ImportPath, pkg.SFiles, pkg.CFiles, pkg.CgoFiles)
+				t.Errorf("NATIVE/CGO/ASSEMBLY VIOLATION (%s/%s) in %s: S=%v C=%v Cgo=%v",
+					goos, goarch, pkg.ImportPath, pkg.SFiles, pkg.CFiles, pkg.CgoFiles)
 			}
 			var pkgEx *fileExemption
 			if pkg.ImportPath == "github.com/noegesis/noegesis/crypto" {
 				pkgEx = &fileExemption{
-					extraImports: cryptoPkgExtraAllowlist,
-					rationale:    "FIPS 204 ML-DSA-65 primitive (no crypto/rand)",
+					extraImports: cryptoPkgTransitiveAllowlist,
+					rationale:    "FIPS 204 ML-DSA-65 primitive + sync/atomic strictly inside crypto/hash_metrics.go (no crypto/rand)",
 				}
 			}
 			for _, impPath := range pkg.Imports {
 				if reason, bad := checkAllowedConsensusImport(impPath, pkgEx); bad {
-					t.Errorf("TRANSITIVE IMPORT VIOLATION (GOOS=%s) in %s: %s", goos, pkg.ImportPath, reason)
+					t.Errorf("TRANSITIVE IMPORT VIOLATION (%s/%s) in %s: %s", goos, goarch, pkg.ImportPath, reason)
 				}
 			}
 		}
@@ -1591,13 +1887,15 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 	checkedPkgs := make(map[string]*types.Package, len(hostLocalPkgs))
 	for _, pkg := range hostLocalPkgs {
 		var pkgEx *fileExemption
+		var fileEx map[string]fileExemption
 		if pkg.ImportPath == "github.com/noegesis/noegesis/crypto" {
 			pkgEx = &fileExemption{
 				extraImports: cryptoPkgExtraAllowlist,
 				rationale:    "FIPS 204 ML-DSA-65 primitive (no crypto/rand)",
 			}
+			fileEx = cryptoFileExemptions
 		}
-		n, _, tpkg, violations, err := inspectPackageDir(pkg.Dir, nil, nil, pkgEx, false)
+		n, _, tpkg, violations, err := inspectPackageDir(pkg.Dir, nil, fileEx, pkgEx, false)
 		if err != nil {
 			t.Fatalf("go/types invariant gate failed on %s (%s): %v", pkg.ImportPath, pkg.Dir, err)
 		}
@@ -1645,41 +1943,43 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 
 	// Scan p2p/bft_*.go with exact package+receiver+funcName exemptions AND transitively
 	// scan every same-package helper function in p2p/*.go called by p2p/bft_*.go across
-	// GOOS={linux,darwin,windows} so platform-tagged helpers (e.g. wal_dirsync_win.go)
-	// are type-checked and invariant-scanned on every CI host (Round-11 P1 #5).
+	// all CI GOOS x GOARCH targets (including arm64, Round-12 P1 #5) so platform-tagged
+	// helpers (e.g. wal_dirsync_win.go) are type-checked and invariant-scanned everywhere.
 	p2pDir := filepath.Join("..", "p2p")
 	bftScanned := 0
 	helpersScanned := 0
-	for _, goos := range []string{"linux", "darwin", "windows"} {
-		bs, hs, _, bftViolations, err := inspectPackageDirForGOOS(
+	for _, plat := range scanPlatforms {
+		goos, goarch := plat.goos, plat.goarch
+		bs, hs, _, bftViolations, err := inspectPackageDirForPlatform(
 			p2pDir,
 			goos,
+			goarch,
 			func(base string) bool { return strings.HasPrefix(base, "bft_") },
 			p2pBFTExemptions,
 			nil,
 			true,
 		)
 		if err != nil {
-			t.Fatalf("go/types invariant gate failed on p2p/bft_*.go (GOOS=%s): %v", goos, err)
+			t.Fatalf("go/types invariant gate failed on p2p/bft_*.go (%s/%s): %v", goos, goarch, err)
 		}
 		if bs < 2 {
-			t.Fatalf("expected at least 2 p2p/bft_*.go files (GOOS=%s), scanned %d", goos, bs)
+			t.Fatalf("expected at least 2 p2p/bft_*.go files (%s/%s), scanned %d", goos, goarch, bs)
 		}
 		if hs == 0 {
-			t.Fatalf("expected p2p/bft_*.go transitive helper scanner to inspect >0 same-package helpers (GOOS=%s)", goos)
+			t.Fatalf("expected p2p/bft_*.go transitive helper scanner to inspect >0 same-package helpers (%s/%s)", goos, goarch)
 		}
 		for _, v := range bftViolations {
-			t.Errorf("P2P BFT INVARIANT VIOLATION (GOOS=%s): %s", goos, v)
+			t.Errorf("P2P BFT INVARIANT VIOLATION (%s/%s): %s", goos, goarch, v)
 		}
-		if goos == "linux" {
+		if goos == "linux" && goarch == "amd64" {
 			bftScanned = bs
 			helpersScanned = hs
 		}
 	}
 	totalScanned += bftScanned
 
-	t.Logf("P0 #6 consensus invariant gate passed across GOOS={linux,darwin,windows}, %d local packages (%d non-test Go files + %d p2p/bft_*.go + %d reachable p2p helpers)",
-		len(hostLocalPkgs), totalScanned-bftScanned, bftScanned, helpersScanned)
+	t.Logf("P0 #6 consensus invariant gate passed across %d GOOS/GOARCH targets (amd64+arm64), %d local packages (%d non-test Go files + %d p2p/bft_*.go + %d reachable p2p helpers)",
+		len(scanPlatforms), len(hostLocalPkgs), totalScanned-bftScanned, bftScanned, helpersScanned)
 }
 
 // TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses reproduces and verifies
