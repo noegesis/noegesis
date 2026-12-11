@@ -627,6 +627,9 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 
 	p.bftMu.Lock()
 	p.bft.halted = true
+	if p.bft.signState != nil {
+		p.bft.signState.LockOutFatal(err)
+	}
 	p.stopBFTTimersLocked()
 	p.bftMu.Unlock()
 
