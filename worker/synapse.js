@@ -15,7 +15,7 @@ const SAFE_MAP_KEY_RE = /^[a-zA-Z0-9._-]{1,32}$/;
 
 const READ_CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
@@ -787,49 +787,45 @@ export default {
       });
     }
 
-    if (url.pathname === "/.well-known/noegesis-signer.txt" && request.method === "GET") {
-      const body = [
-        "# Noegesis Official Release Signer Fingerprint (Website HTTPS Mirror)",
-        "# Trust boundary: served from noegesis.com (shares repository/Cloudflare deployment trust root with the website).",
-        "# It is NOT independent of repo/website admin compromise. Cross-verify with GitHub Release SHA256SUMS.txt,",
-        "# GitHub OIDC build attestations (gh attestation verify), signed Git tags, and planned DNSSEC DNS TXT.",
-        "algorithm=FIPS-204-ML-DSA-65",
-        "signer_address=noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal",
-        "signer_hex=f8ee8d89bc172ccf27a519d9a61f4862401017c96b9d835cbf454d7c0030b995",
-        "derivation=SHA256(\"noegesis/v0/addr\\0\" || ml_dsa_65_pubkey_1952B)",
-        "trust_scope=same_origin_website_mirror",
-        "security_page=https://noegesis.com/security.html",
-        "",
-      ].join("\n");
-      return new Response(body, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
-          ...SECURITY_HEADERS,
-          ...READ_CORS_HEADERS,
-        },
-      });
-    }
-
-    if (url.pathname === "/.well-known/security.txt" && request.method === "GET") {
-      const body = [
-        "Contact: https://github.com/noegesis/noegesis/security/advisories/new",
-        "Expires: 2027-06-01T00:00:00.000Z",
-        "Preferred-Languages: zh, en",
-        "Canonical: https://noegesis.com/.well-known/security.txt",
-        "Policy: https://github.com/noegesis/noegesis/blob/main/SECURITY.md",
-        "",
-      ].join("\n");
-      return new Response(body, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
-          ...SECURITY_HEADERS,
-          ...READ_CORS_HEADERS,
-        },
-      });
+    if (
+      (url.pathname === "/.well-known/noegesis-signer.txt" ||
+        url.pathname === "/.well-known/security.txt") &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      const wellKnownHeaders = {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "public, max-age=300",
+        ...SECURITY_HEADERS,
+        ...READ_CORS_HEADERS,
+      };
+      // Fail closed: serve exclusively from single-source static ASSETS (site/.well-known/*).
+      // Never fall back to an embedded copy if ASSETS is unavailable or returns non-200.
+      if (env.ASSETS) {
+        try {
+          const assetResp = await env.ASSETS.fetch(new Request(url.toString(), { method: "GET" }));
+          if (assetResp && assetResp.status === 200) {
+            const text = await assetResp.text();
+            return new Response(request.method === "HEAD" ? null : text, {
+              status: 200,
+              headers: wellKnownHeaders,
+            });
+          }
+        } catch {
+          // Fall through to fail-closed 503 below.
+        }
+      }
+      return new Response(
+        request.method === "HEAD" ? null : "well-known static asset unavailable\n",
+        {
+          status: 503,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...SECURITY_HEADERS,
+            ...READ_CORS_HEADERS,
+          },
+        }
+      );
     }
 
     if (url.pathname === "/synapse/pulse" && request.method === "GET") {

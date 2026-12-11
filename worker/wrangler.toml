@@ -1,10 +1,15 @@
-# Noegesis Synapse Pulse Cloudflare Worker configuration (frozen: bug fixes only).
+# Noegesis Site & Synapse Pulse Cloudflare Worker configuration (frozen: bug fixes only).
 # Secrets (SYNAPSE_INGEST_TOKEN) MUST NOT be committed here; provision via:
-#   wrangler secret put SYNAPSE_INGEST_TOKEN
+#   wrangler secret put SYNAPSE_INGEST_TOKEN --config worker/wrangler.toml
 
-name = "noegesis-synapse"
+name = "noegesis-site"
 main = "synapse.js"
 compatibility_date = "2026-12-09"
+
+routes = [
+  { pattern = "noegesis.com/*", zone_name = "noegesis.com" },
+  { pattern = "www.noegesis.com/*", zone_name = "noegesis.com" },
+]
 
 [assets]
 directory = "../site"
@@ -12,9 +17,7 @@ binding = "ASSETS"
 
 [[kv_namespaces]]
 binding = "SYNAPSE_KV"
-# Replace with the namespace ID returned by:
-#   wrangler kv namespace create SYNAPSE_KV
-id = "REPLACE_WITH_PRODUCTION_KV_NAMESPACE_ID"
+id = "ead8049ec37145e7b6038b13f8ab78e8"
 
 # Optional non-secret genesis pin for public networks (set in [vars] before deploying):
 # [vars]

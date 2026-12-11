@@ -32,7 +32,13 @@ const (
 type SubmitTxWorkStats struct {
 	VerifySigCalls  uint64 // Real delta of crypto.Verify() ML-DSA-65 executions during SubmitTx
 	TxIDComputes    uint64 // Real delta of (*Tx).ID() hash executions during SubmitTx (incoming + any existing)
+	DomainHashCalls uint64 // Real delta of crypto.DomainHash/DomainHashFields executions during SubmitTx
 	EvictionTouched uint64 // Heap/index entries inspected or moved during eviction/admission
+}
+
+// TotalWork returns the aggregate deterministic work count for SubmitTx.
+func (s SubmitTxWorkStats) TotalWork() uint64 {
+	return s.VerifySigCalls + s.TxIDComputes + s.DomainHashCalls + s.EvictionTouched
 }
 
 // mempoolEntry caches immutable per-transaction metadata (ID, encoded byte size,
@@ -825,11 +831,13 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	mp := c.ensureMempool()
 	verifyBefore := ncrypto.VerifyCallCount()
 	txIDBefore := txIDComputeCount()
+	dhBefore := ncrypto.DomainHashCallCount()
 	mp.evictionTouched = 0
 	mp.lastSubmitStats = SubmitTxWorkStats{}
 	defer func() {
 		mp.lastSubmitStats.VerifySigCalls = ncrypto.VerifyCallCount() - verifyBefore
 		mp.lastSubmitStats.TxIDComputes = txIDComputeCount() - txIDBefore
+		mp.lastSubmitStats.DomainHashCalls = ncrypto.DomainHashCallCount() - dhBefore
 		mp.lastSubmitStats.EvictionTouched = mp.evictionTouched
 	}()
 

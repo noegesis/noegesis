@@ -73,7 +73,10 @@ All compatibility statements below were **empirically tested** between tag
    | `POST /api/miner/train_epoch` | Off-chain training via `sdk/python/` or `cmd/noegesis-miner` |
    | `POST /api/block/produce` | Autonomous BFT (`-dev-solo-validator` or BFT committee) |
    | `POST /api/bounties/create`, `POST /api/bounties/settle` | Removed (violated Invariant #5; deferred to on-chain tx design) |
-6. **Strict `0600` keyfile permission check on `node-identity.json` and validator keys (no silent `chmod`)**:
+6. **BFT Validator WAL (`priv_validator_state.json`) upgrade & load-vs-recovery validation boundary** (Round-11 P1 #5 / Round-12 P1 #5):
+   - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
+   - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
+7. **Strict `0600` keyfile permission check on `node-identity.json` and validator keys (no silent `chmod`)**:
    Nodes no longer silently `chmod 0600` existing key files on startup. On Unix
    systems, if an existing `node-identity.json` or validator key file has
    group/world permissions (such as `0644`), `noegesis-node` now refuses to
@@ -126,6 +129,10 @@ All compatibility statements below were **empirically tested** between tag
     128-bit `SlashBondWithBountyBps`, `ParseAddress` whitespace removal, and
     forced P2MR height-4 CLI policy — are excluded from this PR and tracked
     under Wire `v11` SPEC PR `#35`.)*
+- **Round-10 P2 #8 & Round-11 P2 #7 (`#40` follow-up) — deny-by-default `fmt` whitelist AST gate, lock-free `atomic.Uint64` counters & runtime alloc-byte mempool work guards** *(pending architect acceptance)*:
+  - Rewrote the consensus `fmt` AST gate in `ledger/invariants_test.go` from a blacklist to a strict deny-by-default whitelist: every formatted argument must recursively unwrap to basic integer, `bool`, `string`, `[]byte`, or fixed-size `[N]byte` values (no nested/unexported-field method exemptions); `error`/`fmt.Stringer` is allowed strictly at top level with `%v`/`%s`/`%q`/`%x`/`%X` (and `%w` strictly in `fmt.Errorf`, never `fmt.Sprintf`/`fmt.Appendf`); incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass) and `ledger/audit_r11F_fmtgate_test.go` (14/14 escapes caught).
+  - Moved `crypto.VerifyCallCount()` / `crypto.DomainHashCallCount()` to lock-free `atomic.Uint64` in dedicated `crypto/hash_metrics.go` (narrowly exempted for `sync/atomic` only on that single file in the consensus AST gate), eliminating parallel mutex contention (`crypto/audit_r11F_dhcost_test.go`).
+  - Tightened `ledger/mempool_txpool_test.go` to exact `DomainHash` counts (`4` on `TxTransfer` admission/post-verify rejection, `2` on duplicate-ID fast-path), added queued full-pool rejection and duplicate-ID resubmit work guards, and incorporated verbatim runtime allocation-bytes ratio guard `ledger/audit_r11F_workalloc_test.go` (`mutF`/`mutG`/`mutH`/`mutI` verified RED).
 - **On-chain weight license policy, release/Docker `LICENSE` bundling & `site/brains/*.noe.meta.json` sidecars**
   (`LICENSE` review):
   Added `docs/CONTENT-LICENSE.md` documenting permitted redistributable weight
@@ -304,6 +311,9 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+
+- **Route `resetHeightLocked` `RecoverVoteFromWAL` errors to `LockOutFatal`, document WAL load/recovery asymmetry, and expand invariant gate to `GOARCH=arm64` (Round-12 P1 #5, `#38` follow-up, pending architect re-verification)**:
+  Updated `p2p/bft_consensus.go` (`resetHeightLocked` and all callers) so any `RecoverVoteFromWAL` error immediately locks out `SignStateStore.LockOutFatal`, sets `bft.halted = true`, and invokes `triggerFatalConsensusStop` (and `PeerNode.FatalError()` also surfaces latched `SignStateStore.FatalError()`); documented the WAL load-path vs recovery-path validation asymmetry in Breaking/Migration item #6; expanded `ledger/invariants_test.go` multi-platform transitive dependency and `p2p/bft_*.go` AST scanning from `GOARCH=amd64` only to all 5 CI `GOOS/GOARCH` pairs (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`); added `p2p/r12_p1_5_wal_recover_fatal_test.go`.
 
 - **Revert `8580621` Q8/Q4 `Cols` alignment rejection in `storage.BrainManifest.Validate` (Round-10 P0 #1)**:
   Restored `storage/store.go` `expectedTensorByteLen` to match `evalvm.Brain.Validate` and `PutBrain` (`ByteLen == Rows * Cols * 4`) so VM-valid reveals with non-aligned unreferenced Q8/Q4 tensors are not slashed as `SLASHED_DATA_WITHHOLDING` during canary screening; corrected the `StatusDataWithholdingSlash` reachability comment in `protocol/epoch.go` and incorporated verbatim Round-10 audit repro tests (`protocol/audit_r10E_das_slash_test.go`, `storage/audit_r10E_manifest_test.go`).
