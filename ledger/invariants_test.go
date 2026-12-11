@@ -2341,6 +2341,7 @@ func TestStatusTableEvidenceFreshness(t *testing.T) {
 	historicalS5Tests := map[string]bool{
 		"TestP0_1_NoProductionBlocksSnapshotCalls":                true, // explicitly noted as deleted in §5 BFT row
 		"TestAuditR5_MerkleIndexNotUniqueWithoutTrustedLeafCount": true, // architect external audit quote in 83cc94d
+		"TestP1_11_PEXSimultaneousMutualDialDeduplicatesByPeerID": true, // superseded & removed by PR #37 (291c83e) removing unauthenticated PeerID dedup
 	}
 	unmergedS5SHAs := map[string]bool{
 		"e429eae": true, // explicitly noted as unmerged feature branch in 83cc94d
