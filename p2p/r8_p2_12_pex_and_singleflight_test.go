@@ -174,8 +174,9 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 	//    Phase A: while honest occupants succeeded < 4h ago (ADDRMAN_REPLACEMENT),
 	//    NO collisions are even queued (0 probes, 100% retained).
 	//    Phase B: after advancing clock >= 4h, collisions queue and require a
-	//    failed probe + 60s grace (within 40m TEST_WINDOW) before replacing an
-	//    unreachable occupant; live occupants stay and refresh lastSuccess.
+	//    failed probe + 60s grace before replacing an unreachable occupant
+	//    (occupants tried within the last 40m TEST_WINDOW are not re-tested);
+	//    live occupants stay and refresh lastSuccess.
 	tbeNow := now
 	tbeBook := newPEXAddrBook("tbe-victim")
 	tbeBook.nowFunc = func() int64 { return tbeNow }
@@ -234,7 +235,7 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 		t.Fatalf("live occupant %s was removed from tried", occ1)
 	}
 	// Pick next collision where occupant fails probe: must respect 60s grace first,
-	// then replace once 60s <= dt < 40m (TEST_WINDOW).
+	// then replace once >= 60s have elapsed since lastTry.
 	cand2, occ2, ok2 := tbeBook.PopTriedCollision()
 	if !ok2 {
 		t.Fatalf("expected second queued tried collision")
@@ -246,7 +247,7 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 	if !tbeBook.HasTried(occ2) || tbeBook.HasTried(cand2) {
 		t.Fatalf("occupant %s must stay in tried during 60s grace", occ2)
 	}
-	// Advance past 60s grace (within 40m TEST_WINDOW): now ResolveExpiredTriedCollisions replaces occ2!
+	// Advance past 60s grace: now ResolveExpiredTriedCollisions replaces occ2!
 	tbeNow += PEXTriedTestGraceSec + 5
 	if promoted := tbeBook.ResolveExpiredTriedCollisions(); promoted == 0 {
 		t.Fatalf("expected ResolveExpiredTriedCollisions to replace dead occupant %s after 60s grace", occ2)
@@ -277,9 +278,11 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 	peersPath := filepath.Join(t.TempDir(), "peers.dat")
 	origBook := newPEXAddrBook("persist-orig")
 	origBook.nowFunc = func() int64 { return now }
+	origBook.Add("8.8.8.8:19090", "ipv4:8.8.0.0/16")
+	origBook.MarkGood("8.8.8.8:19090")
+	origBook.Add("1.1.1.1:19090", "ipv4:1.1.0.0/16")
+	// Also save a private IP and verify default Load (allowPrivate=false) filters it out.
 	origBook.Add("10.1.2.3:19090", "ipv4:10.1.0.0/16")
-	origBook.MarkGood("10.1.2.3:19090")
-	origBook.Add("172.16.4.5:19090", "ipv4:172.16.0.0/16")
 	if err := origBook.Save(peersPath); err != nil {
 		t.Fatalf("Save peers.dat: %v", err)
 	}
@@ -291,11 +294,14 @@ func TestR9_P1_6_Addrman32Slash16FloodRetains100PctTriedAndProtectsNew(t *testin
 	if reloaded.key != origBook.key {
 		t.Fatalf("reloaded nKey mismatch after peers.dat restart")
 	}
-	if !reloaded.HasTried("10.1.2.3:19090") || !reloaded.HasNew("172.16.4.5:19090") {
+	if !reloaded.HasTried("8.8.8.8:19090") || !reloaded.HasNew("1.1.1.1:19090") {
 		t.Fatalf("reloaded peers.dat lost entries: tried=%v new=%v",
-			reloaded.HasTried("10.1.2.3:19090"), reloaded.HasNew("172.16.4.5:19090"))
+			reloaded.HasTried("8.8.8.8:19090"), reloaded.HasNew("1.1.1.1:19090"))
 	}
-	if reloaded.triedBucket("10.1.2.3:19090") != origBook.triedBucket("10.1.2.3:19090") {
+	if reloaded.Has("10.1.2.3:19090") {
+		t.Fatalf("default Load (allowPrivate=false) must filter out private IP 10.1.2.3:19090")
+	}
+	if reloaded.triedBucket("8.8.8.8:19090") != origBook.triedBucket("8.8.8.8:19090") {
 		t.Fatalf("reloaded triedBucket changed despite persisted nKey")
 	}
 

@@ -1,13 +1,10 @@
 package p2p
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,16 +48,30 @@ const (
 	PEXRecentTryGraceSec int64 = 60             // never evict an address tried in the last 60s
 
 	// Bitcoin Core test-before-evict protection & probe window constants
-	// (src/addrman_impl.h: ADDRMAN_REPLACEMENT_HOURS, ADDRMAN_TEST_WINDOW).
+	// (src/addrman_impl.h: ADDRMAN_REPLACEMENT_HOURS, ADDRMAN_TEST_WINDOW):
+	//   - ADDRMAN_REPLACEMENT (4h): occupants with last_success < 4h are kept WITHOUT probing.
+	//   - 60s grace: never evict an occupant within 60s of a probe attempt.
+	//   - TEST_WINDOW (40m): SelectTriedCollision_ skips any occupant tried within the last
+	//     40 minutes so recently-probed entries are NOT re-tested (Round-12 P1 #4).
 	PEXReplacementSec     int64 = 4 * 3600 // 4h: occupant with last_success < 4h is kept WITHOUT probing
-	PEXTriedTestGraceSec  int64 = 60       // 60s: never evict or re-probe within 60s of a probe attempt
-	PEXTriedTestWindowSec int64 = 40 * 60  // 40m: failed probe confirms eviction only within [60s, 40m)
+	PEXTriedTestGraceSec  int64 = 60       // 60s: failed probe confirms eviction once >= 60s elapsed
+	PEXTriedTestWindowSec int64 = 40 * 60  // 40m: do NOT re-test entries tried within the last 40 minutes
 
-	// peers.dat persistence bounds & cadence (matching Bitcoin Core DUMP_PEERS_INTERVAL).
-	peersFileFormatVersion   uint32 = 2
-	peersFileChecksumBytes          = 32
-	MaxPeersFileBytes        int64  = 16 << 20 // 16 MiB hard cap before reading into memory
+	// Compact binary peers.dat persistence bounds & cadence (Bitcoin Core style,
+	// Round-12 P1 #4):
+	//   Header (44B): magic "NPX3" (4B) || version=3 (be32) || nKey (32B) || count (be32)
+	//   Entry  (52B): ip16 (16B) || port (be16) || srcKind (1B) || srcPrefix (4B) ||
+	//                 flags (1B) || lastSeen (be64) || lastTry (be64) || lastSuccess (be64) || attempts (be32)
+	//   Trailer(32B): SHA256(SHA256(header || entries))
+	// MaxPeersFileBytes is derived strictly from MaxPeersFileEntries (81,920) so a
+	// completely full addrman (IPv4 or IPv6) ALWAYS fits and round-trips (~4.06 MiB).
+	peersFileMagic                  = "NPX3"
+	peersFileFormatVersion   uint32 = 3
+	peersFileHeaderBytes     int64  = 4 + 4 + 32 + 4                     // 44 bytes
+	peersFileEntryBytes      int64  = 16 + 2 + 1 + 4 + 1 + 8 + 8 + 8 + 4 // 52 bytes
+	peersFileChecksumBytes   int64  = 32
 	MaxPeersFileEntries             = PEXNewBucketCount*PEXBucketSize + PEXTriedBucketCount*PEXBucketSize
+	MaxPeersFileBytes        int64  = peersFileHeaderBytes + int64(MaxPeersFileEntries)*peersFileEntryBytes + peersFileChecksumBytes
 	DefaultPeersSaveInterval        = 15 * time.Minute
 )
 
@@ -86,6 +98,7 @@ type pexAddrEntry struct {
 	lastTryUnix     int64
 	lastSuccessUnix int64
 	attempts        int
+	probeFailed     bool
 }
 
 // pexAddrBook implements Bitcoin Core's two-table (new + tried) addrman with
@@ -405,6 +418,7 @@ func (b *pexAddrBook) MarkGood(addr string) bool {
 		e.lastSeenUnix = now
 	}
 	e.attempts = 0
+	e.probeFailed = false
 	if e.inTried {
 		return false
 	}
@@ -480,6 +494,7 @@ func (b *pexAddrBook) replaceTriedOccupant(tb, tp int, occ, cand *pexAddrEntry, 
 	b.removeFromTriedList(occ.addr)
 	b.triedCount--
 	occ.inTried = false
+	occ.probeFailed = false
 	nb := b.newBucket(occ.addr, occ.sourceGroup)
 	np := b.bucketPosition(true, nb, occ.addr)
 	newOcc := b.newTbl[nb][np]
@@ -515,11 +530,10 @@ func (b *pexAddrBook) replaceTriedOccupant(tb, tp int, occ, cand *pexAddrEntry, 
 
 // ResolveExpiredTriedCollisions mirrors Bitcoin Core CAddrManImpl::ResolveCollisions_:
 // for every pending collision whose occupant last succeeded >= 4h ago and was
-// probed without succeeding in [60s, 40m) (PEXTriedTestGraceSec..PEXTriedTestWindowSec),
-// it demotes the failed occupant and promotes the candidate into `tried`.
+// probed without succeeding at least 60s ago (PEXTriedTestGraceSec), it demotes
+// the unreachable occupant and promotes the candidate into `tried`.
 // Occupants with last_success < 4h are dropped from the collision queue and kept;
-// occupants probed < 60s ago wait out grace; probes older than 40m (TEST_WINDOW)
-// are NOT evicted and remain queued for a fresh handshake probe.
+// occupants probed < 60s ago wait out grace.
 func (b *pexAddrBook) ResolveExpiredTriedCollisions() (promoted int) {
 	if b == nil || len(b.triedCollisions) == 0 {
 		return 0
@@ -547,21 +561,18 @@ func (b *pexAddrBook) ResolveExpiredTriedCollisions() (promoted int) {
 			delete(b.triedCollSet, cand)
 			continue
 		}
-		if occ.lastTryUnix > 0 && occ.lastSuccessUnix < occ.lastTryUnix {
+		if occ.probeFailed && occ.lastTryUnix > 0 && occ.lastSuccessUnix < occ.lastTryUnix {
 			elapsed := now - occ.lastTryUnix
 			if elapsed < PEXTriedTestGraceSec {
 				// Still inside 60s grace window: wait before deciding.
 				remaining = append(remaining, cand)
 				continue
 			}
-			if elapsed < PEXTriedTestWindowSec {
-				// Failed probe confirmed within [60s, 40m) TEST_WINDOW: evict occupant & promote candidate.
-				delete(b.triedCollSet, cand)
-				b.replaceTriedOccupant(tb, tp, occ, e, now)
-				promoted++
-				continue
-			}
-			// Elapsed >= 40m TEST_WINDOW: stale test; keep queued so PopTriedCollision re-probes.
+			// Failed probe confirmed past 60s grace: evict occupant & promote candidate.
+			delete(b.triedCollSet, cand)
+			b.replaceTriedOccupant(tb, tp, occ, e, now)
+			promoted++
+			continue
 		}
 		remaining = append(remaining, cand)
 	}
@@ -569,10 +580,12 @@ func (b *pexAddrBook) ResolveExpiredTriedCollisions() (promoted int) {
 	return promoted
 }
 
-// PopTriedCollision resolves any expired [60s, 40m) failed probes first, then
-// pops one pending tried-table collision (candidate, occupant) eligible for a
-// full P2P handshake probe (occupant last_success >= 4h and not probed within
-// the last 60s), recording occ.lastTryUnix = now.
+// PopTriedCollision resolves any expired failed probes first, then mirrors
+// Bitcoin Core CAddrManImpl::SelectTriedCollision_: it pops one pending
+// tried-table collision (candidate, occupant) eligible for a full P2P handshake
+// probe — skipping occupants whose last_success < 4h (ADDRMAN_REPLACEMENT) AND
+// skipping occupants already tried within the last 40 minutes (TEST_WINDOW,
+// PEXTriedTestWindowSec) so recently-probed entries are NOT re-tested.
 func (b *pexAddrBook) PopTriedCollision() (candidate string, occupant string, ok bool) {
 	if b == nil {
 		return "", "", false
@@ -601,8 +614,9 @@ func (b *pexAddrBook) PopTriedCollision() (candidate string, occupant string, ok
 			delete(b.triedCollSet, cand)
 			continue
 		}
-		if occ.lastTryUnix > 0 && now-occ.lastTryUnix < PEXTriedTestGraceSec {
-			// Still inside 60s grace window: do not re-probe; check next queued collision.
+		// Bitcoin Core TEST_WINDOW (40m): do NOT re-test an occupant tried within
+		// the last 40 minutes (Round-12 P1 #4).
+		if occ.lastTryUnix > 0 && now-occ.lastTryUnix < PEXTriedTestWindowSec {
 			i++
 			continue
 		}
@@ -619,11 +633,11 @@ func (b *pexAddrBook) PopTriedCollision() (candidate string, occupant string, ok
 //   - If occupant last_success < 4h (ADDRMAN_REPLACEMENT): always keep occupant.
 //   - If occupantAlive == true: refresh occupant's lastSuccessUnix and KEEP it
 //     in `tried` (candidate stays in `new`, returns false).
-//   - If occupantAlive == false: enforce Bitcoin Core's 60s grace and 40m
-//     TEST_WINDOW. Only when PEXTriedTestGraceSec <= now-lastTryUnix < PEXTriedTestWindowSec
-//     is the unreachable occupant demoted to `new` (or dropped) and candidate
-//     promoted to `tried` (returns true). Otherwise candidate is re-queued to
-//     wait out the 60s grace or be freshly probed if TEST_WINDOW expired.
+//   - If occupantAlive == false: enforce the 60s grace window
+//     (PEXTriedTestGraceSec). Once >= 60s have elapsed since lastTryUnix, the
+//     unreachable occupant is demoted to `new` (or dropped) and candidate is
+//     promoted to `tried` (returns true). Otherwise candidate is re-queued so
+//     ResolveExpiredTriedCollisions finalizes after 60s.
 func (b *pexAddrBook) ResolveTriedCollision(candidate string, occupantAlive bool) bool {
 	if b == nil {
 		return false
@@ -653,18 +667,20 @@ func (b *pexAddrBook) ResolveTriedCollision(candidate string, occupantAlive bool
 		occ.lastSuccessUnix = now
 		occ.lastSeenUnix = now
 		occ.attempts = 0
+		occ.probeFailed = false
 		b.removeTriedCollision(norm)
 		return false
 	}
 
 	occ.attempts++
+	occ.probeFailed = true
 	if occ.lastTryUnix == 0 {
 		occ.lastTryUnix = now
 	}
 	elapsed := now - occ.lastTryUnix
-	if elapsed < PEXTriedTestGraceSec || elapsed >= PEXTriedTestWindowSec {
-		// Within 60s grace OR outside 40m TEST_WINDOW: do NOT evict yet; re-queue
-		// so ResolveExpiredTriedCollisions finalizes after 60s (or re-probes after 40m).
+	if elapsed < PEXTriedTestGraceSec {
+		// Within 60s grace: do NOT evict yet; re-queue so ResolveExpiredTriedCollisions
+		// finalizes eviction once >= 60s elapse.
 		if !b.triedCollSet[norm] && len(b.triedCollisions) < PEXMaxTriedCollisions {
 			b.triedCollSet[norm] = true
 			b.triedCollisions = append(b.triedCollisions, norm)
@@ -881,20 +897,46 @@ func (b *pexAddrBook) ShareAddrs(excludeSelf, excludeRequester string, limit int
 	return out
 }
 
-type persistedAddrEntry struct {
-	Addr            string `json:"addr"`
-	SourceGroup     string `json:"source_group"`
-	InTried         bool   `json:"in_tried"`
-	LastSeenUnix    int64  `json:"last_seen_unix"`
-	LastTryUnix     int64  `json:"last_try_unix"`
-	LastSuccessUnix int64  `json:"last_success_unix"`
-	Attempts        int    `json:"attempts"`
+const (
+	peersSrcKindUnknown  byte = 0
+	peersSrcKindIPv4_16  byte = 1
+	peersSrcKindIPv6_32  byte = 2
+	peersSrcKindLoopback byte = 3
+)
+
+func encodeSourceGroup(src string) (byte, [4]byte) {
+	var p [4]byte
+	if src == "loopback" {
+		return peersSrcKindLoopback, p
+	}
+	if strings.HasPrefix(src, "ipv4:") && strings.HasSuffix(src, "/16") {
+		ip := net.ParseIP(strings.TrimSuffix(strings.TrimPrefix(src, "ipv4:"), "/16"))
+		if ip4 := ip.To4(); ip4 != nil {
+			p[0], p[1] = ip4[0], ip4[1]
+			return peersSrcKindIPv4_16, p
+		}
+	}
+	if strings.HasPrefix(src, "ipv6:") && strings.HasSuffix(src, "/32") {
+		ip := net.ParseIP(strings.TrimSuffix(strings.TrimPrefix(src, "ipv6:"), "/32"))
+		if ip16 := ip.To16(); ip16 != nil {
+			copy(p[:], ip16[:4])
+			return peersSrcKindIPv6_32, p
+		}
+	}
+	return peersSrcKindUnknown, p
 }
 
-type persistedAddrBook struct {
-	Version uint32               `json:"version"`
-	KeyHex  string               `json:"nkey_hex"`
-	Entries []persistedAddrEntry `json:"entries"`
+func decodeSourceGroup(kind byte, p [4]byte, fallbackAddr string) string {
+	switch kind {
+	case peersSrcKindIPv4_16:
+		return fmt.Sprintf("ipv4:%d.%d.0.0/16", p[0], p[1])
+	case peersSrcKindIPv6_32:
+		return fmt.Sprintf("ipv6:%02x%02x:%02x%02x::/32", p[0], p[1], p[2], p[3])
+	case peersSrcKindLoopback:
+		return "loopback"
+	default:
+		return pexNetGroup(fallbackAddr)
+	}
 }
 
 func peersFileSHA256d(payload []byte) [32]byte {
@@ -902,47 +944,91 @@ func peersFileSHA256d(payload []byte) [32]byte {
 	return sha256.Sum256(h1[:])
 }
 
-// Save atomically persists the addrman table AND its secret 32-byte nKey to
-// path (e.g. <DataDir>/peers.dat) wrapped with a 32-byte Bitcoin-style SHA256d
-// integrity trailer (SHA256(SHA256(payload))), using temp + fsync + rename +
-// dir fsync with mode 0600 so nKey stays constant across restarts and any
-// on-disk bit flip or truncation is rejected fail-closed on Load.
-func (b *pexAddrBook) Save(path string) error {
-	if b == nil || path == "" {
-		return nil
+// MarshalBinary serializes the addrman table AND its secret 32-byte nKey into
+// a compact fixed-size binary payload with a trailing 32-byte Bitcoin-style
+// SHA256d checksum. Callers holding PeerNode.peersMu can call MarshalBinary
+// under RLock, release the lock, and perform disk I/O via writePeersFileAtomic
+// without blocking peer handling (Round-12 P1 #4).
+func (b *pexAddrBook) MarshalBinary() ([]byte, error) {
+	if b == nil {
+		return nil, nil
 	}
 	addrs := b.All()
-	entries := make([]persistedAddrEntry, 0, len(addrs))
+	// Pre-collect valid IP:port records so header count matches written entries exactly.
+	type encEntry struct {
+		ip16 [16]byte
+		port uint16
+		e    *pexAddrEntry
+	}
+	recs := make([]encEntry, 0, len(addrs))
 	for _, a := range addrs {
 		e := b.entries[a]
-		entries = append(entries, persistedAddrEntry{
-			Addr:            e.addr,
-			SourceGroup:     e.sourceGroup,
-			InTried:         e.inTried,
-			LastSeenUnix:    e.lastSeenUnix,
-			LastTryUnix:     e.lastTryUnix,
-			LastSuccessUnix: e.lastSuccessUnix,
-			Attempts:        e.attempts,
-		})
+		if e == nil {
+			continue
+		}
+		host, portStr, err := net.SplitHostPort(e.addr)
+		if err != nil {
+			continue
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			continue
+		}
+		ip16 := ip.To16()
+		if ip16 == nil {
+			continue
+		}
+		portNum, err := strconv.Atoi(portStr)
+		if err != nil || portNum <= 0 || portNum > 65535 {
+			continue
+		}
+		var ee encEntry
+		copy(ee.ip16[:], ip16)
+		ee.port = uint16(portNum)
+		ee.e = e
+		recs = append(recs, ee)
 	}
-	doc := persistedAddrBook{
-		Version: peersFileFormatVersion,
-		KeyHex:  hex.EncodeToString(b.key[:]),
-		Entries: entries,
+	if len(recs) > MaxPeersFileEntries {
+		return nil, fmt.Errorf("%w: entry count %d exceeds %d", ErrPeersFileTooLarge, len(recs), MaxPeersFileEntries)
 	}
-	payload, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("p2p: marshal peers.dat: %w", err)
+	payloadLen := peersFileHeaderBytes + int64(len(recs))*peersFileEntryBytes
+	totalLen := payloadLen + peersFileChecksumBytes
+	if totalLen > MaxPeersFileBytes {
+		return nil, fmt.Errorf("%w: serialized size %d exceeds %d", ErrPeersFileTooLarge, totalLen, MaxPeersFileBytes)
 	}
-	payload = append(payload, '\n')
-	if int64(len(payload)+peersFileChecksumBytes) > MaxPeersFileBytes {
-		return fmt.Errorf("%w: serialized size %d exceeds %d", ErrPeersFileTooLarge, len(payload)+peersFileChecksumBytes, MaxPeersFileBytes)
-	}
-	checksum := peersFileSHA256d(payload)
-	raw := make([]byte, len(payload)+peersFileChecksumBytes)
-	copy(raw, payload)
-	copy(raw[len(payload):], checksum[:])
+	raw := make([]byte, totalLen)
+	copy(raw[0:4], peersFileMagic)
+	binary.BigEndian.PutUint32(raw[4:8], peersFileFormatVersion)
+	copy(raw[8:40], b.key[:])
+	binary.BigEndian.PutUint32(raw[40:44], uint32(len(recs)))
 
+	off := int(peersFileHeaderBytes)
+	for _, r := range recs {
+		copy(raw[off:off+16], r.ip16[:])
+		binary.BigEndian.PutUint16(raw[off+16:off+18], r.port)
+		sk, sp := encodeSourceGroup(r.e.sourceGroup)
+		raw[off+18] = sk
+		copy(raw[off+19:off+23], sp[:])
+		var flags byte
+		if r.e.inTried {
+			flags |= 1
+		}
+		raw[off+23] = flags
+		binary.BigEndian.PutUint64(raw[off+24:off+32], uint64(r.e.lastSeenUnix))
+		binary.BigEndian.PutUint64(raw[off+32:off+40], uint64(r.e.lastTryUnix))
+		binary.BigEndian.PutUint64(raw[off+40:off+48], uint64(r.e.lastSuccessUnix))
+		binary.BigEndian.PutUint32(raw[off+48:off+52], uint32(int32(r.e.attempts)))
+		off += int(peersFileEntryBytes)
+	}
+	checksum := peersFileSHA256d(raw[:payloadLen])
+	copy(raw[payloadLen:], checksum[:])
+	return raw, nil
+}
+
+func writePeersFileAtomic(path string, raw []byte) error {
+	if path == "" || len(raw) == 0 {
+		return nil
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("p2p: mkdir peers.dat dir: %w", err)
@@ -984,17 +1070,40 @@ func (b *pexAddrBook) Save(path string) error {
 	return nil
 }
 
-// Load restores nKey and all tried/new entries from path (peers.dat), enforcing:
-//  1. Regular file check + strict 0600 permissions on Unix (no group/other bits).
-//  2. MaxPeersFileBytes size cap via fstat BEFORE reading into memory (+ LimitReader).
-//  3. Bitcoin-style 32-byte SHA256d checksum trailer verification (constant-time).
-//  4. Strict JSON decoding (DisallowUnknownFields), format version, 32-byte nKey,
-//     and MaxPeersFileEntries cap.
+// Save atomically persists the addrman table AND its secret 32-byte nKey to
+// path (e.g. <DataDir>/peers.dat) in compact fixed-size binary format wrapped
+// with a 32-byte Bitcoin-style SHA256d integrity trailer (temp + fsync + rename
+// + dir fsync with mode 0600).
+func (b *pexAddrBook) Save(path string) error {
+	if b == nil || path == "" {
+		return nil
+	}
+	raw, err := b.MarshalBinary()
+	if err != nil {
+		return err
+	}
+	return writePeersFileAtomic(path, raw)
+}
+
+// Load restores nKey and all routable tried/new entries from path (peers.dat)
+// with allowPrivate=false (public Bitcoin Core CNetAddr::IsRoutable rules).
 func (b *pexAddrBook) Load(path string) error {
+	return b.LoadWithOptions(path, false)
+}
+
+// LoadWithOptions restores nKey and all tried/new entries from path (peers.dat),
+// enforcing (Round-12 P1 #4):
+//  1. Symlink refusal via O_NOFOLLOW (Unix) / Lstat (Windows) + regular file check.
+//  2. Strict 0600 permissions on Unix (no group/other bits).
+//  3. MaxPeersFileBytes size cap via fstat BEFORE reading into memory (+ LimitReader).
+//  4. Bitcoin-style 32-byte SHA256d checksum trailer verification (constant-time).
+//  5. Strict binary header (magic, version, count) and exact payload length check.
+//  6. Per-entry IsRoutableIP(ip, allowPrivate) filtering on every loaded address.
+func (b *pexAddrBook) LoadWithOptions(path string, allowPrivate bool) error {
 	if b == nil || path == "" {
 		return ErrPeersFileCorrupt
 	}
-	f, err := os.Open(path)
+	f, err := openPeersFileNoFollow(path)
 	if err != nil {
 		return err
 	}
@@ -1021,58 +1130,73 @@ func (b *pexAddrBook) Load(path string) error {
 	if int64(len(raw)) > MaxPeersFileBytes {
 		return fmt.Errorf("%w: %w (> %d bytes)", ErrPeersFileCorrupt, ErrPeersFileTooLarge, MaxPeersFileBytes)
 	}
-	if len(raw) < peersFileChecksumBytes+2 {
+	if int64(len(raw)) < peersFileHeaderBytes+peersFileChecksumBytes {
 		return fmt.Errorf("%w: %w (truncated file: %d bytes)", ErrPeersFileCorrupt, ErrPeersFileChecksum, len(raw))
 	}
-	payload := raw[:len(raw)-peersFileChecksumBytes]
-	gotSum := raw[len(raw)-peersFileChecksumBytes:]
+	payload := raw[:len(raw)-int(peersFileChecksumBytes)]
+	gotSum := raw[len(raw)-int(peersFileChecksumBytes):]
 	wantSum := peersFileSHA256d(payload)
 	if subtle.ConstantTimeCompare(gotSum, wantSum[:]) != 1 {
 		return fmt.Errorf("%w: %w", ErrPeersFileCorrupt, ErrPeersFileChecksum)
 	}
 
-	var doc persistedAddrBook
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
-		return fmt.Errorf("%w: %v", ErrPeersFileCorrupt, err)
+	if string(payload[0:4]) != peersFileMagic {
+		return fmt.Errorf("%w: bad magic %q", ErrPeersFileCorrupt, string(payload[0:4]))
 	}
-	if doc.Version != peersFileFormatVersion {
-		return fmt.Errorf("%w: unsupported version %d", ErrPeersFileCorrupt, doc.Version)
+	ver := binary.BigEndian.Uint32(payload[4:8])
+	if ver != peersFileFormatVersion {
+		return fmt.Errorf("%w: unsupported version %d", ErrPeersFileCorrupt, ver)
 	}
-	if len(doc.Entries) > MaxPeersFileEntries {
-		return fmt.Errorf("%w: %w (entries %d > %d)", ErrPeersFileCorrupt, ErrPeersFileTooLarge, len(doc.Entries), MaxPeersFileEntries)
+	count := binary.BigEndian.Uint32(payload[40:44])
+	if int(count) > MaxPeersFileEntries {
+		return fmt.Errorf("%w: %w (entries %d > %d)", ErrPeersFileCorrupt, ErrPeersFileTooLarge, count, MaxPeersFileEntries)
 	}
-	keyBytes, err := hex.DecodeString(doc.KeyHex)
-	if err != nil || len(keyBytes) != 32 {
-		return fmt.Errorf("%w: invalid nkey_hex", ErrPeersFileCorrupt)
+	wantPayloadLen := peersFileHeaderBytes + int64(count)*peersFileEntryBytes
+	if int64(len(payload)) != wantPayloadLen {
+		return fmt.Errorf("%w: payload length %d != expected %d for %d entries", ErrPeersFileCorrupt, len(payload), wantPayloadLen, count)
 	}
 
 	b.Reset()
-	copy(b.key[:], keyBytes)
+	copy(b.key[:], payload[8:40])
 
-	for _, pe := range doc.Entries {
-		norm, ok := ValidatePeerAddr(pe.Addr)
-		if !ok {
-			continue // skip invalid or hostname entries
+	off := int(peersFileHeaderBytes)
+	for i := uint32(0); i < count; i++ {
+		rec := payload[off : off+int(peersFileEntryBytes)]
+		off += int(peersFileEntryBytes)
+
+		rawIP := make(net.IP, 16)
+		copy(rawIP, rec[0:16])
+		ip := rawIP
+		if ip4 := rawIP.To4(); ip4 != nil {
+			ip = ip4
 		}
+		port := binary.BigEndian.Uint16(rec[16:18])
+		if port == 0 || !IsRoutableIP(ip, allowPrivate) {
+			continue
+		}
+		norm := net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
 		if _, dup := b.entries[norm]; dup {
 			continue
 		}
-		srcGroup := pe.SourceGroup
-		if srcGroup == "" {
-			srcGroup = pexNetGroup(norm)
-		}
+		var sp [4]byte
+		copy(sp[:], rec[19:23])
+		srcGroup := decodeSourceGroup(rec[18], sp, norm)
+		inTried := (rec[23] & 1) != 0
+		lastSeen := int64(binary.BigEndian.Uint64(rec[24:32]))
+		lastTry := int64(binary.BigEndian.Uint64(rec[32:40]))
+		lastSuccess := int64(binary.BigEndian.Uint64(rec[40:48]))
+		attempts := int(int32(binary.BigEndian.Uint32(rec[48:52])))
+
 		e := &pexAddrEntry{
 			addr:            norm,
 			sourceGroup:     srcGroup,
-			inTried:         pe.InTried,
-			lastSeenUnix:    pe.LastSeenUnix,
-			lastTryUnix:     pe.LastTryUnix,
-			lastSuccessUnix: pe.LastSuccessUnix,
-			attempts:        pe.Attempts,
+			inTried:         inTried,
+			lastSeenUnix:    lastSeen,
+			lastTryUnix:     lastTry,
+			lastSuccessUnix: lastSuccess,
+			attempts:        attempts,
 		}
-		if pe.InTried {
+		if inTried {
 			tb := b.triedBucket(norm)
 			tp := b.bucketPosition(false, tb, norm)
 			if b.tried[tb][tp] != nil {
@@ -1104,32 +1228,54 @@ func (b *pexAddrBook) Load(path string) error {
 // SetPeersFilePath configures persistent addrman storage (e.g. <DataDir>/peers.dat),
 // loading both the secret 32-byte nKey and tried/new entries if the file exists,
 // or creating it immediately with the node's CSPRNG nKey so bucket assignments
-// remain stable across restarts.
+// remain stable across restarts. Disk writes happen outside p.peersMu.
 func (p *PeerNode) SetPeersFilePath(path string) error {
 	if p == nil || path == "" {
 		return nil
 	}
 	p.peersMu.Lock()
-	defer p.peersMu.Unlock()
 	p.peersFilePath = path
-	if err := p.addrBook.Load(path); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return p.addrBook.Save(path)
+	allowPriv := p.AllowPrivateAddrs
+	err := p.addrBook.LoadWithOptions(path, allowPriv)
+	if err == nil {
+		p.peersMu.Unlock()
+		return nil
 	}
-	return nil
+	if !errors.Is(err, os.ErrNotExist) {
+		p.peersMu.Unlock()
+		return err
+	}
+	raw, merr := p.addrBook.MarshalBinary()
+	p.peersMu.Unlock()
+	if merr != nil {
+		return merr
+	}
+	p.peersSaveMu.Lock()
+	werr := writePeersFileAtomic(path, raw)
+	p.peersSaveMu.Unlock()
+	return werr
 }
 
-// SavePeers persists the current addrman (including nKey) to peersFilePath if configured.
+// SavePeers persists the current addrman (including nKey) to peersFilePath if
+// configured. Snapshots serialized bytes under peersMu.RLock and releases the
+// lock BEFORE disk I/O (Round-12 P1 #4).
 func (p *PeerNode) SavePeers() error {
 	if p == nil {
 		return nil
 	}
-	p.peersMu.Lock()
-	defer p.peersMu.Unlock()
-	if p.peersFilePath == "" {
+	p.peersMu.RLock()
+	path := p.peersFilePath
+	if path == "" {
+		p.peersMu.RUnlock()
 		return nil
 	}
-	return p.addrBook.Save(p.peersFilePath)
+	raw, err := p.addrBook.MarshalBinary()
+	p.peersMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	p.peersSaveMu.Lock()
+	err = writePeersFileAtomic(path, raw)
+	p.peersSaveMu.Unlock()
+	return err
 }

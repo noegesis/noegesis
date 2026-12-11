@@ -25,21 +25,33 @@ type HostResolver interface {
 }
 
 // IsRoutableIP reports whether ip is a publicly routable peer address under
-// Bitcoin Core CNetAddr::IsRoutable rules. It unconditionally rejects
-// unspecified (0.0.0.0/8, ::), loopback (127.0.0.0/8, ::1), link-local
-// (169.254.0.0/16, fe80::/10), multicast (224.0.0.0/4, ff00::/8), reserved and
-// limited-broadcast (240.0.0.0/4, 255.255.255.255) ranges. RFC 1918 private
-// IPv4 (10/8, 172.16/12, 192.168/16), RFC 6598 CGNAT (100.64/10), and IPv6
-// ULA (fc00::/7) are rejected by default unless allowPrivate is true.
+// Bitcoin Core CNetAddr::IsRoutable rules (including RFC 2544, RFC 5737,
+// RFC 3849, RFC 4843/7343 ORCHID, deprecated site-local fec0::/10, and
+// embedded-IPv4 inspection for 6to4, NAT64, and IPv4-compatible IPv6).
+// Unspecified, loopback, link-local, multicast, documentation, benchmark, and
+// reserved ranges are unconditionally rejected. RFC 1918 private IPv4 (10/8,
+// 172.16/12, 192.168/16), RFC 6598 CGNAT (100.64/10), and IPv6 ULA (fc00::/7)
+// are rejected by default unless allowPrivate is true.
 func IsRoutableIP(ip net.IP, allowPrivate bool) bool {
 	if ip == nil {
 		return false
 	}
 	if ip4 := ip.To4(); ip4 != nil {
-		// 0.0.0.0/8 ("this network"), 127.0.0.0/8 (loopback),
-		// 169.254.0.0/16 (link-local), 224.0.0.0/4 (multicast) & 240.0.0.0/4
-		// (reserved + 255.255.255.255 broadcast).
-		if ip4[0] == 0 || ip4[0] == 127 || (ip4[0] == 169 && ip4[1] == 254) || ip4[0] >= 224 {
+		// Unconditionally non-routable IPv4 ranges:
+		//   - 0.0.0.0/8 ("this network")
+		//   - 127.0.0.0/8 (loopback)
+		//   - 169.254.0.0/16 (RFC 3927 link-local)
+		//   - 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 (RFC 5737 TEST-NET-1/2/3)
+		//   - 198.18.0.0/15 (RFC 2544 benchmarking)
+		//   - 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved + 255.255.255.255)
+		if ip4[0] == 0 ||
+			ip4[0] == 127 ||
+			(ip4[0] == 169 && ip4[1] == 254) ||
+			(ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2) ||
+			(ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100) ||
+			(ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113) ||
+			(ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)) ||
+			ip4[0] >= 224 {
 			return false
 		}
 		// RFC 1918 private networks & RFC 6598 shared/CGNAT space.
@@ -53,6 +65,39 @@ func IsRoutableIP(ip net.IP, allowPrivate bool) bool {
 	}
 	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return false
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return false
+	}
+	// RFC 3849 documentation (2001:db8::/32).
+	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x0d && ip16[3] == 0xb8 {
+		return false
+	}
+	// RFC 4843 ORCHID (2001:10::/28) & RFC 7343 ORCHIDv2 (2001:20::/28).
+	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ((ip16[3]&0xf0) == 0x10 || (ip16[3]&0xf0) == 0x20) {
+		return false
+	}
+	// Deprecated IPv6 site-local (fec0::/10, RFC 3879).
+	if ip16[0] == 0xfe && (ip16[1]&0xc0) == 0xc0 {
+		return false
+	}
+	// 6to4 (2002::/16): evaluate embedded IPv4 address in bytes 2..5.
+	if ip16[0] == 0x20 && ip16[1] == 0x02 {
+		return IsRoutableIP(net.IPv4(ip16[2], ip16[3], ip16[4], ip16[5]), allowPrivate)
+	}
+	// NAT64 well-known prefix (64:ff9b::/96): evaluate embedded IPv4 in bytes 12..15.
+	if ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b &&
+		ip16[4] == 0 && ip16[5] == 0 && ip16[6] == 0 && ip16[7] == 0 &&
+		ip16[8] == 0 && ip16[9] == 0 && ip16[10] == 0 && ip16[11] == 0 {
+		return IsRoutableIP(net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]), allowPrivate)
+	}
+	// Deprecated IPv4-compatible IPv6 (::/96, excluding :: and ::1 already filtered):
+	// evaluate embedded IPv4 in bytes 12..15.
+	if ip16[0] == 0 && ip16[1] == 0 && ip16[2] == 0 && ip16[3] == 0 &&
+		ip16[4] == 0 && ip16[5] == 0 && ip16[6] == 0 && ip16[7] == 0 &&
+		ip16[8] == 0 && ip16[9] == 0 && ip16[10] == 0 && ip16[11] == 0 {
+		return IsRoutableIP(net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]), allowPrivate)
 	}
 	if ip.IsPrivate() {
 		return allowPrivate

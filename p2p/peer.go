@@ -544,6 +544,7 @@ type PeerNode struct {
 	peers                   map[*peerConn]struct{}
 	addrBook                *pexAddrBook
 	peersFilePath           string
+	peersSaveMu             sync.Mutex    // Serializes peers.dat disk writes completely outside peersMu (Round-12 P1 #4)
 	PeersSaveInterval       time.Duration // Optional periodic peers.dat flush interval (0 = DefaultPeersSaveInterval)
 	OnPeersSaveError        func(error)   // Optional hook invoked whenever saving peers.dat fails (never silently swallowed)
 	lastPeersSaveErr        error
@@ -1315,18 +1316,25 @@ func (p *PeerNode) Close() error {
 	}
 	var saveErr error
 	p.peersMu.Lock()
-	if p.peersFilePath != "" {
-		saveErr = p.addrBook.Save(p.peersFilePath)
-		if saveErr != nil {
-			p.lastPeersSaveErr = saveErr
-		}
+	peersPath := p.peersFilePath
+	var rawPeers []byte
+	if peersPath != "" {
+		rawPeers, saveErr = p.addrBook.MarshalBinary()
 	}
 	cb := p.OnPeersSaveError
 	for pc := range p.peers {
 		_ = pc.conn.Close()
 	}
 	p.peersMu.Unlock()
+	if peersPath != "" && saveErr == nil {
+		p.peersSaveMu.Lock()
+		saveErr = writePeersFileAtomic(peersPath, rawPeers)
+		p.peersSaveMu.Unlock()
+	}
 	if saveErr != nil {
+		p.peersMu.Lock()
+		p.lastPeersSaveErr = saveErr
+		p.peersMu.Unlock()
 		fmt.Fprintf(os.Stderr, "[P2P] ERROR: failed to save peers.dat on shutdown: %v\n", saveErr)
 		if cb != nil {
 			cb(saveErr)

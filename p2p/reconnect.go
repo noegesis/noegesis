@@ -328,6 +328,9 @@ func (p *PeerNode) probePeerHandshake(addr string, timeout time.Duration) bool {
 	if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&remote); err != nil {
 		return false
 	}
+	if remote.PeerID == "" || remote.PeerID == p.ID {
+		return false
+	}
 	if remote.NetworkID != "" && netID != "" && remote.NetworkID != netID {
 		return false
 	}
@@ -345,10 +348,10 @@ func (p *PeerNode) probePeerHandshake(addr string, timeout time.Duration) bool {
 
 // resolveOneTriedCollision implements Bitcoin Core's asynchronous feeler probe
 // for tried-table slot collisions:
-//  1. Finalizes any expired [60s, 40m) failed probes via ResolveExpiredTriedCollisions.
-//  2. Pops one eligible collision (occupant last_success >= 4h, not probed in last 60s).
+//  1. Finalizes any failed probes past the 60s grace window via ResolveExpiredTriedCollisions.
+//  2. Pops one eligible collision (occupant last_success >= 4h, not tried in last 40m TEST_WINDOW).
 //  3. Verifies liveness via active outbound connection OR full P2P MsgHello handshake
-//     probe (never bare TCP connect).
+//     probe (never bare TCP connect, and rejects stateless echo servers).
 //  4. Applies ResolveTriedCollision enforcing 4h ADDRMAN_REPLACEMENT, 60s grace,
 //     and 40m TEST_WINDOW.
 func (p *PeerNode) resolveOneTriedCollision(baseInterval time.Duration) {

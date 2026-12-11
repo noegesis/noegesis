@@ -83,34 +83,42 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Round-8 P2 #12 / Round-10 P1 #5 / Round-11 P1 #6 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
+- **Round-8 P2 #12 / Round-10 P1 #5 / Round-11 P1 #6 / Round-12 P1 #4 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
   - **Key-file & `node-identity.json` hardening (`node/`)**:
     Unix key opens (`ValidatorKeyFromFile` and `LoadOrCreateNodeIdentity`) now
     use `O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/mode `0600`/UID checks
     (no silent `chmod` on load); Windows POSIX permission subtests use explicit
     `t.Skip(...)` with documented rationale.
-  - **Bitcoin Core `addrman` two-table PEX (`p2p/pex_addrman.go`, `p2p/discovery.go`, `p2p/reconnect.go`, `p2p/peer.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
+  - **Bitcoin Core `addrman` two-table PEX (`p2p/pex_addrman.go`, `p2p/discovery.go`, `p2p/reconnect.go`, `p2p/peer.go`, `p2p/peers_file_*.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
     Replaced flat `knownAddrs` with Bitcoin Core's two-table `addrman`
     (`new`: 1024 buckets × 64 slots, 64 buckets per `/16` IPv4 or `/32` IPv6
     source group, single collapsed `"loopback"` group — never per `ip:port` —
     and `IsTerrible`-only eviction; `tried`: 256 buckets × 64 slots, 8 buckets
     per address group, populated exclusively via `MarkGood` with full Bitcoin
     Core **test-before-evict**: 4h `ADDRMAN_REPLACEMENT` keeping recent
-    occupants without probing, 60s grace, 40m `TEST_WINDOW`, and a full P2P
-    `MsgHello` handshake probe instead of bare TCP connect); removed all direct
-    dialing from `MsgPeers` (addresses enter `addrman` only and all outbound PEX
-    dials go exclusively through `addrman.SelectMany()` in `p2p/reconnect.go`);
-    added `IsRoutableIP`/`IsRoutableAddr` filtering rejecting `0/8`, `127/8`,
-    `169.254/16`, `224/4` multicast, `240/4` + `255.255.255.255` broadcast,
-    `::`, `::1`, `fe80::/10`, `ff00::/8`, and RFC1918/CGNAT/ULA private ranges
-    unless operator-enabled via `-p2p-allow-private-addrs`; restricted PEX and
-    `ValidatePeerAddr` strictly to IP literals (rejecting wildcard DNS
-    hostnames); persisted `peers.dat` with secret 32-byte `nKey` and a 32-byte
-    Bitcoin-style SHA256d checksum trailer, enforcing `0600` Unix permissions
-    and `MaxPeersFileBytes` (16 MiB) cap on `Load`, periodic persistence in the
-    reconnect loop, and fail-loud error reporting (never swallowing save errors
-    on periodic flush or `Close()`); serialized `activeConsensusContext` cache
-    misses via single-flight `valSetFillMu`.
+    occupants without probing, 60s failed-probe grace, 40m `TEST_WINDOW`
+    skipping re-probes of occupants tried within the last 40 minutes, and a full
+    P2P `MsgHello` handshake probe rejecting bare TCP, wrong genesis, and
+    stateless echo servers); removed all direct dialing from `MsgPeers`
+    (addresses enter `addrman` only and all outbound PEX dials go exclusively
+    through `addrman.SelectMany()` in `p2p/reconnect.go`); aligned
+    `IsRoutableIP`/`IsRoutableAddr` with Bitcoin Core `CNetAddr::IsRoutable`
+    (rejecting `0/8`, `127/8`, `169.254/16`, `224/4`, `240/4`, `255.255.255.255`,
+    RFC 2544 `198.18/15`, RFC 5737 `192.0.2/24` / `198.51.100/24` /
+    `203.0.113/24`, `::`, `::1`, `fe80::/10`, `ff00::/8`, `2001:db8::/32`,
+    `2001:10::/28`, `2001:20::/28`, `fec0::/10`, embedded-IPv4 recursion for
+    `6to4` `2002::/16` / `NAT64` `64:ff9b::/96` / IPv4-compatible `::/96`, and
+    RFC1918/CGNAT/ULA unless operator-enabled via `-p2p-allow-private-addrs`);
+    restricted PEX and `ValidatePeerAddr` strictly to IP literals (rejecting
+    wildcard DNS hostnames); replaced JSON `peers.dat` with compact fixed-size
+    binary format (`NPX3` v3: 44B header + 52B/entry + 32B SHA256d trailer,
+    derived `MaxPeersFileBytes = 4,259,916` fitting all 81,920 IPv4/IPv6
+    entries), enforcing `O_NOFOLLOW`/`Lstat` symlink refusal, `0600` Unix
+    permissions, and per-entry `IsRoutableIP` filtering on `Load`, lock-free
+    disk writes (snapshot under `peersMu.RLock`, atomic write outside `peersMu`
+    under `peersSaveMu`), periodic persistence in the reconnect loop, and
+    fail-loud error reporting; serialized `activeConsensusContext` cache misses
+    via single-flight `valSetFillMu`.
   - **Protocol sampling test alignment (`protocol/`)**:
     Routed `TestSpec004AppendixAChiSquaredMillionDocs` directly through the
     production `protocol.SelectWeightedDocs` function. *(Note: un-specced

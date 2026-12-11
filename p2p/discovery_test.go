@@ -158,8 +158,8 @@ func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 	seedA.allowLoopbackPEXForTest = true // Local loopback test verifies hostname->socket-IP collapse
 	nodeB.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
 	nodeC.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
-	// Valid IP-literal AdvertiseAddr is accepted directly into PEX.
-	nodeB.AdvertiseAddr = "203.0.113.42:9090"
+	// Valid globally routable IP-literal AdvertiseAddr is accepted directly into PEX.
+	nodeB.AdvertiseAddr = "93.184.216.42:9090"
 	// Hostname AdvertiseAddr MUST NOT enter PEX as a hostname; its port binds to
 	// the observed TCP remote IP (127.0.0.1:9091) to prevent wildcard-DNS bucket bypass.
 	nodeC.AdvertiseAddr = "peer-c.example.com:9091"
@@ -188,7 +188,7 @@ func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 		known := seedA.KnownPeers()
 		hasIP, hasCollapsed, hasHost := false, false, false
 		for _, a := range known {
-			if a == "203.0.113.42:9090" {
+			if a == "93.184.216.42:9090" {
 				hasIP = true
 			}
 			if a == "127.0.0.1:9091" {
@@ -206,7 +206,7 @@ func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("expected seedA to record IP AdvertiseAddr 203.0.113.42:9090 and collapsed 127.0.0.1:9091, got %v", seedA.KnownPeers())
+	t.Fatalf("expected seedA to record IP AdvertiseAddr 93.184.216.42:9090 and collapsed 127.0.0.1:9091, got %v", seedA.KnownPeers())
 }
 
 // TestP1_11_ConcurrentOutboundDialDedupAndSelfDialRejection verifies that:
