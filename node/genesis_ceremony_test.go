@@ -13,22 +13,28 @@ import (
 )
 
 func TestFairLaunchGenesisCeremonyAndAntiPreMineIsolation(t *testing.T) {
-	// Reject empty anchor and non-zero-premine devnet
+	comm, _, _ := testPublicCommittee(t, "fair-launch-ceremony")
+
+	// Reject empty anchor, non-zero-premine devnet, and committeeless public genesis (Option A).
 	if _, err := BuildFairLaunchGenesis(NetworkTestnet, "", 1796706000); !errors.Is(err, ErrEmptyGenesisAnchor) {
 		t.Fatalf("expected ErrEmptyGenesisAnchor, got %v", err)
 	}
-	if _, err := BuildFairLaunchGenesis(NetworkDevnet, "btc:000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f", 1796706000); !errors.Is(err, ErrGenesisRequires0) {
+	if _, err := BuildFairLaunchGenesis(NetworkDevnet, "btc:950000:000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f | dev", 1796706000); !errors.Is(err, ErrGenesisRequires0) {
 		t.Fatalf("expected ErrGenesisRequires0 for devnet, got %v", err)
 	}
 
-	anchor := "btc:00000000000000000002a7c4c1e48d76c5a37902165a270156b7a8d72728a054 | Noegesis Fair Launch"
-	spec1, err := BuildFairLaunchGenesis(NetworkTestnet, anchor, 1796706000)
-	if err != nil {
-		t.Fatalf("BuildFairLaunchGenesis: %v", err)
+	anchor := "btc:950000:00000000000000000002a7c4c1e48d76c5a37902165a270156b7a8d72728a054 | Noegesis Fair Launch"
+	if _, err := BuildFairLaunchGenesis(NetworkTestnet, anchor, 1796706000); !errors.Is(err, ErrCommitteeRequired) {
+		t.Fatalf("expected ErrCommitteeRequired for committeeless testnet genesis, got %v", err)
 	}
-	spec2, err := BuildFairLaunchGenesis(NetworkTestnet, anchor, 1796706000)
+
+	spec1, err := BuildFairLaunchGenesisWithCommittee(NetworkTestnet, anchor, 1796706000, comm)
 	if err != nil {
-		t.Fatalf("BuildFairLaunchGenesis #2: %v", err)
+		t.Fatalf("BuildFairLaunchGenesisWithCommittee: %v", err)
+	}
+	spec2, err := BuildFairLaunchGenesisWithCommittee(NetworkTestnet, anchor, 1796706000, comm)
+	if err != nil {
+		t.Fatalf("BuildFairLaunchGenesisWithCommittee #2: %v", err)
 	}
 	if spec1.GenesisHash != spec2.GenesisHash || !spec1.ZeroPremine {
 		t.Fatalf("non-deterministic or non-zero-premine genesis: %+v vs %+v", spec1, spec2)
@@ -72,11 +78,12 @@ func TestFairLaunchGenesisCeremonyAndAntiPreMineIsolation(t *testing.T) {
 	defer opA.Close()
 
 	opB, err := NewDevnetNodeWithConfig(Config{
-		NodeID:        "operator-b",
-		Network:       NetworkTestnet,
-		GenesisAnchor: anchor, // independent derivation from same public anchor!
-		P2PAddr:       "127.0.0.1:0",
-		Peers:         []string{opA.P2PAddr()},
+		NodeID:           "operator-b",
+		Network:          NetworkTestnet,
+		GenesisAnchor:    anchor, // independent derivation from same public anchor + committee!
+		GenesisCommittee: comm,
+		P2PAddr:          "127.0.0.1:0",
+		Peers:            []string{opA.P2PAddr()},
 	})
 	if err != nil {
 		t.Fatalf("boot opB: %v", err)
@@ -84,11 +91,12 @@ func TestFairLaunchGenesisCeremonyAndAntiPreMineIsolation(t *testing.T) {
 	defer opB.Close()
 
 	impostor, err := NewDevnetNodeWithConfig(Config{
-		NodeID:        "premined-impostor",
-		Network:       NetworkTestnet,
-		GenesisAnchor: "secret-premined-anchor-yesterday",
-		P2PAddr:       "127.0.0.1:0",
-		Peers:         []string{opA.P2PAddr()},
+		NodeID:           "premined-impostor",
+		Network:          NetworkTestnet,
+		GenesisAnchor:    "btc:949999:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff | secret-premined-anchor-yesterday",
+		GenesisCommittee: comm,
+		P2PAddr:          "127.0.0.1:0",
+		Peers:            []string{opA.P2PAddr()},
 	})
 	if err != nil {
 		t.Fatalf("boot impostor: %v", err)
@@ -172,7 +180,7 @@ func TestP1aGenesisCommitteeBoundInGenesisHashAndMsgHelloRejection(t *testing.T)
 	devNode.Close()
 
 	// 2. Build genesis.json for commA, commB, and commAWeightChanged with the EXACT same anchor.
-	const anchor = "btc:950000:0000000000000000000123456789abcdef | P1-a Committee Binding"
+	const anchor = "btc:950000:0000000000000000000123456789abcdef0123456789abcdef0123456789abcd | P1-a Committee Binding"
 	specA, err := BuildFairLaunchGenesisWithCommittee(NetworkTestnet, anchor, 1796706000, commA)
 	if err != nil {
 		t.Fatalf("BuildFairLaunchGenesisWithCommittee(commA): %v", err)

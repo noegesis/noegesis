@@ -131,9 +131,9 @@ func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("genesis", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	network := fs.String("network", node.NetworkTestnet, "Zero-premine network: testnet or mainnet")
-	anchor := fs.String("anchor", "", "Public external anchor proving zero pre-mining (e.g. latest Bitcoin block hash + headline)")
-	committeeFile := fs.String("committee", "", "Optional public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
-	ts := fs.Int64("unix", time.Now().Unix(), "Agreed launch Unix timestamp")
+	anchor := fs.String("anchor", "", "Public external anchor proving zero pre-mining (format: \"btc:<height>:<64-lowercase-hex> | <headline>\")")
+	committeeFile := fs.String("committee", "", "Required on testnet/mainnet: public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
+	ts := fs.Int64("unix", time.Now().Unix(), "Deprecated in v10 (not committed into GenesisHash; omitted from genesis.json until Wire v11 genesis_time_unix)")
 	outPath := fs.String("out", "", "Optional file path to write genesis.json (prints to stdout if empty)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -153,7 +153,7 @@ func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 	spec, err := node.BuildFairLaunchGenesisWithCommittee(*network, *anchor, *ts, committee)
 	if err != nil {
 		fmt.Fprintf(stderr, "genesis ceremony error: %v\n", err)
-		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-committee bft-committee.json] [-out genesis.json]")
+		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<height>:<64-lowercase-hex> | <public headline>\" -committee bft-committee.json [-out genesis.json]")
 		return 2
 	}
 	raw, _ := json.MarshalIndent(spec, "", "  ")

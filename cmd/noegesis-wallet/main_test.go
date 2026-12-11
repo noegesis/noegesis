@@ -195,9 +195,20 @@ func TestWalletCLIZeroPremineMiningEndToEnd(t *testing.T) {
 	}))
 	defer feedSrv.Close()
 
+	valKP, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("wallet-cli-test-val", []byte("1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valKeyPath := filepath.Join(dir, "val.key")
+	if err := os.WriteFile(valKeyPath, []byte(fmt.Sprintf("%x\n", valKP.Seed())), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tn, err := node.NewDevnetNodeWithConfig(node.Config{
-		Network: node.NetworkTestnet,
-		DataDir: filepath.Join(dir, "node-data"),
+		Network:                node.NetworkTestnet,
+		GenesisCommittee:       []node.ValidatorPubEntry{node.FormatValidatorPubEntry(valKP, 100*protocol.NoetsPerNOE)},
+		ValidatorKeyFile:       valKeyPath,
+		InitValidatorSignState: true,
+		DataDir:                filepath.Join(dir, "node-data"),
 		RealityFeeds: map[string]string{
 			"arxiv":  feedSrv.URL + "/arxiv",
 			"github": feedSrv.URL + "/github",

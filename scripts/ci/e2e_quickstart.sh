@@ -143,10 +143,23 @@ test -f "${TMP_DIR}/qs-devnet/node-identity.json"
 "${TMP_DIR}/noegesis-wallet" address -wallet "${TMP_DIR}/qs-devnet/node-identity.json"
 "${TMP_DIR}/noegesis-wallet" balance -node "http://127.0.0.1:${E2E_PORT}" -wallet "${TMP_DIR}/qs-devnet/node-identity.json"
 
-echo "[e2e] Verifying fair-launch genesis -> verify-genesis -> testnet genesis_anchor on 127.0.0.1:${E2E_TESTNET_PORT}..."
+echo "[e2e] Verifying fair-launch genesis (committee required) -> verify-genesis -> testnet genesis_anchor on 127.0.0.1:${E2E_TESTNET_PORT}..."
+# Committeeless testnet genesis MUST be rejected (P1 security invariant, Option A).
+if "${TMP_DIR}/noegesis-node" genesis \
+  -network testnet \
+  -anchor "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | ci-test" \
+  -out "${TMP_DIR}/qs-genesis-fail.json" >/dev/null 2>&1; then
+  echo "ERROR: committeeless testnet genesis unexpectedly succeeded" >&2
+  exit 1
+fi
+"${TMP_DIR}/noegesis-wallet" keygen -out "${TMP_DIR}/qs-testnet-val.json"
+"${TMP_DIR}/noegesis-node" validator-pubkey -validator-key "${TMP_DIR}/qs-testnet-val.json" -power-noe 100 \
+  | python3 -c 'import json,sys; print(json.dumps([json.load(sys.stdin)], indent=2))' \
+  > "${TMP_DIR}/qs-testnet-committee.json"
 "${TMP_DIR}/noegesis-node" genesis \
   -network testnet \
   -anchor "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | ci-test" \
+  -committee "${TMP_DIR}/qs-testnet-committee.json" \
   -out "${TMP_DIR}/qs-genesis.json"
 "${TMP_DIR}/noegesis-node" verify-genesis -file "${TMP_DIR}/qs-genesis.json" | grep -q "file integrity only"
 "${TMP_DIR}/noegesis-node" \

@@ -51,7 +51,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 		valKPs[i] = kp
 		entries[i] = node.FormatValidatorPubEntry(kp, 100*protocol.NoetsPerNOE)
 	}
-	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950000:verify-proof-test", 1700000000, entries)
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | verify-proof-test", 1700000000, entries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		genEntries[i] = node.FormatValidatorPubEntry(valKPs[i], 100*protocol.NoetsPerNOE)
 	}
-	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950001:valset-chain-proof", 1700000000, genEntries)
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950001:0000000000000000000000000000000000000000000000000000000000000001 | valset-chain-proof", 1700000000, genEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +694,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	for i := 0; i < 3; i++ {
 		genEntries[i] = node.FormatValidatorPubEntry(valKPs[i], 100*protocol.NoetsPerNOE)
 	}
-	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950002:p1-6-forgeries", 1700000000, genEntries)
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950002:0000000000000000000000000000000000000000000000000000000000000002 | p1-6-forgeries", 1700000000, genEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1037,7 +1037,7 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 	for i := 0; i < 3; i++ {
 		genEntries[i] = node.FormatValidatorPubEntry(valKPs[i], 100*protocol.NoetsPerNOE)
 	}
-	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950007:p1-6-round7", 1700000000, genEntries)
+	spec, err := node.BuildFairLaunchGenesisWithCommittee(node.NetworkTestnet, "btc:950007:0000000000000000000000000000000000000000000000000000000000000007 | p1-6-round7", 1700000000, genEntries)
 	if err != nil {
 		t.Fatal(err)
 	}

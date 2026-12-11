@@ -321,14 +321,36 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		bootstrapVS = vs
 	}
 
-	var proposer *ncrypto.KeyPair
+	// P1 Security (Option A): Zero-premine public networks (testnet/mainnet) MUST
+	// run with a non-empty genesis BFT committee (requireQC=true). Committeeless
+	// single-proposer mode is restricted strictly to devnet so no publicly-derived
+	// proposer key can ever forge blocks on testnet or mainnet.
+	if netSpec.ZeroPremine {
+		if bootstrapVS == nil || len(bootstrapVS.Validators) == 0 {
+			return nil, fmt.Errorf("%w: network=%s requires -genesis-file with a non-empty genesis_committee", ErrCommitteeRequired, netSpec.Mode)
+		}
+		if cfg.GenesisAnchor != "" {
+			if err := ValidateExternalAnchor(netSpec.Mode, cfg.GenesisAnchor); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var genesisProposer *ncrypto.KeyPair
 	if cfg.GenesisAnchor != "" {
-		proposer, err = deriveFairLaunchProposer(netSpec.NetworkID, cfg.GenesisAnchor)
+		genesisProposer, err = deriveFairLaunchProposer(netSpec.NetworkID, cfg.GenesisAnchor)
 	} else {
-		proposer, err = devnetKey(netSpec.ProposerKey)
+		genesisProposer, err = devnetKey(netSpec.ProposerKey)
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Never retain a publicly-derived proposer key on testnet/mainnet nodes;
+	// block production on public networks strictly requires a BFT ValidatorKey
+	// and +2/3 QuorumCertificate verified against bootstrapVS / staked validators.
+	var retainedProposer *ncrypto.KeyPair
+	if !netSpec.ZeroPremine {
+		retainedProposer = genesisProposer
 	}
 
 	var names []string
@@ -391,7 +413,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		Network:       netSpec,
 		GenesisAnchor: cfg.GenesisAnchor,
 		CorpusRoot:    CorpusHash(realityCorpus),
-		Proposer:      proposer,
+		Proposer:      retainedProposer,
 		AccountAddrs:  accountAddrs,
 		AccOrder:      names,
 		TrainCorpus:   trainCorpus,
@@ -428,7 +450,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	chain, err := ledger.NewChainWithCommittee(
 		netSpec.Schedule,
 		policy,
-		proposer,
+		genesisProposer,
 		genesisBalances,
 		genesisBrain,
 		bootstrapVS,
@@ -935,6 +957,10 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		if n.Chain.Validators() != nil {
 			blk, err = n.produceBFTBlockLocked(ts, examPayload)
 		} else {
+			if n.Proposer == nil {
+				n.mu.Unlock()
+				return produced, ErrCommitteeRequired
+			}
 			blk, err = n.Chain.ProduceBlockWithExam(n.Proposer, ts, examPayload)
 		}
 		if err != nil {

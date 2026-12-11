@@ -63,11 +63,14 @@ A credible zero-premine launch requires a public pre-commitment **before** the e
    ```text
    btc:<height>:<64-hex-blockhash> | <ISO8601-UTC-date> | <exact-agreed-headline>
    ```
-3. **Deterministic Genesis Generation**:
+3. **Deterministic Genesis Generation (Committee Mandatory)**:
+   > **Security Requirement**: A committeeless `genesis.json` is **forbidden** on `testnet` and `mainnet` (`noegesis-node genesis`, `verify-genesis`, and node startup all reject empty committees with `ErrCommitteeRequired`). Single-proposer mode is restricted strictly to local `-network devnet`.
+
    ```bash
    ./noegesis-node genesis \
      -network testnet \
-     -anchor "btc:950000:000000000000000000012345... | 2026-12-15T00:00:00Z | Noegesis Phase D Fair Launch" \
+     -anchor "btc:950000:0000000000000000000123456789abcdef0123456789abcdef0123456789abcd | 2026-12-15T00:00:00Z | Noegesis Phase D Fair Launch" \
+     -committee ./bft-committee.json \
      -out genesis.json
 
    ./noegesis-node verify-genesis -file genesis.json

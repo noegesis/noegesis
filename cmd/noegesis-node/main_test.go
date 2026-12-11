@@ -116,7 +116,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 	code = runCLI([]string{
 		"genesis",
 		"-network", "testnet",
-		"-anchor", "btc:0000000000000000000000000000000000000000000000000000000000000001 | test-headline",
+		"-anchor", "btc:950000:0000000000000000000000000000000000000000000000000000000000000001 | test-headline",
 		"-committee", committeePath,
 		"-unix", "1770000000",
 		"-out", genesisPath,
