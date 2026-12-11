@@ -11,6 +11,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 // CometBFT Proposer-Based Timestamps (PBTS) validator-side timeliness bounds.
@@ -1777,6 +1778,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 			}
 		}
 		if err != nil {
+			if errors.Is(err, protocol.ErrInternalDASInvariant) {
+				p.triggerFatalConsensusStop(err)
+			}
 			return nil, err
 		}
 	}
@@ -1786,6 +1790,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		var err error
 		pm, err = p.BuildSignedProposalMsg(round, validRound, cand, polPrevotes)
 		if err != nil {
+			if errors.Is(err, protocol.ErrInternalDASInvariant) {
+				p.triggerFatalConsensusStop(err)
+			}
 			return nil, err
 		}
 		// If SignAndPersistProposal re-emitted an earlier persisted block (same (h,r)
@@ -2019,6 +2026,13 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	p.chainMu.RLock()
 	verifyErr := p.Chain.VerifyCandidateBlock(blk)
 	p.chainMu.RUnlock()
+	if errors.Is(verifyErr, protocol.ErrInternalDASInvariant) {
+		// Round-12 P2 #12: local DAS self-check invariant failure is an unrecoverable
+		// local node bug — never treat as an invalid proposal (do not vote nil, do not
+		// penalize the peer); lock out the signer and halt immediately.
+		p.triggerFatalConsensusStop(verifyErr)
+		return
+	}
 
 	valid := verifyErr == nil
 	// CometBFT PBTS: check timeliness ONLY on fresh proposals (ValidRound == -1).
@@ -2266,7 +2280,7 @@ func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate
 	}
 	if err := p.Chain.ApplyBlock(finalBlk); err != nil {
 		p.chainMu.Unlock()
-		fatalErr := fmt.Errorf("%w: height=%d hash=%s: %v", ErrFatalConsensusCommit, finalBlk.Header.Height, blkHash.Short(), err)
+		fatalErr := fmt.Errorf("%w: height=%d hash=%s: %w", ErrFatalConsensusCommit, finalBlk.Header.Height, blkHash.Short(), err)
 		p.triggerFatalConsensusStop(fatalErr)
 		return nil, fatalErr
 	}

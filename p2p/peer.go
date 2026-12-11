@@ -16,6 +16,7 @@ import (
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
 
@@ -1879,6 +1880,13 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// ApplyBlock is strictly atomic (dry-run clone + commitFromClone in ledger).
 			applyErr := p.Chain.ApplyBlock(blk)
 			if applyErr != nil {
+				if errors.Is(applyErr, protocol.ErrInternalDASInvariant) {
+					// Round-12 P2 #12: local DAS self-check failure is an unrecoverable
+					// local node bug — never attribute to or penalize the sending peer.
+					p.chainMu.Unlock()
+					p.triggerFatalConsensusStop(applyErr)
+					return
+				}
 				p.rejected++
 				p.chainMu.Unlock()
 				if p.penalizePeer(pc, 50) {

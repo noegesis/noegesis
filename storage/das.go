@@ -175,9 +175,11 @@ func VerifyChunkProof(m *BrainManifest, expectedGlobalChunkIndex int, p *ChunkAv
 //
 // STUB NOTICE (v0.9 / DASModeLocalSelfCheck): when called on the same local
 // CASStore that TxReveal just populated from an inline Brain, this audit is a
-// local self-check tautology (unreachable slash path in live v0.9 consensus;
-// only reachable in unit tests that delete chunks directly). True network DAS
-// over P2P chunked reveal lands in Phase C (SPEC-006).
+// local self-check of 4 KiB Merkle proof plumbing ONLY. Any failure in live v0.9
+// consensus indicates a local node/CAS bug and is escalated as fatal
+// protocol.ErrInternalDASInvariant (never slashing the miner;
+// StatusDataWithholdingSlash is unreachable in v0.9). True network DAS over P2P
+// chunked reveal lands in Phase C (SPEC-006).
 func RunDASAuditAgainstRoot(store *CASStore, expectedWeightRoot ncrypto.Hash, m *BrainManifest, challengeSeed ncrypto.Hash, samples int) error {
 	if err := m.Validate(expectedWeightRoot); err != nil {
 		return fmt.Errorf("%w: %v", ErrDataWithholding, err)
