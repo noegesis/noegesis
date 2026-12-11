@@ -181,12 +181,16 @@ var (
 	goosImporters   = make(map[string]*exportMapImporter)
 )
 
-func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error) {
+func getImporterForPlatform(fset *token.FileSet, goos, goarch string) (types.Importer, error) {
 	if goos == "" {
 		return getSharedImporter(fset)
 	}
+	if goarch == "" {
+		goarch = "amd64"
+	}
+	platKey := goos + "/" + goarch
 	goosImportersMu.Lock()
-	impMap, ok := goosImporters[goos]
+	impMap, ok := goosImporters[platKey]
 	goosImportersMu.Unlock()
 	if !ok {
 		exports := make(map[string]string)
@@ -195,10 +199,10 @@ func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error
 		}
 		args := append([]string{"list", "-e", "-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, targets...)
 		cmd := exec.Command("go", args...)
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0")
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 		out, err := cmd.Output()
 		if err != nil {
-			return nil, fmt.Errorf("go list -export (GOOS=%s) failed: %w", goos, err)
+			return nil, fmt.Errorf("go list -export (%s) failed: %w", platKey, err)
 		}
 		for _, line := range strings.Split(string(out), "\n") {
 			parts := strings.SplitN(strings.TrimSpace(line), "\t", 2)
@@ -208,7 +212,7 @@ func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error
 		}
 		impMap = &exportMapImporter{exports: exports}
 		goosImportersMu.Lock()
-		goosImporters[goos] = impMap
+		goosImporters[platKey] = impMap
 		goosImportersMu.Unlock()
 	}
 	lookup := func(path string) (io.ReadCloser, error) {
@@ -217,14 +221,14 @@ func getImporterForGOOS(fset *token.FileSet, goos string) (types.Importer, error
 		impMap.mu.Unlock()
 		if !ok || expPath == "" {
 			cmd := exec.Command("go", "list", "-e", "-export", "-f", "{{.Export}}", path)
-			cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0")
+			cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 			out, err := cmd.Output()
 			if err != nil {
-				return nil, fmt.Errorf("resolve export for %q (GOOS=%s): %w", path, goos, err)
+				return nil, fmt.Errorf("resolve export for %q (%s): %w", path, platKey, err)
 			}
 			expPath = strings.TrimSpace(string(out))
 			if expPath == "" {
-				return nil, fmt.Errorf("no export file for package %q (GOOS=%s)", path, goos)
+				return nil, fmt.Errorf("no export file for package %q (%s)", path, platKey)
 			}
 			impMap.mu.Lock()
 			impMap.exports[path] = expPath
@@ -1237,12 +1241,13 @@ func inspectPackageDir(
 	pkgEx *fileExemption,
 	scanReachableHelpers bool,
 ) (int, int, *types.Package, []string, error) {
-	return inspectPackageDirForGOOS(dir, "", fileFilter, exemptions, pkgEx, scanReachableHelpers)
+	return inspectPackageDirForPlatform(dir, "", "", fileFilter, exemptions, pkgEx, scanReachableHelpers)
 }
 
-func inspectPackageDirForGOOS(
+func inspectPackageDirForPlatform(
 	dir string,
 	goos string,
+	goarch string,
 	fileFilter func(base string) bool,
 	exemptions map[string]fileExemption,
 	pkgEx *fileExemption,
@@ -1265,9 +1270,12 @@ func inspectPackageDirForGOOS(
 
 	var matchCtx build.Context
 	if goos != "" {
+		if goarch == "" {
+			goarch = "amd64"
+		}
 		matchCtx = build.Default
 		matchCtx.GOOS = goos
-		matchCtx.GOARCH = "amd64"
+		matchCtx.GOARCH = goarch
 		matchCtx.CgoEnabled = false
 	}
 
@@ -1282,7 +1290,7 @@ func inspectPackageDirForGOOS(
 		if goos != "" {
 			matched, merr := matchCtx.MatchFile(dir, name)
 			if merr != nil {
-				return 0, 0, nil, nil, fmt.Errorf("match build tags %s (GOOS=%s): %w", filepath.Join(dir, name), goos, merr)
+				return 0, 0, nil, nil, fmt.Errorf("match build tags %s (%s/%s): %w", filepath.Join(dir, name), goos, goarch, merr)
 			}
 			if !matched {
 				continue
@@ -1305,7 +1313,7 @@ func inspectPackageDirForGOOS(
 		return 0, 0, nil, nativeViolations, nil
 	}
 
-	imp, err := getImporterForGOOS(fset, goos)
+	imp, err := getImporterForPlatform(fset, goos, goarch)
 	if err != nil {
 		return 0, 0, nil, nil, err
 	}
@@ -1443,15 +1451,18 @@ type goListPkg struct {
 	CgoFiles   []string `json:"CgoFiles"`
 }
 
-func listTransitiveDepsForGOOS(goos string, pkgPatterns ...string) ([]goListPkg, error) {
+func listTransitiveDepsForPlatform(goos, goarch string, pkgPatterns ...string) ([]goListPkg, error) {
 	args := append([]string{"list", "-deps", "-json"}, pkgPatterns...)
 	cmd := exec.Command("go", args...)
 	if goos != "" {
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
+		if goarch == "" {
+			goarch = "amd64"
+		}
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list -deps -json (GOOS=%s) %v: %w", goos, pkgPatterns, err)
+		return nil, fmt.Errorf("go list -deps -json (%s/%s) %v: %w", goos, goarch, pkgPatterns, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(out))
 	var pkgs []goListPkg
@@ -1461,7 +1472,7 @@ func listTransitiveDepsForGOOS(goos string, pkgPatterns ...string) ([]goListPkg,
 			if err == io.EOF {
 				break
 			}
-			return nil, fmt.Errorf("decode go list json (GOOS=%s): %w", goos, err)
+			return nil, fmt.Errorf("decode go list json (%s/%s): %w", goos, goarch, err)
 		}
 		pkgs = append(pkgs, p)
 	}
@@ -1537,23 +1548,31 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 		"github.com/noegesis/noegesis/evalvm",
 	}
 
-	// 1. Multi-GOOS dependency closure check across linux, darwin, windows (P0 #6).
+	// 1. Multi-platform dependency closure check across all CI GOOS x GOARCH targets (P0 #6 + Round-12 P1 #5).
+	scanPlatforms := []struct{ goos, goarch string }{
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+		{"windows", "amd64"},
+	}
 	var hostLocalPkgs []goListPkg
-	for _, goos := range []string{"linux", "darwin", "windows"} {
-		deps, err := listTransitiveDepsForGOOS(goos, consensusRoots...)
+	for _, plat := range scanPlatforms {
+		goos, goarch := plat.goos, plat.goarch
+		deps, err := listTransitiveDepsForPlatform(goos, goarch, consensusRoots...)
 		if err != nil {
-			t.Fatalf("transitive dep scan (GOOS=%s) failed: %v", goos, err)
+			t.Fatalf("transitive dep scan (%s/%s) failed: %v", goos, goarch, err)
 		}
 		var localPkgs []goListPkg
 		for _, pkg := range deps {
 			if pkg.Standard {
 				if pkg.ImportPath == "crypto/rand" {
-					t.Errorf("P0 #6 VIOLATION (GOOS=%s): consensus transitive closure imports crypto/rand", goos)
+					t.Errorf("P0 #6 VIOLATION (%s/%s): consensus transitive closure imports crypto/rand", goos, goarch)
 				}
 				continue
 			}
 			if !strings.HasPrefix(pkg.ImportPath, localModulePrefix) {
-				t.Errorf("FORBIDDEN EXTERNAL DEPENDENCY (GOOS=%s): %s", goos, pkg.ImportPath)
+				t.Errorf("FORBIDDEN EXTERNAL DEPENDENCY (%s/%s): %s", goos, goarch, pkg.ImportPath)
 				continue
 			}
 			localPkgs = append(localPkgs, pkg)
@@ -1563,8 +1582,8 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 		})
 		for _, pkg := range localPkgs {
 			if len(pkg.SFiles)+len(pkg.CFiles)+len(pkg.CXXFiles)+len(pkg.MFiles)+len(pkg.HFiles)+len(pkg.CgoFiles) > 0 {
-				t.Errorf("NATIVE/CGO/ASSEMBLY VIOLATION (GOOS=%s) in %s: S=%v C=%v Cgo=%v",
-					goos, pkg.ImportPath, pkg.SFiles, pkg.CFiles, pkg.CgoFiles)
+				t.Errorf("NATIVE/CGO/ASSEMBLY VIOLATION (%s/%s) in %s: S=%v C=%v Cgo=%v",
+					goos, goarch, pkg.ImportPath, pkg.SFiles, pkg.CFiles, pkg.CgoFiles)
 			}
 			var pkgEx *fileExemption
 			if pkg.ImportPath == "github.com/noegesis/noegesis/crypto" {
@@ -1575,7 +1594,7 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 			}
 			for _, impPath := range pkg.Imports {
 				if reason, bad := checkAllowedConsensusImport(impPath, pkgEx); bad {
-					t.Errorf("TRANSITIVE IMPORT VIOLATION (GOOS=%s) in %s: %s", goos, pkg.ImportPath, reason)
+					t.Errorf("TRANSITIVE IMPORT VIOLATION (%s/%s) in %s: %s", goos, goarch, pkg.ImportPath, reason)
 				}
 			}
 		}
@@ -1645,41 +1664,43 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 
 	// Scan p2p/bft_*.go with exact package+receiver+funcName exemptions AND transitively
 	// scan every same-package helper function in p2p/*.go called by p2p/bft_*.go across
-	// GOOS={linux,darwin,windows} so platform-tagged helpers (e.g. wal_dirsync_win.go)
-	// are type-checked and invariant-scanned on every CI host (Round-11 P1 #5).
+	// all CI GOOS x GOARCH targets (including arm64, Round-12 P1 #5) so platform-tagged
+	// helpers (e.g. wal_dirsync_win.go) are type-checked and invariant-scanned everywhere.
 	p2pDir := filepath.Join("..", "p2p")
 	bftScanned := 0
 	helpersScanned := 0
-	for _, goos := range []string{"linux", "darwin", "windows"} {
-		bs, hs, _, bftViolations, err := inspectPackageDirForGOOS(
+	for _, plat := range scanPlatforms {
+		goos, goarch := plat.goos, plat.goarch
+		bs, hs, _, bftViolations, err := inspectPackageDirForPlatform(
 			p2pDir,
 			goos,
+			goarch,
 			func(base string) bool { return strings.HasPrefix(base, "bft_") },
 			p2pBFTExemptions,
 			nil,
 			true,
 		)
 		if err != nil {
-			t.Fatalf("go/types invariant gate failed on p2p/bft_*.go (GOOS=%s): %v", goos, err)
+			t.Fatalf("go/types invariant gate failed on p2p/bft_*.go (%s/%s): %v", goos, goarch, err)
 		}
 		if bs < 2 {
-			t.Fatalf("expected at least 2 p2p/bft_*.go files (GOOS=%s), scanned %d", goos, bs)
+			t.Fatalf("expected at least 2 p2p/bft_*.go files (%s/%s), scanned %d", goos, goarch, bs)
 		}
 		if hs == 0 {
-			t.Fatalf("expected p2p/bft_*.go transitive helper scanner to inspect >0 same-package helpers (GOOS=%s)", goos)
+			t.Fatalf("expected p2p/bft_*.go transitive helper scanner to inspect >0 same-package helpers (%s/%s)", goos, goarch)
 		}
 		for _, v := range bftViolations {
-			t.Errorf("P2P BFT INVARIANT VIOLATION (GOOS=%s): %s", goos, v)
+			t.Errorf("P2P BFT INVARIANT VIOLATION (%s/%s): %s", goos, goarch, v)
 		}
-		if goos == "linux" {
+		if goos == "linux" && goarch == "amd64" {
 			bftScanned = bs
 			helpersScanned = hs
 		}
 	}
 	totalScanned += bftScanned
 
-	t.Logf("P0 #6 consensus invariant gate passed across GOOS={linux,darwin,windows}, %d local packages (%d non-test Go files + %d p2p/bft_*.go + %d reachable p2p helpers)",
-		len(hostLocalPkgs), totalScanned-bftScanned, bftScanned, helpersScanned)
+	t.Logf("P0 #6 consensus invariant gate passed across %d GOOS/GOARCH targets (amd64+arm64), %d local packages (%d non-test Go files + %d p2p/bft_*.go + %d reachable p2p helpers)",
+		len(scanPlatforms), len(hostLocalPkgs), totalScanned-bftScanned, bftScanned, helpersScanned)
 }
 
 // TestA4AdversarialInvariantGateRejectsAllNineAuditBypasses reproduces and verifies
