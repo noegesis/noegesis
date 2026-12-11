@@ -1,17 +1,19 @@
 //go:build ignore
 
-// Standalone, zero-dependency generator & verifier for SPEC-003 / SPEC-006 Wire v11
-// normative golden vectors and the canonical genesis.json golden file.
+// Standalone, zero-external-dependency generator & verifier for SPEC-003 / SPEC-006
+// Wire v11 normative golden vectors and the canonical genesis.json golden file.
 //
 // Usage (from repository root):
 //
 //	go run ./spec/testdata/gen_spec003_v11_vectors.go
 //	go run ./spec/testdata/gen_spec003_v11_vectors.go -write-genesis spec/testdata/spec003_v11_genesis_golden.json
+//	go run ./spec/testdata/gen_spec003_v11_vectors.go -verify-genesis spec/testdata/spec003_v11_genesis_golden.json
 package main
 
 import (
 	"bytes"
 	"crypto/hkdf"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -19,6 +21,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
+	"sort"
+	"strings"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 func dh(domain string, parts ...[]byte) []byte {
@@ -55,10 +64,16 @@ func merkleLeaf(x []byte) []byte {
 }
 
 // Canonical genesis.json schema (SPEC-003 §3.8.2, Wire v11).
+//
+// Large integer rule (R5): integers whose schema domain may exceed 2^53 - 1
+// (specifically voting_power) MUST be encoded as canonical base-10 decimal
+// strings (`json:",string"`). Non-ASCII UTF-8 characters are emitted verbatim.
+// HTML characters '<', '>', '&' follow Go encoding/json canonical escaping
+// (\u003c, \u003e, \u0026).
 type genesisValidatorTx struct {
 	Address     string `json:"address"`
 	PubKeyHex   string `json:"pubkey_hex"`
-	VotingPower uint64 `json:"voting_power"`
+	VotingPower uint64 `json:"voting_power,string"`
 	GentxSigHex string `json:"gentx_sig_hex"`
 }
 
@@ -71,49 +86,327 @@ type genesisFileSpecV11 struct {
 	ZeroPremine          bool                 `json:"zero_premine"`
 	EpochDurationBlocks  uint64               `json:"epoch_duration_blocks"`
 	FreeSlotsPerEpoch    int                  `json:"free_slots_per_epoch"`
+	BaselineArchHash     string               `json:"baseline_arch_hash"`
+	BaselineWeightRoot   string               `json:"baseline_weight_root"`
+	GenesisStateRoot     string               `json:"genesis_state_root"`
 	PolicyHash           string               `json:"policy_hash"`
 	GenesisCommittee     []genesisValidatorTx `json:"genesis_committee"`
 	GenesisCommitteeHash string               `json:"genesis_committee_hash"`
 	GenesisHash          string               `json:"genesis_hash"`
 }
 
-func buildCanonicalGenesisGolden() ([]byte, error) {
-	// Deliberately includes '<', '>', and '&' in <headline> to pin Go encoding/json
-	// canonical HTML escaping (\u003c, \u003e, \u0026) and single trailing '\n'.
+const (
+	goldenGenesisSpecVersion = "noegesis-genesis/v11"
+	goldenNetwork            = "testnet"
+	goldenNetworkID          = "noegesis-testnet-1"
+	// Deliberately includes:
+	//   - valid btc:<height>:<64-lowercase-hex> prefix (exact 64 hex chars),
+	//   - '<', '>', '&', '"' to pin Go encoding/json HTML escaping (\u003c, \u003e, \u0026, \"),
+	//   - non-ASCII UTF-8 ("— 创世") to pin verbatim non-ASCII UTF-8 emission (no \uXXXX escaping).
+	goldenExternalAnchor = `btc:880000:0000000000000000000123456789abcdef0123456789abcdef0123456789abcd | Genesis <v11> & "Fair" > Launch — 创世`
+	goldenGenesisTime    = int64(1770000000)
+	goldenVotingPower0   = uint64(10_000_000_000) // 100 NOE-equivalent bootstrap weight (MinValidatorStakeNoets)
+	goldenVotingPower1   = uint64(25_000_000_000) // 250 NOE-equivalent bootstrap weight
+	maxBootstrapPower    = uint64(10_000_000_000_000)
+	gentxDomain          = "noegesis/v1/genesis-gentx"
+	gentxContext         = "noegesis/v1/sig/genesis-gentx"
+	valSetDomain         = "noegesis/v0/validator-set"
+	blockHeaderDomain    = "noegesis/v0/block-header"
+	genesisStateDomain   = "noegesis/v1/genesis-state-commitment"
+)
+
+func computeGentxDigest(networkID, anchor string, genesisTime int64, policyHash, addr, pubKey []byte, votingPower uint64) []byte {
+	return dhf(gentxDomain,
+		[]byte(networkID),
+		[]byte(anchor),
+		be64(uint64(genesisTime)),
+		policyHash,
+		addr,
+		pubKey,
+		be64(votingPower),
+	)
+}
+
+func computeHeader0Hash(genesisTime int64, stateRoot, valSetHash, archHash, weightRoot []byte) []byte {
+	emptyMerkle := dh("noegesis/v0/merkle-empty")
+	mmrEmpty := dh("noegesis/v1/mmr-empty")
+	header0 := cat(
+		be64(0),                   // [  0..  8) Height = 0
+		rep(0x00, 32),             // [  8.. 40) PrevHash = 0
+		be64(0),                   // [ 40.. 48) Epoch = 0
+		be64(uint64(genesisTime)), // [ 48.. 56) TimestampUnix = genesis_time_unix
+		emptyMerkle,               // [ 56.. 88) TxRoot = DomainMerkleEmpty
+		be32(0),                   // [ 88.. 92) TxCount = 0
+		emptyMerkle,               // [ 92..124) EvidenceHash = DomainMerkleEmpty
+		stateRoot,                 // [124..156) StateRoot
+		mmrEmpty,                  // [156..188) HistoryRoot = MMREmptyRoot
+		valSetHash,                // [188..220) ValidatorsHash = V_0.Hash()
+		valSetHash,                // [220..252) NextValidatorsHash = V_0.Hash()
+		archHash,                  // [252..284) BaselineArchHash
+		weightRoot,                // [284..316) BaselineWeightRoot
+		rep(0x00, 32),             // [316..348) Proposer = zero
+	)
+	if len(header0) != 348 {
+		panic(fmt.Sprintf("Header_0 encoded length = %d, want 348", len(header0)))
+	}
+	return dh(blockHeaderDomain, header0)
+}
+
+type builtGenesisInfo struct {
+	spec       genesisFileSpecV11
+	raw        []byte
+	seeds      [][32]byte
+	gentxDigs  [][]byte
+	valSetHash []byte
+	genHash    []byte
+}
+
+func buildCanonicalGenesisGolden() (*builtGenesisInfo, error) {
+	policy := protocol.InterimDevnetDesktopPolicy()
+	policyHash := policy.PolicyHash()
+
+	baseline := miner.NewByteUniformBrain()
+	archHash := baseline.ArchHash()
+	weightRoot := baseline.WeightRoot()
+
+	type valRec struct {
+		seed        [32]byte
+		addrRaw     ncrypto.Address
+		pubKey      []byte
+		votingPower uint64
+		gentxDigest []byte
+		sig         []byte
+	}
+	rawSpecs := []struct {
+		label string
+		power uint64
+	}{
+		{"noegesis/v11/spec-golden-validator-0", goldenVotingPower0},
+		{"noegesis/v11/spec-golden-validator-1", goldenVotingPower1},
+	}
+
+	vals := make([]valRec, 0, len(rawSpecs))
+	for _, rs := range rawSpecs {
+		seed := sha256.Sum256([]byte(rs.label))
+		kp, err := ncrypto.KeyPairFromSeed(seed)
+		if err != nil {
+			return nil, fmt.Errorf("derive ML-DSA-65 key %s: %w", rs.label, err)
+		}
+		pk := kp.PublicKeyBytes()
+		if len(pk) != mldsa.MLDSA65PublicKeySize {
+			return nil, fmt.Errorf("unexpected pubkey len %d", len(pk))
+		}
+		dig := computeGentxDigest(goldenNetworkID, goldenExternalAnchor, goldenGenesisTime, policyHash[:], kp.Address[:], pk, rs.power)
+		sig, err := kp.SignDeterministic(gentxContext, dig)
+		if err != nil {
+			return nil, fmt.Errorf("sign gentx %s: %w", rs.label, err)
+		}
+		if err := ncrypto.Verify(pk, gentxContext, dig, sig); err != nil {
+			return nil, fmt.Errorf("self-verify gentx %s: %w", rs.label, err)
+		}
+		vals = append(vals, valRec{
+			seed:        seed,
+			addrRaw:     kp.Address,
+			pubKey:      pk,
+			votingPower: rs.power,
+			gentxDigest: dig,
+			sig:         sig,
+		})
+	}
+	// Strictly ascending by raw 32-byte address (SPEC-003 §3.8.2).
+	sort.Slice(vals, func(i, j int) bool {
+		return bytes.Compare(vals[i].addrRaw[:], vals[j].addrRaw[:]) < 0
+	})
+
+	var totalPower uint64
+	var vsPreimage []byte
+	committee := make([]genesisValidatorTx, 0, len(vals))
+	seeds := make([][32]byte, 0, len(vals))
+	gentxDigs := make([][]byte, 0, len(vals))
+	for _, v := range vals {
+		totalPower += v.votingPower
+		vsPreimage = append(vsPreimage, v.addrRaw[:]...)
+		vsPreimage = append(vsPreimage, be32(uint32(len(v.pubKey)))...)
+		vsPreimage = append(vsPreimage, v.pubKey...)
+		vsPreimage = append(vsPreimage, be64(v.votingPower)...)
+		committee = append(committee, genesisValidatorTx{
+			Address:     v.addrRaw.String(),
+			PubKeyHex:   hex.EncodeToString(v.pubKey),
+			VotingPower: v.votingPower,
+			GentxSigHex: hex.EncodeToString(v.sig),
+		})
+		seeds = append(seeds, v.seed)
+		gentxDigs = append(gentxDigs, v.gentxDigest)
+	}
+	if totalPower > maxBootstrapPower {
+		return nil, fmt.Errorf("total bootstrap power %d > MaxBootstrapVotingPower %d", totalPower, maxBootstrapPower)
+	}
+
+	valSetHash := dh(valSetDomain, vsPreimage)
+	genesisStateRoot := dhf(genesisStateDomain,
+		[]byte(goldenNetworkID),
+		[]byte(goldenExternalAnchor),
+		policyHash[:],
+		valSetHash,
+		archHash[:],
+		weightRoot[:],
+	)
+	genHash := computeHeader0Hash(goldenGenesisTime, genesisStateRoot, valSetHash, archHash[:], weightRoot[:])
+
 	spec := genesisFileSpecV11{
-		SpecVersion:         "noegesis-genesis/v11",
-		Network:             "testnet",
-		NetworkID:           "noegesis-testnet-1",
-		ExternalAnchor:      `btc:880000:0000000000000000000123456789abcdef0123456789abcdef0123456789ab | Genesis <v11> & "Fair" > Launch`,
-		GenesisTimeUnix:     1770000000,
-		ZeroPremine:         true,
-		EpochDurationBlocks: 10,
-		FreeSlotsPerEpoch:   8,
-		PolicyHash:          "b505c68cd288eb7fef6ef8f4f574c25689c490563ea08e29077a2b9ca7c4dfee",
-		GenesisCommittee: []genesisValidatorTx{
-			{
-				Address:     "noe1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqf4t3r8",
-				PubKeyHex:   hex.EncodeToString(rep(0x11, 4)),
-				VotingPower: 10000000000,
-				GentxSigHex: hex.EncodeToString(rep(0x22, 4)),
-			},
-		},
-		GenesisCommitteeHash: hex.EncodeToString(rep(0x33, 32)),
-		GenesisHash:          hex.EncodeToString(rep(0x44, 32)),
+		SpecVersion:          goldenGenesisSpecVersion,
+		Network:              goldenNetwork,
+		NetworkID:            goldenNetworkID,
+		ExternalAnchor:       goldenExternalAnchor,
+		GenesisTimeUnix:      goldenGenesisTime,
+		ZeroPremine:          true,
+		EpochDurationBlocks:  10,
+		FreeSlotsPerEpoch:    8,
+		BaselineArchHash:     archHash.Hex(),
+		BaselineWeightRoot:   weightRoot.Hex(),
+		GenesisStateRoot:     hex.EncodeToString(genesisStateRoot),
+		PolicyHash:           policyHash.Hex(),
+		GenesisCommittee:     committee,
+		GenesisCommitteeHash: hex.EncodeToString(valSetHash),
+		GenesisHash:          hex.EncodeToString(genHash),
 	}
 	raw, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-	return append(raw, '\n'), nil
+	raw = append(raw, '\n')
+	return &builtGenesisInfo{
+		spec:       spec,
+		raw:        raw,
+		seeds:      seeds,
+		gentxDigs:  gentxDigs,
+		valSetHash: valSetHash,
+		genHash:    genHash,
+	}, nil
+}
+
+func verifyGenesisGoldenFile(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		return fmt.Errorf("genesis golden has leading UTF-8 BOM")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var g genesisFileSpecV11
+	if err := dec.Decode(&g); err != nil {
+		return fmt.Errorf("decode genesis golden: %w", err)
+	}
+	if dec.More() {
+		return fmt.Errorf("trailing tokens in genesis golden")
+	}
+	reenc, err := json.MarshalIndent(g, "", "  ")
+	if err != nil {
+		return err
+	}
+	reenc = append(reenc, '\n')
+	if !bytes.Equal(raw, reenc) {
+		return fmt.Errorf("genesis golden is not byte-exact canonical JSON")
+	}
+	if !bytes.Contains(raw, []byte("— 创世")) {
+		return fmt.Errorf("genesis golden failed verbatim non-ASCII UTF-8 check")
+	}
+	if !bytes.Contains(raw, []byte(`\u003cv11\u003e \u0026 \"Fair\" \u003e`)) {
+		return fmt.Errorf("genesis golden failed canonical HTML escaping check")
+	}
+	btc, headline, ok := strings.Cut(g.ExternalAnchor, " | ")
+	if !ok || headline == "" || !regexp.MustCompile(`^btc:[1-9][0-9]*:[0-9a-f]{64}$`).MatchString(btc) {
+		return fmt.Errorf("invalid external_anchor: %q", g.ExternalAnchor)
+	}
+	polHash, err := hex.DecodeString(g.PolicyHash)
+	if err != nil || len(polHash) != 32 {
+		return fmt.Errorf("invalid policy_hash")
+	}
+	archHash, err := hex.DecodeString(g.BaselineArchHash)
+	if err != nil || len(archHash) != 32 {
+		return fmt.Errorf("invalid baseline_arch_hash")
+	}
+	weightRoot, err := hex.DecodeString(g.BaselineWeightRoot)
+	if err != nil || len(weightRoot) != 32 {
+		return fmt.Errorf("invalid baseline_weight_root")
+	}
+	stateRoot, err := hex.DecodeString(g.GenesisStateRoot)
+	if err != nil || len(stateRoot) != 32 {
+		return fmt.Errorf("invalid genesis_state_root")
+	}
+	if len(g.GenesisCommittee) == 0 {
+		return fmt.Errorf("empty genesis_committee")
+	}
+
+	var prevAddr ncrypto.Address
+	var vsPreimage []byte
+	var totalPower uint64
+	for i, v := range g.GenesisCommittee {
+		addr, err := ncrypto.ParseAddress(v.Address)
+		if err != nil {
+			return fmt.Errorf("validator %d invalid address: %w", i, err)
+		}
+		if i > 0 && bytes.Compare(prevAddr[:], addr[:]) >= 0 {
+			return fmt.Errorf("validator %d address not strictly ascending", i)
+		}
+		prevAddr = addr
+		pk, err := hex.DecodeString(v.PubKeyHex)
+		if err != nil || len(pk) != ncrypto.PublicKeySize {
+			return fmt.Errorf("validator %d invalid pubkey length %d", i, len(pk))
+		}
+		if gotAddr := ncrypto.AddressFromPublicKey(pk); gotAddr != addr {
+			return fmt.Errorf("validator %d address %s != AddressFromPublicKey %s", i, addr, gotAddr)
+		}
+		sig, err := hex.DecodeString(v.GentxSigHex)
+		if err != nil || len(sig) != ncrypto.SignatureSize {
+			return fmt.Errorf("validator %d invalid gentx sig length %d", i, len(sig))
+		}
+		dig := computeGentxDigest(g.NetworkID, g.ExternalAnchor, g.GenesisTimeUnix, polHash, addr[:], pk, v.VotingPower)
+		if err := ncrypto.Verify(pk, gentxContext, dig, sig); err != nil {
+			return fmt.Errorf("validator %d gentx signature invalid: %w", i, err)
+		}
+		totalPower += v.VotingPower
+		vsPreimage = append(vsPreimage, addr[:]...)
+		vsPreimage = append(vsPreimage, be32(uint32(len(pk)))...)
+		vsPreimage = append(vsPreimage, pk...)
+		vsPreimage = append(vsPreimage, be64(v.VotingPower)...)
+	}
+	if totalPower > maxBootstrapPower {
+		return fmt.Errorf("total bootstrap power %d exceeds MaxBootstrapVotingPower %d", totalPower, maxBootstrapPower)
+	}
+	wantVS := dh(valSetDomain, vsPreimage)
+	if hex.EncodeToString(wantVS) != g.GenesisCommitteeHash {
+		return fmt.Errorf("genesis_committee_hash mismatch: got %s want %x", g.GenesisCommitteeHash, wantVS)
+	}
+	wantState := dhf(genesisStateDomain, []byte(g.NetworkID), []byte(g.ExternalAnchor), polHash, wantVS, archHash, weightRoot)
+	if !bytes.Equal(wantState, stateRoot) {
+		return fmt.Errorf("genesis_state_root mismatch: got %s want %x", g.GenesisStateRoot, wantState)
+	}
+	wantGen := computeHeader0Hash(g.GenesisTimeUnix, wantState, wantVS, archHash, weightRoot)
+	if hex.EncodeToString(wantGen) != g.GenesisHash {
+		return fmt.Errorf("genesis_hash mismatch: got %s want %x", g.GenesisHash, wantGen)
+	}
+	return nil
 }
 
 func main() {
 	writeGenesis := flag.String("write-genesis", "", "optional output path for canonical genesis.json encoding golden fixture")
+	verifyGenesis := flag.String("verify-genesis", "", "optional path to verify canonical genesis.json golden fixture")
 	flag.Parse()
 
-	// 1. WTxID v1 (SPEC-003 §4.5.8 item 1)
-	txBytes := func(chEpoch uint64) []byte {
+	if *verifyGenesis != "" {
+		if err := verifyGenesisGoldenFile(*verifyGenesis); err != nil {
+			fmt.Fprintf(os.Stderr, "VERIFY FAILED: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("VERIFY OK: %s passed all SPEC-003 §3.8.2 & §5.3 checks\n", *verifyGenesis)
+		return
+	}
+
+	// 1. WTxID v1 — TxTransfer clean vs smuggled + witnessed TxBootstrapCommit & TxReveal (SPEC-003 §4.5.8 item 1)
+	txTransferBytes := func(chEpoch uint64) []byte {
 		return cat(
 			[]byte{0x01},     // Type = TxTransfer
 			rep(0x11, 32),    // Sender
@@ -130,10 +423,92 @@ func main() {
 			be32(0),          // ChallengeTier
 		)
 	}
-	wtxClean := dh("noegesis/v1/wtxid", txBytes(0))
-	wtxSmuggled := dh("noegesis/v1/wtxid", txBytes(99))
+	wtxClean := dh("noegesis/v1/wtxid", txTransferBytes(0))
+	wtxSmuggled := dh("noegesis/v1/wtxid", txTransferBytes(99))
 	fmt.Printf("WTxID_v1_clean            = %x\n", wtxClean)
 	fmt.Printf("WTxID_v1_smuggled         = %x\n", wtxSmuggled)
+
+	// 1b. Witnessed WTxID v1 — TxBootstrapCommit (non-nil Commitment + non-nil GenesisTicket)
+	optCommit := cat(
+		[]byte{0x01},     // Commitment != nil
+		rep(0x11, 32),    // MinerAddr
+		lb(rep(0x22, 4)), // MinerPubKey
+		be32(0),          // Tier = 0 (Edge)
+		be64(1),          // Epoch = 1
+		be64(0),          // Bond = 0 (free slot)
+		rep(0x55, 32),    // Commitment
+		lb(rep(0x66, 4)), // Signature
+	)
+	optTicket := cat(
+		[]byte{0x01},  // GenesisTicket != nil
+		rep(0x11, 32), // MinerAddr
+		be64(1),       // Epoch = 1
+		be32(0),       // Tier = 0
+		rep(0x55, 32), // CommitHash
+		be64(42),      // PowNonce = 42
+	)
+	txBootstrapCommit := cat(
+		[]byte{0x05},     // Type = TxBootstrapCommit
+		rep(0x11, 32),    // Sender
+		lb(rep(0x22, 4)), // SenderPubKey
+		be64(8),          // Nonce
+		be64(0),          // Fee
+		lb(rep(0x33, 4)), // Signature
+		rep(0x00, 32),    // To (zero)
+		be64(0),          // Amount (zero)
+		optCommit,        // Commitment != nil
+		optTicket,        // GenesisTicket != nil
+		[]byte{0x00},     // Reveal == nil
+		be64(0),          // ChallengeEpoch
+		be32(0),          // ChallengeTier
+	)
+	wtxBootstrapCommit := dh("noegesis/v1/wtxid", txBootstrapCommit)
+	fmt.Printf("WTxID_v1_bootstrap_commit = %x\n", wtxBootstrapCommit)
+
+	// Minimal valid .noe v2 brain bytes (also used in BOM vector below)
+	prog := cat(be32(4), be32(1), be32(4), be32(0), []byte{0, 0}, be32(1),
+		[]byte{0x03}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, rep(0, 4), rep(0, 4), []byte{0})
+	noe := func(name []byte) []byte {
+		return cat([]byte("NOEBRAIN"), be32(2), lb(name), lb(prog), be32(1), be32(1), be32(4), []byte{1}, be32(4), rep(0, 16))
+	}
+	acc := noe([]byte("foo"))
+	rej := noe([]byte("\xEF\xBB\xBFfoo"))
+
+	// 1c. Witnessed WTxID v1 — TxReveal (non-nil Reveal + non-nil Brain + ClaimedSteps + 32B Nonce)
+	optReveal := cat(
+		[]byte{0x01},        // Reveal != nil
+		rep(0x11, 32),       // MinerAddr
+		lb(rep(0x22, 4)),    // MinerPubKey
+		be32(0),             // Tier = 0
+		be64(1),             // Epoch = 1
+		rep(0x77, 32),       // Nonce [32]byte (crypto.NonceSize = 32)
+		be64(uint64(12345)), // ClaimedCanaryLoss = 12345
+		be64(uint64(67890)), // ClaimedFullLoss = 67890
+		rep(0x88, 32),       // ClaimedTraceRoot
+		be32(2),             // len(ClaimedSteps) = 2
+		rep(0x91, 32),       // ClaimedSteps[0]
+		rep(0x92, 32),       // ClaimedSteps[1]
+		lb(rep(0x99, 4)),    // Reveal.Signature
+		[]byte{0x01},        // Brain != nil
+		lb(acc),             // lenBytes(CanonicalNOEv2Bytes("foo"))
+	)
+	txReveal := cat(
+		[]byte{0x03},     // Type = TxReveal
+		rep(0x11, 32),    // Sender
+		lb(rep(0x22, 4)), // SenderPubKey
+		be64(9),          // Nonce
+		be64(1000),       // Fee
+		lb(rep(0x33, 4)), // Signature
+		rep(0x00, 32),    // To (zero)
+		be64(0),          // Amount (zero)
+		[]byte{0x00},     // Commitment == nil
+		[]byte{0x00},     // GenesisTicket == nil
+		optReveal,        // Reveal != nil (with Brain != nil)
+		be64(0),          // ChallengeEpoch
+		be32(0),          // ChallengeTier
+	)
+	wtxReveal := dh("noegesis/v1/wtxid", txReveal)
+	fmt.Printf("WTxID_v1_reveal_witnessed = %x\n", wtxReveal)
 
 	// 2. EvidenceHash v1: ev.Hash() vs Header.EvidenceHash = ComputeMerkleRoot([ev.Hash()]) (SPEC-003 §3.6, §4.5.8)
 	evHash := dhf("noegesis/v1/equivocation-evidence",
@@ -203,29 +578,37 @@ func main() {
 	fmt.Printf("HKDF_key_R2I              = %x\n", kR2I)
 
 	// 5. BOM .noe v2 golden vectors (SPEC-006 §6.1.1)
-	prog := cat(be32(4), be32(1), be32(4), be32(0), []byte{0, 0}, be32(1),
-		[]byte{0x03}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, rep(0, 4), rep(0, 4), []byte{0})
-	noe := func(name []byte) []byte {
-		return cat([]byte("NOEBRAIN"), be32(2), lb(name), lb(prog), be32(1), be32(1), be32(4), []byte{1}, be32(4), rep(0, 16))
-	}
-	acc := noe([]byte("foo"))
-	rej := noe([]byte("\xEF\xBB\xBFfoo"))
 	accSum := sha256.Sum256(acc)
 	rejSum := sha256.Sum256(rej)
 	fmt.Printf("BOM_accept_sha256 (%dB)  = %x\n", len(acc), accSum)
 	fmt.Printf("BOM_reject_sha256 (%dB)  = %x\n", len(rej), rejSum)
 
-	// 6. Canonical genesis.json golden encoding (SPEC-003 §3.8.2, R5)
-	genRaw, err := buildCanonicalGenesisGolden()
+	// 6. Real ML-DSA-65 Canonical genesis.json golden encoding (SPEC-003 §3.8.2, R5)
+	info, err := buildCanonicalGenesisGolden()
 	if err != nil {
 		panic(err)
 	}
-	genSum := sha256.Sum256(genRaw)
-	fmt.Printf("GenesisJSON_golden (%dB) = %x\n", len(genRaw), genSum)
+	genSum := sha256.Sum256(info.raw)
+	fmt.Printf("Genesis_PolicyHash        = %s\n", info.spec.PolicyHash)
+	fmt.Printf("Genesis_BaselineArchHash  = %s\n", info.spec.BaselineArchHash)
+	fmt.Printf("Genesis_BaselineWeightRt  = %s\n", info.spec.BaselineWeightRoot)
+	fmt.Printf("Genesis_StateRoot         = %s\n", info.spec.GenesisStateRoot)
+	fmt.Printf("Genesis_CommitteeHash     = %s\n", info.spec.GenesisCommitteeHash)
+	fmt.Printf("Genesis_Hash              = %s\n", info.spec.GenesisHash)
+	for i, v := range info.spec.GenesisCommittee {
+		fmt.Printf("Genesis_Val[%d]_Seed       = %x\n", i, info.seeds[i])
+		fmt.Printf("Genesis_Val[%d]_Address    = %s\n", i, v.Address)
+		fmt.Printf("Genesis_Val[%d]_Power      = %d\n", i, v.VotingPower)
+		fmt.Printf("Genesis_Val[%d]_GentxDig   = %x\n", i, info.gentxDigs[i])
+	}
+	fmt.Printf("GenesisJSON_golden (%dB) = %x\n", len(info.raw), genSum)
 	if *writeGenesis != "" {
-		if err := os.WriteFile(*writeGenesis, genRaw, 0o644); err != nil {
+		if err := os.WriteFile(*writeGenesis, info.raw, 0o644); err != nil {
 			panic(err)
 		}
-		fmt.Printf("Wrote canonical genesis golden to %s\n", *writeGenesis)
+		if err := verifyGenesisGoldenFile(*writeGenesis); err != nil {
+			panic(fmt.Errorf("self-verify written genesis golden: %w", err))
+		}
+		fmt.Printf("Wrote & verified canonical genesis golden to %s\n", *writeGenesis)
 	}
 }

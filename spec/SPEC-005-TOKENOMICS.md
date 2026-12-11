@@ -290,16 +290,53 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
 
 ## 5. Validator Set and Bootstrap Sunset (mitigates E3)
 
-1. **Bootstrap committee.** The genesis validators (`BootstrapValidators`) must be
+1. **Bootstrap committee & independent weight cap (`MaxBootstrapVotingPower`).** The genesis
+   validators (`genesis_committee` self-signed via `gentx`, `SPEC-003 §3.8.2`) must be
    published in `genesis.json`, with each operator's identity disclosed in
-   `docs/PUBLIC-TESTNET.md`.
-2. **Sunset.** Bootstrap voting power is removed at the earlier of:
-   - epoch `K_sunset` (*calibrate*, initial value 26 ≈ 6 months), or
-   - the first epoch in which total staked NOE reaches `S_handover` (*calibrate*).
-
-   After that, the committee is purely stake-based.
-3. **Slashing and unbonding** are as specified in Phase A8: equivocation evidence, and
-   an unbonding period of at least one full epoch.
+   `docs/PUBLIC-TESTNET.md`. Genesis bootstrap weight is **strictly non-spendable**
+   (`TotalGenesis = 0 NOE`; tracked in `BootstrapValidatorStakes` and
+   `BootstrapUnbondingQueue`, never convertible to liquid `Balances` or `LockedBonds`).
+   Cumulative initial bootstrap weight is bounded by a dedicated, separately accounted
+   constant:
+   ```text
+   MaxBootstrapVotingPower = 10_000_000_000_000   // 100,000 NOE-equivalent (< 0.48% of MaxSupply)
+   ```
+   distinct from CometBFT's `MaxTotalVotingPower = math.MaxInt64 / 8` overflow guard.
+   Bootstrap weight can never increase after Block #0 and obeys strict conservation:
+   `sum(BootstrapValidatorStakes) + sum(BootstrapUnbondingQueue) + TotalBootstrapBurned == InitialBootstrapWeight <= MaxBootstrapVotingPower`.
+2. **Deterministic Bootstrap Sunset Exit Path (`SPEC-003 §3.8.2`, R3b).** At the end of
+   every epoch at `H_final` (after Stage 7 minting and matured unbondings, before
+   `advanceValidatorsForNextHeight`), while `BootstrapSunsetCompleted == false`, consensus
+   evaluates:
+   - Let `TotalActiveNOEStake = sum(ValidatorStakes[v] for all non-tombstoned v)`.
+   - **Sunset Trigger**:
+     1. `(epoch >= K_sunset OR TotalActiveNOEStake >= S_handover)`, where
+        `K_sunset = 26` epochs (*calibrate*, ≈ 6 months on mainnet) and
+        `S_handover = InitialBootstrapWeight` (*calibrate*, real staked NOE reaches
+        parity with initial bootstrap weight); **AND**
+     2. **Non-Empty Committee Liveness Guard**: `TotalActiveNOEStake >= MinValidatorStakeNoets`
+        (at least one non-tombstoned validator holds active real NOE stake). If
+        `epoch >= K_sunset` is reached while `TotalActiveNOEStake < MinValidatorStakeNoets`,
+        sunset is deferred to the next `H_final` at which at least one active NOE-staked
+        validator exists, preventing an `ErrEmptyValidatorSet` chain halt.
+   - **Atomic Zeroing & Burn Transition**: When the trigger holds at `H_final`:
+     1. Set `BootstrapSunsetCompleted = true` and `BootstrapSunsetEpoch = epoch`
+        (both committed deterministically into `BlockHeader.StateRoot`).
+     2. For every validator `v` with `BootstrapValidatorStakes[v] > 0` (iterated in
+        sorted `Address` order), add `BootstrapValidatorStakes[v]` to
+        `TotalBootstrapBurned` and delete `BootstrapValidatorStakes[v]`.
+     3. Any already-unbonding entries in `BootstrapUnbondingQueue` remain slashable
+        until their `UnlockHeight` (preserving full 1-epoch equivocation accountability
+        for blocks signed prior to `H_final + 2`), and burn into `TotalBootstrapBurned`
+        upon maturity (never unlocking to `Balances`).
+     4. Following CometBFT's `H + 2` validator-set pipeline (`SPEC-003 §4.5.1 #4`),
+        `Header_{H_final+1}.NextValidatorsHash` commits the pure NOE-staked committee
+        (`ActivePower(v) = ValidatorStakes[v]`), and from height `H_final + 2` onward
+        bootstrap voting power is permanently `0` and the committee is 100% stake-based.
+3. **Slashing and unbonding** are as specified in Phase A8 and `SPEC-003 §3.6`:
+   equivocation evidence (with permanent tombstoning), an unbonding period of at least one
+   full epoch, and two disjoint queues (`UnbondingQueue` unlocking NOE vs.
+   `BootstrapUnbondingQueue` permanently burning bootstrap weight).
 4. **Honest limitation.** A per-validator power cap is **not** specified, because an
    attacker can defeat it by splitting stake across identities. The real defense against
    the "mint → stake → propose → exam control" loop is making the exam proposer-neutral
