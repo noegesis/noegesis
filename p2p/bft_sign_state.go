@@ -210,110 +210,129 @@ func decodeWALHashHex(field, hexStr string) (ncrypto.Hash, error) {
 	return h, nil
 }
 
-// validateWALBlockStateless runs full stateless block-body validation on a WAL
-// block payload (Round-8 P1 #6 & Round-9 P1 #4): proposer pubkey/address binding,
-// ML-DSA-65 proposer signature over Header.Encode(), TxCount & TxRoot, per-tx
-// ledger.VerifyTx (closing SenderPubKey single-byte flips), tx size bounds,
-// EvidenceHash, per-evidence ledger.VerifyEquivocationEvidence & size bounds,
-// nil QC (pre-finality WAL blocks must not carry an unverified QC), and
-// ExamPayload/ExamRoot consistency.
-func validateWALBlockStateless(field string, blk *ledger.Block) error {
+// validateBlockBodyStateless is the shared stateless block-body gate used by
+// WAL load validation, pending-quorum missing-block fetch delivery (Round-11
+// P0 #2), and proposal entry gating (Round-11 P0 #1). Any failure is strictly
+// a stateless commitment/signature defect (peer fault on the network, or
+// ErrSignStateCorrupt on WAL load) — never a local execution divergence.
+func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, requireNilQC bool) error {
 	if blk == nil {
-		return fmt.Errorf("%w: %s nil block", ErrSignStateCorrupt, field)
+		return errors.New("nil block")
 	}
 	if blk.Header.Height == 0 {
-		return fmt.Errorf("%w: %s cannot lock/validate genesis height 0", ErrSignStateCorrupt, field)
+		return errors.New("cannot lock/validate genesis height 0")
 	}
 	if blk.Header.Round > ledger.MaxBFTRound {
-		return fmt.Errorf("%w: %s header round %d exceeds MaxBFTRound %d", ErrSignStateCorrupt, field, blk.Header.Round, ledger.MaxBFTRound)
+		return fmt.Errorf("header round %d exceeds MaxBFTRound %d", blk.Header.Round, ledger.MaxBFTRound)
 	}
-	if blk.QC != nil {
-		return fmt.Errorf("%w: %s unexpected non-nil QC on pre-finality WAL block", ErrSignStateCorrupt, field)
+	if requireNilQC && blk.QC != nil {
+		return errors.New("unexpected non-nil QC on pre-finality block")
 	}
 	if len(blk.ProposerPubKey) != ncrypto.PublicKeySize || ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
-		return fmt.Errorf("%w: %s proposer public key/address mismatch", ErrSignStateCorrupt, field)
+		return errors.New("proposer public key/address mismatch")
 	}
 	if err := ncrypto.Verify(blk.ProposerPubKey, ledger.ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
-		return fmt.Errorf("%w: %s invalid proposer signature over Header.Encode: %v", ErrSignStateCorrupt, field, err)
+		return fmt.Errorf("invalid proposer signature over Header.Encode: %v", err)
 	}
 	if len(blk.Txs) > ledger.MaxBlockTxs {
-		return fmt.Errorf("%w: %s tx count %d exceeds MaxBlockTxs %d", ErrSignStateCorrupt, field, len(blk.Txs), ledger.MaxBlockTxs)
+		return fmt.Errorf("tx count %d exceeds MaxBlockTxs %d", len(blk.Txs), ledger.MaxBlockTxs)
 	}
 	if blk.Header.TxCount != uint32(len(blk.Txs)) {
-		return fmt.Errorf("%w: %s header TxCount %d != len(Txs) %d", ErrSignStateCorrupt, field, blk.Header.TxCount, len(blk.Txs))
+		return fmt.Errorf("header TxCount %d != len(Txs) %d", blk.Header.TxCount, len(blk.Txs))
 	}
 	var txBytes uint64
 	for i, tx := range blk.Txs {
 		if tx == nil {
-			return fmt.Errorf("%w: %s nil tx at index %d", ErrSignStateCorrupt, field, i)
+			return fmt.Errorf("nil tx at index %d", i)
 		}
 		if err := ledger.VerifyTx(tx); err != nil {
-			return fmt.Errorf("%w: %s tx[%d] failed stateless VerifyTx: %v", ErrSignStateCorrupt, field, i, err)
+			return fmt.Errorf("tx[%d] failed stateless VerifyTx: %v", i, err)
 		}
 		txBytes += ledger.EstimateTxBytes(tx)
 		if txBytes > ledger.MaxBlockTxBytes {
-			return fmt.Errorf("%w: %s tx bytes %d exceeds MaxBlockTxBytes %d", ErrSignStateCorrupt, field, txBytes, ledger.MaxBlockTxBytes)
+			return fmt.Errorf("tx bytes %d exceeds MaxBlockTxBytes %d", txBytes, ledger.MaxBlockTxBytes)
 		}
 	}
 	if ledger.ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
-		return fmt.Errorf("%w: %s TxRoot mismatch", ErrSignStateCorrupt, field)
+		return errors.New("TxRoot mismatch")
 	}
 	if len(blk.Evidence) > ledger.MaxBlockEvidenceCount {
-		return fmt.Errorf("%w: %s evidence count %d exceeds MaxBlockEvidenceCount %d", ErrSignStateCorrupt, field, len(blk.Evidence), ledger.MaxBlockEvidenceCount)
+		return fmt.Errorf("evidence count %d exceeds MaxBlockEvidenceCount %d", len(blk.Evidence), ledger.MaxBlockEvidenceCount)
 	}
 	var evBytes uint64
 	for i, ev := range blk.Evidence {
 		if ev == nil {
-			return fmt.Errorf("%w: %s nil evidence at index %d", ErrSignStateCorrupt, field, i)
+			return fmt.Errorf("nil evidence at index %d", i)
 		}
 		if err := ledger.VerifyEquivocationEvidence(ev); err != nil {
-			return fmt.Errorf("%w: %s evidence[%d] failed stateless VerifyEquivocationEvidence: %v", ErrSignStateCorrupt, field, i, err)
+			return fmt.Errorf("evidence[%d] failed stateless VerifyEquivocationEvidence: %v", i, err)
 		}
 		evBytes += ledger.EstimateEvidenceBytes(ev)
 		if evBytes > ledger.MaxBlockEvidenceBytes {
-			return fmt.Errorf("%w: %s evidence bytes %d exceeds MaxBlockEvidenceBytes %d", ErrSignStateCorrupt, field, evBytes, ledger.MaxBlockEvidenceBytes)
+			return fmt.Errorf("evidence bytes %d exceeds MaxBlockEvidenceBytes %d", evBytes, ledger.MaxBlockEvidenceBytes)
 		}
 	}
 	if ledger.ComputeEvidenceRoot(blk.Evidence) != blk.Header.EvidenceHash {
-		return fmt.Errorf("%w: %s EvidenceHash mismatch", ErrSignStateCorrupt, field)
+		return errors.New("EvidenceHash mismatch")
 	}
 	if blk.ExamPayload != nil {
 		if err := blk.ExamPayload.Validate(); err != nil {
-			return fmt.Errorf("%w: %s invalid ExamPayload: %v", ErrSignStateCorrupt, field, err)
+			return fmt.Errorf("invalid ExamPayload: %v", err)
 		}
 		expectedRoot := blk.ExamPayload.CanonicalExamRoot(blk.Header.Epoch, blk.Header.PrevHash)
 		if blk.Header.ExamRoot != expectedRoot {
-			return fmt.Errorf("%w: %s ExamRoot %s != CanonicalExamRoot %s", ErrSignStateCorrupt, field, blk.Header.ExamRoot.Short(), expectedRoot.Short())
+			return fmt.Errorf("ExamRoot %s != CanonicalExamRoot %s", blk.Header.ExamRoot.Short(), expectedRoot.Short())
+		}
+	}
+	if sched != nil {
+		if err := validateBlockSchedule(blk, sched); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func validateWALBlockSchedule(field string, blk *ledger.Block, sched *ledger.EpochSchedule) error {
+func validateBlockSchedule(blk *ledger.Block, sched *ledger.EpochSchedule) error {
 	if sched == nil || blk == nil {
 		return nil
 	}
 	if blk.Header.Epoch == 0 {
-		return fmt.Errorf("%w: %s invalid epoch 0", ErrSignStateCorrupt, field)
+		return errors.New("invalid epoch 0")
 	}
 	hStart, _, hExam, _, hFinal := sched.Bounds(blk.Header.Epoch)
 	h := blk.Header.Height
 	if h < hStart || h > hFinal {
-		return fmt.Errorf("%w: %s height %d outside epoch %d bounds [%d,%d]", ErrSignStateCorrupt, field, h, blk.Header.Epoch, hStart, hFinal)
+		return fmt.Errorf("height %d outside epoch %d bounds [%d,%d]", h, blk.Header.Epoch, hStart, hFinal)
 	}
 	if h <= hExam {
 		if blk.ExamPayload != nil {
-			return fmt.Errorf("%w: %s premature ExamPayload at height %d <= H_exam %d", ErrSignStateCorrupt, field, h, hExam)
+			return fmt.Errorf("premature ExamPayload at height %d <= H_exam %d", h, hExam)
 		}
 		if !blk.Header.ExamRoot.IsZero() {
-			return fmt.Errorf("%w: %s premature non-zero ExamRoot at height %d <= H_exam %d", ErrSignStateCorrupt, field, h, hExam)
+			return fmt.Errorf("premature non-zero ExamRoot at height %d <= H_exam %d", h, hExam)
 		}
 	} else if h == hExam+1 {
 		if blk.ExamPayload == nil && !blk.Header.ExamRoot.IsZero() {
-			return fmt.Errorf("%w: %s nil ExamPayload with non-zero ExamRoot at H_exam+1 (%d)", ErrSignStateCorrupt, field, h)
+			return fmt.Errorf("nil ExamPayload with non-zero ExamRoot at H_exam+1 (%d)", h)
 		}
 	} else if blk.ExamPayload != nil {
-		return fmt.Errorf("%w: %s unexpected ExamPayload at height %d (only allowed at H_exam+1=%d)", ErrSignStateCorrupt, field, h, hExam+1)
+		return fmt.Errorf("unexpected ExamPayload at height %d (only allowed at H_exam+1=%d)", h, hExam+1)
+	}
+	return nil
+}
+
+// validateWALBlockStateless runs full stateless block-body validation on a WAL
+// block payload (Round-8 P1 #6 & Round-9 P1 #4).
+func validateWALBlockStateless(field string, blk *ledger.Block) error {
+	if err := validateBlockBodyStateless(blk, nil, true); err != nil {
+		return fmt.Errorf("%w: %s %v", ErrSignStateCorrupt, field, err)
+	}
+	return nil
+}
+
+func validateWALBlockSchedule(field string, blk *ledger.Block, sched *ledger.EpochSchedule) error {
+	if err := validateBlockSchedule(blk, sched); err != nil {
+		return fmt.Errorf("%w: %s %v", ErrSignStateCorrupt, field, err)
 	}
 	return nil
 }

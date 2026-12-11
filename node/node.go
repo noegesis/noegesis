@@ -491,7 +491,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 
 	// Deterministically replay any prior persisted blocks from Genesis
 	if ds != nil {
-		_, _ = ds.SaveBrainNOE(0, genesisBrain)
+		if _, err := ds.SaveBrainNOE(0, genesisBrain); err != nil {
+			return nil, fmt.Errorf("node: persist genesis brain: %w", err)
+		}
 
 		persisted, err := ds.LoadBlocks()
 		if err != nil {
@@ -503,7 +505,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			}
 			node.recordProvenanceValSetLocked(blk.Header.Height)
 			node.recordBlockExamLocked(blk)
-			node.syncLineageLocked()
+			if err := node.syncLineageLocked(); err != nil {
+				return nil, fmt.Errorf("node: persist lineage during replay at height %d: %w", blk.Header.Height, err)
+			}
 		}
 		// Restore optional telemetry provenance bundles for /api/exam/bundle (NOT needed for consensus replay!)
 		if node.Disk != nil {
@@ -587,7 +591,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			disk := node.Disk
 			node.mu.Unlock()
 			if disk != nil {
-				_ = disk.SaveExamBundle(b)
+				if serr := disk.SaveExamBundle(b); serr != nil {
+					fmt.Fprintf(os.Stderr, "[node] warning: persist received exam bundle epoch %d failed: %v\n", b.Epoch, serr)
+				}
 			}
 		}
 		peer.BuildExamPayload = func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) {
@@ -603,7 +609,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				disk := node.Disk
 				node.mu.Unlock()
 				if disk != nil {
-					_ = disk.SaveExamBundle(bundle)
+					if serr := disk.SaveExamBundle(bundle); serr != nil {
+						return nil, fmt.Errorf("node: persist exam bundle epoch %d: %w", epoch, serr)
+					}
 				}
 				_, _ = peer.PutExamBundle(bundle)
 				go peer.BroadcastExamBundle(bundle, nil)
@@ -611,15 +619,32 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			return payload, nil
 		}
 		peer.OnBlockApplied = func(blk *ledger.Block) {
+			var persistErr error
 			node.mu.Lock()
-			defer node.mu.Unlock()
 			node.recordBlockExamLocked(blk)
 			node.recordBlockTxsLocked(blk)
 			if node.Disk != nil {
-				_ = node.Disk.AppendBlock(blk)
+				if err := node.Disk.AppendBlock(blk); err != nil {
+					persistErr = fmt.Errorf("node: fatal disk AppendBlock at height %d: %w", blk.Header.Height, err)
+				}
 			}
-			node.syncLineageLocked()
-			node.publishSnapshotLocked()
+			if persistErr == nil {
+				if err := node.syncLineageLocked(); err != nil {
+					persistErr = fmt.Errorf("node: fatal disk SaveBrainNOE at height %d: %w", blk.Header.Height, err)
+				}
+			}
+			if persistErr == nil {
+				node.publishSnapshotLocked()
+			} else {
+				// Record fatal error BEFORE releasing node.mu so observers see FatalError immediately.
+				node.recordFatalError(persistErr)
+			}
+			node.mu.Unlock()
+			if persistErr != nil {
+				// CometBFT fail-closed persistence: a committed block that fails to
+				// persist to local disk is an unrecoverable fatal error.
+				peer.TriggerFatalConsensusStop(persistErr)
+			}
 		}
 		peer.OnFatalConsensusError = func(ferr error) {
 			node.recordFatalError(ferr)
@@ -746,7 +771,7 @@ func (n *DevnetNode) PeerCount() int {
 
 // syncLineageLocked records any newly finalized ratcheted epochs into Lineage
 // and exports their canonical .noe binaries to Disk if configured.
-func (n *DevnetNode) syncLineageLocked() {
+func (n *DevnetNode) syncLineageLocked() error {
 	for n.recordedEpochs < n.Chain.EpochHistoryLen() {
 		sum, ok := n.Chain.EpochSummaryAt(n.recordedEpochs)
 		n.recordedEpochs++
@@ -785,9 +810,12 @@ func (n *DevnetNode) syncLineageLocked() {
 			Brain:                  newBrain,
 		})
 		if n.Disk != nil {
-			_, _ = n.Disk.SaveBrainNOE(genIdx, newBrain)
+			if _, err := n.Disk.SaveBrainNOE(genIdx, newBrain); err != nil {
+				return fmt.Errorf("save brain gen %d: %w", genIdx, err)
+			}
 		}
 	}
+	return nil
 }
 
 func (n *DevnetNode) recordBlockExamLocked(blk *ledger.Block) {
@@ -943,22 +971,36 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		}
 		n.recordBlockExamLocked(blk)
 		n.recordBlockTxsLocked(blk)
+		var persistErr error
 		if newBundle != nil {
 			n.ExamBundles[epBefore] = newBundle
 			n.examVersion++
 			if n.Disk != nil {
-				_ = n.Disk.SaveExamBundle(newBundle)
+				if serr := n.Disk.SaveExamBundle(newBundle); serr != nil {
+					persistErr = fmt.Errorf("node: fatal disk SaveExamBundle at height %d: %w", blk.Header.Height, serr)
+				}
 			}
 		}
-		if n.Disk != nil {
+		if persistErr == nil && n.Disk != nil {
 			if werr := n.Disk.AppendBlock(blk); werr != nil {
-				n.mu.Unlock()
-				return produced, werr
+				persistErr = fmt.Errorf("node: fatal disk AppendBlock at height %d: %w", blk.Header.Height, werr)
 			}
 		}
-		n.syncLineageLocked()
-		n.publishSnapshotLocked()
+		if persistErr == nil {
+			if lerr := n.syncLineageLocked(); lerr != nil {
+				persistErr = fmt.Errorf("node: fatal disk SaveBrainNOE at height %d: %w", blk.Header.Height, lerr)
+			}
+		}
 		peer := n.Peer
+		if persistErr != nil {
+			n.recordFatalError(persistErr)
+			n.mu.Unlock()
+			if peer != nil {
+				peer.TriggerFatalConsensusStop(persistErr)
+			}
+			return produced, persistErr
+		}
+		n.publishSnapshotLocked()
 		n.mu.Unlock()
 
 		if peer != nil {

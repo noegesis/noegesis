@@ -183,32 +183,34 @@ type peerVoteKey struct {
 }
 
 type peerConn struct {
-	conn            net.Conn
-	wmu             sync.Mutex
-	inbound         bool
-	remoteIP        string
-	dialedAddr      string // Set ONLY for outbound connections we initiated (never overwritten by remote Hello)
-	helloSeen       bool
-	helloSentHeight uint64
-	remoteID        string
-	remoteNetID     string
-	remoteProto     uint32
-	remoteMin       uint32
-	remoteClient    string
-	remoteListen    string
-	remoteHeight    uint64
-	score           int
-	gbTokensMilli   int64
-	gbLastRefill    time.Time
-	txTokensMilli   int64
-	txLastRefill    time.Time
-	writeTimeout    time.Duration
-	voteMu          sync.Mutex
-	prsHeight       uint64
-	prsRound        uint32
-	prsStep         uint8
-	voteHeight      uint64
-	knownVotes      map[peerVoteKey]struct{}
+	conn                 net.Conn
+	wmu                  sync.Mutex
+	inbound              bool
+	remoteIP             string
+	dialedAddr           string // Set ONLY for outbound connections we initiated (never overwritten by remote Hello)
+	helloSeen            bool
+	helloSentHeight      uint64
+	remoteID             string
+	remoteNetID          string
+	remoteProto          uint32
+	remoteMin            uint32
+	remoteClient         string
+	remoteListen         string
+	remoteHeight         uint64
+	score                int
+	gbTokensMilli        int64
+	gbLastRefill         time.Time
+	txTokensMilli        int64
+	txLastRefill         time.Time
+	writeTimeout         time.Duration
+	voteMu               sync.Mutex
+	prsHeight            uint64
+	prsRound             uint32
+	prsStep              uint8
+	voteHeight           uint64
+	knownVotes           map[peerVoteKey]struct{}
+	lastCommitVoteHeight uint64
+	knownLastCommitVotes map[peerVoteKey]struct{}
 }
 
 func voteKeyFromMsg(vm BFTVoteMsg) peerVoteKey {
@@ -336,6 +338,45 @@ func (pc *peerConn) unclaimVoteSend(vm BFTVoteMsg) {
 	defer pc.voteMu.Unlock()
 	if pc.knownVotes != nil && pc.voteHeight == vm.Height {
 		delete(pc.knownVotes, voteKeyFromMsg(vm))
+	}
+}
+
+// tryClaimLastCommitVoteSend atomically checks whether pc has already moved to
+// vm.Height+1 (so vm.Height is pc's CometBFT LastCommit height) and has not yet
+// been sent vm, marking vm in pc.knownLastCommitVotes before transmission.
+func (pc *peerConn) tryClaimLastCommitVoteSend(vm BFTVoteMsg) bool {
+	if pc == nil || vm.Height == 0 {
+		return false
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.prsHeight != vm.Height+1 {
+		return false
+	}
+	k := voteKeyFromMsg(vm)
+	if pc.knownLastCommitVotes != nil && pc.lastCommitVoteHeight == vm.Height {
+		if _, ok := pc.knownLastCommitVotes[k]; ok {
+			return false
+		}
+	} else {
+		pc.lastCommitVoteHeight = vm.Height
+		pc.knownLastCommitVotes = make(map[peerVoteKey]struct{}, 16)
+	}
+	if len(pc.knownLastCommitVotes) < 4096 {
+		pc.knownLastCommitVotes[k] = struct{}{}
+	}
+	return true
+}
+
+// unclaimLastCommitVoteSend rolls back a claimed LastCommit vote send on error.
+func (pc *peerConn) unclaimLastCommitVoteSend(vm BFTVoteMsg) {
+	if pc == nil {
+		return
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.knownLastCommitVotes != nil && pc.lastCommitVoteHeight == vm.Height {
+		delete(pc.knownLastCommitVotes, voteKeyFromMsg(vm))
 	}
 }
 
@@ -607,8 +648,28 @@ type PeerNode struct {
 // node, or nil if the node is healthy.
 func (p *PeerNode) FatalError() error {
 	p.fatalMu.Lock()
-	defer p.fatalMu.Unlock()
-	return p.fatalErr
+	err := p.fatalErr
+	p.fatalMu.Unlock()
+	if err != nil {
+		return err
+	}
+	p.bftMu.Lock()
+	ss := p.bft.signState
+	he := p.bft.haltedErr
+	p.bftMu.Unlock()
+	if ss != nil {
+		if serr := ss.FatalError(); serr != nil {
+			return serr
+		}
+	}
+	return he
+}
+
+// TriggerFatalConsensusStop records an unrecoverable consensus or blockstore
+// persistence error, halts all BFT state transitions/voting/proposing, closes
+// the node listener/shutdown channel, and notifies OnFatalConsensusError.
+func (p *PeerNode) TriggerFatalConsensusStop(err error) {
+	p.triggerFatalConsensusStop(err)
 }
 
 // triggerFatalConsensusStop records an unrecoverable consensus commit failure,
@@ -627,6 +688,9 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 
 	p.bftMu.Lock()
 	p.bft.halted = true
+	if p.bft.haltedErr == nil {
+		p.bft.haltedErr = err
+	}
 	if p.bft.signState != nil {
 		p.bft.signState.LockOutFatal(err)
 	}
@@ -1803,6 +1867,15 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			tipH := p.Chain.Height()
 			if req.FromHeight == 0 || req.FromHeight > tipH {
 				p.chainMu.RUnlock()
+				// Round-10 P0 #2: If a peer observed a +2/3 precommit quorum for
+				// tipH+1 without having received the candidate block body yet,
+				// re-send any cached ProposalMsg(s) we hold for height tipH+1 so
+				// it can verify and finalize via commitWithQC.
+				if req.FromHeight == tipH+1 {
+					for _, pm := range p.cachedProposalsForHeight(req.FromHeight) {
+						_ = pc.send(MsgProposal, *pm)
+					}
+				}
 				continue
 			}
 			endH := tipH
@@ -1842,6 +1915,10 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 
 		case MsgBlock:
+			// Round-11 P0 #2: halted gate MUST cover the plain MsgBlock sync apply path.
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				return
+			}
 			var wb WireBlock
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&wb); err != nil {
 				if p.penalizePeer(pc, 35) {
@@ -1864,7 +1941,37 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 
+			// Round-11 P0 #2: If we already observed a +2/3 precommit quorum for
+			// (blk.Header.Height, bHash) while missing the block body, run the shared
+			// stateless block-body gate BEFORE commitWithQC. A commitment/signature
+			// mismatch is strictly a peer fault (reject, penalize, rotate to another
+			// peer) and MUST NEVER trigger local fatal stop; only post-gate ApplyBlock
+			// failure is fatal.
+			if pendingQC := p.pendingQuorumQCFor(blk.Header.Height, bHash); pendingQC != nil {
+				p.chainMu.RLock()
+				sched := p.Chain.Schedule()
+				p.chainMu.RUnlock()
+				if err := validateBlockBodyStateless(blk, &sched, false); err != nil {
+					p.chainMu.Lock()
+					p.rejected++
+					p.chainMu.Unlock()
+					p.markPendingFetchPeerBad(pc, bHash)
+					banned := p.penalizePeer(pc, 50)
+					p.requestPendingQuorumBlockIfNeeded(false, true)
+					if banned {
+						return
+					}
+					continue
+				}
+				_, _ = p.commitWithQC(blk, pendingQC)
+				continue
+			}
+
 			p.chainMu.Lock()
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				p.chainMu.Unlock()
+				return
+			}
 			curH := p.Chain.Height()
 			if blk.Header.Height > curH+1 {
 				// We are missing intermediate blocks -> request catch-up from peer
@@ -1890,10 +1997,16 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.chainMu.Unlock()
 
 			p.markSeen(bHash)
-			p.onBFTHeightCommitted(blk)
+			// Round-11 P0 #2 (CometBFT ordering): persist block via OnBlockApplied
+			// BEFORE advancing BFT height (onBFTHeightCommitted) or broadcasting; if
+			// persistence triggers fatal stop, do NOT advance height or broadcast.
 			if cb := p.OnBlockApplied; cb != nil {
 				cb(blk)
 			}
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				return
+			}
+			p.onBFTHeightCommitted(blk)
 			// If catching up across batched >MaxBlocksPerResponse sync, request next page.
 			if newH%MaxBlocksPerResponse == 0 && pc.remoteHeight > newH {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: newH + 1})
@@ -2064,7 +2177,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.BroadcastExamBundle(b, pc)
 
 		case MsgProposal:
-			p.handleProposal(pc, payload)
+			if pts := p.handleProposal(pc, payload); pts > 0 {
+				if p.penalizePeer(pc, pts) {
+					return
+				}
+			}
 
 		case MsgPrevote:
 			if p.handleBFTVote(pc, MsgPrevote, payload) {

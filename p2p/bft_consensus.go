@@ -191,6 +191,38 @@ type bftState struct {
 
 	// Last broadcast CometBFT PeerRoundState (Height, Round, Step).
 	lastBroadcastNRS NewRoundStepMsg
+
+	// Round-10/11 P0 #2: Pending +2/3 precommit quorum awaiting missing block body
+	// (rate-limited single-in-flight fetch with peer rotation and tick backoff).
+	pendingQuorumHeight      uint64
+	pendingQuorumHash        ncrypto.Hash
+	pendingQuorumQC          *ledger.QuorumCertificate
+	pendingFetchHash         ncrypto.Hash
+	pendingFetchInFlight     bool
+	pendingFetchWaitTicks    uint32
+	pendingFetchBackoffTicks uint32
+	pendingFetchPeerCursor   int
+	pendingFetchBadPeers     map[string]struct{}
+
+	// Unified fatal sentinel latched alongside #38 SignStateStore.LockOutFatal.
+	haltedErr error
+
+	// Test-only fault injection (package p2p tests): when > 0, the live BFT
+	// consensus engine signs and broadcasts one conflicting vote at this height
+	// for the same (h, r, voteType) to test real live-engine equivocation slashing.
+	equivocateOnceAtHeight uint64
+	equivocationInjected   bool
+	injectedFaultVotes     []outboundBFTMsg
+
+	// Round-10 P0 #2: CometBFT LastCommit archive for the just-finalized height
+	// (curH) so late-arriving precommits/prevotes are verified, merged, and
+	// checked for equivocation instead of dropped.
+	lastCommitHeight     uint64
+	lastCommitBlockHash  ncrypto.Hash
+	lastCommitRound      uint32
+	lastCommitValSet     *ledger.ValidatorSet
+	lastCommitPrevotes   map[hrKey]map[ncrypto.Address]BFTVoteMsg
+	lastCommitPrecommits map[hrKey]map[ncrypto.Address]BFTVoteMsg
 }
 
 type equivocationReportKey struct {
@@ -215,6 +247,252 @@ func newBFTState() bftState {
 		roundSenders:              make(map[hrKey]map[ncrypto.Address]bool),
 		commitWaiters:             make(map[uint64][]chan *ledger.Block),
 		reportedEquivocations:     make(map[equivocationReportKey]struct{}),
+		lastCommitPrevotes:        make(map[hrKey]map[ncrypto.Address]BFTVoteMsg),
+		lastCommitPrecommits:      make(map[hrKey]map[ncrypto.Address]BFTVoteMsg),
+	}
+}
+
+// IsBFTHalted reports whether the local BFT engine has entered fatal halt mode.
+func (p *PeerNode) IsBFTHalted() bool {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	return p.bft.halted
+}
+
+// LastCommitPrecommits returns a deterministic snapshot of all verified
+// precommits archived in CometBFT LastCommit for the just-committed height.
+func (p *PeerNode) LastCommitPrecommits(height uint64) []BFTVoteMsg {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	if height == 0 || p.bft.lastCommitHeight != height || p.bft.lastCommitValSet == nil {
+		return nil
+	}
+	var out []BFTVoteMsg
+	for r := uint32(0); r <= p.bft.lastCommitRound; r++ {
+		hr := hrKey{Height: height, Round: r}
+		m := p.bft.lastCommitPrecommits[hr]
+		if len(m) == 0 {
+			continue
+		}
+		for _, v := range p.bft.lastCommitValSet.Validators {
+			if vm, ok := m[v.Address]; ok {
+				out = append(out, vm)
+			}
+		}
+	}
+	return out
+}
+
+func (p *PeerNode) pendingQuorumQCFor(height uint64, blkHash ncrypto.Hash) *ledger.QuorumCertificate {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	if p.bft.halted || p.bft.pendingQuorumQC == nil {
+		return nil
+	}
+	if p.bft.pendingQuorumHeight == height && p.bft.pendingQuorumHash == blkHash {
+		return p.bft.pendingQuorumQC.Clone()
+	}
+	return nil
+}
+
+func (p *PeerNode) cachedProposalsForHeight(height uint64) []*ProposalMsg {
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	if p.bft.halted || p.bft.height != height || height == 0 {
+		return nil
+	}
+	var out []*ProposalMsg
+	for r := uint32(0); r <= p.bft.maxRoundSeen; r++ {
+		if sp := p.bft.proposalsByHR[hrKey{Height: height, Round: r}]; sp != nil && sp.Msg != nil {
+			out = append(out, sp.Msg)
+		}
+	}
+	return out
+}
+
+// haltedFatalErrLocked returns the unified latched fatal error (preferring #38's
+// SignStateStore.LockOutFatal sentinel) whenever p.bft.halted is set.
+func (p *PeerNode) haltedFatalErrLocked() error {
+	if p.bft.signState != nil {
+		if ferr := p.bft.signState.FatalError(); ferr != nil {
+			return ferr
+		}
+	}
+	if p.bft.haltedErr != nil {
+		return p.bft.haltedErr
+	}
+	return ErrFatalConsensusCommit
+}
+
+func pendingFetchPeerKey(pc *peerConn) string {
+	if pc == nil {
+		return ""
+	}
+	if pc.remoteID != "" {
+		return pc.remoteID
+	}
+	if pc.conn != nil && pc.conn.RemoteAddr() != nil {
+		return pc.conn.RemoteAddr().String()
+	}
+	return ""
+}
+
+func (p *PeerNode) clearPendingQuorumLocked() {
+	p.bft.pendingQuorumHeight = 0
+	p.bft.pendingQuorumHash = ncrypto.Hash{}
+	p.bft.pendingQuorumQC = nil
+	p.bft.pendingFetchHash = ncrypto.Hash{}
+	p.bft.pendingFetchInFlight = false
+	p.bft.pendingFetchWaitTicks = 0
+	p.bft.pendingFetchBackoffTicks = 0
+	p.bft.pendingFetchPeerCursor = 0
+	p.bft.pendingFetchBadPeers = nil
+}
+
+// markPendingFetchPeerBad records that pc served a commitment-failing body for
+// blkHash so subsequent pending-quorum fetches skip pc and rotate to another peer.
+func (p *PeerNode) markPendingFetchPeerBad(pc *peerConn, blkHash ncrypto.Hash) {
+	key := pendingFetchPeerKey(pc)
+	p.bftMu.Lock()
+	defer p.bftMu.Unlock()
+	if p.bft.pendingQuorumQC == nil || p.bft.pendingQuorumHash != blkHash {
+		return
+	}
+	if key != "" {
+		if p.bft.pendingFetchBadPeers == nil {
+			p.bft.pendingFetchBadPeers = make(map[string]struct{})
+		}
+		p.bft.pendingFetchBadPeers[key] = struct{}{}
+	}
+	// Clear in-flight so caller can immediately rotate to an alternative peer.
+	p.bft.pendingFetchInFlight = false
+	p.bft.pendingFetchWaitTicks = 0
+}
+
+// requestPendingQuorumBlockIfNeeded enforces Round-11 P0 #2 fetch discipline:
+//   - At most ONE in-flight MsgGetBlocks per missing block hash.
+//   - Tick-based timeout & exponential backoff (5 -> 10 -> 20 -> 25 ticks at
+//     200ms gossip cadence = 1s -> 2s -> 4s -> 5s, well below honest peer
+//     GetBlocks refill of 4/s) so neither vote storms nor idle 200ms ticks can
+//     ever get an honest requester banned.
+//   - Round-robin peer rotation skipping peers that served invalid bodies.
+func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceRotate bool) {
+	const (
+		initialBackoffTicks uint32 = 5  // 1.0s at 200ms gossip tick
+		maxBackoffTicks     uint32 = 25 // 5.0s cap (~0.2 req/s << 4 req/s server refill)
+	)
+	peers := p.connectedPeers(nil)
+	if len(peers) == 0 {
+		return
+	}
+
+	p.bftMu.Lock()
+	if p.bft.halted || p.bft.pendingQuorumQC == nil || p.bft.pendingQuorumHeight == 0 {
+		p.bftMu.Unlock()
+		return
+	}
+	targetH := p.bft.pendingQuorumHeight
+	targetHash := p.bft.pendingQuorumHash
+
+	// New missing hash: initialize single-in-flight fetch state.
+	if p.bft.pendingFetchHash != targetHash {
+		p.bft.pendingFetchHash = targetHash
+		p.bft.pendingFetchInFlight = false
+		p.bft.pendingFetchWaitTicks = 0
+		p.bft.pendingFetchBackoffTicks = initialBackoffTicks
+		p.bft.pendingFetchPeerCursor = 0
+		p.bft.pendingFetchBadPeers = nil
+	}
+
+	if p.bft.pendingFetchInFlight {
+		if !fromGossipTick {
+			// Vote/proposal burst while a fetch is already in flight: do not spam.
+			p.bftMu.Unlock()
+			return
+		}
+		if p.bft.pendingFetchWaitTicks > 0 {
+			p.bft.pendingFetchWaitTicks--
+			p.bftMu.Unlock()
+			return
+		}
+		// In-flight request timed out: apply exponential backoff before rotating.
+		nextBackoff := p.bft.pendingFetchBackoffTicks * 2
+		if nextBackoff < initialBackoffTicks {
+			nextBackoff = initialBackoffTicks
+		}
+		if nextBackoff > maxBackoffTicks {
+			nextBackoff = maxBackoffTicks
+		}
+		p.bft.pendingFetchBackoffTicks = nextBackoff
+	} else if !forceRotate && p.bft.pendingFetchWaitTicks > 0 {
+		if fromGossipTick {
+			p.bft.pendingFetchWaitTicks--
+		}
+		p.bftMu.Unlock()
+		return
+	}
+
+	// Pick ONE peer via round-robin rotation, skipping peers marked bad for targetHash.
+	var chosen *peerConn
+	nPeers := len(peers)
+	for i := 0; i < nPeers; i++ {
+		idx := (p.bft.pendingFetchPeerCursor + i) % nPeers
+		cand := peers[idx]
+		if key := pendingFetchPeerKey(cand); key != "" && p.bft.pendingFetchBadPeers != nil {
+			if _, isBad := p.bft.pendingFetchBadPeers[key]; isBad {
+				continue
+			}
+		}
+		chosen = cand
+		p.bft.pendingFetchPeerCursor = (idx + 1) % nPeers
+		break
+	}
+	if chosen == nil {
+		// All connected peers are marked bad for this hash; wait until a new peer connects.
+		p.bft.pendingFetchInFlight = true
+		p.bft.pendingFetchWaitTicks = maxBackoffTicks
+		p.bftMu.Unlock()
+		return
+	}
+
+	waitTicks := p.bft.pendingFetchBackoffTicks
+	if waitTicks < initialBackoffTicks {
+		waitTicks = initialBackoffTicks
+		p.bft.pendingFetchBackoffTicks = initialBackoffTicks
+	}
+	p.bft.pendingFetchInFlight = true
+	p.bft.pendingFetchWaitTicks = waitTicks
+	p.bftMu.Unlock()
+
+	if err := chosen.send(MsgGetBlocks, GetBlocksMsg{FromHeight: targetH}); err != nil {
+		// Send failed on chosen peer: clear in-flight so next tick rotates promptly.
+		p.bftMu.Lock()
+		if p.bft.pendingFetchHash == targetHash {
+			p.bft.pendingFetchInFlight = false
+			p.bft.pendingFetchWaitTicks = 1
+		}
+		p.bftMu.Unlock()
+	}
+}
+
+// broadcastLastCommitVote gossips a verified precommit for height H to peers
+// whose PeerRoundState has already advanced to H+1 (so H is their LastCommit
+// height), ensuring late or split-brain equivocating votes converge across peers
+// even after height H commits.
+func (p *PeerNode) broadcastLastCommitVote(msgType byte, msg BFTVoteMsg, exclude *peerConn) {
+	p.bftMu.Lock()
+	halted := p.bft.halted
+	p.bftMu.Unlock()
+	if halted {
+		return
+	}
+	for _, pc := range p.connectedPeers(exclude) {
+		if !pc.tryClaimLastCommitVoteSend(msg) {
+			continue
+		}
+		if err := pc.send(msgType, msg); err != nil {
+			pc.unclaimLastCommitVoteSend(msg)
+		}
 	}
 }
 
@@ -366,6 +644,7 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 	p.bft.prevotes = make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
 	p.bft.precommits = make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
 	p.bft.roundSenders = make(map[hrKey]map[ncrypto.Address]bool)
+	p.clearPendingQuorumLocked()
 
 	// Restore any crash-persisted Tendermint lock, validValue/POL, and
 	// (height, round, step, votes) for nextH from priv_validator_state WAL
@@ -495,7 +774,7 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) {
 }
 
 func (p *PeerNode) scheduleProposeTimerLocked(height uint64, round uint32) {
-	if p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
+	if p.bft.halted || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
 		return
 	}
 	if p.bft.proposeTimeoutScheduled[round] {
@@ -517,7 +796,7 @@ func (p *PeerNode) scheduleProposeTimerLocked(height uint64, round uint32) {
 }
 
 func (p *PeerNode) schedulePrevoteTimerLocked(height uint64, round uint32) {
-	if p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
+	if p.bft.halted || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
 		return
 	}
 	if p.bft.prevoteTimer != nil {
@@ -535,7 +814,7 @@ func (p *PeerNode) schedulePrevoteTimerLocked(height uint64, round uint32) {
 }
 
 func (p *PeerNode) schedulePrecommitTimerLocked(height uint64, round uint32) {
-	if p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
+	if p.bft.halted || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
 		return
 	}
 	if p.bft.precommitTimer != nil {
@@ -553,7 +832,7 @@ func (p *PeerNode) schedulePrecommitTimerLocked(height uint64, round uint32) {
 }
 
 func (p *PeerNode) enterRoundLocked(height uint64, round uint32) {
-	if round > ledger.MaxBFTRound {
+	if p.bft.halted || round > ledger.MaxBFTRound {
 		return
 	}
 	p.stopBFTTimersLocked()
@@ -820,6 +1099,10 @@ func (p *PeerNode) gossipActiveVotesToPeer(pc *peerConn, targetHeight uint64) {
 	}
 	var toSend []outboundBFTMsg
 	p.bftMu.Lock()
+	if p.bft.halted {
+		p.bftMu.Unlock()
+		return
+	}
 	if p.bft.height == targetHeight {
 		collectRound := func(r uint32) {
 			hr := hrKey{Height: targetHeight, Round: r}
@@ -956,6 +1239,8 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
 		_, _ = p.commitWithQC(commitBlk, commitQC)
+	} else {
+		p.requestPendingQuorumBlockIfNeeded(true, false)
 	}
 }
 
@@ -998,6 +1283,10 @@ func (p *PeerNode) startBFTVoteGossipLoop() {
 // timeoutPropose if this validator has not yet started the current round timer.
 func (p *PeerNode) EnsureBFTHeight(height uint64) {
 	p.bftMu.Lock()
+	if p.bft.halted {
+		p.bftMu.Unlock()
+		return
+	}
 	p.resetHeightLocked(height)
 	if p.bft.step == StepPropose {
 		p.scheduleProposeTimerLocked(p.bft.height, p.bft.round)
@@ -1043,6 +1332,21 @@ func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerC
 func (p *PeerNode) flushOutboundBFT(msgs []outboundBFTMsg) {
 	for _, m := range msgs {
 		p.BroadcastBFTVote(m.msgType, m.vote, nil)
+		if m.vote.VoteType == ledger.VoteTypeCommit {
+			p.broadcastLastCommitVote(m.msgType, m.vote, nil)
+		}
+	}
+	p.bftMu.Lock()
+	faults := p.bft.injectedFaultVotes
+	p.bft.injectedFaultVotes = nil
+	p.bftMu.Unlock()
+	for _, m := range faults {
+		// Send the conflicting Byzantine vote directly over TCP to every
+		// connected peer so PeerState's honest-node per-(h,r,type,validator)
+		// dedup does not suppress the injected double-sign.
+		for _, pc := range p.connectedPeers(nil) {
+			_ = pc.send(m.msgType, m.vote)
+		}
 	}
 }
 
@@ -1052,19 +1356,22 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 	}
 	h := blk.Header.Height
 	nextH := h + 1
+	bHash := blk.Hash()
 
-	// If WAL had persisted state for nextH ahead of an earlier chain tip,
-	// verify its consensus context (POL signatures & schedule) before replay.
+	// Preserve both #38 VerifyConsensusContext (if WAL persisted nextH ahead of
+	// an earlier tip) AND #50 CometBFT LastCommit archival (Round-11 P0 #2).
+	p.chainMu.RLock()
+	vsAtH := p.Chain.ValidatorSetAtHeight(h)
+	sched := p.Chain.Schedule()
+	activeVS := p.Chain.Validators()
+	p.chainMu.RUnlock()
+
 	p.bftMu.Lock()
 	signState := p.bft.signState
 	p.bftMu.Unlock()
 	if signState != nil {
 		st := signState.State()
 		if st.ValidHeight == nextH || st.LockedHeight == nextH {
-			p.chainMu.RLock()
-			sched := p.Chain.Schedule()
-			activeVS := p.Chain.Validators()
-			p.chainMu.RUnlock()
 			if err := signState.VerifyConsensusContext(nextH, &sched, func(vh uint64) *ledger.ValidatorSet {
 				if vh == nextH {
 					return activeVS
@@ -1078,6 +1385,70 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 	}
 
 	p.bftMu.Lock()
+	// Archive CometBFT LastCommit votes for height h BEFORE resetHeightLocked(h+1)
+	// clears the active height maps so late-arriving precommits/prevotes for h
+	// are verified, merged into LastCommit, and checked for equivocation.
+	if h > 0 && h >= p.bft.lastCommitHeight {
+		lastPrevotes := make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
+		lastPrecommits := make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
+		maxR := uint32(0)
+		if p.bft.height == h && vsAtH != nil {
+			if p.bft.maxRoundSeen > maxR {
+				maxR = p.bft.maxRoundSeen
+			}
+			for r := uint32(0); r <= p.bft.maxRoundSeen; r++ {
+				hr := hrKey{Height: h, Round: r}
+				if pvMap := p.bft.prevotes[hr]; len(pvMap) > 0 {
+					cp := make(map[ncrypto.Address]BFTVoteMsg, len(pvMap))
+					for _, v := range vsAtH.Validators {
+						if vm, ok := pvMap[v.Address]; ok {
+							cp[v.Address] = vm
+						}
+					}
+					if len(cp) > 0 {
+						lastPrevotes[hr] = cp
+					}
+				}
+				if pcMap := p.bft.precommits[hr]; len(pcMap) > 0 {
+					cp := make(map[ncrypto.Address]BFTVoteMsg, len(pcMap))
+					for _, v := range vsAtH.Validators {
+						if vm, ok := pcMap[v.Address]; ok {
+							cp[v.Address] = vm
+						}
+					}
+					if len(cp) > 0 {
+						lastPrecommits[hr] = cp
+					}
+				}
+			}
+		}
+		if blk.QC != nil {
+			if blk.QC.Round > maxR {
+				maxR = blk.QC.Round
+			}
+			qcHR := hrKey{Height: h, Round: blk.QC.Round}
+			if lastPrecommits[qcHR] == nil {
+				lastPrecommits[qcHR] = make(map[ncrypto.Address]BFTVoteMsg, len(blk.QC.Votes))
+			}
+			for _, cv := range blk.QC.Votes {
+				if _, exists := lastPrecommits[qcHR][cv.ValidatorAddr]; !exists {
+					lastPrecommits[qcHR][cv.ValidatorAddr] = BFTVoteMsg{
+						Height:    h,
+						Round:     blk.QC.Round,
+						VoteType:  ledger.VoteTypeCommit,
+						BlockHash: bHash,
+						Vote:      cv,
+					}
+				}
+			}
+		}
+		p.bft.lastCommitHeight = h
+		p.bft.lastCommitBlockHash = bHash
+		p.bft.lastCommitRound = maxR
+		p.bft.lastCommitValSet = vsAtH
+		p.bft.lastCommitPrevotes = lastPrevotes
+		p.bft.lastCommitPrecommits = lastPrecommits
+	}
 	waiters := p.bft.commitWaiters[h]
 	delete(p.bft.commitWaiters, h)
 	if p.bft.height <= h {
@@ -1206,7 +1577,7 @@ func (p *PeerNode) findPrecommitQuorumLocked(vs *ledger.ValidatorSet, h uint64, 
 
 func (p *PeerNode) castVoteLocked(vs *ledger.ValidatorSet, genesisHash ncrypto.Hash, h uint64, r uint32, voteType ledger.VoteType, blockHash ncrypto.Hash) (*outboundBFTMsg, error) {
 	if p.bft.halted {
-		return nil, ErrFatalWALPersist
+		return nil, p.haltedFatalErrLocked()
 	}
 	kp := p.bft.validatorKey
 	if kp == nil || !vs.HasValidator(kp.Address) {
@@ -1247,6 +1618,25 @@ func (p *PeerNode) castVoteLocked(vs *ledger.ValidatorSet, genesisHash ncrypto.H
 	}
 	targetMap[key][kp.Address] = vm
 	p.recordRoundSenderLocked(h, r, kp.Address)
+	// Test-only Byzantine fault injection: when enabled on an offender peer,
+	// its own live consensus engine signs a second conflicting vote at the same
+	// (h, r, voteType) so peers detect and slash the live equivocation.
+	if p.bft.equivocateOnceAtHeight == h && !p.bft.equivocationInjected && voteType == ledger.VoteTypeCommit {
+		p.bft.equivocationInjected = true
+		altHash := ncrypto.DomainHash("noegesis/test/live-equivocation", blockHash[:])
+		if altCV, aerr := ledger.SignBFTVote(kp, genesisHash, h, r, voteType, altHash); aerr == nil {
+			p.bft.injectedFaultVotes = append(p.bft.injectedFaultVotes, outboundBFTMsg{
+				msgType: msgType,
+				vote: BFTVoteMsg{
+					Height:    h,
+					Round:     r,
+					VoteType:  voteType,
+					BlockHash: altHash,
+					Vote:      altCV,
+				},
+			})
+		}
+	}
 	return &outboundBFTMsg{msgType: msgType, vote: vm}, nil
 }
 
@@ -1255,7 +1645,7 @@ func (p *PeerNode) castVoteLocked(vs *ledger.ValidatorSet, genesisHash ncrypto.H
 // outbound vote messages to broadcast and an optional finalized (block, QC).
 func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash ncrypto.Hash) ([]outboundBFTMsg, *ledger.Block, *ledger.QuorumCertificate, error) {
 	if p.bft.halted {
-		return nil, nil, nil, ErrFatalWALPersist
+		return nil, nil, nil, p.haltedFatalErrLocked()
 	}
 	if vs == nil || p.bft.height == 0 {
 		return nil, nil, nil, nil
@@ -1272,16 +1662,25 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 		// Rule 8 (Lines 49-54): Commit on >= QuorumPower precommits for ANY round r.
 		for r := uint32(0); r <= p.bft.maxRoundSeen; r++ {
 			if blkHash, ok := p.findPrecommitQuorumLocked(vs, h, r); ok {
+				votes := p.collectVotesLocked(vs, p.bft.precommits, h, r, blkHash)
+				qc := &ledger.QuorumCertificate{
+					Height:    h,
+					Round:     r,
+					BlockHash: blkHash,
+					Votes:     votes,
+				}
 				if blk, haveBlk := p.bft.blocksByHash[blkHash]; haveBlk && blk != nil {
-					votes := p.collectVotesLocked(vs, p.bft.precommits, h, r, blkHash)
-					qc := &ledger.QuorumCertificate{
-						Height:    h,
-						Round:     r,
-						BlockHash: blkHash,
-						Votes:     votes,
-					}
+					p.bft.pendingQuorumHeight = 0
+					p.bft.pendingQuorumHash = ncrypto.Hash{}
+					p.bft.pendingQuorumQC = nil
 					return outbound, blk, qc, nil
 				}
+				// Round-10 P0 #2: We observed >= 2/3 precommits for blkHash at height h
+				// without possessing the block body locally. Record pendingQuorumQC so
+				// the caller fetches the block by hash and routes it through commitWithQC.
+				p.bft.pendingQuorumHeight = h
+				p.bft.pendingQuorumHash = blkHash
+				p.bft.pendingQuorumQC = qc
 			}
 		}
 
@@ -1605,8 +2004,9 @@ func (p *PeerNode) BuildSignedProposalMsg(round uint32, validRound int64, blk *l
 	}
 	p.bftMu.Lock()
 	if p.bft.halted {
+		err := p.haltedFatalErrLocked()
 		p.bftMu.Unlock()
-		return nil, ErrFatalWALPersist
+		return nil, err
 	}
 	kp := p.bft.validatorKey
 	signState := p.bft.signState
@@ -1677,8 +2077,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	}
 	p.bftMu.Lock()
 	if p.bft.halted {
+		err := p.haltedFatalErrLocked()
 		p.bftMu.Unlock()
-		return nil, ErrFatalWALPersist
+		return nil, err
 	}
 	kp := p.bft.validatorKey
 	hasWAL := p.bft.signState != nil
@@ -1801,6 +2202,11 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	blkHash := cand.Hash()
 
 	p.bftMu.Lock()
+	if p.bft.halted {
+		err := p.haltedFatalErrLocked()
+		p.bftMu.Unlock()
+		return nil, err
+	}
 	p.resetHeightLocked(nextH)
 	if p.bft.signState != nil {
 		st := p.bft.signState.State()
@@ -1886,35 +2292,36 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 	}
 }
 
-func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) {
+func (p *PeerNode) handleProposal(pc *peerConn, payload []byte) int {
 	var pm ProposalMsg
 	if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&pm); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
-		return
+		return 0
 	}
-	p.processProposalMsg(pc, &pm)
+	return p.processProposalMsg(pc, &pm)
 }
 
 // processProposalMsg validates and applies a Wire v8 ProposalMsg to the local
-// Tendermint Algorithm 1 state machine.
-func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
+// Tendermint Algorithm 1 state machine. Returns a non-zero peer penalty score
+// when the sender delivered an objectively malformed or tampered block body.
+func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 	if p.FatalError() != nil {
-		return
+		return 0
 	}
 	if pm == nil || pm.Block == nil || pm.Round > ledger.MaxBFTRound || pm.ValidRound < -1 || (pm.ValidRound >= 0 && pm.ValidRound >= int64(pm.Round)) {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
-		return
+		return 0
 	}
 	blk, err := fromWireBlock(pm.Block)
 	if err != nil || blk.Header.Height != pm.Height || blk.QC != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
-		return
+		return 0
 	}
 	blkHash := blk.Hash()
 
@@ -1924,13 +2331,13 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
-		return
+		return 0
 	}
 	if pm.Height <= curH {
-		return // Stale proposal for already-finalized height
+		return 0 // Stale proposal for already-finalized height
 	}
 	if pm.Height > curH+1 {
-		return // Future height; peer sync will catch up via MsgGetBlocks
+		return 0 // Future height; peer sync will catch up via MsgGetBlocks
 	}
 
 	// Authenticate ProposalMsg envelope against scheduled proposer for (Height, Round).
@@ -1939,13 +2346,13 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
-		return
+		return 0
 	}
 	if _, err := ledger.VerifyProposal(vs, genesisHash, pm.Height, pm.Round, pm.ValidRound, blkHash, pm.Proposer, pm.ProposerSig); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
-		return
+		return 0
 	}
 
 	// Validate ValidRound / POL invariants before touching consensus state:
@@ -1958,21 +2365,21 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 			p.bftMu.Lock()
 			p.bft.rejectedProposals++
 			p.bftMu.Unlock()
-			return
+			return 0
 		}
 	} else {
 		if blk.Header.Round > uint32(pm.ValidRound) {
 			p.bftMu.Lock()
 			p.bft.rejectedProposals++
 			p.bftMu.Unlock()
-			return
+			return 0
 		}
 		if len(pm.POLPrevotes) > 0 {
 			if err := ledger.VerifyPOLPrevotes(vs, genesisHash, pm.Height, pm.ValidRound, blkHash, pm.POLPrevotes); err != nil {
 				p.bftMu.Lock()
 				p.bft.rejectedProposals++
 				p.bftMu.Unlock()
-				return
+				return 0
 			}
 			verifiedPOL = pm.POLPrevotes
 		} else {
@@ -1984,7 +2391,7 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 				p.bftMu.Lock()
 				p.bft.rejectedProposals++
 				p.bftMu.Unlock()
-				return
+				return 0
 			}
 		}
 	}
@@ -1992,8 +2399,13 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	// Deduplicate identical (Height, Round) proposal already processed.
 	hr := hrKey{Height: pm.Height, Round: pm.Round}
 	p.bftMu.Lock()
+	if p.bft.halted || p.bft.height > pm.Height {
+		p.bftMu.Unlock()
+		return 0
+	}
 	p.resetHeightLocked(pm.Height)
-	if prev := p.bft.proposalsByHR[hr]; prev != nil {
+	matchesPendingQuorum := p.bft.pendingQuorumQC != nil && p.bft.pendingQuorumHeight == pm.Height && p.bft.pendingQuorumHash == blkHash
+	if prev := p.bft.proposalsByHR[hr]; prev != nil && !matchesPendingQuorum {
 		// Recovery re-send: if exact same proposal arrives again, re-send our vote
 		// for this round to the requesting peer if we have one.
 		var resend []outboundBFTMsg
@@ -2011,9 +2423,29 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 				_ = pc.send(m.msgType, m.vote)
 			}
 		}
-		return
+		return 0
 	}
 	p.bftMu.Unlock()
+
+	// Round-11 P0 #2: If this proposal matches a pending +2/3 precommit quorum
+	// whose block body we are fetching, run the shared stateless block-body gate
+	// BEFORE storing into blocksByHash or committing. Any commitment/signature
+	// defect is a peer fault (reject, penalize, rotate peer) and MUST NOT fatal.
+	statelessBodyOK := false
+	if matchesPendingQuorum {
+		p.chainMu.RLock()
+		sched := p.Chain.Schedule()
+		p.chainMu.RUnlock()
+		if err := validateBlockBodyStateless(blk, &sched, true); err != nil {
+			p.bftMu.Lock()
+			p.bft.rejectedProposals++
+			p.bftMu.Unlock()
+			p.markPendingFetchPeerBad(pc, blkHash)
+			p.requestPendingQuorumBlockIfNeeded(false, true)
+			return 50
+		}
+		statelessBodyOK = true
+	}
 
 	// Independently verify candidate block deterministically (zero mutation, zero I/O, zero wall clock).
 	p.chainMu.RLock()
@@ -2040,6 +2472,10 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	var polEquivocations []*ledger.EquivocationEvidence
 
 	p.bftMu.Lock()
+	if p.bft.halted || p.bft.height > pm.Height {
+		p.bftMu.Unlock()
+		return 0
+	}
 	p.resetHeightLocked(pm.Height)
 	// Ingest verified POL prevotes into our local prevote log for ValidRound.
 	if len(verifiedPOL) > 0 {
@@ -2064,22 +2500,25 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 			}
 		}
 	}
-	if _, exists := p.bft.proposalsByHR[hr]; !exists {
-		if valid {
+	matchesPending := p.bft.pendingQuorumQC != nil && p.bft.pendingQuorumHeight == pm.Height && p.bft.pendingQuorumHash == blkHash
+	if _, exists := p.bft.proposalsByHR[hr]; !exists || (matchesPending && statelessBodyOK) {
+		if valid || (matchesPending && statelessBodyOK) {
 			p.bft.blocksByHash[blkHash] = blk
 		}
-		p.bft.proposalsByHR[hr] = &storedProposal{
-			Msg:       pm,
-			Block:     blk,
-			BlockHash: blkHash,
-			Valid:     valid,
-			Timely:    timely,
-		}
-		p.recordRoundSenderLocked(pm.Height, pm.Round, pm.Proposer)
-		gossipProp = valid && timely
-		if p.bft.validatorKey != nil {
-			if prevVote, ok := p.bft.prevotes[hr][p.bft.validatorKey.Address]; ok && prevVote.BlockHash != blkHash {
-				p.bft.rejectedProposals++
+		if !exists {
+			p.bft.proposalsByHR[hr] = &storedProposal{
+				Msg:       pm,
+				Block:     blk,
+				BlockHash: blkHash,
+				Valid:     valid,
+				Timely:    timely,
+			}
+			p.recordRoundSenderLocked(pm.Height, pm.Round, pm.Proposer)
+			gossipProp = valid && timely
+			if p.bft.validatorKey != nil {
+				if prevVote, ok := p.bft.prevotes[hr][p.bft.validatorKey.Address]; ok && prevVote.BlockHash != blkHash {
+					p.bft.rejectedProposals++
+				}
 			}
 		}
 		var stateErr error
@@ -2087,7 +2526,7 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 		if isFatalWALError(stateErr) {
 			p.bftMu.Unlock()
 			p.triggerFatalConsensusStop(stateErr)
-			return
+			return 0
 		}
 		if stateErr != nil {
 			p.bft.rejectedProposals++
@@ -2109,7 +2548,10 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) {
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
 		_, _ = p.commitWithQC(commitBlk, commitQC)
+	} else {
+		p.requestPendingQuorumBlockIfNeeded(false, false)
 	}
+	return 0
 }
 
 func (p *PeerNode) handleBFTVote(pc *peerConn, msgType byte, payload []byte) bool {
@@ -2142,12 +2584,17 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		return false
 	}
 	// Pre-verify deduplication FIRST (before acquiring chainMu or fetching ValidatorSet):
-	// if we already verified and stored an identical vote for this active height,
-	// skip validator-set lookup and ML-DSA-65 verification immediately and record
-	// that pc already has vm. Differing BlockHashes fall through to VerifyBFTVote
-	// so equivocation is verified and reported while forged conflicting votes penalize pc.
+	// if we already verified and stored an identical vote for this active height
+	// or CometBFT LastCommit height (curH), skip validator-set lookup and ML-DSA-65
+	// verification immediately and record that pc already has vm. Differing BlockHashes
+	// fall through to VerifyBFTVote so equivocation is verified and reported while
+	// forged conflicting votes penalize pc.
 	key := hrKey{Height: vm.Height, Round: vm.Round}
 	p.bftMu.Lock()
+	if p.bft.halted {
+		p.bftMu.Unlock()
+		return false
+	}
 	if p.bft.height == vm.Height {
 		var preMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
 		if vm.VoteType == ledger.VoteTypePrevote {
@@ -2163,6 +2610,18 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 			}
 			return false
 		}
+	} else if p.bft.lastCommitHeight == vm.Height && vm.Height > 0 {
+		var lcMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
+		if vm.VoteType == ledger.VoteTypePrevote {
+			lcMap = p.bft.lastCommitPrevotes
+		} else {
+			lcMap = p.bft.lastCommitPrecommits
+		}
+		if existing, exists := lcMap[key][vm.Vote.ValidatorAddr]; exists && existing.BlockHash == vm.BlockHash {
+			p.bft.dedupedVotes++
+			p.bftMu.Unlock()
+			return false
+		}
 	}
 	p.bftMu.Unlock()
 
@@ -2173,8 +2632,75 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		p.bftMu.Unlock()
 		return false
 	}
-	if vm.Height <= curH {
-		return false // Stale vote for already-finalized height
+	if vm.Height == curH && curH > 0 {
+		// Round-10 P0 #2 (CometBFT LastCommit): do NOT drop late votes for the
+		// just-committed height curH. Verify against ValidatorSetAtHeight(curH),
+		// merge into LastCommit, detect equivocation, and gossip new LastCommit
+		// votes so split-brain late equivocations converge across peers.
+		p.bftMu.Lock()
+		var vsLast *ledger.ValidatorSet
+		if p.bft.lastCommitHeight == curH && p.bft.lastCommitValSet != nil {
+			vsLast = p.bft.lastCommitValSet
+		}
+		p.bftMu.Unlock()
+		if vsLast == nil {
+			p.chainMu.RLock()
+			vsLast = p.Chain.ValidatorSetAtHeight(curH)
+			p.chainMu.RUnlock()
+		}
+		if vsLast == nil {
+			return false
+		}
+		if _, err := ledger.VerifyBFTVote(vsLast, genesisHash, vm.Height, vm.Round, vm.VoteType, vm.BlockHash, vm.Vote); err != nil {
+			p.bftMu.Lock()
+			p.bft.rejectedVotes++
+			p.bftMu.Unlock()
+			return true
+		}
+
+		var lcNew bool
+		var lcEquiv *ledger.EquivocationEvidence
+		p.bftMu.Lock()
+		if p.bft.halted {
+			p.bftMu.Unlock()
+			return false
+		}
+		if p.bft.lastCommitHeight != curH {
+			p.bft.lastCommitHeight = curH
+			p.bft.lastCommitRound = vm.Round
+			p.bft.lastCommitValSet = vsLast
+			p.bft.lastCommitPrevotes = make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
+			p.bft.lastCommitPrecommits = make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
+		} else if vm.Round > p.bft.lastCommitRound {
+			p.bft.lastCommitRound = vm.Round
+		}
+		var targetMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
+		if vm.VoteType == ledger.VoteTypePrevote {
+			targetMap = p.bft.lastCommitPrevotes
+		} else {
+			targetMap = p.bft.lastCommitPrecommits
+		}
+		if targetMap[key] == nil {
+			targetMap[key] = make(map[ncrypto.Address]BFTVoteMsg)
+		}
+		if existing, exists := targetMap[key][vm.Vote.ValidatorAddr]; !exists {
+			targetMap[key][vm.Vote.ValidatorAddr] = vm
+			lcNew = true
+		} else if existing.BlockHash != vm.BlockHash {
+			lcEquiv = p.recordEquivocationLocked(vsLast, genesisHash, existing, vm)
+		}
+		p.bftMu.Unlock()
+
+		if lcEquiv != nil {
+			p.submitAndBroadcastEquivocation(lcEquiv)
+		}
+		if lcNew {
+			p.broadcastLastCommitVote(msgType, vm, pc)
+		}
+		return false
+	}
+	if vm.Height < curH {
+		return false // Stale vote older than LastCommit height
 	}
 	if vm.Height > curH+1 {
 		return false // Future height; peer sync will catch up
@@ -2191,12 +2717,55 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 	}
 
 	var isNew bool
+	var isLastCommit bool
 	var outbound []outboundBFTMsg
 	var commitBlk *ledger.Block
 	var commitQC *ledger.QuorumCertificate
 	var equivocation *ledger.EquivocationEvidence
 
 	p.bftMu.Lock()
+	if p.bft.halted {
+		p.bftMu.Unlock()
+		return false
+	}
+	if p.bft.height > vm.Height {
+		// Height vm.Height committed concurrently while we verified the vote;
+		// route into LastCommit rather than regressing p.bft.height backwards.
+		if p.bft.lastCommitHeight == vm.Height {
+			isLastCommit = true
+			if vm.Round > p.bft.lastCommitRound {
+				p.bft.lastCommitRound = vm.Round
+			}
+			var lcMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
+			if vm.VoteType == ledger.VoteTypePrevote {
+				lcMap = p.bft.lastCommitPrevotes
+			} else {
+				lcMap = p.bft.lastCommitPrecommits
+			}
+			if lcMap[key] == nil {
+				lcMap[key] = make(map[ncrypto.Address]BFTVoteMsg)
+			}
+			if existing, exists := lcMap[key][vm.Vote.ValidatorAddr]; !exists {
+				lcMap[key][vm.Vote.ValidatorAddr] = vm
+				isNew = true
+			} else if existing.BlockHash != vm.BlockHash {
+				vsRef := p.bft.lastCommitValSet
+				if vsRef == nil {
+					vsRef = vs
+				}
+				equivocation = p.recordEquivocationLocked(vsRef, genesisHash, existing, vm)
+			}
+		}
+		p.bftMu.Unlock()
+		if equivocation != nil {
+			p.submitAndBroadcastEquivocation(equivocation)
+		}
+		if isNew && isLastCommit {
+			p.broadcastLastCommitVote(msgType, vm, pc)
+		}
+		return false
+	}
+
 	p.resetHeightLocked(vm.Height)
 	var targetMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
 	if vm.VoteType == ledger.VoteTypePrevote {
@@ -2231,10 +2800,15 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 	}
 	if isNew {
 		p.BroadcastBFTVote(msgType, vm, pc)
+		if vm.VoteType == ledger.VoteTypeCommit {
+			p.broadcastLastCommitVote(msgType, vm, pc)
+		}
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
 		_, _ = p.commitWithQC(commitBlk, commitQC)
+	} else {
+		p.requestPendingQuorumBlockIfNeeded(false, false)
 	}
 	return false
 }
@@ -2242,13 +2816,21 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 // commitWithQC seals cand with its +2/3 QuorumCertificate using cand.Clone()
 // (preserving ALL block fields including Block.Evidence; never manually copying
 // fields) and applies it to Chain. Per CometBFT safety semantics, failing to
-// apply a block that already obtained +2/3 precommits is an unrecoverable fatal
-// consensus error: the node halts immediately with ErrFatalConsensusCommit
-// instead of silently returning nil (Round-8 P0 #1).
+// apply a block that already obtained +2/3 precommits (after passing stateless
+// body validation) is an unrecoverable fatal consensus error: the node halts
+// immediately via triggerFatalConsensusStop / SignStateStore.LockOutFatal
+// instead of silently returning nil (Round-8 P0 #1 / Round-11 P0 #2).
 func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate) (*ledger.Block, error) {
 	if ferr := p.FatalError(); ferr != nil {
 		return nil, ferr
 	}
+	p.bftMu.Lock()
+	if p.bft.halted {
+		err := p.haltedFatalErrLocked()
+		p.bftMu.Unlock()
+		return nil, err
+	}
+	p.bftMu.Unlock()
 	if cand == nil || qc == nil {
 		return nil, nil
 	}
@@ -2260,6 +2842,10 @@ func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate
 	finalBlk.QC = qc.Clone()
 
 	p.chainMu.Lock()
+	if p.IsBFTHalted() || p.FatalError() != nil {
+		p.chainMu.Unlock()
+		return nil, p.FatalError()
+	}
 	if finalBlk.Header.Height != p.Chain.Height()+1 {
 		p.chainMu.Unlock()
 		return nil, nil
@@ -2273,10 +2859,16 @@ func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate
 	p.chainMu.Unlock()
 
 	p.markSeen(blkHash)
-	p.onBFTHeightCommitted(finalBlk)
+	// Round-11 P0 #2 (CometBFT ordering): persist block via OnBlockApplied
+	// BEFORE advancing BFT height (onBFTHeightCommitted) or broadcasting; if
+	// persistence fails and triggers fatal stop, never advance height or broadcast.
 	if cb := p.OnBlockApplied; cb != nil {
 		cb(finalBlk)
 	}
+	if ferr := p.FatalError(); ferr != nil || p.IsBFTHalted() {
+		return nil, ferr
+	}
+	p.onBFTHeightCommitted(finalBlk)
 	p.BroadcastBlock(finalBlk, nil)
 	return finalBlk, nil
 }

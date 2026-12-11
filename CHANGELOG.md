@@ -259,7 +259,6 @@ All compatibility statements below were **empirically tested** between tag
   Restored `storage/store.go` `expectedTensorByteLen` to match `evalvm.Brain.Validate` and `PutBrain` (`ByteLen == Rows * Cols * 4`) so VM-valid reveals with non-aligned unreferenced Q8/Q4 tensors are not slashed as `SLASHED_DATA_WITHHOLDING` during canary screening; corrected the `StatusDataWithholdingSlash` reachability comment in `protocol/epoch.go` and incorporated verbatim Round-10 audit repro tests (`protocol/audit_r10E_das_slash_test.go`, `storage/audit_r10E_manifest_test.go`).
 - **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:
   Eliminated a data race between `StartBFTLoop` initializing default BFT round timeouts and concurrent timer/gossip readers (`TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL`).
-
 - **Fail-closed BFT WAL validation, persist-before-mutate fatal stop, dir `fsync` error propagation, and same-`(h,r)` restart re-emission**
   (Round-8 P1 #6, Round-9 P1 #4, Round-10 P0 #3 & Round-11 P1 #5, pending architect re-verification):
   Hardened `ledger/chain.go`, `p2p/bft_sign_state.go`, `p2p/wal_dirsync_*.go`,
@@ -292,6 +291,12 @@ All compatibility statements below were **empirically tested** between tag
     `p2p/audit_r10B_wal_test.go` (3/3 pass) and `p2p/audit_r11B_wal_test.go`
     (`TestAuditR11B_FatalLocksEverySigningEntrypoint` and
     `TestAuditR11B_SameHRProposalMatrix`, 6/6 subcases pass).
+- **BFT fail-closed disk persistence, unified `LockOutFatal`/`halted` gate, rate-limited missing-block quorum fetch with stateless body validation, and `LastCommit` late-vote equivocation detection**
+  (Round-10/11/12 P0 #2, pending architect re-verification):
+  - `node/node.go`: `peer.OnBlockApplied` and `DevnetNode.ProduceBlocks` no longer swallow `Disk.AppendBlock`, `SaveBrainNOE`, or `SaveExamBundle` errors; disk failures record fatal error before releasing `node.mu`, trigger `peer.TriggerFatalConsensusStop` (unified with `#38` `SignStateStore.LockOutFatal`), skip `BroadcastBlock`, and close `FatalCh()` so `noegesis-node` exits with code `1` (`TestR10_P0_2_DiskAppendBlockFailureTriggersFatalConsensusStop`, `TestR10_P0_2_ProduceBlocksDiskFailureTriggersFatalAndSkipsBroadcast`, `TestR10_P0_2_BinaryFatalChExitsWithCode1`).
+  - `p2p/bft_consensus.go`, `p2p/peer.go`: unified fatal stopping with `#38` `SignStateStore.LockOutFatal`, gated `MsgBlock` sync application on `IsBFTHalted() || FatalError() != nil`, and reordered `commitWithQC` / `MsgBlock` apply paths to run `OnBlockApplied` (disk persistence) before advancing BFT height (`onBFTHeightCommitted`) and broadcasting the block.
+  - `p2p/bft_sign_state.go`, `p2p/bft_consensus.go`, `p2p/peer.go`: missing-block quorum fetch (`pendingQuorumQC`) now enforces single-in-flight per missing hash with peer rotation and tick-based exponential backoff (avoiding `GetBlocks` request storms), and runs shared `validateBlockBodyStateless` on candidate bodies arriving via `MsgBlock` or `MsgProposal` (rejecting mismatched bodies, penalizing the sender, and rotating peers rather than triggering fatal stop); incorporated verbatim `p2p/audit_r11I_fetch_test.go` (6/6 pass).
+  - `p2p/bft_consensus.go`: archived CometBFT `LastCommit` (height `curH`) votes and validator set before `resetHeightLocked(h+1)` (preserving `#38` `VerifyConsensusContext`); late `vm.Height == curH` votes are verified, merged into `LastCommit`, gossiped to peers at `curH+1`, and checked for equivocation (`TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks` exercises live consensus-engine double-sign fault injection rather than manual signing; `TestR10_P0_2_LatePrecommitMergesIntoLastCommitAndDetectsEquivocation` covers late-vote `LastCommit` timing).
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and
