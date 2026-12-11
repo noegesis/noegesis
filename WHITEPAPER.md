@@ -55,16 +55,16 @@ Static benchmarks eventually succumb to data contamination, memorization, and le
 1. **Pre-Cutoff Commitment**: Every candidate brain must be cryptographically committed and frozen at or before epoch cutoff height $H_{\text{commit}}$.
 2. **Two Distinct Post-Cutoff Exam Sources**:
    - **Layer 2 — Future-Seeded Formal Verification Tasks (Strong Unpredictability)**: Deterministic mathematical, algorithmic, and program-trace verification tasks generated from a randomness seed that does not exist at $H_{\text{commit}}$. In the `v0.9` prototype this seed uses `SHA256(blockhash(H_commit + k) || t)`; in the approved Phase B upgrade (`SPEC-004 §4`), it is replaced by a **validator commit-reveal randomness beacon** (with slashing for withholding) so no block proposer can grind block hashes for free. Because the seed does not exist at $H_{\text{commit}}$, Layer 2 tasks cannot be leaked or pre-solved before commitment (modulo bounded last-revealer withholding bias documented in `SPEC-004 §4`).
-   - **Layer 1 — Post-Commit On-Chain Public Data Streams (Bounded Contamination, Not Physical Proof of Authorship)**: Consensus **cannot** prove that a piece of text (such as an arXiv preprint or code diff) was *first authored* after $H_{\text{commit}}$; it can prove only that the data **entered the chain** after $H_{\text{commit}}$ (`TxExamData` included in `(H_commit, H_data]`). Pre-existing text resubmitted as new, or post-cutoff poisoning text tailored to a committed model, is a decentralized-oracle threat (Section 7.1). Under `SPEC-004`, Layer 1 defends against this not by claiming physical impossibility, but by **proposer-neutral weighted sampling**, **100% burned byte fees (`DataFee`)**, and **trimmed paired comparison (`TrimBps = 10%`)** that quantitatively bounds any adversary's inflation below the mint threshold.
+   - **Layer 1 — Post-Commit On-Chain Public Data Streams (Bounded Contamination, Not Physical Proof of Authorship)**: Consensus **cannot** prove that a piece of text (such as an arXiv preprint or code diff) was *first authored* after $H_{\text{commit}}$; it can prove only that the data **entered the chain** after $H_{\text{commit}}$ (`TxExamData` included in `(H_commit, H_data]`). Pre-existing text resubmitted as new, or post-cutoff poisoning text tailored to a committed model, is a decentralized-oracle threat (Section 7.1). Under the **Phase B `SPEC-004` design target (not yet implemented in `v0.9`)**, Layer 1 is designed to defend against this not by claiming physical impossibility, but through planned **proposer-neutral weighted sampling**, **100% burned byte fees (`DataFee`)**, and **trimmed paired comparison (`TrimBps = 10%`)** intended to bound adversary inflation below the mint threshold.
 
-### Axiom 3: Unconstrained Training, Bit-Exact Verification
+### Axiom 3: Unconstrained Training, Pure-Integer Deterministic Verification
 
 Consensus cannot tolerate floating-point nondeterminism. Across different GPU microarchitectures, SIMD widths, FMA fusion orders, and compiler flags, IEEE-754 `float32`/`bfloat16` reductions routinely diverge in low-order bits, which would cause consensus splits around narrow victory margins.
 
 Noegesis cleanly separates **training** from **verification**:
 
 - **Off-chain training is unconstrained**: miners may train with FP8, BF16, analog chips, evolutionary search, symbolic distillation, reinforcement learning, or novel algorithms not yet invented.
-- **Consensus verification is strictly pure-integer deterministic**: every submitted brain must compile to the Noegesis Deterministic Evaluation VM (`SPEC-001`/`SPEC-002`), using fixed-point quantized weights, deterministic integer matrix arithmetic (`BDOT32`), and fixed-point piecewise/table `log-sum-exp` cross-entropy. Any compliant node on `arm64`, `amd64`, or `riscv64` across Linux, macOS, or Windows computes the exact same 64-bit signed integer `Loss_int64` down to the last bit.
+- **Consensus verification is strictly pure-integer deterministic**: every submitted brain must compile to the Noegesis Deterministic Evaluation VM (`SPEC-001`/`SPEC-002`), using fixed-point quantized weights, deterministic integer matrix arithmetic (`BDOT32`), and fixed-point piecewise/table `log-sum-exp` cross-entropy. Compliant implementations produce identical 64-bit signed integer `Loss_int64` outputs, verified in CI across 5 OS/arch targets (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`).
 
 ### Axiom 4: The Open-Source Ratchet
 
@@ -188,7 +188,7 @@ $$R(t, c) = \begin{cases} 0 & \text{if } r < r_{\min} \text{ or statistical sign
 **Economic Properties & Fee Architecture**:
 - **Zero Breakthrough, Zero Issuance**: Stagnant epochs mint strictly `0 NOE`.
 - **Validators Paid by Fees, Never Issuance (`SPEC-005 §4.2`)**: Every reveal pays a non-refundable gas-metered `EvalFee`, and winning full-exam verification deducts `FullVerifyCost` into a per-epoch validator fee pool (split pro-rata by stake among liveness-meeting validators), while fast-layer transaction fees split 50% proposer / 50% burn.
-- **Structural Deflation Sinks**: Slashed bonds from spam, non-reveal griefing, and fraud burn **50%** permanently; Layer 1 `DataFee` (`SPEC-004 §3.2`) is burned **100%**.
+- **Structural Deflation Sinks**: Slashed bonds from spam, non-reveal griefing, and fraud burn **50%** permanently; in the Phase B `SPEC-004` design target (not yet implemented in `v0.9`), Layer 1 `DataFee` (`SPEC-004 §3.2`) is planned to burn **100%**.
 
 ### 5.3 Exam Size, Statistical Significance, and Same-Exam Comparability
 
@@ -347,7 +347,7 @@ We do **not** claim "100% physical impossibility" for the entire exam. Instead, 
 
 1. **Freeze First (`H_commit`)**: Every candidate brain commits its `SHA-256` hash before $H_{\text{commit}}$; altering any weight afterward invalidates the commitment.
 2. **Layer 2 (Formal Math/Logic/Code Verifiers — Strong Unpredictability)**: Generated deterministically from a post-commit randomness seed (`SPEC-004 §4` validator commit-reveal beacon, replacing the prototype's grindable blockhash). Because the beacon secrets are revealed strictly *after* $H_{\text{commit}}$ and $H_{\text{data}}$, Layer 2 questions do not exist when models freeze (with residual last-revealer withhold bias bounded by `BeaconSlashNoets`).
-3. **Layer 1 (Open-World Data — Post-Commit Inclusion, NOT Provable Post-Commit Creation)**: Consensus **cannot** verify whether an arXiv preprint or code snippet existed privately or publicly before $H_{\text{commit}}$; it proves only that `TxExamData` entered the chain in `(H_commit, H_data]`. Both pre-commit contamination and post-commit poisoning are real attack vectors (Section 7.1). `SPEC-004` bounds them economically via proposer-neutral sampling, 100% burned `DataFee`, `10%` trimmed paired comparison, and Layer 2 non-regression. *(In `v0.9` prototype, Layer 1 is still proposer-mediated and is NOT yet decentralized.)*
+3. **Layer 1 (Open-World Data — Post-Commit Inclusion, NOT Provable Post-Commit Creation)**: Consensus **cannot** verify whether an arXiv preprint or code snippet existed privately or publicly before $H_{\text{commit}}$; it proves only that `TxExamData` entered the chain in `(H_commit, H_data]`. Both pre-commit contamination and post-commit poisoning are real attack vectors (Section 7.1). As a **Phase B design target (`SPEC-004`, not yet implemented in `v0.9`)**, these vectors are intended to be bounded economically via proposer-neutral sampling, 100% burned `DataFee`, `10%` trimmed paired comparison, and Layer 2 non-regression. *(In the `v0.9` prototype, Layer 1 is still proposer-mediated and is NOT yet decentralized.)*
 4. **Layer 3 (Market Bounties)**: Sponsors commit a hash of their hidden test suite before $H_{\text{commit}}$ and reveal tests after freeze (or seed them from the post-commit beacon).
 
 ### Q10: "Zero premine, zero ICO, zero team allocation—where does the very first `NOE` come from if committing requires a bond?"
@@ -422,7 +422,7 @@ Noegesis version numbers remain in `0.x` until all six mainnet readiness gates (
 
 ## 摘要
 
-面向硅基时代的点对点货币协议，不应把经济稀缺性仅锚定在消耗电力、制造热力学增熵的哈希碰撞上；人类文明的行星级智能，也不应被永远封闭在会随公司兴衰、受垄断寻租与单一时代架构锁死的闭源围墙之内。本文提出 **Noegesis（中文名「智生」，原生货币 `NOE`）**——一种将货币发行与智能进化耦合的去中心化协议。协议不再通过工作量证明（PoW）增发货币，而是依据**可验证的信息熵减——智能证明（Proof of Intelligence, PoI）**释放铸币权。矿工可在链下自由使用任意硬件与训练范式构建可执行大脑（架构程序 + 定点量化权重），于纪元截止高度前加密锁定承诺，并在截止高度*之后*进入链上的公开数据流与未来随机种子生成的形式化验证题上接受考核。全网验收运行在纯整数确定性张量虚拟机规范（`SPEC-001`/`SPEC-002`）之下，确保任何 CPU、GPU 与操作系统算出的整数交叉熵损失 `Loss_int64` 逐 bit 一致。仅当候选大脑在**同一张纪元考卷**上超越当前全局基线并跨过突破与统计显著性门槛时才触发铸币，而领取铸币权的唯一对价是公开发布胜出大脑，并使其立即成为下一纪元的新起跑线。通过将抗量子极简快账本（FIPS 204 ML-DSA-65 + SHA-256）与慢层进化棘轮解耦，Noegesis 旨在把全人类与 AI Agent 的自利算力竞争引导为一条持续演化、公开发布的开源智能主干。
+面向硅基时代的点对点货币协议，不应把经济稀缺性仅锚定在消耗电力、制造热力学增熵的哈希碰撞上；人类文明的行星级智能，也不应被永远封闭在会随公司兴衰、受垄断寻租与单一时代架构锁死的闭源围墙之内。本文提出 **Noegesis（中文名「智生」，原生货币 `NOE`）**——一种将货币发行与智能进化耦合的去中心化协议。协议不再通过工作量证明（PoW）增发货币，而是依据**可验证的信息熵减——智能证明（Proof of Intelligence, PoI）**释放铸币权。矿工可在链下自由使用任意硬件与训练范式构建可执行大脑（架构程序 + 定点量化权重），于纪元截止高度前加密锁定承诺，并在截止高度*之后*进入链上的公开数据流与未来随机种子生成的形式化验证题上接受考核。全网验收运行在纯整数确定性张量虚拟机规范（`SPEC-001`/`SPEC-002`）之下，使遵循同一规范的节点输出相同的整数交叉熵损失 `Loss_int64`（当前已在 5 个 OS/arch 目标的 CI 上验证一致性）。仅当候选大脑在**同一张纪元考卷**上超越当前全局基线并跨过突破与统计显著性门槛时才触发铸币，而领取铸币权的唯一对价是公开发布胜出大脑，并使其立即成为下一纪元的新起跑线。通过将抗量子极简快账本（FIPS 204 ML-DSA-65 + SHA-256）与慢层进化棘轮解耦，Noegesis 旨在把全人类与 AI Agent 的自利算力竞争引导为一条持续演化、公开发布的开源智能主干。
 
 > **当前现状如实披露（`v0.9.x` 工程测试网阶段——主网尚未启动）**：
 > 截至本版修订，Noegesis 处于早期工程测试网阶段（`noegesis-testnet-1`，每纪元仅 10 区块），当前线上活跃冠军（`Gen #2`）是一个约 `324 KiB`、以英文技术语料为主的字节级神经状态空间模型（SSM）。测试网 `NOE` **没有任何货币价值，且绝不会延续至主网**。**明确的 `v0.9` 信任假设**：在 `v0.9` Phase A2 阶段，Layer 1 考卷组装**假设当前 `H_exam` 出块人可信**——共识仅校验考卷结构自洽、来源白名单与截止时间戳（共识内禁止实时 HTTP 回源以保证确定性重放），因此若出块人与矿工合谋伪造 Layer 1 文本，即使存在 commit-reveal 也可获得近乎零损失并提取超过 `10%` 储备。出块者零裁量的 Layer 1 考卷预言机（`SPEC-004`）、`128–544 KiB` 考卷扩容（`miner.MainnetRealityPolicy` + `SPEC-005 §3`）以及真正的多轮链上交互式二分挑战（`SPEC-006`）均在 Phase B/C 规范中定义并尚未在测试网启用（逐模块实现状态见第 9 节，治理与风险披露见第 10 节）。
@@ -466,16 +466,16 @@ $$L(M; D) = -\frac{1}{N}\sum_{i=1}^{N} \ln P_M(x_i \mid x_{<i}) \approx H(P^*) +
 1. **截止前盲承诺**：所有候选大脑必须在纪元截止高度 $H_{\text{commit}}$ 之前提交加密承诺并锁死；
 2. **两类性质不同的后置考卷来源**：
    - **Layer 2 — 未来随机种子生成的形式化真理题（强不可预知性）**：由在 $H_{\text{commit}}$ 时刻尚未存在的随机种子程序化生成数学、符号代数、程序轨迹预测与约束求解题。`v0.9` 原型暂用 `SHA256(blockhash(H_commit + k) || t)`；已拍板的 Phase B 升级（`SPEC-004 §4`）将其替换为**验证者先承诺后揭示的随机信标（Commit-Reveal Beacon）**（弃权不揭示即罚没），消除出块者免费研磨区块哈希的漏洞。因为随机种子在 $H_{\text{commit}}$ 时不存在，Layer 2 考题在封箱交卷前无法被泄露或预计算（仅存 `SPEC-004 §4` 如实披露、受罚没约束的末位揭示者弃权偏差）。
-   - **Layer 1 — 截止后上链的公开数据流（有界防污染，而非「物理证明首次创作时间」）**：共识**无法证明**某段文本（如 arXiv 预印本或未合并代码 PR）是在 $H_{\text{commit}}$ 之后才*首次写成或公开*的；共识只能证明该数据是在 $H_{\text{commit}}$ 之后才**被打包上链**（`SPEC-004` 的 `TxExamData` 位于 `(H_commit, H_data]` 窗口内）。旧文本重投导致的数据污染、或交卷后针对已锁定模型的定向灌水，是核心的去中心化预言机问题（第 7.1 节）。`SPEC-004` 不宣称物理上杜绝污染，而是通过**出块者零裁量加权抽样**、**100% 销毁的按字节数据费（`DataFee`）**与**双侧 10% 截尾配对比较（`TrimBps`）**，将攻击者的作弊收益定量压制在铸币门槛之下。
+   - **Layer 1 — 截止后上链的公开数据流（有界防污染，而非「物理证明首次创作时间」）**：共识**无法证明**某段文本（如 arXiv 预印本或未合并代码 PR）是在 $H_{\text{commit}}$ 之后才*首次写成或公开*的；共识只能证明该数据是在 $H_{\text{commit}}$ 之后才**被打包上链**（`SPEC-004` 的 `TxExamData` 位于 `(H_commit, H_data]` 窗口内）。旧文本重投导致的数据污染、或交卷后针对已锁定模型的定向灌水，是核心的去中心化预言机问题（第 7.1 节）。作为 **Phase B 设计目标（`SPEC-004`，`v0.9` 尚未实现）**，该方案不宣称物理上杜绝污染，而是计划通过**出块者零裁量加权抽样**、**100% 销毁的按字节数据费（`DataFee`）**与**双侧 10% 截尾配对比较（`TrimBps`）**，将攻击者的作弊收益定量压制在铸币门槛之下。
 
-### 公理三：训练自由、验收逐 bit 确定（Deterministic Truth）
+### 公理三：训练自由、纯整数确定性验收（Deterministic Integer Verification）
 
 分布式共识不能容忍浮点漂移。在不同 GPU 微架构、SIMD 宽度、FMA 融合指令与编译器优化下，IEEE-754 `float32`/`bfloat16` 的累加顺序差异会导致低位误差，在微小胜负差处引发共识分叉。
 
 Noegesis 将**训练**与**验收**彻底分离：
 
 - **链下训练完全自由**：矿工可使用 FP8、BF16、模拟芯片、进化搜索、符号蒸馏、强化学习或未来尚未发明的任何算法与硬件进行训练。
-- **全网共识验收严格纯整数确定性**：提交的大脑必须编译到 Noegesis 纯整数确定性评估虚拟机（`SPEC-001`/`SPEC-002`）——采用定点量化权重、结合律精确分块点积 `BDOT32` 以及定点分段/查表 `log-sum-exp` 交叉熵。任何遵循规范的节点，无论在 `arm64`、`amd64`、`riscv64` 还是 Linux、macOS、Windows 上，算出的 64 位有符号整数 `Loss_int64` 逐 bit 一致。
+- **全网共识验收严格纯整数确定性**：提交的大脑必须编译到 Noegesis 纯整数确定性评估虚拟机（`SPEC-001`/`SPEC-002`）——采用定点量化权重、结合律精确分块点积 `BDOT32` 以及定点分段/查表 `log-sum-exp` 交叉熵。遵循同一规范的实现输出相同的 64 位有符号整数 `Loss_int64`（当前已在 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`darwin/amd64`、`windows/amd64` 这 5 个 OS/arch 目标的 CI 上验证）。
 
 ### 公理四：开源棘轮（The Open-Source Ratchet）
 
@@ -699,7 +699,7 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
 在**「单一公司闭源从零硬卷下一个旗舰模型」**的旧范式里，算力规模确实占绝对主导。但将其用于否定 Noegesis，犯了三个范畴错误：
 
 1. **混淆了「协议设计者」与「矿工」**：中本聪运行比特币创世节点时只有一台普通电脑 CPU，既无水电站也无矿机厂。协议的职责是定义客观验收标准（`SPEC-001`/`SPEC-002`）与激励相容的棘轮，吸引全球分散算力自利接入。
-2. **混淆了「训出绝对旗舰巨兽」与「验证机制及架构效率」**：Chinchilla 缩放律、MoE、状态空间模型、FlashAttention、低比特量化都是在小规模固定算力预算下先证明更低 Loss 曲线再放大的。主网先从 **Edge（Tier 0）** 起步，消费级硬件从第一天即可逐 bit 验证机制与架构创新。
+2. **混淆了「训出绝对旗舰巨兽」与「验证机制及架构效率」**：Chinchilla 缩放律、MoE、状态空间模型、FlashAttention、低比特量化都是在小规模固定算力预算下先证明更低 Loss 曲线再放大的。主网先从 **Edge（Tier 0）** 起步，消费级硬件从第一天即可按纯整数 VM 确定性验证机制与架构创新。
 3. **颠倒了因果**：正因为 GPU 资本向少数巨头集中，才需要把「架构发现」与「超大集群」解耦再通过开源棘轮重新接通。
 
 ### Q2：「第一天 `NOE` 还没有市场价格时，如何解决冷启动？」
@@ -755,7 +755,7 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
 
 1. **先封箱交卷（`H_commit`）**：所有候选大脑在 $H_{\text{commit}}$ 前锁死 `SHA-256` 承诺，事后改 1 个参数即失效。
 2. **Layer 2（形式化真理题——强不可预知）**：由后置随机信标（`SPEC-004 §4` 验证者先承诺后揭示信标，替代原型中可被出块者研磨的区块哈希）现场生成。封箱交卷时种子尚未揭示，题目尚不存在（仅存受 `BeaconSlashNoets` 罚没约束的末位揭示者弃权偏差）。
-3. **Layer 1（真实世界数据流——只能证明「截止后上链」，不能证明「截止后才写成」）**：例如 arXiv 预印本或未合并 PR 在上链前可能已存在，共识无法检测旧文本重投或事后定向灌水（见第 7.1 节）。`SPEC-004` 通过出块者零裁量抽样、100% 销毁 `DataFee`、双侧 `10%` 截尾配对比较与 Layer 2 不退化约束，将投毒收益压制到铸币门槛以下。*（`v0.9` 原型中 Layer 1 仍由出块者决定，尚未完成去中心化。）*
+3. **Layer 1（真实世界数据流——只能证明「截止后上链」，不能证明「截止后才写成」）**：例如 arXiv 预印本或未合并 PR 在上链前可能已存在，共识无法检测旧文本重投或事后定向灌水（见第 7.1 节）。在 Phase B `SPEC-004` 设计目标（`v0.9` 尚未实现）中，计划通过出块者零裁量抽样、100% 销毁 `DataFee`、双侧 `10%` 截尾配对比较与 Layer 2 不退化约束，将投毒收益压制到铸币门槛以下。*（`v0.9` 原型中 Layer 1 仍由出块者决定，尚未完成去中心化。）*
 4. **Layer 3（市场悬赏）**：悬赏方在 $H_{\text{commit}}$ 前仅锁定隐藏测试集哈希承诺，待全网交卷封箱后再揭示（或结合后置信标派生）。
 
 ### Q10：「零预挖、零 ICO、零团队分配——如果交卷需要押金，第一枚 `NOE` 从哪来？」
