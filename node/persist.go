@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
@@ -45,6 +46,10 @@ type NodeIdentityFile struct {
 // and canonical open-source winning brain exports (<dataDir>/brains/gen-*.noe).
 type DiskStore struct {
 	Dir string
+
+	mu         sync.Mutex
+	lastHeight uint64
+	heightInit bool
 }
 
 // LoadOrCreateNodeIdentity loads an existing post-quantum P2MR/ML-DSA-65
@@ -132,10 +137,31 @@ func OpenDiskStore(dataDir string) (*DiskStore, error) {
 }
 
 // AppendBlock encodes blk canonically and fsyncs a length-prefixed frame to blocks.log.
+// Enforces strict sequential height continuity (Round-13 P0 #1): any block whose
+// height is not persistedTip+1 is rejected before writing to disk.
 func (ds *DiskStore) AppendBlock(blk *ledger.Block) error {
 	if ds == nil || blk == nil || blk.Header.Height == 0 {
 		return nil
 	}
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	if !ds.heightInit {
+		existing, err := ds.loadBlocksLocked()
+		if err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			ds.lastHeight = existing[len(existing)-1].Header.Height
+		} else {
+			ds.lastHeight = 0
+		}
+		ds.heightInit = true
+	}
+	if blk.Header.Height != ds.lastHeight+1 {
+		return fmt.Errorf("node: AppendBlock out-of-order height %d (expected %d)", blk.Header.Height, ds.lastHeight+1)
+	}
+
 	raw, err := p2p.EncodeBlock(blk)
 	if err != nil {
 		return fmt.Errorf("node: encode block %d for disk: %w", blk.Header.Height, err)
@@ -155,7 +181,11 @@ func (ds *DiskStore) AppendBlock(blk *ledger.Block) error {
 	if _, err := f.Write(raw); err != nil {
 		return err
 	}
-	return f.Sync()
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	ds.lastHeight = blk.Header.Height
+	return nil
 }
 
 // LoadBlocks reads all persisted non-genesis blocks sequentially from blocks.log.
@@ -164,6 +194,23 @@ func (ds *DiskStore) LoadBlocks() ([]*ledger.Block, error) {
 	if ds == nil {
 		return nil, nil
 	}
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+
+	blocks, err := ds.loadBlocksLocked()
+	if err != nil {
+		return nil, err
+	}
+	if len(blocks) > 0 {
+		ds.lastHeight = blocks[len(blocks)-1].Header.Height
+	} else {
+		ds.lastHeight = 0
+	}
+	ds.heightInit = true
+	return blocks, nil
+}
+
+func (ds *DiskStore) loadBlocksLocked() ([]*ledger.Block, error) {
 	path := filepath.Join(ds.Dir, blocksLogFile)
 	f, err := os.Open(path)
 	if err != nil {

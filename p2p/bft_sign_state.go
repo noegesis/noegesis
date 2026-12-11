@@ -14,7 +14,31 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 )
 
+type fatalSentinelError struct {
+	msg string
+}
+
+func (e fatalSentinelError) Error() string { return e.msg }
+func (e fatalSentinelError) Unwrap() error { return ErrFatalConsensusStop }
+
+func wrapFatalStop(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrFatalConsensusStop) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrFatalConsensusStop, err)
+}
+
 var (
+	// ErrFatalConsensusStop is the single unified LockOutFatal root sentinel
+	// across all fatal consensus, WAL persistence, WAL corruption, and local
+	// blockstore persistence failures (Round-13 P0 #1). All specific fatal
+	// sentinels (ErrFatalConsensusCommit, ErrFatalWALPersist, ErrSignStateCorrupt)
+	// and node disk-fatal errors match errors.Is(err, ErrFatalConsensusStop).
+	ErrFatalConsensusStop = errors.New("p2p: fatal unrecoverable consensus stop")
+
 	// ErrDoubleSignPrevented is returned when a validator attempts to sign a
 	// conflicting block hash for the same (Height, Round, Step) or regress below
 	// its persisted high-water mark (Tendermint priv_validator_state).
@@ -37,14 +61,14 @@ var (
 	// undecodable block body, a block whose canonical hash or height disagrees with
 	// its committed LockedBlockHash/ValidBlockHash, or inconsistent hash/round fields.
 	// Validators MUST refuse startup rather than silently downgrading WAL state (Round-7 P1 #4).
-	ErrSignStateCorrupt = errors.New("p2p: corrupted priv_validator_state WAL")
+	ErrSignStateCorrupt error = fatalSentinelError{msg: "p2p: corrupted priv_validator_state WAL"}
 
 	// ErrFatalWALPersist is returned whenever atomically persisting/fsyncing
 	// priv_validator_state.json fails (disk full, permission denied, directory
 	// fsync error). Following CometBFT FilePV semantics, callers MUST treat this
 	// as an unrecoverable fatal consensus stop without mutating in-memory lock
 	// or vote state (Round-9 P1 #4).
-	ErrFatalWALPersist = errors.New("p2p: fatal priv_validator_state WAL persistence failure")
+	ErrFatalWALPersist error = fatalSentinelError{msg: "p2p: fatal priv_validator_state WAL persistence failure"}
 )
 
 const (
@@ -127,13 +151,15 @@ func (s *SignStateStore) FatalError() error {
 
 // LockOutFatal permanently locks this SignStateStore after a fatal consensus or
 // WAL error so no subsequent signing or persistence call can succeed.
+// All locked-out errors unify under ErrFatalConsensusStop (Round-13 P0 #1).
 func (s *SignStateStore) LockOutFatal(err error) {
 	if s == nil || err == nil {
 		return
 	}
+	wrapped := wrapFatalStop(err)
 	s.mu.Lock()
 	if s.fatalErr == nil {
-		s.fatalErr = err
+		s.fatalErr = wrapped
 	}
 	s.mu.Unlock()
 }

@@ -614,55 +614,79 @@ type PeerNode struct {
 	VoteGossipInterval time.Duration
 	DisableAutoTimers  bool // Test-only opt-out to drive OnTimeout* deterministically
 
-	seenMu                sync.Mutex
-	seen                  *boundedHashSet
-	seenTxMu              sync.Mutex
-	seenTx                *boundedHashSet
-	rejectedTx            *rejectedTxLRU
-	seenEvMu              sync.Mutex
-	seenEvidence          *boundedHashSet
-	dedupedEvidence       int
-	TxBurst               int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
-	TxRefillPerSec        int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
-	rejected              int
-	examMu                sync.RWMutex
-	examBundles           map[uint64]*miner.RealityBundle
-	examCandidates        map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
-	rejectedExams         int
-	bftMu                 sync.Mutex
-	bft                   bftState
-	OnBlockApplied        func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
-	OnTxDropped           func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
-	OnExamBundle          func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
-	BuildExamPayload      func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
-	OnUpgradeSignal       func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
-	OnFatalConsensusError func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
-	fatalMu               sync.Mutex
-	fatalErr              error
-	closeOnce             sync.Once
-	closed                chan struct{}
-	wg                    sync.WaitGroup
+	seenMu                 sync.Mutex
+	seen                   *boundedHashSet
+	seenTxMu               sync.Mutex
+	seenTx                 *boundedHashSet
+	rejectedTx             *rejectedTxLRU
+	seenEvMu               sync.Mutex
+	seenEvidence           *boundedHashSet
+	dedupedEvidence        int
+	TxBurst                int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
+	TxRefillPerSec         int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
+	rejected               int
+	examMu                 sync.RWMutex
+	examBundles            map[uint64]*miner.RealityBundle
+	examCandidates         map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
+	rejectedExams          int
+	bftMu                  sync.Mutex
+	bft                    bftState
+	OnPersistBlockLocked   func(*ledger.Block) error                                                                           // Optional hook invoked under chainMu BEFORE CommitPreparedBlock (CometBFT save-before-advance)
+	OnBlockCommittedLocked func(*ledger.Block) error                                                                           // Optional hook invoked under chainMu immediately AFTER CommitPreparedBlock (indexes/lineage/snapshot)
+	OnBlockApplied         func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
+	OnTxDropped            func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
+	OnExamBundle           func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
+	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
+	OnUpgradeSignal        func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
+	OnFatalConsensusError  func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
+	closeOnce              sync.Once
+	fatalCallbackOnce      sync.Once
+	closed                 chan struct{}
+	wg                     sync.WaitGroup
 }
 
-// FatalError returns the unrecoverable consensus commit error that halted this
-// node, or nil if the node is healthy.
+// FatalError returns the single latched unrecoverable consensus, WAL, or
+// blockstore persistence error (always matching errors.Is(err, ErrFatalConsensusStop)),
+// or nil if the node is healthy.
 func (p *PeerNode) FatalError() error {
-	p.fatalMu.Lock()
-	err := p.fatalErr
-	p.fatalMu.Unlock()
+	p.bftMu.Lock()
+	err := p.bft.fatalErr
+	ss := p.bft.signState
+	p.bftMu.Unlock()
 	if err != nil {
 		return err
 	}
-	p.bftMu.Lock()
-	ss := p.bft.signState
-	he := p.bft.haltedErr
-	p.bftMu.Unlock()
 	if ss != nil {
-		if serr := ss.FatalError(); serr != nil {
-			return serr
-		}
+		return ss.FatalError()
 	}
-	return he
+	return nil
+}
+
+// LatchFatalStop atomically latches an unrecoverable fatal error under p.bftMu
+// (setting p.bft.halted, p.bft.fatalErr, locking SignStateStore, and stopping
+// BFT timers) WITHOUT invoking external callbacks or closing listeners yet.
+// Safe to call while holding p.chainMu (== node.mu) so halted is visible to
+// all concurrent goroutines BEFORE chainMu is released (Round-13 P0 #1).
+// Callers MUST subsequently invoke TriggerFatalConsensusStop(wrapped) after
+// releasing chainMu to complete shutdown side effects.
+func (p *PeerNode) LatchFatalStop(err error) error {
+	if err == nil {
+		return nil
+	}
+	wrapped := wrapFatalStop(err)
+	p.bftMu.Lock()
+	if p.bft.fatalErr == nil {
+		p.bft.fatalErr = wrapped
+	} else {
+		wrapped = p.bft.fatalErr
+	}
+	p.bft.halted = true
+	if p.bft.signState != nil {
+		p.bft.signState.LockOutFatal(wrapped)
+	}
+	p.stopBFTTimersLocked()
+	p.bftMu.Unlock()
+	return wrapped
 }
 
 // TriggerFatalConsensusStop records an unrecoverable consensus or blockstore
@@ -679,35 +703,18 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 	if err == nil {
 		return
 	}
-	p.fatalMu.Lock()
-	first := p.fatalErr == nil
-	if first {
-		p.fatalErr = err
-	}
-	p.fatalMu.Unlock()
-
-	p.bftMu.Lock()
-	p.bft.halted = true
-	if p.bft.haltedErr == nil {
-		p.bft.haltedErr = err
-	}
-	if p.bft.signState != nil {
-		p.bft.signState.LockOutFatal(err)
-	}
-	p.stopBFTTimersLocked()
-	p.bftMu.Unlock()
-
+	wrapped := p.LatchFatalStop(err)
 	p.closeOnce.Do(func() {
 		close(p.closed)
 	})
 	if p.ln != nil {
 		_ = p.ln.Close()
 	}
-	if first {
+	p.fatalCallbackOnce.Do(func() {
 		if cb := p.OnFatalConsensusError; cb != nil {
-			cb(err)
+			cb(wrapped)
 		}
-	}
+	})
 }
 
 // NewPeerNode initializes a P2P node around an existing ledger.Chain.
@@ -1385,8 +1392,16 @@ func (p *PeerNode) connectReserved(remoteAddr string, timeout time.Duration) err
 	return nil
 }
 
-// ProduceAndBroadcast seals a new block on this node and gossips it to all peers.
+// ProduceAndBroadcast seals a new block on this node (gating on halted/fatal,
+// persisting to disk under chainMu BEFORE advancing in-memory tip when hooks
+// are wired) and gossips it to all peers (Round-13 P0 #1).
 func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix int64) (*ledger.Block, error) {
+	if ferr := p.FatalError(); ferr != nil {
+		return nil, ferr
+	}
+	if p.IsBFTHalted() {
+		return nil, ErrFatalConsensusCommit
+	}
 	p.chainMu.RLock()
 	nextH := p.Chain.Height() + 1
 	curEp := p.Chain.ActiveEpochNumber()
@@ -1412,12 +1427,45 @@ func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix 
 	}
 
 	p.chainMu.Lock()
-	blk, err := p.Chain.ProduceBlockWithExam(proposer, timestampUnix, examPayload)
-	p.chainMu.Unlock()
+	if p.IsBFTHalted() || p.FatalError() != nil {
+		ferr := p.FatalError()
+		if ferr == nil {
+			ferr = ErrFatalConsensusCommit
+		}
+		p.chainMu.Unlock()
+		return nil, ferr
+	}
+	blk, prepared, err := p.Chain.PrepareProducedBlockWithExam(proposer, 0, timestampUnix, examPayload)
 	if err != nil {
+		p.chainMu.Unlock()
 		return nil, err
 	}
+	if persist := p.OnPersistBlockLocked; persist != nil {
+		if perr := persist(blk); perr != nil {
+			wrapped := p.LatchFatalStop(perr)
+			p.chainMu.Unlock()
+			p.triggerFatalConsensusStop(wrapped)
+			return nil, wrapped
+		}
+	}
+	p.Chain.CommitPreparedBlock(prepared)
+	if post := p.OnBlockCommittedLocked; post != nil {
+		if cerr := post(blk); cerr != nil {
+			wrapped := p.LatchFatalStop(cerr)
+			p.chainMu.Unlock()
+			p.triggerFatalConsensusStop(wrapped)
+			return nil, wrapped
+		}
+	}
+	p.chainMu.Unlock()
+
 	p.markSeen(blk.Hash())
+	if cb := p.OnBlockApplied; cb != nil {
+		cb(blk)
+	}
+	if ferr := p.FatalError(); ferr != nil || p.IsBFTHalted() {
+		return nil, ferr
+	}
 	p.BroadcastBlock(blk, nil)
 	return blk, nil
 }
@@ -1941,12 +1989,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 
-			// Round-11 P0 #2: If we already observed a +2/3 precommit quorum for
+			// Round-11/13 P0 #1: If we already observed a +2/3 precommit quorum for
 			// (blk.Header.Height, bHash) while missing the block body, run the shared
 			// stateless block-body gate BEFORE commitWithQC. A commitment/signature
-			// mismatch is strictly a peer fault (reject, penalize, rotate to another
-			// peer) and MUST NEVER trigger local fatal stop; only post-gate ApplyBlock
-			// failure is fatal.
+			// mismatch is strictly a peer fault (reject & penalize sender; ONLY
+			// clear in-flight and rotate if pc IS the in-flight request target,
+			// never letting unsolicited pushes trigger a fetch storm).
 			if pendingQC := p.pendingQuorumQCFor(blk.Header.Height, bHash); pendingQC != nil {
 				p.chainMu.RLock()
 				sched := p.Chain.Schedule()
@@ -1955,9 +2003,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 					p.chainMu.Lock()
 					p.rejected++
 					p.chainMu.Unlock()
-					p.markPendingFetchPeerBad(pc, bHash)
+					wasTarget := p.markPendingFetchPeerBad(pc, bHash)
 					banned := p.penalizePeer(pc, 50)
-					p.requestPendingQuorumBlockIfNeeded(false, true)
+					if wasTarget {
+						p.requestPendingQuorumBlockIfNeeded(false, true)
+					}
 					if banned {
 						return
 					}
@@ -1983,8 +2033,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Unlock()
 				continue
 			}
-			// ApplyBlock is strictly atomic (dry-run clone + commitFromClone in ledger).
-			applyErr := p.Chain.ApplyBlock(blk)
+			// Round-13 P0 #1 (CometBFT ordering under single chainMu lock):
+			// dry-run validate -> persist to disk -> advance in-memory tip -> post-commit.
+			prepared, applyErr := p.Chain.PrepareBlock(blk)
 			if applyErr != nil {
 				p.rejected++
 				p.chainMu.Unlock()
@@ -1993,13 +2044,27 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 				continue
 			}
+			if persist := p.OnPersistBlockLocked; persist != nil {
+				if perr := persist(blk); perr != nil {
+					wrapped := p.LatchFatalStop(perr)
+					p.chainMu.Unlock()
+					p.triggerFatalConsensusStop(wrapped)
+					return
+				}
+			}
+			p.Chain.CommitPreparedBlock(prepared)
+			if post := p.OnBlockCommittedLocked; post != nil {
+				if cerr := post(blk); cerr != nil {
+					wrapped := p.LatchFatalStop(cerr)
+					p.chainMu.Unlock()
+					p.triggerFatalConsensusStop(wrapped)
+					return
+				}
+			}
 			newH := p.Chain.Height()
 			p.chainMu.Unlock()
 
 			p.markSeen(bHash)
-			// Round-11 P0 #2 (CometBFT ordering): persist block via OnBlockApplied
-			// BEFORE advancing BFT height (onBFTHeightCommitted) or broadcasting; if
-			// persistence triggers fatal stop, do NOT advance height or broadcast.
 			if cb := p.OnBlockApplied; cb != nil {
 				cb(blk)
 			}
@@ -2173,6 +2238,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			if cb := p.OnExamBundle; cb != nil {
 				cb(b)
+			}
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				return
 			}
 			p.BroadcastExamBundle(b, pc)
 

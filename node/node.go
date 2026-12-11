@@ -583,18 +583,22 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				return
 			}
 			node.mu.Lock()
+			if node.Disk != nil {
+				if serr := node.Disk.SaveExamBundle(b); serr != nil {
+					persistErr := fmt.Errorf("%w: node disk SaveExamBundle epoch %d: %w", p2p.ErrFatalConsensusStop, b.Epoch, serr)
+					node.recordFatalError(persistErr)
+					wrapped := peer.LatchFatalStop(persistErr)
+					node.mu.Unlock()
+					peer.TriggerFatalConsensusStop(wrapped)
+					return
+				}
+			}
 			if _, exists := node.ExamBundles[b.Epoch]; !exists {
 				node.ExamBundles[b.Epoch] = b
 				node.examVersion++
 				node.publishSnapshotLocked()
 			}
-			disk := node.Disk
 			node.mu.Unlock()
-			if disk != nil {
-				if serr := disk.SaveExamBundle(b); serr != nil {
-					fmt.Fprintf(os.Stderr, "[node] warning: persist received exam bundle epoch %d failed: %v\n", b.Epoch, serr)
-				}
-			}
 		}
 		peer.BuildExamPayload = func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) {
 			payload, bundle, err := node.assembleExamPayloadOffConsensus(epoch, hCommitTs, futureBlockHash)
@@ -618,33 +622,32 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			}
 			return payload, nil
 		}
-		peer.OnBlockApplied = func(blk *ledger.Block) {
-			var persistErr error
-			node.mu.Lock()
+		// Round-13 P0 #1 (CometBFT ordering under single node.mu == peer.chainMu lock):
+		// Persist block to disk BEFORE CommitPreparedBlock advances in-memory tip.
+		// Any persistence failure records node fatal error and returns a unified
+		// p2p.ErrFatalConsensusStop error so PeerNode latches halted BEFORE unlocking.
+		peer.OnPersistBlockLocked = func(blk *ledger.Block) error {
+			if node.Disk == nil {
+				return nil
+			}
+			if err := node.Disk.AppendBlock(blk); err != nil {
+				persistErr := fmt.Errorf("%w: node disk AppendBlock at height %d: %w", p2p.ErrFatalConsensusStop, blk.Header.Height, err)
+				node.recordFatalError(persistErr)
+				return persistErr
+			}
+			return nil
+		}
+		// Invoked under node.mu immediately AFTER CommitPreparedBlock.
+		peer.OnBlockCommittedLocked = func(blk *ledger.Block) error {
 			node.recordBlockExamLocked(blk)
 			node.recordBlockTxsLocked(blk)
-			if node.Disk != nil {
-				if err := node.Disk.AppendBlock(blk); err != nil {
-					persistErr = fmt.Errorf("node: fatal disk AppendBlock at height %d: %w", blk.Header.Height, err)
-				}
-			}
-			if persistErr == nil {
-				if err := node.syncLineageLocked(); err != nil {
-					persistErr = fmt.Errorf("node: fatal disk SaveBrainNOE at height %d: %w", blk.Header.Height, err)
-				}
-			}
-			if persistErr == nil {
-				node.publishSnapshotLocked()
-			} else {
-				// Record fatal error BEFORE releasing node.mu so observers see FatalError immediately.
+			if err := node.syncLineageLocked(); err != nil {
+				persistErr := fmt.Errorf("%w: node disk SaveBrainNOE at height %d: %w", p2p.ErrFatalConsensusStop, blk.Header.Height, err)
 				node.recordFatalError(persistErr)
+				return persistErr
 			}
-			node.mu.Unlock()
-			if persistErr != nil {
-				// CometBFT fail-closed persistence: a committed block that fails to
-				// persist to local disk is an unrecoverable fatal error.
-				peer.TriggerFatalConsensusStop(persistErr)
-			}
+			node.publishSnapshotLocked()
+			return nil
 		}
 		peer.OnFatalConsensusError = func(ferr error) {
 			node.recordFatalError(ferr)
@@ -954,49 +957,76 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		}
 
 		n.mu.Lock()
+		peer := n.Peer
+		if ferr := n.FatalError(); ferr != nil {
+			n.mu.Unlock()
+			return produced, ferr
+		}
+		if peer != nil && (peer.IsBFTHalted() || peer.FatalError() != nil) {
+			ferr := peer.FatalError()
+			if ferr == nil {
+				ferr = p2p.ErrFatalConsensusStop
+			}
+			n.mu.Unlock()
+			return produced, ferr
+		}
 		ts := n.BaseTime + int64(n.Chain.Height()+1)
 		if prevTs := n.Chain.Tip().Header.TimestampUnix; prevTs > 0 && ts <= prevTs {
 			ts = prevTs + 1
 		}
 		var blk *ledger.Block
+		var prepared *ledger.Chain
 		var err error
 		if n.Chain.Validators() != nil {
-			blk, err = n.produceBFTBlockLocked(ts, examPayload)
+			blk, prepared, err = n.prepareBFTBlockLocked(ts, examPayload)
 		} else {
-			blk, err = n.Chain.ProduceBlockWithExam(n.Proposer, ts, examPayload)
+			blk, prepared, err = n.Chain.PrepareProducedBlockWithExam(n.Proposer, 0, ts, examPayload)
 		}
 		if err != nil {
 			n.mu.Unlock()
 			return produced, err
 		}
-		n.recordBlockExamLocked(blk)
-		n.recordBlockTxsLocked(blk)
+		// CometBFT ordering: persist exam bundle & block BEFORE advancing in-memory tip.
 		var persistErr error
-		if newBundle != nil {
-			n.ExamBundles[epBefore] = newBundle
-			n.examVersion++
-			if n.Disk != nil {
-				if serr := n.Disk.SaveExamBundle(newBundle); serr != nil {
-					persistErr = fmt.Errorf("node: fatal disk SaveExamBundle at height %d: %w", blk.Header.Height, serr)
-				}
+		if newBundle != nil && n.Disk != nil {
+			if serr := n.Disk.SaveExamBundle(newBundle); serr != nil {
+				persistErr = fmt.Errorf("%w: node disk SaveExamBundle at height %d: %w", p2p.ErrFatalConsensusStop, blk.Header.Height, serr)
 			}
 		}
 		if persistErr == nil && n.Disk != nil {
 			if werr := n.Disk.AppendBlock(blk); werr != nil {
-				persistErr = fmt.Errorf("node: fatal disk AppendBlock at height %d: %w", blk.Header.Height, werr)
+				persistErr = fmt.Errorf("%w: node disk AppendBlock at height %d: %w", p2p.ErrFatalConsensusStop, blk.Header.Height, werr)
 			}
 		}
-		if persistErr == nil {
-			if lerr := n.syncLineageLocked(); lerr != nil {
-				persistErr = fmt.Errorf("node: fatal disk SaveBrainNOE at height %d: %w", blk.Header.Height, lerr)
-			}
-		}
-		peer := n.Peer
 		if persistErr != nil {
 			n.recordFatalError(persistErr)
+			var wrapped error
+			if peer != nil {
+				wrapped = peer.LatchFatalStop(persistErr)
+			}
 			n.mu.Unlock()
 			if peer != nil {
-				peer.TriggerFatalConsensusStop(persistErr)
+				peer.TriggerFatalConsensusStop(wrapped)
+			}
+			return produced, persistErr
+		}
+		n.Chain.CommitPreparedBlock(prepared)
+		n.recordBlockExamLocked(blk)
+		n.recordBlockTxsLocked(blk)
+		if newBundle != nil {
+			n.ExamBundles[epBefore] = newBundle
+			n.examVersion++
+		}
+		if lerr := n.syncLineageLocked(); lerr != nil {
+			persistErr = fmt.Errorf("%w: node disk SaveBrainNOE at height %d: %w", p2p.ErrFatalConsensusStop, blk.Header.Height, lerr)
+			n.recordFatalError(persistErr)
+			var wrapped error
+			if peer != nil {
+				wrapped = peer.LatchFatalStop(persistErr)
+			}
+			n.mu.Unlock()
+			if peer != nil {
+				peer.TriggerFatalConsensusStop(wrapped)
 			}
 			return produced, persistErr
 		}
@@ -1154,16 +1184,16 @@ func (n *DevnetNode) keyPairByAddressLocked(addr ncrypto.Address) *ncrypto.KeyPa
 	return nil
 }
 
-func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockExamPayload) (*ledger.Block, error) {
+func (n *DevnetNode) prepareBFTBlockLocked(ts int64, examPayload *ledger.BlockExamPayload) (*ledger.Block, *ledger.Chain, error) {
 	vs := n.Chain.Validators()
 	nextH := n.Chain.Height() + 1
 	sched, err := vs.ProposerForHeight(nextH, n.Chain.TipHash())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	propKP := n.keyPairByAddressLocked(sched.Address)
 	if propKP == nil {
-		return nil, fmt.Errorf("node: scheduled BFT proposer %s not held locally", sched.Address.Short())
+		return nil, nil, fmt.Errorf("node: scheduled BFT proposer %s not held locally", sched.Address.Short())
 	}
 	signers := make([]*ncrypto.KeyPair, 0, len(vs.Validators))
 	for _, v := range vs.Validators {
@@ -1171,7 +1201,7 @@ func (n *DevnetNode) produceBFTBlockLocked(ts int64, examPayload *ledger.BlockEx
 			signers = append(signers, kp)
 		}
 	}
-	return n.Chain.ProduceBFTBlockWithExam(propKP, signers, ts, examPayload)
+	return n.Chain.PrepareBFTBlockWithExam(propKP, signers, ts, examPayload)
 }
 
 func (n *DevnetNode) nextMempoolNonce(addr ncrypto.Address) uint64 {

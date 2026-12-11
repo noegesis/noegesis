@@ -3,6 +3,7 @@ package p2p
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -46,9 +47,12 @@ func TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks(t *testing.T) {
 		cl.proposeNextHeight(t, ts)
 	}
 
-	// Pick a validator that is NOT the height-4 proposer so it exercises the
-	// hardest race: 3 other validators can form a quorum and commit height 4
-	// before offender's live-signed precommits arrive (landing in CometBFT LastCommit).
+	// Select the height-4 scheduled proposer as the Byzantine offender so its
+	// live consensus engine ALWAYS signs the height-4 precommit via #38 SignStateStore,
+	// while a live Byzantine twin holding a backup copy of its height-3 WAL signs a
+	// conflicting nil precommit via #38 SignStateStore (Tendermint Algorithm 1
+	// timeoutPropose -> timeoutPrevote) and delivers it after height 4 commits
+	// (exercising both real live-engine signing and the CometBFT LastCommit path).
 	cl.nodes[0].chainMu.RLock()
 	curVS := cl.nodes[0].Chain.Validators()
 	tipHash := cl.nodes[0].Chain.TipHash()
@@ -60,33 +64,90 @@ func TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks(t *testing.T) {
 	var offender *ncrypto.KeyPair
 	var offenderNode *PeerNode
 	for i, kp := range cl.kps {
-		if kp.Address != prop4.Address {
+		if kp.Address == prop4.Address {
 			offender = kp
 			offenderNode = cl.nodes[i]
 			break
 		}
 	}
 	if offender == nil {
-		t.Fatal("failed to select non-proposer offender")
+		t.Fatal("failed to select height-4 proposer offender")
 	}
 
-	// Round-11 P0 #2: arm Byzantine fault injection on the offender's LIVE BFT
-	// consensus engine so the engine itself signs and broadcasts two conflicting
-	// precommits during height 4 execution (never manual SignBFTVote injection).
+	// Round-13 P0 #1: simulate a real Byzantine twin validator (zero production
+	// fault hooks in castVoteLocked, zero bypass of #38 SignStateStore!):
+	// Snapshot offender's height-3 chain + persisted height-3 priv_validator_state.json
+	// WAL into a second live PeerNode running the SAME offender validator key.
+	offenderNode.chainMu.RLock()
+	twinChain := offenderNode.Chain.CloneForProposal()
+	offenderNode.chainMu.RUnlock()
 	offenderNode.bftMu.Lock()
-	offenderNode.bft.equivocateOnceAtHeight = 4
+	origWALPath := offenderNode.bft.signState.path
 	offenderNode.bftMu.Unlock()
+	walBytes, err := os.ReadFile(origWALPath)
+	if err != nil {
+		t.Fatalf("read offender height-3 WAL: %v", err)
+	}
+	twinWALPath := filepath.Join(t.TempDir(), "priv_validator_state.json")
+	if err := os.WriteFile(twinWALPath, walBytes, 0o600); err != nil {
+		t.Fatalf("write twin height-3 WAL: %v", err)
+	}
+	twinNode := NewPeerNode("r10-p0-2-offender-twin", twinChain)
+	twinNode.SetValidatorKey(offender)
+	if err := twinNode.SetSignStatePath(twinWALPath); err != nil {
+		t.Fatalf("twin SetSignStatePath: %v", err)
+	}
+	twinNode.NowFunc = offenderNode.NowFunc
+	twinNode.PBTSPrecision = DefaultPBTSPrecision
+	twinNode.PBTSMsgDelay = DefaultPBTSMsgDelay
+	twinNode.DisableAutoTimers = true
+	if err := twinNode.Start("127.0.0.1:0"); err != nil {
+		t.Fatalf("twin Start: %v", err)
+	}
+	t.Cleanup(func() { _ = twinNode.Close() })
 
-	// Commit height 4 over real TCP BFT while offender's live engine equivocates.
+	// Drive twinNode's live Tendermint Algorithm 1 engine BEFORE connecting so it
+	// signs a conflicting nil precommit at (h=4, r=0) via its own #38 SignStateStore.
+	twinNode.EnsureBFTHeight(4)
+	twinNode.OnTimeoutPropose(4, 0)
+	twinNode.OnTimeoutPrevote(4, 0)
+	twinNode.bftMu.Lock()
+	twinVote, twinSigned := twinNode.bft.precommits[hrKey{Height: 4, Round: 0}][offender.Address]
+	twinNode.bftMu.Unlock()
+	if !twinSigned {
+		t.Fatal("expected offender twin live BFT engine to sign nil precommit via SignStateStore at height 4")
+	}
+
+	// Commit height 4 over real TCP BFT (offenderNode's live engine signs the
+	// non-nil precommit via #38 SignStateStore; all 4 nodes advance to height 4
+	// and archive height 4 votes into LastCommit).
 	ts += 10
 	_ = cl.proposeNextHeight(t, ts)
 
-	offenderNode.bftMu.Lock()
-	injected := offenderNode.bft.equivocationInjected
-	offenderNode.bftMu.Unlock()
-	if !injected {
-		t.Fatal("expected offender live BFT engine to inject double-sign during height 4")
+	// Connect twinNode to an honest peer (which is now at consensus height 5)
+	// and gossip its live-signed conflicting nil precommit over TCP into LastCommit.
+	var honestTarget *PeerNode
+	for _, n := range cl.nodes {
+		if n != offenderNode {
+			honestTarget = n
+			break
+		}
 	}
+	if err := twinNode.Connect(honestTarget.Addr()); err != nil {
+		t.Fatalf("twin Connect honest: %v", err)
+	}
+	waitExamCond(t, 3*time.Second, func() bool {
+		for _, pc := range twinNode.connectedPeers(nil) {
+			pc.voteMu.Lock()
+			h := pc.prsHeight
+			pc.voteMu.Unlock()
+			if h == 5 {
+				return true
+			}
+		}
+		return false
+	}, "twin connected to honest peer at consensus height 5")
+	twinNode.broadcastLastCommitVote(MsgPrecommit, twinVote, nil)
 
 	// Wait until at least one honest validator detects the equivocation via the
 	// live vote path and admits verified EquivocationEvidence into its pool.
@@ -452,5 +513,208 @@ func TestR10_P0_2_LatePrecommitMergesIntoLastCommitAndDetectsEquivocation(t *tes
 	}
 	if ch.EvidencePoolCount() != 1 {
 		t.Fatalf("PendingEvidenceCount = %d, want 1", ch.EvidencePoolCount())
+	}
+}
+
+// TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes verifies Round-13
+// P0 #1: when conflicting votes for the just-committed height H are delivered to
+// two different honest peers (each peer initially seeing only ONE of the two
+// votes in its LastCommit), LastCommit gossip over TCP converges them so BOTH
+// peers detect the equivocation and admit verified EquivocationEvidence.
+func TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes(t *testing.T) {
+	const t0 int64 = 1796940000
+	sched := ledger.DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]ledger.Validator, 4)
+	bals := make(map[ncrypto.Address]uint64, 4)
+	for i := 0; i < 4; i++ {
+		kps[i] = p2pSecKey(t, fmt.Sprintf("r13-lcgossip-v%d", i))
+		vals[i] = ledger.Validator{Address: kps[i].Address, PubKey: kps[i].PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE}
+		bals[kps[i].Address] = 500 * protocol.NoetsPerNOE
+	}
+	vs, err := ledger.NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chA, err := ledger.NewChainWithCommittee(sched, policy, kps[0], bals, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chB, err := ledger.NewChainWithCommittee(sched, policy, kps[0], bals, testfixtures.NewGenesisUniformBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nA := NewPeerNode("r13-lc-A", chA)
+	nB := NewPeerNode("r13-lc-B", chB)
+	nA.DisableAutoTimers = true
+	nB.DisableAutoTimers = true
+	if err := nA.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = nA.Close() })
+	if err := nB.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = nB.Close() })
+	if err := nA.Connect(nB.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	waitExamCond(t, 3*time.Second, func() bool {
+		return nA.PeerCount() == 1 && nB.PeerCount() == 1
+	}, "nA and nB connected")
+
+	prop, err := vs.ProposerForRound(1, 0, chA.TipHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var propKP *ncrypto.KeyPair
+	for _, kp := range kps {
+		if kp.Address == prop.Address {
+			propKP = kp
+			break
+		}
+	}
+	blk1, err := chA.BuildCandidateBlockForRoundWithExam(propKP, 0, t0+10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk1Hash := blk1.Hash()
+	genHash := chA.GenesisHash()
+
+	// Commit height 1 on BOTH honest nodes with 3/4 votes (v0, v1, v2), leaving v3 absent.
+	votes := make([]ledger.CommitVote, 0, 3)
+	for i := 0; i < 3; i++ {
+		cv, err := ledger.SignBFTVote(kps[i], genHash, 1, 0, ledger.VoteTypeCommit, blk1Hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		votes = append(votes, cv)
+	}
+	qc := &ledger.QuorumCertificate{Height: 1, Round: 0, BlockHash: blk1Hash, Votes: votes}
+	if _, err := nA.commitWithQC(blk1, qc); err != nil {
+		t.Fatalf("nA commitWithQC: %v", err)
+	}
+	if _, err := nB.commitWithQC(blk1, qc); err != nil {
+		t.Fatalf("nB commitWithQC: %v", err)
+	}
+	// Ensure both peers exchanged PeerRoundState for height 2 so LastCommit gossip targets them.
+	nA.EnsureBFTHeight(2)
+	nB.EnsureBFTHeight(2)
+	waitExamCond(t, 3*time.Second, func() bool {
+		pcsA := nA.connectedPeers(nil)
+		pcsB := nB.connectedPeers(nil)
+		if len(pcsA) != 1 || len(pcsB) != 1 {
+			return false
+		}
+		pcsA[0].voteMu.Lock()
+		hA := pcsA[0].prsHeight
+		pcsA[0].voteMu.Unlock()
+		pcsB[0].voteMu.Lock()
+		hB := pcsB[0].prsHeight
+		pcsB[0].voteMu.Unlock()
+		return hA == 2 && hB == 2
+	}, "both peers learned PeerRoundState height=2")
+
+	// Sign v3's two conflicting precommits through two separate #38 SignStateStore WALs.
+	wal1, err := InitSignStateStore(filepath.Join(t.TempDir(), "v3_a.json"), genHash, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wal2, err := InitSignStateStore(filepath.Join(t.TempDir(), "v3_b.json"), genHash, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cvA, err := wal1.SignAndPersistVote(kps[3], genHash, 1, 0, ledger.VoteTypeCommit, blk1Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	altHash := ncrypto.DomainHash("r13-split-lastcommit", blk1Hash[:])
+	cvB, err := wal2.SignAndPersistVote(kps[3], genHash, 1, 0, ledger.VoteTypeCommit, altHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Deliver vote A ONLY to nA, and conflicting vote B ONLY to nB.
+	nA.processBFTVote(nil, MsgPrecommit, BFTVoteMsg{Height: 1, Round: 0, VoteType: ledger.VoteTypeCommit, BlockHash: blk1Hash, Vote: cvA})
+	nB.processBFTVote(nil, MsgPrecommit, BFTVoteMsg{Height: 1, Round: 0, VoteType: ledger.VoteTypeCommit, BlockHash: altHash, Vote: cvB})
+
+	// LastCommit gossip over TCP must deliver the conflicting vote to both peers!
+	waitExamCond(t, 3*time.Second, func() bool {
+		return nA.DetectedEquivocations() >= 1 && nB.DetectedEquivocations() >= 1
+	}, "both honest peers converged on split conflicting votes via LastCommit gossip")
+
+	nA.chainMu.RLock()
+	evA := nA.Chain.EvidencePoolCount()
+	nA.chainMu.RUnlock()
+	nB.chainMu.RLock()
+	evB := nB.Chain.EvidencePoolCount()
+	nB.chainMu.RUnlock()
+	if evA != 1 || evB != 1 {
+		t.Fatalf("expected EvidencePoolCount==1 on both peers via LastCommit gossip, got nA=%d nB=%d", evA, evB)
+	}
+}
+
+// TestR13_P0_1_UnifiedFatalSentinelAndProduceAndBroadcast verifies Round-13 P0 #1:
+//   - ErrFatalConsensusCommit, ErrFatalWALPersist, ErrSignStateCorrupt, and any
+//     error passed to SignStateStore.LockOutFatal all match errors.Is(..., ErrFatalConsensusStop).
+//   - ProduceAndBroadcast obeys the halted gate and OnPersistBlockLocked save-before-advance.
+func TestR13_P0_1_UnifiedFatalSentinelAndProduceAndBroadcast(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"ErrFatalConsensusCommit", ErrFatalConsensusCommit},
+		{"ErrFatalWALPersist", ErrFatalWALPersist},
+		{"ErrSignStateCorrupt", ErrSignStateCorrupt},
+		{"WrappedCommit", fmt.Errorf("%w: detail", ErrFatalConsensusCommit)},
+	} {
+		if !errors.Is(tc.err, ErrFatalConsensusStop) {
+			t.Fatalf("%s must match errors.Is(..., ErrFatalConsensusStop)", tc.name)
+		}
+	}
+	if errors.Is(ErrFatalWALPersist, ErrSignStateCorrupt) {
+		t.Fatal("distinct sub-sentinels must not falsely match each other")
+	}
+
+	sched := ledger.DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+	kp := p2pSecKey(t, "r13-p0-1-prod-prop")
+	ch, err := ledger.NewChain(sched, policy, kp, map[ncrypto.Address]uint64{
+		kp.Address: 500 * protocol.NoetsPerNOE,
+	}, testfixtures.NewGenesisUniformBrain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pn := NewPeerNode("r13-prod", ch)
+	t.Cleanup(func() { _ = pn.Close() })
+
+	// Inject persist failure on ProduceAndBroadcast: tip MUST NOT advance past 0,
+	// FatalError MUST match ErrFatalConsensusStop, and node MUST halt.
+	diskErr := errors.New("simulated EIO on ProduceAndBroadcast")
+	pn.OnPersistBlockLocked = func(blk *ledger.Block) error {
+		return diskErr
+	}
+	if _, err := pn.ProduceAndBroadcast(kp, 1796950010); !errors.Is(err, ErrFatalConsensusStop) {
+		t.Fatalf("ProduceAndBroadcast persist error = %v, want ErrFatalConsensusStop", err)
+	}
+	if ch.Height() != 0 {
+		t.Fatalf("ProduceAndBroadcast advanced in-memory height to %d despite persist failure", ch.Height())
+	}
+	if !pn.IsBFTHalted() || !errors.Is(pn.FatalError(), ErrFatalConsensusStop) {
+		t.Fatalf("expected halted + ErrFatalConsensusStop, got halted=%v ferr=%v", pn.IsBFTHalted(), pn.FatalError())
+	}
+	// Subsequent ProduceAndBroadcast while halted MUST refuse without calling persist hook.
+	called := false
+	pn.OnPersistBlockLocked = func(blk *ledger.Block) error {
+		called = true
+		return nil
+	}
+	if _, err := pn.ProduceAndBroadcast(kp, 1796950020); !errors.Is(err, ErrFatalConsensusStop) {
+		t.Fatalf("halted ProduceAndBroadcast = %v, want ErrFatalConsensusStop", err)
+	}
+	if called {
+		t.Fatal("halted ProduceAndBroadcast must not invoke persist hook or produce block")
 	}
 }
