@@ -1343,6 +1343,21 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 	if p.bft.maxRoundSeen > curR {
 		collectRound(p.bft.maxRoundSeen)
 	}
+	var lastCommitToGossip []BFTVoteMsg
+	if curH > 0 && p.bft.lastCommitHeight == curH && p.bft.lastCommitValSet != nil {
+		for r := uint32(0); r <= p.bft.lastCommitRound; r++ {
+			hr := hrKey{Height: curH, Round: r}
+			m := p.bft.lastCommitPrecommits[hr]
+			if len(m) == 0 {
+				continue
+			}
+			for _, v := range p.bft.lastCommitValSet.Validators {
+				if vm, ok := m[v.Address]; ok {
+					lastCommitToGossip = append(lastCommitToGossip, vm)
+				}
+			}
+		}
+	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
 
@@ -1351,6 +1366,9 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 	}
 	p.flushOutboundBFT(toGossip)
 	p.flushOutboundBFT(outbound)
+	for _, vm := range lastCommitToGossip {
+		p.broadcastLastCommitVote(MsgPrecommit, vm, nil)
+	}
 	if commitBlk != nil && commitQC != nil {
 		_, _ = p.commitWithQC(commitBlk, commitQC)
 	} else {

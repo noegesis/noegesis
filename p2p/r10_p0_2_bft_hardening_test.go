@@ -558,12 +558,6 @@ func TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = nB.Close() })
-	if err := nA.Connect(nB.Addr()); err != nil {
-		t.Fatal(err)
-	}
-	waitExamCond(t, 3*time.Second, func() bool {
-		return nA.PeerCount() == 1 && nB.PeerCount() == 1
-	}, "nA and nB connected")
 
 	prop, err := vs.ProposerForRound(1, 0, chA.TipHash())
 	if err != nil {
@@ -599,23 +593,6 @@ func TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes(t *testing.T) {
 	if _, err := nB.commitWithQC(blk1, qc); err != nil {
 		t.Fatalf("nB commitWithQC: %v", err)
 	}
-	// Ensure both peers exchanged PeerRoundState for height 2 so LastCommit gossip targets them.
-	nA.EnsureBFTHeight(2)
-	nB.EnsureBFTHeight(2)
-	waitExamCond(t, 3*time.Second, func() bool {
-		pcsA := nA.connectedPeers(nil)
-		pcsB := nB.connectedPeers(nil)
-		if len(pcsA) != 1 || len(pcsB) != 1 {
-			return false
-		}
-		pcsA[0].voteMu.Lock()
-		hA := pcsA[0].prsHeight
-		pcsA[0].voteMu.Unlock()
-		pcsB[0].voteMu.Lock()
-		hB := pcsB[0].prsHeight
-		pcsB[0].voteMu.Unlock()
-		return hA == 2 && hB == 2
-	}, "both peers learned PeerRoundState height=2")
 
 	// Sign v3's two conflicting precommits through two separate #38 SignStateStore WALs.
 	wal1, err := InitSignStateStore(filepath.Join(t.TempDir(), "v3_a.json"), genHash, 0)
@@ -636,9 +613,37 @@ func TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Deliver vote A ONLY to nA, and conflicting vote B ONLY to nB.
+	// Deliver vote A ONLY to nA and conflicting vote B ONLY to nB while partitioned
+	// (eliminates any scheduling race where nA's vote reaches nB before nB sees cvB).
 	nA.processBFTVote(nil, MsgPrecommit, BFTVoteMsg{Height: 1, Round: 0, VoteType: ledger.VoteTypeCommit, BlockHash: blk1Hash, Vote: cvA})
 	nB.processBFTVote(nil, MsgPrecommit, BFTVoteMsg{Height: 1, Round: 0, VoteType: ledger.VoteTypeCommit, BlockHash: altHash, Vote: cvB})
+
+	// Heal the partition and wait for PeerRoundState(height=2) exchange, then run
+	// periodic LastCommit vote gossip so both peers converge over TCP.
+	if err := nA.Connect(nB.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	waitExamCond(t, 3*time.Second, func() bool {
+		return nA.PeerCount() == 1 && nB.PeerCount() == 1
+	}, "nA and nB connected")
+	nA.EnsureBFTHeight(2)
+	nB.EnsureBFTHeight(2)
+	waitExamCond(t, 3*time.Second, func() bool {
+		pcsA := nA.connectedPeers(nil)
+		pcsB := nB.connectedPeers(nil)
+		if len(pcsA) != 1 || len(pcsB) != 1 {
+			return false
+		}
+		pcsA[0].voteMu.Lock()
+		hA := pcsA[0].prsHeight
+		pcsA[0].voteMu.Unlock()
+		pcsB[0].voteMu.Lock()
+		hB := pcsB[0].prsHeight
+		pcsB[0].voteMu.Unlock()
+		return hA == 2 && hB == 2
+	}, "both peers learned PeerRoundState height=2")
+	nA.GossipCurrentBFTVotes()
+	nB.GossipCurrentBFTVotes()
 
 	// LastCommit gossip over TCP must deliver the conflicting vote to both peers!
 	waitExamCond(t, 3*time.Second, func() bool {
