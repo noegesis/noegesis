@@ -757,7 +757,7 @@ func TestR10_P2_8_SubmitTxWorkBoundsRBFQueuedAndRejection(t *testing.T) {
 			maxTotal = tw
 		}
 
-		// 3c. Duplicate-ID resubmit fast-path -> nil (0 sig verifies, 1 TxID, 1 DomainHash, 0 eviction touched; mutI red).
+		// 3c. Duplicate-ID resubmit fast-path -> nil (0 sig verifies, 1 TxID, 2 DomainHash, 0 eviction touched; mutI red).
 		vb, ib, db = ncrypto.VerifyCallCount(), txIDComputeCount(), ncrypto.DomainHashCallCount()
 		if err := chain.SubmitTx(hiTx); err != nil {
 			t.Fatalf("DupResubmit(N=%d) unexpected error: %v", poolCap, err)

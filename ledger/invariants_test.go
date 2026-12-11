@@ -34,7 +34,7 @@ var consensusStdlibAllowlist = map[string]bool{
 	"crypto/sha256":   true,
 	"encoding/binary": true,
 	"encoding/hex":    true,
-	"encoding/json":   true, // json.Unmarshal/Marshal into concrete typed structs ONLY; NewDecoder & any/interface{} forbidden
+	"encoding/json":   true, // json.Unmarshal/Marshal on concrete typed structs ONLY; NewDecoder/NewEncoder & any/interface{} forbidden
 	"errors":          true,
 	"fmt":             true, // Sprintf/Errorf only; Print*/Fprint* forbidden
 	"math/big":        true, // Int only; Float/NewFloat/ParseFloat forbidden
@@ -719,6 +719,11 @@ func typeFmtWhitelistViolation(t types.Type, seen map[types.Type]bool) (string, 
 		}
 		return fmt.Sprintf("forbidden fmt formatting of non-byte array type %q (only [N]byte allowed)", ty.String()), true
 	case *types.Named:
+		if obj := ty.Obj(); obj != nil && obj.Pkg() != nil {
+			if p := obj.Pkg().Path(); p == "sync" || p == "sync/atomic" {
+				return fmt.Sprintf("forbidden fmt formatting of %s type %q (prints scheduling-dependent lock/atomic state, Round-12 P2 #6)", p, ty.String()), true
+			}
+		}
 		return typeFmtWhitelistViolation(ty.Underlying(), seen)
 	case *types.Struct:
 		// Recursively allow composite structs ONLY if EVERY field (exported or
@@ -804,6 +809,32 @@ func isJSONDecodeOrUnmarshalObj(obj types.Object) bool {
 	return obj.Name() == "Unmarshal" || obj.Name() == "Decode" || obj.Name() == "NewDecoder"
 }
 
+func isJSONMarshalObj(obj types.Object) bool {
+	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "encoding/json" {
+		return false
+	}
+	return obj.Name() == "Marshal" || obj.Name() == "MarshalIndent"
+}
+
+func isStringOrErrorMethod(fn *ast.FuncDecl, info *types.Info) bool {
+	if fn == nil || fn.Recv == nil || fn.Name == nil {
+		return false
+	}
+	if fn.Name.Name != "String" && fn.Name.Name != "Error" {
+		return false
+	}
+	obj, ok := info.Defs[fn.Name].(*types.Func)
+	if !ok || obj == nil {
+		return false
+	}
+	sig, ok := obj.Type().(*types.Signature)
+	if !ok || sig == nil || sig.Params().Len() != 0 || sig.Results().Len() != 1 {
+		return false
+	}
+	resBasic, ok := sig.Results().At(0).Type().(*types.Basic)
+	return ok && resBasic.Kind() == types.String
+}
+
 // inspectTypedASTNodes inspects an AST subtree (whole file or individual helper FuncDecl)
 // enforcing Consensus Invariants #1-#4 and Architect P0 #6 rules.
 func inspectTypedASTNodes(
@@ -835,19 +866,20 @@ func inspectTypedASTNodes(
 		return ex.chanAllowFuncs[curFuncKey]
 	}
 
-	var walkNode func(n ast.Node, curFuncKey string)
-	walkNode = func(n ast.Node, curFuncKey string) {
+	var walkNode func(n ast.Node, curFuncKey string, inStringOrError bool)
+	walkNode = func(n ast.Node, curFuncKey string, inStringOrError bool) {
 		if n == nil {
 			return
 		}
 		switch node := n.(type) {
 		case *ast.FuncDecl:
 			nextKey := formatFuncKey(pkgName, node)
+			nextInStrErr := isStringOrErrorMethod(node, info)
 			if node.Type != nil {
-				walkNode(node.Type, nextKey)
+				walkNode(node.Type, nextKey, nextInStrErr)
 			}
 			if node.Body != nil {
-				walkNode(node.Body, nextKey)
+				walkNode(node.Body, nextKey, nextInStrErr)
 			}
 			return
 
@@ -984,9 +1016,9 @@ func inspectTypedASTNodes(
 							addViolation(node.Pos(), fmt.Sprintf("forbidden sync.%s in %q (Round-5 #8: only sync.Mutex/RWMutex/Once allowed)", name, curFuncKey))
 						}
 					case "encoding/json":
-						// P0 #6: Forbid json.NewDecoder (prevents interface-wrapped Decode(any) bypasses).
-						if name == "NewDecoder" || name == "Decoder" {
-							addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s (P0 #6: use json.Unmarshal directly into concrete typed struct)", name))
+						// P0 #6 / Round-12 P2 #6: Forbid json.NewDecoder / NewEncoder (prevents interface-wrapped Decode/Encode(any) bypasses).
+						if name == "NewDecoder" || name == "Decoder" || name == "NewEncoder" || name == "Encoder" {
+							addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s (P0 #6: use json.Unmarshal/Marshal directly with concrete typed struct)", name))
 						}
 					case "strconv":
 						if name == "ParseFloat" || name == "FormatFloat" || name == "AppendFloat" {
@@ -1037,6 +1069,23 @@ func inspectTypedASTNodes(
 				}
 			}
 			obj := resolveCalledObject(node, info)
+			if b, isBuiltin := obj.(*types.Builtin); isBuiltin && b.Name() == "panic" {
+				// Round-12 P2 #6: fmt's catchPanic formats panic values from String()/Error()
+				// (and any helper they call) using %v, which leaks pointer addresses /
+				// scheduling state for non-whitelisted types. Require every panic() argument
+				// in consensus packages to satisfy strict typeFmtWhitelistViolation
+				// (primitives/[]byte/[N]byte/primitive-only structs; no pointers/interfaces/sync.*).
+				if len(node.Args) >= 1 {
+					argType := info.TypeOf(node.Args[0])
+					if reason, bad := typeFmtWhitelistViolation(argType, map[types.Type]bool{}); bad {
+						if inStringOrError {
+							addViolation(node.Args[0].Pos(), fmt.Sprintf("panic inside String/Error method %q: %s (Round-12 P2 #6)", curFuncKey, reason))
+						} else {
+							addViolation(node.Args[0].Pos(), fmt.Sprintf("panic: %s (Round-12 P2 #6)", reason))
+						}
+					}
+				}
+			}
 			if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "fmt" {
 				// Round-8 P1 #8 / Round-9 P1 #5: Forbid non-constant format strings,
 				// %p / %#v verbs, and pointer/chan/func/interface (any, []any, args...) values.
@@ -1097,6 +1146,13 @@ func inspectTypedASTNodes(
 						addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s into empty interface type %v (silently decodes numbers as float64)", obj.Name(), argType))
 					}
 				}
+			} else if isJSONMarshalObj(obj) {
+				if len(node.Args) >= 1 {
+					argType := info.TypeOf(node.Args[0])
+					if containsEmptyInterface(argType, map[types.Type]bool{}) {
+						addViolation(node.Pos(), fmt.Sprintf("forbidden encoding/json.%s on empty interface type %v (Round-12 P2 #6: use concrete typed struct)", obj.Name(), argType))
+					}
+				}
 			} else if fileHasJSONImport && obj != nil {
 				// P0 #6: Catch interface-dispatched JSON decoding into `any`
 				// (e.g. `type dec interface { Decode(any) error }; d.Decode(&v)`).
@@ -1141,11 +1197,11 @@ func inspectTypedASTNodes(
 			if child == n || child == nil {
 				return true
 			}
-			walkNode(child, curFuncKey)
+			walkNode(child, curFuncKey, inStringOrError)
 			return false
 		})
 	}
-	walkNode(root, "")
+	walkNode(root, "", false)
 }
 
 // inspectTypedFile enforces Consensus Invariants #1-#4 and P0 #6 over a full Go file.

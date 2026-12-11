@@ -86,7 +86,7 @@ func (a Address) Short() string {
 func (a Address) String() string {
 	s, err := EncodeBech32m(AddressHRP, a[:])
 	if err != nil {
-		panic(err)
+		panic(err.Error())
 	}
 	return s
 }
