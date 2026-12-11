@@ -1,0 +1,90 @@
+name: Deploy Site & Edge Worker (noegesis.com)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'worker/**'
+      - 'scripts/ci/smoke_site.sh'
+      - '.github/workflows/deploy-site.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'worker/**'
+      - 'scripts/ci/smoke_site.sh'
+      - '.github/workflows/deploy-site.yml'
+  schedule:
+    # Nightly RFC 9116 security.txt 60-day renewal check (never blocks unrelated Go PRs).
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Verify Worker, Static Assets & RFC 9116 Expiry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Run Worker, Well-Known & RFC 9116 60-Day Expiry Tests
+        env:
+          ENFORCE_SECURITY_TXT_EXPIRY: '1'
+        run: node --test worker/synapse_test.mjs
+
+  deploy:
+    name: Deploy to Cloudflare Workers (production, main only)
+    needs: test
+    # Production deployments are strictly restricted to refs/heads/main (never PRs, forks, or nightly schedule).
+    if: github.event_name != 'schedule' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://noegesis.com
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'worker/package-lock.json'
+
+      - name: Validate Cloudflare Credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "FAIL: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be configured in the GitHub 'production' environment." >&2
+            exit 1
+          fi
+
+      - name: Install Pinned Wrangler via Lockfile (npm ci integrity verification)
+        run: npm ci --prefix worker --ignore-scripts
+
+      - name: Deploy noegesis-site Worker & Static Assets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: ./worker/node_modules/.bin/wrangler deploy --config worker/wrangler.toml
+
+      - name: Post-Deploy Live Smoke Test (fail-closed)
+        run: bash scripts/ci/smoke_site.sh https://noegesis.com
