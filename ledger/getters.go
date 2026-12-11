@@ -49,7 +49,7 @@ func (c *Chain) MempoolCount() int {
 	}
 	return c.mp.pendingCount + c.mp.queuedCount
 }
-func (c *Chain) BlockCount() int                       { return len(c.blocks) }
+func (c *Chain) BlockCount() int                       { return c.blocks.Len() }
 func (c *Chain) CheckConservation() error              { return c.ledger.CheckConservation() }
 func (c *Chain) CheckConservationFull() error          { return c.ledger.CheckConservationFull() }
 func (c *Chain) CirculatingSupply() uint64             { return c.ledger.CirculatingSupply() }
@@ -70,27 +70,29 @@ func (c *Chain) FreeSlotBanUntil(addr ncrypto.Address) uint64 {
 
 // GenesisHash returns Block #0's canonical hash (or zero hash if uninitialized).
 func (c *Chain) GenesisHash() ncrypto.Hash {
-	if len(c.blocks) == 0 {
+	g, ok := c.blocks.Genesis()
+	if !ok || g == nil {
 		return ncrypto.Hash{}
 	}
-	return c.blocks[0].Hash()
+	return g.Hash()
 }
 
 // TipHash returns the current tip block's canonical hash without cloning the block body.
 func (c *Chain) TipHash() ncrypto.Hash {
-	if len(c.blocks) == 0 {
+	tip, ok := c.blocks.Last()
+	if !ok || tip == nil {
 		return ncrypto.Hash{}
 	}
-	return c.blocks[len(c.blocks)-1].Hash()
+	return tip.Hash()
 }
 
 // BlockAt returns a deep copy of the finalized block at height (if 0 <= height < len(blocks)).
 // O(1) in total chain length; does not copy unrelated blocks.
 func (c *Chain) BlockAt(height uint64) (*Block, bool) {
-	if height >= uint64(len(c.blocks)) {
+	if height >= uint64(c.blocks.Len()) {
 		return nil, false
 	}
-	return c.blocks[height].Clone(), true
+	return c.blocks.At(int(height)).Clone(), true
 }
 
 // DefaultMaxBlockRange is the hard upper bound enforced inside the library on
@@ -136,10 +138,10 @@ type BlockSummary struct {
 // BlockSummaryAt returns value-only header & count metadata for height h in O(1)
 // with zero transaction cloning (Round-9 P0 #2).
 func (c *Chain) BlockSummaryAt(h uint64) (BlockSummary, bool) {
-	if h >= uint64(len(c.blocks)) {
+	if h >= uint64(c.blocks.Len()) {
 		return BlockSummary{}, false
 	}
-	b := c.blocks[h]
+	b := c.blocks.At(int(h))
 	if b == nil {
 		return BlockSummary{}, false
 	}
@@ -159,7 +161,7 @@ func (c *Chain) BlockSummaryAt(h uint64) (BlockSummary, bool) {
 // clamped both to the chain tip and strictly to at most DefaultMaxBlockRange entries.
 // The upper bound is enforced by the library; callers cannot supply a larger limit.
 func (c *Chain) BlockRange(from, to uint64) []*Block {
-	n := uint64(len(c.blocks))
+	n := uint64(c.blocks.Len())
 	if n == 0 || from > to || from >= n {
 		return nil
 	}
@@ -171,7 +173,7 @@ func (c *Chain) BlockRange(from, to uint64) []*Block {
 	}
 	out := make([]*Block, 0, to-from+1)
 	for h := from; h <= to; h++ {
-		out = append(out, c.blocks[h].Clone())
+		out = append(out, c.blocks.At(int(h)).Clone())
 	}
 	return out
 }
@@ -192,15 +194,11 @@ func (c *Chain) effectiveTxLookupLimit() uint64 {
 // TxLocation looks up a finalized transaction by ID in O(1) time using the
 // commit-maintained txID -> height index (bounded by TxLookupLimit).
 func (c *Chain) TxLocation(id ncrypto.Hash) (TxLocation, bool) {
-	if c.txIndex == nil {
-		return TxLocation{}, false
-	}
-	loc, ok := c.txIndex[id]
-	return loc, ok
+	return c.txIndex.Get(id)
 }
 
 func (c *Chain) indexBlockTxs(blk *Block) {
-	if blk == nil {
+	if blk == nil || c.txIndex == nil {
 		return
 	}
 	if len(blk.Txs) > 0 {
@@ -212,7 +210,7 @@ func (c *Chain) indexBlockTxs(blk *Block) {
 			}
 			id := tx.ID()
 			ids = append(ids, id)
-			c.txIndex[id] = TxLocation{
+			c.txIndex.Set(id, TxLocation{
 				Height:    blk.Header.Height,
 				TxIndex:   txIdx,
 				BlockHash: blkHash,
@@ -220,7 +218,7 @@ func (c *Chain) indexBlockTxs(blk *Block) {
 				Type:      tx.Type,
 				Sender:    tx.Sender,
 				Nonce:     tx.Nonce,
-			}
+			})
 		}
 		if len(ids) > 0 {
 			c.txIndexQueue = append(c.txIndexQueue, txIndexHeightSegment{
@@ -235,7 +233,7 @@ func (c *Chain) indexBlockTxs(blk *Block) {
 		evicted := 0
 		for evicted < len(c.txIndexQueue) && c.txIndexQueue[evicted].height <= cutoff {
 			for _, id := range c.txIndexQueue[evicted].ids {
-				delete(c.txIndex, id)
+				c.txIndex.Delete(id)
 			}
 			evicted++
 		}
@@ -361,7 +359,7 @@ func (c *Chain) EpochSummaryAt(idx int) (*protocol.EpochSummary, bool) {
 // Intended for tests only; production code MUST use BlockAt or BlockRange so read latency
 // and lock-hold duration remain independent of total chain length (Round-6 P0 #1).
 func (c *Chain) BlocksSnapshot() []*Block {
-	out := make([]*Block, len(c.blocks))
+	out := make([]*Block, c.blocks.Len())
 	c.forEachBlock(0, func(i int, blk *Block) bool {
 		out[i] = blk.Clone()
 		return true

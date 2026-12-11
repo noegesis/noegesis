@@ -8,6 +8,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/ledger/internal/counted"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
@@ -82,13 +83,13 @@ type Chain struct {
 	totalProposerFees      uint64                     // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	ledger                 *protocol.Ledger
 	nonces                 *ncrypto.Trie32[uint64]
-	blocks                 []*Block
-	txIndex                map[ncrypto.Hash]TxLocation  // O(1) txID -> height index bounded by txLookupLimit (nil on dry-run clones)
+	blocks                 *counted.BlockLog[*Block]
+	txIndex                *counted.HashMap[TxLocation] // O(1) txID -> height index bounded by txLookupLimit (nil on dry-run clones)
 	txIndexQueue           []txIndexHeightSegment       // FIFO height segments for O(1)-amortized txlookuplimit eviction
 	txLookupLimit          uint64                       // Block height window for txID index (0 = DefaultTxLookupLimit; TxLookupUnlimited = unbounded)
 	touchedByHeight        map[uint64][]ncrypto.Address // Non-consensus per-block touched accounts (bounded to maxTouchedHistory heights)
 	blockTouchedExtra      []ncrypto.Address            // Scratch per-block non-ledger touched addresses (nonces/stakes)
-	stateRootBuckets       [256][]byte                  // Non-consensus CoW serialized 56B account records partitioned by addr[0]
+	stateRootBuckets       counted.StateRootBuckets     // Non-consensus CoW serialized 56B account records partitioned by addr[0]
 	stateRootDirty         [4]uint64                    // Non-consensus 256-bit dirty bucket mask for nonces
 	stateRootCacheReady    bool                         // Non-consensus flag: stateRootBuckets initialized
 	mp                     *mempoolIndex                // Incremental O(1)/O(log S) pending+queued mempool index
@@ -186,7 +187,8 @@ func NewChainWithCommittee(
 		freeSlotBanUntilEpoch: make(map[ncrypto.Address]uint64),
 		ledger:                led,
 		nonces:                nil,
-		txIndex:               make(map[ncrypto.Hash]TxLocation),
+		blocks:                counted.NewBlockLog[*Block](16),
+		txIndex:               counted.NewTxIndexHashMap[TxLocation](0),
 		touchedByHeight:       make(map[uint64][]ncrypto.Address),
 		mp:                    newMempoolIndex(),
 		evPool:                newEvidencePool(),
@@ -215,23 +217,31 @@ func NewChainWithCommittee(
 	if err != nil {
 		return nil, err
 	}
-	c.blocks = []*Block{{
+	c.blocks.Append(&Block{
 		Header:         genesisHeader,
 		ProposerPubKey: genesisProposer.PublicKeyBytes(),
 		ProposerSig:    sig,
-	}}
+	})
 
 	return c, nil
 }
 
 // Height returns the latest sealed block height.
 func (c *Chain) Height() uint64 {
-	return c.blocks[len(c.blocks)-1].Header.Height
+	tip, ok := c.blocks.Last()
+	if !ok || tip == nil {
+		return 0
+	}
+	return tip.Header.Height
 }
 
 // Tip returns a deep copy of the latest sealed block (Consensus Invariant #5).
 func (c *Chain) Tip() *Block {
-	return c.blocks[len(c.blocks)-1].Clone()
+	tip, ok := c.blocks.Last()
+	if !ok || tip == nil {
+		return nil
+	}
+	return tip.Clone()
 }
 
 // NextNonce returns the expected next nonce for account addr.
@@ -327,7 +337,7 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 		_ = c.ledger.DrainDirtyBuckets()
 		c.stateRootDirty = [4]uint64{}
 		for b := 0; b < 256; b++ {
-			c.stateRootBuckets[b] = c.serializeStateRootBucket(byte(b))
+			c.stateRootBuckets.Set(byte(b), c.serializeStateRootBucket(byte(b)))
 		}
 		c.stateRootCacheReady = true
 	} else if c.ledger.HasDirtyBuckets() || (c.stateRootDirty[0]|c.stateRootDirty[1]|c.stateRootDirty[2]|c.stateRootDirty[3]) != 0 {
@@ -341,7 +351,7 @@ func (c *Chain) ComputeStateRoot() ncrypto.Hash {
 					bit++
 				}
 				b := w*64 + bit
-				c.stateRootBuckets[b] = c.serializeStateRootBucket(byte(b))
+				c.stateRootBuckets.Set(byte(b), c.serializeStateRootBucket(byte(b)))
 				mask &^= uint64(1) << bit
 			}
 		}
@@ -728,32 +738,32 @@ func (c *Chain) validatePhaseDuration(height uint64, blockTs int64, epoch uint64
 	hStart, hCommit, hExam, hReveal, hFinal := c.schedule.Bounds(epoch)
 	switch height {
 	case hCommit:
-		if c.schedule.MinCommitDurationSec > 0 && hCommit > hStart && int(hStart) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hStart].Header.TimestampUnix
+		if c.schedule.MinCommitDurationSec > 0 && hCommit > hStart && int(hStart) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hStart)).Header.TimestampUnix
 			if elapsed < c.schedule.MinCommitDurationSec {
 				return fmt.Errorf("%w: commit phase elapsed %ds < min %ds (H_start=%d -> H_commit=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinCommitDurationSec, hStart, hCommit)
 			}
 		}
 	case hExam:
-		if c.schedule.MinExamDurationSec > 0 && int(hCommit) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hCommit].Header.TimestampUnix
+		if c.schedule.MinExamDurationSec > 0 && int(hCommit) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hCommit)).Header.TimestampUnix
 			if elapsed < c.schedule.MinExamDurationSec {
 				return fmt.Errorf("%w: future-reality phase elapsed %ds < min %ds (H_commit=%d -> H_exam=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinExamDurationSec, hCommit, hExam)
 			}
 		}
 	case hReveal:
-		if c.schedule.MinRevealDurationSec > 0 && int(hExam) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hExam].Header.TimestampUnix
+		if c.schedule.MinRevealDurationSec > 0 && int(hExam) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hExam)).Header.TimestampUnix
 			if elapsed < c.schedule.MinRevealDurationSec {
 				return fmt.Errorf("%w: reveal phase elapsed %ds < min %ds (H_exam=%d -> H_reveal=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinRevealDurationSec, hExam, hReveal)
 			}
 		}
 	case hFinal:
-		if c.schedule.MinChallengeDurationSec > 0 && int(hReveal) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hReveal].Header.TimestampUnix
+		if c.schedule.MinChallengeDurationSec > 0 && int(hReveal) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hReveal)).Header.TimestampUnix
 			if elapsed < c.schedule.MinChallengeDurationSec {
 				return fmt.Errorf("%w: challenge phase elapsed %ds < min %ds (H_reveal=%d -> H_final=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinChallengeDurationSec, hReveal, hFinal)
@@ -777,9 +787,11 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	if proposer == nil {
 		return nil, ErrInvalidBlock
 	}
-	if c.validators == nil && len(c.blocks) > 0 && proposer.Address != c.blocks[0].Header.Proposer {
-		return nil, fmt.Errorf("%w: non-BFT block proposer %s != authorized genesis proposer %s",
-			ErrUnexpectedProposer, proposer.Address.Short(), c.blocks[0].Header.Proposer.Short())
+	if c.validators == nil {
+		if gen, ok := c.blocks.Genesis(); ok && proposer.Address != gen.Header.Proposer {
+			return nil, fmt.Errorf("%w: non-BFT block proposer %s != authorized genesis proposer %s",
+				ErrUnexpectedProposer, proposer.Address.Short(), gen.Header.Proposer.Short())
+		}
 	}
 	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, timestampUnix); err != nil {
 		return nil, fmt.Errorf("%w: parent=%d proposed=%d", err, c.Tip().Header.TimestampUnix, timestampUnix)
@@ -958,7 +970,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		ProposerSig:    sig,
 	}
 
-	c.blocks = append(c.blocks, blk)
+	c.blocks.Append(blk)
 	c.recordTouchedForHeight(nextHeight)
 
 	return blk, nil
@@ -1069,7 +1081,7 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		return nil, err
 	}
 
-	genesisHash := c.blocks[0].Hash()
+	genesisHash := c.GenesisHash()
 	votes := make([]CommitVote, 0, len(signers))
 	for _, s := range signers {
 		vote, err := SignCommitVote(s, genesisHash, blk.Header)
@@ -1122,15 +1134,15 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.slashedEquivocations = dry.slashedEquivocations
 	c.freeSlotBanUntilEpoch = dry.freeSlotBanUntilEpoch
 	c.totalProposerFees = dry.totalProposerFees
-	oldBlockCount := len(c.blocks)
+	oldBlockCount := c.blocks.Len()
 	c.ledger = dry.ledger
 	c.nonces = dry.nonces
-	c.stateRootBuckets = dry.stateRootBuckets
+	c.stateRootBuckets.CopyFrom(&dry.stateRootBuckets)
 	c.stateRootDirty = dry.stateRootDirty
 	c.stateRootCacheReady = dry.stateRootCacheReady
 	c.blocks = dry.blocks
 	if c.txIndex == nil {
-		c.txIndex = make(map[ncrypto.Hash]TxLocation)
+		c.txIndex = counted.NewTxIndexHashMap[TxLocation](0)
 	}
 	c.forEachBlock(oldBlockCount, func(_ int, blk *Block) bool {
 		c.indexBlockTxs(blk)
@@ -1184,6 +1196,8 @@ func (c *Chain) CloneForProposal() *Chain {
 	if clonedEpoch != nil && dryStore != nil {
 		clonedEpoch.AttachOverlayStore(dryStore)
 	}
+	var clonedBuckets counted.StateRootBuckets
+	clonedBuckets.CopyFrom(&c.stateRootBuckets)
 	return &Chain{
 		schedule:               c.schedule,
 		policy:                 c.policy,
@@ -1201,10 +1215,10 @@ func (c *Chain) CloneForProposal() *Chain {
 		totalProposerFees:      c.totalProposerFees,
 		ledger:                 clonedLed,
 		nonces:                 c.nonces,
-		stateRootBuckets:       c.stateRootBuckets,
+		stateRootBuckets:       clonedBuckets,
 		stateRootDirty:         c.stateRootDirty,
 		stateRootCacheReady:    c.stateRootCacheReady,
-		blocks:                 append([]*Block(nil), c.blocks...),
+		blocks:                 c.blocks.Clone(),
 		touchedByHeight:        make(map[uint64][]ncrypto.Address),
 		mp:                     c.mp.clone(),
 		evPool:                 c.evPool.clone(),
@@ -1355,16 +1369,17 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 		}
 		if requireQC {
-			if err := VerifyQuorumCertificate(c.validators, c.blocks[0].Hash(), blk.Header, blk.QC); err != nil {
+			if err := VerifyQuorumCertificate(c.validators, c.GenesisHash(), blk.Header, blk.QC); err != nil {
 				return err
 			}
 		}
 	} else {
 		// Non-BFT single-proposer mode (devnet / pre-stake bootstrap): ONLY the
 		// authorized genesis proposer may sign blocks. Reject arbitrary keys.
-		if len(c.blocks) == 0 || blk.Header.Proposer != c.blocks[0].Header.Proposer {
+		gen, ok := c.blocks.Genesis()
+		if !ok || blk.Header.Proposer != gen.Header.Proposer {
 			return fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
-				ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), c.blocks[0].Header.Proposer.Short())
+				ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), gen.Header.Proposer.Short())
 		}
 	}
 
@@ -1500,7 +1515,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		return fmt.Errorf("%w: local baseline weight root %s != header %s", ErrStateRootMismatch, c.activeEpoch.Baseline().WeightRoot().Short(), blk.Header.BaselineWeightRoot.Short())
 	}
 
-	c.blocks = append(c.blocks, blk)
+	c.blocks.Append(blk)
 	c.recordTouchedForHeight(expectedHeight)
 	if c.txIndex != nil {
 		c.indexBlockTxs(blk)
@@ -1710,23 +1725,26 @@ func (c *Chain) applyTxValidated(tx *Tx, proposerAddr ncrypto.Address, height, h
 // conservation without re-executing VM state transitions. Suitable for fast
 // status polling; use VerifyChain for full Genesis-to-Tip state replay.
 func (c *Chain) VerifyHeaders() error {
-	if len(c.blocks) == 0 {
+	gen, ok := c.blocks.Genesis()
+	if !ok || gen == nil {
 		return ErrChainLinkBroken
 	}
-	genesisProposer := c.blocks[0].Header.Proposer
+	genesisHash := gen.Hash()
+	genesisProposer := gen.Header.Proposer
 	var verifyErr error
+	var prevBlk *Block
 	c.forEachBlock(0, func(i int, blk *Block) bool {
 		if blk.Header.Height != uint64(i) {
 			verifyErr = fmt.Errorf("%w: index %d has height %d", ErrChainLinkBroken, i, blk.Header.Height)
 			return false
 		}
 		if i > 0 {
-			if blk.Header.PrevHash != c.blocks[i-1].Hash() {
+			if blk.Header.PrevHash != prevBlk.Hash() {
 				verifyErr = fmt.Errorf("%w: height %d prev hash mismatch", ErrChainLinkBroken, i)
 				return false
 			}
-			if err := ValidateBlockTimestamp(c.blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
-				verifyErr = fmt.Errorf("%w: height %d parent=%d got=%d", err, i, c.blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix)
+			if err := ValidateBlockTimestamp(prevBlk.Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
+				verifyErr = fmt.Errorf("%w: height %d parent=%d got=%d", err, i, prevBlk.Header.TimestampUnix, blk.Header.TimestampUnix)
 				return false
 			}
 		}
@@ -1745,7 +1763,7 @@ func (c *Chain) VerifyHeaders() error {
 		if i > 0 {
 			vs, hasSnap := c.validatorSetAtHeight[blk.Header.Height]
 			if hasSnap && vs != nil {
-				expectedProp, err := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, c.blocks[i-1].Hash())
+				expectedProp, err := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, prevBlk.Hash())
 				if err != nil {
 					verifyErr = fmt.Errorf("height %d: %w", i, err)
 					return false
@@ -1754,7 +1772,7 @@ func (c *Chain) VerifyHeaders() error {
 					verifyErr = fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 					return false
 				}
-				if err := VerifyQuorumCertificate(vs, c.blocks[0].Hash(), blk.Header, blk.QC); err != nil {
+				if err := VerifyQuorumCertificate(vs, genesisHash, blk.Header, blk.QC); err != nil {
 					verifyErr = fmt.Errorf("height %d QC: %w", i, err)
 					return false
 				}
@@ -1778,7 +1796,7 @@ func (c *Chain) VerifyHeaders() error {
 						verifyErr = fmt.Errorf("%w: height 1 ValidatorsHash mismatch against genesis committee", ErrInvalidBlock)
 						return false
 					}
-				} else if blk.Header.ValidatorsHash != c.blocks[i-1].Header.NextValidatorsHash {
+				} else if blk.Header.ValidatorsHash != prevBlk.Header.NextValidatorsHash {
 					verifyErr = fmt.Errorf("%w: height %d ValidatorsHash mismatch against parent NextValidatorsHash", ErrInvalidBlock, i)
 					return false
 				}
@@ -1798,6 +1816,7 @@ func (c *Chain) VerifyHeaders() error {
 				return false
 			}
 		}
+		prevBlk = blk
 		return true
 	})
 	if verifyErr != nil {
@@ -1814,7 +1833,7 @@ func (c *Chain) VerifyChain() error {
 	if err := c.VerifyHeaders(); err != nil {
 		return err
 	}
-	if len(c.blocks) <= 1 {
+	if c.blocks.Len() <= 1 {
 		return nil
 	}
 	if c.genesisBaseline == nil {
@@ -1834,6 +1853,10 @@ func (c *Chain) VerifyChain() error {
 	if c.bootstrapValidators != nil {
 		replayNextVS = c.bootstrapValidators.CopyIncrementProposerPriority(1)
 	}
+	replayBlocks := counted.NewBlockLog[*Block](c.blocks.Len())
+	if gen, ok := c.blocks.Genesis(); ok {
+		replayBlocks.Append(gen)
+	}
 	replay := &Chain{
 		schedule:              c.schedule,
 		policy:                c.policy,
@@ -1848,7 +1871,7 @@ func (c *Chain) VerifyChain() error {
 		freeSlotBanUntilEpoch: make(map[ncrypto.Address]uint64),
 		ledger:                led,
 		nonces:                nil,
-		blocks:                []*Block{c.blocks[0]},
+		blocks:                replayBlocks,
 		touchedByHeight:       make(map[uint64][]ncrypto.Address),
 		mp:                    newMempoolIndex(),
 		activeEpoch:           ep1,

@@ -123,7 +123,7 @@ func TestA8AdversarialEquivocatorSlashedEvenAfterImmediateUnstake(t *testing.T) 
 	}
 
 	// Construct conflicting header B at height 3 and have v2 sign both!
-	genesisHash := chainA.blocks[0].Hash()
+	genesisHash := chainA.GenesisHash()
 	hdrA := blk3.Header
 	hdrB := blk3.Header
 	hdrB.TimestampUnix++ // distinct block hash at same height 3
@@ -421,7 +421,7 @@ func TestA8AdversarialEvidenceReplayNonCommitteeAndSelfReport(t *testing.T) {
 		t.Fatalf("block 4: %v", err)
 	}
 
-	genesisHash := chain.blocks[0].Hash()
+	genesisHash := chain.GenesisHash()
 	hdrA := blk3.Header
 	hdrB := blk3.Header
 	hdrB.TimestampUnix++
@@ -658,7 +658,7 @@ func TestP0_2_CometBFTEvidencePoolAdversarial(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	genesisHash := chain.blocks[0].Hash()
+	genesisHash := chain.GenesisHash()
 	hdrA := blk3.Header
 	hdrB := blk3.Header
 	hdrB.TimestampUnix++

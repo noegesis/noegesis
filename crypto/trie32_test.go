@@ -173,3 +173,34 @@ func TestTrie32PersistenceOrderAndDelete(t *testing.T) {
 		t.Fatalf("unexpected tmp len %d < %d", tmp.Len(), pruned.Len())
 	}
 }
+
+// TestR13_P0_3_Trie32IterEarlyExitFlushesVisits verifies Round-13 P0 #3:
+// breaking out of Trie32Iter after fewer than 256 nodes immediately flushes
+// every visited node into Trie32NodeVisitCount (zero lost visits on early exit).
+func TestR13_P0_3_Trie32IterEarlyExitFlushesVisits(t *testing.T) {
+	bld := &Trie32Builder[uint64]{}
+	for i := 0; i < 64; i++ {
+		var k [32]byte
+		k[0] = byte(i)
+		k[1] = byte(i * 7)
+		bld.Set(k, uint64(i))
+	}
+	tr := bld.Build()
+
+	before := Trie32NodeVisitCount()
+	it := tr.Iter()
+	seen := 0
+	for it.Next() {
+		seen++
+		if seen == 5 {
+			break // early exit well below old 256-node batch threshold
+		}
+	}
+	delta := Trie32NodeVisitCount() - before
+	if seen != 5 {
+		t.Fatalf("seen=%d want 5", seen)
+	}
+	if delta < 5 {
+		t.Fatalf("early-exit Trie32Iter dropped visit counts: delta=%d want >= 5", delta)
+	}
+}

@@ -6,6 +6,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/internal/testfixtures"
+	"github.com/noegesis/noegesis/ledger/internal/counted"
 	"github.com/noegesis/noegesis/protocol"
 )
 
@@ -225,7 +226,7 @@ func TestR8_P0_3_CoWStateRootCacheBitExactAgainstFullTraversal(t *testing.T) {
 		cached := chain.ComputeStateRoot()
 		probe := chain.CloneForProposal()
 		probe.stateRootCacheReady = false
-		probe.stateRootBuckets = [256][]byte{}
+		probe.stateRootBuckets = counted.StateRootBuckets{}
 		uncached := probe.ComputeStateRoot()
 		if cached != uncached {
 			t.Fatalf("%s: CoW cached StateRoot %s != fresh uncached %s", step, cached.Hex(), uncached.Hex())

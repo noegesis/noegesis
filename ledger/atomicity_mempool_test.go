@@ -235,7 +235,7 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 		Proposer:           prop.Address,
 	}
 	sig, _ := prop.SignDeterministic(ContextBlock, hdr.Encode())
-	genesisHash := victim.blocks[0].Hash()
+	genesisHash := victim.GenesisHash()
 	votes := make([]CommitVote, 0, len(kps))
 	for _, s := range kps {
 		v, _ := SignCommitVote(s, genesisHash, hdr)

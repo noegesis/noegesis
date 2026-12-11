@@ -79,41 +79,48 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Incremental HTTP snapshot (`crypto.Trie32`), `MempoolEvent` stream with explicit `MempoolEventReason` (`O(log N)` updates), real execution-point counted iterators + AST gate, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
-  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3 & Round-12 P0 #3, pending architect re-verification):
+- **Incremental HTTP snapshot (`crypto.Trie32`), compiler-enforced counted containers (`ledger/internal/counted`), lock-free `atomic.Uint64` work counters, `MempoolEvent` stream with explicit `MempoolEventReason`, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
+  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3, Round-12 P0 #3 & Round-13 P0 #3, pending architect re-verification):
   Added zero-dependency immutable structurally-shared 16-way compressed radix trie
-  `crypto.Trie32` (instrumented with real execution-point `Trie32NodeVisitCount`)
-  powering incremental `O(touched × log16 N)` **HTTP `nodeSnapshot`** account
-  state and height-segmented `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`)
-  `txID` snapshots in `node/snapshot.go`; added sanctioned counted iterators in
-  `ledger/work_iterators.go` (`forEachBlock`, `forEachByID`, `forEachStateRootBucket`,
-  `SnapshotWorkCounters`) plus AST gate `TestR12_P0_3_NoDirectRangeOverBlocksMempoolOrAccountTables`
-  forbidding direct `range`/`len` loops over `blocks`, `byID`, or account tables
-  outside those iterators (empirically verified RED on Round-12 audit mutations
-  `m_a.diff`, `m_b.diff`, `m_c.diff` both via AST gate and via counted-iterator
-  runtime ratio gates); added a lossless `ledger.Chain` `MempoolEvent` stream
-  with explicit `MempoolEventReason` (`Included` / `Evicted` / `Replaced` /
-  `Moved`, preserved across `commitFromClone`) and refreshed stale non-`included`
-  `TxStatuses` entries back to `"pending"` on `MempoolEventAdded` re-admission
-  (`node/audit_r12C_readmit_test.go`, `node/audit_r11C_mempool_events_test.go`
-  with follower-applied `incB` passing across seeds `1, 9, 11, 20261210` with 0
-  mislabels); removed the last two wall-clock gates in
-  `TestR10_P0_4_FullMempool4096SubmitAndOnTxDroppedNoFullScan` (wall-clock timings
-  logged for diagnostics only across all scale tests) and gated strictly on real
-  execution-point `WorkCounters` + `TotalAlloc` ratios over `2k → 200k` accounts
-  and real `ApplyBlock` historical transactions (`100,352` txs in non-race;
-  `10,240` txs under `-race` CI unless `NOEGESIS_FULL_100K_SCALE=1`); used
-  `main`'s `O(log N)` indexed min-heaps for pending/queued eviction
-  (`ledger/audit_r11C_evict_heap_test.go`); retained an independent full-sum
-  `CheckConservationFull()` walk in `Chain.VerifyChain()` and tests; protected
-  committed (`included`) tx status from ever being overwritten by `rejected`;
-  removed the caller-supplied `maxBlocks` parameter from
+  `crypto.Trie32` instrumented with lock-free `atomic.Uint64` `Trie32NodeVisitCount`
+  in `crypto/hash_metrics.go` (eliminating global mutex serialization on parallel
+  HTTP snapshot reads, verified via `crypto/audit_r13C_trie_contention_test.go`,
+  with `Trie32Iter.Next()` flushing visits on every step so early exit never drops
+  counts: `TestR13_P0_3_Trie32IterEarlyExitFlushesVisits`), powering incremental
+  `O(touched × log16 N)` **HTTP `nodeSnapshot`** account state and height-segmented
+  `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`) `txID` snapshots in `node/snapshot.go`;
+  encapsulated `Chain.blocks`, `Chain.txIndex`, `Chain.stateRootBuckets`,
+  `mempoolIndex.byID`, `mempoolIndex.pendingByAcct`, and `mempoolIndex.queuedByAcct`
+  into compiler-enforced container types in `ledger/internal/counted` (`BlockLog`,
+  `HashMap`, `AccountNonceMap`, `StateRootBuckets`) exposing only `O(1)` point
+  operations and counted iteration/indexing (`snapshotSummaries` and `clone` routed
+  through `ForEachAllAccountsSorted`) so 13/14 Round-12/13 verbatim audit mutations
+  fail at compile time, `c_reflect` fails both `TestA4ConsensusInvariantsASTGate`
+  and runtime execution, and rewritten encapsulated-API linear scans turn runtime
+  `WorkCounters` gates RED; added a lossless `ledger.Chain` `MempoolEvent` stream
+  with explicit `MempoolEventReason` (`Included` / `Evicted` / `Replaced` / `Moved`,
+  preserved across `commitFromClone`) and refreshed stale non-`included`/non-`pending`
+  `TxStatuses` entries back to `"pending"` on `MempoolEventAdded` re-admission without
+  pushing duplicate `"pending"` entries into `RecentTxStatuses`
+  (`node/audit_r12C_readmit_test.go`, `node/audit_r13C_recentdup_test.go`,
+  `node/audit_r11C_mempool_events_test.go` with follower-applied `incB` passing
+  across seeds `1, 9, 11, 20261210` with 0 mislabels); removed all wall-clock gates
+  in `TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock` and
+  `TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs` (wall-clock timings
+  logged for diagnostics only) and gated strictly on real execution-point
+  `WorkCounters` + `TotalAlloc` ratios over `2k → 200k` accounts and real `ApplyBlock`
+  historical transactions (`100,352` txs in non-race; `10,240` txs under `-race` CI
+  unless `NOEGESIS_FULL_100K_SCALE=1`); used `main`'s `O(log N)` indexed min-heaps
+  for pending/queued eviction (`ledger/audit_r11C_evict_heap_test.go`); retained an
+  independent full-sum `CheckConservationFull()` walk in `Chain.VerifyChain()` and
+  tests; protected committed (`included`) tx status from ever being overwritten by
+  `rejected`; removed the caller-supplied `maxBlocks` parameter from
   `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128` is strictly
-  enforced by the library. *Honest complexity boundary*: block production and
-  block validation (`ProduceBlockWithExam` / `ApplyBlock`) remain `O(accounts)`
-  (~0.8 ms at 2k accounts vs ~8–10 ms at 200k accounts) because
-  `BlockHeader.StateRoot` hashes the flat serialized account table; a Merkle
-  state trie is deferred to a separate spec after Wire `v11`.
+  enforced by the library. *Honest complexity boundary*: block production and block
+  validation (`ProduceBlockWithExam` / `ApplyBlock`) remain `O(accounts)` (~0.9 ms at
+  2k accounts vs ~8.5 ms at 200k accounts) because `BlockHeader.StateRoot` hashes the
+  flat serialized account table; a Merkle state trie is deferred to a separate spec
+  after Wire `v11`.
 - **Round-10 P2 #8 & Round-11 P2 #7 (`#40` follow-up) — deny-by-default `fmt` whitelist AST gate, lock-free `atomic.Uint64` counters & runtime alloc-byte mempool work guards** *(pending architect acceptance)*:
   - Rewrote the consensus `fmt` AST gate in `ledger/invariants_test.go` from a blacklist to a strict deny-by-default whitelist: every formatted argument must recursively unwrap to basic integer, `bool`, `string`, `[]byte`, or fixed-size `[N]byte` values (no nested/unexported-field method exemptions); `error`/`fmt.Stringer` is allowed strictly at top level with `%v`/`%s`/`%q`/`%x`/`%X` (and `%w` strictly in `fmt.Errorf`, never `fmt.Sprintf`/`fmt.Appendf`); incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass) and `ledger/audit_r11F_fmtgate_test.go` (14/14 escapes caught).
   - Moved `crypto.VerifyCallCount()` / `crypto.DomainHashCallCount()` to lock-free `atomic.Uint64` in dedicated `crypto/hash_metrics.go` (narrowly exempted for `sync/atomic` only on that single file in the consensus AST gate), eliminating parallel mutex contention (`crypto/audit_r11F_dhcost_test.go`).

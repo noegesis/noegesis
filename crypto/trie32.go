@@ -1,32 +1,7 @@
 package crypto
 
-import "sync"
-
-// trie32WorkMetrics counts actual Trie32 node visits at the real execution
-// points inside Get, Set, Delete, ForEachSorted, Iter, and Trie32Builder.Set
-// (strictly non-consensus diagnostic telemetry for deterministic complexity
-// gates, Round-12 P0 #3).
-var trie32WorkMetrics struct {
-	mu         sync.Mutex
-	nodeVisits uint64
-}
-
 func addTrie32NodeVisits(n uint64) {
-	if n == 0 {
-		return
-	}
-	trie32WorkMetrics.mu.Lock()
-	trie32WorkMetrics.nodeVisits += n
-	trie32WorkMetrics.mu.Unlock()
-}
-
-// Trie32NodeVisitCount returns the cumulative number of Trie32 nodes visited
-// across all Trie32 operations in this process.
-func Trie32NodeVisitCount() uint64 {
-	trie32WorkMetrics.mu.Lock()
-	n := trie32WorkMetrics.nodeVisits
-	trie32WorkMetrics.mu.Unlock()
-	return n
+	AddTrie32NodeVisits(n)
 }
 
 // Trie32 is an immutable, structurally-shared persistent 16-way compressed
@@ -249,12 +224,11 @@ type trie32IterFrame[V any] struct {
 // Trie32Iter iterates a *Trie32[V] in exact ascending [32]byte order without
 // per-step heap allocations.
 type Trie32Iter[V any] struct {
-	stack  [65]trie32IterFrame[V]
-	top    int
-	key    [32]byte
-	val    V
-	valid  bool
-	visits uint64
+	stack [65]trie32IterFrame[V]
+	top   int
+	key   [32]byte
+	val   V
+	valid bool
 }
 
 // Iter initializes a sorted iterator positioned before the first element.
@@ -303,21 +277,21 @@ func (t *Trie32[V]) IterPrefixByte(prefix byte) *Trie32Iter[V] {
 	return it
 }
 
-// Next advances the iterator to the next key in ascending byte order.
+// Next advances the iterator to the next key in ascending byte order, flushing
+// node visits on every Next() return so early loop exit never drops counts
+// (Round-13 P0 #3).
 func (it *Trie32Iter[V]) Next() bool {
+	var stepVisits uint64
 	for it.top > 0 {
 		f := &it.stack[it.top-1]
 		n := f.node
-		it.visits++
+		stepVisits++
 		if n.isLeaf {
 			it.key = n.key
 			it.val = n.val
 			it.valid = true
 			it.top--
-			if it.visits >= 256 {
-				addTrie32NodeVisits(it.visits)
-				it.visits = 0
-			}
+			addTrie32NodeVisits(stepVisits)
 			return true
 		}
 		advanced := false
@@ -335,9 +309,8 @@ func (it *Trie32Iter[V]) Next() bool {
 			it.top--
 		}
 	}
-	if it.visits > 0 {
-		addTrie32NodeVisits(it.visits)
-		it.visits = 0
+	if stepVisits > 0 {
+		addTrie32NodeVisits(stepVisits)
 	}
 	it.valid = false
 	return false

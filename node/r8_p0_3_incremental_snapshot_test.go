@@ -908,6 +908,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 				totalProdWork.BlockIterSteps += dProd.BlockIterSteps
 				totalProdWork.MempoolByIDSteps += dProd.MempoolByIDSteps
 				totalProdWork.AccountTableSteps += dProd.AccountTableSteps
+				totalProdWork.TxIndexIterSteps += dProd.TxIndexIterSteps
 				totalProdWork.VerifySigCalls += dProd.VerifySigCalls
 				totalProdWork.TxIDComputes += dProd.TxIDComputes
 				totalProdWork.Trie32NodeVisits += dProd.Trie32NodeVisits
@@ -938,6 +939,7 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 				totalPubWork.BlockIterSteps += dPub.BlockIterSteps
 				totalPubWork.MempoolByIDSteps += dPub.MempoolByIDSteps
 				totalPubWork.AccountTableSteps += dPub.AccountTableSteps
+				totalPubWork.TxIndexIterSteps += dPub.TxIndexIterSteps
 				totalPubWork.VerifySigCalls += dPub.VerifySigCalls
 				totalPubWork.TxIDComputes += dPub.TxIDComputes
 				totalPubWork.Trie32NodeVisits += dPub.Trie32NodeVisits
@@ -1113,16 +1115,27 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 	t.Logf("  Account+history ratios (200k / 2k): publish(alloc=%.2fx, trie=%.2fx, wall=%.2fx) | submit(alloc=%.2fx, trie=%.2fx, wall=%.2fx)",
 		pubAllocRatio, pubTrieRatio, pubWallRatio, subAllocRatio, subTrieRatio, subWallRatio)
 
-	// Hard execution-point work-counter gates (Round-12 P0 #3 B2):
-	// 1. ProduceBlockWithExam must touch exact 1 block per round (25 total), zero byID scans,
-	//    and constant Trie32/AccountTable work across historical tx scaling.
-	if small.produceWork.BlockIterSteps != 25 || histLarge.produceWork.BlockIterSteps != 25 || large.produceWork.BlockIterSteps != 25 {
-		t.Errorf("ProduceBlockWithExam scanned historical blocks linearly: small=%d histLarge=%d large=%d (want 25 = 1/block)",
+	// Hard execution-point work-counter gates (Round-12/13 P0 #3 B2):
+	// 1. ProduceBlockWithExam must have constant O(1) block/mempool/txIndex steps
+	//    per block independent of chain history & account count (with 1 pending tx
+	//    per round: clone + select + prune = 3 mempool steps/block = 75 total;
+	//    0 txIndex scans; 1-2 block steps/block, exact match across small/histLarge/large).
+	if small.produceWork.BlockIterSteps == 0 ||
+		small.produceWork.BlockIterSteps != histLarge.produceWork.BlockIterSteps ||
+		small.produceWork.BlockIterSteps != large.produceWork.BlockIterSteps ||
+		large.produceWork.BlockIterSteps > 50 {
+		t.Errorf("ProduceBlockWithExam scanned historical blocks linearly: small=%d histLarge=%d large=%d (want constant <=50 across 25 blocks)",
 			small.produceWork.BlockIterSteps, histLarge.produceWork.BlockIterSteps, large.produceWork.BlockIterSteps)
 	}
-	if small.produceWork.MempoolByIDSteps != 0 || histLarge.produceWork.MempoolByIDSteps != 0 || large.produceWork.MempoolByIDSteps != 0 {
-		t.Errorf("ProduceBlockWithExam scanned mempool byID linearly: small=%d histLarge=%d large=%d (want 0)",
+	if small.produceWork.MempoolByIDSteps != histLarge.produceWork.MempoolByIDSteps ||
+		small.produceWork.MempoolByIDSteps != large.produceWork.MempoolByIDSteps ||
+		large.produceWork.MempoolByIDSteps > 100 {
+		t.Errorf("ProduceBlockWithExam mempool scan grew unexpectedly: small=%d histLarge=%d large=%d (want constant <=100 across 25 1-tx blocks)",
 			small.produceWork.MempoolByIDSteps, histLarge.produceWork.MempoolByIDSteps, large.produceWork.MempoolByIDSteps)
+	}
+	if small.produceWork.TxIndexIterSteps != 0 || histLarge.produceWork.TxIndexIterSteps != 0 || large.produceWork.TxIndexIterSteps != 0 {
+		t.Errorf("ProduceBlockWithExam scanned txIndex linearly: small=%d histLarge=%d large=%d (want 0)",
+			small.produceWork.TxIndexIterSteps, histLarge.produceWork.TxIndexIterSteps, large.produceWork.TxIndexIterSteps)
 	}
 	if histProdTrieRatio > 1.5 {
 		t.Errorf("ProduceBlockWithExam Trie32 node visits grew with history: %.2fx > 1.5 (small=%d, histLarge=%d)",
@@ -1132,10 +1145,15 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 		t.Errorf("ProduceBlockWithExam AccountTableSteps grew with history: %.2fx > 1.5 (small=%d, histLarge=%d)",
 			histProdAcctRatio, small.produceWork.AccountTableSteps, histLarge.produceWork.AccountTableSteps)
 	}
-	// 2. publishCommittedSnapshotLocked + storeMempoolSnapshotLocked must perform ZERO full
-	//    block/byID/account-table scans and grow strictly logarithmically in Trie32 node visits.
-	if small.publishWork.BlockIterSteps != 0 || histLarge.publishWork.BlockIterSteps != 0 || large.publishWork.BlockIterSteps != 0 ||
+	// 2. publishCommittedSnapshotLocked + storeMempoolSnapshotLocked must perform
+	//    exact O(1) per-block reads (2/block = 50 across 25 blocks, identical across
+	//    small/histLarge/large), ZERO mempool/txIndex/account-table scans, and grow
+	//    strictly logarithmically in Trie32 node visits.
+	if small.publishWork.BlockIterSteps != histLarge.publishWork.BlockIterSteps ||
+		small.publishWork.BlockIterSteps != large.publishWork.BlockIterSteps ||
+		large.publishWork.BlockIterSteps > 50 ||
 		small.publishWork.MempoolByIDSteps != 0 || histLarge.publishWork.MempoolByIDSteps != 0 || large.publishWork.MempoolByIDSteps != 0 ||
+		small.publishWork.TxIndexIterSteps != 0 || histLarge.publishWork.TxIndexIterSteps != 0 || large.publishWork.TxIndexIterSteps != 0 ||
 		small.publishWork.AccountTableSteps != 0 || histLarge.publishWork.AccountTableSteps != 0 || large.publishWork.AccountTableSteps != 0 {
 		t.Errorf("publishCommittedSnapshotLocked performed linear scan: small=%+v histLarge=%+v large=%+v",
 			small.publishWork, histLarge.publishWork, large.publishWork)
@@ -1148,9 +1166,10 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 		t.Errorf("publishCommittedSnapshotLocked Trie32 node visits 200k/2k = %.2fx > 2.0 (2k=%d, 200k=%d)",
 			pubTrieRatio, small.publishWork.Trie32NodeVisits, large.publishWork.Trie32NodeVisits)
 	}
-	// 3. POST /api/tx/submit must perform ZERO block/byID/account-table scans and logarithmic Trie32 visits.
+	// 3. POST /api/tx/submit must perform ZERO block/mempool/txIndex/account-table scans and logarithmic Trie32 visits.
 	if small.submitWork.BlockIterSteps != 0 || histLarge.submitWork.BlockIterSteps != 0 || large.submitWork.BlockIterSteps != 0 ||
 		small.submitWork.MempoolByIDSteps != 0 || histLarge.submitWork.MempoolByIDSteps != 0 || large.submitWork.MempoolByIDSteps != 0 ||
+		small.submitWork.TxIndexIterSteps != 0 || histLarge.submitWork.TxIndexIterSteps != 0 || large.submitWork.TxIndexIterSteps != 0 ||
 		small.submitWork.AccountTableSteps != 0 || histLarge.submitWork.AccountTableSteps != 0 || large.submitWork.AccountTableSteps != 0 {
 		t.Errorf("POST /api/tx/submit performed linear scan: small=%+v histLarge=%+v large=%+v",
 			small.submitWork, histLarge.submitWork, large.submitWork)

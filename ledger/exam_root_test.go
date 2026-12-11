@@ -55,7 +55,8 @@ func TestBlockHeaderExamRootAnchoringAndZeroIOReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !chainA.blocks[0].Header.ExamRoot.IsZero() {
+	gen0, _ := chainA.BlockAt(0)
+	if !gen0.Header.ExamRoot.IsZero() {
 		t.Fatalf("genesis header ExamRoot must be zero")
 	}
 
@@ -79,7 +80,8 @@ func TestBlockHeaderExamRootAnchoringAndZeroIOReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chainA ProduceBlockWithExam 6: %v", err)
 	}
-	wantRoot := payload.CanonicalExamRoot(1, chainA.blocks[5].Hash())
+	blk5, _ := chainA.BlockAt(5)
+	wantRoot := payload.CanonicalExamRoot(1, blk5.Hash())
 	if blk6.Header.ExamRoot != wantRoot {
 		t.Fatalf("block 6 ExamRoot=%s != want %s", blk6.Header.ExamRoot.Short(), wantRoot.Short())
 	}
