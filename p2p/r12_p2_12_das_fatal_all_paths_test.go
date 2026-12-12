@@ -420,6 +420,7 @@ func TestR12_P2_12_LocalDASFailureFatalsOnBlockSyncPathWithoutPeerPenalty(t *tes
 	if !errors.Is(h.victimWAL.FatalError(), protocol.ErrInternalDASInvariant) {
 		t.Fatalf("expected SignStateStore LockOutFatal on sync path, got %v", h.victimWAL.FatalError())
 	}
+	waitExamCond(t, 3*time.Second, func() bool { return fatalCallbacks.Load() > 0 }, "fatal callback on sync")
 	if fatalCallbacks.Load() != 1 {
 		t.Fatalf("expected OnFatalConsensusError invoked once, got %d", fatalCallbacks.Load())
 	}

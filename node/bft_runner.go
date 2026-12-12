@@ -350,6 +350,7 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 					if errors.Is(err, protocol.ErrInternalDASInvariant) || n.Peer.FatalError() != nil {
 						return
 					}
+					fmt.Fprintf(os.Stderr, "[BFT] Proposal failed at height %d round %d: %v\n", nextH, curRound, err)
 					continue
 				}
 				if blk != nil && blk.QC != nil {
