@@ -139,6 +139,7 @@ func TestAuditR13B1_HonestRefetchCommits_NoteCommitsViaTimeoutRotationBeforePush
 // round-robin rotation contacts every peer once before any peer is asked a
 // second time. Measured sequence of GetBlocks recipients among raw peers.
 func TestAuditR13B1_SilentPeersRotationIsRoundRobin(t *testing.T) {
+	t.Parallel()
 	e := newR11IEnv(t, "r13b1-rot", true)
 	log := &r13b1Log{}
 	const K = 4
@@ -150,6 +151,9 @@ func TestAuditR13B1_SilentPeersRotationIsRoundRobin(t *testing.T) {
 	time.Sleep(22 * time.Second)
 	seq := log.snapshot()
 	t.Logf("GetBlocks recipient sequence among raw peers (mal not observable): %v", seq)
+	if len(seq) < K {
+		t.Fatalf("expected at least %d GetBlocks asks across raw peers, got %d (%v)", K, len(seq), seq)
+	}
 	seen := map[string]int{}
 	violation := ""
 	for i, id := range seq {

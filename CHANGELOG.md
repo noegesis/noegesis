@@ -161,6 +161,15 @@ All compatibility statements below were **empirically tested** between tag
   conflicting sidecar (explicit `--i-have-redistribution-rights <spdx>`
   attestation is required); `unknown`, unlisted, or non-exact-`devnet`
   submissions fail closed on `testnet`/`mainnet` and warn only on `devnet`.
+
+- **Pending-quorum fetch scheduling, IPv6 `/32` timeout grouping vs `/64` bad-peer cooldown, atomic `FatalLatch`, CSPRNG fail-closed & `make stress-race` timeout**
+  (`#50` follow-up / Round-15 P0 #3 & Round-16 #72):
+  - Split IPv6 fetch key granularity: `fetchRemoteGroupKey` aggregates non-loopback IPv6 by plain `/32` prefix (collapsing `/48` reconnect churn into one timeout group; unlike Bitcoin Core `addrman`, it does not extract embedded IPv4 addresses for 6to4/Teredo/NAT64), while `fetchBadPeerKey` uses IPv6 `/64` so one bad host does not cool down unrelated `/64` neighbors in the same `/32`; preserved `::1` loopback verbatim (and stripped IPv6 zones).
+  - Replaced strict `minGroupTimeouts` layering with **alternating slot allocation** (one slot to the least-timeouts layer collapsed to one representative per group with one-pass cross-height global demotion yield on a dedicated fresh-ring cursor, alternating with one slot to the least-recently-asked online already-asked group ignoring timeout count), bounding wait time for any online asked group to `~2 × (groups asked at this height, including returning groups)` under fresh-subnet churn while keeping same-IP reconnects collapsed to a single group slot (`<= 2*k - 1` for `k` fixed attacker groups), and resetting a group's global timeout counter to `0` on valid block delivery.
+  - Replaced global `pendingFetchBadPeers` clearing with **per-key expiring cooldowns** (`25 -> 50 -> 100 -> 200` ticks = `5s..40s` exponential doubling per strike at the same height), ignoring duplicate marks until expiry, retaining strike history in a 1,024-entry LRU and rotating equal-timeout representatives clockwise, and pruned disconnected `connID`s from `pendingFetchConnTimeouts` to bound per-height state under churn.
+  - Closed the `SignStateStore.LockOutFatal` vs `AttachFatalLatch` race by holding `s.mu` across latch lookup & recording (`0/3000` lost fatals in `TestAuditR15B1_LatchRace`), with callbacks still invoked outside all locks.
+  - Removed the public node-ID fallback on OS CSPRNG failure in `p2p` (`TryNewPeerNodeWithLock` returns `ErrCSPRNGUnavailable`; `NewPeerNodeWithLock` panics fail-closed).
+  - Added explicit `-timeout 25m` (`< 30m` CI job limit) to `Makefile` `stress-race`, updated its `Makefile` help text to the measured `~10-11 min` local runtime, and parallelized/accelerated the four slow `p2p` audit tests without weakening assertions.
 - **Sync `docs/status/consensus-evidence.md` factual implementation notes & repro commands to Wire `v10`**
   (`consensus-evidence.md` review / Round-12 P2 #11):
   Updated `docs/status/consensus-evidence.md` to current `Wire v10` (`v8 → v9 → v10`

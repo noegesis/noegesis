@@ -611,7 +611,10 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		if nodeID == "" {
 			nodeID = "noegesis-node"
 		}
-		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		peer, err := p2p.TryNewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		if err != nil {
+			return nil, fmt.Errorf("node: init p2p node: %w", err)
+		}
 		peer.SetFatalLatch(node.fatalLatch)
 		peer.AdvertiseAddr = cfg.P2PAdvertise
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)

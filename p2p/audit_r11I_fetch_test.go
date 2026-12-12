@@ -246,8 +246,9 @@ func TestAuditR11I_StormControlNoPendingQuorum(t *testing.T) {
 // offline after the precommits). The 200ms vote-gossip loop alone re-sends
 // MsgGetBlocks to every peer each tick (5/s > honest server refill 4/s).
 func TestAuditR11I_PendingQuorumGossipLoopAloneGetsRequesterBanned(t *testing.T) {
+	t.Parallel()
 	e := newR11IEnv(t, "r11i-loop", true)
-	deadline := time.Now().Add(25 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	start := time.Now()
 	for time.Now().Before(deadline) {
 		if e.mal.PeerCount() == 0 || e.victim.PeerCount() == 0 {
@@ -255,5 +256,5 @@ func TestAuditR11I_PendingQuorumGossipLoopAloneGetsRequesterBanned(t *testing.T)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Logf("still connected after 25s")
+	t.Logf("still connected after 15s (>10.9s buggy ban threshold)")
 }
