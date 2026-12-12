@@ -577,8 +577,8 @@ def _format_connection_hint(url: str, reason) -> str:
         "Please start a Noegesis node first, for example:\n"
         "  # Local interactive sandbox (single-node, works immediately with 0 peers):\n"
         "  ./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet\n"
-        "  # Or zero-premine testnet (syncs from peers):\n"
-        "  ./noegesis-node -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers <seed_host:9090>"
+        "  # Or zero-premine testnet (requires committee genesis.json; syncs from peers):\n"
+        "  ./noegesis-node -genesis-file genesis.json -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers <seed_host:9090>"
     )
 
 
