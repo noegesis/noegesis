@@ -79,8 +79,25 @@ func TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks(t *testing.T) {
 	// Snapshot offender's height-3 chain + persisted height-3 priv_validator_state.json
 	// WAL into a second live PeerNode running the SAME offender validator key.
 	offenderNode.chainMu.RLock()
-	twinChain := offenderNode.Chain.CloneForProposal()
+	history := offenderNode.Chain.BlocksSnapshot()
 	offenderNode.chainMu.RUnlock()
+	// A proposal clone borrows its parent's block log. The twin has a separate
+	// chain lock and outlives the next parent commit, so replay its own history.
+	twinChain, err := ledger.NewChainWithCommittee(cl.sched, cl.policy, cl.kps[0], cl.balances, testfixtures.NewGenesisUniformBrain(), cl.vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := twinChain.EnableDynamicStakedBFT(); err != nil {
+		t.Fatal(err)
+	}
+	for _, block := range history[1:] {
+		if err := twinChain.ApplyBlock(block); err != nil {
+			t.Fatalf("twin replay at height %d: %v", block.Header.Height, err)
+		}
+	}
+	if twinChain.Height() != 3 || twinChain.TipHash() != tipHash {
+		t.Fatal("twin replay did not reproduce the height-3 tip")
+	}
 	offenderNode.bftMu.Lock()
 	origWALPath := offenderNode.bft.signState.path
 	offenderNode.bftMu.Unlock()
@@ -123,6 +140,13 @@ func TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks(t *testing.T) {
 	// and archive height 4 votes into LastCommit).
 	ts += 10
 	_ = cl.proposeNextHeight(t, ts)
+
+	twinNode.chainMu.RLock()
+	twinHeight, twinTip := twinNode.Chain.Height(), twinNode.Chain.TipHash()
+	twinNode.chainMu.RUnlock()
+	if twinHeight != 3 || twinTip != tipHash {
+		t.Fatal("disconnected twin advanced or changed tip with the original node")
+	}
 
 	// Connect twinNode to an honest peer (which is now at consensus height 5)
 	// and gossip its live-signed conflicting nil precommit over TCP into LastCommit.

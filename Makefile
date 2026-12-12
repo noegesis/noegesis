@@ -81,7 +81,8 @@ changelog-check:
 	./scripts/ci/check_changelog.sh
 
 test-race:
-	go test $(GOTESTFLAGS) -race -count=1 ./...
+	# Go skips testdata directories when expanding ./...
+	go test $(GOTESTFLAGS) -race -count=1 ./... ./spec/testdata
 
 cross-lang:
 	@command -v python3 >/dev/null 2>&1 || { echo "cross-lang requires python3 (install Python 3.9+ / 3.12)" >&2; exit 2; }

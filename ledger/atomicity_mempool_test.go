@@ -36,7 +36,7 @@ func TestNewbiePoC_RejectedBlockMutatesState(t *testing.T) {
 	rootBefore := victim.ComputeStateRoot()
 	aliceBefore := victim.BalanceOf(alice.Address)
 	bobBefore := victim.BalanceOf(bob.Address)
-	nonceBefore := victim.nonces[alice.Address]
+	nonceBefore := victim.NextNonce(alice.Address)
 
 	tx, err := NewTransferTx(alice, bob.Address, 1_000_000_000, 1_000, 0)
 	if err != nil {
@@ -69,9 +69,9 @@ func TestNewbiePoC_RejectedBlockMutatesState(t *testing.T) {
 	if victim.ComputeStateRoot() != rootBefore {
 		t.Fatalf("victim StateRoot mutated after rejected block: got %s, want %s", victim.ComputeStateRoot().Short(), rootBefore.Short())
 	}
-	if victim.BalanceOf(alice.Address) != aliceBefore || victim.BalanceOf(bob.Address) != bobBefore || victim.nonces[alice.Address] != nonceBefore {
+	if victim.BalanceOf(alice.Address) != aliceBefore || victim.BalanceOf(bob.Address) != bobBefore || victim.NextNonce(alice.Address) != nonceBefore {
 		t.Fatalf("victim ledger mutated by rejected block: alice=%d bob=%d nonce=%d",
-			victim.BalanceOf(alice.Address), victim.BalanceOf(bob.Address), victim.nonces[alice.Address])
+			victim.BalanceOf(alice.Address), victim.BalanceOf(bob.Address), victim.NextNonce(alice.Address))
 	}
 }
 
@@ -179,8 +179,8 @@ func TestNewbiePoC_OutOfOrderNonceDropped(t *testing.T) {
 	if len(blk2.Txs) != 2 || blk2.Txs[0].Nonce != 0 || blk2.Txs[1].Nonce != 1 {
 		t.Fatalf("expected Block #2 to execute [nonce=0, nonce=1], got %d txs", len(blk2.Txs))
 	}
-	if chain.nonces[alice.Address] != 2 || chain.BalanceOf(bob.Address) != 3*protocol.NoetsPerNOE {
-		t.Fatalf("unexpected post-block state: nonce=%d bob=%d", chain.nonces[alice.Address], chain.BalanceOf(bob.Address))
+	if chain.NextNonce(alice.Address) != 2 || chain.BalanceOf(bob.Address) != 3*protocol.NoetsPerNOE {
+		t.Fatalf("unexpected post-block state: nonce=%d bob=%d", chain.NextNonce(alice.Address), chain.BalanceOf(bob.Address))
 	}
 	if chain.MempoolCount() != 0 {
 		t.Fatalf("expected empty mempool after both txs included, got %d", chain.MempoolCount())
@@ -235,7 +235,7 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 		Proposer:           prop.Address,
 	}
 	sig, _ := prop.SignDeterministic(ContextBlock, hdr.Encode())
-	genesisHash := victim.blocks[0].Hash()
+	genesisHash := victim.GenesisHash()
 	votes := make([]CommitVote, 0, len(kps))
 	for _, s := range kps {
 		v, _ := SignCommitVote(s, genesisHash, hdr)
@@ -252,7 +252,7 @@ func TestAdversarialBFTValidQCWithMidBlockFailingTxAtomic(t *testing.T) {
 	if err := victim.ApplyBlock(badBFTBlk); !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("expected ErrInsufficientFunds on mid-block tx1, got %v", err)
 	}
-	if victim.Height() != 0 || victim.ComputeStateRoot() != rootBefore || victim.nonces[alice.Address] != 0 || victim.BalanceOf(bob.Address) != 0 {
+	if victim.Height() != 0 || victim.ComputeStateRoot() != rootBefore || victim.NextNonce(alice.Address) != 0 || victim.BalanceOf(bob.Address) != 0 {
 		t.Fatalf("BFT mid-block failing tx leaked partial state mutation!")
 	}
 }

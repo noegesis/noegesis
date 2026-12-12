@@ -40,7 +40,9 @@ type SynapsePulse struct {
 // lock-free immutable nodeSnapshot (never acquiring n.mu).
 func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 	snap := n.loadSnapshot()
+	ms := n.loadMempoolSnapshot()
 	latestGen := snap.Lineage[len(snap.Lineage)-1]
+	bootstrapOpen, bootstrapDiff := effectiveFreeEntryStatus(snap.BaseBootstrapDifficulty, snap.BaseRemainingFreeSlots, ms.PendingFreeSlots)
 
 	var upgrade *p2p.UpgradeStatus
 	protoVer := p2p.CurrentProtocolVersion
@@ -57,8 +59,8 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		Network:             n.Network.Mode,
 		NetworkID:           n.Network.NetworkID,
 		ZeroPremine:         n.Network.ZeroPremine,
-		BootstrapOpen:       snap.BootstrapOpen,
-		BootstrapDifficulty: snap.BootstrapDifficulty,
+		BootstrapOpen:       bootstrapOpen,
+		BootstrapDifficulty: bootstrapDiff,
 		FreeSlotsUsed:       snap.FreeSlotsUsed,
 		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
 		GenesisHash:         snap.GenesisHash,
@@ -76,7 +78,7 @@ func (n *DevnetNode) BuildSynapsePulse() SynapsePulse {
 		HExam:               snap.HExam,
 		HReveal:             snap.HReveal,
 		HFinal:              snap.HFinal,
-		MempoolCount:        snap.MempoolCount,
+		MempoolCount:        ms.MempoolCount,
 		Generation:          latestGen.Generation,
 		BaselineName:        latestGen.Name,
 		BaselineBitsPerByte: latestGen.BitsPerByte,

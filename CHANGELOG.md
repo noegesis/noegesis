@@ -85,7 +85,72 @@ All compatibility statements below were **empirically tested** between tag
    sidecar, `--license <spdx>`, or `--i-have-redistribution-rights <spdx>`.
    Local `devnet` emits a warning only.
 
+8. **Mandatory BFT committee on `testnet`/`mainnet` genesis & startup (`ErrCommitteeRequired`)** (Round-15 P1 #5 — minimal security PR split from `#66`/`#44`, architect-approved prior to `#35`):
+   - `BuildFairLaunchGenesis`, `BuildFairLaunchGenesisWithCommittee`, `VerifyGenesisFile` / `LoadGenesisFile`, `noegesis-node genesis`, and `NewDevnetNodeWithConfig` now **refuse** `testnet` and `mainnet` without a non-empty `genesis_committee` (`ErrCommitteeRequired`); single-proposer mode is strictly restricted to `devnet`, and `testnet`/`mainnet` nodes never retain a publicly-derivable `node.Proposer` signing key.
+   - **Migration**: Any existing committeeless `testnet`/`mainnet` `genesis.json` is rejected and its `-data-dir` **must be wiped** before re-booting with a committee-bound `-genesis-file genesis.json`. Existing `genesis.json` files that already embed `genesis_committee` keep the **exact same `GenesisHash`** and JSON format and load without changes.
+
 ### Added
+
+- **Incremental HTTP snapshot (`crypto.Trie32`), complete compiler-enforced counted encapsulation (`internal/counted`), O(1) append-only CoW `BlockLog.Clone`, lock-free `atomic.Uint64` work counters, `MempoolEvent` stream with explicit `MempoolEventReason`, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
+  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3, Round-12 P0 #3, Round-13 P0 #3, Round-14 P0 #3 & Round-15 P0 #4, pending architect re-verification):
+  Added zero-dependency immutable structurally-shared 16-way compressed radix trie
+  `crypto.Trie32` instrumented with lock-free `atomic.Uint64` `Trie32NodeVisitCount`
+  in `crypto/hash_metrics.go` (eliminating global mutex serialization on parallel
+  HTTP snapshot reads, verified via `crypto/audit_r13C_trie_contention_test.go`,
+  with `Trie32Iter.Next()` flushing visits on every step so early exit never drops
+  counts: `TestR13_P0_3_Trie32IterEarlyExitFlushesVisits`), powering incremental
+  `O(touched × log16 N)` **HTTP `nodeSnapshot`** account state and height-segmented
+  `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`) `txID` snapshots in `node/snapshot.go`;
+  encapsulated ALL protected chain, mempool, and node collections (`Chain.blocks`,
+  `Chain.txIndex`, `Chain.txIndexQueue`, `Chain.stateRootBuckets`,
+  `DevnetNode.txIndexQueue`, `mempoolIndex.byID`, `mempoolIndex.pendingByAcct`,
+  `mempoolIndex.queuedByAcct`, `mempoolIndex.pendingTails`,
+  `mempoolIndex.acctTotalCost`, `mempoolIndex.pendingTailHeap`,
+  `mempoolIndex.queuedHeap`) into compiler-enforced container types in repo-level
+  `internal/counted` (`BlockLog`, `HashMap`, `AddressMap`, `AccountNonceMap`,
+  `IndexedHeap`, `FIFOQueue`, `StateRootBuckets`) with dedicated unit tests
+  (`internal/counted/counted_test.go`): `BlockLog.Clone()` uses an `O(1)` append-only
+  copy-on-write shared read-only prefix (deleted unused `SetLast`/`overrides`;
+  parent MUST NOT be mutated concurrently while clones live) with
+  `CommitFromOverlay` keeping the live chain flat (eliminating `O(history)` copies in
+  `CloneForProposal` — `1k→1M` blocks stays `1.00x` alloc bytes in
+  `ledger/audit_r14C_counted_escape_test.go`), `HashMap.ForEachSorted` and
+  `AddressMap.ForEachSorted` charge full `N` keys up-front before early-break,
+  `AccountNonceMap` charges `MempoolAcctStepCount` up-front on ALL 4 sorting iterators
+  (`SortedAccountNonces`, `ForEachAccountEntrySorted`, `SortedAccounts`,
+  `ForEachAllAccountsSorted`), and `TestA4ConsensusInvariantsASTGate` auto-derives
+  all non-test packages importing `ledger` or `internal/counted` and forbids
+  `reflect`/`unsafe` imports across all of them; tightened runtime gates to exact
+  constants (`produceWork.BlockIterSteps == 25`, `produceWork.MempoolByIDSteps == 0`,
+  `publishWork.BlockIterSteps == 50` from `BlockAt` + `BlockSummaryAt` per block,
+  `submitWork.MempoolByIDSteps == 0 && MempoolAcctSteps == 0`) AND exact
+  mempool-scaled produce bounds across `N ∈ {16, 128, 512}` (`6*N` `MempoolAcctSteps`
+  for all-pending multi-tx inclusion, `5*N+1` for 1-pending + `(N-1)`-queued, `byID==0`,
+  `blk==1` in `TestR15_P0_4_ProduceBlockExactMempoolAcctSteps` and
+  `TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs`);
+  added a lossless `ledger.Chain` `MempoolEvent` stream with explicit `MempoolEventReason`
+  (`Included` / `Evicted` / `Replaced` / `Moved`, preserved across `commitFromClone`) and
+  refreshed stale non-`included`/non-`pending` `TxStatuses` entries back to `"pending"` on
+  `MempoolEventAdded` re-admission without pushing duplicate `"pending"` entries into
+  `RecentTxStatuses` (`node/audit_r12C_readmit_test.go`, `node/audit_r13C_recentdup_test.go`,
+  `node/audit_r11C_mempool_events_test.go` with follower-applied `incB` passing across seeds
+  `1, 9, 11, 20261210` with 0 mislabels); removed all wall-clock gates in
+  `TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock` and
+  `TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs` (wall-clock timings
+  logged for diagnostics only) and gated strictly on real execution-point
+  `WorkCounters` + `TotalAlloc` ratios over `2k → 200k` accounts and real `ApplyBlock`
+  historical transactions (`100,352` txs in non-race; `10,240` txs under `-race` CI
+  unless `NOEGESIS_FULL_100K_SCALE=1`); used `main`'s `O(log N)` indexed min-heaps
+  for pending/queued eviction (`ledger/audit_r11C_evict_heap_test.go`); retained an
+  independent full-sum `CheckConservationFull()` walk in `Chain.VerifyChain()` and
+  tests; protected committed (`included`) tx status from ever being overwritten by
+  `rejected`; removed the caller-supplied `maxBlocks` parameter from
+  `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128` is strictly
+  enforced by the library. *Honest complexity boundary*: block production and block
+  validation (`ProduceBlockWithExam` / `ApplyBlock`) remain `O(accounts)` (~0.9 ms at
+  2k accounts vs ~8.5 ms at 200k accounts) because `BlockHeader.StateRoot` hashes the
+  flat serialized account table; a Merkle state trie is deferred to a separate spec
+  after Wire `v11`.
 
 - **Pending-quorum fetch scheduling, IPv6 `/32` timeout grouping vs `/64` bad-peer cooldown, atomic `FatalLatch`, CSPRNG fail-closed & `make stress-race` timeout**
   (`#50` follow-up / Round-15 P0 #3 & Round-16 #72):
@@ -296,9 +361,10 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- **Incorporate verbatim Round-11 follow-up audit guards for PR #37 and PR #49 (Round-11 P2 #9 / Round-12 P2 #10, pending architect re-verification)**:
+  Added verbatim `p2p/audit_r11D_r9dcopy_test.go` (4/4 pass) and `node/audit_r11D_timeoutrace_test.go` (`TestAuditR11D_StartBFTLoopTimeoutInitVsConcurrentReaders`, `-race` clean), added `node/audit_r12_timeoutrace_loop_test.go` looping startup/init 24 times per invocation so reverting `a8eb36b` fails reliably in a single `-race` run, restored `t.Fatalf` on `MsgHello` write failure in `p2p/r8_p0_4_peer_impersonation_test.go` (`dialAndSendSpoofedHello`) while isolating rejection-tolerant dialing (`dialAndSendSpoofedHelloAllowReject`) strictly to `TestAuditR11D_R9Dcopy_PerIPCapStillBoundsDuplicates`, moved the `PeerCount() <= 4` check in `sim/attack_scenarios_test.go` into a standalone post-`waitUntil` assertion, and aligned the `docs/ARCHITECTURE-DIRECTION.md §5` evidence entry to cite the exact files in the repository.
 - **Route `resetHeightLocked` `RecoverVoteFromWAL` errors to `LockOutFatal`, document WAL load/recovery asymmetry, and expand invariant gate to `GOARCH=arm64` (Round-12 P1 #5, `#38` follow-up, pending architect re-verification)**:
   Updated `p2p/bft_consensus.go` (`resetHeightLocked` and all callers) so any `RecoverVoteFromWAL` error immediately locks out `SignStateStore.LockOutFatal`, sets `bft.halted = true`, and invokes `triggerFatalConsensusStop` (and `PeerNode.FatalError()` also surfaces latched `SignStateStore.FatalError()`); documented the WAL load-path vs recovery-path validation asymmetry in Breaking/Migration item #6; expanded `ledger/invariants_test.go` multi-platform transitive dependency and `p2p/bft_*.go` AST scanning from `GOARCH=amd64` only to all 5 CI `GOOS/GOARCH` pairs (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`); added `p2p/r12_p1_5_wal_recover_fatal_test.go`.
-
 - **Revert `8580621` Q8/Q4 `Cols` alignment rejection in `storage.BrainManifest.Validate` (Round-10 P0 #1)**:
   Restored `storage/store.go` `expectedTensorByteLen` to match `evalvm.Brain.Validate` and `PutBrain` (`ByteLen == Rows * Cols * 4`) so VM-valid reveals with non-aligned unreferenced Q8/Q4 tensors are not slashed as `SLASHED_DATA_WITHHOLDING` during canary screening; corrected the `StatusDataWithholdingSlash` reachability comment in `protocol/epoch.go` and incorporated verbatim Round-10 audit repro tests (`protocol/audit_r10E_das_slash_test.go`, `storage/audit_r10E_manifest_test.go`).
 - **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:
@@ -340,6 +406,11 @@ All compatibility statements below were **empirically tested** between tag
   - `ledger/chain.go`, `node/persist.go`, `node/node.go`, `p2p/bft_sign_state.go`, `p2p/bft_consensus.go`, `p2p/peer.go`: unified all fatal sentinels (`ErrFatalConsensusCommit`, `ErrFatalWALPersist`, `ErrSignStateCorrupt`, and node disk-fatal errors) under `p2p.ErrFatalConsensusStop` backed by a single shared `*p2p.FatalLatch` instance across `SignStateStore`, `PeerNode`, and `DevnetNode` (first-error-wins across all layers, zero drift); added pure dry-run `Chain.PrepareBlock` / `PrepareProducedBlockWithExam` / `PrepareBFTBlockWithExam` + `CommitPreparedBlock` so `commitWithQC`, `MsgBlock`, `DevnetNode.ProduceBlocks`, and `PeerNode.ProduceAndBroadcast` all execute in strict CometBFT order under a single write lock (`chainMu` == `node.mu`): prepare → `Disk.AppendBlock` (strict `persistedTip+1` continuity check) → `CommitPreparedBlock` → post-commit lineage (`SaveBrainNOE`), latching `p.bft.halted` / `FatalLatch` BEFORE releasing the lock on any failure and never advancing height or broadcasting unpersisted blocks; received `ExamBundle` disk persistence failure in `peer.OnExamBundle` also triggers unified `ErrFatalConsensusStop` (`TestR10_P0_2_DiskAppendBlockFailureTriggersFatalConsensusStop`, `TestR10_P0_2_ProduceBlocksDiskFailureTriggersFatalAndSkipsBroadcast`, `TestR10_P0_2_BinaryFatalChExitsWithCode1`, `TestR13_P0_1_DiskStoreAppendBlockEnforcesTipPlusOne`, `TestR13_P0_1_SaveBeforeAdvanceAndUnifiedSentinel`, `TestR13_P0_1_ReceivedExamBundleDiskFailureTriggersFatal`, `TestR13_P0_1_UnifiedFatalSentinelAndProduceAndBroadcast`, `TestR14_P0_1_SingleAuthoritativeFatalLatch`).
   - `p2p/bft_sign_state.go`, `p2p/bft_consensus.go`, `p2p/peer.go`: missing-block quorum fetch (`pendingQuorumQC`) binds the single in-flight `MsgGetBlocks` to a locally assigned connection ID (`pendingFetchTargetConnID`; unsolicited tampered `MsgBlock`/`MsgProposal` pushes from non-target peers penalize the sender without cancelling in-flight state or triggering new requests — closing B1-1 fetch-storm ban), keys timeout/demotion and non-loopback bad-peer accounting strictly on remote IPv4 / IPv6 `/64` (never self-reported `PeerID` or ephemeral ports, surviving reconnects, with loopback bad-peer tracking isolated per dialed address / `connID` and newly-reconnected same-IP connections inheriting the group's max pass tier), orders rotation via a node-local 32-byte CSPRNG secret keyed hash (`fetchSecretKey`, analogous to `addrman` `nKey`), replaces bulk map clearing with a 1,024-entry LRU (`fetchTimeoutLRU`), applies exponential backoff per completed pass (and 25-tick = 5s cooldown when all connected peers are marked bad), and runs shared `validateBlockBodyStateless` before `commitWithQC`; incorporated verbatim `p2p/audit_r11I_fetch_test.go` (6/6), `p2p/audit_r13B1_fetch_test.go` (3/3), and `p2p/audit_r14B1_fetch_test.go` (`TestAuditR14B1_ReconnectingSybilStarvesHonestServer`, `TestAuditR14B1_LastCommitRegossipAmplification`) plus `TestR14_P0_1_FetchTimeoutLRUAndGroupKeys`.
   - `p2p/bft_consensus.go`, `p2p/peer.go`: removed all test fault-injection fields/hooks from production `castVoteLocked` and `flushOutboundBFT`; archived CometBFT `LastCommit` (`lastCommitVotes`) containing ONLY commit-round precommits voting for the committed block hash (`<= len(Validators)` entries, never bumped by arbitrary late rounds), gated `LastCommit` gossip strictly to peers at `prsHeight == H` or `(prsHeight == H+1 && prsStep == StepPropose)`, and replaced the 4,096-entry map cap with a per-peer validator-index bit array (`lastCommitSentBits []uint64`, zero cap overflow, `TestR14_P0_1_LastCommitBitArrayUnboundedAndPeerRoundStateGated`); late conflicting votes at `round <= lastCommitCommitRound` trigger local equivocation detection and converge across peers via `MsgEvidence` gossip (CometBFT semantics; both partitioned-then-connected `TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes` and verbatim connected-first `p2p/audit_r14B1_lastcommit_test.go::TestAuditR14B1_SplitVotesWhileConnectedConverge` covered, plus `TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks` using a live Byzantine twin validator signing through `#38` `SignStateStore`).
+- **Shared stateless proposal & block-body entry gate with stage-based `MsgBlock` sync fatal classification**
+  (Round-11/12/13/14 P0 #2, pending architect re-verification):
+  - `p2p/bft_sign_state.go`, `p2p/bft_consensus.go`, `p2p/peer.go`: reordered `validateBlockBodyStateless` so cheap count, byte-size, schedule, and SHA-256 commitment checks (`TxCount`, `TxRoot`, `EvidenceHash`, `ExamRoot`) run BEFORE expensive ML-DSA-65 signature verifications (`ProposerSig`, `VerifyTx`, `VerifyEquivocationEvidence`), verified at the real execution point via `crypto.VerifyCallCount() == 0`; wired the shared gate unconditionally at `processProposalMsg` entry (BEFORE writing `proposalsByHR[hr]` or `blocksByHash`) and on next-height `MsgBlock` sync; deleted sentinel-matching `isSyncPeerFaultError` and replaced it with strict stage-based classification on the `MsgBlock` sync path: Stage 1 (Height/PrevHash + `+2/3` QC verification) and Stage 2 (`validateBlockBodyStateless`) failures are peer faults (`+50` penalty), while ANY Stage 3 (`PrepareBlock`/persist) error after Stages 1 & 2 pass triggers `LatchFatalStop`/`ErrFatalConsensusStop` with `0` peer penalty — identical to `commitWithQC`, even when the execution error wraps overloaded sentinels such as `ErrUnknownValidator` or `ErrInvalidBlock`.
+  - **Wire `v10` known consequence**: under `v10`, a relay can still mutate uncommitted fields (such as `Reveal.ClaimedSteps`, read during challenge settlement at `protocol/epoch.go`), causing state divergence on the victim node and subsequent `ErrStateRootMismatch` → `LockOutFatal` halt on the next honest QC block (i.e. a relay can halt a node under `v10`); `v10` wire format is unchanged and this is resolved in Wire `v11` (`SPEC #35` S3-1 / R4 / `ExamRoot` `Name` commitment).
+  - Incorporated verbatim `p2p/audit_r11B_wal_test.go::TestAuditR11B_RelayMutatedProposalFieldsMustNotPoisonRound` (9/9 PASS), `p2p/audit_r13B2_gate_test.go` (`CommittedButStatelessInvalidRejected` PASS; the 3 known `v10` uncommitted-field gaps skipped with `SPEC #35` references), `p2p/audit_r14B2_sync_test.go` (`TamperedTxRootZeroSignatureVerifies` and `QCVerifiedEvidenceFailureMisclassifiedAsPeerFault` PASS; diagnostic log line 154 adjusted after deleting `isSyncPeerFaultError`), and `p2p/r12_p0_1_proposal_block_gate_test.go` (including `VerifyCallCount()==0` cheap-check test and `TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals` exercising a real Stage-3 `ledger.ErrInvalidBlock` `header epoch != active epoch` failure).
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and

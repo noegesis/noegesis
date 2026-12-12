@@ -35,7 +35,7 @@ if [ -z "${UNRELEASED_HEADER}" ]; then
   echo "ERROR: CHANGELOG.md missing '## [Unreleased]' section header" >&2
   exit 1
 fi
-if ! printf '%s\n' "${UNRELEASED_HEADER}" | grep -q "protocol_version = ${PROTO_VER}"; then
+if ! grep -q "protocol_version = ${PROTO_VER}" <<<"${UNRELEASED_HEADER}"; then
   echo "ERROR: CHANGELOG.md Unreleased header must declare 'protocol_version = ${PROTO_VER}' (found: ${UNRELEASED_HEADER})" >&2
   exit 1
 fi
@@ -49,7 +49,7 @@ if [ -n "${BASE_REF}" ]; then
   CHANGED_FILES="$(git diff --name-only "${BASE_REF}...HEAD")"
   CODE_CHANGED="$(printf '%s\n' "${CHANGED_FILES}" | grep -E '^(ledger|protocol|evalvm|crypto|storage|p2p|node|cmd)/.*\.go$' | grep -v '_test\.go$' || true)"
   if [ -n "${CODE_CHANGED}" ]; then
-    if ! printf '%s\n' "${CHANGED_FILES}" | grep -qx 'CHANGELOG.md'; then
+    if ! grep -qx 'CHANGELOG.md' <<<"${CHANGED_FILES}"; then
       echo "ERROR: PR modifies consensus/wire/HTTP/CLI Go files without updating CHANGELOG.md [Unreleased]:" >&2
       printf '%s\n' "${CODE_CHANGED}" >&2
       exit 1

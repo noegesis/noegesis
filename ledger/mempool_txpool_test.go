@@ -569,7 +569,7 @@ func TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds(t *testing.T) {
 			if err := checkFullPoolTransferSubmitStats(stats, maxAllowedTouched); err != nil {
 				t.Fatalf("N=%d sample #%d: %v", poolCap, i, err)
 			}
-			if gotByID := len(chain.ensureMempool().byID); gotByID != poolCap {
+			if gotByID := chain.ensureMempool().byID.Len(); gotByID != poolCap {
 				t.Fatalf("N=%d sample #%d: mp.byID leaked to %d (want %d) — eviction did not use cached entry.id", poolCap, i, gotByID, poolCap)
 			}
 			if chain.PendingMempoolCount() != poolCap {

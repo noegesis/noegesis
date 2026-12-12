@@ -15,7 +15,8 @@ func (l *Ledger) BalanceOf(addr ncrypto.Address) uint64 {
 	if l == nil {
 		return 0
 	}
-	return l.balances[addr]
+	acct, _ := l.accounts.Get(addr)
+	return acct.Balance
 }
 
 // LockedBondOf returns the escrowed bond balance (in noets) for addr.
@@ -23,7 +24,33 @@ func (l *Ledger) LockedBondOf(addr ncrypto.Address) uint64 {
 	if l == nil {
 		return 0
 	}
-	return l.lockedBonds[addr]
+	acct, _ := l.accounts.Get(addr)
+	return acct.LockedBond
+}
+
+// AccountOf returns both liquid balance and escrowed bond in a single trie lookup.
+func (l *Ledger) AccountOf(addr ncrypto.Address) (LedgerAccount, bool) {
+	if l == nil {
+		return LedgerAccount{}, false
+	}
+	return l.accounts.Get(addr)
+}
+
+// IterSorted returns a zero-sort ascending [32]byte iterator over all tracked accounts.
+func (l *Ledger) IterSorted() *ncrypto.Trie32Iter[LedgerAccount] {
+	if l == nil {
+		return nil
+	}
+	return l.accounts.Iter()
+}
+
+// IterPrefixByte returns a zero-sort ascending iterator over tracked accounts
+// whose first address byte equals prefix (used by CoW bucketed StateRoot hashing).
+func (l *Ledger) IterPrefixByte(prefix byte) *ncrypto.Trie32Iter[LedgerAccount] {
+	if l == nil {
+		return nil
+	}
+	return l.accounts.IterPrefixByte(prefix)
 }
 
 // BalancesSnapshot returns a deep copy of all non-zero liquid account balances.
@@ -31,12 +58,13 @@ func (l *Ledger) BalancesSnapshot() map[ncrypto.Address]uint64 {
 	if l == nil {
 		return nil
 	}
-	out := make(map[ncrypto.Address]uint64, len(l.balances))
-	for _, a := range ncrypto.SortedAddressKeys(l.balances) {
-		if v := l.balances[a]; v > 0 {
-			out[a] = v
+	out := make(map[ncrypto.Address]uint64, l.accounts.Len())
+	l.accounts.ForEachSorted(func(a [32]byte, acct LedgerAccount) bool {
+		if acct.Balance > 0 {
+			out[ncrypto.Address(a)] = acct.Balance
 		}
-	}
+		return true
+	})
 	return out
 }
 
@@ -45,12 +73,13 @@ func (l *Ledger) LockedBondsSnapshot() map[ncrypto.Address]uint64 {
 	if l == nil {
 		return nil
 	}
-	out := make(map[ncrypto.Address]uint64, len(l.lockedBonds))
-	for _, a := range ncrypto.SortedAddressKeys(l.lockedBonds) {
-		if v := l.lockedBonds[a]; v > 0 {
-			out[a] = v
+	out := make(map[ncrypto.Address]uint64)
+	l.accounts.ForEachSorted(func(a [32]byte, acct LedgerAccount) bool {
+		if acct.LockedBond > 0 {
+			out[ncrypto.Address(a)] = acct.LockedBond
 		}
-	}
+		return true
+	})
 	return out
 }
 
@@ -84,23 +113,27 @@ func (l *Ledger) SortedAddresses() []ncrypto.Address {
 	if l == nil {
 		return nil
 	}
-	seen := make(map[ncrypto.Address]struct{}, len(l.balances)+len(l.lockedBonds))
-	for _, a := range ncrypto.SortedAddressKeys(l.balances) {
-		seen[a] = struct{}{}
-	}
-	for _, a := range ncrypto.SortedAddressKeys(l.lockedBonds) {
-		seen[a] = struct{}{}
-	}
-	return ncrypto.SortedAddressKeys(seen)
+	out := make([]ncrypto.Address, 0, l.accounts.Len())
+	l.accounts.ForEachSorted(func(a [32]byte, _ LedgerAccount) bool {
+		out = append(out, ncrypto.Address(a))
+		return true
+	})
+	return out
 }
 
 // Transfer atomically moves amount liquid noets from sender to recipient.
 func (l *Ledger) Transfer(from, to ncrypto.Address, amount uint64) error {
-	if l.balances[from] < amount {
+	fromAcct, _ := l.accounts.Get(from)
+	if fromAcct.Balance < amount {
 		return ErrInsufficientBalance
 	}
-	l.balances[from] -= amount
-	l.balances[to] += amount
+	fromAcct.Balance -= amount
+	l.accounts = l.accounts.Set(from, fromAcct)
+	toAcct, _ := l.accounts.Get(to)
+	toAcct.Balance += amount
+	l.accounts = l.accounts.Set(to, toAcct)
+	l.recordTouched(from)
+	l.recordTouched(to)
 	return nil
 }
 
@@ -110,14 +143,21 @@ func (l *Ledger) CollectFee(sender, proposer ncrypto.Address, fee, burnBps uint6
 	if fee == 0 {
 		return 0, nil
 	}
-	if l.balances[sender] < fee {
+	sAcct, _ := l.accounts.Get(sender)
+	if sAcct.Balance < fee {
 		return 0, ErrInsufficientBalance
 	}
-	l.balances[sender] -= fee
+	sAcct.Balance -= fee
+	l.accounts = l.accounts.Set(sender, sAcct)
 	burn := (fee * burnBps) / BasisPoints
 	tip = fee - burn
 	l.totalBurned += burn
-	l.balances[proposer] += tip
+	pAcct, _ := l.accounts.Get(proposer)
+	pAcct.Balance += tip
+	l.accounts = l.accounts.Set(proposer, pAcct)
+	l.sumBalances -= burn
+	l.recordTouched(sender)
+	l.recordTouched(proposer)
 	return tip, nil
 }
 

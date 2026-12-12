@@ -34,6 +34,124 @@ func auditR11BHonestProposal(t *testing.T, kps []*ncrypto.KeyPair, vs *ledger.Va
 	return &ProposalMsg{Height: 1, Round: 0, ValidRound: -1, Block: wb, Proposer: propKP.Address, ProposerPubKey: propKP.PublicKeyBytes(), ProposerSig: sig}, cand, propKP
 }
 
+func auditR11BCloneWire(t *testing.T, pm *ProposalMsg) *ProposalMsg {
+	t.Helper()
+	blk, err := fromWireBlock(pm.Block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, err := toWireBlock(blk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := *pm
+	cp.Block = wb
+	cp.ProposerSig = append([]byte(nil), pm.ProposerSig...)
+	cp.ProposerPubKey = append([]byte(nil), pm.ProposerPubKey...)
+	cp.POLPrevotes = append([]ledger.CommitVote(nil), pm.POLPrevotes...)
+	return &cp
+}
+
+// Relay-side attack: a non-proposer relay mutates a field of the proposal that
+// is NOT covered by the proposal signature (which signs only the header hash)
+// and races it ahead of the honest copy. The honest validator must still lock +
+// precommit the honest block once it sees the honest copy + 2/3 prevotes.
+func TestAuditR11B_RelayMutatedProposalFieldsMustNotPoisonRound(t *testing.T) {
+	kpsX, _, _ := buildR8WALTestChain(t)
+	_ = kpsX
+	mutations := []struct {
+		name string
+		mut  func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair)
+	}{
+		{"none", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {}},
+		{"junk_QC", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			pm.Block.QC = &ledger.QuorumCertificate{Height: 1, Round: 0, BlockHash: pm.Block.Header.Hash()}
+		}},
+		{"block_ProposerSig_flip", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			pm.Block.ProposerSig[7] ^= 0x01
+		}},
+		{"block_ProposerSig_empty", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			pm.Block.ProposerSig = nil
+		}},
+		{"block_ProposerPubKey_swap", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			pm.Block.ProposerPubKey = kps[3].PublicKeyBytes()
+		}},
+		{"block_Txs_append", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			tx, err := ledger.NewTransferTx(kps[1], kps[2].Address, 1, 1, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wtx, err := toWireTx(tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pm.Block.Txs = append(pm.Block.Txs, *wtx)
+		}},
+		{"block_Evidence_append", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			pm.Block.Evidence = append(pm.Block.Evidence, &ledger.EquivocationEvidence{})
+		}},
+		{"block_ExamPayload_set", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			pm.Block.ExamPayload = &ledger.BlockExamPayload{Name: "junk"}
+		}},
+		{"POLPrevotes_on_fresh", func(t *testing.T, pm *ProposalMsg, kps []*ncrypto.KeyPair) {
+			pm.POLPrevotes = []ledger.CommitVote{{ValidatorAddr: kps[1].Address, Signature: []byte{1}}}
+		}},
+	}
+	for _, m := range mutations {
+		t.Run(m.name, func(t *testing.T) {
+			dir := t.TempDir()
+			kps, vs, chain := buildR8WALTestChain(t)
+			genHash := chain.GenesisHash()
+			honest, cand, propKP := auditR11BHonestProposal(t, kps, vs, chain)
+			// pick an honest non-proposer validator
+			var me *ncrypto.KeyPair
+			for _, kp := range kps {
+				if kp.Address != propKP.Address {
+					me = kp
+					break
+				}
+			}
+			node := NewPeerNode("r11b-relay", chain)
+			node.DisablePBTSClock = true
+			node.DisableAutoTimers = true
+			node.SetValidatorKey(me)
+			if err := node.InitSignStatePath(filepath.Join(dir, "pv.json"), 0); err != nil {
+				t.Fatal(err)
+			}
+			mutated := auditR11BCloneWire(t, honest)
+			m.mut(t, mutated, kps)
+			node.processProposalMsg(nil, mutated) // attacker copy arrives first
+			node.processProposalMsg(nil, honest)  // honest copy
+			h := cand.Hash()
+			// 2/3+ prevotes from the other validators for the honest hash
+			n := 0
+			for _, kp := range kps {
+				if kp.Address == me.Address || n >= 3 {
+					continue
+				}
+				cv, err := ledger.SignBFTVote(kp, genHash, 1, 0, ledger.VoteTypePrevote, h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				node.processBFTVote(nil, MsgPrevote, BFTVoteMsg{Height: 1, Round: 0, VoteType: ledger.VoteTypePrevote, BlockHash: h, Vote: cv})
+				n++
+			}
+			node.bftMu.Lock()
+			sp := node.bft.proposalsByHR[hrKey{Height: 1, Round: 0}]
+			myPV, prevoted := node.bft.prevotes[hrKey{Height: 1, Round: 0}][me.Address]
+			myPC, precommitted := node.bft.precommits[hrKey{Height: 1, Round: 0}][me.Address]
+			lockedR := node.bft.lockedRound
+			node.bftMu.Unlock()
+			spValid := sp != nil && sp.Valid
+			t.Logf("%s: storedValid=%v prevote=%v(for honest=%v) precommit=%v(for honest=%v) lockedRound=%d fatal=%v",
+				m.name, spValid, prevoted, myPV.BlockHash == h, precommitted, myPC.BlockHash == h, lockedR, node.FatalError())
+			if !(precommitted && myPC.BlockHash == h && lockedR == 0) {
+				t.Errorf("LIVENESS (%s): relay-mutated proposal poisoned (1,0); honest validator did not lock/precommit honest block", m.name)
+			}
+		})
+	}
+}
+
 // After a fatal WAL persist failure, every exported / handler signing entry
 // point must refuse to sign, and the on-disk WAL must not change.
 func TestAuditR11B_FatalLocksEverySigningEntrypoint(t *testing.T) {
