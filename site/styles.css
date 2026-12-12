@@ -1517,3 +1517,10 @@ footer { overflow-wrap: anywhere; }
   html { scroll-behavior: auto; }
   .hero-actions .btn-cta:hover { transform: none; }
 }
+
+.hero-download { color: var(--accent); font-weight: 600; white-space: nowrap; text-decoration: none; }
+.hero-download:hover { text-decoration: underline; }
+@media (max-width: 1160px) {
+  .index .nav-links { display: none; }
+  .index .mobile-menu-btn { display: grid; place-items: center; }
+}

@@ -890,3 +890,11 @@ dd {
 body:has(#detail[open]) {
   overflow: hidden;
 }
+
+.model-actions { flex-wrap: wrap; gap: 10px 16px; }
+.explorer .model-download { color: var(--accent); font-weight: 600; }
+.no-copy { color: var(--ink-muted); font-size: .83rem; }
+@media (max-width: 1280px) {
+  .explorer .nav-links { display: none; }
+  .explorer .mobile-menu-btn { display: grid; place-items: center; }
+}

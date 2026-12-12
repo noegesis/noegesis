@@ -46,82 +46,106 @@
     return;
   }
 
-  let lang = "zh";
+  const params = new URLSearchParams(location.search);
+  let lang = params.get("lang") === "en" ? "en" : "zh";
   // Built-in fallback snapshot strictly matching the noegesis-testnet-1 Gen #0..#2 lineage
   const SNAPSHOT = {
     data_mode: "snapshot",
     snapshot_meta: {
-      snapshot_at_utc: "2026-12-08T00:00:00Z",
-      snapshot_source: "Built-in fallback from noegesis-testnet-1 (Height #255, Gen #2)",
+      snapshot_at_utc: "2026-12-12T07:05:45Z",
+      snapshot_source: "Built-in fallback from noegesis-testnet-1 (Height #295, Gen #2)",
     },
     genesis_reset: null,
-    pushed_at_unix: 0,
+    pushed_at_unix: 1797059145,
     live: false,
     status: {
       network: "testnet",
       network_id: "noegesis-testnet-1",
-      zero_premine: true,
-      protocol_version: 7,
+      genesis_hash: "a5f802f71b2e50dac82f1dc0cd77178106eed7ed89f282796af137595befabdc",
+      corpus_root: "b410bc104044b34b58bc43b2470198e0882967dd26776e57a52eb212de049121",
       client_version: "noegesis-node/0.9.0",
+      tip_hash: "dbeaf445728d3f11c6f4319101e3b915f8eed9a9cefb248bdedc383837d8df64",
+      stage: "3.REVEAL",
+      baseline_name: "NeuralSSM-RecurrentResidual-d32",
+      baseline_arch_hash: "323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c",
+      baseline_weight_root: "5509a19d7654dc5ce78d937897e882a1db39e32c5a9d7f44b5140fb9b671b098",
+      zero_premine: true,
       bootstrap_open: true,
-      bootstrap_difficulty_bits: 12,
+      isolated: false,
+      chain_verified: true,
+      bootstrap_difficulty_bits: 14,
       free_slots_used: 0,
       free_slots_max: 8,
+      protocol_version: 7,
+      height: 295,
+      epoch: 30,
+      h_start: 291,
+      h_commit: 293,
+      h_exam: 295,
+      h_reveal: 298,
+      h_final: 300,
+      mempool_count: 0,
+      generation: 2,
+      baseline_gas_per_token: 9088,
+      storage_chunks: 4,
+      storage_bytes: 328704,
       peer_count: 3,
+      baseline_loss_micro_nats: 3327534,
+      baseline_bits_per_byte: 4.800616800189416,
+      baseline_memory_kib: 324.25,
+      circulating_noe: 37331.13671767,
+      total_minted_noe: 37331.13671767,
+      total_burned_noe: 0,
+      remaining_reserve_noe: 20962668.86328233,
       upgrade: {
+        network_id: "noegesis-testnet-1",
         local_protocol_version: 7,
         local_client_version: "noegesis-node/0.9.0",
         connected_peers: 3,
         higher_version_peers: 0,
+        highest_peer_protocol: 7,
+        highest_peer_client: "noegesis-node/0.9.0",
         upgrade_recommended: false,
         upgrade_required: false,
       },
-      height: 255,
-      epoch: 26,
-      stage: "3.REVEAL",
-      tip_hash: "c06e88769a48662517335a0ab3085e06a1d3617db9625121200fd18eb8e9833b",
-      generation: 2,
-      baseline_name: "NeuralSSM-RecurrentResidual-d32",
-      baseline_bits_per_byte: 4.801,
-      baseline_gas_per_token: 9088,
-      baseline_memory_kib: 324.25,
-      baseline_arch_hash: "323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c",
-      baseline_weight_root: "52a6f680094ec37fed454e2f5136344632ee170e6efbb2b94fb7a697f2b11e6d",
-      total_minted_noe: 37331.14,
-      total_burned_noe: 0.0001,
-      remaining_reserve_noe: 20962668.86,
-      storage_chunks: 6,
-      storage_bytes: 332032,
-      chain_verified: true,
     },
     storage: {
-      total_dedup_saved: 256 * 1024,
+      live_chunks: 4,
+      live_bytes: 328704,
+      total_dedup_saved: 1024,
       total_gc_chunks: 2,
+      total_gc_bytes: 263168,
       das_samples_per_ep: 4,
     },
     exam_bundle: {
-      epoch: 17,
+      epoch: 30,
       mode: "layer1-live-feeds",
-      exam_root: "c669efd80d4b6816",
+      active_epoch_locked: false,
+      next_h_exam: 295,
+      cutoff_unix: 1733658678,
+      future_block_hash: "dbeaf445728d3f11c6f4319101e3b915f8eed9a9cefb248bdedc383837d8df64",
+      exam_root: "24a604a8133c1ae0a4f0a75799ead4be84c358b867eca8e32666889db4969d23",
+      canary_root: "a2685e030b39395d80059c91869147c47d47b99d439efcadc4bb396bbc58eb9c",
       exam_bytes: 1536,
       source_bytes: { arxiv: 614, "github-go": 614, "github-noegesis": 308 },
     },
     formal_exam: {
       available: true,
       layer: "layer2-zero-oracle-formal",
-      epoch: 17,
-      active_epoch: 17,
+      epoch: 30,
+      active_epoch: 30,
+      h_exam_height: 295,
       active_epoch_locked: false,
-      next_h_exam: 165,
-      future_block_hash: "c06e88769a48662517335a0ab3085e06a1d3617db9625121200fd18eb8e9833b",
-      exam_root: "162d682c693b514f",
+      next_h_exam: 295,
+      future_block_hash: "dbeaf445728d3f11c6f4319101e3b915f8eed9a9cefb248bdedc383837d8df64",
+      exam_root: "23696a74227a4a617bfa0683e3e234e4e87d9c15ef69d692833eb6a2a216d427",
       task_count: 28,
-      byte_len: 1283,
-      category_counts: { arith: 4, modpow: 4, gcd: 4, recurrence: 4, bitwise: 4, boolean: 4, sort: 4 },
+      byte_len: 1281,
+      category_counts: { arith: 4, bitwise: 4, boolean: 4, gcd: 4, modpow: 4, recurrence: 4, sort: 4 },
       sample_tasks: [
-        { category: "arith", prompt: "Compute: (44 * 18) + 29 = ", expected: "821" },
-        { category: "gcd", prompt: "Compute: gcd(187, 51) = ", expected: "17" },
-        { category: "sort", prompt: "Sort ascending: [58, 44, 22, 13, 41] => [", expected: "13, 22, 41, 44, 58]" },
+        { category: "arith", prompt: "Compute: (51 * 15) + 80 = ", expected: "845" },
+        { category: "modpow", prompt: "Compute: (9^6) mod 18 = ", expected: "9" },
+        { category: "gcd", prompt: "Compute: gcd(40, 50) = ", expected: "10" },
       ],
     },
     lineage: [
@@ -130,48 +154,51 @@
         epoch: 0,
         name: "ByteM0-Genesis-Uniform",
         winner: "Genesis",
-        incumbent_bits_per_byte: 8.0,
+        incumbent_loss_micro_nats: 0,
+        incumbent_bits_per_byte: 0,
         loss_micro_nats: 5545166,
-        bits_per_byte: 8.0,
+        bits_per_byte: 8,
         delta_l_micro_nats: 0,
+        delta_l_bits_per_byte: 0,
         gas_per_token: 256,
-        memory_kib: 2.0,
+        memory_kib: 2,
+        arch_hash: "c09861a2c22e138bff8f2d24ff81d6db52bb69d814211bd91b47b559d445ddc8",
+        weight_root: "30b009091219b757391b703313ea983674d229af757b45d36f1cd0889bec381c",
         minted_noe: 0,
-        arch_hash: "c09861a2c22e138b",
-        weight_root: "f00d96f5b51edbbc",
-        file: "brains/gen0.noe",
       },
       {
         generation: 1,
         epoch: 6,
         name: "GenesisChallenger-KN-Bigram",
         winner: "noe1_4e37846a8ea9",
-        incumbent_bits_per_byte: 8.0,
+        incumbent_loss_micro_nats: 5545166,
+        incumbent_bits_per_byte: 7.99998348910609,
         loss_micro_nats: 3193418,
-        bits_per_byte: 4.607,
+        bits_per_byte: 4.6071283120855515,
         delta_l_micro_nats: 2351748,
+        delta_l_bits_per_byte: 3.3928551770205386,
         gas_per_token: 512,
-        memory_kib: 258.0,
-        minted_noe: 28710.94,
-        arch_hash: "cc809684964dfcda",
-        weight_root: "83c4a925961127ff",
-        file: "brains/gen1.noe",
+        memory_kib: 258,
+        arch_hash: "cc809684964dfcda050ba92706821a6b6f2646dc75ee1e39e1c453ec70ada2e4",
+        weight_root: "7fc187f986b82c06d26e2a91152156b4dd11bb6e13504b5bdc5ed0b690ebf7cd",
+        minted_noe: 28710.9375,
       },
       {
         generation: 2,
         epoch: 12,
         name: "NeuralSSM-RecurrentResidual-d32",
         winner: "noe1_b024d850a78e",
-        incumbent_bits_per_byte: 5.017,
+        incumbent_loss_micro_nats: 3477860,
+        incumbent_bits_per_byte: 5.017491374906091,
         loss_micro_nats: 3327534,
-        bits_per_byte: 4.801,
+        bits_per_byte: 4.800616800189416,
         delta_l_micro_nats: 150326,
+        delta_l_bits_per_byte: 0.21687457471667493,
         gas_per_token: 9088,
         memory_kib: 324.25,
-        minted_noe: 8620.2,
-        arch_hash: "323ce1dc6b97c422",
-        weight_root: "52a6f680094ec37f",
-        file: "brains/gen2.noe",
+        arch_hash: "323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c",
+        weight_root: "5509a19d7654dc5ce78d937897e882a1db39e32c5a9d7f44b5140fb9b671b098",
+        minted_noe: 8620.19921767,
       },
     ],
   };
@@ -209,7 +236,7 @@
   });
   let currentData = SNAPSHOT,
     active = "blocks",
-    selected = null,
+    selected = NoegesisModels.models.find(m => String(m.id) === params.get("gen"))?.id ?? null,
     view = {},
     source = "snapshot";
   const icons = [
@@ -261,7 +288,8 @@
       pulse.local_origin !== currentData.local_origin ||
       pulse.status.genesis_hash !== currentData.status.genesis_hash
     ) {
-      selected = null;
+      if (mode !== "relay" || source !== "snapshot" || pulse.status.genesis_hash !== NoegesisModels.genesis)
+        selected = null;
       $("detail").close();
       $("query").value = "";
       $("results").hidden = true;
@@ -361,6 +389,12 @@
       view.lineage.find((g) => g.generation === (selected ?? currentData.status.generation)) || view.lineage.at(-1)
     );
   }
+  function downloadLink(g) {
+    const m = NoegesisModels.match(currentData.status, g);
+    if (!m) return '<span class="no-copy">' + t("暂无匹配的公开副本", "No matching public copy") + "</span>";
+    return `<a class="model-download" href="download.html?gen=${m.id}&amp;lang=${lang}">${t("下载与验证 ↓", "Download & verify ↓")}</a>`;
+  }
+
   function renderLineage() {
     const all = view.lineage,
       g = model(),
@@ -423,11 +457,13 @@
               )
             : t("本期没有同卷对比数据。", "No paired scores available.")
         }</p>`;
+    const copy = NoegesisModels.match(currentData.status, g);
+    const trial = copy ? `/?gen=${copy.id}&amp;lang=${lang}#playground` : "/#playground";
     const htmlDetail =
       head +
       score +
       `<div class="model-actions">${btn("lineage", i, t("查看模型详情 →", "Model details →"))}
-      <a href="/#playground">${t("试跑示例 ↗", "Try models ↗")}</a></div>`;
+      ${downloadLink(g)}<a href="${trial}">${t("试跑示例 ↗", "Try models ↗")}</a></div>`;
     if (lastDetail !== htmlDetail) {
       box.innerHTML = htmlDetail;
       lastDetail = htmlDetail;
@@ -837,7 +873,6 @@ docker compose -f docker-compose.bft.yml up --build -d`,
       renderLineage();
       const e = view.epochs.findIndex((e) => e.Epoch === g.epoch && e.BaselineAfterName === g.name);
       const blocks = view.blocks.filter((b) => matchModel(b) === g);
-      const file = g.generation <= 2 ? safeHref(`brains/gen${g.generation}.noe`) : "";
       open(
         gen(g) + " · " + epoch(g.epoch),
         `<h3>${esc(g.name)}</h3><p>${t(
@@ -861,12 +896,7 @@ docker compose -f docker-compose.bft.yml up --build -d`,
                 .map((b) => btn("blocks", view.blocks.indexOf(b), "#" + number(b.height)))
                 .join("")}</div>`
             : "") +
-          (file
-            ? `<p>${t(
-                "官网附带的示例文件可能与节点权重不同。",
-                "Bundled examples may differ from node weights."
-              )}</p><a download href="${file}">${t("下载示例", "Download sample")} · Gen ${g.generation}.noe ↓</a>`
-            : "")
+          downloadLink(g)
       );
     } else if (k === "blocks") {
       const b = row,
@@ -999,6 +1029,7 @@ docker compose -f docker-compose.bft.yml up --build -d`,
       el.textContent = t(el.dataset.zh, el.dataset.en);
     });
     for (const l of ["zh", "en"]) $("lang-" + l).classList.toggle("active", lang === l);
+    document.querySelectorAll("[data-model-link]").forEach(el => { el.href = "download.html?lang=" + lang; });
     document.title = document.querySelector("h1").textContent + " · Noegesis";
     $("query").placeholder = t("搜索区块高度、哈希、模型或地址", "Block, hash, model or address");
     $("query").setAttribute("aria-label", $("query").placeholder);
