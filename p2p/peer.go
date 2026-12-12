@@ -1630,6 +1630,10 @@ func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix 
 		p.chainMu.Unlock()
 		return nil, err
 	}
+	if _, serr := CheckEncodedBlockSize(blk); serr != nil {
+		p.chainMu.Unlock()
+		return nil, serr
+	}
 	if persist := p.OnPersistBlockLocked; persist != nil {
 		if perr := persist(blk); perr != nil {
 			wrapped := p.LatchFatalStop(perr)

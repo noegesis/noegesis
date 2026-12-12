@@ -1000,6 +1000,10 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 			n.mu.Unlock()
 			return produced, err
 		}
+		if _, serr := p2p.CheckEncodedBlockSize(blk); serr != nil {
+			n.mu.Unlock()
+			return produced, serr
+		}
 		// CometBFT ordering: persist exam bundle & block BEFORE advancing in-memory tip.
 		var persistErr error
 		if newBundle != nil && n.Disk != nil {

@@ -22,10 +22,16 @@ import (
 )
 
 const (
-	MaxFrameBytes         = 16 * 1024 * 1024 // 16 MiB max wire message frame
-	MaxExamBundleBytes    = 256 * 1024       // 256 KiB max raw exam payload per Layer 1 RealityBundle
-	MaxExamBundlesPerSync = 64               // Bound bundles prefetched during block catch-up
-	MaxBlocksPerResponse  = 128              // Max blocks served per MsgGetBlocks request (anti-amplification)
+	MaxFrameBytes          = 16 * 1024 * 1024 // 16 MiB max wire message frame
+	MaxBlockEnvelopeMargin = 1024 * 1024      // 1 MiB headroom for MsgBlock/MsgProposal envelope + up to 256-validator QC (~880 KiB)
+	// MaxEncodedBlockBytes caps the canonical local EncodeBlock(blk) size admitted
+	// by validateBlockBodyStateless and local block producers (Round-15 P0 #2).
+	// Guarantees every admitted/produced block fits within MaxFrameBytes when
+	// re-encoded and forwarded, while staying well above max honest block size.
+	MaxEncodedBlockBytes  = MaxFrameBytes - MaxBlockEnvelopeMargin // 15 MiB (15,728,640 B)
+	MaxExamBundleBytes    = 256 * 1024                             // 256 KiB max raw exam payload per Layer 1 RealityBundle
+	MaxExamBundlesPerSync = 64                                     // Bound bundles prefetched during block catch-up
+	MaxBlocksPerResponse  = 128                                    // Max blocks served per MsgGetBlocks request (anti-amplification)
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
 	// Wire v10 adopts PolicyHash v2 (u64 serialization + bounded int fields,
@@ -71,8 +77,9 @@ var (
 	// (MsgHello), /api/status, and startup logs: "noegesis-node/<version>+<shortcommit>".
 	CurrentClientVersion = FormatClientVersion(BuildVersion, BuildCommit)
 
-	ErrFrameTooLarge = errors.New("p2p: frame exceeds MaxFrameBytes")
-	ErrUnknownMsg    = errors.New("p2p: unknown wire message type")
+	ErrFrameTooLarge        = errors.New("p2p: frame exceeds MaxFrameBytes")
+	ErrBlockEncodedTooLarge = errors.New("p2p: locally re-encoded block exceeds MaxEncodedBlockBytes")
+	ErrUnknownMsg           = errors.New("p2p: unknown wire message type")
 )
 
 func init() {
@@ -549,6 +556,25 @@ func EncodeBlock(b *ledger.Block) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// CheckEncodedBlockSize canonically re-encodes blk using local EncodeBlock and
+// enforces len(raw) <= MaxEncodedBlockBytes as a whole-block admission and
+// production check (never field-by-field enumeration). This prevents relays
+// from padding uncommitted fields inside a trimmed-gob wire frame so that local
+// re-encoding exceeds forwarding or persistence bounds (Round-15 P0 #2).
+func CheckEncodedBlockSize(blk *ledger.Block) (int, error) {
+	if blk == nil {
+		return 0, errors.New("p2p: nil block")
+	}
+	raw, err := EncodeBlock(blk)
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) > MaxEncodedBlockBytes {
+		return len(raw), fmt.Errorf("%w: %d > %d bytes", ErrBlockEncodedTooLarge, len(raw), MaxEncodedBlockBytes)
+	}
+	return len(raw), nil
 }
 
 // DecodeBlock deserializes a block encoded by EncodeBlock.

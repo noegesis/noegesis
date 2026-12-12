@@ -411,6 +411,13 @@ func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, 
 			return err
 		}
 	}
+	// Whole-block canonical re-encoding size bound BEFORE ML-DSA-65 verification
+	// (Round-15 P0 #2): rejects relay-padded uncommitted fields (ExamPayload.Name,
+	// Brain.Name, unused tx fields, etc.) as a recoverable peer fault so local
+	// forwarding and blocks.log reload can never overflow.
+	if _, err := CheckEncodedBlockSize(blk); err != nil {
+		return err
+	}
 	// Expensive ML-DSA-65 signature verifications ONLY after all cheap commitment checks pass.
 	if err := ncrypto.Verify(blk.ProposerPubKey, ledger.ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
 		return fmt.Errorf("invalid proposer signature over Header.Encode: %v", err)

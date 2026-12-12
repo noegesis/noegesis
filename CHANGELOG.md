@@ -91,6 +91,10 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Whole-block local re-encoding admission/production gate & decoupled `blocks.log` reload limit**
+  (Round-15 P0 #2 / Round-16 III #1 — closes Wire v10 uncommitted-field padding restart-brick attack):
+  - Added `p2p.MaxEncodedBlockBytes = 15 MiB` (`MaxFrameBytes - 1 MiB` envelope/QC headroom), `p2p.ErrBlockEncodedTooLarge`, and shared `p2p.CheckEncodedBlockSize(blk)` (whole-block canonical `EncodeBlock(blk)` size check, no field-by-field enumeration). Enforced inside `validateBlockBodyStateless` (before ML-DSA verification across all 4 entry paths: `MsgProposal`, `MsgBlock`, missing-quorum fetch, WAL load) as a recoverable peer fault (never fatal, sender penalized, honest peer failover commits), and on all local block producers (`ProposeBFTBlockOverP2PForRound`, `ProduceAndBroadcast`, `DevnetNode.ProduceBlocks`) so oversized blocks are never produced. Empirical maximum honest block (`1,556` signed transfers ≈ `8 MiB` `MaxBlockTxBytes`, `16` signed evidences, `4,096 + 32,768` exam tokens, `256`-validator QC) encodes to `9,423,853` bytes (`8.99 MiB`), leaving `6.01 MiB` headroom below `MaxEncodedBlockBytes`.
+  - Decoupled `node.DiskStore.LoadBlocks()` single-record reload cap (`node.MaxPersistedBlockRecordBytes = 32 MiB`) from `p2p.MaxFrameBytes` (`16 MiB`) while keeping `AppendBlock` free of independent size rejection. Incorporated `node/audit_r15B2_name_padding_test.go`, `p2p/audit_r15B2_stage_test.go`, and `p2p/r15_p0_2_block_size_gate_test.go`.
 - **SDK client-side pre-submit & `--resume` content license gate**
   (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and

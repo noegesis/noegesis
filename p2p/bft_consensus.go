@@ -2376,6 +2376,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		if err != nil {
 			return nil, err
 		}
+		if _, serr := CheckEncodedBlockSize(cand); serr != nil {
+			return nil, serr
+		}
 	}
 
 	pm := existingPM
