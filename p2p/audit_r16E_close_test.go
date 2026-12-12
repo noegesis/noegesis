@@ -135,15 +135,21 @@ func TestAuditR16E_ConcurrentCloseNoLateWrites(t *testing.T) {
 		}
 		var wg sync.WaitGroup
 		var bad atomic.Int32
+		var removeOnce sync.Once
 		for j := 0; j < 4; j++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				_ = n.Close()
-				// caller now owns the directory, exactly like t.TempDir cleanup
-				if err := os.RemoveAll(dir); err != nil {
-					bad.Add(1)
-				}
+				// First caller to return from Close() now owns the directory,
+				// matching t.TempDir cleanup (guarded by removeOnce so the 4
+				// test goroutines do not race os.RemoveAll against each other
+				// with ERROR_SHARING_VIOLATION on Windows).
+				removeOnce.Do(func() {
+					if err := os.RemoveAll(dir); err != nil {
+						bad.Add(1)
+					}
+				})
 			}()
 		}
 		wg.Wait()
