@@ -187,8 +187,8 @@ type DevnetNode struct {
 	txStatusesTrie        *ncrypto.Trie32[*TxStatusRecord]
 
 	// Incremental O(1) persistent mempool state tries + O(1) writer-side mirrors (Round-9/10 P0 #4)
-	memPendingByID         map[ncrypto.Hash]*memPendingEntry
-	memPendingSenderCounts map[ncrypto.Address]uint64
+	memPendingByID         *counted.HashMap[*memPendingEntry]
+	memPendingSenderCounts *counted.AddressMap[uint64]
 	memPendingTrie         *ncrypto.Trie32[*memPendingEntry]
 	memPendingBySenderTrie *ncrypto.Trie32[uint64]
 	memPendingFreeSlots    int
