@@ -512,12 +512,20 @@ def propose_and_evolve_once(
 
 
 def run_cli():
-    ap = argparse.ArgumentParser(description="Noegesis Autonomous Multi-Generation RSI Miner Agent")
+    ap = argparse.ArgumentParser(
+        description="Noegesis Autonomous Multi-Generation RSI Miner Agent",
+        epilog=(
+            "On-Chain Content License Policy: submitted weights are permanently replicated across the network. "
+            "See docs/CONTENT-LICENSE.md (unknown or unlisted licenses are blocked on testnet/mainnet and warn-only on devnet)."
+        ),
+    )
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Live Noegesis node URL")
     ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on all networks; defaults to ~/.noegesis/wallet.json if present)")
     ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
     ap.add_argument("--bootstrap", action="store_true", help="Enable 0-NOE free-entry micro-PoW commit (auto-enabled when balance < 101 NOE)")
     ap.add_argument("--train", default="", help="Comma-separated off-chain corpora file paths (required unless --resume is set)")
+    ap.add_argument("--license", default="", help="SPDX license identifier for the submitted weights (e.g. MIT, Apache-2.0; required on testnet/mainnet unless --i-have-redistribution-rights is set). See docs/CONTENT-LICENSE.md")
+    ap.add_argument("--i-have-redistribution-rights", dest="attested_license", metavar="SPDX", default="", help="Explicitly attest legal redistribution rights under a non-unknown SPDX identifier (overrides missing/unknown license on testnet/mainnet; submitter bears sole responsibility)")
     ap.add_argument("--val-file", default="", help="Optional separate held-out validation file (defaults to tail of --train)")
     ap.add_argument("--seed", type=int, default=0, help="Base deterministic seed for round-varied mutation search (seed + round)")
     ap.add_argument("--rounds", type=int, default=3, help="Number of autonomous RSI epochs to run")
@@ -537,6 +545,8 @@ def run_cli():
         init_st,
         identity,
         train_files=[p.strip() for p in args.train.split(",") if p.strip()],
+        license_id=args.license,
+        attested_license=args.attested_license,
         resume=args.resume,
     )
     start_bal = preflight["balance_noe"]
