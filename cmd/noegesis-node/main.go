@@ -479,6 +479,7 @@ type nodeRuntimeFlags struct {
 	dataDir                *string
 	p2pAddr                *string
 	p2pAdvertise           *string
+	p2pAllowPrivateAddrs   *bool
 	peersCSV               *string
 	dnsSeedsCSV            *string
 	noDefaultSeeds         *bool
@@ -510,6 +511,7 @@ func newNodeFlagSet(out io.Writer) (*flag.FlagSet, *nodeRuntimeFlags) {
 		dataDir:                fs.String("data-dir", "", "Optional directory for persistent blocks.log WAL, node-identity.json, and open-source brains/*.noe exports"),
 		p2pAddr:                fs.String("p2p-addr", "", "Optional TCP P2P listen address (127.0.0.1:9090 local-only, or 0.0.0.0:9090 for LAN/public inbound peers; omitting dials outbound-only)"),
 		p2pAdvertise:           fs.String("p2p-advertise", "", "Optional dialable host:port advertised to peers for PEX behind 0.0.0.0/NAT (e.g. seed1.noegesis.com:9090)"),
+		p2pAllowPrivateAddrs:   fs.Bool("p2p-allow-private-addrs", false, "Allow RFC1918/ULA private IP addresses in PEX addrman (strictly for private LAN / Docker bridge clusters; disabled by default)"),
 		peersCSV:               fs.String("peers", "", "Optional comma-separated remote P2P peer addresses (e.g. 127.0.0.1:9090)"),
 		dnsSeedsCSV:            fs.String("dns-seeds", "", "Optional comma-separated DNS seed hostnames (defaults to built-in network seeds on testnet/mainnet when -peers is empty)"),
 		noDefaultSeeds:         fs.Bool("no-default-seeds", false, "Disable built-in default DNS seeds on testnet/mainnet"),
@@ -687,6 +689,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		DataDir:                *nf.dataDir,
 		P2PAddr:                *nf.p2pAddr,
 		P2PAdvertise:           *nf.p2pAdvertise,
+		P2PAllowPrivateAddrs:   *nf.p2pAllowPrivateAddrs,
 		Peers:                  peers,
 		DNSSeeds:               dnsSeeds,
 		RealityFeeds:           realityFeeds,

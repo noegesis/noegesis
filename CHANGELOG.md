@@ -76,6 +76,13 @@ All compatibility statements below were **empirically tested** between tag
 6. **BFT Validator WAL (`priv_validator_state.json`) upgrade & load-vs-recovery validation boundary** (Round-11 P1 #5 / Round-12 P1 #5):
    - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
    - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
+7. **Strict `0600` keyfile permission check on `node-identity.json` and validator keys (no silent `chmod`)**:
+   Nodes no longer silently `chmod 0600` existing key files on startup. On Unix
+   systems, if an existing `node-identity.json` or validator key file has
+   group/world permissions (such as `0644`), `noegesis-node` now refuses to
+   start (`O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/UID/mode check).
+   **Action required before upgrading**: run `chmod 600 <data-dir>/node-identity.json`
+   (and `chmod 600` on any validator seed/key file).
 
 7. **SDK `testnet`/`mainnet` license gate (breaking CLI change)**:
    `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
@@ -151,6 +158,50 @@ All compatibility statements below were **empirically tested** between tag
   2k accounts vs ~8.5 ms at 200k accounts) because `BlockHeader.StateRoot` hashes the
   flat serialized account table; a Merkle state trie is deferred to a separate spec
   after Wire `v11`.
+
+- **Round-8 P2 #12 / Round-10 P1 #5 / Round-11 P1 #6 / Round-12 P1 #4 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
+  - **Key-file & `node-identity.json` hardening (`node/`)**:
+    Unix key opens (`ValidatorKeyFromFile` and `LoadOrCreateNodeIdentity`) now
+    use `O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/mode `0600`/UID checks
+    (no silent `chmod` on load); Windows POSIX permission subtests use explicit
+    `t.Skip(...)` with documented rationale.
+  - **Bitcoin Core `addrman` two-table PEX (`p2p/pex_addrman.go`, `p2p/discovery.go`, `p2p/reconnect.go`, `p2p/peer.go`, `p2p/peers_file_*.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
+    Replaced flat `knownAddrs` with Bitcoin Core's two-table `addrman`
+    (`new`: 1024 buckets × 64 slots, 64 buckets per `/16` IPv4 or `/32` IPv6
+    source group, single collapsed `"loopback"` group — never per `ip:port` —
+    and `IsTerrible`-only eviction; `tried`: 256 buckets × 64 slots, 8 buckets
+    per address group, populated exclusively via `MarkGood` with full Bitcoin
+    Core **test-before-evict**: 4h `ADDRMAN_REPLACEMENT` keeping recent
+    occupants without probing, 60s failed-probe grace, 40m `TEST_WINDOW`
+    skipping re-probes of occupants tried within the last 40 minutes, and a full
+    P2P `MsgHello` handshake probe rejecting bare TCP, wrong genesis, and
+    stateless echo servers); removed all direct dialing from `MsgPeers`
+    (addresses enter `addrman` only and all outbound PEX dials go exclusively
+    through `addrman.SelectMany()` in `p2p/reconnect.go`); aligned
+    `IsRoutableIP`/`IsRoutableAddr` with Bitcoin Core `CNetAddr::IsRoutable`
+    (rejecting `0/8`, `127/8`, `169.254/16`, `224/4`, `240/4`, `255.255.255.255`,
+    RFC 2544 `198.18/15`, RFC 5737 `192.0.2/24` / `198.51.100/24` /
+    `203.0.113/24`, `::`, `::1`, `fe80::/10`, `ff00::/8`, `2001:db8::/32`,
+    `2001:10::/28`, `2001:20::/28`, `fec0::/10`, embedded-IPv4 recursion for
+    `6to4` `2002::/16` / `NAT64` `64:ff9b::/96` / IPv4-compatible `::/96`, and
+    RFC1918/CGNAT/ULA unless operator-enabled via `-p2p-allow-private-addrs`);
+    restricted PEX and `ValidatePeerAddr` strictly to IP literals (rejecting
+    wildcard DNS hostnames); replaced JSON `peers.dat` with compact fixed-size
+    binary format (`NPX3` v3: 44B header + 52B/entry + 32B SHA256d trailer,
+    derived `MaxPeersFileBytes = 4,259,916` fitting all 81,920 IPv4/IPv6
+    entries), enforcing `O_NOFOLLOW`/`Lstat` symlink refusal, `0600` Unix
+    permissions, and per-entry `IsRoutableIP` filtering on `Load`, lock-free
+    disk writes (snapshot under `peersMu.RLock`, atomic write outside `peersMu`
+    under `peersSaveMu`), periodic persistence in the reconnect loop, and
+    fail-loud error reporting; serialized `activeConsensusContext` cache misses
+    via single-flight `valSetFillMu`.
+  - **Protocol sampling test alignment (`protocol/`)**:
+    Routed `TestSpec004AppendixAChiSquaredMillionDocs` directly through the
+    production `protocol.SelectWeightedDocs` function. *(Note: un-specced
+    validity/state changes — `.noe` v2 BOM rejection, `CreditGenesis` cap,
+    128-bit `SlashBondWithBountyBps`, `ParseAddress` whitespace removal, and
+    forced P2MR height-4 CLI policy — are excluded from this PR and tracked
+    under Wire `v11` SPEC PR `#35`.)*
 - **SDK client-side pre-submit & `--resume` content license gate**
   (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
