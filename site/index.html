@@ -215,8 +215,8 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
 # 3A. 本地单机体验 / Local devnet
 "./${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
 
-# 3B. 或接入零预挖 Testnet（不开放公网端口、免 macOS 防火墙弹窗；如需公网入站再显式传 -p2p-addr 0.0.0.0:9090）
-# "./${BIN}" -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers &lt;seed_host:9090&gt;
+# 3B. 或接入零预挖 Testnet（需传入包含创世委员会的 genesis.json；不开放公网端口、免 macOS 防火墙弹窗；如需公网入站再显式传 -p2p-addr 0.0.0.0:9090）
+# "./${BIN}" -genesis-file genesis.json -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers &lt;seed_host:9090&gt;
 # 查看同步状态与余额：curl -s http://127.0.0.1:8090/api/status &amp;&amp; "./${WALLET}" balance -wallet ./data-devnet/node-identity.json</code></pre>
         </div>
         <p data-i18n="node_open">启动后在浏览器打开 http://127.0.0.1:8090/ 。旧版 v0.9.0 已停止支持。</p>

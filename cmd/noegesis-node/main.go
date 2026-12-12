@@ -132,7 +132,7 @@ func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	network := fs.String("network", node.NetworkTestnet, "Zero-premine network: testnet or mainnet")
 	anchor := fs.String("anchor", "", "Public external anchor proving zero pre-mining (e.g. latest Bitcoin block hash + headline)")
-	committeeFile := fs.String("committee", "", "Optional public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
+	committeeFile := fs.String("committee", "", "Required public-key-only bft-committee.json to embed in genesis.json and commit into GenesisHash (SPEC-003 §3.8)")
 	ts := fs.Int64("unix", time.Now().Unix(), "Agreed launch Unix timestamp")
 	outPath := fs.String("out", "", "Optional file path to write genesis.json (prints to stdout if empty)")
 	if err := fs.Parse(args); err != nil {
@@ -153,7 +153,7 @@ func runGenesisCeremony(args []string, stdout, stderr io.Writer) int {
 	spec, err := node.BuildFairLaunchGenesisWithCommittee(*network, *anchor, *ts, committee)
 	if err != nil {
 		fmt.Fprintf(stderr, "genesis ceremony error: %v\n", err)
-		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" [-committee bft-committee.json] [-out genesis.json]")
+		fmt.Fprintln(stderr, "usage: noegesis-node genesis -network testnet|mainnet -anchor \"btc:<blockhash> | <public headline>\" -committee bft-committee.json [-out genesis.json]")
 		return 2
 	}
 	raw, _ := json.MarshalIndent(spec, "", "  ")
@@ -545,7 +545,7 @@ Subcommands:
   init-validator-state Explicitly initialize priv_validator_state.json WAL (skips current in-progress height)
   check-update         Verify an ML-DSA-65 signed release manifest and optional binary SHA-256 (read-only)
   sign-release       Sign a release manifest using a maintainer wallet.json/key file or stdin (-key -)
-  genesis            Create a zero-premine fair-launch genesis.json (optional -committee)
+  genesis            Create a zero-premine fair-launch genesis.json (requires -committee)
   verify-genesis     Verify internal hash consistency of a genesis.json file (offline)
   validator-pubkey   Export a public-only validator descriptor JSON from a wallet/key file
   healthcheck        Probe a running node's /api/status endpoint

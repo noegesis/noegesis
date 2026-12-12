@@ -85,6 +85,10 @@ All compatibility statements below were **empirically tested** between tag
    sidecar, `--license <spdx>`, or `--i-have-redistribution-rights <spdx>`.
    Local `devnet` emits a warning only.
 
+8. **Mandatory BFT committee on `testnet`/`mainnet` genesis & startup (`ErrCommitteeRequired`)** (Round-15 P1 #5 — minimal security PR split from `#66`/`#44`, architect-approved prior to `#35`):
+   - `BuildFairLaunchGenesis`, `BuildFairLaunchGenesisWithCommittee`, `VerifyGenesisFile` / `LoadGenesisFile`, `noegesis-node genesis`, and `NewDevnetNodeWithConfig` now **refuse** `testnet` and `mainnet` without a non-empty `genesis_committee` (`ErrCommitteeRequired`); single-proposer mode is strictly restricted to `devnet`, and `testnet`/`mainnet` nodes never retain a publicly-derivable `node.Proposer` signing key.
+   - **Migration**: Any existing committeeless `testnet`/`mainnet` `genesis.json` is rejected and its `-data-dir` **must be wiped** before re-booting with a committee-bound `-genesis-file genesis.json`. Existing `genesis.json` files that already embed `genesis_committee` keep the **exact same `GenesisHash`** and JSON format and load without changes.
+
 ### Added
 
 - **SDK client-side pre-submit & `--resume` content license gate**
