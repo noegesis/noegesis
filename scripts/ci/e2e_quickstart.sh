@@ -80,7 +80,8 @@ if [ "${ready}" -ne 1 ]; then
   exit 1
 fi
 
-curl -sf "http://127.0.0.1:${E2E_PORT}/api/status" | grep -q '"network":"devnet"'
+DEVNET_STATUS="$(curl -sf "http://127.0.0.1:${E2E_PORT}/api/status")"
+grep -q '"network":"devnet"' <<<"${DEVNET_STATUS}"
 "${TMP_DIR}/noegesis-node" healthcheck -url "http://127.0.0.1:${E2E_PORT}/api/status"
 "${TMP_DIR}/noegesis-node" version
 "${TMP_DIR}/noegesis-wallet" version
@@ -148,7 +149,8 @@ echo "[e2e] Verifying fair-launch genesis -> verify-genesis -> testnet genesis_a
   -network testnet \
   -anchor "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | ci-test" \
   -out "${TMP_DIR}/qs-genesis.json"
-"${TMP_DIR}/noegesis-node" verify-genesis -file "${TMP_DIR}/qs-genesis.json" | grep -q "file integrity only"
+VERIFY_OUT="$("${TMP_DIR}/noegesis-node" verify-genesis -file "${TMP_DIR}/qs-genesis.json")"
+grep -q "file integrity only" <<<"${VERIFY_OUT}"
 "${TMP_DIR}/noegesis-node" \
   -genesis-file "${TMP_DIR}/qs-genesis.json" \
   -no-default-seeds \
@@ -168,6 +170,7 @@ if [ "${tready}" -ne 1 ]; then
   echo "ERROR: testnet node did not become ready on 127.0.0.1:${E2E_TESTNET_PORT}" >&2
   exit 1
 fi
-curl -sf "http://127.0.0.1:${E2E_TESTNET_PORT}/api/status" | grep -q '"genesis_anchor":"btc:950000:'
+TESTNET_STATUS="$(curl -sf "http://127.0.0.1:${E2E_TESTNET_PORT}/api/status")"
+grep -q '"genesis_anchor":"btc:950000:' <<<"${TESTNET_STATUS}"
 
 echo "[e2e] PASS: simulator + Quick Start E2E verified."
