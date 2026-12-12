@@ -492,10 +492,10 @@ func toWireBlock(b *ledger.Block) (*WireBlock, error) {
 		Header:         b.Header,
 		Txs:            make([]WireTx, len(b.Txs)),
 		Evidence:       make([]*ledger.EquivocationEvidence, len(b.Evidence)),
-		ExamPayload:    b.ExamPayload,
-		ProposerPubKey: b.ProposerPubKey,
-		ProposerSig:    b.ProposerSig,
-		QC:             b.QC,
+		ExamPayload:    b.ExamPayload.Clone(),
+		ProposerPubKey: append([]byte(nil), b.ProposerPubKey...),
+		ProposerSig:    append([]byte(nil), b.ProposerSig...),
+		QC:             b.QC.Clone(),
 	}
 	for i, tx := range b.Txs {
 		wtx, err := toWireTx(tx)
@@ -530,10 +530,10 @@ func fromWireBlock(wb *WireBlock) (*ledger.Block, error) {
 		Header:         wb.Header,
 		Txs:            txs,
 		Evidence:       evs,
-		ExamPayload:    wb.ExamPayload,
-		ProposerPubKey: wb.ProposerPubKey,
-		ProposerSig:    wb.ProposerSig,
-		QC:             wb.QC,
+		ExamPayload:    wb.ExamPayload.Clone(),
+		ProposerPubKey: append([]byte(nil), wb.ProposerPubKey...),
+		ProposerSig:    append([]byte(nil), wb.ProposerSig...),
+		QC:             wb.QC.Clone(),
 	}, nil
 }
 

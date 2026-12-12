@@ -25,8 +25,8 @@ func TestLedgerInvariantsRejectUnderflowAndOverdraw(t *testing.T) {
 	if err := led.UnlockBond(alice, 41*NoetsPerNOE); !errors.Is(err, ErrInsufficientLockedBond) {
 		t.Fatalf("expected ErrInsufficientLockedBond on UnlockBond overdraw, got %v", err)
 	}
-	if led.lockedBonds[alice] != 40*NoetsPerNOE || led.balances[alice] != 60*NoetsPerNOE {
-		t.Fatalf("failed UnlockBond must not mutate balances: locked=%d bal=%d", led.lockedBonds[alice], led.balances[alice])
+	if led.LockedBondOf(alice) != 40*NoetsPerNOE || led.BalanceOf(alice) != 60*NoetsPerNOE {
+		t.Fatalf("failed UnlockBond must not mutate balances: locked=%d bal=%d", led.LockedBondOf(alice), led.BalanceOf(alice))
 	}
 
 	// 2. Over-slashing locked bond MUST return ErrInsufficientLockedBond (no silent clamp).
@@ -36,8 +36,8 @@ func TestLedgerInvariantsRejectUnderflowAndOverdraw(t *testing.T) {
 	if _, _, err := led.SlashBondWithBountyBps(alice, 41*NoetsPerNOE, &bob, 1_000); !errors.Is(err, ErrInsufficientLockedBond) {
 		t.Fatalf("expected ErrInsufficientLockedBond on SlashBondWithBountyBps overdraw, got %v", err)
 	}
-	if led.totalBurned != 0 || led.balances[bob] != 0 {
-		t.Fatalf("failed SlashBond must not burn or reward: burned=%d bob=%d", led.totalBurned, led.balances[bob])
+	if led.totalBurned != 0 || led.BalanceOf(bob) != 0 {
+		t.Fatalf("failed SlashBond must not burn or reward: burned=%d bob=%d", led.totalBurned, led.BalanceOf(bob))
 	}
 
 	// 3. Exact valid slash + unlock preserves conservation cleanly.
@@ -50,6 +50,22 @@ func TestLedgerInvariantsRejectUnderflowAndOverdraw(t *testing.T) {
 	}
 	if err := led.CheckConservation(); err != nil {
 		t.Fatalf("CheckConservation failed after valid ops: %v", err)
+	}
+	if err := led.CheckConservationFull(); err != nil {
+		t.Fatalf("CheckConservationFull failed after valid ops: %v", err)
+	}
+
+	// 3b. Round-9 P0 #2: CheckConservationFull independently walks every account
+	//     and catches incremental counter drift that O(1) CheckConservation misses.
+	drift := led.Clone()
+	acct, _ := drift.accounts.Get(alice)
+	acct.Balance += 7
+	drift.accounts = drift.accounts.Set(alice, acct)
+	if err := drift.CheckConservation(); err != nil {
+		t.Fatalf("expected O(1) CheckConservation to see unchanged cached sum, got %v", err)
+	}
+	if err := drift.CheckConservationFull(); err == nil {
+		t.Fatalf("CheckConservationFull MUST detect incremental balance counter drift")
 	}
 
 	// 4. Corrupted TotalBurned > TotalGenesis + TotalMinted MUST fail CheckConservation

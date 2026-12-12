@@ -287,8 +287,8 @@ func (c *Chain) SubmitEvidence(ev *EquivocationEvidence) error {
 	if ev.Height == 0 || ev.Height > nextHeight {
 		return fmt.Errorf("%w: evidence height %d out of bounds for next block %d", ErrStaleEvidence, ev.Height, nextHeight)
 	}
-	if ev.GenesisHash != c.blocks[0].Hash() {
-		return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), c.blocks[0].Hash().Short())
+	if genHash := c.GenesisHash(); ev.GenesisHash != genHash {
+		return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), genHash.Short())
 	}
 	if nextHeight-ev.Height >= c.schedule.EpochDuration() {
 		return fmt.Errorf("%w: evidence age %d >= 1-epoch slashing window %d", ErrStaleEvidence, nextHeight-ev.Height, c.schedule.EpochDuration())
@@ -391,8 +391,8 @@ func (c *Chain) applyEvidence(ev *EquivocationEvidence, proposerAddr ncrypto.Add
 	if ev.Height == 0 || ev.Height > height {
 		return fmt.Errorf("%w: evidence height %d out of bounds for block %d", ErrStaleEvidence, ev.Height, height)
 	}
-	if ev.GenesisHash != c.blocks[0].Hash() {
-		return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), c.blocks[0].Hash().Short())
+	if genHash := c.GenesisHash(); ev.GenesisHash != genHash {
+		return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), genHash.Short())
 	}
 	// Strictly shorter than the 1-epoch unbonding period (max age = EpochDuration-1).
 	if height-ev.Height >= c.schedule.EpochDuration() {
@@ -437,6 +437,7 @@ func (c *Chain) applyEvidence(ev *EquivocationEvidence, proposerAddr ncrypto.Add
 	}
 	delete(c.validatorStakes, offender)
 	delete(c.validatorPubKeys, offender)
+	c.blockTouchedExtra = append(c.blockTouchedExtra, offender)
 	remainingQueue := c.unbondingQueue[:0]
 	for _, u := range c.unbondingQueue {
 		if u.Validator != offender {

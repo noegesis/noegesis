@@ -667,6 +667,7 @@ type PeerNode struct {
 	OnBlockCommittedLocked func(*ledger.Block) error                                                                           // Optional hook invoked under chainMu immediately AFTER CommitPreparedBlock (indexes/lineage/snapshot)
 	OnBlockApplied         func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
 	OnTxDropped            func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
+	OnMempoolChanged       func()                                                                                              // Optional hook invoked when P2P gossip/eviction mutates Chain's mempool
 	OnExamBundle           func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
 	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
 	OnUpgradeSignal        func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
@@ -791,8 +792,16 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		if cnt > DefaultMaxSeenBlocks {
 			from = uint64(cnt - DefaultMaxSeenBlocks)
 		}
-		for _, b := range chain.BlockRange(from, uint64(cnt-1), DefaultMaxSeenBlocks) {
-			seen.Add(b.Hash())
+		end := uint64(cnt - 1)
+		for cur := from; cur <= end; {
+			batch := chain.BlockRange(cur, end)
+			if len(batch) == 0 {
+				break
+			}
+			for _, b := range batch {
+				seen.Add(b.Hash())
+			}
+			cur = batch[len(batch)-1].Header.Height + 1
 		}
 	}
 	var fetchKey [32]byte
@@ -2079,7 +2088,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				if maxEnd := startH + MaxBlocksPerResponse; endH > maxEnd {
 					endH = maxEnd
 				}
-				missedBlocks = p.Chain.BlockRange(startH+1, endH, MaxBlocksPerResponse)
+				missedBlocks = p.Chain.BlockRange(startH+1, endH)
 			}
 			p.chainMu.RUnlock()
 			for _, blk := range missedBlocks {
@@ -2123,7 +2132,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
 				endH = maxEnd
 			}
-			toSend := p.Chain.BlockRange(req.FromHeight, endH, MaxBlocksPerResponse)
+			toSend := p.Chain.BlockRange(req.FromHeight, endH)
 			p.chainMu.RUnlock()
 
 			epochSet := make(map[uint64]struct{})
@@ -2210,6 +2219,71 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 
+			// Round-14 P0 #2: Stage-based classification on the MsgBlock sync path
+			// (no sentinel guessing via errors.Is):
+			//   Stage 1: Verify Height/PrevHash chain link and +2/3 QuorumCertificate
+			//            (failure => peer fault, +50 penalty, discard).
+			//   Stage 2: Run shared stateless block-body gate validateBlockBodyStateless
+			//            (failure => peer fault, +50 penalty, discard).
+			//   Stage 3: Execute PrepareBlock + OnPersistBlockLocked + CommitPreparedBlock
+			//            + OnBlockCommittedLocked under chainMu. Once Stages 1 & 2 pass
+			//            with a verified +2/3 QC, ANY execution error (regardless of
+			//            wrapped sentinel) is local consensus divergence => LockOutFatal
+			//            with ZERO peer penalty, matching commitWithQC identically.
+			p.chainMu.RLock()
+			curHPre := p.Chain.Height()
+			tipHashPre := p.Chain.TipHash()
+			hasValsPre := p.Chain.HasValidators()
+			var vsPre *ledger.ValidatorSet
+			var genHashPre ncrypto.Hash
+			if hasValsPre {
+				vsPre = p.Chain.Validators()
+				genHashPre = p.Chain.GenesisHash()
+			}
+			schedSync := p.Chain.Schedule()
+			p.chainMu.RUnlock()
+			if blk.Header.Height > curHPre+1 {
+				// We are missing intermediate blocks -> request catch-up from peer
+				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: curHPre + 1})
+				continue
+			}
+			if blk.Header.Height <= curHPre {
+				continue
+			}
+			// Stage 1 (pre-lock): chain link + QuorumCertificate verification.
+			if blk.Header.PrevHash != tipHashPre {
+				p.chainMu.Lock()
+				p.rejected++
+				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+			qcVerifiedPre := false
+			if hasValsPre {
+				if vsPre == nil || blk.QC == nil || ledger.VerifyQuorumCertificate(vsPre, genHashPre, blk.Header, blk.QC) != nil {
+					p.chainMu.Lock()
+					p.rejected++
+					p.chainMu.Unlock()
+					if p.penalizePeer(pc, 50) {
+						return
+					}
+					continue
+				}
+				qcVerifiedPre = true
+			}
+			// Stage 2 (pre-lock): shared stateless block-body gate.
+			if err := validateBlockBodyStateless(blk, &schedSync, false); err != nil {
+				p.chainMu.Lock()
+				p.rejected++
+				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+
 			p.chainMu.Lock()
 			if p.IsBFTHalted() || p.FatalError() != nil {
 				p.chainMu.Unlock()
@@ -2226,15 +2300,43 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Unlock()
 				continue
 			}
-			// Round-13 P0 #1 (CometBFT ordering under single chainMu lock):
+			// Re-check Stage 1 link/QC under write lock in case tip advanced concurrently.
+			if blk.Header.PrevHash != p.Chain.TipHash() {
+				p.rejected++
+				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+			qcVerified := false
+			if p.Chain.HasValidators() {
+				if qcVerifiedPre && curH == curHPre && p.Chain.TipHash() == tipHashPre {
+					qcVerified = true
+				} else {
+					vsCur := p.Chain.Validators()
+					if vsCur == nil || blk.QC == nil || ledger.VerifyQuorumCertificate(vsCur, p.Chain.GenesisHash(), blk.Header, blk.QC) != nil {
+						p.rejected++
+						p.chainMu.Unlock()
+						if p.penalizePeer(pc, 50) {
+							return
+						}
+						continue
+					}
+					qcVerified = true
+				}
+			}
+			// Stage 3 (CometBFT ordering under single chainMu lock):
 			// dry-run validate -> persist to disk -> advance in-memory tip -> post-commit.
 			prepared, applyErr := p.Chain.PrepareBlock(blk)
 			if applyErr != nil {
-				if errors.Is(applyErr, protocol.ErrInternalDASInvariant) {
-					// Round-12 P2 #12: local DAS self-check failure is an unrecoverable
-					// local node bug — never attribute to or penalize the sending peer.
+				// With no validator set there is no QC. A local DAS invariant
+				// failure still belongs to this node, never to the sending peer.
+				if qcVerified || errors.Is(applyErr, protocol.ErrInternalDASInvariant) {
+					fatalErr := fmt.Errorf("%w: sync height=%d hash=%s: %w", ErrFatalConsensusCommit, blk.Header.Height, bHash.Short(), applyErr)
+					wrapped := p.LatchFatalStop(fatalErr)
 					p.chainMu.Unlock()
-					p.triggerFatalConsensusStop(applyErr)
+					p.triggerFatalConsensusStop(wrapped)
 					return
 				}
 				p.rejected++
@@ -2604,6 +2706,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.seenTxMu.Lock()
 			newlySeen := p.seenTx.Add(txID)
 			p.seenTxMu.Unlock()
+			if cb := p.OnMempoolChanged; cb != nil {
+				cb()
+			}
 			if newlySeen {
 				p.BroadcastTx(tx, pc)
 			}

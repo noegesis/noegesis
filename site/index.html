@@ -12,9 +12,12 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon.svg" />
+  <script src="navigation.js"></script>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="motion.css" />
 </head>
 <body class="index">
+  <canvas id="neural-field" aria-hidden="true"></canvas>
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="#top">
@@ -22,6 +25,7 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#playground" data-i18n="nav_play">体验 AI</a>
+        <a href="download.html" data-model-link data-i18n="nav_download">下载模型</a>
         <a href="#start-here" data-i18n="nav_start">如何参与</a>
         <a href="explorer.html" data-i18n="nav_exp">进化记录</a>
         <a href="#faq" data-i18n="nav_faq">常见问题</a>
@@ -31,12 +35,19 @@
         <a class="source-link" href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener" aria-label="GitHub"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.03 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.12-.12-.29-.51-1.47.11-3.07 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.63 1.6.24 2.78.12 3.07.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.15v3.19c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg></a>
         <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
         <button id="lang-en" class="btn-ctrl" type="button">EN</button>
+        <button type="button" id="field-motion" hidden aria-label="暂停动画 / Pause animation">
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+            <path class="pause-icon" d="M4 3h2.5v10H4zm5.5 0H12v10H9.5z"/>
+            <path class="play-icon" d="M4 2l9 6-9 6z"/>
+          </svg>
+        </button>
         <button id="theme-toggle" class="btn-ctrl" type="button" aria-label="切换主题 / Toggle theme"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" class="moon" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" class="sun" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg></button>
         <button id="mobile-menu-btn" class="btn-ctrl mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="导航 / Navigation"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
       </div>
     </div>
     <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
       <a href="#playground" data-i18n="nav_play">体验 AI</a>
+      <a href="download.html" data-model-link data-i18n="nav_download">下载模型</a>
       <a href="#start-here" data-i18n="nav_start">如何参与</a>
       <a href="explorer.html" data-i18n="nav_exp">进化记录</a>
       <a href="#faq" data-i18n="nav_faq">常见问题</a>
@@ -49,30 +60,25 @@
     <section class="hero">
       <div class="hero-stage">
         <div class="hero-copy">
-          <div class="hero-meta"><span data-i18n="hero_kind">开源 AI 网络</span><span data-i18n="hero_meta">测试网</span></div>
-          <h1><strong>Noegesis</strong><span data-i18n="hero_title">让每个人都能改进 AI</span></h1>
-          <p class="hero-subtitle" data-i18n="hero_subtitle">大家用同一套题比较 AI，区块链记录成绩。获胜的模型公开分享，任何人都能在它的基础上继续改进。</p>
+          <div class="hero-meta"><span data-i18n="hero_kind">开源 AI 网络</span><span data-i18n="hero_meta">历史演示 · 公开测试网尚未开放</span></div>
+          <h1><span data-i18n="hero_title">一个持续进化的</span> <strong data-i18n="hero_em">公共开源 AI</strong></h1>
+          <p class="hero-subtitle" data-i18n="hero_subtitle">谁都可以训练新模型。新旧模型做同一套题，区块链记录成绩。胜出的模型公开分享，成为下一轮的起点。</p>
           <div class="hero-actions">
             <a class="btn-cta primary" href="#playground"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.8a1 1 0 0 1 1.5-.88l13 7.2a1 1 0 0 1 0 1.76l-13 7.2A1 1 0 0 1 6 19.2Z" fill="currentColor" stroke="none"/></svg><span data-i18n="cta_play">立即体验</span></a>
             <a class="btn-cta" href="#start-here"><span data-i18n="cta_join">我能做什么</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
-          <p class="hero-note" data-i18n="hero_note">手机或电脑都能试，无需注册和安装。</p>
+          <p class="hero-note"><span data-i18n="hero_note">试试创世模型和两代冠军，无需注册。</span> <a class="hero-download" href="download.html" data-model-link data-i18n="hero_download">下载模型 ↓</a></p>
         </div>
         <div class="hero-visual">
           <div class="hero-art" aria-hidden="true">
             <img src="network.webp" width="1536" height="1024" fetchpriority="high" alt="" draggable="false" />
-            <canvas id="neural-field"></canvas>
-          </div>
-          <div class="hero-console">
-            <div id="lineage-select" role="group" aria-label="选择模型代次 / Select model generation"></div>
-            <button type="button" id="field-motion" hidden aria-label="暂停动画 / Pause animation">
-              <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
-                <path class="pause-icon" d="M4 3h2.5v10H4zm5.5 0H12v10H9.5z"/>
-                <path class="play-icon" d="M4 2l9 6-9 6z"/>
-              </svg>
-            </button>
+            <span class="drag-hint" data-i18n="drag_hint">⟲　拖动旋转 · 进化示意</span>
           </div>
         </div>
+      </div>
+      <div class="hero-console">
+        <div class="lineage-heading"><span data-i18n="lineage_heading">模型进化</span><span id="generation-index"></span></div>
+        <div id="lineage-select" role="group" aria-label="选择模型代次 / Select model generation"></div>
       </div>
     </section>
 
@@ -111,8 +117,8 @@
             <button class="btn-ctrl play-preset" type="button" data-prompt="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.">Whitepaper</button>
             <button class="btn-ctrl play-preset" type="button" data-prompt="Deterministic integer verification runs across tested amd64 and arm64 platforms without floating-point ops.">SPEC-001</button>
             <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
-            <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">一键验真</button>
-            <a id="play-download" class="btn-ctrl" href="brains/gen2.noe" download="noegesis-gen2.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
+            <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">检查网页副本</button>
+            <a id="play-download" class="btn-ctrl" href="download.html?gen=2" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载所选模型 →</a>
           </div>
 
           <div id="play-audit-box" class="audit-receipt" hidden></div>
@@ -157,13 +163,13 @@
         <div class="triage-card">
           <strong data-i18n="tri2_tag">手机就能做</strong>
           <h3 data-i18n="tri2_title">检查模型文件</h3>
-          <p data-i18n="tri2_desc">看看你拿到的模型和公开版本是否一致。选一代模型，点「一键验真」就能检查。</p>
-          <a class="btn-cta" href="#model-details" data-i18n="tri2_btn">去验证模型 →</a>
+          <p data-i18n="tri2_desc">选择模型代次，再选择已下载的 .noe 文件。浏览器在本机比对，文件不会上传。</p>
+          <a class="btn-cta" href="download.html#check" data-model-link data-i18n="tri2_btn">验证本地文件 →</a>
         </div>
         <div class="triage-card">
           <strong data-i18n="tri3_tag">适合开发者</strong>
           <h3 data-i18n="tri3_title">改进下一代 AI</h3>
-          <p data-i18n="tri3_desc">下载开源模型，在电脑上训练新版本，先在本地测试它能否超过上一代。</p>
+          <p data-i18n="tri3_desc">在电脑上运行开发网，训练自己的模型，和本地基线做同一套题。公开参赛尚未开放。</p>
           <a class="btn-cta" href="#genesis" data-i18n="tri3_btn">查看开发指南 →</a>
         </div>
       </div>
@@ -205,29 +211,21 @@
           <div class="cli-head" data-i18n="gen_cli_head">先在电脑上运行本地节点（需要 Git 和 Go 1.27+）</div>
           <pre><code>git clone --branch main https://github.com/noegesis/noegesis.git
 cd noegesis
-BIN=noegesis-node
-WALLET=noegesis-wallet
-go build -o "$BIN" ./cmd/noegesis-node
-go build -o "$WALLET" ./cmd/noegesis-wallet
-
-# 3A. 本地单机体验 / Local devnet
-"./${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
-
-# 3B. 或接入零预挖 Testnet（不开放公网端口、免 macOS 防火墙弹窗；如需公网入站再显式传 -p2p-addr 0.0.0.0:9090）
-# "./${BIN}" -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers &lt;seed_host:9090&gt;
-# 查看同步状态与余额：curl -s http://127.0.0.1:8090/api/status &amp;&amp; "./${WALLET}" balance -wallet ./data-devnet/node-identity.json</code></pre>
+go build -o ./bin/noegesis-node ./cmd/noegesis-node
+go build -o ./bin/noegesis-wallet ./cmd/noegesis-wallet
+./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./bin/data-devnet</code></pre>
         </div>
         <p data-i18n="node_open">启动后在浏览器打开 http://127.0.0.1:8090/ 。旧版 v0.9.0 已停止支持。</p>
         <div class="resource-links">
-          <a href="explorer.html#join" data-i18n="train_guide">训练与参赛指南 →</a>
-          <a href="https://github.com/noegesis/noegesis/blob/main/docs/PUBLIC-TESTNET.md" data-i18n="network_guide">测试网接入说明 ↗</a>
+          <a href="explorer.html?role=evolver#join" data-i18n="train_guide">本地训练步骤 →</a>
+          <a href="https://github.com/noegesis/noegesis/blob/main/docs/PUBLIC-TESTNET.md" data-i18n="network_guide">公开测试网状态 ↗</a>
         </div>
         <div class="proto-grid" id="genesis-grid"></div>
       </details>
       <details class="more" id="mechanism">
         <summary data-i18n="learn_mechanism">模型如何评分，为什么要公开？</summary>
         <div class="diagram-box" style="margin-bottom:1.35rem;">
-          <svg viewBox="0 0 880 235" width="100%" role="img" aria-label="Open-Source Ratchet vs Closed Silos">
+          <svg viewBox="0 0 880 235" width="100%" role="img" aria-label="Open-Source Ratchet">
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
@@ -235,8 +233,6 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
             </defs>
             <line x1="65" y1="198" x2="840" y2="198" stroke="var(--border-strong)" stroke-width="1.5" />
             <line x1="65" y1="198" x2="65" y2="20" stroke="var(--border-strong)" stroke-width="1.5" />
-            <path d="M 75 178 Q 210 148 310 116 T 520 108 L 660 108 L 810 112" fill="none" stroke="var(--ink-faint)" stroke-width="1.8" stroke-dasharray="6 5" />
-            <text x="645" y="98" fill="var(--ink-faint)" font-family="var(--mono)" font-size="11">Closed Silo (Proprietary)</text>
             <path d="M 75 180 L 185 180 L 185 148 L 425 148 L 425 108 L 560 108 L 560 68 L 700 68 L 700 34 L 820 34"
                   fill="none" stroke="var(--accent)" stroke-width="3" marker-end="url(#arrow)" />
             <circle cx="185" cy="148" r="5" fill="var(--accent)" />
@@ -245,10 +241,10 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
             <circle cx="560" cy="68" r="5" fill="var(--accent)" />
             <circle cx="700" cy="34" r="5" fill="var(--accent)" />
             <text x="150" y="136" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₁ (+Mint)</text>
-            <text x="275" y="168" fill="var(--amber)" font-family="var(--mono)" font-size="11">ΔL &lt; ΔL_min → 0 Mint</text>
+            <text x="275" y="168" fill="var(--amber)" font-family="var(--mono)" font-size="11">r &lt; r_min → 0 Mint</text>
             <text x="392" y="96" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₂ (New Arch)</text>
             <text x="530" y="56" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₃ (+Mint)</text>
-            <text x="670" y="24" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₄ → Perpetual Climb</text>
+            <text x="670" y="24" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₄</text>
             <text x="770" y="220" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11">Epochs (t)</text>
             <text x="18" y="114" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11" transform="rotate(-90 18 114)">Intelligence (-Loss)</text>
           </svg>
@@ -257,13 +253,14 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
 
         <div class="axiom-list" id="axiom-list"></div>
 
+        <p class="scope-note" data-i18n="tier_note"></p>
         <div class="table-wrap" style="margin-top:1.25rem;">
           <table>
             <thead>
               <tr>
                 <th data-i18n="th_tier">生态位档位</th>
                 <th data-i18n="th_hw">目标硬件</th>
-                <th data-i18n="th_role">生态使命</th>
+                <th data-i18n="th_role">用途</th>
                 <th data-i18n="th_share">奖励权重 w_c</th>
               </tr>
             </thead>
@@ -272,12 +269,13 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
         </div>
       </details>
       <details class="more" id="economics">
-        <summary data-i18n="learn_economics">每轮比赛如何进行，奖励如何计算？</summary>
+        <summary data-i18n="learn_economics">模拟一轮比赛与奖励计算</summary>
+        <p class="scope-note" data-i18n="simulation_note"></p>
         <div class="stage-tabs" id="stage-tabs" role="tablist"></div>
         <div class="stage-detail" id="stage-detail" role="tabpanel"></div>
 
         <details class="drawer-box" style="margin-top:1rem;">
-          <summary data-i18n="bisect_drawer">交互演推：乐观二分欺诈挑战模拟器（O(log₂ T) 单步裁决）</summary>
+          <summary data-i18n="bisect_drawer">规划演示 · 二分查找评分分歧</summary>
           <div class="bisect-box" style="border:none; padding:0.9rem 0 0;">
             <p style="margin:0; font-size:0.88rem; color:var(--ink-muted);" data-i18n="bisect_desc"></p>
             <div class="bisect-bar">
@@ -294,8 +292,8 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
         </details>
 
         <div class="formula" style="margin: 1.35rem 0 1.15rem;">
-          R_max(t) = floor(α · (S_max - S_t)) &nbsp;&nbsp;|&nbsp;&nbsp;
-          R(t, c) = 0  if ΔL &lt; ΔL_min ; &nbsp;else&nbsp; floor(w_c · R_max(t) · min(1, ΔL / ΔL_ref))
+          r = ln(L_base / L_candidate) &nbsp; | &nbsp; n = r / r_unit &nbsp; | &nbsp; β_c = 1 − w_c / 256<br>
+          R = 0 (r &lt; r_min) &nbsp; | &nbsp; R ≈ ⌊U_t × (1 − β_cⁿ)⌋ (r ≥ r_min)
         </div>
 
         <div class="lab-panel">
@@ -303,11 +301,11 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
             <div class="control-group">
               <div class="control-label">
                 <span data-i18n="lab_tier">计算生态位档位 (w_c)</span>
-                <code id="val-tier">Desktop (35%)</code>
+                <code id="val-tier">Edge (25%)</code>
               </div>
               <select id="in-tier" class="lab-select">
-                <option value="0.25">Tier 0 — Edge (w_c = 25%)</option>
-                <option value="0.35" selected>Tier 1 — Desktop (w_c = 35%)</option>
+                <option value="0.25" selected>Tier 0 — Edge (w_c = 25%)</option>
+                <option value="0.35">Tier 1 — Desktop (w_c = 35%)</option>
                 <option value="0.40">Tier 2 — Flagship (w_c = 40%)</option>
               </select>
             </div>
@@ -335,7 +333,7 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
             <div class="control-group" style="display:flex; gap:0.5rem; flex-wrap:wrap; padding-top:0.35rem;">
               <button id="preset-breakthrough" class="btn-ctrl" type="button" data-i18n="pre_bt">场景：有效突破</button>
               <button id="preset-stagnant" class="btn-ctrl" type="button" data-i18n="pre_st">场景：无突破零增发</button>
-              <button id="preset-spam" class="btn-ctrl" type="button" data-i18n="pre_sp">场景：垃圾提交罚没</button>
+              <button id="preset-spam" class="btn-ctrl" type="button" data-i18n="pre_sp">模拟快筛淘汰</button>
             </div>
           </div>
 
@@ -346,7 +344,7 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
               <div class="metric-sub" id="out-gate"></div>
             </div>
             <div class="metric-card">
-              <div class="metric-k" data-i18n="out_env">本档期铸币封顶</div>
+              <div class="metric-k" data-i18n="out_env">每个标准进步单位的估算奖励</div>
               <div class="metric-v" id="out-env">28,710 NOE</div>
               <div class="metric-sub">SPEC-005 §2.3: R = ⌊U_t·(1−β_c^n)⌋, β_c = 1−w_c/256, r_min = 328/65536 (~0.5%), r_unit = 3361/65536 (~5%)</div>
             </div>
@@ -363,7 +361,7 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
         </div>
       </details>
       <details class="more" id="prototype">
-        <summary data-i18n="learn_prototype">查看历代模型的测试记录</summary>
+        <summary data-i18n="learn_prototype">历史测试网的模型成绩</summary>
         <div class="proto-grid" id="proto-grid"></div>
 
         <div class="diagram-box" style="margin-top:1.15rem;">
@@ -376,7 +374,7 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
         <div class="faq-list" id="faq-list"></div>
 
         <details class="drawer-box" style="margin-top:1.25rem;">
-          <summary data-i18n="sec_drawer">展开查看：四大对抗攻击面防御 &amp; 六大诚实未解前沿难题</summary>
+          <summary data-i18n="sec_drawer">验证中有哪些风险和待解决的问题？</summary>
           <div style="padding-top:1rem;">
             <div class="two-col" id="attacks-grid" style="margin-bottom:1.1rem;"></div>
             <div class="two-col" id="frontier-grid"></div>
@@ -408,6 +406,7 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
     </details>
   </footer>
 
+  <script src="models.js"></script>
   <script src="vm.js"></script>
   <script src="app.js"></script>
   <script src="field.js"></script>

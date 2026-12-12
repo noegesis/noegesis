@@ -88,9 +88,9 @@ func TestZeroPremineGenesisFirstNOEMinting(t *testing.T) {
 	if !sum1.Breakthrough || !sum1.Ratcheted || sum1.MintedNoets == 0 {
 		t.Fatalf("expected User #1 to mint first NOE, got %+v", sum1)
 	}
-	if ledger.totalGenesis != 0 || ledger.balances[user1.Address] != sum1.MintedNoets {
+	if ledger.totalGenesis != 0 || ledger.BalanceOf(user1.Address) != sum1.MintedNoets {
 		t.Fatalf("unexpected genesis supply state: totalGenesis=%d user1Bal=%d minted=%d",
-			ledger.totalGenesis, ledger.balances[user1.Address], sum1.MintedNoets)
+			ledger.totalGenesis, ledger.BalanceOf(user1.Address), sum1.MintedNoets)
 	}
 	if err := ledger.CheckConservation(); err != nil {
 		t.Fatal(err)
@@ -349,10 +349,10 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 		if eng.candidates[liar.Address].Status != StatusFraudSlash {
 			t.Fatalf("expected unchallenged 0-bond liar to be caught as StatusFraudSlash, got %s", eng.candidates[liar.Address].Status)
 		}
-		if led.balances[liar.Address] != 0 || led.balances[spammer.Address] != 0 || led.balances[griefer.Address] != 0 || led.balances[plagiarist.Address] != 0 {
+		if led.BalanceOf(liar.Address) != 0 || led.BalanceOf(spammer.Address) != 0 || led.BalanceOf(griefer.Address) != 0 || led.BalanceOf(plagiarist.Address) != 0 {
 			t.Fatalf("evil actors must receive strictly 0 NOE")
 		}
-		if !sum.Ratcheted || sum.WinnerAddr == nil || *sum.WinnerAddr != honestZero.Address || led.balances[honestZero.Address] == 0 {
+		if !sum.Ratcheted || sum.WinnerAddr == nil || *sum.WinnerAddr != honestZero.Address || led.BalanceOf(honestZero.Address) == 0 {
 			t.Fatalf("expected honest 0-NOE researcher to be promoted and mint NOE, got %+v", sum)
 		}
 		if err := led.CheckConservation(); err != nil {

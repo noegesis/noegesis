@@ -399,9 +399,9 @@ func TestSpec005Step1AdversarialNoiseOnlyRequantizedFailsSignificanceGate(t *tes
 		t.Fatalf("noise-only re-quantized candidate MUST fail significance gate and mint 0 NOE, got %+v", sum1)
 	}
 	// Honest non-significant miner MUST get its bond back (NOT slashed!)
-	if led.balances[noisyMiner.Address] != 500*NoetsPerNOE || led.lockedBonds[noisyMiner.Address] != 0 {
+	if led.BalanceOf(noisyMiner.Address) != 500*NoetsPerNOE || led.LockedBondOf(noisyMiner.Address) != 0 {
 		t.Fatalf("honest non-significant miner bond was wrongly altered: bal=%d locked=%d",
-			led.balances[noisyMiner.Address], led.lockedBonds[noisyMiner.Address])
+			led.BalanceOf(noisyMiner.Address), led.LockedBondOf(noisyMiner.Address))
 	}
 
 	// Now run Epoch 2 with a genuinely improved model across ALL 32 batches -> MUST PASS & MINT!

@@ -373,7 +373,7 @@ func TestEpochDASLocalSelfCheckInvariantAndEpochGC(t *testing.T) {
 	// triggers fatal ErrInternalDASInvariant and MUST NEVER slash the miner's bond.
 	corruptEng, corruptLed, corruptCAS := newRevealedEngine()
 	wManifest := corruptEng.candidates[withholder.Address].Manifest
-	bondBefore := corruptLed.lockedBonds[withholder.Address]
+	bondBefore := corruptLed.LockedBondOf(withholder.Address)
 	missingChunk := wManifest.ChunkHashes[0]
 	if _, _, hasSaved := corruptCAS.GetChunkWithIndex(missingChunk); !hasSaved {
 		t.Fatalf("precondition: expected chunk %s in CASStore", missingChunk.Short())
@@ -387,7 +387,7 @@ func TestEpochDASLocalSelfCheckInvariantAndEpochGC(t *testing.T) {
 		t.Fatalf("local DAS self-check failure must never slash miner: status=%s slashed=%d burned=%d",
 			rec.Status, rec.BondSlashed, rec.BondBurned)
 	}
-	if gotBond := corruptLed.lockedBonds[withholder.Address]; gotBond != bondBefore {
+	if gotBond := corruptLed.LockedBondOf(withholder.Address); gotBond != bondBefore {
 		t.Fatalf("miner locked bond mutated on internal DAS error: got %d want %d", gotBond, bondBefore)
 	}
 

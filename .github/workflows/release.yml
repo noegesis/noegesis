@@ -84,7 +84,7 @@ jobs:
             in_sec && /^## \[/ { exit }
             in_sec { print }
           ' CHANGELOG.md)"
-          if ! echo "${SECTION}" | grep -q "protocol_version = ${PROTO_VER}"; then
+          if ! grep -q "protocol_version = ${PROTO_VER}" <<<"${SECTION}"; then
             echo "ERROR: CHANGELOG.md section for ${RELEASE_TAG} must declare 'protocol_version = ${PROTO_VER}' matching p2p/wire.go"
             exit 1
           fi
