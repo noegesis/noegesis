@@ -9,7 +9,9 @@ const CORE_ASSETS = [
   "/vm.js",
   "/app.js",
   "/manifest.json",
+  "/network.webp",
   "/intelligence.webp",
+  "/field.js",
   "/icon.svg"
 ];
 

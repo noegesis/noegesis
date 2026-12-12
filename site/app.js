@@ -12,8 +12,8 @@
       nav_econ: "纪元与铸币",
       nav_faq: "常见问题",
       hero_meta: "测试网",
-      hero_title: "持续进化的开源 AI 网络",
-      hero_subtitle: "在 Noegesis，开发者先提交模型，再用新考卷比拼预测能力。通过验证的优胜模型获得 NOE 奖励，成为下一轮的开源起点。",
+      hero_title: "在区块链上进化的开源 AI 网络",
+      hero_subtitle: "先提交模型，再用新考卷比拼预测能力。每一次通过链上验证的进步，都成为下一代开源模型的起点。",
       cta_join: "快速接入",
       cta_exp: "进化观测台",
       cta_play: "试跑模型",
@@ -388,8 +388,8 @@
       nav_econ: "Epochs & Mint",
       nav_faq: "FAQ",
       hero_meta: "Testnet",
-      hero_title: "An evolving open-source AI network",
-      hero_subtitle: "Developers commit models before seeing the exam. Verified improvements earn NOE and set the open baseline for the next round.",
+      hero_title: "Open-source AI that evolves on the blockchain",
+      hero_subtitle: "Developers submit models before seeing the exam. Each improvement verified on the blockchain sets the starting point for the next generation.",
       cta_join: "Quick start",
       cta_exp: "Explorer",
       cta_play: "Try a model",
@@ -1277,20 +1277,41 @@ function initPlayground() {
   const promptEl = document.getElementById("play-prompt");
   const dlEl = document.getElementById("play-download");
 
+  // Both views select the same bundled model. Keep the controls mounted for keyboard focus.
+  const lineage = document.getElementById("lineage-select");
+  const auditBox = document.getElementById("play-audit-box");
+  let runId = 0;
+
+  function selectGen(i) {
+    activeIdx = i;
+    if (auditBox) auditBox.hidden = true;
+    gensEl.querySelectorAll("button").forEach((btn, index) => {
+      btn.classList.toggle("active", index === i);
+      btn.setAttribute("aria-pressed", String(index === i));
+      lineage?.children[index].setAttribute("aria-pressed", String(index === i));
+    });
+    runCurrent();
+  }
+
   function renderGenButtons() {
-    gensEl.innerHTML = GENS.map(
-      (g, i) => `
-      <button type="button" class="play-gen-btn ${i === activeIdx ? "active" : ""}" data-gen="${i}">
-        <span class="g-top">${g.label}</span>
-        <span class="g-sub">${g.sub}</span>
-      </button>`
-    ).join("");
-    gensEl.querySelectorAll(".play-gen-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        activeIdx = Number(btn.getAttribute("data-gen"));
-        renderGenButtons();
-        runCurrent();
-      });
+    GENS.forEach((g, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "play-gen-btn";
+      btn.dataset.gen = i;
+      btn.innerHTML = `<span class="g-top">${g.label}</span><span class="g-sub">${g.sub}</span>`;
+      btn.addEventListener("click", () => selectGen(i));
+      gensEl.append(btn);
+
+      if (lineage) {
+        const step = document.createElement("button");
+        step.type = "button";
+        step.title = g.label;
+        step.setAttribute("aria-label", g.label);
+        step.textContent = "Gen " + String(i).padStart(2, "0");
+        step.addEventListener("click", () => selectGen(i));
+        lineage.append(step);
+      }
     });
   }
 
@@ -1366,6 +1387,7 @@ function initPlayground() {
   }
 
   async function runCurrent() {
+    const request = ++runId;
     const g = GENS[activeIdx];
     const text = promptEl.value || "Noegesis: Proof of Intelligence ";
     dlEl.href = g.file;
@@ -1374,6 +1396,7 @@ function initPlayground() {
     document.getElementById("pm-verify").textContent = "Loading & hashing " + g.file + "...";
     try {
       const { brain, hashes } = await loadBrain(activeIdx);
+      if (request !== runId) return;
       const res = window.NoegesisVM.analyzePrompt(brain, text);
 
       const archOK = hashes.archHashHex.startsWith(g.expectedArch);
@@ -1438,6 +1461,7 @@ function initPlayground() {
         })
         .join("");
     } catch (err) {
+      if (request !== runId) return;
       document.getElementById("pm-verify").textContent = "Error: " + err.message;
     }
   }
@@ -1453,7 +1477,6 @@ function initPlayground() {
 
   // 1-Click Mobile Light Verifier & Watcher Audit (Canary + Merkle Root + Resource Bounds)
   const auditBtn = document.getElementById("play-audit-btn");
-  const auditBox = document.getElementById("play-audit-box");
   if (auditBtn && auditBox) {
     auditBtn.addEventListener("click", async () => {
       const g = GENS[activeIdx];
@@ -1462,6 +1485,7 @@ function initPlayground() {
       auditBox.textContent = "Running Light Verifier (SHA-256 Root + Merkle DAS chunks + SPEC-001 Canary)...";
       try {
         const { brain, hashes } = await loadBrain(activeIdx);
+        if (g !== GENS[activeIdx]) return;
         const archMatch = hashes.archHashHex.startsWith(g.expectedArch);
         const wrootMatch = hashes.weightRootHex.startsWith(g.expectedWRoot);
         const canarySample = "SPEC-001 pure-integer Q16.16 deterministic evaluation is verified in CI to produce identical Loss_int64 across 5 OS/arch targets.";
@@ -1479,6 +1503,7 @@ function initPlayground() {
           `<div>2. Merkle DAS  : ${brain.tensors.length}/${brain.tensors.length} tensor chunks intact (${(brain.totalWeightBytes / 1024).toFixed(1)} KiB) · Bounds: Mem=${memOK ? "OK" : "EXCEED"} Gas=${gasOK ? "OK" : "EXCEED"}</div>` +
           `<div>3. Canary Slice: ${canaryRes.promptBitsPerByte.toFixed(3)} bpb (${canaryRes.compressionRatio.toFixed(2)}x) · Any falsified claim triggers O(log₂ T) challenge &amp; 50% challenger bounty!</div>`;
       } catch (err) {
+        if (g !== GENS[activeIdx]) return;
         auditBox.textContent = "Light Verifier error: " + err.message;
       }
     });
@@ -1490,5 +1515,5 @@ function initPlayground() {
   }
 
   renderGenButtons();
-  runCurrent();
+  selectGen(activeIdx);
 }

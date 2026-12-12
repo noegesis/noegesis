@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Noegesis (NOE) — A Peer-to-Peer Perpetually Evolving Superintelligence</title>
   <meta name="description" content="Noegesis (智生 / NOE): A zero-premine peer-to-peer protocol issuing currency strictly via verifiable information-entropy reduction (Proof of Intelligence)." />
-  <meta name="theme-color" content="#263fee" />
+  <meta name="theme-color" content="#040810" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Noegesis" />
@@ -53,8 +53,8 @@
       <div class="hero-stage">
         <div class="hero-copy">
           <div class="hero-meta"><span>Proof of Intelligence</span><span data-i18n="hero_meta">测试网</span></div>
-          <h1>Noegesis<span data-i18n="hero_title">持续进化的开源 AI 网络</span></h1>
-          <p class="hero-subtitle" data-i18n="hero_subtitle">在 Noegesis，开发者先提交模型，再用新考卷比拼预测能力。通过验证的优胜模型获得 NOE 奖励，成为下一轮的开源起点。</p>
+          <h1><strong>Noegesis</strong><span data-i18n="hero_title">在区块链上进化的开源 AI 网络</span></h1>
+          <p class="hero-subtitle" data-i18n="hero_subtitle">先提交模型，再用新考卷比拼预测能力。每一次通过链上验证的进步，都成为下一代开源模型的起点。</p>
           <div class="hero-actions">
             <a class="btn-cta primary" href="#playground"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.8a1 1 0 0 1 1.5-.88l13 7.2a1 1 0 0 1 0 1.76l-13 7.2A1 1 0 0 1 6 19.2Z" fill="currentColor" stroke="none"/></svg><span data-i18n="cta_play">试跑模型</span></a>
             <a class="btn-cta" href="explorer.html"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span data-i18n="cta_exp">进化观测台</span></a>
@@ -64,8 +64,20 @@
             <a href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6c-2-2-6-2.5-10-1v14c4-1.5 8-1 10 1 2-2 6-2.5 10-1V5c-4-1.5-8-1-10 1Zm0 0v14"/></svg><span data-i18n="cta_wp">阅读白皮书</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
           </div>
         </div>
-        <div class="hero-art" aria-hidden="true">
-          <img src="intelligence.webp" width="1536" height="1024" fetchpriority="high" alt="" />
+        <div class="hero-visual">
+          <div class="hero-art" aria-hidden="true">
+            <img src="network.webp" width="1536" height="1024" fetchpriority="high" alt="" draggable="false" />
+            <canvas id="neural-field"></canvas>
+          </div>
+          <div class="hero-console">
+            <div id="lineage-select" role="group" aria-label="选择模型代次 / Select model generation"></div>
+            <button type="button" id="field-motion" hidden aria-label="暂停动画 / Pause animation">
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+                <path class="pause-icon" d="M4 3h2.5v10H4zm5.5 0H12v10H9.5z"/>
+                <path class="play-icon" d="M4 2l9 6-9 6z"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
       <div class="hero-facts">
@@ -109,7 +121,7 @@
       <div class="notice-box" id="play-honest-note" data-i18n="play_honest_note">这些早期模型只预测下一个字节，无法进行对话。训练语料以英文论文和代码为主，建议先用英文测试。</div>
 
       <div class="play-panel">
-        <div class="play-gens" id="play-gens" role="tablist"></div>
+        <div class="play-gens" id="play-gens" role="group" aria-label="模型 / Models"></div>
 
         <div class="play-input-row">
           <input id="play-prompt" aria-label="测试文本 / Sample text" class="play-input" type="text" value="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy." />
@@ -416,5 +428,6 @@ chmod +x "./${BIN}" "./${WALLET}"
 
   <script src="vm.js"></script>
   <script src="app.js"></script>
+  <script src="field.js"></script>
 </body>
 </html>
