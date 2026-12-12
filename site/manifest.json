@@ -4,8 +4,8 @@
   "description": "Zero-premine Proof of Intelligence protocol with offline pure-integer SPEC-001 brain inference and light-node verification.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#faf8f4",
-  "theme_color": "#184e3f",
+  "background_color": "#ffffff",
+  "theme_color": "#263fee",
   "icons": [
     {
       "src": "/icon.svg",

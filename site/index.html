@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Noegesis (NOE) — A Peer-to-Peer Perpetually Evolving Superintelligence</title>
   <meta name="description" content="Noegesis (智生 / NOE): A zero-premine peer-to-peer protocol issuing currency strictly via verifiable information-entropy reduction (Proof of Intelligence)." />
-  <meta name="theme-color" content="#184e3f" />
+  <meta name="theme-color" content="#263fee" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Noegesis" />
@@ -14,118 +14,105 @@
   <link rel="apple-touch-icon" href="icon.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
+<body class="index">
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="#top">
         <span class="brand-mark">Noegesis</span>
-        <span class="brand-ticker">NOE</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
-        <a href="#playground" data-i18n="nav_play">现场体验</a>
+        <a href="#playground" data-i18n="nav_play">模型体验</a>
         <a href="explorer.html" data-i18n="nav_exp">进化观测台</a>
         <a href="#mechanism" data-i18n="nav_mech">核心机制</a>
         <a href="#genesis" data-i18n="nav_genesis">快速接入</a>
         <a href="security.html" data-i18n="nav_sec">验签安全</a>
-        <a href="#faq" data-i18n="nav_faq">问答与边界</a>
+        <a href="#faq" data-i18n="nav_faq">常见问题</a>
       </nav>
       <div class="controls">
+        <a class="source-link" href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener" aria-label="GitHub"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.03 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.12-.12-.29-.51-1.47.11-3.07 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.63 1.6.24 2.78.12 3.07.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.15v3.19c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg></a>
         <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
         <button id="lang-en" class="btn-ctrl" type="button">EN</button>
-        <button id="theme-toggle" class="btn-ctrl" type="button" title="Toggle theme">◐</button>
-        <button id="mobile-menu-btn" class="btn-ctrl mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer">☰ 导航</button>
+        <button id="theme-toggle" class="btn-ctrl" type="button" aria-label="切换主题 / Toggle theme"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" class="moon" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" class="sun" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg></button>
+        <button id="mobile-menu-btn" class="btn-ctrl mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="导航 / Navigation"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
       </div>
     </div>
     <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
-      <a href="#start-here" data-i18n="nav_start">我是谁</a>
-      <a href="#playground" data-i18n="nav_play">现场体验</a>
+      <a href="#start-here" data-i18n="nav_start">参与方式</a>
+      <a href="#playground" data-i18n="nav_play">模型体验</a>
       <a href="explorer.html" data-i18n="nav_exp">进化观测台</a>
       <a href="#mechanism" data-i18n="nav_mech">核心机制</a>
       <a href="#genesis" data-i18n="nav_genesis">快速接入</a>
       <a href="security.html" data-i18n="nav_sec">验签安全</a>
-      <a href="#faq" data-i18n="nav_faq">问答与边界</a>
+      <a href="#faq" data-i18n="nav_faq">常见问题</a>
     </nav>
   </header>
 
   <main id="top">
     <!-- HERO -->
     <section class="hero">
-      <div class="hero-meta" data-i18n="hero_meta">NOEGESIS.COM · v0.9.0 · 开源 AI 竞赛协议 · 零预挖</div>
-      <h1 data-i18n="hero_title">Noegesis（智生）：点对点永续进化的开源 AI 网络</h1>
-      <p class="hero-subtitle" data-i18n="hero_subtitle">一句话看懂：全球开发者与研究者比赛训练更好的开源 AI——谁在「先交卷、后出题」的未知新考卷上把模型变得更聪明，谁就拿 NOE 奖励，且胜出模型永远免费公开。</p>
-
-      <div class="hero-actions">
-        <a class="btn-cta primary" href="#genesis" data-i18n="cta_join">3 步快速参与 / 运行节点 ↓</a>
-        <a class="btn-cta" href="explorer.html" data-i18n="cta_exp">查看实时进化观测台 →</a>
-        <a class="btn-cta" href="#playground" data-i18n="cta_play">现场试跑开源模型 ↓</a>
-        <a class="btn-cta" href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener" data-i18n="cta_wp">完整中英白皮书 ↗</a>
+      <div class="hero-stage">
+        <div class="hero-copy">
+          <div class="hero-meta"><span>Proof of Intelligence</span><span data-i18n="hero_meta">测试网</span></div>
+          <h1>Noegesis<span data-i18n="hero_title">持续进化的开源 AI 网络</span></h1>
+          <p class="hero-subtitle" data-i18n="hero_subtitle">在 Noegesis，开发者先提交模型，再用新考卷比拼预测能力。通过验证的优胜模型获得 NOE 奖励，成为下一轮的开源起点。</p>
+          <div class="hero-actions">
+            <a class="btn-cta primary" href="#playground"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.8a1 1 0 0 1 1.5-.88l13 7.2a1 1 0 0 1 0 1.76l-13 7.2A1 1 0 0 1 6 19.2Z" fill="currentColor" stroke="none"/></svg><span data-i18n="cta_play">试跑模型</span></a>
+            <a class="btn-cta" href="explorer.html"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span data-i18n="cta_exp">进化观测台</span></a>
+          </div>
+          <div class="hero-links">
+            <a href="#genesis"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 5 7 7-7 7m9-1h7"/></svg><span data-i18n="cta_join">快速接入</span></a>
+            <a href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6c-2-2-6-2.5-10-1v14c4-1.5 8-1 10 1 2-2 6-2.5 10-1V5c-4-1.5-8-1-10 1Zm0 0v14"/></svg><span data-i18n="cta_wp">阅读白皮书</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <img src="intelligence.webp" width="1536" height="1024" fetchpriority="high" alt="" />
+        </div>
       </div>
-
       <div class="hero-facts">
-        <div class="fact" title="Proof of Intelligence (PoI)：以可验证的压缩率提升取代比特币式哈希耗电">
-          <div class="fact-k" data-i18n="fact1_k">怎么产生奖励</div>
-          <div class="fact-v" data-i18n="fact1_v">让开源 AI 变聪明</div>
+        <div class="fact">
+          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 18a8.5 8.5 0 1 1 1.5-10M15 12a3 3 0 1 1-3-3m0 3 7-7m-2 2V4l3-2v3h3l-2 3h-4Z"/></svg>
+          <div>
+            <div class="fact-k" data-i18n="fact1_k">智能证明</div>
+            <div class="fact-v" data-i18n="fact1_v">用同一份考卷衡量进步</div>
+          </div>
         </div>
-        <div class="fact" title="SPEC-001/002 纯整数虚拟机：零浮点漂移，先锁模型后出考卷">
-          <div class="fact-k" data-i18n="fact2_k">怎么防止作弊</div>
-          <div class="fact-v" data-i18n="fact2_v">先交卷后出题 · 纯整数验收</div>
+        <div class="fact">
+          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 4v6c0 5-5 8-9 10-4-2-9-5-9-10V6Z"/><path d="m8 12 3 3 5-6"/></svg>
+          <div>
+            <div class="fact-k" data-i18n="fact2_k">确定性评分</div>
+            <div class="fact-v" data-i18n="fact2_v">纯整数运算，结果可复验</div>
+          </div>
         </div>
-        <div class="fact" title="TotalGenesis = 0 NOE，每纪元保留 8 席 0 币微 PoW 免费参赛槽">
-          <div class="fact-k" data-i18n="fact3_k">新手门槛</div>
-          <div class="fact-v" data-i18n="fact3_v">0 预挖 · 0 币可参赛</div>
+        <div class="fact">
+          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="9" ry="4"/><path d="M3 6v6c0 5.3 18 5.3 18 0V6M3 12v6c0 5.3 18 5.3 18 0v-6"/></svg>
+          <div>
+            <div class="fact-k" data-i18n="fact3_k">零预挖</div>
+            <div class="fact-v" data-i18n="fact3_v">无需持币也可申请参赛</div>
+          </div>
         </div>
-        <div class="fact" title="开源棘轮：每次领奖必须公开完整模型，成为全人类下一轮免费起跑线">
-          <div class="fact-k" data-i18n="fact4_k">模型归属</div>
-          <div class="fact-v" data-i18n="fact4_v">胜出即永久免费开源</div>
-        </div>
-      </div>
-
-      <!-- AUDIENCE TRIAGE: WHO AM I -> WHAT DO I DO? -->
-      <div id="start-here" class="triage-grid">
-        <div class="triage-card">
-          <strong style="font-family:var(--mono);font-size:0.74rem;color:var(--accent);" data-i18n="tri1_tag">① 只想先看看（手机 / 浏览器）</strong>
-          <h3 data-i18n="tri1_title">零安装观察 &amp; 手机一键验真</h3>
-          <p data-i18n="tri1_desc">在浏览器直接试跑线上测试网最新演进的开源模型，或点「一键验真」在手机本地校验哈希；实时观看测试网出题与进化曲线。</p>
-          <div class="triage-meta" data-i18n="tri1_meta">设备：任意手机或电脑 · 无需安装 · 注：跑完整节点/训练需电脑</div>
-          <a class="btn-cta" href="#playground" data-i18n="tri1_btn">试跑并一键验真 ↓</a>
-        </div>
-        <div class="triage-card">
-          <strong style="font-family:var(--mono);font-size:0.74rem;color:var(--accent);" data-i18n="tri2_tag">② 有电脑想跑节点（macOS / Linux）</strong>
-          <h3 data-i18n="tri2_title">1 分钟运行节点 + 本地钱包</h3>
-          <p data-i18n="tri2_desc">下载零依赖静态二进制，系统验签后启动本地节点并自动生成 0600 抗量子钱包；本地单机立即可用 Studio 界面体验完整流程。</p>
-          <div class="triage-meta" data-i18n="tri2_meta">设备：普通笔记本即可（无需显卡） · 收获：独立验真与本地推理</div>
-          <a class="btn-cta" href="#genesis" data-i18n="tri2_btn">查看 3 步运行命令 ↓</a>
-        </div>
-        <div class="triage-card highlight">
-          <strong style="font-family:var(--mono);font-size:0.74rem;color:var(--accent);" data-i18n="tri3_tag">③ 有电脑/显卡想参赛赚 NOE</strong>
-          <h3 data-i18n="tri3_title">0 持币挑战当前冠军，赢取 NOE</h3>
-          <p data-i18n="tri3_desc">免费下载当前冠军模型，用 Python/PyTorch 改进或导入开源模型提交挑战；在未知新考卷上击败旧冠军即可铸造 NOE。</p>
-          <div class="triage-meta" data-i18n="tri3_meta">设备：CPU 可起步，有 GPU 快 10–20× · 收获：突破即获 NOE 铸币</div>
-          <a class="btn-cta primary" href="explorer.html#join" data-i18n="tri3_btn">进入参赛指南 →</a>
+        <div class="fact">
+          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5v1.3c0 6-12 1-12 7"/></svg>
+          <div>
+            <div class="fact-k" data-i18n="fact4_k">开源棘轮</div>
+            <div class="fact-v" data-i18n="fact4_v">获胜模型公开，人人可改进</div>
+          </div>
         </div>
       </div>
-
-      <details class="drawer-box" style="margin-top:1.1rem;">
-        <summary data-i18n="gloss_summary">看不懂专业词？点此展开 1 分钟白话名词对照表（bpb / 开源棘轮 / 节点 / 免费槽）</summary>
-        <div class="glossary-grid" id="glossary-grid"></div>
-      </details>
     </section>
 
     <!-- LIVE IN-BROWSER SPEC-001 BRAIN PLAYGROUND -->
     <section id="playground">
-      <div class="sec-num" data-i18n="s_play_num">LIVE · 与线上测试网同步的真实 .noe 开源基座试跑</div>
-      <h2 data-i18n="s_play_title">零安装现场体验：直接运行线上测试网演进出的 3 代真实 .noe 模型</h2>
-      <p class="lead" data-i18n="s_play_lead"></p>
+      <div class="sec-num" data-i18n="s_play_num">Model Playground</div>
+      <h2 data-i18n="s_play_title">在浏览器里试跑模型</h2>
+      <p class="lead" data-i18n="s_play_lead">切换三代 .noe 模型，用同一段文字比较预测结果。推理和指纹校验都在本机完成。</p>
 
-      <div class="notice-box" id="play-honest-note" data-i18n="play_honest_note">
-        <strong>诚实说明（避免误解）：</strong>这里运行的是早期阶段 <strong>257–321 KiB 的字节级压缩基座</strong>（以英文论文/代码语料训练），<strong>不是聊天对话大模型</strong>，也不会回答你的问题。输入英文能直观看到逐字节预测从红变绿；如果输入中文，字节得分会比随机更差——这正是协议公开等你用更强模型来击败它、赢取 NOE 的机会！
-      </div>
+      <div class="notice-box" id="play-honest-note" data-i18n="play_honest_note">这些早期模型只预测下一个字节，无法进行对话。训练语料以英文论文和代码为主，建议先用英文测试。</div>
 
       <div class="play-panel">
         <div class="play-gens" id="play-gens" role="tablist"></div>
 
         <div class="play-input-row">
-          <input id="play-prompt" class="play-input" type="text" value="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy." />
+          <input id="play-prompt" aria-label="测试文本 / Sample text" class="play-input" type="text" value="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy." />
           <button id="play-run" class="btn-ctrl active" type="button" data-i18n="play_run">纯整数推理</button>
         </div>
 
@@ -136,7 +123,7 @@
           <button class="btn-ctrl play-preset" type="button" data-prompt="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.">Whitepaper</button>
           <button class="btn-ctrl play-preset" type="button" data-prompt="Deterministic integer verification runs across tested amd64 and arm64 platforms without floating-point ops.">SPEC-001</button>
           <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
-          <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">手机/浏览器一键验真</button>
+          <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">一键验真</button>
           <a id="play-download" class="btn-ctrl" href="brains/gen2.noe" download="noegesis-gen2.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
         </div>
 
@@ -198,7 +185,7 @@
           <text x="530" y="56" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₃ (+Mint)</text>
           <text x="670" y="24" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₄ → Perpetual Climb</text>
           <text x="770" y="220" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11">Epochs (t)</text>
-          <text x="18" y="114" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11" transform="rotate(-90 18 114)">Intelligence (-Loss)</text>
+          <text x="18" y="114" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11" transform="rotate(-90 18 114)">Intelligence (-Loss)</text>
         </svg>
         <div class="diagram-caption" data-i18n="svg_ratchet_cap"></div>
       </div>
@@ -218,6 +205,39 @@
           <tbody id="tier-table-body"></tbody>
         </table>
       </div>
+    </section>
+
+    <section id="start-here">
+      <h2 data-i18n="nav_start">参与方式</h2>
+      <!-- AUDIENCE TRIAGE: WHO AM I -> WHAT DO I DO? -->
+      <div class="triage-grid">
+        <div class="triage-card">
+          <strong data-i18n="tri1_tag">01   /   浏览器</strong>
+          <h3 data-i18n="tri1_title">体验与验真</h3>
+          <p data-i18n="tri1_desc">在浏览器直接试跑线上测试网最新演进的开源模型，或点「一键验真」在手机本地校验哈希；实时观看测试网出题与进化曲线。</p>
+          <div class="triage-meta" data-i18n="tri1_meta">设备：任意手机或电脑 · 无需安装 · 注：跑完整节点/训练需电脑</div>
+          <a class="btn-cta" href="#playground" data-i18n="tri1_btn">试跑并验真 ↑</a>
+        </div>
+        <div class="triage-card">
+          <strong data-i18n="tri2_tag">02   /   节点</strong>
+          <h3 data-i18n="tri2_title">运行本地节点</h3>
+          <p data-i18n="tri2_desc">下载零依赖静态二进制，系统验签后启动本地节点并自动生成 0600 抗量子钱包；本地单机立即可用 Studio 界面体验完整流程。</p>
+          <div class="triage-meta" data-i18n="tri2_meta">设备：普通笔记本即可（无需显卡） · 收获：独立验真与本地推理</div>
+          <a class="btn-cta" href="#genesis" data-i18n="tri2_btn">查看 3 步运行命令 ↓</a>
+        </div>
+        <div class="triage-card highlight">
+          <strong data-i18n="tri3_tag">03   /   训练</strong>
+          <h3 data-i18n="tri3_title">提交模型参赛</h3>
+          <p data-i18n="tri3_desc">免费下载当前冠军模型，用 Python/PyTorch 改进或导入开源模型提交挑战；在未知新考卷上击败旧冠军即可铸造 NOE。</p>
+          <div class="triage-meta" data-i18n="tri3_meta">设备：CPU 可起步，有 GPU 快 10–20× · 收获：突破即获 NOE 铸币</div>
+          <a class="btn-cta primary" href="explorer.html#join" data-i18n="tri3_btn">进入参赛指南 →</a>
+        </div>
+      </div>
+
+      <details class="drawer-box" style="margin-top:1.1rem;">
+        <summary data-i18n="gloss_summary">术语速查 · bpb、开源棘轮、节点与免费席位</summary>
+        <div class="glossary-grid" id="glossary-grid"></div>
+      </details>
     </section>
 
     <!-- 02. GENESIS & USER #1 (WHERE DOES THE FIRST NOE COME FROM?) -->
