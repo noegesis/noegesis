@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Noegesis Evolution Explorer — Living Superintelligence Observatory</title>
   <meta name="description" content="Not a legacy block explorer — observe the live evolutionary progress, architecture mutations, entropy drop, and frontier champions of Noegesis (NOE)." />
-  <meta name="theme-color" content="#184e3f" />
+  <meta name="theme-color" content="#040810" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="styles.css" />
@@ -20,7 +20,7 @@
       border-bottom: 1px solid var(--border);
     }
     .exp-top h1 {
-      font-family: var(--serif);
+      font-family: var(--sans);
       font-size: clamp(1.65rem, 3.2vw, 2.35rem);
       margin: 0.25rem 0 0.35rem;
       line-height: 1.2;
@@ -252,17 +252,11 @@
       .vitals-grid, .niche-grid, .arena-grid { grid-template-columns: 1fr; }
       .fossil-card { grid-template-columns: 1fr; gap: 0.5rem; }
       .fossil-right { text-align: left; }
-      .header-inner { padding: 0 0.75rem; gap: 0.4rem; }
-      .brand { gap: 0.35rem; min-width: 0; }
-      .brand-mark { font-size: 0.94rem; }
-      .brand-ticker { font-size: 0.62rem; padding: 0.1rem 0.32rem; }
-      .controls { gap: 0.28rem; flex-shrink: 0; }
-      .btn-ctrl { padding: 0.24rem 0.44rem; font-size: 0.72rem; }
       .node-bar input { width: 100%; min-width: 0; }
     }
   </style>
 </head>
-<body>
+<body class="explorer">
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="/">
@@ -278,10 +272,11 @@
         <a href="#plumbing" data-i18n="nav_plumb">底层账本</a>
       </nav>
       <div class="controls">
+        <a class="source-link" href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener" aria-label="GitHub"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.03 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.12-.12-.29-.51-1.47.11-3.07 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.63 1.6.24 2.78.12 3.07.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.15v3.19c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg></a>
         <button id="lang-zh" class="btn-ctrl active" type="button">中文</button>
         <button id="lang-en" class="btn-ctrl" type="button">EN</button>
-        <button id="theme-toggle" class="btn-ctrl" type="button" title="Toggle theme">◐</button>
-        <button id="mobile-menu-btn" class="btn-ctrl mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer">☰ 导航</button>
+        <button id="theme-toggle" class="btn-ctrl" type="button" aria-label="切换主题 / Toggle theme"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" class="moon" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" class="sun" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg></button>
+        <button id="mobile-menu-btn" class="btn-ctrl mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="导航 / Navigation"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
       </div>
     </div>
     <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
@@ -324,7 +319,7 @@
 
       <div class="hf-banner">
         <div>
-          <strong style="font-family:var(--serif);font-size:1.02rem;" data-i18n="hf_title">HuggingFace 双向镜像飞轮（防死种 + 全球进化者招募入口）</strong>
+          <strong style="font-family:var(--sans);font-size:1.02rem;" data-i18n="hf_title">HuggingFace 双向镜像飞轮（防死种 + 全球进化者招募入口）</strong>
           <div style="font-size:0.86rem;color:var(--ink-muted);margin-top:0.2rem;" data-i18n="hf_desc">
             链上 32 字节 WeightRoot 是唯一防伪真相；每代冠军同步镜像至 HuggingFace（附 .noe + Safetensors + 链上证明），既提供全球免费 CDN 分发，又让全网开发者看到「击败它即可铸造 NOE」。
           </div>
