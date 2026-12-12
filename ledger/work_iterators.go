@@ -12,6 +12,7 @@ import (
 type WorkCounters struct {
 	BlockIterSteps    uint64
 	MempoolByIDSteps  uint64
+	MempoolAcctSteps  uint64
 	AccountTableSteps uint64
 	TxIndexIterSteps  uint64
 	VerifySigCalls    uint64
@@ -24,6 +25,7 @@ func SnapshotWorkCounters() WorkCounters {
 	return WorkCounters{
 		BlockIterSteps:    ncrypto.BlockIterStepCount(),
 		MempoolByIDSteps:  ncrypto.MempoolIterStepCount(),
+		MempoolAcctSteps:  ncrypto.MempoolAcctStepCount(),
 		AccountTableSteps: ncrypto.AccountTableStepCount(),
 		TxIndexIterSteps:  ncrypto.TxIndexIterStepCount(),
 		VerifySigCalls:    ncrypto.VerifyCallCount(),
@@ -37,6 +39,7 @@ func (w WorkCounters) Delta(before WorkCounters) WorkCounters {
 	return WorkCounters{
 		BlockIterSteps:    w.BlockIterSteps - before.BlockIterSteps,
 		MempoolByIDSteps:  w.MempoolByIDSteps - before.MempoolByIDSteps,
+		MempoolAcctSteps:  w.MempoolAcctSteps - before.MempoolAcctSteps,
 		AccountTableSteps: w.AccountTableSteps - before.AccountTableSteps,
 		TxIndexIterSteps:  w.TxIndexIterSteps - before.TxIndexIterSteps,
 		VerifySigCalls:    w.VerifySigCalls - before.VerifySigCalls,

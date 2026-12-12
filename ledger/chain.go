@@ -84,23 +84,23 @@ type Chain struct {
 	ledger                 *protocol.Ledger
 	nonces                 *ncrypto.Trie32[uint64]
 	blocks                 *counted.BlockLog[*Block]
-	txIndex                *counted.HashMap[TxLocation] // O(1) txID -> height index bounded by txLookupLimit (nil on dry-run clones)
-	txIndexQueue           []txIndexHeightSegment       // FIFO height segments for O(1)-amortized txlookuplimit eviction
-	txLookupLimit          uint64                       // Block height window for txID index (0 = DefaultTxLookupLimit; TxLookupUnlimited = unbounded)
-	touchedByHeight        map[uint64][]ncrypto.Address // Non-consensus per-block touched accounts (bounded to maxTouchedHistory heights)
-	blockTouchedExtra      []ncrypto.Address            // Scratch per-block non-ledger touched addresses (nonces/stakes)
-	stateRootBuckets       counted.StateRootBuckets     // Non-consensus CoW serialized 56B account records partitioned by addr[0]
-	stateRootDirty         [4]uint64                    // Non-consensus 256-bit dirty bucket mask for nonces
-	stateRootCacheReady    bool                         // Non-consensus flag: stateRootBuckets initialized
-	mp                     *mempoolIndex                // Incremental O(1)/O(log S) pending+queued mempool index
-	evPool                 *evidencePool                // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
-	MaxMempoolSize         int                          // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
-	MaxQueuedMempoolSize   int                          // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
-	MaxMempoolPerSender    int                          // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
-	MaxQueuedPerSender     int                          // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
-	MinMempoolFeeNoets     uint64                       // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
-	QueuedTxLifetimeBlocks uint64                       // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
-	LastDroppedTxs         []TxRejection                // Non-consensus operational log of txs dropped/evicted on the last block
+	txIndex                *counted.HashMap[TxLocation]             // O(1) txID -> height index bounded by txLookupLimit (nil on dry-run clones)
+	txIndexQueue           *counted.FIFOQueue[txIndexHeightSegment] // Encapsulated FIFO height segments for O(1)-amortized txlookuplimit eviction (Round-14 P0 #3)
+	txLookupLimit          uint64                                   // Block height window for txID index (0 = DefaultTxLookupLimit; TxLookupUnlimited = unbounded)
+	touchedByHeight        map[uint64][]ncrypto.Address             // Non-consensus per-block touched accounts (bounded to maxTouchedHistory heights)
+	blockTouchedExtra      []ncrypto.Address                        // Scratch per-block non-ledger touched addresses (nonces/stakes)
+	stateRootBuckets       counted.StateRootBuckets                 // Non-consensus CoW serialized 56B account records partitioned by addr[0]
+	stateRootDirty         [4]uint64                                // Non-consensus 256-bit dirty bucket mask for nonces
+	stateRootCacheReady    bool                                     // Non-consensus flag: stateRootBuckets initialized
+	mp                     *mempoolIndex                            // Incremental O(1)/O(log S) pending+queued mempool index
+	evPool                 *evidencePool                            // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
+	MaxMempoolSize         int                                      // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxQueuedMempoolSize   int                                      // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
+	MaxMempoolPerSender    int                                      // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
+	MaxQueuedPerSender     int                                      // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
+	MinMempoolFeeNoets     uint64                                   // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
+	QueuedTxLifetimeBlocks uint64                                   // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
+	LastDroppedTxs         []TxRejection                            // Non-consensus operational log of txs dropped/evicted on the last block
 	activeEpoch            *protocol.EpochEngine
 	epochHistory           []*protocol.EpochSummary
 	daStore                *storage.CASStore
@@ -1140,7 +1140,9 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.stateRootBuckets.CopyFrom(&dry.stateRootBuckets)
 	c.stateRootDirty = dry.stateRootDirty
 	c.stateRootCacheReady = dry.stateRootCacheReady
-	c.blocks = dry.blocks
+	if !c.blocks.CommitFromOverlay(dry.blocks) {
+		c.blocks = dry.blocks
+	}
 	if c.txIndex == nil {
 		c.txIndex = counted.NewTxIndexHashMap[TxLocation](0)
 	}

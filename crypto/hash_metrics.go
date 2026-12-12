@@ -12,6 +12,7 @@ var (
 	trie32NodeVisits  atomic.Uint64
 	blockIterSteps    atomic.Uint64
 	mempoolIterSteps  atomic.Uint64
+	mempoolAcctSteps  atomic.Uint64
 	accountTableSteps atomic.Uint64
 	txIndexIterSteps  atomic.Uint64
 )
@@ -68,9 +69,21 @@ func AddMempoolIterSteps(n uint64) {
 	}
 }
 
-// MempoolIterStepCount returns cumulative mempool container iteration steps.
+// MempoolIterStepCount returns cumulative mempool byID/address-map iteration steps.
 func MempoolIterStepCount() uint64 {
 	return mempoolIterSteps.Load()
+}
+
+// AddMempoolAcctSteps records n lock-free mempool AccountNonceMap iteration steps.
+func AddMempoolAcctSteps(n uint64) {
+	if n > 0 {
+		mempoolAcctSteps.Add(n)
+	}
+}
+
+// MempoolAcctStepCount returns cumulative mempool AccountNonceMap iteration steps.
+func MempoolAcctStepCount() uint64 {
+	return mempoolAcctSteps.Load()
 }
 
 // AddAccountTableSteps records n lock-free account-table / state-root bucket steps.

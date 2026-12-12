@@ -1990,6 +1990,41 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 	}
 	totalScanned += bftScanned
 
+	// Round-14 P0 #3: Forbid reflect and unsafe in ALL non-test production Go files
+	// across packages holding or interacting with *ledger.Chain (node/, p2p/, miner/,
+	// cmd/) so callers cannot use reflect.ValueOf(chain).Elem().FieldByName(...) or
+	// unsafe.Pointer to bypass ledger/internal/counted encapsulation.
+	for _, extDir := range []string{"../node", "../p2p", "../miner", "../cmd"} {
+		err := filepath.WalkDir(extDir, func(path string, d os.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			fset := token.NewFileSet()
+			f, perr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if perr != nil {
+				return perr
+			}
+			for _, imp := range f.Imports {
+				impPath, uerr := strconv.Unquote(imp.Path.Value)
+				if uerr != nil {
+					continue
+				}
+				if impPath == "reflect" || impPath == "unsafe" {
+					pos := fset.Position(imp.Pos())
+					t.Errorf("ENCAPSULATION INVARIANT VIOLATION: %s:%d imports forbidden package %q (cannot bypass ledger/internal/counted encapsulation via reflect/unsafe)",
+						path, pos.Line, impPath)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s for reflect/unsafe gate: %v", extDir, err)
+		}
+	}
+
 	t.Logf("P0 #6 consensus invariant gate passed across %d GOOS/GOARCH targets (amd64+arm64), %d local packages (%d non-test Go files + %d p2p/bft_*.go + %d reachable p2p helpers)",
 		len(scanPlatforms), len(hostLocalPkgs), totalScanned-bftScanned, bftScanned, helpersScanned)
 }
