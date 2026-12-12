@@ -303,6 +303,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Changed
 
+- Count node pending transaction and sender indexes, check follower block application work, and extend the encapsulation gate to indirect ledger importers.
+
 - **Independent 5-platform CI replay matrix, tightened AST gate, and O(log N) mempool deterministic work assertions**
   (Round-8 P1 #8, pending architect re-verification):
   Split deterministic cross-platform replay in `.github/workflows/ci.yml` into a

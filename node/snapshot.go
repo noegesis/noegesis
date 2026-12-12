@@ -985,7 +985,7 @@ func (n *DevnetNode) addMempoolPendingLocked(id ncrypto.Hash, sender ncrypto.Add
 	if !n.memTrieInitialized {
 		n.rebuildMempoolTrieFullLocked()
 	}
-	if _, exists := n.memPendingByID[id]; exists {
+	if _, exists := n.memPendingByID.Get(id); exists {
 		return
 	}
 	entry := &memPendingEntry{
@@ -993,10 +993,11 @@ func (n *DevnetNode) addMempoolPendingLocked(id ncrypto.Hash, sender ncrypto.Add
 		Sender: sender,
 		Type:   typ,
 	}
-	n.memPendingByID[id] = entry
+	n.memPendingByID.Set(id, entry)
 	n.memPendingTrie = n.memPendingTrie.Set(id, entry)
-	nextCnt := n.memPendingSenderCounts[sender] + 1
-	n.memPendingSenderCounts[sender] = nextCnt
+	prev, _ := n.memPendingSenderCounts.Get(sender)
+	nextCnt := prev + 1
+	n.memPendingSenderCounts.Set(sender, nextCnt)
 	n.memPendingBySenderTrie = n.memPendingBySenderTrie.Set(sender, nextCnt)
 	if typ == ledger.TxBootstrapCommit {
 		n.memPendingFreeSlots++
@@ -1009,18 +1010,18 @@ func (n *DevnetNode) removeMempoolPendingLocked(id ncrypto.Hash) {
 	if !n.memTrieInitialized {
 		return
 	}
-	entry, ok := n.memPendingByID[id]
+	entry, ok := n.memPendingByID.Get(id)
 	if !ok || entry == nil {
 		return
 	}
-	delete(n.memPendingByID, id)
+	n.memPendingByID.Delete(id)
 	n.memPendingTrie = n.memPendingTrie.Delete(id)
-	if cur, ok := n.memPendingSenderCounts[entry.Sender]; ok {
+	if cur, ok := n.memPendingSenderCounts.Get(entry.Sender); ok {
 		if cur <= 1 {
-			delete(n.memPendingSenderCounts, entry.Sender)
+			n.memPendingSenderCounts.Delete(entry.Sender)
 			n.memPendingBySenderTrie = n.memPendingBySenderTrie.Delete(entry.Sender)
 		} else {
-			n.memPendingSenderCounts[entry.Sender] = cur - 1
+			n.memPendingSenderCounts.Set(entry.Sender, cur-1)
 			n.memPendingBySenderTrie = n.memPendingBySenderTrie.Set(entry.Sender, cur-1)
 		}
 	}
@@ -1126,14 +1127,15 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 	ep := n.Chain.ActiveEpochNumber()
 	memTxs := n.Chain.MempoolSummary()
 	var pendingBuilder ncrypto.Trie32Builder[*memPendingEntry]
-	pendingByID := make(map[ncrypto.Hash]*memPendingEntry, len(memTxs))
-	senderCounts := make(map[ncrypto.Address]uint64)
+	pendingByID := counted.NewMempoolHashMap[*memPendingEntry](len(memTxs))
+	senderCounts := counted.NewMempoolAddressMap[uint64](len(memTxs))
 	pendingFree := 0
 	for _, tx := range memTxs {
 		if tx.Type == ledger.TxBootstrapCommit {
 			pendingFree++
 		}
-		senderCounts[tx.Sender]++
+		prev, _ := senderCounts.Get(tx.Sender)
+		senderCounts.Set(tx.Sender, prev+1)
 		rec := TxStatusRecord{
 			TxID:   tx.ID.Hex(),
 			Type:   tx.Type.String(),
@@ -1147,13 +1149,14 @@ func (n *DevnetNode) rebuildMempoolTrieFullLocked() {
 			Sender: tx.Sender,
 			Type:   tx.Type,
 		}
-		pendingByID[tx.ID] = entry
+		pendingByID.Set(tx.ID, entry)
 		pendingBuilder.Set(tx.ID, entry)
 	}
 	var senderBuilder ncrypto.Trie32Builder[uint64]
-	for addr, cnt := range senderCounts {
+	senderCounts.ForEachSorted(func(addr ncrypto.Address, cnt uint64) bool {
 		senderBuilder.Set(addr, cnt)
-	}
+		return true
+	})
 	var statusBuilder ncrypto.Trie32Builder[*TxStatusRecord]
 	for k, v := range n.txStatuses {
 		if v != nil {

@@ -50,6 +50,7 @@ func TestR15_P0_4_ProduceBlockExactMempoolAcctSteps(t *testing.T) {
 				t.Fatalf("submit n=%d pendingN=%d i=%d: %v", n, pendingN, i, err)
 			}
 		}
+		follower := c.CloneForProposal()
 		w0 := SnapshotWorkCounters()
 		t0 := time.Now()
 		blk, err := c.ProduceBlock(proposer, c.Tip().Header.TimestampUnix+1)
@@ -58,6 +59,17 @@ func TestR15_P0_4_ProduceBlockExactMempoolAcctSteps(t *testing.T) {
 			t.Fatalf("ProduceBlock n=%d pendingN=%d: %v", n, pendingN, err)
 		}
 		d := SnapshotWorkCounters().Delta(w0)
+		before := SnapshotWorkCounters()
+		if err := follower.ApplyBlock(blk); err != nil {
+			t.Fatal(err)
+		}
+		apply := SnapshotWorkCounters().Delta(before)
+		// The follower clones and prunes the pool without selecting transactions.
+		// A nonce gap keeps every queued entry in the final account pass.
+		wantApply := uint64(4*n + (n - pendingN))
+		if apply.MempoolAcctSteps != wantApply || apply.MempoolByIDSteps != 0 || apply.BlockIterSteps != 1 {
+			t.Errorf("ApplyBlock n=%d pending=%d acct=%d (want %d) byID=%d (want 0) block=%d (want 1)", n, pendingN, apply.MempoolAcctSteps, wantApply, apply.MempoolByIDSteps, apply.BlockIterSteps)
+		}
 		return d, len(blk.Txs), el
 	}
 

@@ -1991,20 +1991,21 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 	totalScanned += bftScanned
 
 	// Round-14/15 P0 #3/#4: Auto-derive ALL non-test packages in the repository
-	// that import github.com/noegesis/noegesis/ledger or internal/counted (so no
+	// that import ledger or internal/counted directly or transitively (so no
 	// new package holding *ledger.Chain or counted containers can be missed), and
 	// forbid "reflect" and "unsafe" imports across every one of them.
 	ledgerImport := "github.com/noegesis/noegesis/ledger"
 	countedImport := "github.com/noegesis/noegesis/internal/counted"
 	pkgFiles := make(map[string][]string)
-	pkgTouchesProtected := make(map[string]bool)
+	const module = "github.com/noegesis/noegesis/"
+	importers := make(map[string][]string)
 	if err := filepath.WalkDir("..", func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "vendor" || name == "site" || name == "sdk" || name == "dist" || name == "testdata" {
+			if name == ".git" || name == "vendor" || name == "testdata" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -2024,20 +2025,32 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 			if uerr != nil {
 				continue
 			}
-			if impPath == ledgerImport || impPath == countedImport {
-				pkgTouchesProtected[dir] = true
+			if strings.HasPrefix(impPath, module) {
+				rel, err := filepath.Rel("..", dir)
+				if err != nil {
+					return err
+				}
+				importer := module + filepath.ToSlash(rel)
+				importers[impPath] = append(importers[impPath], importer)
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("walk repo for reflect/unsafe encapsulation gate: %v", err)
 	}
-	if len(pkgTouchesProtected) == 0 {
-		t.Fatal("reflect/unsafe encapsulation gate discovered 0 packages importing ledger/counted")
-	}
+	protected := reverseImportClosure(importers, ledgerImport, countedImport)
 	var protectedDirs []string
-	for dir := range pkgTouchesProtected {
-		protectedDirs = append(protectedDirs, dir)
+	for dir := range pkgFiles {
+		rel, err := filepath.Rel("..", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if protected[module+filepath.ToSlash(rel)] {
+			protectedDirs = append(protectedDirs, dir)
+		}
+	}
+	if len(protectedDirs) == 0 {
+		t.Fatal("reflect/unsafe encapsulation gate discovered 0 packages importing ledger/counted")
 	}
 	sort.Strings(protectedDirs)
 	for _, dir := range protectedDirs {
@@ -2799,5 +2812,31 @@ func TestGlossaryAndTerminologyDiscipline(t *testing.T) {
 	}
 	if unreg := checkUnregisteredNarrativeTerms("evil.md", "Welcome to HyperCortex and Synapse Matrix!", tables.brandTerms); len(unreg) != 2 {
 		t.Fatalf("expected adversarial unregistered narrative check to catch 2 terms, got %v", unreg)
+	}
+}
+
+// reverseImportClosure includes the protected packages and every package
+// that can reach them, even through a chain of facade packages.
+func reverseImportClosure(importers map[string][]string, roots ...string) map[string]bool {
+	seen := make(map[string]bool)
+	queue := append([]string(nil), roots...)
+	for len(queue) > 0 {
+		path := queue[0]
+		queue = queue[1:]
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		queue = append(queue, importers[path]...)
+	}
+	return seen
+}
+
+func TestR17EncapsulationIncludesIndirectLedgerUsers(t *testing.T) {
+	users := reverseImportClosure(map[string][]string{
+		"ledger": {"direct"}, "direct": {"bridge", "bridge"}, "bridge": {"indirect"}, "counted": {"index"}, "other": {"unrelated"},
+	}, "ledger", "counted")
+	if !users["indirect"] || !users["index"] || users["unrelated"] || len(users) != 6 {
+		t.Fatalf("unexpected protected packages: %v", users)
 	}
 }
