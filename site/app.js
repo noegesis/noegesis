@@ -974,11 +974,6 @@
     renderStatic();
   });
 
-  $("theme-toggle").addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme");
-    document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
-  });
-
   $("bisect-step-btn").addEventListener("click", stepBisect);
   $("bisect-reset-btn").addEventListener("click", resetBisect);
 
@@ -1009,21 +1004,6 @@
     $("in-cand").value = "2850000";
     renderLab();
   });
-
-  const mobileBtn = $("mobile-menu-btn");
-  const mobileDrawer = $("mobile-nav-drawer");
-  if (mobileBtn && mobileDrawer) {
-    mobileBtn.addEventListener("click", () => {
-      const open = mobileDrawer.classList.toggle("open");
-      mobileBtn.setAttribute("aria-expanded", String(open));
-    });
-    mobileDrawer.querySelectorAll("a").forEach((a) => {
-      a.addEventListener("click", () => {
-        mobileDrawer.classList.remove("open");
-        mobileBtn.setAttribute("aria-expanded", "false");
-      });
-    });
-  }
 
   // Direct links to the existing sections must still reveal their contents.
   function revealSection(hash) {
