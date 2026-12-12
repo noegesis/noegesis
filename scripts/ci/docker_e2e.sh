@@ -10,7 +10,7 @@ cd "${ROOT_DIR}"
 command -v docker >/dev/null 2>&1 || { echo "docker-e2e requires Docker (you can skip it and run: make ci e2e)" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "docker-e2e requires python3" >&2; exit 2; }
 
-VERSION="$(sed -nE 's/^[[:space:]]*BuildVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' p2p/wire.go | head -n 1)"
+VERSION="$(awk '/BuildVersion[[:space:]]*=[[:space:]]*"/{ match($0, /"[^"]+"/); print substr($0, RSTART+1, RLENGTH-2); exit }' p2p/wire.go)"
 if [ -z "${VERSION}" ]; then
   VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo "0.9.1-dev")"
 fi
@@ -87,7 +87,8 @@ raise SystemExit("Timed out waiting for 3-node Docker PEX mesh")
 PY
 docker compose -f "${ACTIVE_COMPOSE}" down -v
 ACTIVE_COMPOSE=""
-docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -n 5
+IMAGES_OUT="$(docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}')"
+head -n 5 <<<"${IMAGES_OUT}"
 
 echo "[docker-e2e] Verifying 3-node autonomous Wire v9 Tendermint BFT validator Compose cluster..."
 ACTIVE_COMPOSE="docker-compose.bft.yml"
