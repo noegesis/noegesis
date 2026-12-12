@@ -267,33 +267,54 @@ func TestR12_P0_1_PendingQuorumRotatesFromTamperingPeerToHonestPeer(t *testing.T
 	}
 }
 
-// TestR13_P0_2_StatelessGateRunsCheapChecksBeforeVerifyTx verifies Round-13 P0 #2:
+// TestR13_P0_2_StatelessGateRunsCheapChecksBeforeVerifyTx verifies Round-13/14 P0 #2:
 // validateBlockBodyStateless checks cheap count/size/SHA-256 commitments (TxCount,
-// TxRoot, EvidenceHash, ExamRoot) BEFORE expensive ML-DSA-65 signature verifications
-// (ProposerSig, VerifyTx, VerifyEquivocationEvidence).
+// TxRoot, EvidenceHash, ExamRoot) BEFORE expensive ML-DSA-65 signature verifications,
+// asserted at the real execution point via ncrypto.VerifyCallCount() == 0.
 func TestR13_P0_2_StatelessGateRunsCheapChecksBeforeVerifyTx(t *testing.T) {
 	cand, propKP, chain := auditR13B2BaseBlock(t)
 	alice, _ := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r13p02-cheap", []byte("alice")))
 	bob, _ := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r13p02-cheap", []byte("bob")))
 
-	// 1. Corrupt tx signature AND wrong TxRoot -> MUST fail on TxRoot mismatch
-	//    (not tx[0] VerifyTx), proving TxRoot runs before ML-DSA signature verify.
-	tx, err := ledger.NewTransferTx(alice, bob.Address, 1, ledger.DefaultMinMempoolFeeNoets, 0)
-	if err != nil {
-		t.Fatal(err)
+	// 1. Multi-tx block with wrong TxRoot -> MUST fail with 0 ML-DSA verifies.
+	const numTxs = 8
+	txs := make([]*ledger.Tx, numTxs)
+	for i := 0; i < numTxs; i++ {
+		tx, err := ledger.NewTransferTx(alice, bob.Address, 1, ledger.DefaultMinMempoolFeeNoets, uint64(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		txs[i] = tx
 	}
-	tx.Signature[0] ^= 0xff
 	blk := cand.Clone()
-	blk.Txs = []*ledger.Tx{tx}
-	blk.Header.TxCount = 1
+	blk.Txs = txs
+	blk.Header.TxCount = numTxs
 	blk.Header.TxRoot = ncrypto.DomainHash("wrong-tx-root", []byte{1})
 	auditR13B2Resign(t, propKP, blk)
-	if err := validateBlockBodyStateless(blk, nil, true); err == nil || err.Error() != "TxRoot mismatch" {
-		t.Fatalf("expected cheap TxRoot mismatch before VerifyTx, got: %v", err)
+
+	before := ncrypto.VerifyCallCount()
+	err := validateBlockBodyStateless(blk, nil, true)
+	verifies := ncrypto.VerifyCallCount() - before
+	if err == nil {
+		t.Fatal("expected cheap TxRoot rejection on tampered multi-tx block")
+	}
+	if verifies != 0 {
+		t.Fatalf("expected 0 ML-DSA verifies before cheap TxRoot rejection, got %d (err=%v)", verifies, err)
 	}
 
-	// 2. Corrupt evidence AND wrong EvidenceHash -> MUST fail on EvidenceHash mismatch
-	//    (not VerifyEquivocationEvidence).
+	// Positive control: matching TxRoot executes real ML-DSA verifies (proposer + numTxs).
+	blkValid := blk.Clone()
+	blkValid.Header.TxRoot = ledger.ComputeTxRoot(blkValid.Txs)
+	auditR13B2Resign(t, propKP, blkValid)
+	beforeValid := ncrypto.VerifyCallCount()
+	if verr := validateBlockBodyStateless(blkValid, nil, true); verr != nil {
+		t.Fatalf("positive control valid multi-tx block rejected: %v", verr)
+	}
+	if got := ncrypto.VerifyCallCount() - beforeValid; got < numTxs+1 {
+		t.Fatalf("positive control VerifyCallCount delta = %d, want >= %d", got, numTxs+1)
+	}
+
+	// 2. Corrupt evidence AND wrong EvidenceHash -> MUST fail with 0 ML-DSA verifies.
 	ev := &ledger.EquivocationEvidence{
 		Height:         1,
 		GenesisHash:    chain.GenesisHash(),
@@ -304,8 +325,14 @@ func TestR13_P0_2_StatelessGateRunsCheapChecksBeforeVerifyTx(t *testing.T) {
 	blk2.Evidence = []*ledger.EquivocationEvidence{ev}
 	blk2.Header.EvidenceHash = ncrypto.DomainHash("wrong-ev-root", []byte{2})
 	auditR13B2Resign(t, propKP, blk2)
-	if err := validateBlockBodyStateless(blk2, nil, true); err == nil || err.Error() != "EvidenceHash mismatch" {
-		t.Fatalf("expected cheap EvidenceHash mismatch before VerifyEquivocationEvidence, got: %v", err)
+	beforeEv := ncrypto.VerifyCallCount()
+	errEv := validateBlockBodyStateless(blk2, nil, true)
+	verifiesEv := ncrypto.VerifyCallCount() - beforeEv
+	if errEv == nil {
+		t.Fatal("expected cheap EvidenceHash rejection")
+	}
+	if verifiesEv != 0 {
+		t.Fatalf("expected 0 ML-DSA verifies before cheap EvidenceHash rejection, got %d (err=%v)", verifiesEv, errEv)
 	}
 }
 
@@ -449,5 +476,109 @@ func TestR13_P0_2_SyncPathQCVerifiedExecutionFailureFatalsWithoutPenalizingHones
 	victim.peersMu.RUnlock()
 	if bannedCount != 0 || senderScore != 0 {
 		t.Fatalf("honest sender penalized on local execution divergence: score=%d banned=%d, want 0/0", senderScore, bannedCount)
+	}
+}
+
+// TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals verifies Round-14 P0 #2:
+// once Stage 1 (Height/PrevHash + >2/3 QC) and Stage 2 (validateBlockBodyStateless)
+// pass on the MsgBlock sync path, ANY Stage 3 PrepareBlock execution failure — even
+// one wrapping an overloaded "peer-class" sentinel such as ledger.ErrInvalidBlock
+// (e.g. timestamp regression against local tip) — MUST trigger LockOutFatal with
+// zero peer penalty, matching commitWithQC identically.
+func TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals(t *testing.T) {
+	const t0 int64 = 1796960000
+	sched := ledger.DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]ledger.Validator, 4)
+	bals := make(map[ncrypto.Address]uint64, 4)
+	for i := 0; i < 4; i++ {
+		kps[i] = p2pSecKey(t, fmt.Sprintf("r14-syncinv-v%d", i))
+		vals[i] = ledger.Validator{Address: kps[i].Address, PubKey: kps[i].PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE}
+		bals[kps[i].Address] = 500 * protocol.NoetsPerNOE
+	}
+	vs, err := ledger.NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newNode := func(id string) *PeerNode {
+		ch, err := ledger.NewChainWithCommittee(sched, policy, kps[0], bals, testfixtures.NewGenesisUniformBrain(), vs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pn := NewPeerNode(id, ch)
+		pn.DisableAutoTimers = true
+		pn.DisablePBTSClock = true
+		if err := pn.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pn.Close() })
+		return pn
+	}
+	sender := newNode("r14-inv-sender")
+	victim := newNode("r14-inv-victim")
+	if err := victim.Connect(sender.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	waitExamCond(t, 3*time.Second, func() bool { return victim.PeerCount() == 1 && sender.PeerCount() == 1 }, "connected")
+
+	prop, err := vs.ProposerForRound(1, 0, sender.Chain.TipHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var propKP *ncrypto.KeyPair
+	for _, kp := range kps {
+		if kp.Address == prop.Address {
+			propKP = kp
+		}
+	}
+	cand, err := sender.Chain.BuildCandidateBlockForRoundWithExam(propKP, 0, t0+10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutate header TimestampUnix below genesis timestamp (passes Stage 1 QC &
+	// Stage 2 stateless gate, but Stage 3 PrepareBlock returns ErrInvalidTimestamp).
+	blk := cand.Clone()
+	blk.Header.TimestampUnix = sender.Chain.Tip().Header.TimestampUnix - 1
+	auditR13B2Resign(t, propKP, blk)
+	if gerr := validateBlockBodyStateless(blk, &sched, false); gerr != nil {
+		t.Fatalf("precondition: block must pass stateless gate: %v", gerr)
+	}
+	genHash := sender.Chain.GenesisHash()
+	votes := make([]ledger.CommitVote, 0, 3)
+	for i := 0; i < 3; i++ {
+		cv, err := ledger.SignBFTVote(kps[i], genHash, 1, 0, ledger.VoteTypeCommit, blk.Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		votes = append(votes, cv)
+	}
+	blk.QC = &ledger.QuorumCertificate{Height: 1, Round: 0, BlockHash: blk.Hash(), Votes: votes}
+	if _, perr := victim.Chain.PrepareBlock(blk); !errors.Is(perr, ledger.ErrInvalidTimestamp) {
+		t.Fatalf("precondition: expected PrepareBlock to wrap ErrInvalidTimestamp, got %v", perr)
+	}
+
+	wb, err := toWireBlock(blk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sender.connectedPeers(nil)[0].send(MsgBlock, wb)
+	waitExamCond(t, 3*time.Second, func() bool {
+		return victim.IsBFTHalted() && victim.FatalError() != nil
+	}, "post-QC ErrInvalidBlock execution failure triggered LockOutFatal")
+
+	if !errors.Is(victim.FatalError(), ErrFatalConsensusStop) {
+		t.Fatalf("victim FatalError = %v, want ErrFatalConsensusStop", victim.FatalError())
+	}
+	victim.peersMu.RLock()
+	var score int
+	for pc := range victim.peers {
+		score = pc.score
+	}
+	banned := len(victim.bannedIPs)
+	victim.peersMu.RUnlock()
+	if score != 0 || banned != 0 {
+		t.Fatalf("honest sender penalized on post-QC ErrInvalidBlock: score=%d banned=%d, want 0/0", score, banned)
 	}
 }
