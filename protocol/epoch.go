@@ -63,6 +63,7 @@ const (
 	ErrNoProvisionalWinner    = ncrypto.SentinelError("protocol: no provisional winner to challenge")
 	ErrInvalidExam            = ncrypto.SentinelError("protocol: invalid future reality exam or canary slice")
 	ErrNoExamInEpoch          = ncrypto.SentinelError("protocol: epoch has no exam (stagnant; 0 NOE minted)")
+	ErrInternalDASInvariant   = ncrypto.SentinelError("protocol: fatal internal local DAS self-check invariant violation")
 )
 
 // LedgerAccount holds a single account's liquid balance and escrowed bond
@@ -480,10 +481,11 @@ const (
 	StatusCommitted      CandidateStatus = "COMMITTED"
 	StatusRevealed       CandidateStatus = "REVEALED"
 	StatusNonRevealSlash CandidateStatus = "SLASHED_NON_REVEAL"
-	// StatusDataWithholdingSlash is wired for Phase C (SPEC-006) network P2P DAS.
-	// STUB NOTICE (v0.9 / storage.DASModeLocalSelfCheck): unreachable in live v0.9
-	// consensus because TxReveal embeds the full Brain inline before PutBrain;
-	// exercised only by simulated-withholding unit tests until Phase C ships.
+	// StatusDataWithholdingSlash is reserved for Phase C (SPEC-006) network P2P DAS.
+	// In v0.9 (storage.DASModeLocalSelfCheck), TxReveal carries the full Brain inline
+	// and SubmitReveal populates e.daStore before canary screening, so a local DAS
+	// self-check failure indicates an internal node/storage invariant violation
+	// (ErrInternalDASInvariant, fatal) and MUST NEVER slash the miner's bond (Round-11 P1 #4).
 	StatusDataWithholdingSlash CandidateStatus = "SLASHED_DATA_WITHHOLDING"
 	StatusCanarySlash          CandidateStatus = "SLASHED_CANARY"
 	StatusFraudSlash           CandidateStatus = "SLASHED_FRAUD"
@@ -859,26 +861,18 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		}
 
 		// LOCAL DAS SELF-CHECK STUB (v0.9 / storage.DASModeLocalSelfCheck):
-		// Because v0.9 TxReveal carries the full Brain inline and SubmitReveal
-		// stores it in e.daStore, this local audit validates 4 KiB Merkle proof
-		// and manifest-integrity plumbing only — it is NOT a network
-		// anti-withholding proof (true P2P DAS ships in Phase C, SPEC-006).
-		// Note: StatusDataWithholdingSlash IS reachable whenever RunDASAuditAgainstRoot
-		// fails (e.g., manifest/root mismatch or missing chunk in e.daStore), so
-		// BrainManifest.Validate MUST never reject a Brain accepted by evalvm.Validate.
+		// Because v0.9 TxReveal carries the full Brain inline, SubmitReveal
+		// generates rec.Manifest from that exact Brain and stores its chunks in
+		// e.daStore (whose GC runs strictly after canary screening), a failure
+		// here cannot be caused by miner data withholding — it can only indicate
+		// an internal node/storage invariant violation. Following CometBFT
+		// internal-invariant semantics (Round-11 P1 #4), return a fatal error
+		// (ErrInternalDASInvariant) and NEVER slash the miner's bond.
+		// (True P2P DAS slashing ships in Phase C, SPEC-006.)
 		if e.daStore != nil && rec.Manifest != nil {
 			dasSeed := ncrypto.DomainHash("noegesis/v0/das-epoch-seed", e.futureBlockHash[:], addr[:])
 			if err := storage.RunDASAuditAgainstRoot(e.daStore, rec.Reveal.Brain.WeightRoot(), rec.Manifest, dasSeed, e.daSamples); err != nil {
-				burned, _, serr := e.ledger.SlashBond(addr, rec.Commitment.Bond, nil)
-				if serr != nil {
-					return serr
-				}
-				rec.Status = StatusDataWithholdingSlash
-				rec.Reason = fmt.Sprintf("Merkle DAS audit failed: %v", err)
-				rec.BondSlashed = rec.Commitment.Bond
-				rec.BondBurned = burned
-				e.totalBurnedEpoch += burned
-				continue
+				return fmt.Errorf("%w: miner %s: %v", ErrInternalDASInvariant, addr.Short(), err)
 			}
 		}
 

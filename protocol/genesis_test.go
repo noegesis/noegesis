@@ -398,26 +398,21 @@ func TestFreeEntryAdversarialActors(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Attacker deletes all tensor chunks from CAS store to simulate data withholding!
+		// Simulate local CAS store corruption (missing tensor chunks after SubmitReveal).
+		// Round-11 P1 #4: v0.9 local DAS self-check failure is a fatal internal
+		// invariant error (ErrInternalDASInvariant) and MUST NEVER slash the miner.
 		for _, ch := range eng.candidates[withholder.Address].Manifest.ChunkHashes {
 			cas.DeleteChunk(ch)
 		}
 
-		if err := eng.RunCanaryScreening(); err != nil {
-			t.Fatal(err)
+		err = eng.RunCanaryScreening()
+		if !errors.Is(err, ErrInternalDASInvariant) {
+			t.Fatalf("expected ErrInternalDASInvariant on local DAS self-check failure, got %v", err)
 		}
-		if eng.candidates[withholder.Address].Status != StatusDataWithholdingSlash {
-			t.Fatalf("expected StatusDataWithholdingSlash, got %s", eng.candidates[withholder.Address].Status)
-		}
-		if err := eng.RunDeterministicRanking(); err != nil {
-			t.Fatal(err)
-		}
-		sum, err := eng.FinalizeRatchetAndMint()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sum.Ratcheted || sum.MintedNoets != 0 || led.BalanceOf(withholder.Address) != 0 {
-			t.Fatalf("data withholder must mint 0 NOE and never ratchet baseline, got %+v", sum)
+		rec := eng.candidates[withholder.Address]
+		if rec.Status == StatusDataWithholdingSlash || rec.BondSlashed != 0 || rec.BondBurned != 0 {
+			t.Fatalf("local DAS self-check failure must never slash miner: status=%s slashed=%d burned=%d",
+				rec.Status, rec.BondSlashed, rec.BondBurned)
 		}
 	})
 }

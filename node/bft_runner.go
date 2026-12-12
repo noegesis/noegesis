@@ -346,7 +346,14 @@ func (n *DevnetNode) StartBFTLoop(interval time.Duration) {
 					ts = prevTs + 1
 				}
 				blk, err := n.Peer.ProposeBFTBlockOverP2PForRound(curRound, ts, proposeTimeout)
-				if err == nil && blk != nil && blk.QC != nil {
+				if err != nil {
+					if errors.Is(err, protocol.ErrInternalDASInvariant) || n.Peer.FatalError() != nil {
+						return
+					}
+					fmt.Fprintf(os.Stderr, "[BFT] Proposal failed at height %d round %d: %v\n", nextH, curRound, err)
+					continue
+				}
+				if blk != nil && blk.QC != nil {
 					fmt.Fprintf(os.Stderr, "[BFT] Finalized height #%d (header_round=%d commit_round=%d) | proposer=%s | votes=%d/%d | tip=%s\n",
 						blk.Header.Height, blk.Header.Round, blk.QC.Round, blk.Header.Proposer.Short(), len(blk.QC.Votes), len(vs.Validators), blk.Hash().Short())
 				}

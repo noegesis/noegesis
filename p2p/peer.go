@@ -18,6 +18,7 @@ import (
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
+	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
 
@@ -2329,8 +2330,10 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// dry-run validate -> persist to disk -> advance in-memory tip -> post-commit.
 			prepared, applyErr := p.Chain.PrepareBlock(blk)
 			if applyErr != nil {
-				if qcVerified {
-					fatalErr := fmt.Errorf("%w: sync height=%d hash=%s: %v", ErrFatalConsensusCommit, blk.Header.Height, bHash.Short(), applyErr)
+				// With no validator set there is no QC. A local DAS invariant
+				// failure still belongs to this node, never to the sending peer.
+				if qcVerified || errors.Is(applyErr, protocol.ErrInternalDASInvariant) {
+					fatalErr := fmt.Errorf("%w: sync height=%d hash=%s: %w", ErrFatalConsensusCommit, blk.Header.Height, bHash.Short(), applyErr)
 					wrapped := p.LatchFatalStop(fatalErr)
 					p.chainMu.Unlock()
 					p.triggerFatalConsensusStop(wrapped)

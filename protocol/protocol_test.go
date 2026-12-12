@@ -304,28 +304,14 @@ func TestStageEnforcementAndPlagiarismRejected(t *testing.T) {
 	}
 }
 
-func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
+func TestEpochDASLocalSelfCheckInvariantAndEpochGC(t *testing.T) {
 	policy := DefaultEdgePolicy()
 	policy.SignificanceBatchBytes = 2
 	policy.SignificanceMinBatches = 2
-	ledger := NewLedger()
 	alice := testKey(t, 0xA1)
 	withholder := testKey(t, 0xB2)
-	ledger.CreditGenesis(alice.Address, 500*NoetsPerNOE)
-	ledger.CreditGenesis(withholder.Address, 500*NoetsPerNOE)
-
 	baseline := makeTestBaseline(4)
-	cas := storage.NewCASStore()
-	eng, err := NewEpochEngine(1, policy, ledger, baseline)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := eng.EnableDAS(cas, 4); err != nil {
-		t.Fatal(err)
-	}
 
-	// Alice submits an honest winning brain; Withholder submits a distinct brain
-	// and then deletes one of its weight chunks from the DAStore before Stage 4 audit.
 	honestBrain := makeTestGoodBrain()
 	withheldBrain := makeTestGoodBrain()
 	withheldBrain.Name = "Withheld-Brain"
@@ -334,76 +320,105 @@ func TestEpochDASWithholdingSlashAndEpochGC(t *testing.T) {
 
 	nonceA := [ncrypto.NonceSize]byte{0x11}
 	nonceW := [ncrypto.NonceSize]byte{0x22}
-
-	cA := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
-		MinerAddr: alice.Address, Tier: policy.Tier.TierID, Epoch: 1,
-		ArchHash: honestBrain.ArchHash(), WeightRoot: honestBrain.WeightRoot(), Nonce: nonceA,
-	})
-	scA, _ := ncrypto.SignCommitment(alice, policy.Tier.TierID, 1, policy.MinBondNoets, cA)
-	if err := eng.SubmitCommitment(scA); err != nil {
-		t.Fatal(err)
-	}
-
-	cW := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
-		MinerAddr: withholder.Address, Tier: policy.Tier.TierID, Epoch: 1,
-		ArchHash: withheldBrain.ArchHash(), WeightRoot: withheldBrain.WeightRoot(), Nonce: nonceW,
-	})
-	scW, _ := ncrypto.SignCommitment(withholder, policy.Tier.TierID, 1, policy.MinBondNoets, cW)
-	if err := eng.SubmitCommitment(scW); err != nil {
-		t.Fatal(err)
-	}
-
 	canary := &evalvm.Exam{Name: "c", Tokens: []uint32{0, 1, 2, 3}}
 	full := &evalvm.Exam{Name: "f", Tokens: []uint32{0, 1, 2, 3, 0, 1, 2, 3}}
-	if err := eng.FinalizeFutureReality(ncrypto.DomainHash("bh-das", []byte("1")), canary, full); err != nil {
-		t.Fatal(err)
-	}
-
 	cResA, _ := evalvm.Evaluate(honestBrain, canary, policy.Tier)
 	fResA, _ := evalvm.Evaluate(honestBrain, full, policy.Tier)
-	revA, _ := SignReveal(alice, policy.Tier.TierID, 1, honestBrain, nonceA, cResA.LossInt64, fResA.LossInt64, fResA.TraceRoot, fResA.StepCheckpoints)
-	if err := eng.SubmitReveal(revA); err != nil {
-		t.Fatal(err)
-	}
-
 	cResW, _ := evalvm.Evaluate(withheldBrain, canary, policy.Tier)
 	fResW, _ := evalvm.Evaluate(withheldBrain, full, policy.Tier)
-	revW, _ := SignReveal(withholder, policy.Tier.TierID, 1, withheldBrain, nonceW, cResW.LossInt64, fResW.LossInt64, fResW.TraceRoot, fResW.StepCheckpoints)
-	if err := eng.SubmitReveal(revW); err != nil {
-		t.Fatal(err)
+
+	newRevealedEngine := func() (*EpochEngine, *Ledger, *storage.CASStore) {
+		led := NewLedger()
+		led.CreditGenesis(alice.Address, 500*NoetsPerNOE)
+		led.CreditGenesis(withholder.Address, 500*NoetsPerNOE)
+		cas := storage.NewCASStore()
+		eng, err := NewEpochEngine(1, policy, led, baseline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.EnableDAS(cas, 4); err != nil {
+			t.Fatal(err)
+		}
+		cA := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+			MinerAddr: alice.Address, Tier: policy.Tier.TierID, Epoch: 1,
+			ArchHash: honestBrain.ArchHash(), WeightRoot: honestBrain.WeightRoot(), Nonce: nonceA,
+		})
+		scA, _ := ncrypto.SignCommitment(alice, policy.Tier.TierID, 1, policy.MinBondNoets, cA)
+		if err := eng.SubmitCommitment(scA); err != nil {
+			t.Fatal(err)
+		}
+		cW := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+			MinerAddr: withholder.Address, Tier: policy.Tier.TierID, Epoch: 1,
+			ArchHash: withheldBrain.ArchHash(), WeightRoot: withheldBrain.WeightRoot(), Nonce: nonceW,
+		})
+		scW, _ := ncrypto.SignCommitment(withholder, policy.Tier.TierID, 1, policy.MinBondNoets, cW)
+		if err := eng.SubmitCommitment(scW); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.FinalizeFutureReality(ncrypto.DomainHash("bh-das", []byte("1")), canary, full); err != nil {
+			t.Fatal(err)
+		}
+		revA, _ := SignReveal(alice, policy.Tier.TierID, 1, honestBrain, nonceA, cResA.LossInt64, fResA.LossInt64, fResA.TraceRoot, fResA.StepCheckpoints)
+		if err := eng.SubmitReveal(revA); err != nil {
+			t.Fatal(err)
+		}
+		revW, _ := SignReveal(withholder, policy.Tier.TierID, 1, withheldBrain, nonceW, cResW.LossInt64, fResW.LossInt64, fResW.TraceRoot, fResW.StepCheckpoints)
+		if err := eng.SubmitReveal(revW); err != nil {
+			t.Fatal(err)
+		}
+		return eng, led, cas
 	}
 
-	// Simulate Data Withholding attack: remove Withholder's unique tensor chunk from CASStore!
-	wManifest := eng.candidates[withholder.Address].Manifest
-	cas.DeleteChunk(wManifest.ChunkHashes[0])
+	// Part 1 (Round-11 P1 #4): corrupting the local CASStore after SubmitReveal
+	// triggers fatal ErrInternalDASInvariant and MUST NEVER slash the miner's bond.
+	corruptEng, corruptLed, corruptCAS := newRevealedEngine()
+	wManifest := corruptEng.candidates[withholder.Address].Manifest
+	bondBefore := corruptLed.LockedBondOf(withholder.Address)
+	missingChunk := wManifest.ChunkHashes[0]
+	if _, _, hasSaved := corruptCAS.GetChunkWithIndex(missingChunk); !hasSaved {
+		t.Fatalf("precondition: expected chunk %s in CASStore", missingChunk.Short())
+	}
+	corruptCAS.DeleteChunk(missingChunk)
 
-	if err := eng.RunCanaryScreening(); err != nil {
+	if err := corruptEng.RunCanaryScreening(); !errors.Is(err, ErrInternalDASInvariant) {
+		t.Fatalf("expected ErrInternalDASInvariant when local CAS chunk is missing, got %v", err)
+	}
+	if rec := corruptEng.candidates[withholder.Address]; rec.Status == StatusDataWithholdingSlash || rec.BondSlashed != 0 || rec.BondBurned != 0 {
+		t.Fatalf("local DAS self-check failure must never slash miner: status=%s slashed=%d burned=%d",
+			rec.Status, rec.BondSlashed, rec.BondBurned)
+	}
+	if gotBond := corruptLed.LockedBondOf(withholder.Address); gotBond != bondBefore {
+		t.Fatalf("miner locked bond mutated on internal DAS error: got %d want %d", gotBond, bondBefore)
+	}
+
+	// Part 2 (Round-12 P2 #12): verify intact CASStore on a fresh EpochEngine
+	// (never mutating stage on a partially mutated engine) passes canary, ranking,
+	// ratchet, and epoch-end CAS GC cleanly.
+	cleanEng, cleanLed, cleanCAS := newRevealedEngine()
+	if err := cleanEng.RunCanaryScreening(); err != nil {
+		t.Fatalf("RunCanaryScreening with intact CASStore: %v", err)
+	}
+	if cleanEng.candidates[alice.Address].Status != StatusPassedCanary {
+		t.Fatalf("expected honest Alice to pass DAS + Canary, got %s", cleanEng.candidates[alice.Address].Status)
+	}
+
+	if err := cleanEng.RunDeterministicRanking(); err != nil {
 		t.Fatal(err)
 	}
-	if eng.candidates[withholder.Address].Status != StatusDataWithholdingSlash {
-		t.Fatalf("expected withholder to be slashed with %s, got %s", StatusDataWithholdingSlash, eng.candidates[withholder.Address].Status)
-	}
-	if eng.candidates[alice.Address].Status != StatusPassedCanary {
-		t.Fatalf("expected honest Alice to pass DAS + Canary, got %s", eng.candidates[alice.Address].Status)
-	}
-
-	if err := eng.RunDeterministicRanking(); err != nil {
-		t.Fatal(err)
-	}
-	summary, err := eng.FinalizeRatchetAndMint()
+	summary, err := cleanEng.FinalizeRatchetAndMint()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !summary.Ratcheted || summary.WinnerAddr == nil || *summary.WinnerAddr != alice.Address {
-		t.Fatalf("expected honest Alice to win and ratchet, got %+v", summary)
+	if !summary.Ratcheted {
+		t.Fatalf("expected ratchet with intact CASStore, got %+v", summary)
 	}
 	if summary.GCReclaimedChunks == 0 {
 		t.Fatalf("expected epoch-end GC to reclaim superseded baseline chunk, got 0")
 	}
-	if _, err := cas.GetBrain(eng.baselineManifest); err != nil {
+	if _, err := cleanCAS.GetBrain(cleanEng.baselineManifest); err != nil {
 		t.Fatalf("pinned winning baseline must remain intact after GC: %v", err)
 	}
-	if err := ledger.CheckConservation(); err != nil {
+	if err := cleanLed.CheckConservation(); err != nil {
 		t.Fatal(err)
 	}
 }
