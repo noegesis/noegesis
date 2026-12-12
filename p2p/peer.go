@@ -680,6 +680,7 @@ type PeerNode struct {
 	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
 	OnUpgradeSignal        func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
 	OnFatalConsensusError  func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
+	stopOnce               sync.Once
 	closeOnce              sync.Once
 	closeErr               error
 	fatalCallbackOnce      sync.Once
@@ -771,7 +772,7 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 		return
 	}
 	wrapped := p.LatchFatalStop(err)
-	p.closeOnce.Do(func() {
+	p.stopOnce.Do(func() {
 		close(p.closed)
 	})
 	if p.ln != nil {
@@ -1566,26 +1567,34 @@ func (p *PeerNode) reportPeersSaveError(err error) {
 }
 
 func (p *PeerNode) Close() error {
+	var saveErr error
+	var saveErrCB func(error)
 	p.closeOnce.Do(func() {
-		close(p.closed)
+		p.stopOnce.Do(func() {
+			close(p.closed)
+		})
 		p.bftMu.Lock()
 		p.stopBFTTimersLocked()
 		p.bftMu.Unlock()
 		var err error
 		if p.ln != nil {
-			err = p.ln.Close()
+			if cerr := p.ln.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
+				err = cerr
+			}
 		}
-		var saveErr error
+		p.peersMu.Lock()
+		for pc := range p.peers {
+			_ = pc.conn.Close()
+		}
+		p.peersMu.Unlock()
+		p.wg.Wait()
 		p.peersMu.Lock()
 		peersPath := p.peersFilePath
 		var rawPeers []byte
 		if peersPath != "" {
 			rawPeers, saveErr = p.addrBook.MarshalBinary()
 		}
-		cb := p.OnPeersSaveError
-		for pc := range p.peers {
-			_ = pc.conn.Close()
-		}
+		saveErrCB = p.OnPeersSaveError
 		p.peersMu.Unlock()
 		if peersPath != "" && saveErr == nil {
 			p.peersSaveMu.Lock()
@@ -1597,13 +1606,12 @@ func (p *PeerNode) Close() error {
 			p.lastPeersSaveErr = saveErr
 			p.peersMu.Unlock()
 			fmt.Fprintf(os.Stderr, "[P2P] ERROR: failed to save peers.dat on shutdown: %v\n", saveErr)
-			if cb != nil {
-				cb(saveErr)
-			}
 		}
-		p.wg.Wait()
 		p.closeErr = errors.Join(err, saveErr)
 	})
+	if saveErr != nil && saveErrCB != nil {
+		saveErrCB(saveErr)
+	}
 	return p.closeErr
 }
 
