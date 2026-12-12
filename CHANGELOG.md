@@ -121,6 +121,14 @@ All compatibility statements below were **empirically tested** between tag
   2k accounts vs ~8.5 ms at 200k accounts) because `BlockHeader.StateRoot` hashes the
   flat serialized account table; a Merkle state trie is deferred to a separate spec
   after Wire `v11`.
+- **Sync `docs/status/consensus-evidence.md` factual implementation notes & repro commands to Wire `v10`**
+  (`consensus-evidence.md` review / Round-12 P2 #11):
+  Updated `docs/status/consensus-evidence.md` to current `Wire v10` (`v8 → v9 → v10`
+  progression), synced §1 (`635c431`/`3e7ffbc`/`99ded07`), §3
+  (`TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds`), and §5
+  (`152c7f9`/`a523880` resolved vs remaining Phase B gaps), added verified
+  `go test` repro commands for every section, and kept all acceptance verdicts
+  strictly in `docs/ARCHITECTURE-DIRECTION.md §5`.
 - **Round-10 P2 #8 & Round-11 P2 #7 (`#40` follow-up) — deny-by-default `fmt` whitelist AST gate, lock-free `atomic.Uint64` counters & runtime alloc-byte mempool work guards** *(pending architect acceptance)*:
   - Rewrote the consensus `fmt` AST gate in `ledger/invariants_test.go` from a blacklist to a strict deny-by-default whitelist: every formatted argument must recursively unwrap to basic integer, `bool`, `string`, `[]byte`, or fixed-size `[N]byte` values (no nested/unexported-field method exemptions); `error`/`fmt.Stringer` is allowed strictly at top level with `%v`/`%s`/`%q`/`%x`/`%X` (and `%w` strictly in `fmt.Errorf`, never `fmt.Sprintf`/`fmt.Appendf`); incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass) and `ledger/audit_r11F_fmtgate_test.go` (14/14 escapes caught).
   - Moved `crypto.VerifyCallCount()` / `crypto.DomainHashCallCount()` to lock-free `atomic.Uint64` in dedicated `crypto/hash_metrics.go` (narrowly exempted for `sync/atomic` only on that single file in the consensus AST gate), eliminating parallel mutex contention (`crypto/audit_r11F_dhcost_test.go`).
