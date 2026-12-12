@@ -283,13 +283,18 @@
   }
   function setData(pulse, mode) {
     if (!pulse?.status || !Number.isSafeInteger(pulse.status.height) || pulse.status.height < 0) return false;
+    // The first relay response for the bundled archive is a refresh, not a
+    // network switch. Keep open details on screen until the reader closes them.
+    const archiveRefresh =
+      source === "snapshot" && mode === "relay" &&
+      pulse.status.network_id === NoegesisModels.network &&
+      pulse.status.genesis_hash === NoegesisModels.genesis;
     if (
-      mode !== source ||
-      pulse.local_origin !== currentData.local_origin ||
+      (!archiveRefresh && (mode !== source || pulse.local_origin !== currentData.local_origin)) ||
+      pulse.status.network_id !== currentData.status.network_id ||
       pulse.status.genesis_hash !== currentData.status.genesis_hash
     ) {
-      if (mode !== "relay" || source !== "snapshot" || pulse.status.genesis_hash !== NoegesisModels.genesis)
-        selected = null;
+      selected = null;
       $("detail").close();
       $("query").value = "";
       $("results").hidden = true;
@@ -324,6 +329,7 @@
     };
     if (!view.lineage.some((g) => g.generation === selected)) selected = null;
     render();
+    if (!$("results").hidden) search();
     return true;
   }
   function archived() {
