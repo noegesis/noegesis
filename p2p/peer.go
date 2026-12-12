@@ -617,16 +617,19 @@ type PeerNode struct {
 	peersFilePath           string
 	peersSaveMu             sync.Mutex    // Serializes peers.dat disk writes completely outside peersMu (Round-12 P1 #4)
 	PeersSaveInterval       time.Duration // Optional periodic peers.dat flush interval (0 = DefaultPeersSaveInterval)
-	OnPeersSaveError        func(error)   // Optional hook invoked whenever saving peers.dat fails (never silently swallowed)
-	lastPeersSaveErr        error
-	persistentPeers         map[string]struct{}
-	incompatiblePeers       map[string]struct{}
-	bannedIPs               map[string]time.Time
-	dialingAddrs            map[string]bool
-	reconnectStarted        bool
-	rejectedPeers           int
-	policyMismatches        int
-	lastAlertProto          uint32
+	// OnPeersSaveError reports a peers.dat save failure. To stop the node
+	// from this hook, call Close in a separate goroutine. Periodic saves
+	// run on a worker that Close must wait for.
+	OnPeersSaveError  func(error)
+	lastPeersSaveErr  error
+	persistentPeers   map[string]struct{}
+	incompatiblePeers map[string]struct{}
+	bannedIPs         map[string]time.Time
+	dialingAddrs      map[string]bool
+	reconnectStarted  bool
+	rejectedPeers     int
+	policyMismatches  int
+	lastAlertProto    uint32
 
 	// Configurable transport limits (0 = Default*).
 	MaxInboundPeers  int
