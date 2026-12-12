@@ -2658,7 +2658,6 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		}
 		return 50
 	}
-	statelessBodyOK := true
 
 	// Independently verify candidate block deterministically (zero mutation, zero I/O, zero wall clock).
 	p.chainMu.RLock()
@@ -2718,8 +2717,8 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		}
 	}
 	matchesPending := p.bft.pendingQuorumQC != nil && p.bft.pendingQuorumHeight == pm.Height && p.bft.pendingQuorumHash == blkHash
-	if _, exists := p.bft.proposalsByHR[hr]; !exists || (matchesPending && statelessBodyOK) {
-		if valid || (matchesPending && statelessBodyOK) {
+	if _, exists := p.bft.proposalsByHR[hr]; !exists || matchesPending {
+		if valid || matchesPending {
 			p.bft.blocksByHash[blkHash] = blk
 		}
 		if !exists {

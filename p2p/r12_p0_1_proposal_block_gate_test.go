@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/internal/testfixtures"
@@ -479,12 +481,14 @@ func TestR13_P0_2_SyncPathQCVerifiedExecutionFailureFatalsWithoutPenalizingHones
 	}
 }
 
-// TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals verifies Round-14 P0 #2:
+// TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals verifies Round-14/15 P0 #1:
 // once Stage 1 (Height/PrevHash + >2/3 QC) and Stage 2 (validateBlockBodyStateless)
 // pass on the MsgBlock sync path, ANY Stage 3 PrepareBlock execution failure — even
 // one wrapping an overloaded "peer-class" sentinel such as ledger.ErrInvalidBlock
-// (e.g. timestamp regression against local tip) — MUST trigger LockOutFatal with
-// zero peer penalty, matching commitWithQC identically.
+// (specifically ledger/chain.go:1303 "header epoch != active epoch" caused by local
+// state divergence) — MUST trigger LockOutFatal with zero peer penalty, matching
+// commitWithQC identically. Re-introducing the deleted isSyncPeerFaultError sentinel
+// classifier turns this test RED (penalizing sender +50 instead of fataling).
 func TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals(t *testing.T) {
 	const t0 int64 = 1796960000
 	sched := ledger.DefaultTestnetSchedule()
@@ -523,6 +527,24 @@ func TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals(t *testing.T) {
 	}
 	waitExamCond(t, 3*time.Second, func() bool { return victim.PeerCount() == 1 && sender.PeerCount() == 1 }, "connected")
 
+	// Simulate local state divergence on victim: corrupt victim.Chain's local
+	// activeEpoch to epoch 2 while still at height 0 (sender remains honest at
+	// epoch 1). The honest QC-sealed height-1 block (Epoch=1) passes Stage 1
+	// (Height/PrevHash + >2/3 QC) and Stage 2 (validateBlockBodyStateless),
+	// then fails Stage 3 PrepareBlock at ledger/chain.go:1303 wrapping
+	// ledger.ErrInvalidBlock ("header epoch 1 != active epoch 2").
+	divergedEp, err := protocol.NewEpochEngine(2, policy, protocol.NewLedger(), testfixtures.NewGenesisUniformBrain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cv := reflect.ValueOf(victim.Chain)
+	epField, ok := cv.Elem().Type().FieldByName("activeEpoch")
+	if !ok {
+		t.Fatal("ledger.Chain missing expected field activeEpoch")
+	}
+	slot := reflect.NewAt(epField.Type, unsafe.Add(cv.UnsafePointer(), epField.Offset)).Elem()
+	slot.Set(reflect.ValueOf(divergedEp))
+
 	prop, err := vs.ProposerForRound(1, 0, sender.Chain.TipHash())
 	if err != nil {
 		t.Fatal(err)
@@ -537,13 +559,9 @@ func TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Mutate header TimestampUnix below genesis timestamp (passes Stage 1 QC &
-	// Stage 2 stateless gate, but Stage 3 PrepareBlock returns ErrInvalidTimestamp).
 	blk := cand.Clone()
-	blk.Header.TimestampUnix = sender.Chain.Tip().Header.TimestampUnix - 1
-	auditR13B2Resign(t, propKP, blk)
 	if gerr := validateBlockBodyStateless(blk, &sched, false); gerr != nil {
-		t.Fatalf("precondition: block must pass stateless gate: %v", gerr)
+		t.Fatalf("precondition: honest block must pass stateless gate: %v", gerr)
 	}
 	genHash := sender.Chain.GenesisHash()
 	votes := make([]ledger.CommitVote, 0, 3)
@@ -555,8 +573,8 @@ func TestR14_P0_2_SyncPathQCVerifiedPeerClassSentinelStillFatals(t *testing.T) {
 		votes = append(votes, cv)
 	}
 	blk.QC = &ledger.QuorumCertificate{Height: 1, Round: 0, BlockHash: blk.Hash(), Votes: votes}
-	if _, perr := victim.Chain.PrepareBlock(blk); !errors.Is(perr, ledger.ErrInvalidTimestamp) {
-		t.Fatalf("precondition: expected PrepareBlock to wrap ErrInvalidTimestamp, got %v", perr)
+	if _, perr := victim.Chain.PrepareBlock(blk); !errors.Is(perr, ledger.ErrInvalidBlock) {
+		t.Fatalf("precondition: expected PrepareBlock to wrap ErrInvalidBlock (header epoch != active epoch), got %v", perr)
 	}
 
 	wb, err := toWireBlock(blk)
