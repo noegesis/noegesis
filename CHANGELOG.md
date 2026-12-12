@@ -76,13 +76,6 @@ All compatibility statements below were **empirically tested** between tag
 6. **BFT Validator WAL (`priv_validator_state.json`) upgrade & load-vs-recovery validation boundary** (Round-11 P1 #5 / Round-12 P1 #5):
    - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
    - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
-7. **Strict `0600` keyfile permission check on `node-identity.json` and validator keys (no silent `chmod`)**:
-   Nodes no longer silently `chmod 0600` existing key files on startup. On Unix
-   systems, if an existing `node-identity.json` or validator key file has
-   group/world permissions (such as `0644`), `noegesis-node` now refuses to
-   start (`O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/UID/mode check).
-   **Action required before upgrading**: run `chmod 600 <data-dir>/node-identity.json`
-   (and `chmod 600` on any validator seed/key file).
 
 ### Added
 
@@ -129,6 +122,14 @@ All compatibility statements below were **empirically tested** between tag
     128-bit `SlashBondWithBountyBps`, `ParseAddress` whitespace removal, and
     forced P2MR height-4 CLI policy — are excluded from this PR and tracked
     under Wire `v11` SPEC PR `#35`.)*
+- **Sync `docs/status/consensus-evidence.md` factual implementation notes & repro commands to Wire `v10`**
+  (`consensus-evidence.md` review / Round-12 P2 #11):
+  Updated `docs/status/consensus-evidence.md` to current `Wire v10` (`v8 → v9 → v10`
+  progression), synced §1 (`635c431`/`3e7ffbc`/`99ded07`), §3
+  (`TestR8_P1_8_FullPoolSubmitTxDeterministicWorkBounds`), and §5
+  (`152c7f9`/`a523880` resolved vs remaining Phase B gaps), added verified
+  `go test` repro commands for every section, and kept all acceptance verdicts
+  strictly in `docs/ARCHITECTURE-DIRECTION.md §5`.
 - **Round-10 P2 #8 & Round-11 P2 #7 (`#40` follow-up) — deny-by-default `fmt` whitelist AST gate, lock-free `atomic.Uint64` counters & runtime alloc-byte mempool work guards** *(pending architect acceptance)*:
   - Rewrote the consensus `fmt` AST gate in `ledger/invariants_test.go` from a blacklist to a strict deny-by-default whitelist: every formatted argument must recursively unwrap to basic integer, `bool`, `string`, `[]byte`, or fixed-size `[N]byte` values (no nested/unexported-field method exemptions); `error`/`fmt.Stringer` is allowed strictly at top level with `%v`/`%s`/`%q`/`%x`/`%X` (and `%w` strictly in `fmt.Errorf`, never `fmt.Sprintf`/`fmt.Appendf`); incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass) and `ledger/audit_r11F_fmtgate_test.go` (14/14 escapes caught).
   - Moved `crypto.VerifyCallCount()` / `crypto.DomainHashCallCount()` to lock-free `atomic.Uint64` in dedicated `crypto/hash_metrics.go` (narrowly exempted for `sync/atomic` only on that single file in the consensus AST gate), eliminating parallel mutex contention (`crypto/audit_r11F_dhcost_test.go`).
