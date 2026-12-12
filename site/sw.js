@@ -1,9 +1,11 @@
-const CACHE_NAME = "noegesis-pwa-v19";
+const CACHE_NAME = "noegesis-pwa-v20";
 const CORE_ASSETS = [
   "/",
   "/index.html",
   "/explorer.html",
   "/explorer.js",
+  "/explorer.css",
+  "/lineage.js",
   "/security.html",
   "/styles.css",
   "/vm.js",
@@ -49,6 +51,6 @@ self.addEventListener("fetch", (event) => {
         }
         return resp;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(url.pathname === "/explorer" ? "/explorer.html" : event.request))
   );
 });
