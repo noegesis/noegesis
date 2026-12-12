@@ -681,6 +681,7 @@ type PeerNode struct {
 	OnUpgradeSignal        func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
 	OnFatalConsensusError  func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
 	closeOnce              sync.Once
+	closeErr               error
 	fatalCallbackOnce      sync.Once
 	closed                 chan struct{}
 	wg                     sync.WaitGroup
@@ -1567,42 +1568,43 @@ func (p *PeerNode) reportPeersSaveError(err error) {
 func (p *PeerNode) Close() error {
 	p.closeOnce.Do(func() {
 		close(p.closed)
-	})
-	p.bftMu.Lock()
-	p.stopBFTTimersLocked()
-	p.bftMu.Unlock()
-	var err error
-	if p.ln != nil {
-		err = p.ln.Close()
-	}
-	var saveErr error
-	p.peersMu.Lock()
-	peersPath := p.peersFilePath
-	var rawPeers []byte
-	if peersPath != "" {
-		rawPeers, saveErr = p.addrBook.MarshalBinary()
-	}
-	cb := p.OnPeersSaveError
-	for pc := range p.peers {
-		_ = pc.conn.Close()
-	}
-	p.peersMu.Unlock()
-	if peersPath != "" && saveErr == nil {
-		p.peersSaveMu.Lock()
-		saveErr = writePeersFileAtomic(peersPath, rawPeers)
-		p.peersSaveMu.Unlock()
-	}
-	if saveErr != nil {
-		p.peersMu.Lock()
-		p.lastPeersSaveErr = saveErr
-		p.peersMu.Unlock()
-		fmt.Fprintf(os.Stderr, "[P2P] ERROR: failed to save peers.dat on shutdown: %v\n", saveErr)
-		if cb != nil {
-			cb(saveErr)
+		p.bftMu.Lock()
+		p.stopBFTTimersLocked()
+		p.bftMu.Unlock()
+		var err error
+		if p.ln != nil {
+			err = p.ln.Close()
 		}
-	}
-	p.wg.Wait()
-	return errors.Join(err, saveErr)
+		var saveErr error
+		p.peersMu.Lock()
+		peersPath := p.peersFilePath
+		var rawPeers []byte
+		if peersPath != "" {
+			rawPeers, saveErr = p.addrBook.MarshalBinary()
+		}
+		cb := p.OnPeersSaveError
+		for pc := range p.peers {
+			_ = pc.conn.Close()
+		}
+		p.peersMu.Unlock()
+		if peersPath != "" && saveErr == nil {
+			p.peersSaveMu.Lock()
+			saveErr = writePeersFileAtomic(peersPath, rawPeers)
+			p.peersSaveMu.Unlock()
+		}
+		if saveErr != nil {
+			p.peersMu.Lock()
+			p.lastPeersSaveErr = saveErr
+			p.peersMu.Unlock()
+			fmt.Fprintf(os.Stderr, "[P2P] ERROR: failed to save peers.dat on shutdown: %v\n", saveErr)
+			if cb != nil {
+				cb(saveErr)
+			}
+		}
+		p.wg.Wait()
+		p.closeErr = errors.Join(err, saveErr)
+	})
+	return p.closeErr
 }
 
 // Connect dials a remote peer, registers the connection, and exchanges Hello.
