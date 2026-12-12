@@ -4,6 +4,8 @@
   const CONTENT = {
     zh: {
       nav_play: "体验 AI",
+      nav_download: "下载模型",
+      hero_download: "下载模型 ↓",
       nav_start: "如何参与",
       nav_exp: "进化记录",
       nav_faq: "常见问题",
@@ -79,7 +81,7 @@
         { k: "0-NOE 免费槽（SPEC-003）", v: "每个纪元重置并永久保留 8 个免费参赛席位，零持币新手用几毫秒 CPU 微 PoW 门票即可代替 100 NOE 押金参赛。" }
       ],
       play_audit_btn: "一键验真",
-      play_dl: "下载当前 .noe ↓",
+      play_dl: "下载所选模型 →",
       pm_ratio: "无损压缩倍数",
       pm_top_lbl: "Top-5 下一个字节预测分布（Q16.16 纯整数输出）",
 
@@ -381,6 +383,8 @@
 
     en: {
       nav_play: "Try AI",
+      nav_download: "Downloads",
+      hero_download: "Download models ↓",
       nav_start: "Get involved",
       nav_exp: "Model history",
       nav_faq: "FAQ",
@@ -456,7 +460,7 @@
         { k: "0-NOE Free Slots (SPEC-003)", v: "8 free slots reset every epoch so zero-balance miners can submit via tiny CPU micro-PoW tickets instead of a 100 NOE bond." }
       ],
       play_audit_btn: "Verify model",
-      play_dl: "Download .noe ↓",
+      play_dl: "Download selected model →",
       pm_ratio: "Lossless Compression",
       pm_top_lbl: "Top-5 Next-Byte Predictions (Q16.16 Pure-Integer Logits)",
 
@@ -777,6 +781,9 @@
 
   function renderStatic() {
     const c = CONTENT[lang];
+    document.querySelectorAll("[data-model-link]").forEach(el => {
+      el.href = "download.html?lang=" + lang;
+    });
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
 
     document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -1246,7 +1253,8 @@
   revealSection(location.hash);
 
   // Initial render
-  renderStatic();
+  if (new URLSearchParams(location.search).get("lang") === "en") $("lang-en").click();
+  else renderStatic();
   initPlayground();
 })();
 
@@ -1258,36 +1266,17 @@ function initPlayground() {
     return;
   }
 
-  // Unified with live noegesis-testnet-1 lineage (/synapse/pulse) — bit-exact same .noe files & WeightRoots!
-  const GENS = [
-    {
-      id: 0,
-      file: "brains/gen0.noe",
-      label: "Gen #0 · Uniform",
-      sub: "8.000 bpb · 1.1 KiB · +0 NOE",
-      expectedArch: "c09861a2c22e138b",
-      expectedWRoot: "fd56ec725d24483fae6af0a9db4004db6a5815ff18fb28786c9d8874dd2ac651"
-    },
-    {
-      id: 1,
-      file: "brains/gen1.noe",
-      label: "Gen #1 · KN-Bigram",
-      sub: "Ep 6: 8.000→4.607 (-3.393 bpb) · +28.7k NOE",
-      expectedArch: "cc809684964dfcda",
-      expectedWRoot: "e2023ac5774b8f248ae2044d983277fbed402ee4baad2803a914442586ca36f8"
-    },
-    {
-      id: 2,
-      file: "brains/gen2.noe",
-      label: "Gen #2 · NeuralSSM-d32",
-      sub: "Ep 12: 5.017→4.801 (-0.217 bpb) · +8.6k NOE",
-      expectedArch: "323ce1dc6b97c422",
-      expectedWRoot: "589bd61b211025a92eb9a35060d952b817ded441331e524cfff34730d555e252"
-    }
-  ];
+  // Scores refer to the published testnet examples, not a live node.
+  const GENS = window.NoegesisModels.models.map((model, i) => ({
+    ...model,
+    label: ["Gen #0 · Uniform", "Gen #1 · KN-Bigram", "Gen #2 · NeuralSSM-d32"][i],
+    sub: ["8.000 bpb · 1.1 KiB · +0 NOE", "Ep 6: 8.000→4.607 (-3.393 bpb) · +28.7k NOE",
+      "Ep 12: 5.017→4.801 (-0.217 bpb) · +8.6k NOE"][i]
+  }));
 
   const cache = new Map();
-  let activeIdx = 2;
+  const requested = new URLSearchParams(location.search).get("gen");
+  let activeIdx = GENS.find(g => String(g.id) === requested)?.id ?? 2;
 
   const gensEl = document.getElementById("play-gens");
   const promptEl = document.getElementById("play-prompt");
@@ -1374,11 +1363,7 @@ function initPlayground() {
     const resp = await fetch(g.file, fetchOpts);
     if (!resp.ok) throw new Error("Failed to fetch " + g.file + " (HTTP " + resp.status + ")");
     const buf = await resp.arrayBuffer();
-    const brain = window.NoegesisVM.decodeBrainNOE(buf);
-    const hashes = await window.NoegesisVM.verifyBrainHashes(brain);
-    const archOK = !g.expectedArch || hashes.archHashHex.startsWith(g.expectedArch);
-    const wrootOK = !g.expectedWRoot || hashes.weightRootHex.startsWith(g.expectedWRoot);
-    return { brain, hashes, archOK, wrootOK };
+    return window.NoegesisModels.verify(g, buf, window.NoegesisVM);
   }
 
   function loadBrain(idx) {
@@ -1394,17 +1379,10 @@ function initPlayground() {
   async function verifyModel(idx) {
     const g = GENS[idx];
     let loaded = await fetchAndVerifyBrain(g, {});
-    if (!loaded.archOK || !loaded.wrootOK) {
-      // Stale/corrupted SW or HTTP cache entry detected — purge and refetch fresh from network once.
+    if (!loaded) {
       await purgeBrainFromCache(g.file);
       loaded = await fetchAndVerifyBrain(g, { cache: "reload" });
-      if (!loaded.archOK || !loaded.wrootOK) {
-        throw new Error(
-          "Integrity mismatch for " + g.file +
-          " (expected Arch " + g.expectedArch + "… / WRoot " + g.expectedWRoot +
-          "…, got " + loaded.hashes.archHashHex.slice(0, 16) + "… / " + loaded.hashes.weightRootHex.slice(0, 16) + "…)"
-        );
-      }
+      if (!loaded) throw new Error("Integrity mismatch for " + g.file);
     }
     return { brain: loaded.brain, hashes: loaded.hashes };
   }
@@ -1418,6 +1396,7 @@ function initPlayground() {
 
   // Show the same per-byte loss as the detailed view, relative to uniform guessing.
   function renderComparison() {
+    dlEl.href = "download.html?gen=" + activeIdx + "&lang=" + (zh() ? "zh" : "en");
     const labels = zh() ? ["随机猜", "第 1 代", "第 2 代"] : ["Random", "Gen 1", "Gen 2"];
     [...lineage.children].forEach((el, i) => { el.textContent = labels[i]; });
     hint.hidden = !/[^\x00-\x7f]/.test(promptEl.value);
@@ -1453,8 +1432,7 @@ function initPlayground() {
     const request = ++runId;
     const g = GENS[activeIdx];
     const text = promptEl.value;
-    dlEl.href = g.file;
-    dlEl.download = "noegesis-" + g.file.split("/").pop();
+
     state = event?.type === "input" && text.length > 500 ? "long" : text.trim().length < 2 ? "short" : "loading";
     const valid = state === "loading";
     renderComparison();
@@ -1485,8 +1463,8 @@ function initPlayground() {
       if (request !== runId) return;
       const { brain, hashes, res } = result;
 
-      const archOK = hashes.archHashHex.startsWith(g.expectedArch);
-      const wrootOK = hashes.weightRootHex.startsWith(g.expectedWRoot);
+      const archOK = hashes.archHashHex === g.expectedArch;
+      const wrootOK = hashes.weightRootHex === g.expectedWRoot;
       const verifiedOK = archOK && wrootOK;
       document.getElementById("pm-bpb").textContent = res.promptBitsPerByte.toFixed(3) + " bpb";
       const savedPct = ((8.0 - res.promptBitsPerByte) / 8.0) * 100;
@@ -1557,8 +1535,8 @@ function initPlayground() {
       try {
         const { brain, hashes } = await loadBrain(activeIdx);
         if (g !== GENS[activeIdx]) return;
-        const archMatch = hashes.archHashHex.startsWith(g.expectedArch);
-        const wrootMatch = hashes.weightRootHex.startsWith(g.expectedWRoot);
+        const archMatch = hashes.archHashHex === g.expectedArch;
+        const wrootMatch = hashes.weightRootHex === g.expectedWRoot;
         const canarySample = "SPEC-001 pure-integer Q16.16 deterministic evaluation is verified in CI to produce identical Loss_int64 across 5 OS/arch targets.";
         const canaryRes = window.NoegesisVM.analyzePrompt(brain, canarySample);
         const memOK = brain.byteLength <= 512 * 1024;

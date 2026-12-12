@@ -22,6 +22,7 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#playground" data-i18n="nav_play">体验 AI</a>
+        <a href="download.html" data-model-link data-i18n="nav_download">下载模型</a>
         <a href="#start-here" data-i18n="nav_start">如何参与</a>
         <a href="explorer.html" data-i18n="nav_exp">进化记录</a>
         <a href="#faq" data-i18n="nav_faq">常见问题</a>
@@ -37,6 +38,7 @@
     </div>
     <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
       <a href="#playground" data-i18n="nav_play">体验 AI</a>
+      <a href="download.html" data-model-link data-i18n="nav_download">下载模型</a>
       <a href="#start-here" data-i18n="nav_start">如何参与</a>
       <a href="explorer.html" data-i18n="nav_exp">进化记录</a>
       <a href="#faq" data-i18n="nav_faq">常见问题</a>
@@ -56,7 +58,7 @@
             <a class="btn-cta primary" href="#playground"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.8a1 1 0 0 1 1.5-.88l13 7.2a1 1 0 0 1 0 1.76l-13 7.2A1 1 0 0 1 6 19.2Z" fill="currentColor" stroke="none"/></svg><span data-i18n="cta_play">立即体验</span></a>
             <a class="btn-cta" href="#start-here"><span data-i18n="cta_join">我能做什么</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
-          <p class="hero-note" data-i18n="hero_note">手机或电脑都能试，无需注册和安装。</p>
+          <p class="hero-note"><span data-i18n="hero_note">手机或电脑都能试，无需注册和安装。</span> <a class="hero-download" href="download.html" data-model-link data-i18n="hero_download">下载模型 ↓</a></p>
         </div>
         <div class="hero-visual">
           <div class="hero-art" aria-hidden="true">
@@ -112,7 +114,7 @@
             <button class="btn-ctrl play-preset" type="button" data-prompt="Deterministic integer verification runs across tested amd64 and arm64 platforms without floating-point ops.">SPEC-001</button>
             <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
             <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">一键验真</button>
-            <a id="play-download" class="btn-ctrl" href="brains/gen2.noe" download="noegesis-gen2.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
+            <a id="play-download" class="btn-ctrl" href="download.html?gen=2" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载所选模型 →</a>
           </div>
 
           <div id="play-audit-box" class="audit-receipt" hidden></div>
@@ -408,6 +410,7 @@ go build -o "$WALLET" ./cmd/noegesis-wallet
     </details>
   </footer>
 
+  <script src="models.js"></script>
   <script src="vm.js"></script>
   <script src="app.js"></script>
   <script src="field.js"></script>
