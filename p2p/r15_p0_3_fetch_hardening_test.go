@@ -145,6 +145,10 @@ func TestR16_B2_BadPeerPerKeyCooldownAndExponentialBackoff(t *testing.T) {
 	// During the cooldown window, bad MUST NOT be asked (even if other churns to fresh IPs).
 	for i := uint64(0); i < pendingFetchBadBaseCooldownTicks-1; i++ {
 		s.p.requestPendingQuorumBlockIfNeeded(true, false)
+		s.p.markPendingFetchPeerBad(bad, s.p.bft.pendingQuorumHash)
+		if got := s.p.bft.pendingFetchBadStrikes.Get("203.0.113.1"); got != 1 || s.p.bft.pendingFetchBadPeers["203.0.113.1"] != exp1 {
+			t.Fatalf("cooldown refreshed at tick %d: strikes=%d", i+1, got)
+		}
 		s.p.bftMu.Lock()
 		target := s.p.bft.pendingFetchTargetConnID
 		_, stillBad := s.p.bft.pendingFetchBadPeers["203.0.113.1"]
@@ -182,5 +186,33 @@ func TestR16_B2_BadPeerPerKeyCooldownAndExponentialBackoff(t *testing.T) {
 		if got != want {
 			t.Fatalf("strike %d cooldown = %d ticks, want %d", idx+2, got, want)
 		}
+
+		for j := uint64(0); j < want; j++ {
+			s.p.requestPendingQuorumBlockIfNeeded(true, false)
+		}
+	}
+}
+
+func TestR17BadStrikeLRUEvictsOnlyOldest(t *testing.T) {
+	e := newR11IEnv(t, "r17-strikes", false)
+	s := newR15B1Sim(t, e.victim, "r17-strikes")
+	s.add(v4("203.0.113.9")) // Keep the gossip tick advancing between marks.
+	mark := func(i int) {
+		pc := s.add(v4(fmt.Sprintf("198.51.%d.%d", i/256, i%256)))
+		s.p.markPendingFetchPeerBad(pc, s.p.bft.pendingQuorumHash)
+		s.drop(pc)
+	}
+	s.p.requestPendingQuorumBlockIfNeeded(true, false)
+	for i := 0; i < 1024; i++ {
+		mark(i)
+	}
+	for i := uint64(0); i < pendingFetchBadBaseCooldownTicks; i++ {
+		s.p.requestPendingQuorumBlockIfNeeded(true, false)
+	}
+	mark(0)
+	mark(1024)
+	l := s.p.bft.pendingFetchBadStrikes
+	if len(l.items) != 1024 || l.Get("198.51.0.0") != 2 || l.Get("198.51.0.1") != 0 || l.Get("198.51.4.0") != 1 {
+		t.Fatalf("wrong LRU after strike churn: size=%d retained=%d oldest=%d newest=%d", len(l.items), l.Get("198.51.0.0"), l.Get("198.51.0.1"), l.Get("198.51.4.0"))
 	}
 }

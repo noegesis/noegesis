@@ -135,6 +135,7 @@ func TestAuditR16B2_RemarkLoop(t *testing.T) {
 		remarks := 0
 		for tr := 0; tr < 40; tr++ {
 			s := newR15B1Sim(t, e.victim, fmt.Sprintf("r16c-%d-%d", k, tr))
+			s.p.fetchSecretKey = s.p.bft.pendingQuorumHash // Reproducible test-only ring for this trial.
 			h := s.add(v4("203.0.113.1"))
 			atk := map[uint64]*peerConn{}
 			for i := 0; i < k; i++ {
@@ -172,8 +173,8 @@ func TestAuditR16B2_RemarkLoop(t *testing.T) {
 			first = append(first, ticks)
 		}
 		t.Logf("C k=%d re-marking same-IP conns: ticks(0.2s) until honest asked %s; bad bodies/trial=%.1f", k, r15q(first), float64(remarks)/40)
-		if med, _, _ := r15Stats(first); med >= 20000 {
-			t.Errorf("C k=%d: honest starved in remark loop (median=%d ticks)", k, med)
+		if _, _, worst := r15Stats(first); worst > 4000 {
+			t.Errorf("C k=%d: honest starved in remark loop (max=%d ticks, limit=4000)", k, worst)
 		}
 	}
 }

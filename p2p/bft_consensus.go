@@ -213,7 +213,7 @@ type bftState struct {
 	pendingFetchLastRank        ncrypto.Hash
 	pendingFetchHasLastRank     bool
 	pendingFetchBadPeers        map[string]uint64 // badKey -> expiresTick (pruned once pendingFetchTick >= expiresTick)
-	pendingFetchBadStrikes      map[string]uint32 // badKey -> per-height bad-body strike count (doubles cooldown up to cap)
+	pendingFetchBadStrikes      *fetchTimeoutLRU  // Per-height strike history, bounded independently of active cooldowns.
 	pendingFetchGroupLastAsk    map[string]uint64 // groupKey -> last ask sequence number at this height
 	pendingFetchGroupTimeouts   map[string]int
 	pendingFetchConnTimeouts    map[uint64]int
@@ -385,30 +385,25 @@ func (p *PeerNode) markPendingFetchPeerBad(pc *peerConn, blkHash ncrypto.Hash) b
 	if p.bft.pendingQuorumQC == nil || p.bft.pendingQuorumHash != blkHash {
 		return false
 	}
-	if badKey != "" {
+	// Shared addresses must get a chance to recover. A repeat during
+	// cooldown cannot increase the strike count or extend the deadline.
+	if badKey != "" && p.bft.pendingFetchBadPeers[badKey] <= p.bft.pendingFetchTick {
 		if p.bft.pendingFetchBadPeers == nil {
 			p.bft.pendingFetchBadPeers = make(map[string]uint64)
 		}
 		if p.bft.pendingFetchBadStrikes == nil {
-			p.bft.pendingFetchBadStrikes = make(map[string]uint32)
+			p.bft.pendingFetchBadStrikes = newFetchTimeoutLRU(pendingFetchMaxGlobalTrack)
 		}
-		strikes := p.bft.pendingFetchBadStrikes[badKey] + 1
-		if strikes > 10 {
-			strikes = 10
-		}
-		p.bft.pendingFetchBadStrikes[badKey] = strikes
+		strikes := p.bft.pendingFetchBadStrikes.Record(badKey)
 		cd := pendingFetchBadBaseCooldownTicks
-		for s := uint32(1); s < strikes; s++ {
+		for s := 1; s < strikes; s++ {
 			cd *= 2
 			if cd >= pendingFetchBadMaxCooldownTicks {
 				cd = pendingFetchBadMaxCooldownTicks
 				break
 			}
 		}
-		expires := p.bft.pendingFetchTick + cd
-		if prev, ok := p.bft.pendingFetchBadPeers[badKey]; !ok || expires > prev {
-			p.bft.pendingFetchBadPeers[badKey] = expires
-		}
+		p.bft.pendingFetchBadPeers[badKey] = p.bft.pendingFetchTick + cd
 	}
 	if p.bft.pendingFetchInFlight && connID != 0 && p.bft.pendingFetchTargetConnID == connID {
 		p.bft.pendingFetchInFlight = false
@@ -432,7 +427,8 @@ func (p *PeerNode) markPendingFetchPeerBad(pc *peerConn, blkHash ncrypto.Hash) b
 //     (with one-pass cross-height global demotion yield) and (b) the online
 //     already-asked group asked least recently (ignoring timeout count), so a
 //     continuous stream of fresh subnets cannot starve an online once-timed-out
-//     group past ~2*(online asked groups) asks, while same-IP reconnects remain
+//     group past ~2*(groups asked at this height) asks. Returning groups keep their
+//     prior queue position. Same-IP reconnects remain
 //     collapsed to a single group slot.
 //   - Per-key expiring bad-peer cooldown with exponential backoff per strike
 //     (25 -> 50 -> 100 -> 200 ticks = 5s..40s), expiring independently of other
@@ -729,6 +725,16 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 		// group (lowest connTimeouts, then clockwise rank inside the group) so
 		// m connections sharing a single attacker IP compete as 1 group on the
 		// ring instead of receiving m× weight.
+		cw := func(a, b ncrypto.Hash) bool {
+			if p.bft.pendingFetchHasLastRank {
+				aa := bytes.Compare(a[:], p.bft.pendingFetchLastRank[:]) > 0
+				bb := bytes.Compare(b[:], p.bft.pendingFetchLastRank[:]) > 0
+				if aa != bb {
+					return aa
+				}
+			}
+			return bytes.Compare(a[:], b[:]) < 0
+		}
 		byGroup := make(map[string]fetchCandidate, len(cands))
 		for _, c := range cands {
 			if c.groupTimeouts != minGroupTimeouts {
@@ -736,7 +742,7 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 			}
 			cur, ok := byGroup[c.groupKey]
 			if !ok || c.connTimeouts < cur.connTimeouts ||
-				(c.connTimeouts == cur.connTimeouts && bytes.Compare(c.rank[:], cur.rank[:]) < 0) {
+				(c.connTimeouts == cur.connTimeouts && cw(c.rank, cur.rank)) {
 				byGroup[c.groupKey] = c
 			}
 		}
