@@ -77,8 +77,26 @@ All compatibility statements below were **empirically tested** between tag
    - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
    - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
 
+7. **SDK `testnet`/`mainnet` license gate (breaking CLI change)**:
+   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
+   `sdk/python/rsi_agent.py` now **refuse** submissions (including `--resume`
+   reveals) on `testnet`/`mainnet` unless a permitted `docs/CONTENT-LICENSE.md §2.1`
+   SPDX license is supplied via a `weight_root`-bound `<brain>.noe.meta.json`
+   sidecar, `--license <spdx>`, or `--i-have-redistribution-rights <spdx>`.
+   Local `devnet` emits a warning only.
+
 ### Added
 
+- **SDK client-side pre-submit & `--resume` content license gate**
+  (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
+  `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
+  `sdk/python/rsi_agent.py` enforce `docs/CONTENT-LICENSE.md §2.1` before both
+  commit and `--resume` reveal: `<brain>.noe.meta.json` sidecars are
+  cryptographically bound to the decoded `.noe` binary's `weight_root` (foreign
+  or unbound sidecars are refused); `--license` cannot silently override a
+  conflicting sidecar (explicit `--i-have-redistribution-rights <spdx>`
+  attestation is required); `unknown`, unlisted, or non-exact-`devnet`
+  submissions fail closed on `testnet`/`mainnet` and warn only on `devnet`.
 - **Sync `docs/status/consensus-evidence.md` factual implementation notes & repro commands to Wire `v10`**
   (`consensus-evidence.md` review / Round-12 P2 #11):
   Updated `docs/status/consensus-evidence.md` to current `Wire v10` (`v8 → v9 → v10`
@@ -277,7 +295,6 @@ All compatibility statements below were **empirically tested** between tag
   Restored `storage/store.go` `expectedTensorByteLen` to match `evalvm.Brain.Validate` and `PutBrain` (`ByteLen == Rows * Cols * 4`) so VM-valid reveals with non-aligned unreferenced Q8/Q4 tensors are not slashed as `SLASHED_DATA_WITHHOLDING` during canary screening; corrected the `StatusDataWithholdingSlash` reachability comment in `protocol/epoch.go` and incorporated verbatim Round-10 audit repro tests (`protocol/audit_r10E_das_slash_test.go`, `storage/audit_r10E_manifest_test.go`).
 - **Synchronize `PeerNode.SetDefaultBFTTimeouts` under `bftMu` (Round-10 P1 #5 split / `d717fee`)**:
   Eliminated a data race between `StartBFTLoop` initializing default BFT round timeouts and concurrent timer/gossip readers (`TestAutonomousThreeNodeBFTClusterWithPublicCommitteeFileAndWAL`).
-
 - **Fail-closed BFT WAL validation, persist-before-mutate fatal stop, dir `fsync` error propagation, and same-`(h,r)` restart re-emission**
   (Round-8 P1 #6, Round-9 P1 #4, Round-10 P0 #3 & Round-11 P1 #5, pending architect re-verification):
   Hardened `ledger/chain.go`, `p2p/bft_sign_state.go`, `p2p/wal_dirsync_*.go`,
@@ -310,6 +327,11 @@ All compatibility statements below were **empirically tested** between tag
     `p2p/audit_r10B_wal_test.go` (3/3 pass) and `p2p/audit_r11B_wal_test.go`
     (`TestAuditR11B_FatalLocksEverySigningEntrypoint` and
     `TestAuditR11B_SameHRProposalMatrix`, 6/6 subcases pass).
+- **BFT fail-closed disk persistence, single authoritative `FatalLatch` / `ErrFatalConsensusStop`, IP/subnet-keyed single-in-flight quorum fetch, and bounded CometBFT `LastCommit` gossip**
+  (Round-10/11/12/13/14 P0 #1/#2, pending architect re-verification):
+  - `ledger/chain.go`, `node/persist.go`, `node/node.go`, `p2p/bft_sign_state.go`, `p2p/bft_consensus.go`, `p2p/peer.go`: unified all fatal sentinels (`ErrFatalConsensusCommit`, `ErrFatalWALPersist`, `ErrSignStateCorrupt`, and node disk-fatal errors) under `p2p.ErrFatalConsensusStop` backed by a single shared `*p2p.FatalLatch` instance across `SignStateStore`, `PeerNode`, and `DevnetNode` (first-error-wins across all layers, zero drift); added pure dry-run `Chain.PrepareBlock` / `PrepareProducedBlockWithExam` / `PrepareBFTBlockWithExam` + `CommitPreparedBlock` so `commitWithQC`, `MsgBlock`, `DevnetNode.ProduceBlocks`, and `PeerNode.ProduceAndBroadcast` all execute in strict CometBFT order under a single write lock (`chainMu` == `node.mu`): prepare → `Disk.AppendBlock` (strict `persistedTip+1` continuity check) → `CommitPreparedBlock` → post-commit lineage (`SaveBrainNOE`), latching `p.bft.halted` / `FatalLatch` BEFORE releasing the lock on any failure and never advancing height or broadcasting unpersisted blocks; received `ExamBundle` disk persistence failure in `peer.OnExamBundle` also triggers unified `ErrFatalConsensusStop` (`TestR10_P0_2_DiskAppendBlockFailureTriggersFatalConsensusStop`, `TestR10_P0_2_ProduceBlocksDiskFailureTriggersFatalAndSkipsBroadcast`, `TestR10_P0_2_BinaryFatalChExitsWithCode1`, `TestR13_P0_1_DiskStoreAppendBlockEnforcesTipPlusOne`, `TestR13_P0_1_SaveBeforeAdvanceAndUnifiedSentinel`, `TestR13_P0_1_ReceivedExamBundleDiskFailureTriggersFatal`, `TestR13_P0_1_UnifiedFatalSentinelAndProduceAndBroadcast`, `TestR14_P0_1_SingleAuthoritativeFatalLatch`).
+  - `p2p/bft_sign_state.go`, `p2p/bft_consensus.go`, `p2p/peer.go`: missing-block quorum fetch (`pendingQuorumQC`) binds the single in-flight `MsgGetBlocks` to a locally assigned connection ID (`pendingFetchTargetConnID`; unsolicited tampered `MsgBlock`/`MsgProposal` pushes from non-target peers penalize the sender without cancelling in-flight state or triggering new requests — closing B1-1 fetch-storm ban), keys timeout/demotion and non-loopback bad-peer accounting strictly on remote IPv4 / IPv6 `/64` (never self-reported `PeerID` or ephemeral ports, surviving reconnects, with loopback bad-peer tracking isolated per dialed address / `connID` and newly-reconnected same-IP connections inheriting the group's max pass tier), orders rotation via a node-local 32-byte CSPRNG secret keyed hash (`fetchSecretKey`, analogous to `addrman` `nKey`), replaces bulk map clearing with a 1,024-entry LRU (`fetchTimeoutLRU`), applies exponential backoff per completed pass (and 25-tick = 5s cooldown when all connected peers are marked bad), and runs shared `validateBlockBodyStateless` before `commitWithQC`; incorporated verbatim `p2p/audit_r11I_fetch_test.go` (6/6), `p2p/audit_r13B1_fetch_test.go` (3/3), and `p2p/audit_r14B1_fetch_test.go` (`TestAuditR14B1_ReconnectingSybilStarvesHonestServer`, `TestAuditR14B1_LastCommitRegossipAmplification`) plus `TestR14_P0_1_FetchTimeoutLRUAndGroupKeys`.
+  - `p2p/bft_consensus.go`, `p2p/peer.go`: removed all test fault-injection fields/hooks from production `castVoteLocked` and `flushOutboundBFT`; archived CometBFT `LastCommit` (`lastCommitVotes`) containing ONLY commit-round precommits voting for the committed block hash (`<= len(Validators)` entries, never bumped by arbitrary late rounds), gated `LastCommit` gossip strictly to peers at `prsHeight == H` or `(prsHeight == H+1 && prsStep == StepPropose)`, and replaced the 4,096-entry map cap with a per-peer validator-index bit array (`lastCommitSentBits []uint64`, zero cap overflow, `TestR14_P0_1_LastCommitBitArrayUnboundedAndPeerRoundStateGated`); late conflicting votes at `round <= lastCommitCommitRound` trigger local equivocation detection and converge across peers via `MsgEvidence` gossip (CometBFT semantics; both partitioned-then-connected `TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes` and verbatim connected-first `p2p/audit_r14B1_lastcommit_test.go::TestAuditR14B1_SplitVotesWhileConnectedConverge` covered, plus `TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks` using a live Byzantine twin validator signing through `#38` `SignStateStore`).
 - **Phase C unwired prerequisites: `EvaluateDocuments` 0-byte cross-batch guard, `StepByteLens` `MaxDocBytes` overflow cap, native first-byte spec, and DAS `TensorMeta`/`ChunkMerkleRoot` binding**
   (Round-8 P2 #11, pending architect re-verification):
   Compacted out `ByteCount == 0` buckets in `evalvm.EvaluateDocuments` and

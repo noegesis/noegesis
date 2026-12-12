@@ -30,6 +30,8 @@ Private keys and seeds are **never** sent over HTTP or passed as CLI arguments (
 
 ## Scripts (Recommended Order)
 
+> **On-Chain Content License Policy**: Submitting a `.noe` brain broadcasts weights permanently across the network. Before committing on `testnet` or `mainnet`, `noegesis_miner.py`, `train_ssm_miner.py`, and `rsi_agent.py` check `<brain>.noe.meta.json` (or `--license <spdx>`) against the redistributable allowlist in [`docs/CONTENT-LICENSE.md`](../../docs/CONTENT-LICENSE.md) (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `0BSD`, `Unlicense`, `CC0-1.0`, `CC-BY-4.0`, `CC-BY-SA-4.0`). Unknown or unlisted licenses are **blocked on `testnet`/`mainnet`** (override only if you hold legal redistribution rights via `--i-have-redistribution-rights <spdx>`) and **warn-only on `devnet`**.
+
 | Order | Script / CLI | Purpose | Quick Example |
 | :---: | :--- | :--- | :--- |
 | 1 | [`noegesis_miner.py`](noegesis_miner.py) (`noegesis-py-miner`) | Core SPEC-001 codec + fast Kneser-Ney Bigram trainer & client-signed commit/reveal client | `python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md` |
