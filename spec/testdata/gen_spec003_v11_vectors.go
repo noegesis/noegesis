@@ -25,6 +25,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/miner"
@@ -138,21 +140,42 @@ const (
 	//   - valid btc:<height>:<64-lowercase-hex> prefix (exact 64 hex chars),
 	//   - '<', '>', '&', '"' to pin Go encoding/json HTML escaping (\u003c, \u003e, \u0026, \"),
 	//   - non-ASCII UTF-8 ("— 创世") to pin verbatim non-ASCII UTF-8 emission (no \uXXXX escaping).
-	goldenExternalAnchor = `btc:880000:0000000000000000000123456789abcdef0123456789abcdef0123456789abcd | Genesis <v11> & "Fair" > Launch — 创世`
-	goldenGenesisTime    = int64(1770000000)
-	goldenVotingPower0   = uint64(10_000_000_000) // 100 NOE-equivalent bootstrap weight (MinValidatorStakeNoets)
-	goldenVotingPower1   = uint64(25_000_000_000) // 250 NOE-equivalent bootstrap weight
-	minValidatorStake    = uint64(10_000_000_000)
-	maxBootstrapPower    = uint64(10_000_000_000_000)
-	maxSafeJSONInt       = int64(1<<53 - 1)
-	gentxDomain          = "noegesis/v1/genesis-gentx"
-	gentxContext         = "noegesis/v1/sig/genesis-gentx"
-	valSetDomain         = "noegesis/v0/validator-set"
-	blockHeaderDomain    = "noegesis/v0/block-header"
-	genesisDocDomain     = "noegesis/v1/genesis-doc"
-	stateRootV1Domain    = "noegesis/v1/state-root"
-	policyDomain         = "noegesis/v1/niche-policy"
+	goldenExternalAnchor  = `btc:880000:0000000000000000000123456789abcdef0123456789abcdef0123456789abcd | Genesis <v11> & "Fair" > Launch — 创世`
+	goldenGenesisTime     = int64(1770000000)
+	goldenVotingPower0    = uint64(10_000_000_000) // 100 NOE-equivalent bootstrap weight (MinValidatorStakeNoets)
+	goldenVotingPower1    = uint64(25_000_000_000) // 250 NOE-equivalent bootstrap weight
+	minValidatorStake     = uint64(10_000_000_000)
+	maxBootstrapPower     = uint64(10_000_000_000_000)
+	maxSignedBlocksWindow = uint64(100_000)
+	maxSafeJSONInt        = int64(1<<53 - 1)
+	gentxDomain           = "noegesis/v1/genesis-gentx"
+	gentxContext          = "noegesis/v1/sig/genesis-gentx"
+	valSetDomain          = "noegesis/v0/validator-set"
+	blockHeaderDomain     = "noegesis/v0/block-header"
+	genesisDocDomain      = "noegesis/v1/genesis-doc"
+	stateRootV1Domain     = "noegesis/v1/state-root"
+	policyDomain          = "noegesis/v1/niche-policy"
+	lastCommitEmptyDomain = "noegesis/v1/last-commit-empty"
+	lastCommitDomain      = "noegesis/v1/last-commit"
 )
+
+var (
+	networkIDRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$`)
+	lowerHex64Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	lowerHexOnlyRe = regexp.MustCompile(`^[0-9a-f]+$`)
+)
+
+func rejectForbiddenGenesisRunes(field, s string) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%s contains invalid UTF-8", field)
+	}
+	for _, r := range s {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || unicode.Is(unicode.Bidi_Control, r) {
+			return fmt.Errorf("%s contains forbidden Unicode control/separator/bidi rune U+%04X", field, r)
+		}
+	}
+	return nil
+}
 
 type sunsetPolicyParams struct {
 	SunsetMinEpoch           uint64
@@ -170,7 +193,7 @@ var (
 		SunsetMinValidators:      4,
 		SunsetDecayEpochs:        13,
 		SignedBlocksWindow:       1000,
-		MinSignedPerWindowBps:    8000,
+		MinSignedPerWindowBps:    5000, // 50% (Cosmos x/slashing default; Round-14 B-1)
 	}
 	testnetSunsetDefaults = sunsetPolicyParams{
 		SunsetMinEpoch:           26,
@@ -178,7 +201,7 @@ var (
 		SunsetMinValidators:      4,
 		SunsetDecayEpochs:        4,
 		SignedBlocksWindow:       100,
-		MinSignedPerWindowBps:    8000,
+		MinSignedPerWindowBps:    5000, // 50% (Cosmos x/slashing default; Round-14 B-1)
 	}
 )
 
@@ -318,6 +341,7 @@ func computeGentxDigest(networkID, anchor string, genesisTime int64, policyHash,
 
 func computeHeader0Hash(genesisTime int64, stateRoot, valSetHash, archHash, weightRoot []byte) []byte {
 	emptyMerkle := dh("noegesis/v0/merkle-empty")
+	emptyLastCommit := dh(lastCommitEmptyDomain)
 	mmrEmpty := dh("noegesis/v1/mmr-empty")
 	header0 := cat(
 		be64(0),                   // [  0..  8) Height = 0
@@ -327,16 +351,17 @@ func computeHeader0Hash(genesisTime int64, stateRoot, valSetHash, archHash, weig
 		emptyMerkle,               // [ 56.. 88) TxRoot = DomainMerkleEmpty
 		be32(0),                   // [ 88.. 92) TxCount = 0
 		emptyMerkle,               // [ 92..124) EvidenceHash = DomainMerkleEmpty
-		stateRoot,                 // [124..156) StateRoot
-		mmrEmpty,                  // [156..188) HistoryRoot = MMREmptyRoot
-		valSetHash,                // [188..220) ValidatorsHash = V_0.Hash()
-		valSetHash,                // [220..252) NextValidatorsHash = V_0.Hash()
-		archHash,                  // [252..284) BaselineArchHash
-		weightRoot,                // [284..316) BaselineWeightRoot
-		rep(0x00, 32),             // [316..348) Proposer = zero
+		emptyLastCommit,           // [124..156) LastCommitHash = EmptyLastCommitHash (Round-14 B-1)
+		stateRoot,                 // [156..188) StateRoot
+		mmrEmpty,                  // [188..220) HistoryRoot = MMREmptyRoot
+		valSetHash,                // [220..252) ValidatorsHash = V_0.Hash()
+		valSetHash,                // [252..284) NextValidatorsHash = V_0.Hash()
+		archHash,                  // [284..316) BaselineArchHash
+		weightRoot,                // [316..348) BaselineWeightRoot
+		rep(0x00, 32),             // [348..380) Proposer = zero
 	)
-	if len(header0) != 348 {
-		panic(fmt.Sprintf("Header_0 encoded length = %d, want 348", len(header0)))
+	if len(header0) != 380 {
+		panic(fmt.Sprintf("Header_0 encoded length = %d, want 380", len(header0)))
 	}
 	return dh(blockHeaderDomain, header0)
 }
@@ -515,6 +540,19 @@ func verifyGenesisGoldenFile(path string) error {
 	default:
 		return fmt.Errorf("invalid network %q", g.Network)
 	}
+	if !networkIDRe.MatchString(g.NetworkID) {
+		return fmt.Errorf("invalid network_id %q (must match Cosmos chain-id regex %s)", g.NetworkID, networkIDRe.String())
+	}
+	for field, val := range map[string]string{
+		"spec_version":    g.SpecVersion,
+		"network":         g.Network,
+		"network_id":      g.NetworkID,
+		"external_anchor": g.ExternalAnchor,
+	} {
+		if err := rejectForbiddenGenesisRunes(field, val); err != nil {
+			return err
+		}
+	}
 	if !bytes.Contains(raw, []byte("— 创世")) {
 		return fmt.Errorf("genesis golden failed verbatim non-ASCII UTF-8 check")
 	}
@@ -524,6 +562,23 @@ func verifyGenesisGoldenFile(path string) error {
 	btc, headline, ok := strings.Cut(g.ExternalAnchor, " | ")
 	if !ok || headline == "" || !regexp.MustCompile(`^btc:[1-9][0-9]*:[0-9a-f]{64}$`).MatchString(btc) {
 		return fmt.Errorf("invalid external_anchor: %q", g.ExternalAnchor)
+	}
+	for field, h := range map[string]string{
+		"policy_hash":            g.PolicyHash,
+		"baseline_arch_hash":     g.BaselineArchHash,
+		"baseline_weight_root":   g.BaselineWeightRoot,
+		"genesis_committee_hash": g.GenesisCommitteeHash,
+		"genesis_doc_hash":       g.GenesisDocHash,
+		"genesis_state_root":     g.GenesisStateRoot,
+		"genesis_hash":           g.GenesisHash,
+	} {
+		if !lowerHex64Re.MatchString(h) {
+			return fmt.Errorf("field %s must be strict 64-char lowercase hex, got %q", field, h)
+		}
+	}
+	expectedLocalPol := computePolicyHashV3(protocol.InterimDevnetDesktopPolicy(), testnetSunsetDefaults)
+	if g.PolicyHash != hex.EncodeToString(expectedLocalPol) {
+		return fmt.Errorf("local NichePolicy.PolicyHash() %x != genesis.policy_hash %s", expectedLocalPol, g.PolicyHash)
 	}
 	polHash, err := hex.DecodeString(g.PolicyHash)
 	if err != nil || len(polHash) != 32 {
@@ -554,6 +609,9 @@ func verifyGenesisGoldenFile(path string) error {
 	var totalPower uint64
 	valPowers := make([]genesisValPower, 0, len(g.GenesisCommittee))
 	for i, v := range g.GenesisCommittee {
+		if err := rejectForbiddenGenesisRunes(fmt.Sprintf("genesis_committee[%d].address", i), v.Address); err != nil {
+			return err
+		}
 		addr, err := ncrypto.ParseAddress(v.Address)
 		if err != nil {
 			return fmt.Errorf("validator %d invalid address: %w", i, err)
@@ -565,12 +623,18 @@ func verifyGenesisGoldenFile(path string) error {
 		if v.VotingPower < minValidatorStake {
 			return fmt.Errorf("validator %d voting_power %d < MinValidatorStakeNoets %d", i, v.VotingPower, minValidatorStake)
 		}
+		if !lowerHexOnlyRe.MatchString(v.PubKeyHex) {
+			return fmt.Errorf("validator %d pubkey_hex must be strict lowercase hex", i)
+		}
 		pk, err := hex.DecodeString(v.PubKeyHex)
 		if err != nil || len(pk) != ncrypto.PublicKeySize {
 			return fmt.Errorf("validator %d invalid pubkey length %d", i, len(pk))
 		}
 		if gotAddr := ncrypto.AddressFromPublicKey(pk); gotAddr != addr {
 			return fmt.Errorf("validator %d address %s != AddressFromPublicKey %s", i, addr, gotAddr)
+		}
+		if !lowerHexOnlyRe.MatchString(v.GentxSigHex) {
+			return fmt.Errorf("validator %d gentx_sig_hex must be strict lowercase hex", i)
 		}
 		sig, err := hex.DecodeString(v.GentxSigHex)
 		if err != nil || len(sig) != ncrypto.SignatureSize {
@@ -589,6 +653,9 @@ func verifyGenesisGoldenFile(path string) error {
 	}
 	if totalPower > maxBootstrapPower {
 		return fmt.Errorf("total bootstrap power %d exceeds MaxBootstrapVotingPower %d", totalPower, maxBootstrapPower)
+	}
+	if totalPower > testnetSunsetDefaults.SunsetHandoverStakeNoets {
+		return fmt.Errorf("total bootstrap power %d exceeds S_handover %d", totalPower, testnetSunsetDefaults.SunsetHandoverStakeNoets)
 	}
 	wantVS := dh(valSetDomain, vsPreimage)
 	if hex.EncodeToString(wantVS) != g.GenesisCommitteeHash {
@@ -749,6 +816,21 @@ func main() {
 	headerEvidenceHash := merkleLeaf(evHash)
 	fmt.Printf("ev.Hash()_v1              = %x\n", evHash)
 	fmt.Printf("Header.EvidenceHash_v1    = %x\n", headerEvidenceHash)
+
+	// 2b. LastCommitHash v1 (EmptyLastCommitHash + sample non-empty LastCommit, SPEC-003 §4.5.8 / §5.3, Round-14 B-1)
+	emptyLastCommit := dh(lastCommitEmptyDomain)
+	sampleLastCommit := dh(lastCommitDomain, cat(
+		be64(1),          // Height = 1
+		be32(0),          // Round = 0
+		rep(0xab, 32),    // BlockHash = 0xab*32
+		be32(2),          // len(Votes) = 2 (strictly ascending by ValidatorAddr)
+		rep(0x11, 32),    // Votes[0].ValidatorAddr
+		lb(rep(0x21, 4)), // Votes[0].Signature
+		rep(0x22, 32),    // Votes[1].ValidatorAddr
+		lb(rep(0x22, 4)), // Votes[1].Signature
+	))
+	fmt.Printf("EmptyLastCommitHash_v1    = %x\n", emptyLastCommit)
+	fmt.Printf("LastCommitHash_v1_sample  = %x\n", sampleLastCommit)
 
 	// 3. ExamRoot v1 (SPEC-003 §4.5.8 item 2)
 	examHash := func(tokens ...uint32) []byte {
