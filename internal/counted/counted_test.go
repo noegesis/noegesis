@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
-	"github.com/noegesis/noegesis/ledger/internal/counted"
+	"github.com/noegesis/noegesis/internal/counted"
 )
 
 func TestBlockLogO1CloneAndCommitFromOverlay(t *testing.T) {
@@ -25,8 +25,7 @@ func TestBlockLogO1CloneAndCommitFromOverlay(t *testing.T) {
 		t.Fatalf("BlockLog.Clone allocated %d bytes for 100k items (expected O(1) overlay <= 4096B)", cloneBytes)
 	}
 
-	// Mutate overlay via SetLast and Append without affecting base.
-	ov.SetLast(999_999)
+	// Append to overlay without affecting base.
 	ov.Append(100_000)
 	if base.Len() != 100_000 || ov.Len() != 100_001 {
 		t.Fatalf("unexpected lens: base=%d ov=%d", base.Len(), ov.Len())
@@ -49,8 +48,8 @@ func TestBlockLogO1CloneAndCommitFromOverlay(t *testing.T) {
 		t.Fatalf("base len after commit = %d, want 100001", base.Len())
 	}
 	step0 := ncrypto.BlockIterStepCount()
-	if got := base.At(99_999); got != 999_999 {
-		t.Fatalf("base.At(99999) = %d, want 999999", got)
+	if got := base.At(99_999); got != 99_999 {
+		t.Fatalf("base.At(99999) = %d, want 99999", got)
 	}
 	if got := base.At(100_000); got != 100_000 {
 		t.Fatalf("base.At(100000) = %d, want 100000", got)

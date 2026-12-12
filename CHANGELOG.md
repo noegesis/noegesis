@@ -87,8 +87,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Incremental HTTP snapshot (`crypto.Trie32`), complete compiler-enforced counted encapsulation (`ledger/internal/counted`), O(1) CoW `BlockLog.Clone`, lock-free `atomic.Uint64` work counters, `MempoolEvent` stream with explicit `MempoolEventReason`, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
-  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3, Round-12 P0 #3, Round-13 P0 #3 & Round-14 P0 #3, pending architect re-verification):
+- **Incremental HTTP snapshot (`crypto.Trie32`), complete compiler-enforced counted encapsulation (`internal/counted`), O(1) append-only CoW `BlockLog.Clone`, lock-free `atomic.Uint64` work counters, `MempoolEvent` stream with explicit `MempoolEventReason`, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
+  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3, Round-12 P0 #3, Round-13 P0 #3, Round-14 P0 #3 & Round-15 P0 #4, pending architect re-verification):
   Added zero-dependency immutable structurally-shared 16-way compressed radix trie
   `crypto.Trie32` instrumented with lock-free `atomic.Uint64` `Trie32NodeVisitCount`
   in `crypto/hash_metrics.go` (eliminating global mutex serialization on parallel
@@ -97,25 +97,33 @@ All compatibility statements below were **empirically tested** between tag
   counts: `TestR13_P0_3_Trie32IterEarlyExitFlushesVisits`), powering incremental
   `O(touched × log16 N)` **HTTP `nodeSnapshot`** account state and height-segmented
   `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`) `txID` snapshots in `node/snapshot.go`;
-  encapsulated ALL protected chain/mempool collections (`Chain.blocks`, `Chain.txIndex`,
-  `Chain.txIndexQueue`, `Chain.stateRootBuckets`, `mempoolIndex.byID`,
-  `mempoolIndex.pendingByAcct`, `mempoolIndex.queuedByAcct`, `mempoolIndex.pendingTails`,
-  `mempoolIndex.acctTotalCost`, `mempoolIndex.pendingTailHeap`, `mempoolIndex.queuedHeap`)
-  into compiler-enforced container types in `ledger/internal/counted` (`BlockLog`,
-  `HashMap`, `AddressMap`, `AccountNonceMap`, `IndexedHeap`, `FIFOQueue`,
-  `StateRootBuckets`) with dedicated unit tests (`ledger/internal/counted/counted_test.go`):
-  `BlockLog.Clone()` uses an `O(1)` copy-on-write shared read-only prefix with
+  encapsulated ALL protected chain, mempool, and node collections (`Chain.blocks`,
+  `Chain.txIndex`, `Chain.txIndexQueue`, `Chain.stateRootBuckets`,
+  `DevnetNode.txIndexQueue`, `mempoolIndex.byID`, `mempoolIndex.pendingByAcct`,
+  `mempoolIndex.queuedByAcct`, `mempoolIndex.pendingTails`,
+  `mempoolIndex.acctTotalCost`, `mempoolIndex.pendingTailHeap`,
+  `mempoolIndex.queuedHeap`) into compiler-enforced container types in repo-level
+  `internal/counted` (`BlockLog`, `HashMap`, `AddressMap`, `AccountNonceMap`,
+  `IndexedHeap`, `FIFOQueue`, `StateRootBuckets`) with dedicated unit tests
+  (`internal/counted/counted_test.go`): `BlockLog.Clone()` uses an `O(1)` append-only
+  copy-on-write shared read-only prefix (deleted unused `SetLast`/`overrides`;
+  parent MUST NOT be mutated concurrently while clones live) with
   `CommitFromOverlay` keeping the live chain flat (eliminating `O(history)` copies in
   `CloneForProposal` — `1k→1M` blocks stays `1.00x` alloc bytes in
   `ledger/audit_r14C_counted_escape_test.go`), `HashMap.ForEachSorted` and
   `AddressMap.ForEachSorted` charge full `N` keys up-front before early-break,
   `AccountNonceMap` charges `MempoolAcctStepCount` up-front on ALL 4 sorting iterators
   (`SortedAccountNonces`, `ForEachAccountEntrySorted`, `SortedAccounts`,
-  `ForEachAllAccountsSorted`), and `TestA4ConsensusInvariantsASTGate` forbids
-  `reflect`/`unsafe` imports in production code across `node/`, `p2p/`, `miner/`, and
-  `cmd/`; tightened runtime gates to exact constants (`produceWork.BlockIterSteps == 25`,
-  `produceWork.MempoolByIDSteps == 0` including across `16/128/512` scaled mempools,
-  `publishWork.BlockIterSteps == 50`, `submitWork.MempoolByIDSteps == 0 && MempoolAcctSteps == 0`);
+  `ForEachAllAccountsSorted`), and `TestA4ConsensusInvariantsASTGate` auto-derives
+  all non-test packages importing `ledger` or `internal/counted` and forbids
+  `reflect`/`unsafe` imports across all of them; tightened runtime gates to exact
+  constants (`produceWork.BlockIterSteps == 25`, `produceWork.MempoolByIDSteps == 0`,
+  `publishWork.BlockIterSteps == 50` from `BlockAt` + `BlockSummaryAt` per block,
+  `submitWork.MempoolByIDSteps == 0 && MempoolAcctSteps == 0`) AND exact
+  mempool-scaled produce bounds across `N ∈ {16, 128, 512}` (`6*N` `MempoolAcctSteps`
+  for all-pending multi-tx inclusion, `5*N+1` for 1-pending + `(N-1)`-queued, `byID==0`,
+  `blk==1` in `TestR15_P0_4_ProduceBlockExactMempoolAcctSteps` and
+  `TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs`);
   added a lossless `ledger.Chain` `MempoolEvent` stream with explicit `MempoolEventReason`
   (`Included` / `Evicted` / `Replaced` / `Moved`, preserved across `commitFromClone`) and
   refreshed stale non-`included`/non-`pending` `TxStatuses` entries back to `"pending"` on

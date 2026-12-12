@@ -6,6 +6,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/internal/counted"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
@@ -584,24 +585,27 @@ func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
 			})
 		}
 		if len(ids) > 0 {
-			n.txIndexQueue = append(n.txIndexQueue, nodeTxIndexSegment{
+			if n.txIndexQueue == nil {
+				n.txIndexQueue = counted.NewFIFOQueue[nodeTxIndexSegment]()
+			}
+			n.txIndexQueue.Enqueue(nodeTxIndexSegment{
 				height: blk.Header.Height,
 				ids:    ids,
 			})
 		}
 	}
 	limit := n.effectiveTxLookupLimit()
-	if limit != ledger.TxLookupUnlimited && curH >= limit {
+	if limit != ledger.TxLookupUnlimited && curH >= limit && n.txIndexQueue != nil {
 		cutoff := curH - limit
-		evicted := 0
-		for evicted < len(n.txIndexQueue) && n.txIndexQueue[evicted].height <= cutoff {
-			for _, id := range n.txIndexQueue[evicted].ids {
+		for {
+			seg, ok := n.txIndexQueue.Peek()
+			if !ok || seg.height > cutoff {
+				break
+			}
+			for _, id := range seg.ids {
 				n.txIndexTrie = n.txIndexTrie.Delete(id)
 			}
-			evicted++
-		}
-		if evicted > 0 {
-			n.txIndexQueue = n.txIndexQueue[evicted:]
+			n.txIndexQueue.Dequeue()
 		}
 	}
 	n.txIndexedHeight = curH

@@ -18,6 +18,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/internal/counted"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
@@ -217,7 +218,7 @@ type DevnetNode struct {
 	acctIndexedHeight     uint64
 	acctTrieInitialized   bool
 	txIndexTrie           *ncrypto.Trie32[txIndexEntry]
-	txIndexQueue          []nodeTxIndexSegment
+	txIndexQueue          *counted.FIFOQueue[nodeTxIndexSegment]
 	txLookupLimit         uint64
 	txIndexedHeight       uint64
 	lastSealedFormalEp    uint64

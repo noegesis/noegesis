@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/internal/counted"
 	"github.com/noegesis/noegesis/internal/testfixtures"
-	"github.com/noegesis/noegesis/ledger/internal/counted"
 	"github.com/noegesis/noegesis/protocol"
 )
 

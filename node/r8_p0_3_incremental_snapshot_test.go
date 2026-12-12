@@ -1207,18 +1207,20 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 			subAllocRatio, small.submitAllocBytes, large.submitAllocBytes)
 	}
 
-	// 4. Round-14 P0 #3: Scale mempool occupancy (16 -> 128 -> 512 queued txs)
-	//    and assert ProduceBlockWithExam performs strictly ZERO byID scans
-	//    (catching n_prod_byid at all 3 mempool scales).
-	for _, mpScale := range []int{16, 128, 512} {
-		proposer, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r14-mp-prop", []byte(fmt.Sprintf("%d", mpScale))))
+	// 4. Round-14/15 P0 #3/#4: Scale mempool occupancy (16 -> 128 -> 512) for
+	//    BOTH all-pending (multi-pending inclusion, exact MempoolAcctSteps == 6*N)
+	//    and 1-pending + (N-1)-queued (exact MempoolAcctSteps == 5*N + 1), with
+	//    strictly ZERO byID/txIndex scans and exact 1 BlockIterStep.
+	//    Catches n_prod_byid, n_pointscan, z_prod_poolscan, and z_prod_pertx_poolscan.
+	runScaledProduce := func(mpScale, pendingCount int) (ledger.WorkCounters, int) {
+		proposer, err := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r15-mp-prop", []byte(fmt.Sprintf("%d-%d", mpScale, pendingCount))))
 		if err != nil {
 			t.Fatal(err)
 		}
 		bals := map[ncrypto.Address]uint64{proposer.Address: 1000 * protocol.NoetsPerNOE}
 		senders := make([]*ncrypto.KeyPair, mpScale)
 		for i := 0; i < mpScale; i++ {
-			senders[i], err = ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r14-mp-s", []byte(fmt.Sprintf("%d-%d", mpScale, i))))
+			senders[i], err = ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r15-mp-s", []byte(fmt.Sprintf("%d-%d-%d", mpScale, pendingCount, i))))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1229,32 +1231,41 @@ func TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs(t *testing.T
 			t.Fatal(err)
 		}
 		for i := 0; i < mpScale; i++ {
-			qtx, err := ledger.NewTransferTx(senders[i], proposer.Address, 1000, DefaultBaseFee, 5)
+			nonce := uint64(5)
+			if i < pendingCount {
+				nonce = 0
+			}
+			tx, err := ledger.NewTransferTx(senders[i], proposer.Address, 1000, DefaultBaseFee, nonce)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := ch.SubmitTx(qtx); err != nil {
-				t.Fatalf("seed queued tx scale=%d i=%d: %v", mpScale, i, err)
+			if err := ch.SubmitTx(tx); err != nil {
+				t.Fatalf("seed tx scale=%d pending=%d i=%d: %v", mpScale, pendingCount, i, err)
 			}
-		}
-		ptx, err := ledger.NewTransferTx(senders[0], proposer.Address, 1000, DefaultBaseFee, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ch.SubmitTx(ptx); err != nil {
-			t.Fatal(err)
 		}
 		wc0 := ledger.SnapshotWorkCounters()
 		blk, err := ch.ProduceBlockWithExam(proposer, ch.Tip().Header.TimestampUnix+1, nil)
 		wc := ledger.SnapshotWorkCounters().Delta(wc0)
-		if err != nil || blk == nil || len(blk.Txs) != 1 {
-			t.Fatalf("scaled-mempool produce scale=%d failed: err=%v blk=%v", mpScale, err, blk)
+		if err != nil || blk == nil || len(blk.Txs) != pendingCount {
+			t.Fatalf("scaled-mempool produce scale=%d pending=%d failed: err=%v blk=%v gotTxs=%d", mpScale, pendingCount, err, blk, len(blk.Txs))
 		}
-		t.Logf("  [scaled mempool=%3d queued + 1 pending] produceWork: blk=%d byID=%d acct=%d txIdx=%d",
-			mpScale, wc.BlockIterSteps, wc.MempoolByIDSteps, wc.MempoolAcctSteps, wc.TxIndexIterSteps)
-		if wc.MempoolByIDSteps != 0 || wc.BlockIterSteps != 1 || wc.TxIndexIterSteps != 0 {
-			t.Errorf("scaled-mempool ProduceBlockWithExam (scale=%d) violated bounds: byID=%d (want 0) blk=%d (want 1) txIdx=%d (want 0)",
-				mpScale, wc.MempoolByIDSteps, wc.BlockIterSteps, wc.TxIndexIterSteps)
+		return wc, len(blk.Txs)
+	}
+	for _, mpScale := range []int{16, 128, 512} {
+		wcAll, incAll := runScaledProduce(mpScale, mpScale)
+		wcOne, incOne := runScaledProduce(mpScale, 1)
+		wantAll := uint64(6 * mpScale)
+		wantOne := uint64(5*mpScale + 1)
+		t.Logf("  [scaled mempool=%3d] all-pending(inc=%d): blk=%d byID=%d acct=%d(want %d) txIdx=%d | 1-pending(inc=%d): blk=%d byID=%d acct=%d(want %d) txIdx=%d",
+			mpScale, incAll, wcAll.BlockIterSteps, wcAll.MempoolByIDSteps, wcAll.MempoolAcctSteps, wantAll, wcAll.TxIndexIterSteps,
+			incOne, wcOne.BlockIterSteps, wcOne.MempoolByIDSteps, wcOne.MempoolAcctSteps, wantOne, wcOne.TxIndexIterSteps)
+		if wcAll.MempoolByIDSteps != 0 || wcAll.BlockIterSteps != 1 || wcAll.TxIndexIterSteps != 0 || wcAll.MempoolAcctSteps != wantAll {
+			t.Errorf("scaled-mempool all-pending ProduceBlockWithExam (scale=%d) violated exact bounds: acct=%d (want %d) byID=%d (want 0) blk=%d (want 1) txIdx=%d (want 0)",
+				mpScale, wcAll.MempoolAcctSteps, wantAll, wcAll.MempoolByIDSteps, wcAll.BlockIterSteps, wcAll.TxIndexIterSteps)
+		}
+		if wcOne.MempoolByIDSteps != 0 || wcOne.BlockIterSteps != 1 || wcOne.TxIndexIterSteps != 0 || wcOne.MempoolAcctSteps != wantOne {
+			t.Errorf("scaled-mempool 1-pending ProduceBlockWithExam (scale=%d) violated exact bounds: acct=%d (want %d) byID=%d (want 0) blk=%d (want 1) txIdx=%d (want 0)",
+				mpScale, wcOne.MempoolAcctSteps, wantOne, wcOne.MempoolByIDSteps, wcOne.BlockIterSteps, wcOne.TxIndexIterSteps)
 		}
 	}
 }

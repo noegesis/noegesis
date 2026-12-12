@@ -3,7 +3,7 @@ package ledger
 import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
-	"github.com/noegesis/noegesis/ledger/internal/counted"
+	"github.com/noegesis/noegesis/internal/counted"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )

@@ -6,21 +6,21 @@ import (
 
 // BlockLog encapsulates the finalized block history so callers outside this
 // package cannot range, index, alias, or slice the raw backing array directly
-// (compiler-enforced complexity guard, Round-13/14 P0 #3).
+// (compiler-enforced complexity guard, Round-13/14/15 P0 #3/#4).
 //
-// Clone returns an O(1) copy-on-write overlay sharing the read-only parent
-// prefix (zero O(history) slice copy on CloneForProposal / PrepareBlock /
-// ProduceBlockWithExam). CommitFromOverlay folds an overlay's tail/overrides
-// back into the base BlockLog in O(len(tail)+len(overrides)) = O(1), keeping
-// the live chain flat at overlay depth 0.
+// Clone returns an O(1) append-only copy-on-write overlay sharing the read-only
+// parent prefix (zero O(history) slice copy on CloneForProposal / PrepareBlock /
+// ProduceBlockWithExam). The parent BlockLog MUST NOT be mutated concurrently
+// while any clone overlay is live. CommitFromOverlay folds an overlay's tail
+// back into the base BlockLog in O(len(tail)) = O(1), keeping the live chain
+// flat at overlay depth 0.
 //
-// O(1) metadata/tip helpers (Len, Genesis, Last, Append, SetLast, Clone,
+// O(1) metadata/tip helpers (Len, Genesis, Last, Append, Clone,
 // CommitFromOverlay) charge 0 scan steps; every indexed At(i) or ForEach step
 // increments BlockIterStepCount at the real execution point.
 type BlockLog[T any] struct {
 	prefix    *BlockLog[T]
 	prefixLen int
-	overrides map[int]T
 	tail      []T
 }
 
@@ -45,11 +45,6 @@ func (b *BlockLog[T]) getUncounted(i int) T {
 	for cur != nil {
 		if i >= cur.prefixLen {
 			return cur.tail[i-cur.prefixLen]
-		}
-		if cur.overrides != nil {
-			if v, ok := cur.overrides[i]; ok {
-				return v
-			}
 		}
 		cur = cur.prefix
 	}
@@ -91,24 +86,9 @@ func (b *BlockLog[T]) At(i int) T {
 }
 
 // Append appends a newly finalized block at tip+1 in O(1).
+// Callers MUST NOT mutate a parent BlockLog while clone overlays are live.
 func (b *BlockLog[T]) Append(v T) {
 	b.tail = append(b.tail, v)
-}
-
-// SetLast replaces the tip entry in place in O(1) (e.g., attaching QC on tip).
-func (b *BlockLog[T]) SetLast(v T) {
-	n := b.Len()
-	if n == 0 {
-		panic("counted.BlockLog: SetLast on empty log")
-	}
-	if len(b.tail) > 0 {
-		b.tail[len(b.tail)-1] = v
-		return
-	}
-	if b.overrides == nil {
-		b.overrides = make(map[int]T, 1)
-	}
-	b.overrides[n-1] = v
 }
 
 // ForEach visits blocks starting at fromIdx in ascending height order and
@@ -135,14 +115,15 @@ func (b *BlockLog[T]) ForEach(fromIdx int, fn func(i int, v T) bool) {
 	}
 }
 
-// Clone returns an O(1) isolated copy-on-write overlay sharing b as a read-only
-// prefix (zero O(history) slice copying on CloneForProposal / dry-run paths,
-// Round-14 P0 #3).
+// Clone returns an O(1) append-only copy-on-write overlay sharing b as a
+// read-only prefix (zero O(history) slice copying on CloneForProposal / dry-run
+// paths, Round-14/15 P0 #3/#4). The parent BlockLog MUST NOT be mutated
+// concurrently while any clone overlay is live.
 func (b *BlockLog[T]) Clone() *BlockLog[T] {
 	if b == nil {
 		return NewBlockLog[T](0)
 	}
-	if b.prefix != nil && len(b.tail) == 0 && len(b.overrides) == 0 {
+	if b.prefix != nil && len(b.tail) == 0 {
 		return &BlockLog[T]{
 			prefix:    b.prefix,
 			prefixLen: b.prefixLen,
@@ -155,25 +136,12 @@ func (b *BlockLog[T]) Clone() *BlockLog[T] {
 }
 
 // CommitFromOverlay folds an overlay created by b.Clone() back into b in
-// O(len(dry.tail) + len(dry.overrides)) = O(1), keeping the live chain's
-// BlockLog flat (prefix == nil) without ever copying historical blocks.
+// O(len(dry.tail)) = O(1), keeping the live chain's BlockLog flat (prefix == nil)
+// without ever copying historical blocks.
 // Returns true if dry was a direct overlay of b and folded in place.
 func (b *BlockLog[T]) CommitFromOverlay(dry *BlockLog[T]) bool {
 	if b == nil || dry == nil || dry.prefix != b || dry.prefixLen != b.Len() {
 		return false
-	}
-	if len(dry.overrides) > 0 {
-		for _, idx := range ncrypto.SortedKeys(dry.overrides) {
-			v := dry.overrides[idx]
-			if idx >= b.prefixLen {
-				b.tail[idx-b.prefixLen] = v
-			} else {
-				if b.overrides == nil {
-					b.overrides = make(map[int]T, len(dry.overrides))
-				}
-				b.overrides[idx] = v
-			}
-		}
 	}
 	if len(dry.tail) > 0 {
 		b.tail = append(b.tail, dry.tail...)
