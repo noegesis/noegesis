@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Noegesis (NOE) — A Peer-to-Peer Perpetually Evolving Superintelligence</title>
-  <meta name="description" content="Noegesis (智生 / NOE): A zero-premine peer-to-peer protocol issuing currency strictly via verifiable information-entropy reduction (Proof of Intelligence)." />
+  <title>Noegesis — 在区块链上进化的开源 AI 网络</title>
+  <meta name="description" content="用一句话比较三代开源 AI 的预测表现，了解 Noegesis 如何通过公开测试和区块链记录模型的进步。" />
   <meta name="theme-color" content="#040810" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -21,12 +21,11 @@
         <span class="brand-mark">Noegesis</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
-        <a href="#playground" data-i18n="nav_play">模型体验</a>
-        <a href="explorer.html" data-i18n="nav_exp">进化观测台</a>
-        <a href="#mechanism" data-i18n="nav_mech">核心机制</a>
-        <a href="#genesis" data-i18n="nav_genesis">快速接入</a>
-        <a href="security.html" data-i18n="nav_sec">验签安全</a>
+        <a href="#playground" data-i18n="nav_play">体验 AI</a>
+        <a href="#start-here" data-i18n="nav_start">如何参与</a>
+        <a href="explorer.html" data-i18n="nav_exp">进化记录</a>
         <a href="#faq" data-i18n="nav_faq">常见问题</a>
+        <a href="#learn" data-i18n="nav_mech">技术资料</a>
       </nav>
       <div class="controls">
         <a class="source-link" href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener" aria-label="GitHub"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.03 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.12-.12-.29-.51-1.47.11-3.07 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.63 1.6.24 2.78.12 3.07.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.15v3.19c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg></a>
@@ -37,13 +36,11 @@
       </div>
     </div>
     <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
-      <a href="#start-here" data-i18n="nav_start">参与方式</a>
-      <a href="#playground" data-i18n="nav_play">模型体验</a>
-      <a href="explorer.html" data-i18n="nav_exp">进化观测台</a>
-      <a href="#mechanism" data-i18n="nav_mech">核心机制</a>
-      <a href="#genesis" data-i18n="nav_genesis">快速接入</a>
-      <a href="security.html" data-i18n="nav_sec">验签安全</a>
+      <a href="#playground" data-i18n="nav_play">体验 AI</a>
+      <a href="#start-here" data-i18n="nav_start">如何参与</a>
+      <a href="explorer.html" data-i18n="nav_exp">进化记录</a>
       <a href="#faq" data-i18n="nav_faq">常见问题</a>
+      <a href="#learn" data-i18n="nav_mech">技术资料</a>
     </nav>
   </header>
 
@@ -52,17 +49,14 @@
     <section class="hero">
       <div class="hero-stage">
         <div class="hero-copy">
-          <div class="hero-meta"><span>Proof of Intelligence</span><span data-i18n="hero_meta">测试网</span></div>
-          <h1><strong>Noegesis</strong><span data-i18n="hero_title">在区块链上进化的开源 AI 网络</span></h1>
-          <p class="hero-subtitle" data-i18n="hero_subtitle">先提交模型，再用新考卷比拼预测能力。每一次通过链上验证的进步，都成为下一代开源模型的起点。</p>
+          <div class="hero-meta"><span data-i18n="hero_kind">开源 AI 网络</span><span data-i18n="hero_meta">测试网</span></div>
+          <h1><strong>Noegesis</strong><span data-i18n="hero_title">让每个人都能改进 AI</span></h1>
+          <p class="hero-subtitle" data-i18n="hero_subtitle">大家用同一套题比较 AI，区块链记录成绩。获胜的模型公开分享，任何人都能在它的基础上继续改进。</p>
           <div class="hero-actions">
-            <a class="btn-cta primary" href="#playground"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.8a1 1 0 0 1 1.5-.88l13 7.2a1 1 0 0 1 0 1.76l-13 7.2A1 1 0 0 1 6 19.2Z" fill="currentColor" stroke="none"/></svg><span data-i18n="cta_play">试跑模型</span></a>
-            <a class="btn-cta" href="explorer.html"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span data-i18n="cta_exp">进化观测台</span></a>
+            <a class="btn-cta primary" href="#playground"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.8a1 1 0 0 1 1.5-.88l13 7.2a1 1 0 0 1 0 1.76l-13 7.2A1 1 0 0 1 6 19.2Z" fill="currentColor" stroke="none"/></svg><span data-i18n="cta_play">立即体验</span></a>
+            <a class="btn-cta" href="#start-here"><span data-i18n="cta_join">我能做什么</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
-          <div class="hero-links">
-            <a href="#genesis"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 5 7 7-7 7m9-1h7"/></svg><span data-i18n="cta_join">快速接入</span></a>
-            <a href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6c-2-2-6-2.5-10-1v14c4-1.5 8-1 10 1 2-2 6-2.5 10-1V5c-4-1.5-8-1-10 1Zm0 0v14"/></svg><span data-i18n="cta_wp">阅读白皮书</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
-          </div>
+          <p class="hero-note" data-i18n="hero_note">手机或电脑都能试，无需注册和安装。</p>
         </div>
         <div class="hero-visual">
           <div class="hero-art" aria-hidden="true">
@@ -80,350 +74,338 @@
           </div>
         </div>
       </div>
-      <div class="hero-facts">
-        <div class="fact">
-          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 18a8.5 8.5 0 1 1 1.5-10M15 12a3 3 0 1 1-3-3m0 3 7-7m-2 2V4l3-2v3h3l-2 3h-4Z"/></svg>
-          <div>
-            <div class="fact-k" data-i18n="fact1_k">智能证明</div>
-            <div class="fact-v" data-i18n="fact1_v">用同一份考卷衡量进步</div>
-          </div>
-        </div>
-        <div class="fact">
-          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 4v6c0 5-5 8-9 10-4-2-9-5-9-10V6Z"/><path d="m8 12 3 3 5-6"/></svg>
-          <div>
-            <div class="fact-k" data-i18n="fact2_k">确定性评分</div>
-            <div class="fact-v" data-i18n="fact2_v">纯整数运算，结果可复验</div>
-          </div>
-        </div>
-        <div class="fact">
-          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="9" ry="4"/><path d="M3 6v6c0 5.3 18 5.3 18 0V6M3 12v6c0 5.3 18 5.3 18 0v-6"/></svg>
-          <div>
-            <div class="fact-k" data-i18n="fact3_k">零预挖</div>
-            <div class="fact-v" data-i18n="fact3_v">无需持币也可申请参赛</div>
-          </div>
-        </div>
-        <div class="fact">
-          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5v1.3c0 6-12 1-12 7"/></svg>
-          <div>
-            <div class="fact-k" data-i18n="fact4_k">开源棘轮</div>
-            <div class="fact-v" data-i18n="fact4_v">获胜模型公开，人人可改进</div>
-          </div>
-        </div>
-      </div>
     </section>
 
     <!-- LIVE IN-BROWSER SPEC-001 BRAIN PLAYGROUND -->
     <section id="playground">
-      <div class="sec-num" data-i18n="s_play_num">Model Playground</div>
-      <h2 data-i18n="s_play_title">在浏览器里试跑模型</h2>
-      <p class="lead" data-i18n="s_play_lead">切换三代 .noe 模型，用同一段文字比较预测结果。推理和指纹校验都在本机完成。</p>
-
-      <div class="notice-box" id="play-honest-note" data-i18n="play_honest_note">这些早期模型只预测下一个字节，无法进行对话。训练语料以英文论文和代码为主，建议先用英文测试。</div>
-
+      <div class="sec-num" data-i18n="s_play_num">01  /  亲自试试</div>
+      <h2 data-i18n="s_play_title">同一句话，谁猜得更准？</h2>
+      <p class="lead" data-i18n="s_play_lead">三个模型边读边猜接下来会出现什么。选个例句，或换成你自己的话。</p>
       <div class="play-panel">
-        <div class="play-gens" id="play-gens" role="group" aria-label="模型 / Models"></div>
-
-        <div class="play-input-row">
-          <input id="play-prompt" aria-label="测试文本 / Sample text" class="play-input" type="text" value="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy." />
-          <button id="play-run" class="btn-ctrl active" type="button" data-i18n="play_run">纯整数推理</button>
-        </div>
-
-        <div id="play-nonascii-hint" class="notice-box info" hidden></div>
-
-        <div class="play-presets">
-          <span class="play-preset-lbl" data-i18n="play_presets_lbl">推荐英文测试句：</span>
-          <button class="btn-ctrl play-preset" type="button" data-prompt="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.">Whitepaper</button>
-          <button class="btn-ctrl play-preset" type="button" data-prompt="Deterministic integer verification runs across tested amd64 and arm64 platforms without floating-point ops.">SPEC-001</button>
-          <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
-          <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">一键验真</button>
-          <a id="play-download" class="btn-ctrl" href="brains/gen2.noe" download="noegesis-gen2.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
-        </div>
-
-        <div id="play-audit-box" class="audit-receipt" hidden></div>
-
-        <div class="play-metrics">
-          <div class="metric-card">
-            <div class="metric-k" data-i18n="pm_bpb">当前句子压缩率</div>
-            <div class="metric-v" id="pm-bpb">--</div>
-            <div class="metric-sub" id="pm-delta">vs Gen #0 (8.000 bpb)</div>
+        <div class="trial">
+          <div class="trial-editor">
+            <label for="play-prompt" data-i18n="play_label">输入一句话</label>
+            <div class="play-input-row">
+              <input id="play-prompt" class="play-input" type="text" value="The sun rises in the east." />
+              <button id="play-run" class="btn-ctrl active" type="button" data-i18n="play_run">比一比</button>
+            </div>
+            <div class="play-presets">
+              <span class="play-preset-lbl" data-i18n="play_presets_lbl">换个例子</span>
+              <button class="btn-ctrl play-preset" type="button" data-prompt="The sun rises in the east." data-i18n="sun">日出</button>
+              <button class="btn-ctrl play-preset" type="button" data-prompt="I love listening to music." data-i18n="music">音乐</button>
+              <button class="btn-ctrl play-preset" type="button" data-prompt="1, 2, 3, 4, 5, 6, 7, 8, 9" data-i18n="numbers">数数</button>
+            </div>
+            <p id="play-honest-note" data-i18n="play_honest_note">文字只在你的设备上处理。模型更熟悉英文，目前还不能聊天。</p>
+            <div id="play-nonascii-hint" class="notice-box info" hidden></div>
           </div>
-          <div class="metric-card">
-            <div class="metric-k" data-i18n="pm_ratio">无损压缩倍数</div>
-            <div class="metric-v" id="pm-ratio">--</div>
-            <div class="metric-sub" id="pm-gas">-- gas/byte · 0 floats</div>
-          </div>
-          <div class="metric-card span2">
-            <div class="metric-k" data-i18n="pm_verify">浏览器本地 WebCrypto SHA-256 零信任验真</div>
-            <div class="metric-v" id="pm-verify" style="font-size:0.95rem;">Verifying...</div>
-            <div class="metric-sub" id="pm-hashes" style="font-family:var(--mono); word-break:break-all;">--</div>
+          <div class="comparison">
+            <strong id="trial-verdict" role="status"></strong>
+            <div id="score-bars"></div>
+            <p data-i18n="score_help">猜得越准，记录这句话需要的空间就越小。以随机猜的空间为 100%，横条越短越好。</p>
           </div>
         </div>
+        <details id="model-details" class="more">
+          <summary data-i18n="model_details">查看模型详情、验证或下载</summary>
+          <div class="play-gens" id="play-gens" role="group" aria-label="模型 / Models"></div>
+          <div class="play-presets">
+            <button class="btn-ctrl play-preset" type="button" data-prompt="Noegesis: Proof of Intelligence replaces thermodynamic PoW with verifiable negentropy.">Whitepaper</button>
+            <button class="btn-ctrl play-preset" type="button" data-prompt="Deterministic integer verification runs across tested amd64 and arm64 platforms without floating-point ops.">SPEC-001</button>
+            <button class="btn-ctrl play-preset" type="button" data-prompt="The Open-Source Ratchet ensures every winning brain becomes the permanent public baseline.">Ratchet</button>
+            <button id="play-audit-btn" class="btn-ctrl" type="button" style="border-color:var(--accent);color:var(--accent);" data-i18n="play_audit_btn">一键验真</button>
+            <a id="play-download" class="btn-ctrl" href="brains/gen2.noe" download="noegesis-gen2.noe" style="text-decoration:none; margin-left:auto;" data-i18n="play_dl">下载当前 .noe ↓</a>
+          </div>
 
-        <div class="play-subhead" data-i18n="pm_heat_lbl">逐字节预测惊喜度热力图（绿 = 精准猜中 &lt;2 bpb · 黄 = 中等 · 红 = 盲猜 &gt;5.5 bpb，切换 Gen #0 → Gen #2 肉眼可见变绿！）</div>
-        <div class="play-heatmap" id="play-heatmap"></div>
+          <div id="play-audit-box" class="audit-receipt" hidden></div>
 
-        <div class="play-subhead" style="margin-top:1rem;" data-i18n="pm_top_lbl">Top-5 下一个字节预测分布（Q16.16 纯整数输出）</div>
-        <div class="play-top5" id="play-top5"></div>
-      </div>
-    </section>
+          <div class="play-metrics">
+            <div class="metric-card">
+              <div class="metric-k" data-i18n="pm_bpb">当前句子压缩率</div>
+              <div class="metric-v" id="pm-bpb">--</div>
+              <div class="metric-sub" id="pm-delta">vs Gen #0 (8.000 bpb)</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-k" data-i18n="pm_ratio">无损压缩倍数</div>
+              <div class="metric-v" id="pm-ratio">--</div>
+              <div class="metric-sub" id="pm-gas">-- gas/byte · 0 floats</div>
+            </div>
+            <div class="metric-card span2">
+              <div class="metric-k" data-i18n="pm_verify">模型文件指纹</div>
+              <div class="metric-v" id="pm-verify" style="font-size:0.95rem;">Verifying...</div>
+              <div class="metric-sub" id="pm-hashes" style="font-family:var(--mono); word-break:break-all;">--</div>
+            </div>
+          </div>
 
-    <!-- 01. CORE MECHANISM: OPEN-SOURCE RATCHET + 5 AXIOMS + 3 NICHES -->
-    <section id="mechanism">
-      <div class="sec-num" data-i18n="s1_num">01 · Core Mechanism</div>
-      <h2 data-i18n="s1_title">五大第一性原理公理与开源棘轮</h2>
-      <p class="lead" data-i18n="s1_lead"></p>
+          <div class="play-subhead" data-i18n="pm_heat_lbl">逐字节预测惊喜度热力图（绿 = 精准猜中 &lt;2 bpb · 黄 = 中等 · 红 = 盲猜 &gt;5.5 bpb，切换 Gen #0 → Gen #2 肉眼可见变绿！）</div>
+          <div class="play-heatmap" id="play-heatmap"></div>
 
-      <div class="diagram-box" style="margin-bottom:1.35rem;">
-        <svg viewBox="0 0 880 235" width="100%" role="img" aria-label="Open-Source Ratchet vs Closed Silos">
-          <defs>
-            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
-            </marker>
-          </defs>
-          <line x1="65" y1="198" x2="840" y2="198" stroke="var(--border-strong)" stroke-width="1.5" />
-          <line x1="65" y1="198" x2="65" y2="20" stroke="var(--border-strong)" stroke-width="1.5" />
-          <path d="M 75 178 Q 210 148 310 116 T 520 108 L 660 108 L 810 112" fill="none" stroke="var(--ink-faint)" stroke-width="1.8" stroke-dasharray="6 5" />
-          <text x="645" y="98" fill="var(--ink-faint)" font-family="var(--mono)" font-size="11">Closed Silo (Proprietary)</text>
-          <path d="M 75 180 L 185 180 L 185 148 L 425 148 L 425 108 L 560 108 L 560 68 L 700 68 L 700 34 L 820 34"
-                fill="none" stroke="var(--accent)" stroke-width="3" marker-end="url(#arrow)" />
-          <circle cx="185" cy="148" r="5" fill="var(--accent)" />
-          <circle cx="305" cy="148" r="4.5" fill="var(--amber)" />
-          <circle cx="425" cy="108" r="5" fill="var(--accent)" />
-          <circle cx="560" cy="68" r="5" fill="var(--accent)" />
-          <circle cx="700" cy="34" r="5" fill="var(--accent)" />
-          <text x="150" y="136" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₁ (+Mint)</text>
-          <text x="275" y="168" fill="var(--amber)" font-family="var(--mono)" font-size="11">ΔL &lt; ΔL_min → 0 Mint</text>
-          <text x="392" y="96" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₂ (New Arch)</text>
-          <text x="530" y="56" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₃ (+Mint)</text>
-          <text x="670" y="24" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₄ → Perpetual Climb</text>
-          <text x="770" y="220" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11">Epochs (t)</text>
-          <text x="18" y="114" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11" transform="rotate(-90 18 114)">Intelligence (-Loss)</text>
-        </svg>
-        <div class="diagram-caption" data-i18n="svg_ratchet_cap"></div>
-      </div>
-
-      <div class="axiom-list" id="axiom-list"></div>
-
-      <div class="table-wrap" style="margin-top:1.25rem;">
-        <table>
-          <thead>
-            <tr>
-              <th data-i18n="th_tier">生态位档位</th>
-              <th data-i18n="th_hw">目标硬件</th>
-              <th data-i18n="th_role">生态使命</th>
-              <th data-i18n="th_share">奖励权重 w_c</th>
-            </tr>
-          </thead>
-          <tbody id="tier-table-body"></tbody>
-        </table>
+          <div class="play-subhead" style="margin-top:1rem;" data-i18n="pm_top_lbl">Top-5 下一个字节预测分布（Q16.16 纯整数输出）</div>
+          <div class="play-top5" id="play-top5"></div>
+        </details>
       </div>
     </section>
 
     <section id="start-here">
-      <h2 data-i18n="nav_start">参与方式</h2>
-      <!-- AUDIENCE TRIAGE: WHO AM I -> WHAT DO I DO? -->
+      <div class="sec-num" data-i18n="join_num">02  /  一起参与</div>
+      <h2 data-i18n="join_title">你想从哪里开始？</h2>
       <div class="triage-grid">
         <div class="triage-card">
-          <strong data-i18n="tri1_tag">01   /   浏览器</strong>
-          <h3 data-i18n="tri1_title">体验与验真</h3>
-          <p data-i18n="tri1_desc">在浏览器直接试跑线上测试网最新演进的开源模型，或点「一键验真」在手机本地校验哈希；实时观看测试网出题与进化曲线。</p>
-          <div class="triage-meta" data-i18n="tri1_meta">设备：任意手机或电脑 · 无需安装 · 注：跑完整节点/训练需电脑</div>
-          <a class="btn-cta" href="#playground" data-i18n="tri1_btn">试跑并验真 ↑</a>
+          <strong data-i18n="tri1_tag">不用写代码</strong>
+          <h3 data-i18n="tri1_title">分享你的发现</h3>
+          <p data-i18n="tri1_desc">哪句话让你意外？把不含隐私的例句和结果带到社区，和大家一起找原因。</p>
+          <a class="btn-cta" href="https://github.com/noegesis/noegesis/discussions" data-i18n="tri1_btn">去 GitHub 讨论 ↗</a>
         </div>
         <div class="triage-card">
-          <strong data-i18n="tri2_tag">02   /   节点</strong>
-          <h3 data-i18n="tri2_title">运行本地节点</h3>
-          <p data-i18n="tri2_desc">下载零依赖静态二进制，系统验签后启动本地节点并自动生成 0600 抗量子钱包；本地单机立即可用 Studio 界面体验完整流程。</p>
-          <div class="triage-meta" data-i18n="tri2_meta">设备：普通笔记本即可（无需显卡） · 收获：独立验真与本地推理</div>
-          <a class="btn-cta" href="#genesis" data-i18n="tri2_btn">查看 3 步运行命令 ↓</a>
+          <strong data-i18n="tri2_tag">手机就能做</strong>
+          <h3 data-i18n="tri2_title">检查模型文件</h3>
+          <p data-i18n="tri2_desc">看看你拿到的模型和公开版本是否一致。选一代模型，点「一键验真」就能检查。</p>
+          <a class="btn-cta" href="#model-details" data-i18n="tri2_btn">去验证模型 →</a>
         </div>
-        <div class="triage-card highlight">
-          <strong data-i18n="tri3_tag">03   /   训练</strong>
-          <h3 data-i18n="tri3_title">提交模型参赛</h3>
-          <p data-i18n="tri3_desc">免费下载当前冠军模型，用 Python/PyTorch 改进或导入开源模型提交挑战；在未知新考卷上击败旧冠军即可铸造 NOE。</p>
-          <div class="triage-meta" data-i18n="tri3_meta">设备：CPU 可起步，有 GPU 快 10–20× · 收获：突破即获 NOE 铸币</div>
-          <a class="btn-cta primary" href="explorer.html#join" data-i18n="tri3_btn">进入参赛指南 →</a>
+        <div class="triage-card">
+          <strong data-i18n="tri3_tag">适合开发者</strong>
+          <h3 data-i18n="tri3_title">改进下一代 AI</h3>
+          <p data-i18n="tri3_desc">下载开源模型，在电脑上训练新版本，先在本地测试它能否超过上一代。</p>
+          <a class="btn-cta" href="#genesis" data-i18n="tri3_btn">查看开发指南 →</a>
         </div>
       </div>
-
-      <details class="drawer-box" style="margin-top:1.1rem;">
-        <summary data-i18n="gloss_summary">术语速查 · bpb、开源棘轮、节点与免费席位</summary>
-        <div class="glossary-grid" id="glossary-grid"></div>
-      </details>
     </section>
 
-    <!-- 02. GENESIS & USER #1 (WHERE DOES THE FIRST NOE COME FROM?) -->
-    <section id="genesis">
-      <div class="sec-num" data-i18n="s_gen_num">02 · Zero-Premine Genesis &amp; User #1</div>
-      <h2 data-i18n="s_gen_title">如何创世？第一枚 NOE 怎么来？第一个用户怎么接入？</h2>
-      <p class="lead" data-i18n="s_gen_lead"></p>
+    <section id="faq">
+      <h2 data-i18n="s8_title">第一次来，可能想问</h2>
+      <div class="faq-list">
+        <details class="faq-item">
+          <summary><span data-i18n="basic_q0">这里的 AI 能和我聊天吗？</span><span class="faq-toggle" aria-hidden="true">+</span></summary>
+          <div class="faq-answer" data-i18n="basic_a0">目前不能。它们学的是根据前面的文字预测下一个字节。你可以把这当作一场接龙比赛，看看哪一代更懂这句话的规律。</div>
+        </details>
+        <details class="faq-item">
+          <summary><span data-i18n="basic_q1">我输入的句子会被拿去训练吗？</span><span class="faq-toggle" aria-hidden="true">+</span></summary>
+          <div class="faq-answer" data-i18n="basic_a1">不会。比较在浏览器里完成，输入的内容不会上传。想让社区看到你的发现，需要你自己去讨论区分享。</div>
+        </details>
+        <details class="faq-item">
+          <summary><span data-i18n="basic_q2">为什么有时旧模型表现更好？</span><span class="faq-toggle" aria-hidden="true">+</span></summary>
+          <div class="faq-answer" data-i18n="basic_a2">一句话只能测出模型在这句话上的表现。正式比较会让新旧模型做同一套题，用整套题的成绩来判断有没有进步。</div>
+        </details>
+        <details class="faq-item">
+          <summary><span data-i18n="basic_q3">参与需要买币吗？</span><span class="faq-toggle" aria-hidden="true">+</span></summary>
+          <div class="faq-answer" data-i18n="basic_a3">体验模型、验证文件和参与社区讨论都不需要钱包或代币。项目目前处于测试阶段，在这里试用不会获得代币。</div>
+        </details>
+      </div>
+    </section>
 
-      <div class="proto-grid" id="genesis-grid"></div>
+    <section id="learn">
+      <h2 data-i18n="learn_title">深入了解</h2>
+      <div class="resource-links">
+        <a href="explorer.html" data-i18n="nav_exp">进化记录</a>
+        <a href="security.html" data-i18n="nav_sec">安全与验签</a>
+        <a href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" data-i18n="cta_wp">阅读白皮书 ↗</a>
+        <a href="https://github.com/noegesis/noegesis/blob/main/CONTRIBUTING.md" data-i18n="contribute">贡献代码 ↗</a>
+      </div>
+      <details class="more" id="genesis">
+        <summary data-i18n="learn_genesis">如何在电脑上运行节点、训练模型？</summary>
+        <div class="cli-box">
+          <div class="cli-head" data-i18n="gen_cli_head">先在电脑上运行本地节点（需要 Git 和 Go 1.27+）</div>
+          <pre><code>git clone --branch main https://github.com/noegesis/noegesis.git
+cd noegesis
+BIN=noegesis-node
+WALLET=noegesis-wallet
+go build -o "$BIN" ./cmd/noegesis-node
+go build -o "$WALLET" ./cmd/noegesis-wallet
 
-      <div class="cli-box">
-        <div class="cli-head" data-i18n="gen_cli_head">新手 3 步快速上手（自动识别平台 · OS 先验哈希 · 本地持久化钱包）</div>
-        <pre><code># 1. 下载二进制与校验文件（自动识别 macOS/Linux 与 arm64/amd64，无需手改文件名）
-VER=v0.9.0; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-BIN="noegesis-node-${VER}-${OS}-${ARCH}"; WALLET="noegesis-wallet-${VER}-${OS}-${ARCH}"
-BASE="https://github.com/noegesis/noegesis/releases/download/${VER}"
-curl -fSLO "${BASE}/${BIN}" -fSLO "${BASE}/${WALLET}" -fSLO "${BASE}/SHA256SUMS.txt" -fSLO "${BASE}/release-manifest-${VER}.json"
-
-# 2. 先用系统工具验 SHA-256（绝不先运行未验证二进制），再做第二层抗量子 ML-DSA-65 验签
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # Linux 请用: sha256sum -c --ignore-missing SHA256SUMS.txt
-SIGNER=$(curl -fsSL https://noegesis.com/.well-known/noegesis-signer.txt | awk -F= '/^signer_hex=/{print $2}')
-chmod +x "./${BIN}" "./${WALLET}"
-"./${BIN}" check-update -manifest "./release-manifest-${VER}.json" -trusted-signer "${SIGNER}" -verify-file "./${BIN}"
-
-# 3A. 本地单机体验（推荐首次上手：立即打开 http://127.0.0.1:8090/ 点击训练，自动生成 0600 钱包）
+# 3A. 本地单机体验 / Local devnet
 "./${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-devnet
 
 # 3B. 或接入零预挖 Testnet（不开放公网端口、免 macOS 防火墙弹窗；如需公网入站再显式传 -p2p-addr 0.0.0.0:9090）
 # "./${BIN}" -network testnet -addr 127.0.0.1:8090 -data-dir ./data-testnet -peers &lt;seed_host:9090&gt;
 # 查看同步状态与余额：curl -s http://127.0.0.1:8090/api/status &amp;&amp; "./${WALLET}" balance -wallet ./data-devnet/node-identity.json</code></pre>
-      </div>
-    </section>
+        </div>
+        <p data-i18n="node_open">启动后在浏览器打开 http://127.0.0.1:8090/ 。旧版 v0.9.0 已停止支持。</p>
+        <div class="resource-links">
+          <a href="explorer.html#join" data-i18n="train_guide">训练与参赛指南 →</a>
+          <a href="https://github.com/noegesis/noegesis/blob/main/docs/PUBLIC-TESTNET.md" data-i18n="network_guide">测试网接入说明 ↗</a>
+        </div>
+        <div class="proto-grid" id="genesis-grid"></div>
+      </details>
+      <details class="more" id="mechanism">
+        <summary data-i18n="learn_mechanism">模型如何评分，为什么要公开？</summary>
+        <div class="diagram-box" style="margin-bottom:1.35rem;">
+          <svg viewBox="0 0 880 235" width="100%" role="img" aria-label="Open-Source Ratchet vs Closed Silos">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+              </marker>
+            </defs>
+            <line x1="65" y1="198" x2="840" y2="198" stroke="var(--border-strong)" stroke-width="1.5" />
+            <line x1="65" y1="198" x2="65" y2="20" stroke="var(--border-strong)" stroke-width="1.5" />
+            <path d="M 75 178 Q 210 148 310 116 T 520 108 L 660 108 L 810 112" fill="none" stroke="var(--ink-faint)" stroke-width="1.8" stroke-dasharray="6 5" />
+            <text x="645" y="98" fill="var(--ink-faint)" font-family="var(--mono)" font-size="11">Closed Silo (Proprietary)</text>
+            <path d="M 75 180 L 185 180 L 185 148 L 425 148 L 425 108 L 560 108 L 560 68 L 700 68 L 700 34 L 820 34"
+                  fill="none" stroke="var(--accent)" stroke-width="3" marker-end="url(#arrow)" />
+            <circle cx="185" cy="148" r="5" fill="var(--accent)" />
+            <circle cx="305" cy="148" r="4.5" fill="var(--amber)" />
+            <circle cx="425" cy="108" r="5" fill="var(--accent)" />
+            <circle cx="560" cy="68" r="5" fill="var(--accent)" />
+            <circle cx="700" cy="34" r="5" fill="var(--accent)" />
+            <text x="150" y="136" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₁ (+Mint)</text>
+            <text x="275" y="168" fill="var(--amber)" font-family="var(--mono)" font-size="11">ΔL &lt; ΔL_min → 0 Mint</text>
+            <text x="392" y="96" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₂ (New Arch)</text>
+            <text x="530" y="56" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₃ (+Mint)</text>
+            <text x="670" y="24" fill="var(--accent)" font-family="var(--mono)" font-size="11">M₄ → Perpetual Climb</text>
+            <text x="770" y="220" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11">Epochs (t)</text>
+            <text x="18" y="114" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--mono)" font-size="11" transform="rotate(-90 18 114)">Intelligence (-Loss)</text>
+          </svg>
+          <div class="diagram-caption" data-i18n="svg_ratchet_cap"></div>
+        </div>
 
-    <!-- 03. SEVEN-STAGE EPOCH & MONETARY LAB -->
-    <section id="economics">
-      <div class="sec-num" data-i18n="s_econ_num">03 · Epoch State Machine &amp; Elastic Issuance</div>
-      <h2 data-i18n="s_econ_title">七阶段纪元状态机与弹性铸币实验室</h2>
-      <p class="lead" data-i18n="s_econ_lead"></p>
+        <div class="axiom-list" id="axiom-list"></div>
 
-      <div class="stage-tabs" id="stage-tabs" role="tablist"></div>
-      <div class="stage-detail" id="stage-detail" role="tabpanel"></div>
-
-      <details class="drawer-box" style="margin-top:1rem;">
-        <summary data-i18n="bisect_drawer">交互演推：乐观二分欺诈挑战模拟器（O(log₂ T) 单步裁决）</summary>
-        <div class="bisect-box" style="border:none; padding:0.9rem 0 0;">
-          <p style="margin:0; font-size:0.88rem; color:var(--ink-muted);" data-i18n="bisect_desc"></p>
-          <div class="bisect-bar">
-            <div id="bisect-window" class="bisect-window"></div>
-            <div id="bisect-bug" class="bisect-bug" title="Divergent step"></div>
-          </div>
-          <div class="bisect-controls">
-            <button id="bisect-step-btn" class="btn-ctrl active" type="button" data-i18n="bisect_next">推进 1 轮二分</button>
-            <button id="bisect-reset-btn" class="btn-ctrl" type="button" data-i18n="bisect_reset">重置 / 随机作假步</button>
-            <span id="bisect-status" style="font-family:var(--mono); font-size:0.82rem; color:var(--ink-muted);"></span>
-          </div>
-          <div id="bisect-log" class="bisect-log"></div>
+        <div class="table-wrap" style="margin-top:1.25rem;">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="th_tier">生态位档位</th>
+                <th data-i18n="th_hw">目标硬件</th>
+                <th data-i18n="th_role">生态使命</th>
+                <th data-i18n="th_share">奖励权重 w_c</th>
+              </tr>
+            </thead>
+            <tbody id="tier-table-body"></tbody>
+          </table>
         </div>
       </details>
+      <details class="more" id="economics">
+        <summary data-i18n="learn_economics">每轮比赛如何进行，奖励如何计算？</summary>
+        <div class="stage-tabs" id="stage-tabs" role="tablist"></div>
+        <div class="stage-detail" id="stage-detail" role="tabpanel"></div>
 
-      <div class="formula" style="margin: 1.35rem 0 1.15rem;">
-        R_max(t) = floor(α · (S_max - S_t)) &nbsp;&nbsp;|&nbsp;&nbsp;
-        R(t, c) = 0  if ΔL &lt; ΔL_min ; &nbsp;else&nbsp; floor(w_c · R_max(t) · min(1, ΔL / ΔL_ref))
-      </div>
+        <details class="drawer-box" style="margin-top:1rem;">
+          <summary data-i18n="bisect_drawer">交互演推：乐观二分欺诈挑战模拟器（O(log₂ T) 单步裁决）</summary>
+          <div class="bisect-box" style="border:none; padding:0.9rem 0 0;">
+            <p style="margin:0; font-size:0.88rem; color:var(--ink-muted);" data-i18n="bisect_desc"></p>
+            <div class="bisect-bar">
+              <div id="bisect-window" class="bisect-window"></div>
+              <div id="bisect-bug" class="bisect-bug" title="Divergent step"></div>
+            </div>
+            <div class="bisect-controls">
+              <button id="bisect-step-btn" class="btn-ctrl active" type="button" data-i18n="bisect_next">推进 1 轮二分</button>
+              <button id="bisect-reset-btn" class="btn-ctrl" type="button" data-i18n="bisect_reset">重置 / 随机作假步</button>
+              <span id="bisect-status" style="font-family:var(--mono); font-size:0.82rem; color:var(--ink-muted);"></span>
+            </div>
+            <div id="bisect-log" class="bisect-log"></div>
+          </div>
+        </details>
 
-      <div class="lab-panel">
-        <div>
-          <div class="control-group">
-            <div class="control-label">
-              <span data-i18n="lab_tier">计算生态位档位 (w_c)</span>
-              <code id="val-tier">Desktop (35%)</code>
-            </div>
-            <select id="in-tier" class="lab-select">
-              <option value="0.25">Tier 0 — Edge (w_c = 25%)</option>
-              <option value="0.35" selected>Tier 1 — Desktop (w_c = 35%)</option>
-              <option value="0.40">Tier 2 — Flagship (w_c = 40%)</option>
-            </select>
-          </div>
-          <div class="control-group">
-            <div class="control-label">
-              <span data-i18n="lab_reserve">剩余未铸造储备 U_t (NOE)</span>
-              <code id="val-reserve">21,000,000 NOE</code>
-            </div>
-            <input id="in-reserve" type="range" min="1000000" max="21000000" step="500000" value="21000000" />
-          </div>
-          <div class="control-group">
-            <div class="control-label">
-              <span data-i18n="lab_base">当前基线 Loss_int64 (μnat)</span>
-              <code id="val-base">2,450,000</code>
-            </div>
-            <input id="in-base" type="range" min="1500000" max="3500000" step="50000" value="2450000" />
-          </div>
-          <div class="control-group">
-            <div class="control-label">
-              <span data-i18n="lab_cand">候选大脑 Loss_int64 (μnat)</span>
-              <code id="val-cand">2,150,000</code>
-            </div>
-            <input id="in-cand" type="range" min="1200000" max="3500000" step="10000" value="2150000" />
-          </div>
-          <div class="control-group" style="display:flex; gap:0.5rem; flex-wrap:wrap; padding-top:0.35rem;">
-            <button id="preset-breakthrough" class="btn-ctrl" type="button" data-i18n="pre_bt">场景：有效突破</button>
-            <button id="preset-stagnant" class="btn-ctrl" type="button" data-i18n="pre_st">场景：无突破零增发</button>
-            <button id="preset-spam" class="btn-ctrl" type="button" data-i18n="pre_sp">场景：垃圾提交罚没</button>
-          </div>
+        <div class="formula" style="margin: 1.35rem 0 1.15rem;">
+          R_max(t) = floor(α · (S_max - S_t)) &nbsp;&nbsp;|&nbsp;&nbsp;
+          R(t, c) = 0  if ΔL &lt; ΔL_min ; &nbsp;else&nbsp; floor(w_c · R_max(t) · min(1, ΔL / ΔL_ref))
         </div>
 
-        <div class="lab-outputs">
-          <div class="metric-card">
-            <div class="metric-k" data-i18n="out_delta">净熵减 ΔL (μnat)</div>
-            <div class="metric-v" id="out-delta">+300,000</div>
-            <div class="metric-sub" id="out-gate"></div>
+        <div class="lab-panel">
+          <div>
+            <div class="control-group">
+              <div class="control-label">
+                <span data-i18n="lab_tier">计算生态位档位 (w_c)</span>
+                <code id="val-tier">Desktop (35%)</code>
+              </div>
+              <select id="in-tier" class="lab-select">
+                <option value="0.25">Tier 0 — Edge (w_c = 25%)</option>
+                <option value="0.35" selected>Tier 1 — Desktop (w_c = 35%)</option>
+                <option value="0.40">Tier 2 — Flagship (w_c = 40%)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span data-i18n="lab_reserve">剩余未铸造储备 U_t (NOE)</span>
+                <code id="val-reserve">21,000,000 NOE</code>
+              </div>
+              <input id="in-reserve" type="range" min="1000000" max="21000000" step="500000" value="21000000" />
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span data-i18n="lab_base">当前基线 Loss_int64 (μnat)</span>
+                <code id="val-base">2,450,000</code>
+              </div>
+              <input id="in-base" type="range" min="1500000" max="3500000" step="50000" value="2450000" />
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span data-i18n="lab_cand">候选大脑 Loss_int64 (μnat)</span>
+                <code id="val-cand">2,150,000</code>
+              </div>
+              <input id="in-cand" type="range" min="1200000" max="3500000" step="10000" value="2150000" />
+            </div>
+            <div class="control-group" style="display:flex; gap:0.5rem; flex-wrap:wrap; padding-top:0.35rem;">
+              <button id="preset-breakthrough" class="btn-ctrl" type="button" data-i18n="pre_bt">场景：有效突破</button>
+              <button id="preset-stagnant" class="btn-ctrl" type="button" data-i18n="pre_st">场景：无突破零增发</button>
+              <button id="preset-spam" class="btn-ctrl" type="button" data-i18n="pre_sp">场景：垃圾提交罚没</button>
+            </div>
           </div>
-          <div class="metric-card">
-            <div class="metric-k" data-i18n="out_env">本档期铸币封顶</div>
-            <div class="metric-v" id="out-env">28,710 NOE</div>
-            <div class="metric-sub">SPEC-005 §2.3: R = ⌊U_t·(1−β_c^n)⌋, β_c = 1−w_c/256, r_min = 328/65536 (~0.5%), r_unit = 3361/65536 (~5%)</div>
-          </div>
-          <div class="metric-card span2 mint" id="out-reward-card">
-            <div class="metric-k" data-i18n="out_mint">本纪元铸币与基线裁决</div>
-            <div class="metric-v" id="out-reward">17,226 NOE</div>
-            <div class="metric-sub" id="out-verdict"></div>
-          </div>
-          <div class="metric-card span2">
-            <div class="metric-k" data-i18n="out_sandbag_k">反藏私拆分检验（若将 ΔL 拆成 2 期提交）</div>
-            <div class="metric-sub" id="out-sandbag" style="margin-top:0.2rem; color:var(--ink);"></div>
+
+          <div class="lab-outputs">
+            <div class="metric-card">
+              <div class="metric-k" data-i18n="out_delta">净熵减 ΔL (μnat)</div>
+              <div class="metric-v" id="out-delta">+300,000</div>
+              <div class="metric-sub" id="out-gate"></div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-k" data-i18n="out_env">本档期铸币封顶</div>
+              <div class="metric-v" id="out-env">28,710 NOE</div>
+              <div class="metric-sub">SPEC-005 §2.3: R = ⌊U_t·(1−β_c^n)⌋, β_c = 1−w_c/256, r_min = 328/65536 (~0.5%), r_unit = 3361/65536 (~5%)</div>
+            </div>
+            <div class="metric-card span2 mint" id="out-reward-card">
+              <div class="metric-k" data-i18n="out_mint">本纪元铸币与基线裁决</div>
+              <div class="metric-v" id="out-reward">17,226 NOE</div>
+              <div class="metric-sub" id="out-verdict"></div>
+            </div>
+            <div class="metric-card span2">
+              <div class="metric-k" data-i18n="out_sandbag_k">反藏私拆分检验（若将 ΔL 拆成 2 期提交）</div>
+              <div class="metric-sub" id="out-sandbag" style="margin-top:0.2rem; color:var(--ink);"></div>
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </details>
+      <details class="more" id="prototype">
+        <summary data-i18n="learn_prototype">查看历代模型的测试记录</summary>
+        <div class="proto-grid" id="proto-grid"></div>
 
-    <!-- 04. VERIFIED CODE & LIVE SAME-EXAM EVOLUTION -->
-    <section id="prototype">
-      <div class="sec-num" data-i18n="s9_num">04 · Running Code &amp; Live Testnet Same-Exam Evolution</div>
-      <h2 data-i18n="s9_title">零外部依赖 Go 1.27 实现与线上测试网同卷进化实录</h2>
-      <p class="lead" data-i18n="s9_lead"></p>
-
-      <div class="proto-grid" id="proto-grid"></div>
-
-      <div class="diagram-box" style="margin-top:1.15rem;">
-        <div id="proto-curve-svg"></div>
-        <div class="diagram-caption" data-i18n="proto_curve_cap"></div>
-      </div>
-    </section>
-
-    <!-- 05. FAQ & HONEST BOUNDARIES (COLLAPSIBLE) -->
-    <section id="faq">
-      <div class="sec-num" data-i18n="s8_num">05 · Critical FAQ &amp; Honest Frontier</div>
-      <h2 data-i18n="s8_title">尖锐质疑问答与未解前沿边界</h2>
-      <p class="lead" data-i18n="s8_lead"></p>
-
-      <div class="faq-list" id="faq-list"></div>
-
-      <details class="drawer-box" style="margin-top:1.25rem;">
-        <summary data-i18n="sec_drawer">展开查看：四大对抗攻击面防御 &amp; 六大诚实未解前沿难题</summary>
-        <div style="padding-top:1rem;">
-          <div class="two-col" id="attacks-grid" style="margin-bottom:1.1rem;"></div>
-          <div class="two-col" id="frontier-grid"></div>
+        <div class="diagram-box" style="margin-top:1.15rem;">
+          <div id="proto-curve-svg"></div>
+          <div class="diagram-caption" data-i18n="proto_curve_cap"></div>
         </div>
+      </details>
+      <details class="more" id="advanced-faq">
+        <summary data-i18n="learn_advanced-faq">技术问答与待解决的问题</summary>
+        <div class="faq-list" id="faq-list"></div>
+
+        <details class="drawer-box" style="margin-top:1.25rem;">
+          <summary data-i18n="sec_drawer">展开查看：四大对抗攻击面防御 &amp; 六大诚实未解前沿难题</summary>
+          <div style="padding-top:1rem;">
+            <div class="two-col" id="attacks-grid" style="margin-bottom:1.1rem;"></div>
+            <div class="two-col" id="frontier-grid"></div>
+          </div>
+        </details>
+      </details>
+      <details class="drawer-box" style="margin-top:1.1rem;">
+        <summary data-i18n="gloss_summary">术语速查 · bpb、开源棘轮、节点与免费席位</summary>
+        <div class="glossary-grid" id="glossary-grid"></div>
       </details>
     </section>
   </main>
 
   <footer>
-    <div>Noegesis (NOE) · <strong>noegesis.com</strong> · v0.9.0 · Zero-Premine Proof of Intelligence · Site source: <a href="https://github.com/noegesis/noegesis/tree/main/site" target="_blank" rel="noopener">github.com/noegesis/noegesis/site</a></div>
+    <div>Noegesis · <a href="https://github.com/noegesis/noegesis/tree/main/site">GitHub</a> · <a href="https://github.com/noegesis/noegesis/blob/main/LICENSE">MIT License</a></div>
+    <details>
+      <summary data-i18n="more_links">项目链接与协议规范</summary>
     <div style="margin-top:0.4rem;">
       <a href="explorer.html">Evolution Explorer</a> ·
       <a href="security.html">Security &amp; Signer</a> ·
       <a href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener">GitHub</a> ·
-      <a href="https://github.com/noegesis/noegesis/releases/tag/v0.9.0" target="_blank" rel="noopener">v0.9.0</a> ·
+      <a href="https://github.com/noegesis/noegesis/releases/tag/v0.9.0" target="_blank" rel="noopener">Archive v0.9.0 (EOL)</a> ·
       <a href="https://github.com/noegesis/noegesis/blob/main/WHITEPAPER.md" target="_blank" rel="noopener">WHITEPAPER.md</a> ·
       <a href="https://github.com/noegesis/noegesis/blob/main/spec/SPEC-001-DETERMINISTIC-VM.md" target="_blank" rel="noopener">SPEC-001</a> ·
       <a href="https://github.com/noegesis/noegesis/blob/main/spec/SPEC-002-TENSOR-ISA.md" target="_blank" rel="noopener">SPEC-002</a> ·
       <a href="https://github.com/noegesis/noegesis/blob/main/spec/SPEC-003-P2MR-AND-NETWORK.md" target="_blank" rel="noopener">SPEC-003</a> ·
       <a href="https://github.com/noegesis/noegesis/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
     </div>
+    </details>
   </footer>
 
   <script src="vm.js"></script>

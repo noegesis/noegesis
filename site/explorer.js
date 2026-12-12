@@ -640,57 +640,24 @@
   }
 
   let activeRole = "neuron";
+  const localNodeCommands = `git clone --branch main https://github.com/noegesis/noegesis.git
+cd noegesis
+go build -o noegesis-node ./cmd/noegesis-node
+go build -o noegesis-wallet ./cmd/noegesis-wallet
+./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-neuron`;
   const ROLE_GUIDES = {
     neuron: {
       zh: {
-        title: "运行节点（Node / Neuron）— OS 先验哈希 + 持久化 ML-DSA-65 钱包 + 本地节点仪表盘",
-        badge: "0 持币 · 自动识别 macOS/Linux",
-        desc: "先用系统自带 shasum 校验下载二进制（绝不先运行未验证文件），再结合官网 HTTPS 镜像（noegesis.com/security.html，详见页面信任边界说明）与 GitHub OIDC 证明做第二层 ML-DSA-65 验签。首次体验建议先用 -network devnet；连接 testnet 时省略 -p2p-addr 或绑定 127.0.0.1:9090 可免去 macOS 防火墙弹窗。",
-        cmd: `# 1. 下载节点与钱包二进制（自动识别平台，无需手改文件名）
-VER=v0.9.0; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-BIN="noegesis-node-\${VER}-\${OS}-\${ARCH}"; WALLET="noegesis-wallet-\${VER}-\${OS}-\${ARCH}"
-BASE="https://github.com/noegesis/noegesis/releases/download/\${VER}"
-curl -fSLO "\${BASE}/\${BIN}" -fSLO "\${BASE}/\${WALLET}" -fSLO "\${BASE}/SHA256SUMS.txt" -fSLO "\${BASE}/release-manifest-\${VER}.json"
-
-# 2. 第一层校验（运行前！使用系统自带工具校验 SHA-256；Linux 用 sha256sum -c --ignore-missing SHA256SUMS.txt）
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing
-
-# 3. 第二层校验：核对官网 HTTPS 镜像的签发者指纹（详见 security.html 信任边界）并执行 ML-DSA-65 验签
-SIGNER=$(curl -fsSL https://noegesis.com/.well-known/noegesis-signer.txt | awk -F= '/^signer_hex=/{print $2}')
-chmod +x "./\${BIN}" "./\${WALLET}"
-"./\${BIN}" check-update -manifest "./release-manifest-\${VER}.json" -trusted-signer "\${SIGNER}" -verify-file "./\${BIN}"
-
-# 4. 启动节点（本地单机体验用 -network devnet；从 https://noegesis.com 接入本地观测台需加 -cors-origin https://noegesis.com）
-"./\${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-neuron
-
-# 5. 启动后下一步：打开本地节点仪表盘、查同步状态
-# open http://127.0.0.1:8090/
-# curl -s http://127.0.0.1:8090/api/status`
+        title: "在电脑上运行本地节点",
+        badge: "需要 Git 和 Go 1.27+",
+        desc: "从 main 构建当前版本。旧版 v0.9.0 已停止支持。启动后请在浏览器打开 http://127.0.0.1:8090/ 。",
+        cmd: localNodeCommands
       },
       en: {
-        title: "Run a Node (Neuron) — OS SHA-256 First + 0600 Persisted Wallet + Local Node Dashboard",
-        badge: "0 NOE Required · Auto-Detect OS/Arch",
-        desc: "Verify SHA-256 with your OS tool BEFORE executing the binary, then run ML-DSA-65 check-update against the website HTTPS mirror at noegesis.com/security.html (review its trust-boundary matrix) and GitHub build attestations. Use -network devnet for an instant single-node sandbox, or -network testnet -peers <host:9090> for zero-premine sync.",
-        cmd: `# 1. Download node + wallet binaries (auto-detects macOS/Linux & arm64/amd64)
-VER=v0.9.0; OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-BIN="noegesis-node-\${VER}-\${OS}-\${ARCH}"; WALLET="noegesis-wallet-\${VER}-\${OS}-\${ARCH}"
-BASE="https://github.com/noegesis/noegesis/releases/download/\${VER}"
-curl -fSLO "\${BASE}/\${BIN}" -fSLO "\${BASE}/\${WALLET}" -fSLO "\${BASE}/SHA256SUMS.txt" -fSLO "\${BASE}/release-manifest-\${VER}.json"
-
-# 2. Layer-1 check BEFORE running anything (Linux: sha256sum -c --ignore-missing SHA256SUMS.txt)
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing
-
-# 3. Layer-2 post-quantum ML-DSA-65 manifest check via website HTTPS mirror (see security.html trust boundaries)
-SIGNER=$(curl -fsSL https://noegesis.com/.well-known/noegesis-signer.txt | awk -F= '/^signer_hex=/{print $2}')
-chmod +x "./\${BIN}" "./\${WALLET}"
-"./\${BIN}" check-update -manifest "./release-manifest-\${VER}.json" -trusted-signer "\${SIGNER}" -verify-file "./\${BIN}"
-
-# 4. Start node (add -cors-origin https://noegesis.com if connecting from https://noegesis.com/explorer.html)
-"./\${BIN}" -network devnet -addr 127.0.0.1:8090 -data-dir ./data-neuron
-
-# 5. Next steps: open Local Node Dashboard & verify sync
-# open http://127.0.0.1:8090/
-# curl -s http://127.0.0.1:8090/api/status`
+        title: "Run a node on your computer",
+        badge: "Requires Git and Go 1.27+",
+        desc: "Build from main. The archived v0.9.0 is unsupported. After launch, open http://127.0.0.1:8090/ in your browser.",
+        cmd: localNodeCommands
       }
     },
     evolver: {
@@ -737,7 +704,7 @@ go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2
       zh: {
         title: "成为验证者 / 皮层节点（Validator / Cortex）— 质押 ≥100 NOE 加入 2/3+ BFT 共识",
         badge: "50% 快层手续费分润 + 50% 欺诈罚没赏金",
-        desc: "前置依赖：直接下载预编译二进制（推荐，零依赖），或使用 Go 1.27（go run）/ Docker（本地 3 节点演示集群）。注意：创世委员会的 100 权重仅为不可花费、未铸币的共识启动权重（TotalMinted=0 仍严格零预挖）；新用户需先通过 0 币微 PoW 挑擂挖矿获得 ≥100 NOE，再用 noegesis-wallet 本地签名 TxValidatorStake 质押入网。",
+        desc: "前置依赖：使用 Go 1.27+ 从 main 构建并将程序加入 PATH/ Docker（本地 3 节点演示集群）。注意：创世委员会的 100 权重仅为不可花费、未铸币的共识启动权重（TotalMinted=0 仍严格零预挖）；新用户需先通过 0 币微 PoW 挑擂挖矿获得 ≥100 NOE，再用 noegesis-wallet 本地签名 TxValidatorStake 质押入网。",
         cmd: `# 1. 生成抗量子 0600 钱包（预编译二进制或 go run ./cmd/noegesis-wallet；务必离线备份钱包文件！）
 noegesis-wallet keygen -out ~/.noegesis/validator-wallet.json
 
@@ -753,7 +720,7 @@ docker compose -f docker-compose.bft.yml up --build -d`
       en: {
         title: "Operate a Validator / Cortex Node — Client-Signed >=100 NOE Stake for 2/3+ BFT",
         badge: "50% Fast-Layer Fee Share + 50% Fraud-Slash Bounty",
-        desc: "Prerequisites: prebuilt binaries (recommended, zero deps), Go 1.27 (go run), or Docker (local demo compose). Note: genesis committee bootstrap weights (100) are non-spendable, non-minted consensus weights (TotalMinted=0 strictly preserves zero premine). New users earn >=100 NOE via 0-NOE micro-PoW mining first, then sign TxValidatorStake locally with noegesis-wallet.",
+        desc: "Prerequisites: build from main using Go 1.27+ and add the binaries to your PATH, or Docker (local demo compose). Note: genesis committee bootstrap weights (100) are non-spendable, non-minted consensus weights (TotalMinted=0 strictly preserves zero premine). New users earn >=100 NOE via 0-NOE micro-PoW mining first, then sign TxValidatorStake locally with noegesis-wallet.",
         cmd: `# 1. Generate a 0600 post-quantum wallet (prebuilt binary or go run ./cmd/noegesis-wallet; BACK UP OFFLINE!)
 noegesis-wallet keygen -out ~/.noegesis/validator-wallet.json
 
