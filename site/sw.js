@@ -1,4 +1,4 @@
-const CACHE_NAME = "noegesis-pwa-v20";
+const CACHE_NAME = "noegesis-pwa-v21";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -51,6 +51,22 @@ self.addEventListener("fetch", (event) => {
         }
         return resp;
       })
-      .catch(() => caches.match(url.pathname === "/explorer" ? "/explorer.html" : event.request))
+      .catch(async () => {
+        if (event.request.mode !== "navigate") return caches.match(event.request);
+        const path = url.pathname;
+        const key = path === "/explorer" || path === "/security" ? path + ".html" : path;
+        if (!CORE_ASSETS.includes(key)) return caches.match(event.request);
+        const page = await caches.match(key);
+        // The host redirects .html URLs to clean paths during precaching.
+        // Navigations reject responses that have already followed a redirect.
+        if (page?.redirected && page.type === "basic") {
+          return new Response(page.body, {
+            status: page.status,
+            statusText: page.statusText,
+            headers: page.headers
+          });
+        }
+        return page;
+      })
   );
 });
