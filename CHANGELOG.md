@@ -87,14 +87,14 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- **Pending-quorum fetch demotion, IPv6 `/32` grouping, NAT bad-peer recovery, atomic `FatalLatch`, CSPRNG fail-closed & `make stress-race` timeout**
-  (`#50` follow-up / Round-15 P0 #3):
-  - Changed IPv6 fetch group & bad-peer aggregation from `/64` to Bitcoin Core `addrman`'s `/32` prefix (collapsing `/48` reconnect churn into one group) and fixed `rateLimitIPKey` / `fetchRemoteGroupKey` to preserve `::1` loopback verbatim (and strip IPv6 zones).
-  - Bounded cross-height global fetch demotion to strictly one pass per height on the secret-keyed ring (eliminating exponential starvation behind fresh subnets) and reset a group's global timeout counter to `0` upon successful valid block delivery.
-  - Cleared `pendingFetchBadPeers` when all connected candidates are marked bad and the `maxBackoffTicks` (5s) cooldown expires so honest neighbors sharing a NAT IP recover automatically.
+- **Pending-quorum fetch scheduling, IPv6 `/32` timeout grouping vs `/64` bad-peer cooldown, atomic `FatalLatch`, CSPRNG fail-closed & `make stress-race` timeout**
+  (`#50` follow-up / Round-15 P0 #3 & Round-16 #72):
+  - Split IPv6 fetch key granularity: `fetchRemoteGroupKey` aggregates non-loopback IPv6 by plain `/32` prefix (collapsing `/48` reconnect churn into one timeout group; unlike Bitcoin Core `addrman`, it does not extract embedded IPv4 addresses for 6to4/Teredo/NAT64), while `fetchBadPeerKey` uses IPv6 `/64` so one bad host does not cool down unrelated `/64` neighbors in the same `/32`; preserved `::1` loopback verbatim (and stripped IPv6 zones).
+  - Replaced strict `minGroupTimeouts` layering with **alternating slot allocation** (one slot to the least-timeouts layer collapsed to one representative per group with one-pass cross-height global demotion yield on a dedicated fresh-ring cursor, alternating with one slot to the least-recently-asked online already-asked group ignoring timeout count), bounding wait time for any online asked group to `~2 × (online asked groups)` under fresh-subnet churn while keeping same-IP reconnects collapsed to a single group slot (`<= 2*k - 1` for `k` fixed attacker groups), and resetting a group's global timeout counter to `0` on valid block delivery.
+  - Replaced global `pendingFetchBadPeers` clearing with **per-key expiring cooldowns** (`25 -> 50 -> 100 -> 200` ticks = `5s..40s` exponential doubling per strike at the same height), expiring each key independently of other peers' timeout state, and pruned disconnected `connID`s from `pendingFetchConnTimeouts` to bound per-height state under churn.
   - Closed the `SignStateStore.LockOutFatal` vs `AttachFatalLatch` race by holding `s.mu` across latch lookup & recording (`0/3000` lost fatals in `TestAuditR15B1_LatchRace`), with callbacks still invoked outside all locks.
   - Removed the public node-ID fallback on OS CSPRNG failure in `p2p` (`TryNewPeerNodeWithLock` returns `ErrCSPRNGUnavailable`; `NewPeerNodeWithLock` panics fail-closed).
-  - Added explicit `-timeout 25m` (`< 30m` CI job limit) to `Makefile` `stress-race` and parallelized/accelerated the four slow `p2p` audit tests without weakening assertions.
+  - Added explicit `-timeout 25m` (`< 30m` CI job limit) to `Makefile` `stress-race`, updated its `Makefile` help text to the measured `~10-11 min` local runtime, and parallelized/accelerated the four slow `p2p` audit tests without weakening assertions.
 - **SDK client-side pre-submit & `--resume` content license gate**
   (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and

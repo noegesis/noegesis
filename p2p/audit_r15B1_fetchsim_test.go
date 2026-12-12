@@ -118,8 +118,12 @@ func TestAuditR15B1_FetchSim(t *testing.T) {
 		}
 		_, _, maxA := r15Stats(asks)
 		t.Logf("S1 distinct honest IP: k=%d IPs m=%d conns/IP reconnecting: attacker asks before honest %s; ticks %s", c.k, c.m, r15q(asks), r15q(ticks))
-		if maxA > c.k {
-			t.Errorf("S1 bound k=%d exceeded: %d", c.k, maxA)
+		// Under Round-16 alternating slots (1 fresh : 1 oldest-asked, no back-to-back
+		// repeat of the just-asked group), the exact worst-case bound for k fixed
+		// attacker groups (independent of m reconnects/IP) is 2*k-1 (1 for k=1).
+		bound := 2*c.k - 1
+		if maxA > bound {
+			t.Errorf("S1 bound 2*k-1=%d (k=%d m=%d) exceeded: %d", bound, c.k, c.m, maxA)
 		}
 	}
 	// S3: honest shares NAT IP with m reconnecting silent attackers + k other attacker IPs.
@@ -223,12 +227,12 @@ func TestAuditR15B1_Keys(t *testing.T) {
 	}{
 		{"203.0.113.9:1", "203.0.113.9", "203.0.113.9", "203.0.113.9"},
 		{"[::ffff:203.0.113.9]:2", "203.0.113.9", "203.0.113.9", "203.0.113.9"},
-		{"[2001:db8:1:2::9]:3", "2001:db8:1:2::/64", "2001:db8::/32", "2001:db8::/32"},
-		{"[2001:db8:1:2:ffff::1]:4", "2001:db8:1:2::/64", "2001:db8::/32", "2001:db8::/32"},
-		{"[2001:db8:1:3::1]:5", "2001:db8:1:3::/64", "2001:db8::/32", "2001:db8::/32"},
+		{"[2001:db8:1:2::9]:3", "2001:db8:1:2::/64", "2001:db8::/32", "2001:db8:1:2::/64"},
+		{"[2001:db8:1:2:ffff::1]:4", "2001:db8:1:2::/64", "2001:db8::/32", "2001:db8:1:2::/64"},
+		{"[2001:db8:1:3::1]:5", "2001:db8:1:3::/64", "2001:db8::/32", "2001:db8:1:3::/64"},
 		{"[::1]:6", "::1", "::1", "loopback:in:77"},
 		{"127.0.0.1:7", "127.0.0.1", "127.0.0.1", "loopback:in:77"},
-		{"[fe80::1%en0]:8", "fe80::/64", "fe80::/32", "fe80::/32"},
+		{"[fe80::1%en0]:8", "fe80::/64", "fe80::/32", "fe80::/64"},
 	}
 	for _, tc := range cases {
 		pc := &peerConn{connID: 77, inbound: true, conn: &r15b1Sink{ra: r15b1Addr(tc.addr)}}

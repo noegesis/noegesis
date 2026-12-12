@@ -30,6 +30,7 @@ func TestR14_P0_1_FetchTimeoutLRUAndGroupKeys(t *testing.T) {
 	}
 
 	v6a := &peerConn{connID: 3, remoteIP: "2001:db8:cafe:1234::1", remoteID: "id-1"}
+	v6aSame64 := &peerConn{connID: 6, remoteIP: "2001:db8:cafe:1234:abcd:ef01:2345:6789", remoteID: "id-3"}
 	v6b := &peerConn{connID: 4, remoteIP: "2001:db8:cafe:1235:abcd:ef01:2345:6789", remoteID: "id-2"}
 	v6c := &peerConn{connID: 5, remoteIP: "2001:db9:cafe:1234::1", remoteID: "id-1"}
 	if fetchRemoteGroupKey(v6a) != "2001:db8::/32" {
@@ -41,8 +42,11 @@ func TestR14_P0_1_FetchTimeoutLRUAndGroupKeys(t *testing.T) {
 	if fetchRemoteGroupKey(v6a) == fetchRemoteGroupKey(v6c) {
 		t.Fatalf("distinct IPv6 /32 must differ: %q", fetchRemoteGroupKey(v6a))
 	}
-	if fetchBadPeerKey(v6a) != fetchBadPeerKey(v6b) {
-		t.Fatalf("non-loopback IPv6 /32 bad-peer key must survive reconnect: %q vs %q", fetchBadPeerKey(v6a), fetchBadPeerKey(v6b))
+	if fetchBadPeerKey(v6a) != "2001:db8:cafe:1234::/64" || fetchBadPeerKey(v6a) != fetchBadPeerKey(v6aSame64) {
+		t.Fatalf("non-loopback IPv6 /64 bad-peer key must survive reconnect: %q vs %q", fetchBadPeerKey(v6a), fetchBadPeerKey(v6aSame64))
+	}
+	if fetchBadPeerKey(v6a) == fetchBadPeerKey(v6b) {
+		t.Fatalf("distinct IPv6 /64s in same /32 must have distinct bad-peer keys: %q vs %q", fetchBadPeerKey(v6a), fetchBadPeerKey(v6b))
 	}
 
 	// Secret-keyed rank depends on local secret key and ignores PeerID.

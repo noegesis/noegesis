@@ -929,11 +929,13 @@ func (l *fetchTimeoutLRU) Clear(key string) {
 
 // fetchRemoteGroupKey derives an unauthenticated, reconnect-invariant network
 // group key strictly from the TCP remote IP: IPv4 exact IP, loopback verbatim
-// ("127.0.0.1"/"::1"), and non-loopback IPv6 aggregated by /32 prefix (matching
-// Bitcoin Core addrman's IPv6 group rule so an attacker owning a /48 cannot
-// mint fresh groups per reconnect). Prior to Wire v11 STS authentication, this
-// NEVER incorporates self-reported HelloMsg.PeerID or ephemeral ports
-// (Round-14 P0 #1 B1-2 / Round-15 P0 #3).
+// ("127.0.0.1"/"::1"), and non-loopback IPv6 aggregated by plain /32 prefix
+// after Unmap().WithZone("") (so an attacker owning a /48 cannot mint fresh
+// timeout groups per reconnect; unlike Bitcoin Core's addrman, this helper
+// does NOT extract embedded IPv4 addresses from 6to4 2002::/16, Teredo
+// 2001::/32, or RFC 6052 NAT64 prefixes). Prior to Wire v11 STS authentication,
+// this NEVER incorporates self-reported HelloMsg.PeerID or ephemeral ports
+// (Round-14 P0 #1 B1-2 / Round-15 P0 #3 / Round-16 #72).
 func fetchRemoteGroupKey(pc *peerConn) string {
 	if pc == nil {
 		return ""
@@ -960,10 +962,12 @@ func fetchRemoteGroupKey(pc *peerConn) string {
 	return netip.PrefixFrom(addr, 32).Masked().String()
 }
 
-// fetchBadPeerKey returns the reconnect-invariant key used to skip peers that
-// served a commitment-failing block body for a pending quorum hash:
-//   - For non-loopback peers: remote IP (IPv4) or /32 prefix (IPv6), so
-//     reconnecting from the same IP/subnet cannot clear bad-peer status.
+// fetchBadPeerKey returns the reconnect-invariant key used to cool down peers
+// that served a commitment-failing block body for a pending quorum hash:
+//   - For non-loopback peers: exact remote IP (IPv4) or /64 prefix (IPv6) —
+//     distinct from fetchRemoteGroupKey's /32 timeout grouping so a single bad
+//     IPv6 host does not cool down unrelated /64 neighbors in the same /32
+//     (Round-16 #72).
 //   - For loopback peers (co-located local/test nodes on 127.0.0.1/::1):
 //     outbound dials key on the locally dialed listening address (dialedAddr);
 //     inbound loopback connections key on the locally assigned connID.
@@ -973,17 +977,32 @@ func fetchBadPeerKey(pc *peerConn) string {
 	if pc == nil {
 		return ""
 	}
-	group := fetchRemoteGroupKey(pc)
-	if group == "" {
+	rawIP := pc.remoteIP
+	if rawIP == "" && pc.conn != nil && pc.conn.RemoteAddr() != nil {
+		rawIP = remoteIPFromConn(pc.conn)
+	}
+	if rawIP == "" {
 		return ""
 	}
-	if addr, err := netip.ParseAddr(group); err == nil && addr.IsLoopback() {
+	var addr netip.Addr
+	if a, err := netip.ParseAddr(rawIP); err == nil {
+		addr = a
+	} else if pfx, err := netip.ParsePrefix(rawIP); err == nil {
+		addr = pfx.Addr()
+	} else {
+		return rawIP
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.IsLoopback() {
 		if pc.dialedAddr != "" {
 			return "loopback:out:" + pc.dialedAddr
 		}
 		return fmt.Sprintf("loopback:in:%d", pc.connID)
 	}
-	return group
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
 }
 
 // fetchPeerRank computes a node-local secret keyed rank for round-robin fetch
