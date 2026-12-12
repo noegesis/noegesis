@@ -161,4 +161,3 @@ func TestAuditR14B1_SplitVotesWhileConnectedConverge(t *testing.T) {
 		t.Fatalf("connected ordering: evidence did not converge: EvidencePoolCount nA=%d nB=%d", evA, evB)
 	}
 }
-
