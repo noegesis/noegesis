@@ -18,6 +18,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/internal/counted"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
@@ -92,6 +93,7 @@ type Config struct {
 	SynapseToken           string              // Optional Bearer token for Synapse Pulse relay publishing
 	CORSOrigins            []string            // Optional explicit CORS origin allowlist (default empty = cross-origin blocked; '*' is forbidden)
 	AllowedHosts           []string            // Optional extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)
+	TxLookupLimit          uint64              // Optional height window for txID lookup index (0 = ledger.DefaultTxLookupLimit; ledger.TxLookupUnlimited = unbounded)
 }
 
 // TxStatusRecord exposes the operational lifecycle of a transaction seen by
@@ -174,11 +176,32 @@ type DevnetNode struct {
 	provenanceValSets map[uint64]*ledger.ValidatorSet
 
 	// Operational transaction lifecycle tracker for GET /api/tx
-	txStatuses    map[ncrypto.Hash]*TxStatusRecord
-	txStatusOrder []ncrypto.Hash
+	txStatuses            map[ncrypto.Hash]*TxStatusRecord
+	txStatusRing          [maxTrackedTxStatuses]ncrypto.Hash
+	txStatusRingPos       int
+	txStatusRingLen       int
+	recentTxRing          [maxRecentTxStatuses]*TxStatusRecord
+	recentTxRingPos       int
+	recentTxRingLen       int
+	recentTxStatusesDirty bool
+	recentTxStatuses      []*TxStatusRecord
+	txStatusesTrie        *ncrypto.Trie32[*TxStatusRecord]
 
-	// Lock-free immutable HTTP snapshot published on every block commit & mempool/tx update (Round-7 P0 #1).
+	// Incremental O(1) persistent mempool state tries + O(1) writer-side mirrors (Round-9/10 P0 #4)
+	memPendingByID         map[ncrypto.Hash]*memPendingEntry
+	memPendingSenderCounts map[ncrypto.Address]uint64
+	memPendingTrie         *ncrypto.Trie32[*memPendingEntry]
+	memPendingBySenderTrie *ncrypto.Trie32[uint64]
+	memPendingFreeSlots    int
+	memTrieInitialized     bool
+
+	// Lock-free immutable HTTP snapshots (Round-8 P0 #3):
+	//   - snap: committed chain state, published ONLY on startup, block commit, or exam bundle update.
+	//   - memSnap: independent small mempool + recent tx-status snapshot updated on POST /api/tx/submit,
+	//     P2P OnTxDropped, and block commit (NEVER republishes committed state).
 	snap                  atomic.Pointer[nodeSnapshot]
+	memSnap               atomic.Pointer[mempoolSnapshot]
+	committedPublishSeq   atomic.Uint64
 	chainVerified         bool
 	cachedEpochHistory    []*protocol.EpochSummary
 	cachedDedupSaved      uint64
@@ -186,10 +209,18 @@ type DevnetNode struct {
 	cachedGCChunks        int
 	cachedLineage         []BrainGeneration
 	cachedProvenances     []brainProvenanceStatic
+	cachedRecentBlocks    []BlockDTO
+	cachedRecentSynapse   []synapseBlockView
+	cachedRecentBlockCnt  int
 	examVersion           uint64
 	cachedExamVersion     uint64
 	cachedExams           *nodeExamsSnapshot
-	txIndexBuckets        [256]map[ncrypto.Hash]TxStatusRecord
+	acctTrie              *ncrypto.Trie32[accountStateEntry]
+	acctIndexedHeight     uint64
+	acctTrieInitialized   bool
+	txIndexTrie           *ncrypto.Trie32[txIndexEntry]
+	txIndexQueue          *counted.FIFOQueue[nodeTxIndexSegment]
+	txLookupLimit         uint64
 	txIndexedHeight       uint64
 	lastSealedFormalEp    uint64
 	lastSealedFormalHExam uint64
@@ -424,6 +455,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		CORSOrigins:   append([]string(nil), cfg.CORSOrigins...),
 		AllowedHosts:  append([]string(nil), cfg.AllowedHosts...),
 		txStatuses:    make(map[ncrypto.Hash]*TxStatusRecord),
+		txLookupLimit: cfg.TxLookupLimit,
 		BaseTime:      time.Now().Unix(),
 		Lineage: []BrainGeneration{
 			{
@@ -569,7 +601,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			}
 		}
 	}
-	node.publishSnapshotLocked()
+	node.Chain.SetTxLookupLimit(cfg.TxLookupLimit)
+	node.publishCommittedSnapshotLocked()
+	node.publishMempoolSnapshotLocked()
 
 	// Start optional TCP P2P networking and dial configured static + DNS seed peers
 	// (also started on loopback 127.0.0.1:0 when running an autonomous solo validator).
@@ -627,7 +661,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			if _, exists := node.ExamBundles[b.Epoch]; !exists {
 				node.ExamBundles[b.Epoch] = b
 				node.examVersion++
-				node.publishSnapshotLocked()
+				node.publishCommittedSnapshotLocked()
 			}
 			node.mu.Unlock()
 		}
@@ -640,7 +674,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				node.mu.Lock()
 				node.ExamBundles[epoch] = bundle
 				node.examVersion++
-				node.publishSnapshotLocked()
+				node.publishCommittedSnapshotLocked()
 				disk := node.Disk
 				node.mu.Unlock()
 				if disk != nil {
@@ -677,7 +711,8 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				node.recordFatalError(persistErr)
 				return persistErr
 			}
-			node.publishSnapshotLocked()
+			node.publishCommittedSnapshotLocked()
+			node.storeMempoolSnapshotLocked()
 			return nil
 		}
 		peer.OnFatalConsensusError = func(ferr error) {
@@ -691,7 +726,12 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.mu.Lock()
 			defer node.mu.Unlock()
 			node.recordDroppedTxsLocked("BFT/P2P", dropped)
-			node.publishSnapshotLocked()
+			node.storeMempoolSnapshotLocked()
+		}
+		peer.OnMempoolChanged = func() {
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			node.storeMempoolSnapshotLocked()
 		}
 		// Seed P2P exam cache with any bundles restored from disk WAL before listening
 		for _, b := range node.ExamBundles {
@@ -1051,7 +1091,8 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 			}
 			return produced, persistErr
 		}
-		n.publishSnapshotLocked()
+		n.publishCommittedSnapshotLocked()
+		n.storeMempoolSnapshotLocked()
 		n.mu.Unlock()
 
 		if peer != nil {
@@ -1070,10 +1111,20 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 // SubmitSignedTx validates a client-signed ML-DSA-65 transaction (zero private
 // keys sent over HTTP, zero node-hosted user accounts), admits it into the
 // mempool, and gossips it across all connected P2P peers via MsgTx (0x0F).
+//
+// Round-9 P0 #2 / Round-11 P0 #3: Performs O(k log N) incremental snapshot
+// maintenance under n.mu (k = mempool events processed, persistent Trie32
+// updates + indexed min-heap eviction; never scanning the full mempool or
+// copying txStatuses) and computes tx.ID() once before acquiring n.mu.
 func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 	if tx == nil {
 		return 0, errors.New("node: nil signed transaction")
 	}
+	txID := tx.ID()
+	txIDHex := txID.Hex()
+	txTypeStr := tx.Type.String()
+	senderStr := tx.Sender.String()
+
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
@@ -1103,30 +1154,38 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 		}
 	}
 
+	ep := n.Chain.ActiveEpochNumber()
 	if err := n.Chain.SubmitTx(tx); err != nil {
-		n.recordTxStatusLocked(tx.ID(), &TxStatusRecord{
-			TxID:   tx.ID().Hex(),
-			Type:   tx.Type.String(),
-			Sender: tx.Sender.String(),
-			Nonce:  tx.Nonce,
-			Status: "rejected",
-			Reason: err.Error(),
-			Epoch:  n.Chain.ActiveEpochNumber(),
-		})
-		n.publishSnapshotLocked()
+		// Round-8 P0 #3 & Round-9 P0 #2: Never overwrite an already-included transaction
+		// status with "rejected", and update mempoolSnapshot incrementally in O(1).
+		if !n.isTxIncludedLocked(txID) {
+			n.recordTxStatusLocked(txID, &TxStatusRecord{
+				TxID:   txIDHex,
+				Type:   txTypeStr,
+				Sender: senderStr,
+				Nonce:  tx.Nonce,
+				Status: "rejected",
+				Reason: err.Error(),
+				Epoch:  ep,
+			})
+			n.storeMempoolSnapshotLocked()
+		}
 		fmt.Fprintf(os.Stderr, "[MEMPOOL] Rejected tx %s (%s, sender=%s, nonce=%d): %v\n",
-			tx.ID().Short(), tx.Type.String(), tx.Sender.Short(), tx.Nonce, err)
+			txID.Short(), txTypeStr, tx.Sender.Short(), tx.Nonce, err)
 		return 0, err
 	}
-	n.recordTxStatusLocked(tx.ID(), &TxStatusRecord{
-		TxID:   tx.ID().Hex(),
-		Type:   tx.Type.String(),
-		Sender: tx.Sender.String(),
+	pendingRec := TxStatusRecord{
+		TxID:   txIDHex,
+		Type:   txTypeStr,
+		Sender: senderStr,
 		Nonce:  tx.Nonce,
 		Status: "pending",
-		Epoch:  n.Chain.ActiveEpochNumber(),
-	})
-	n.publishSnapshotLocked()
+		Epoch:  ep,
+	}
+	if !n.isTxIncludedLocked(txID) {
+		n.recordTxStatusLocked(txID, &pendingRec)
+	}
+	n.storeMempoolSnapshotLocked()
 	memCount := n.Chain.MempoolCount()
 	if n.Peer != nil {
 		go n.Peer.BroadcastTx(tx, nil)
@@ -1134,22 +1193,71 @@ func (n *DevnetNode) SubmitSignedTx(tx *ledger.Tx) (int, error) {
 	return memCount, nil
 }
 
-const maxTrackedTxStatuses = 1024
+const (
+	maxTrackedTxStatuses = 1024
+	maxRecentTxStatuses  = 50
+)
+
+func (n *DevnetNode) isTxIncludedLocked(id ncrypto.Hash) bool {
+	if _, ok := n.txIndexTrie.Get(id); ok {
+		return true
+	}
+	if n.Chain != nil {
+		if _, ok := n.Chain.TxLocation(id); ok {
+			return true
+		}
+	}
+	if cur, ok := n.txStatuses[id]; ok && cur != nil && cur.Status == "included" {
+		return true
+	}
+	return false
+}
 
 func (n *DevnetNode) recordTxStatusLocked(id ncrypto.Hash, rec *TxStatusRecord) {
 	if n.txStatuses == nil {
 		n.txStatuses = make(map[ncrypto.Hash]*TxStatusRecord)
 	}
-	if _, exists := n.txStatuses[id]; !exists {
-		n.txStatusOrder = append(n.txStatusOrder, id)
-		if len(n.txStatusOrder) > maxTrackedTxStatuses {
-			evict := n.txStatusOrder[0]
-			n.txStatusOrder = n.txStatusOrder[1:]
-			delete(n.txStatuses, evict)
-		}
+	if rec != nil && rec.Status != "included" && n.isTxIncludedLocked(id) {
+		return
 	}
 	cp := *rec
-	n.txStatuses[id] = &cp
+	recPtr := &cp
+	if _, exists := n.txStatuses[id]; !exists {
+		if n.txStatusRingLen == maxTrackedTxStatuses {
+			evict := n.txStatusRing[n.txStatusRingPos]
+			delete(n.txStatuses, evict)
+			n.txStatusesTrie = n.txStatusesTrie.Delete(evict)
+		} else {
+			n.txStatusRingLen++
+		}
+		n.txStatusRing[n.txStatusRingPos] = id
+		n.txStatusRingPos = (n.txStatusRingPos + 1) % maxTrackedTxStatuses
+	}
+	n.txStatuses[id] = recPtr
+	n.txStatusesTrie = n.txStatusesTrie.Set(id, recPtr)
+	n.recentTxRing[n.recentTxRingPos] = recPtr
+	n.recentTxRingPos = (n.recentTxRingPos + 1) % maxRecentTxStatuses
+	if n.recentTxRingLen < maxRecentTxStatuses {
+		n.recentTxRingLen++
+	}
+	n.recentTxStatusesDirty = true
+}
+
+func (n *DevnetNode) materializeRecentTxStatusesLocked() {
+	if !n.recentTxStatusesDirty {
+		return
+	}
+	n.recentTxStatusesDirty = false
+	if n.recentTxRingLen == 0 {
+		n.recentTxStatuses = nil
+		return
+	}
+	out := make([]*TxStatusRecord, n.recentTxRingLen)
+	for i := 0; i < n.recentTxRingLen; i++ {
+		idx := (n.recentTxRingPos - 1 - i + maxRecentTxStatuses) % maxRecentTxStatuses
+		out[i] = n.recentTxRing[idx]
+	}
+	n.recentTxStatuses = out
 }
 
 func (n *DevnetNode) recordBlockTxsLocked(blk *ledger.Block) {
@@ -1158,8 +1266,10 @@ func (n *DevnetNode) recordBlockTxsLocked(blk *ledger.Block) {
 	}
 	blkHash := blk.Hash().Hex()
 	for _, tx := range blk.Txs {
-		n.recordTxStatusLocked(tx.ID(), &TxStatusRecord{
-			TxID:        tx.ID().Hex(),
+		txID := tx.ID()
+		n.removeMempoolPendingLocked(txID)
+		n.recordTxStatusLocked(txID, &TxStatusRecord{
+			TxID:        txID.Hex(),
 			Type:        tx.Type.String(),
 			Sender:      tx.Sender.String(),
 			Nonce:       tx.Nonce,
@@ -1176,8 +1286,10 @@ func (n *DevnetNode) recordBlockTxsLocked(blk *ledger.Block) {
 
 func (n *DevnetNode) recordDroppedTxsLocked(tag string, dropped []ledger.TxRejection) {
 	for _, rej := range dropped {
-		// Never overwrite an already-included transaction status
-		if cur, ok := n.txStatuses[rej.TxID]; ok && cur.Status == "included" {
+		n.removeMempoolPendingLocked(rej.TxID)
+		// Round-8 P0 #3: Never overwrite an already-included transaction status
+		// (checks both the persistent txID index and recent txStatuses ring).
+		if n.isTxIncludedLocked(rej.TxID) {
 			continue
 		}
 		n.recordTxStatusLocked(rej.TxID, &TxStatusRecord{

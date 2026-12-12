@@ -1990,6 +1990,77 @@ func TestA4ConsensusInvariantsASTGate(t *testing.T) {
 	}
 	totalScanned += bftScanned
 
+	// Round-14/15 P0 #3/#4: Auto-derive ALL non-test packages in the repository
+	// that import github.com/noegesis/noegesis/ledger or internal/counted (so no
+	// new package holding *ledger.Chain or counted containers can be missed), and
+	// forbid "reflect" and "unsafe" imports across every one of them.
+	ledgerImport := "github.com/noegesis/noegesis/ledger"
+	countedImport := "github.com/noegesis/noegesis/internal/counted"
+	pkgFiles := make(map[string][]string)
+	pkgTouchesProtected := make(map[string]bool)
+	if err := filepath.WalkDir("..", func(path string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "vendor" || name == "site" || name == "sdk" || name == "dist" || name == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		pkgFiles[dir] = append(pkgFiles[dir], path)
+		fset := token.NewFileSet()
+		f, perr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if perr != nil {
+			return perr
+		}
+		for _, imp := range f.Imports {
+			impPath, uerr := strconv.Unquote(imp.Path.Value)
+			if uerr != nil {
+				continue
+			}
+			if impPath == ledgerImport || impPath == countedImport {
+				pkgTouchesProtected[dir] = true
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk repo for reflect/unsafe encapsulation gate: %v", err)
+	}
+	if len(pkgTouchesProtected) == 0 {
+		t.Fatal("reflect/unsafe encapsulation gate discovered 0 packages importing ledger/counted")
+	}
+	var protectedDirs []string
+	for dir := range pkgTouchesProtected {
+		protectedDirs = append(protectedDirs, dir)
+	}
+	sort.Strings(protectedDirs)
+	for _, dir := range protectedDirs {
+		for _, path := range pkgFiles[dir] {
+			fset := token.NewFileSet()
+			f, perr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if perr != nil {
+				t.Fatalf("parse %s for reflect/unsafe gate: %v", path, perr)
+			}
+			for _, imp := range f.Imports {
+				impPath, uerr := strconv.Unquote(imp.Path.Value)
+				if uerr != nil {
+					continue
+				}
+				if impPath == "reflect" || impPath == "unsafe" {
+					pos := fset.Position(imp.Pos())
+					t.Errorf("ENCAPSULATION INVARIANT VIOLATION: %s:%d imports forbidden package %q (cannot bypass internal/counted encapsulation via reflect/unsafe)",
+						path, pos.Line, impPath)
+				}
+			}
+		}
+	}
+
 	t.Logf("P0 #6 consensus invariant gate passed across %d GOOS/GOARCH targets (amd64+arm64), %d local packages (%d non-test Go files + %d p2p/bft_*.go + %d reachable p2p helpers)",
 		len(scanPlatforms), len(hostLocalPkgs), totalScanned-bftScanned, bftScanned, helpersScanned)
 }

@@ -6,6 +6,7 @@ import (
 	"math/bits"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/internal/counted"
 	"github.com/noegesis/noegesis/protocol"
 )
 
@@ -55,32 +56,99 @@ type mempoolEntry struct {
 	queuedHeapIdx  int // index in mempoolIndex.queuedHeap, or -1 if not present
 }
 
+// MempoolEventKind classifies a single mempool membership transition emitted on
+// Chain's incremental mempool event stream (modeled after go-ethereum txpool
+// event feeds, Round-10 P0 #4).
+type MempoolEventKind uint8
+
+const (
+	MempoolEventAdded MempoolEventKind = iota + 1
+	MempoolEventRemoved
+)
+
+// MempoolEventReason classifies why a MempoolEvent transition occurred so
+// downstream snapshot consumers distinguish internal queue moves (promotion or
+// demotion of a still-live tx) from actual pool removals (included, evicted,
+// or RBF-replaced) (Round-11 P0 #3).
+type MempoolEventReason uint8
+
+const (
+	MempoolEventReasonNone MempoolEventReason = iota
+	MempoolEventReasonIncluded
+	MempoolEventReasonEvicted
+	MempoolEventReasonReplaced
+	MempoolEventReasonMoved
+)
+
+// MempoolEvent records one transaction entering or leaving Chain's mempool so
+// node-layer snapshots stay synchronized across HTTP submission, P2P gossip
+// admission, RBF replacement, capacity eviction, queue promotion/demotion, and
+// post-block pruning without full-pool scans.
+type MempoolEvent struct {
+	Kind   MempoolEventKind
+	Reason MempoolEventReason
+	TxID   ncrypto.Hash
+	Type   TxType
+	Sender ncrypto.Address
+	Nonce  uint64
+}
+
 // mempoolIndex maintains incremental O(1)/O(log N) indexes over pending
 // (executable) and queued (future-nonce) transactions using indexed binary
 // min-heaps for O(log N) eviction (zero linear sender scans, zero unsorted map
 // iteration, Round-8 P1 #8).
 type mempoolIndex struct {
-	byID            map[ncrypto.Hash]*mempoolEntry
-	pendingByAcct   map[ncrypto.Address]map[uint64]*mempoolEntry
-	queuedByAcct    map[ncrypto.Address]map[uint64]*mempoolEntry
-	pendingTails    map[ncrypto.Address]*mempoolEntry
-	acctTotalCost   map[ncrypto.Address]uint64
-	pendingTailHeap []*mempoolEntry
-	queuedHeap      []*mempoolEntry
+	byID            *counted.HashMap[*mempoolEntry]
+	pendingByAcct   *counted.AccountNonceMap[*mempoolEntry]
+	queuedByAcct    *counted.AccountNonceMap[*mempoolEntry]
+	pendingTails    *counted.AddressMap[*mempoolEntry]
+	acctTotalCost   *counted.AddressMap[uint64]
+	pendingTailHeap *counted.IndexedHeap[*mempoolEntry]
+	queuedHeap      *counted.IndexedHeap[*mempoolEntry]
 	pendingCount    int
 	queuedCount     int
 	evictionTouched uint64
 	lastSubmitStats SubmitTxWorkStats
+	trackEvents     bool
+	events          []MempoolEvent
+}
+
+func (m *mempoolIndex) recordEvent(kind MempoolEventKind, reason MempoolEventReason, e *mempoolEntry) {
+	if m == nil || !m.trackEvents || e == nil || e.tx == nil {
+		return
+	}
+	m.events = append(m.events, MempoolEvent{
+		Kind:   kind,
+		Reason: reason,
+		TxID:   e.id,
+		Type:   e.tx.Type,
+		Sender: e.tx.Sender,
+		Nonce:  e.tx.Nonce,
+	})
 }
 
 func newMempoolIndex() *mempoolIndex {
-	return &mempoolIndex{
-		byID:          make(map[ncrypto.Hash]*mempoolEntry),
-		pendingByAcct: make(map[ncrypto.Address]map[uint64]*mempoolEntry),
-		queuedByAcct:  make(map[ncrypto.Address]map[uint64]*mempoolEntry),
-		pendingTails:  make(map[ncrypto.Address]*mempoolEntry),
-		acctTotalCost: make(map[ncrypto.Address]uint64),
+	m := &mempoolIndex{
+		byID:          counted.NewMempoolHashMap[*mempoolEntry](0),
+		pendingByAcct: counted.NewAccountNonceMap[*mempoolEntry](),
+		queuedByAcct:  counted.NewAccountNonceMap[*mempoolEntry](),
+		pendingTails:  counted.NewMempoolAddressMap[*mempoolEntry](0),
+		acctTotalCost: counted.NewMempoolAddressMap[uint64](0),
 	}
+	incTouched := func() { m.evictionTouched++ }
+	m.pendingTailHeap = counted.NewIndexedHeap[*mempoolEntry](
+		pendingTailLess,
+		func(e *mempoolEntry) int { return e.pendingHeapIdx },
+		func(e *mempoolEntry, idx int) { e.pendingHeapIdx = idx },
+		incTouched,
+	)
+	m.queuedHeap = counted.NewIndexedHeap[*mempoolEntry](
+		queuedLess,
+		func(e *mempoolEntry) int { return e.queuedHeapIdx },
+		func(e *mempoolEntry, idx int) { e.queuedHeapIdx = idx },
+		incTouched,
+	)
+	return m
 }
 
 func pendingTailLess(a, b *mempoolEntry) bool {
@@ -106,84 +174,22 @@ func queuedLess(a, b *mempoolEntry) bool {
 	return bytes.Compare(a.id[:], b.id[:]) < 0
 }
 
-func (m *mempoolIndex) pendingHeapSwap(i, j int) {
-	m.pendingTailHeap[i], m.pendingTailHeap[j] = m.pendingTailHeap[j], m.pendingTailHeap[i]
-	m.pendingTailHeap[i].pendingHeapIdx = i
-	m.pendingTailHeap[j].pendingHeapIdx = j
-	m.evictionTouched++
-}
-
-func (m *mempoolIndex) pendingHeapSiftUp(i int) {
-	for i > 0 {
-		parent := (i - 1) / 2
-		m.evictionTouched++
-		if !pendingTailLess(m.pendingTailHeap[i], m.pendingTailHeap[parent]) {
-			break
-		}
-		m.pendingHeapSwap(i, parent)
-		i = parent
-	}
-}
-
-func (m *mempoolIndex) pendingHeapSiftDown(i int) {
-	n := len(m.pendingTailHeap)
-	for {
-		left := 2*i + 1
-		if left >= n {
-			break
-		}
-		smallest := left
-		right := left + 1
-		if right < n {
-			m.evictionTouched++
-			if pendingTailLess(m.pendingTailHeap[right], m.pendingTailHeap[left]) {
-				smallest = right
-			}
-		}
-		m.evictionTouched++
-		if !pendingTailLess(m.pendingTailHeap[smallest], m.pendingTailHeap[i]) {
-			break
-		}
-		m.pendingHeapSwap(i, smallest)
-		i = smallest
-	}
-}
-
 func (m *mempoolIndex) pendingHeapPush(e *mempoolEntry) {
 	if e == nil {
 		return
 	}
-	idx := len(m.pendingTailHeap)
-	m.pendingTailHeap = append(m.pendingTailHeap, e)
-	e.pendingHeapIdx = idx
-	m.evictionTouched++
-	m.pendingHeapSiftUp(idx)
+	m.pendingTailHeap.Push(e)
 }
 
 func (m *mempoolIndex) pendingHeapRemove(e *mempoolEntry) {
 	if e == nil {
 		return
 	}
-	idx := e.pendingHeapIdx
-	n := len(m.pendingTailHeap)
-	if idx < 0 || idx >= n || m.pendingTailHeap[idx] != e {
-		return
-	}
-	last := n - 1
-	if idx != last {
-		m.pendingHeapSwap(idx, last)
-	}
-	m.pendingTailHeap[last] = nil
-	m.pendingTailHeap = m.pendingTailHeap[:last]
-	e.pendingHeapIdx = -1
-	if idx < len(m.pendingTailHeap) {
-		m.pendingHeapSiftDown(idx)
-		m.pendingHeapSiftUp(idx)
-	}
+	m.pendingTailHeap.Remove(e)
 }
 
 func (m *mempoolIndex) setPendingTail(sender ncrypto.Address, newTail *mempoolEntry) {
-	oldTail := m.pendingTails[sender]
+	oldTail, _ := m.pendingTails.Get(sender)
 	if oldTail == newTail {
 		return
 	}
@@ -191,53 +197,10 @@ func (m *mempoolIndex) setPendingTail(sender ncrypto.Address, newTail *mempoolEn
 		m.pendingHeapRemove(oldTail)
 	}
 	if newTail != nil {
-		m.pendingTails[sender] = newTail
+		m.pendingTails.Set(sender, newTail)
 		m.pendingHeapPush(newTail)
 	} else {
-		delete(m.pendingTails, sender)
-	}
-}
-
-func (m *mempoolIndex) queuedHeapSwap(i, j int) {
-	m.queuedHeap[i], m.queuedHeap[j] = m.queuedHeap[j], m.queuedHeap[i]
-	m.queuedHeap[i].queuedHeapIdx = i
-	m.queuedHeap[j].queuedHeapIdx = j
-	m.evictionTouched++
-}
-
-func (m *mempoolIndex) queuedHeapSiftUp(i int) {
-	for i > 0 {
-		parent := (i - 1) / 2
-		m.evictionTouched++
-		if !queuedLess(m.queuedHeap[i], m.queuedHeap[parent]) {
-			break
-		}
-		m.queuedHeapSwap(i, parent)
-		i = parent
-	}
-}
-
-func (m *mempoolIndex) queuedHeapSiftDown(i int) {
-	n := len(m.queuedHeap)
-	for {
-		left := 2*i + 1
-		if left >= n {
-			break
-		}
-		smallest := left
-		right := left + 1
-		if right < n {
-			m.evictionTouched++
-			if queuedLess(m.queuedHeap[right], m.queuedHeap[left]) {
-				smallest = right
-			}
-		}
-		m.evictionTouched++
-		if !queuedLess(m.queuedHeap[smallest], m.queuedHeap[i]) {
-			break
-		}
-		m.queuedHeapSwap(i, smallest)
-		i = smallest
+		m.pendingTails.Delete(sender)
 	}
 }
 
@@ -245,202 +208,177 @@ func (m *mempoolIndex) queuedHeapPush(e *mempoolEntry) {
 	if e == nil {
 		return
 	}
-	idx := len(m.queuedHeap)
-	m.queuedHeap = append(m.queuedHeap, e)
-	e.queuedHeapIdx = idx
-	m.evictionTouched++
-	m.queuedHeapSiftUp(idx)
+	m.queuedHeap.Push(e)
 }
 
 func (m *mempoolIndex) queuedHeapRemove(e *mempoolEntry) {
 	if e == nil {
 		return
 	}
-	idx := e.queuedHeapIdx
-	n := len(m.queuedHeap)
-	if idx < 0 || idx >= n || m.queuedHeap[idx] != e {
-		return
-	}
-	last := n - 1
-	if idx != last {
-		m.queuedHeapSwap(idx, last)
-	}
-	m.queuedHeap[last] = nil
-	m.queuedHeap = m.queuedHeap[:last]
-	e.queuedHeapIdx = -1
-	if idx < len(m.queuedHeap) {
-		m.queuedHeapSiftDown(idx)
-		m.queuedHeapSiftUp(idx)
-	}
+	m.queuedHeap.Remove(e)
 }
 
 func (m *mempoolIndex) clone() *mempoolIndex {
 	if m == nil {
 		return newMempoolIndex()
 	}
-	out := &mempoolIndex{
-		byID:          make(map[ncrypto.Hash]*mempoolEntry, len(m.byID)),
-		pendingByAcct: make(map[ncrypto.Address]map[uint64]*mempoolEntry, len(m.pendingByAcct)),
-		queuedByAcct:  make(map[ncrypto.Address]map[uint64]*mempoolEntry, len(m.queuedByAcct)),
-		pendingTails:  make(map[ncrypto.Address]*mempoolEntry, len(m.pendingTails)),
-		acctTotalCost: make(map[ncrypto.Address]uint64, len(m.acctTotalCost)),
-		pendingCount:  m.pendingCount,
-		queuedCount:   m.queuedCount,
-	}
-	for _, s := range ncrypto.SortedAddressKeys(m.pendingByAcct) {
-		src := m.pendingByAcct[s]
-		dst := make(map[uint64]*mempoolEntry, len(src))
-		var tail *mempoolEntry
-		for _, e := range sortedNonceEntries(src) {
-			cp := *e
-			cp.pendingHeapIdx = -1
-			cp.queuedHeapIdx = -1
-			dst[cp.tx.Nonce] = &cp
-			out.byID[cp.id] = &cp
-			tail = &cp
+	out := newMempoolIndex()
+	out.byID = counted.NewMempoolHashMap[*mempoolEntry](m.byID.Len())
+	out.pendingTails = counted.NewMempoolAddressMap[*mempoolEntry](m.pendingTails.Len())
+	out.acctTotalCost = counted.NewMempoolAddressMap[uint64](m.acctTotalCost.Len())
+	out.pendingCount = m.pendingCount
+	out.queuedCount = m.queuedCount
+	out.trackEvents = m.trackEvents
+	var lastSender ncrypto.Address
+	var hasLastSender bool
+	var lastTail *mempoolEntry
+	m.pendingByAcct.ForEachAllAccountsSorted(func(s ncrypto.Address, nonce uint64, e *mempoolEntry) bool {
+		if hasLastSender && s != lastSender && lastTail != nil {
+			out.setPendingTail(lastSender, lastTail)
 		}
-		out.pendingByAcct[s] = dst
-		if tail != nil {
-			out.setPendingTail(s, tail)
+		cp := *e
+		cp.pendingHeapIdx = -1
+		cp.queuedHeapIdx = -1
+		out.pendingByAcct.Set(s, nonce, &cp)
+		out.byID.Set(cp.id, &cp)
+		if totalCost, ok := m.acctTotalCost.Get(s); ok {
+			out.acctTotalCost.Set(s, totalCost)
 		}
-		out.acctTotalCost[s] = m.acctTotalCost[s]
+		lastSender = s
+		hasLastSender = true
+		lastTail = &cp
+		return true
+	})
+	if hasLastSender && lastTail != nil {
+		out.setPendingTail(lastSender, lastTail)
 	}
-	for _, s := range ncrypto.SortedAddressKeys(m.queuedByAcct) {
-		src := m.queuedByAcct[s]
-		dst := make(map[uint64]*mempoolEntry, len(src))
-		for _, e := range sortedNonceEntries(src) {
-			cp := *e
-			cp.pendingHeapIdx = -1
-			cp.queuedHeapIdx = -1
-			dst[cp.tx.Nonce] = &cp
-			out.byID[cp.id] = &cp
-			out.queuedHeapPush(&cp)
+	m.queuedByAcct.ForEachAllAccountsSorted(func(s ncrypto.Address, nonce uint64, e *mempoolEntry) bool {
+		cp := *e
+		cp.pendingHeapIdx = -1
+		cp.queuedHeapIdx = -1
+		out.queuedByAcct.Set(s, nonce, &cp)
+		out.byID.Set(cp.id, &cp)
+		out.queuedHeapPush(&cp)
+		if totalCost, ok := m.acctTotalCost.Get(s); ok {
+			out.acctTotalCost.Set(s, totalCost)
 		}
-		out.queuedByAcct[s] = dst
-		out.acctTotalCost[s] = m.acctTotalCost[s]
-	}
+		return true
+	})
 	out.evictionTouched = 0
 	return out
 }
 
-func sortedNonceEntries(acct map[uint64]*mempoolEntry) []*mempoolEntry {
-	if len(acct) == 0 {
-		return nil
-	}
-	nonces := ncrypto.SortedKeys(acct)
-	out := make([]*mempoolEntry, len(nonces))
-	for i, n := range nonces {
-		out[i] = acct[n]
-	}
-	return out
-}
-
 func (m *mempoolIndex) recomputePendingTailAfterTailRemoval(sender ncrypto.Address, removedNonce uint64) {
-	acct := m.pendingByAcct[sender]
-	if len(acct) == 0 {
+	if m.pendingByAcct.AccountLen(sender) == 0 {
 		m.setPendingTail(sender, nil)
 		return
 	}
 	// Fast O(1) path: pending nonces are contiguous, so when the maximum nonce
 	// (tail) is evicted, removedNonce-1 is guaranteed to be the new maximum!
 	if removedNonce > 0 {
-		if prev, ok := acct[removedNonce-1]; ok {
+		if prev, ok := m.pendingByAcct.Get(sender, removedNonce-1); ok {
 			m.setPendingTail(sender, prev)
 			return
 		}
 	}
-	entries := sortedNonceEntries(acct)
-	m.setPendingTail(sender, entries[len(entries)-1])
+	var tail *mempoolEntry
+	m.pendingByAcct.ForEachAccountEntrySorted(sender, func(_ uint64, e *mempoolEntry) bool {
+		tail = e
+		return true
+	})
+	m.setPendingTail(sender, tail)
 }
 
 func (m *mempoolIndex) addPending(e *mempoolEntry) {
+	m.addPendingWithReason(e, MempoolEventReasonNone)
+}
+
+func (m *mempoolIndex) addPendingWithReason(e *mempoolEntry, reason MempoolEventReason) {
 	e.pending = true
 	e.queuedAt = 0
 	e.pendingHeapIdx = -1
 	e.queuedHeapIdx = -1
-	acct := m.pendingByAcct[e.tx.Sender]
-	if acct == nil {
-		acct = make(map[uint64]*mempoolEntry)
-		m.pendingByAcct[e.tx.Sender] = acct
-	}
-	acct[e.tx.Nonce] = e
-	m.byID[e.id] = e
+	m.pendingByAcct.Set(e.tx.Sender, e.tx.Nonce, e)
+	m.byID.Set(e.id, e)
 	m.pendingCount++
-	m.acctTotalCost[e.tx.Sender] += e.cost
-	if curTail := m.pendingTails[e.tx.Sender]; curTail == nil || e.tx.Nonce >= curTail.tx.Nonce {
+	prevCost, _ := m.acctTotalCost.Get(e.tx.Sender)
+	m.acctTotalCost.Set(e.tx.Sender, prevCost+e.cost)
+	if curTail, _ := m.pendingTails.Get(e.tx.Sender); curTail == nil || e.tx.Nonce >= curTail.tx.Nonce {
 		m.setPendingTail(e.tx.Sender, e)
 	}
+	m.recordEvent(MempoolEventAdded, reason, e)
 }
 
 func (m *mempoolIndex) removePending(e *mempoolEntry) {
+	m.removePendingWithReason(e, MempoolEventReasonEvicted)
+}
+
+func (m *mempoolIndex) removePendingWithReason(e *mempoolEntry, reason MempoolEventReason) {
 	sender := e.tx.Sender
-	acct := m.pendingByAcct[sender]
-	if acct == nil {
+	if cur, ok := m.pendingByAcct.Get(sender, e.tx.Nonce); !ok || cur != e {
 		return
 	}
-	if cur, ok := acct[e.tx.Nonce]; !ok || cur != e {
-		return
-	}
-	delete(acct, e.tx.Nonce)
-	delete(m.byID, e.id)
+	m.pendingByAcct.Delete(sender, e.tx.Nonce)
+	m.byID.Delete(e.id)
 	m.pendingCount--
-	if m.acctTotalCost[sender] >= e.cost {
-		m.acctTotalCost[sender] -= e.cost
+	m.recordEvent(MempoolEventRemoved, reason, e)
+	if prevCost, _ := m.acctTotalCost.Get(sender); prevCost >= e.cost {
+		m.acctTotalCost.Set(sender, prevCost-e.cost)
 	} else {
-		m.acctTotalCost[sender] = 0
+		m.acctTotalCost.Set(sender, 0)
 	}
-	if len(acct) == 0 {
-		delete(m.pendingByAcct, sender)
+	if m.pendingByAcct.AccountLen(sender) == 0 {
 		m.setPendingTail(sender, nil)
-		if len(m.queuedByAcct[sender]) == 0 {
-			delete(m.acctTotalCost, sender)
+		if m.queuedByAcct.AccountLen(sender) == 0 {
+			m.acctTotalCost.Delete(sender)
 		}
 		return
 	}
-	if m.pendingTails[sender] == e {
+	if curTail, _ := m.pendingTails.Get(sender); curTail == e {
 		m.recomputePendingTailAfterTailRemoval(sender, e.tx.Nonce)
 	}
 }
 
 func (m *mempoolIndex) addQueued(e *mempoolEntry, queuedAt uint64) {
+	m.addQueuedWithReason(e, queuedAt, MempoolEventReasonNone)
+}
+
+func (m *mempoolIndex) addQueuedWithReason(e *mempoolEntry, queuedAt uint64, reason MempoolEventReason) {
 	e.pending = false
 	e.queuedAt = queuedAt
 	e.pendingHeapIdx = -1
 	e.queuedHeapIdx = -1
-	acct := m.queuedByAcct[e.tx.Sender]
-	if acct == nil {
-		acct = make(map[uint64]*mempoolEntry)
-		m.queuedByAcct[e.tx.Sender] = acct
-	}
-	acct[e.tx.Nonce] = e
-	m.byID[e.id] = e
+	m.queuedByAcct.Set(e.tx.Sender, e.tx.Nonce, e)
+	m.byID.Set(e.id, e)
 	m.queuedCount++
-	m.acctTotalCost[e.tx.Sender] += e.cost
+	prevCost, _ := m.acctTotalCost.Get(e.tx.Sender)
+	m.acctTotalCost.Set(e.tx.Sender, prevCost+e.cost)
 	m.queuedHeapPush(e)
+	m.recordEvent(MempoolEventAdded, reason, e)
 }
 
 func (m *mempoolIndex) removeQueued(e *mempoolEntry) {
+	m.removeQueuedWithReason(e, MempoolEventReasonEvicted)
+}
+
+func (m *mempoolIndex) removeQueuedWithReason(e *mempoolEntry, reason MempoolEventReason) {
 	sender := e.tx.Sender
-	acct := m.queuedByAcct[sender]
-	if acct == nil {
+	if cur, ok := m.queuedByAcct.Get(sender, e.tx.Nonce); !ok || cur != e {
 		return
 	}
-	if cur, ok := acct[e.tx.Nonce]; !ok || cur != e {
-		return
-	}
-	delete(acct, e.tx.Nonce)
-	delete(m.byID, e.id)
+	m.queuedByAcct.Delete(sender, e.tx.Nonce)
+	m.byID.Delete(e.id)
 	m.queuedHeapRemove(e)
 	m.queuedCount--
-	if m.acctTotalCost[sender] >= e.cost {
-		m.acctTotalCost[sender] -= e.cost
+	m.recordEvent(MempoolEventRemoved, reason, e)
+	if prevCost, _ := m.acctTotalCost.Get(sender); prevCost >= e.cost {
+		m.acctTotalCost.Set(sender, prevCost-e.cost)
 	} else {
-		m.acctTotalCost[sender] = 0
+		m.acctTotalCost.Set(sender, 0)
 	}
-	if len(acct) == 0 {
-		delete(m.queuedByAcct, sender)
-		if len(m.pendingByAcct[sender]) == 0 {
-			delete(m.acctTotalCost, sender)
+	if m.queuedByAcct.AccountLen(sender) == 0 {
+		if m.pendingByAcct.AccountLen(sender) == 0 {
+			m.acctTotalCost.Delete(sender)
 		}
 	}
 }
@@ -449,18 +387,20 @@ func (m *mempoolIndex) replaceEntry(oldE, newE *mempoolEntry) {
 	sender := oldE.tx.Sender
 	newE.pendingHeapIdx = -1
 	newE.queuedHeapIdx = -1
-	delete(m.byID, oldE.id)
-	m.byID[newE.id] = newE
-	if m.acctTotalCost[sender] >= oldE.cost {
-		m.acctTotalCost[sender] = m.acctTotalCost[sender] - oldE.cost + newE.cost
+	m.byID.Delete(oldE.id)
+	m.byID.Set(newE.id, newE)
+	m.recordEvent(MempoolEventRemoved, MempoolEventReasonReplaced, oldE)
+	m.recordEvent(MempoolEventAdded, MempoolEventReasonNone, newE)
+	if prevCost, _ := m.acctTotalCost.Get(sender); prevCost >= oldE.cost {
+		m.acctTotalCost.Set(sender, prevCost-oldE.cost+newE.cost)
 	} else {
-		m.acctTotalCost[sender] = newE.cost
+		m.acctTotalCost.Set(sender, newE.cost)
 	}
 	if oldE.pending {
 		newE.pending = true
 		newE.queuedAt = 0
-		m.pendingByAcct[sender][newE.tx.Nonce] = newE
-		if m.pendingTails[sender] == oldE {
+		m.pendingByAcct.Set(sender, newE.tx.Nonce, newE)
+		if curTail, _ := m.pendingTails.Get(sender); curTail == oldE {
 			m.setPendingTail(sender, newE)
 		}
 	} else {
@@ -468,7 +408,7 @@ func (m *mempoolIndex) replaceEntry(oldE, newE *mempoolEntry) {
 		m.queuedHeapRemove(oldE)
 		newE.pending = false
 		newE.queuedAt = oldE.queuedAt
-		m.queuedByAcct[sender][newE.tx.Nonce] = newE
+		m.queuedByAcct.Set(sender, newE.tx.Nonce, newE)
 		m.queuedHeapPush(newE)
 	}
 }
@@ -479,16 +419,41 @@ func (m *mempoolIndex) snapshotTxs() []*Tx {
 		return nil
 	}
 	out := make([]*Tx, 0, total)
-	for _, s := range ncrypto.SortedAddressKeys(m.pendingByAcct) {
-		for _, e := range sortedNonceEntries(m.pendingByAcct[s]) {
-			out = append(out, e.tx)
-		}
+	m.pendingByAcct.ForEachAllAccountsSorted(func(_ ncrypto.Address, _ uint64, e *mempoolEntry) bool {
+		out = append(out, e.tx)
+		return true
+	})
+	m.queuedByAcct.ForEachAllAccountsSorted(func(_ ncrypto.Address, _ uint64, e *mempoolEntry) bool {
+		out = append(out, e.tx)
+		return true
+	})
+	return out
+}
+
+func (m *mempoolIndex) snapshotSummaries() []MempoolTxSummary {
+	total := m.pendingCount + m.queuedCount
+	if total == 0 {
+		return nil
 	}
-	for _, s := range ncrypto.SortedAddressKeys(m.queuedByAcct) {
-		for _, e := range sortedNonceEntries(m.queuedByAcct[s]) {
-			out = append(out, e.tx)
-		}
-	}
+	out := make([]MempoolTxSummary, 0, total)
+	m.pendingByAcct.ForEachAllAccountsSorted(func(_ ncrypto.Address, _ uint64, e *mempoolEntry) bool {
+		out = append(out, MempoolTxSummary{
+			ID:     e.id,
+			Type:   e.tx.Type,
+			Sender: e.tx.Sender,
+			Nonce:  e.tx.Nonce,
+		})
+		return true
+	})
+	m.queuedByAcct.ForEachAllAccountsSorted(func(_ ncrypto.Address, _ uint64, e *mempoolEntry) bool {
+		out = append(out, MempoolTxSummary{
+			ID:     e.id,
+			Type:   e.tx.Type,
+			Sender: e.tx.Sender,
+			Nonce:  e.tx.Nonce,
+		})
+		return true
+	})
 	return out
 }
 
@@ -634,6 +599,28 @@ func (c *Chain) PendingMempoolCount() int {
 	return c.mp.pendingCount
 }
 
+// EnableMempoolEvents enables lossless incremental MempoolEvent recording on
+// this chain and resets any unconsumed backlog (called once when a node seeds
+// its incremental mempool snapshot, Round-10 P0 #4).
+func (c *Chain) EnableMempoolEvents() {
+	mp := c.ensureMempool()
+	mp.trackEvents = true
+	mp.events = nil
+}
+
+// DrainMempoolEvents atomically returns and clears all mempool membership
+// events recorded since the previous drain (across HTTP submit, P2P gossip,
+// RBF replacement, capacity eviction, queue promotion/demotion, and post-block
+// pruning).
+func (c *Chain) DrainMempoolEvents() []MempoolEvent {
+	if c.mp == nil || len(c.mp.events) == 0 {
+		return nil
+	}
+	out := c.mp.events
+	c.mp.events = nil
+	return out
+}
+
 // QueuedMempoolCount returns the number of non-executable (future-nonce) txs in the mempool.
 func (c *Chain) QueuedMempoolCount() int {
 	if c.mp == nil {
@@ -643,14 +630,13 @@ func (c *Chain) QueuedMempoolCount() int {
 }
 
 func (c *Chain) nextContiguousPendingNonce(sender ncrypto.Address) uint64 {
-	next := c.nonces[sender]
+	next := c.NextNonce(sender)
 	mp := c.ensureMempool()
-	acct := mp.pendingByAcct[sender]
-	if len(acct) == 0 {
+	if mp.pendingByAcct.AccountLen(sender) == 0 {
 		return next
 	}
 	for {
-		if _, ok := acct[next]; !ok {
+		if _, ok := mp.pendingByAcct.Get(sender, next); !ok {
 			return next
 		}
 		next++
@@ -684,26 +670,11 @@ func (c *Chain) LastSubmitTxStats() SubmitTxWorkStats {
 // so if root belongs to excludeSender, the global non-self minimum is strictly
 // min(heap[1], heap[2]); zero linear scan, zero SHA-256 recomputation).
 func (m *mempoolIndex) findLowestFeePerBytePendingTail(excludeSender ncrypto.Address) *mempoolEntry {
-	n := len(m.pendingTailHeap)
-	if n == 0 {
+	victim, ok := m.pendingTailHeap.PeekMinExcludingRoot(func(e *mempoolEntry) bool {
+		return e.tx.Sender == excludeSender
+	})
+	if !ok {
 		return nil
-	}
-	m.evictionTouched++
-	root := m.pendingTailHeap[0]
-	if root.tx.Sender != excludeSender {
-		return root
-	}
-	var victim *mempoolEntry
-	if n > 1 {
-		m.evictionTouched++
-		victim = m.pendingTailHeap[1]
-	}
-	if n > 2 {
-		m.evictionTouched++
-		right := m.pendingTailHeap[2]
-		if victim == nil || pendingTailLess(right, victim) {
-			victim = right
-		}
 	}
 	return victim
 }
@@ -712,24 +683,26 @@ func (m *mempoolIndex) findLowestFeePerBytePendingTail(excludeSender ncrypto.Add
 // all senders EXCEPT excludeSender in O(log Q) using queuedHeap (skipping at
 // most per-sender queued cap entries if root belongs to excludeSender).
 func (m *mempoolIndex) findLowestFeePerByteQueued(excludeSender ncrypto.Address) *mempoolEntry {
-	if len(m.queuedHeap) == 0 {
+	top, ok := m.queuedHeap.Peek()
+	if !ok {
 		return nil
 	}
-	m.evictionTouched++
-	if m.queuedHeap[0].tx.Sender != excludeSender {
-		return m.queuedHeap[0]
+	if top.tx.Sender != excludeSender {
+		return top
 	}
 	var skipped []*mempoolEntry
 	var victim *mempoolEntry
-	for len(m.queuedHeap) > 0 {
-		m.evictionTouched++
-		top := m.queuedHeap[0]
-		if top.tx.Sender != excludeSender {
-			victim = top
+	for {
+		cand, has := m.queuedHeap.Peek()
+		if !has {
 			break
 		}
-		m.queuedHeapRemove(top)
-		skipped = append(skipped, top)
+		if cand.tx.Sender != excludeSender {
+			victim = cand
+			break
+		}
+		m.queuedHeapRemove(cand)
+		skipped = append(skipped, cand)
 	}
 	for _, s := range skipped {
 		m.queuedHeapPush(s)
@@ -744,16 +717,15 @@ func (c *Chain) promoteQueuedForSender(sender ncrypto.Address) {
 	maxPending := c.maxPendingSize()
 	maxPerSender := c.maxPendingPerSender()
 	for {
-		qAcct := mp.queuedByAcct[sender]
-		if len(qAcct) == 0 {
+		if mp.queuedByAcct.AccountLen(sender) == 0 {
 			return
 		}
 		next := c.nextContiguousPendingNonce(sender)
-		cand, ok := qAcct[next]
+		cand, ok := mp.queuedByAcct.Get(sender, next)
 		if !ok {
 			return
 		}
-		if len(mp.pendingByAcct[sender]) >= maxPerSender {
+		if mp.pendingByAcct.AccountLen(sender) >= maxPerSender {
 			return
 		}
 		if mp.pendingCount >= maxPending {
@@ -763,8 +735,8 @@ func (c *Chain) promoteQueuedForSender(sender ncrypto.Address) {
 			}
 			mp.removePending(victim)
 		}
-		mp.removeQueued(cand)
-		mp.addPending(cand)
+		mp.removeQueuedWithReason(cand, MempoolEventReasonMoved)
+		mp.addPendingWithReason(cand, MempoolEventReasonMoved)
 	}
 }
 
@@ -772,10 +744,10 @@ func (c *Chain) promoteQueuedForSender(sender ncrypto.Address) {
 // any now-contiguous executable txs into pending.
 func (c *Chain) promoteAllQueued() {
 	mp := c.ensureMempool()
-	if len(mp.queuedByAcct) == 0 {
+	if mp.queuedByAcct.AccountCount() == 0 {
 		return
 	}
-	for _, s := range ncrypto.SortedAddressKeys(mp.queuedByAcct) {
+	for _, s := range mp.queuedByAcct.SortedAccounts() {
 		c.promoteQueuedForSender(s)
 	}
 }
@@ -788,10 +760,13 @@ func (c *Chain) selectPendingForBlock() []*Tx {
 	if mp.pendingCount == 0 {
 		return nil
 	}
-	senders := ncrypto.SortedAddressKeys(mp.pendingByAcct)
+	senders := mp.pendingByAcct.SortedAccounts()
 	lists := make([][]*mempoolEntry, len(senders))
 	for i, s := range senders {
-		lists[i] = sortedNonceEntries(mp.pendingByAcct[s])
+		mp.pendingByAcct.ForEachAccountEntrySorted(s, func(_ uint64, e *mempoolEntry) bool {
+			lists[i] = append(lists[i], e)
+			return true
+		})
 	}
 	heads := make([]int, len(senders))
 	ordered := make([]*Tx, 0, mp.pendingCount)
@@ -842,7 +817,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	}()
 
 	id := tx.ID()
-	if _, exists := mp.byID[id]; exists {
+	if mp.byID.Has(id) {
 		return nil
 	}
 	if err := c.CheckTxMempoolEligibility(tx); err != nil {
@@ -855,19 +830,14 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	txSize := EstimateTxBytes(tx)
 
 	// Locate any existing same-(Sender, Nonce) tx for RBF replacement.
-	var existing *mempoolEntry
-	if acct := mp.pendingByAcct[tx.Sender]; acct != nil {
-		existing = acct[tx.Nonce]
-	}
+	existing, _ := mp.pendingByAcct.Get(tx.Sender, tx.Nonce)
 	if existing == nil {
-		if acct := mp.queuedByAcct[tx.Sender]; acct != nil {
-			existing = acct[tx.Nonce]
-		}
+		existing, _ = mp.queuedByAcct.Get(tx.Sender, tx.Nonce)
 	}
 
 	// Cumulative per-account balance check across ALL pending + queued txs
 	// (defends against zombie-tx balance-draining spam, geth list.Filter).
-	curTotal := mp.acctTotalCost[tx.Sender]
+	curTotal, _ := mp.acctTotalCost.Get(tx.Sender)
 	var oldCost uint64
 	if existing != nil {
 		oldCost = existing.cost
@@ -901,7 +871,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	nextContig := c.nextContiguousPendingNonce(tx.Sender)
 	if tx.Nonce == nextContig {
 		maxPerSender := c.maxPendingPerSender()
-		if sc := len(mp.pendingByAcct[tx.Sender]); sc >= maxPerSender {
+		if sc := mp.pendingByAcct.AccountLen(tx.Sender); sc >= maxPerSender {
 			return fmt.Errorf("%w: sender %s has %d/%d pending txs", ErrSenderMempoolFull, tx.Sender.Short(), sc, maxPerSender)
 		}
 		maxPending := c.maxPendingSize()
@@ -922,7 +892,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 
 	// Non-executable future-nonce (queued) pool admission
 	maxQueuedSender := c.maxQueuedPerSender()
-	if sc := len(mp.queuedByAcct[tx.Sender]); sc >= maxQueuedSender {
+	if sc := mp.queuedByAcct.AccountLen(tx.Sender); sc >= maxQueuedSender {
 		return fmt.Errorf("%w: sender %s has %d/%d queued future-nonce txs", ErrSenderMempoolFull, tx.Sender.Short(), sc, maxQueuedSender)
 	}
 	maxQueued := c.maxQueuedSize()
@@ -943,7 +913,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 // EvictMempoolTx removes a specific transaction ID from pending or queued mempool in O(1).
 func (c *Chain) EvictMempoolTx(txID ncrypto.Hash) bool {
 	mp := c.ensureMempool()
-	e, ok := mp.byID[txID]
+	e, ok := mp.byID.Get(txID)
 	if !ok {
 		return false
 	}
@@ -970,11 +940,11 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 	ttl := c.queuedTxLifetimeBlocks()
 
 	// Collect all affected senders in canonical sorted order.
-	senderSet := make(map[ncrypto.Address]struct{}, len(mp.pendingByAcct)+len(mp.queuedByAcct))
-	for _, s := range ncrypto.SortedAddressKeys(mp.pendingByAcct) {
+	senderSet := make(map[ncrypto.Address]struct{}, mp.pendingByAcct.AccountCount()+mp.queuedByAcct.AccountCount())
+	for _, s := range mp.pendingByAcct.SortedAccounts() {
 		senderSet[s] = struct{}{}
 	}
-	for _, s := range ncrypto.SortedAddressKeys(mp.queuedByAcct) {
+	for _, s := range mp.queuedByAcct.SortedAccounts() {
 		senderSet[s] = struct{}{}
 	}
 	senders := ncrypto.SortedAddressKeys(senderSet)
@@ -996,24 +966,28 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 
 	for _, sender := range senders {
 		bal := c.ledger.BalanceOf(sender)
-		expectedNonce := c.nonces[sender]
+		expectedNonce := c.NextNonce(sender)
 		var runningCost uint64
 
 		// 1. Prune, balance-filter, and demote unexecutables in pending.
-		pendingList := sortedNonceEntries(mp.pendingByAcct[sender])
+		var pendingList []*mempoolEntry
+		mp.pendingByAcct.ForEachAccountEntrySorted(sender, func(_ uint64, e *mempoolEntry) bool {
+			pendingList = append(pendingList, e)
+			return true
+		})
 		for _, e := range pendingList {
 			if _, done := includedIDs[e.id]; done {
-				mp.removePending(e)
+				mp.removePendingWithReason(e, MempoolEventReasonIncluded)
 				continue
 			}
 			if reason := c.mempoolEvictionReason(e.tx, nextH, activeEp, hC, hR, hF); reason != "" {
-				mp.removePending(e)
+				mp.removePendingWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, reason)
 				continue
 			}
 			// Cumulative balance filter (geth list.Filter(costLimit)).
 			if runningCost+e.cost < runningCost || runningCost+e.cost > bal {
-				mp.removePending(e)
+				mp.removePendingWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, fmt.Sprintf("%s: cumulative cost exceeds post-block balance %d", ErrInsufficientFunds.Error(), bal))
 				continue
 			}
@@ -1024,36 +998,41 @@ func (c *Chain) pruneMempoolAfterBlock(includedIDs map[ncrypto.Hash]struct{}, bl
 				continue
 			}
 			// Nonce gap opened in pending -> demote to queued (geth demoteUnexecutables)!
-			mp.removePending(e)
-			if len(mp.queuedByAcct[sender]) < maxQueuedPerSender && mp.queuedCount < maxQueued {
-				mp.addQueued(e, blockHeight)
+			if mp.queuedByAcct.AccountLen(sender) < maxQueuedPerSender && mp.queuedCount < maxQueued {
+				mp.removePendingWithReason(e, MempoolEventReasonMoved)
+				mp.addQueuedWithReason(e, blockHeight, MempoolEventReasonMoved)
 				runningCost += e.cost
 			} else {
+				mp.removePendingWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, "demoted after nonce gap and queued pool full")
 			}
 		}
 
 		// 2. Prune, TTL-expire, and balance-filter queued entries.
-		queuedList := sortedNonceEntries(mp.queuedByAcct[sender])
+		var queuedList []*mempoolEntry
+		mp.queuedByAcct.ForEachAccountEntrySorted(sender, func(_ uint64, e *mempoolEntry) bool {
+			queuedList = append(queuedList, e)
+			return true
+		})
 		for _, e := range queuedList {
 			if _, done := includedIDs[e.id]; done {
-				mp.removeQueued(e)
+				mp.removeQueuedWithReason(e, MempoolEventReasonIncluded)
 				continue
 			}
 			if reason := c.mempoolEvictionReason(e.tx, nextH, activeEp, hC, hR, hF); reason != "" {
-				mp.removeQueued(e)
+				mp.removeQueuedWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, reason)
 				continue
 			}
 			if blockHeight >= e.queuedAt && blockHeight-e.queuedAt >= ttl {
-				mp.removeQueued(e)
+				mp.removeQueuedWithReason(e, MempoolEventReasonEvicted)
 				recordDrop(e, fmt.Sprintf("queued future-nonce tx expired after %d blocks (TTL %d)", blockHeight-e.queuedAt, ttl))
 				continue
 			}
 			// Include already-counted demoted entries without double counting; for pre-existing queued entries check balance.
 			if e.queuedAt != blockHeight {
 				if runningCost+e.cost < runningCost || runningCost+e.cost > bal {
-					mp.removeQueued(e)
+					mp.removeQueuedWithReason(e, MempoolEventReasonEvicted)
 					recordDrop(e, fmt.Sprintf("%s: cumulative queued cost exceeds post-block balance %d", ErrInsufficientFunds.Error(), bal))
 					continue
 				}

@@ -1,11 +1,14 @@
 package ledger
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
+	"github.com/noegesis/noegesis/internal/counted"
 	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
@@ -79,18 +82,25 @@ type Chain struct {
 	freeSlotBanUntilEpoch  map[ncrypto.Address]uint64 // Cooldown ban on zero-bond free slots after fraudulent free-slot claim
 	totalProposerFees      uint64                     // Cumulative Fast Layer fees awarded to block proposers (50% share)
 	ledger                 *protocol.Ledger
-	nonces                 map[ncrypto.Address]uint64
-	blocks                 []*Block
-	txIndex                map[ncrypto.Hash]TxLocation // O(1) txID -> height index maintained incrementally on block commit (nil on dry-run clones)
-	mp                     *mempoolIndex               // Incremental O(1)/O(log S) pending+queued mempool index
-	evPool                 *evidencePool               // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
-	MaxMempoolSize         int                         // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
-	MaxQueuedMempoolSize   int                         // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
-	MaxMempoolPerSender    int                         // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
-	MaxQueuedPerSender     int                         // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
-	MinMempoolFeeNoets     uint64                      // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
-	QueuedTxLifetimeBlocks uint64                      // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
-	LastDroppedTxs         []TxRejection               // Non-consensus operational log of txs dropped/evicted on the last block
+	nonces                 *ncrypto.Trie32[uint64]
+	blocks                 *counted.BlockLog[*Block]
+	txIndex                *counted.HashMap[TxLocation]             // O(1) txID -> height index bounded by txLookupLimit (nil on dry-run clones)
+	txIndexQueue           *counted.FIFOQueue[txIndexHeightSegment] // Encapsulated FIFO height segments for O(1)-amortized txlookuplimit eviction (Round-14 P0 #3)
+	txLookupLimit          uint64                                   // Block height window for txID index (0 = DefaultTxLookupLimit; TxLookupUnlimited = unbounded)
+	touchedByHeight        map[uint64][]ncrypto.Address             // Non-consensus per-block touched accounts (bounded to maxTouchedHistory heights)
+	blockTouchedExtra      []ncrypto.Address                        // Scratch per-block non-ledger touched addresses (nonces/stakes)
+	stateRootBuckets       counted.StateRootBuckets                 // Non-consensus CoW serialized 56B account records partitioned by addr[0]
+	stateRootDirty         [4]uint64                                // Non-consensus 256-bit dirty bucket mask for nonces
+	stateRootCacheReady    bool                                     // Non-consensus flag: stateRootBuckets initialized
+	mp                     *mempoolIndex                            // Incremental O(1)/O(log S) pending+queued mempool index
+	evPool                 *evidencePool                            // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
+	MaxMempoolSize         int                                      // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxQueuedMempoolSize   int                                      // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
+	MaxMempoolPerSender    int                                      // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
+	MaxQueuedPerSender     int                                      // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
+	MinMempoolFeeNoets     uint64                                   // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
+	QueuedTxLifetimeBlocks uint64                                   // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
+	LastDroppedTxs         []TxRejection                            // Non-consensus operational log of txs dropped/evicted on the last block
 	activeEpoch            *protocol.EpochEngine
 	epochHistory           []*protocol.EpochSummary
 	daStore                *storage.CASStore
@@ -145,11 +155,9 @@ func NewChainWithCommittee(
 	baselineCopy := genesisBaseline.Clone()
 
 	led := protocol.NewLedger()
-	// Deterministic sorted genesis seeding
+	// Deterministic sorted genesis seeding (bulk Trie32Builder on empty ledger)
 	addrs := ncrypto.SortedAddressKeys(genesisBalances)
-	for _, a := range addrs {
-		led.CreditGenesis(a, genesisBalances[a])
-	}
+	led.SeedGenesisBalances(addrs, genesisBalances)
 
 	ep1, err := protocol.NewEpochEngine(1, policy, led, baselineCopy)
 	if err != nil {
@@ -178,8 +186,10 @@ func NewChainWithCommittee(
 		slashedEquivocations:  make(map[string]bool),
 		freeSlotBanUntilEpoch: make(map[ncrypto.Address]uint64),
 		ledger:                led,
-		nonces:                make(map[ncrypto.Address]uint64),
-		txIndex:               make(map[ncrypto.Hash]TxLocation),
+		nonces:                nil,
+		blocks:                counted.NewBlockLog[*Block](16),
+		txIndex:               counted.NewTxIndexHashMap[TxLocation](0),
+		touchedByHeight:       make(map[uint64][]ncrypto.Address),
 		mp:                    newMempoolIndex(),
 		evPool:                newEvidencePool(),
 		activeEpoch:           ep1,
@@ -207,118 +217,214 @@ func NewChainWithCommittee(
 	if err != nil {
 		return nil, err
 	}
-	c.blocks = []*Block{{
+	c.blocks.Append(&Block{
 		Header:         genesisHeader,
 		ProposerPubKey: genesisProposer.PublicKeyBytes(),
 		ProposerSig:    sig,
-	}}
+	})
 
 	return c, nil
 }
 
 // Height returns the latest sealed block height.
 func (c *Chain) Height() uint64 {
-	return c.blocks[len(c.blocks)-1].Header.Height
+	tip, ok := c.blocks.Last()
+	if !ok || tip == nil {
+		return 0
+	}
+	return tip.Header.Height
 }
 
 // Tip returns a deep copy of the latest sealed block (Consensus Invariant #5).
 func (c *Chain) Tip() *Block {
-	return c.blocks[len(c.blocks)-1].Clone()
+	tip, ok := c.blocks.Last()
+	if !ok || tip == nil {
+		return nil
+	}
+	return tip.Clone()
 }
 
 // NextNonce returns the expected next nonce for account addr.
 func (c *Chain) NextNonce(addr ncrypto.Address) uint64 {
-	return c.nonces[addr]
+	v, _ := c.nonces.Get(addr)
+	return v
+}
+
+// serializeStateRootBucket serializes all tracked accounts with addr[0] == prefix
+// in exact ascending [32]byte order as 56-byte (addr||bal||locked||nonce) records.
+// Allocates a fresh slice so dry-run clones never alias parent buckets (CoW).
+func (c *Chain) serializeStateRootBucket(prefix byte) []byte {
+	acctIt := c.ledger.IterPrefixByte(prefix)
+	nonceIt := c.nonces.IterPrefixByte(prefix)
+	hasAcct := acctIt != nil && acctIt.Next()
+	hasNonce := nonceIt != nil && nonceIt.Next()
+	if !hasAcct && !hasNonce {
+		return nil
+	}
+	var ak, nk [32]byte
+	if hasAcct {
+		ak = acctIt.Key()
+	}
+	if hasNonce {
+		nk = nonceIt.Key()
+	}
+	var out []byte
+	var rec [56]byte
+	for hasAcct || hasNonce {
+		var addr [32]byte
+		var bal, locked, nonce uint64
+		cmp := 0
+		if hasAcct && hasNonce {
+			cmp = bytes.Compare(ak[:], nk[:])
+		} else if hasAcct {
+			cmp = -1
+		} else {
+			cmp = 1
+		}
+		if cmp <= 0 {
+			addr = ak
+			a := acctIt.Value()
+			bal = a.Balance
+			locked = a.LockedBond
+			hasAcct = acctIt.Next()
+			if hasAcct {
+				ak = acctIt.Key()
+			}
+		}
+		if cmp >= 0 {
+			addr = nk
+			nonce = nonceIt.Value()
+			hasNonce = nonceIt.Next()
+			if hasNonce {
+				nk = nonceIt.Key()
+			}
+		}
+		copy(rec[0:32], addr[:])
+		binary.BigEndian.PutUint64(rec[32:40], bal)
+		binary.BigEndian.PutUint64(rec[40:48], locked)
+		binary.BigEndian.PutUint64(rec[48:56], nonce)
+		out = append(out, rec[:]...)
+	}
+	return out
 }
 
 // ComputeStateRoot deterministically hashes all account balances, locked bonds,
 // nonces, supply counters, and active baseline identity into a 32-byte root.
+// Uses a 256-bucket CoW serialized account cache partitioned by addr[0] so normal
+// blocks only re-serialize the 1-3 dirty buckets touched by the block and stream
+// the remaining contiguous slices directly into hardware-accelerated SHA-256.
 func (c *Chain) ComputeStateRoot() ncrypto.Hash {
-	addrSet := make(map[ncrypto.Address]struct{})
-	for _, a := range c.ledger.SortedAddresses() {
-		addrSet[a] = struct{}{}
-	}
-	for _, a := range ncrypto.SortedAddressKeys(c.nonces) {
-		addrSet[a] = struct{}{}
-	}
-	addrs := ncrypto.SortedAddressKeys(addrSet)
+	h := sha256.New()
+	h.Write([]byte(DomainStateRoot))
+	h.Write([]byte{0})
 
-	buf := make([]byte, 0, 24+96+len(addrs)*56)
-	buf = binary.BigEndian.AppendUint64(buf, c.ledger.TotalGenesis())
-	buf = binary.BigEndian.AppendUint64(buf, c.ledger.TotalMinted())
-	buf = binary.BigEndian.AppendUint64(buf, c.ledger.TotalBurned())
+	var hdr [24 + 96]byte
+	binary.BigEndian.PutUint64(hdr[0:8], c.ledger.TotalGenesis())
+	binary.BigEndian.PutUint64(hdr[8:16], c.ledger.TotalMinted())
+	binary.BigEndian.PutUint64(hdr[16:24], c.ledger.TotalBurned())
 
 	// SPEC-003 §3.8: Commit canonical NichePolicy into StateRoot (and Block #0 GenesisHash).
 	polHash := c.policy.PolicyHash()
-	buf = append(buf, polHash[:]...)
+	copy(hdr[24:56], polHash[:])
 
 	arch := c.activeEpoch.Baseline().ArchHash()
 	wroot := c.activeEpoch.Baseline().WeightRoot()
-	buf = append(buf, arch[:]...)
-	buf = append(buf, wroot[:]...)
+	copy(hdr[56:88], arch[:])
+	copy(hdr[88:120], wroot[:])
+	h.Write(hdr[:])
 
-	for _, a := range addrs {
-		buf = append(buf, a[:]...)
-		buf = binary.BigEndian.AppendUint64(buf, c.ledger.BalanceOf(a))
-		buf = binary.BigEndian.AppendUint64(buf, c.ledger.LockedBondOf(a))
-		buf = binary.BigEndian.AppendUint64(buf, c.nonces[a])
+	if !c.stateRootCacheReady {
+		_ = c.ledger.DrainDirtyBuckets()
+		c.stateRootDirty = [4]uint64{}
+		for b := 0; b < 256; b++ {
+			c.stateRootBuckets.Set(byte(b), c.serializeStateRootBucket(byte(b)))
+		}
+		c.stateRootCacheReady = true
+	} else if c.ledger.HasDirtyBuckets() || (c.stateRootDirty[0]|c.stateRootDirty[1]|c.stateRootDirty[2]|c.stateRootDirty[3]) != 0 {
+		ledDirty := c.ledger.DrainDirtyBuckets()
+		for w := 0; w < 4; w++ {
+			mask := c.stateRootDirty[w] | ledDirty[w]
+			c.stateRootDirty[w] = 0
+			for mask != 0 {
+				bit := 0
+				for (mask & (uint64(1) << bit)) == 0 {
+					bit++
+				}
+				b := w*64 + bit
+				c.stateRootBuckets.Set(byte(b), c.serializeStateRootBucket(byte(b)))
+				mask &^= uint64(1) << bit
+			}
+		}
 	}
+	c.forEachStateRootBucket(func(_ int, data []byte) bool {
+		if len(data) > 0 {
+			h.Write(data)
+		}
+		return true
+	})
+
+	var tail []byte
 	if c.stakedValidators != nil {
 		vh := c.stakedValidators.Hash()
-		buf = append(buf, vh[:]...)
+		tail = append(tail, vh[:]...)
 	}
 	// SPEC-003 §3.8: Commit genesis bootstrap committee into StateRoot (and Block #0 GenesisHash).
 	if c.bootstrapValidators != nil {
 		bvh := c.bootstrapValidators.Hash()
-		buf = append(buf, 0x01)
-		buf = append(buf, bvh[:]...)
+		tail = append(tail, 0x01)
+		tail = append(tail, bvh[:]...)
 	}
 	// P0 #2 & P0 #4 (CometBFT ProposerPriority WRR + H+2 pipeline): Commit BOTH
 	// active V_{H+1} (tag 0x03) and pre-committed V_{H+2} (tag 0x04) into StateRoot.
 	if c.validators != nil {
-		buf = append(buf, 0x03)
-		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.validators.Validators)))
+		tail = append(tail, 0x03)
+		tail = binary.BigEndian.AppendUint32(tail, uint32(len(c.validators.Validators)))
 		for _, v := range c.validators.Validators {
-			buf = append(buf, v.Address[:]...)
-			buf = binary.BigEndian.AppendUint64(buf, v.VotingPower)
-			buf = binary.BigEndian.AppendUint64(buf, uint64(v.ProposerPriority))
+			tail = append(tail, v.Address[:]...)
+			tail = binary.BigEndian.AppendUint64(tail, v.VotingPower)
+			tail = binary.BigEndian.AppendUint64(tail, uint64(v.ProposerPriority))
 		}
 	}
 	if c.nextValidators != nil {
-		buf = append(buf, 0x04)
-		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.nextValidators.Validators)))
+		tail = append(tail, 0x04)
+		tail = binary.BigEndian.AppendUint32(tail, uint32(len(c.nextValidators.Validators)))
 		for _, v := range c.nextValidators.Validators {
-			buf = append(buf, v.Address[:]...)
-			buf = binary.BigEndian.AppendUint64(buf, v.VotingPower)
-			buf = binary.BigEndian.AppendUint64(buf, uint64(v.ProposerPriority))
+			tail = append(tail, v.Address[:]...)
+			tail = binary.BigEndian.AppendUint64(tail, v.VotingPower)
+			tail = binary.BigEndian.AppendUint64(tail, uint64(v.ProposerPriority))
 		}
 	}
 	// Commit Phase A8 UnbondingQueue and SlashedEquivocations deterministically (Invariants #4 & #6).
 	if len(c.unbondingQueue) > 0 {
-		buf = binary.BigEndian.AppendUint32(buf, uint32(len(c.unbondingQueue)))
+		tail = binary.BigEndian.AppendUint32(tail, uint32(len(c.unbondingQueue)))
 		for _, u := range c.unbondingQueue {
-			buf = append(buf, u.Validator[:]...)
-			buf = binary.BigEndian.AppendUint64(buf, u.Amount)
-			buf = binary.BigEndian.AppendUint64(buf, u.UnlockHeight)
+			tail = append(tail, u.Validator[:]...)
+			tail = binary.BigEndian.AppendUint64(tail, u.Amount)
+			tail = binary.BigEndian.AppendUint64(tail, u.UnlockHeight)
 		}
 	}
 	if len(c.slashedEquivocations) > 0 {
 		keys := ncrypto.SortedKeys(c.slashedEquivocations)
-		buf = binary.BigEndian.AppendUint32(buf, uint32(len(keys)))
+		tail = binary.BigEndian.AppendUint32(tail, uint32(len(keys)))
 		for _, k := range keys {
-			buf = append(buf, k...)
+			tail = append(tail, k...)
 		}
 	}
 	if len(c.freeSlotBanUntilEpoch) > 0 {
 		banAddrs := ncrypto.SortedAddressKeys(c.freeSlotBanUntilEpoch)
-		buf = append(buf, 0x02)
-		buf = binary.BigEndian.AppendUint32(buf, uint32(len(banAddrs)))
+		tail = append(tail, 0x02)
+		tail = binary.BigEndian.AppendUint32(tail, uint32(len(banAddrs)))
 		for _, a := range banAddrs {
-			buf = append(buf, a[:]...)
-			buf = binary.BigEndian.AppendUint64(buf, c.freeSlotBanUntilEpoch[a])
+			tail = append(tail, a[:]...)
+			tail = binary.BigEndian.AppendUint64(tail, c.freeSlotBanUntilEpoch[a])
 		}
 	}
-	return ncrypto.DomainHash(DomainStateRoot, buf)
+	if len(tail) > 0 {
+		h.Write(tail)
+	}
+	var out ncrypto.Hash
+	h.Sum(out[:0])
+	return out
 }
 
 // advanceValidatorsForNextHeight snapshots the governing committee for
@@ -532,7 +638,7 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	if err := VerifyTx(tx); err != nil {
 		return err
 	}
-	expectedNonce := c.nonces[tx.Sender]
+	expectedNonce := c.NextNonce(tx.Sender)
 	if tx.Nonce < expectedNonce {
 		return fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, expectedNonce)
 	}
@@ -632,32 +738,32 @@ func (c *Chain) validatePhaseDuration(height uint64, blockTs int64, epoch uint64
 	hStart, hCommit, hExam, hReveal, hFinal := c.schedule.Bounds(epoch)
 	switch height {
 	case hCommit:
-		if c.schedule.MinCommitDurationSec > 0 && hCommit > hStart && int(hStart) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hStart].Header.TimestampUnix
+		if c.schedule.MinCommitDurationSec > 0 && hCommit > hStart && int(hStart) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hStart)).Header.TimestampUnix
 			if elapsed < c.schedule.MinCommitDurationSec {
 				return fmt.Errorf("%w: commit phase elapsed %ds < min %ds (H_start=%d -> H_commit=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinCommitDurationSec, hStart, hCommit)
 			}
 		}
 	case hExam:
-		if c.schedule.MinExamDurationSec > 0 && int(hCommit) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hCommit].Header.TimestampUnix
+		if c.schedule.MinExamDurationSec > 0 && int(hCommit) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hCommit)).Header.TimestampUnix
 			if elapsed < c.schedule.MinExamDurationSec {
 				return fmt.Errorf("%w: future-reality phase elapsed %ds < min %ds (H_commit=%d -> H_exam=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinExamDurationSec, hCommit, hExam)
 			}
 		}
 	case hReveal:
-		if c.schedule.MinRevealDurationSec > 0 && int(hExam) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hExam].Header.TimestampUnix
+		if c.schedule.MinRevealDurationSec > 0 && int(hExam) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hExam)).Header.TimestampUnix
 			if elapsed < c.schedule.MinRevealDurationSec {
 				return fmt.Errorf("%w: reveal phase elapsed %ds < min %ds (H_exam=%d -> H_reveal=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinRevealDurationSec, hExam, hReveal)
 			}
 		}
 	case hFinal:
-		if c.schedule.MinChallengeDurationSec > 0 && int(hReveal) < len(c.blocks) {
-			elapsed := blockTs - c.blocks[hReveal].Header.TimestampUnix
+		if c.schedule.MinChallengeDurationSec > 0 && int(hReveal) < c.blocks.Len() {
+			elapsed := blockTs - c.blocks.At(int(hReveal)).Header.TimestampUnix
 			if elapsed < c.schedule.MinChallengeDurationSec {
 				return fmt.Errorf("%w: challenge phase elapsed %ds < min %ds (H_reveal=%d -> H_final=%d)",
 					ErrPhaseDurationTooShort, elapsed, c.schedule.MinChallengeDurationSec, hReveal, hFinal)
@@ -693,9 +799,11 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	if proposer == nil {
 		return nil, ErrInvalidBlock
 	}
-	if c.validators == nil && len(c.blocks) > 0 && proposer.Address != c.blocks[0].Header.Proposer {
-		return nil, fmt.Errorf("%w: non-BFT block proposer %s != authorized genesis proposer %s",
-			ErrUnexpectedProposer, proposer.Address.Short(), c.blocks[0].Header.Proposer.Short())
+	if c.validators == nil {
+		if gen, ok := c.blocks.Genesis(); ok && proposer.Address != gen.Header.Proposer {
+			return nil, fmt.Errorf("%w: non-BFT block proposer %s != authorized genesis proposer %s",
+				ErrUnexpectedProposer, proposer.Address.Short(), gen.Header.Proposer.Short())
+		}
 	}
 	if err := ValidateBlockTimestamp(c.Tip().Header.TimestampUnix, timestampUnix); err != nil {
 		return nil, fmt.Errorf("%w: parent=%d proposed=%d", err, c.Tip().Header.TimestampUnix, timestampUnix)
@@ -705,6 +813,8 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	if err := c.validatePhaseDuration(nextHeight, timestampUnix, epoch); err != nil {
 		return nil, err
 	}
+	c.ledger.ResetTouched()
+	c.blockTouchedExtra = c.blockTouchedExtra[:0]
 	_, hCommit, hExam, hReveal, hFinal := c.schedule.Bounds(epoch)
 
 	examPayload = examPayload.Clone()
@@ -746,11 +856,14 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		if blockTxBytes+txBytes > MaxBlockTxBytes {
 			continue
 		}
-		expectedNonce := c.nonces[tx.Sender]
+		expectedNonce := c.NextNonce(tx.Sender)
 		if tx.Nonce > expectedNonce {
 			continue
 		}
-		if err := c.applyTx(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
+		// Mempool entries already passed VerifyTx on admission and were cloned
+		// into immutable mempoolEntry copies; applyTxValidated skips duplicate
+		// ML-DSA-65 verification while ApplyBlock always verifies unconditionally.
+		if err := c.applyTxValidated(tx, proposer.Address, nextHeight, hCommit, hExam, hReveal, hFinal); err != nil {
 			c.LastDroppedTxs = append(c.LastDroppedTxs, TxRejection{
 				TxID:   tx.ID(),
 				Type:   tx.Type,
@@ -869,7 +982,8 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 		ProposerSig:    sig,
 	}
 
-	c.blocks = append(c.blocks, blk)
+	c.blocks.Append(blk)
+	c.recordTouchedForHeight(nextHeight)
 
 	return blk, nil
 }
@@ -991,7 +1105,7 @@ func (c *Chain) PrepareBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		return nil, nil, err
 	}
 
-	genesisHash := c.blocks[0].Hash()
+	genesisHash := c.GenesisHash()
 	votes := make([]CommitVote, 0, len(signers))
 	for _, s := range signers {
 		vote, err := SignCommitVote(s, genesisHash, blk.Header)
@@ -1043,15 +1157,28 @@ func (c *Chain) commitFromClone(dry *Chain) {
 	c.slashedEquivocations = dry.slashedEquivocations
 	c.freeSlotBanUntilEpoch = dry.freeSlotBanUntilEpoch
 	c.totalProposerFees = dry.totalProposerFees
-	oldBlockCount := len(c.blocks)
+	oldBlockCount := c.blocks.Len()
 	c.ledger = dry.ledger
 	c.nonces = dry.nonces
-	c.blocks = dry.blocks
-	if c.txIndex == nil {
-		c.txIndex = make(map[ncrypto.Hash]TxLocation)
+	c.stateRootBuckets.CopyFrom(&dry.stateRootBuckets)
+	c.stateRootDirty = dry.stateRootDirty
+	c.stateRootCacheReady = dry.stateRootCacheReady
+	if !c.blocks.CommitFromOverlay(dry.blocks) {
+		c.blocks = dry.blocks
 	}
-	for i := oldBlockCount; i < len(c.blocks); i++ {
-		c.indexBlockTxs(c.blocks[i])
+	if c.txIndex == nil {
+		c.txIndex = counted.NewTxIndexHashMap[TxLocation](0)
+	}
+	c.forEachBlock(oldBlockCount, func(_ int, blk *Block) bool {
+		c.indexBlockTxs(blk)
+		h := blk.Header.Height
+		if addrs, ok := dry.touchedByHeight[h]; ok {
+			c.storeTouchedHeight(h, addrs)
+		}
+		return true
+	})
+	if c.mp != nil && c.mp.trackEvents && len(c.mp.events) > 0 && dry.mp != nil {
+		dry.mp.events = append(c.mp.events, dry.mp.events...)
 	}
 	c.mp = dry.mp
 	c.evPool = dry.evPool
@@ -1065,10 +1192,6 @@ func (c *Chain) commitFromClone(dry *Chain) {
 // without mutating live chain state prior to reaching 2/3+ quorum finality.
 func (c *Chain) CloneForProposal() *Chain {
 	clonedLed := c.ledger.Clone()
-	clonedNonces := make(map[ncrypto.Address]uint64, len(c.nonces))
-	for _, k := range ncrypto.SortedAddressKeys(c.nonces) {
-		clonedNonces[k] = c.nonces[k]
-	}
 	clonedStakes := make(map[ncrypto.Address]uint64, len(c.validatorStakes))
 	for _, k := range ncrypto.SortedAddressKeys(c.validatorStakes) {
 		clonedStakes[k] = c.validatorStakes[k]
@@ -1098,6 +1221,8 @@ func (c *Chain) CloneForProposal() *Chain {
 	if clonedEpoch != nil && dryStore != nil {
 		clonedEpoch.AttachOverlayStore(dryStore)
 	}
+	var clonedBuckets counted.StateRootBuckets
+	clonedBuckets.CopyFrom(&c.stateRootBuckets)
 	return &Chain{
 		schedule:               c.schedule,
 		policy:                 c.policy,
@@ -1114,8 +1239,12 @@ func (c *Chain) CloneForProposal() *Chain {
 		freeSlotBanUntilEpoch:  clonedFreeSlotBans,
 		totalProposerFees:      c.totalProposerFees,
 		ledger:                 clonedLed,
-		nonces:                 clonedNonces,
-		blocks:                 append([]*Block(nil), c.blocks...),
+		nonces:                 c.nonces,
+		stateRootBuckets:       clonedBuckets,
+		stateRootDirty:         c.stateRootDirty,
+		stateRootCacheReady:    c.stateRootCacheReady,
+		blocks:                 c.blocks.Clone(),
+		touchedByHeight:        make(map[uint64][]ncrypto.Address),
 		mp:                     c.mp.clone(),
 		evPool:                 c.evPool.clone(),
 		MaxMempoolSize:         c.MaxMempoolSize,
@@ -1285,16 +1414,17 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 			return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, expectedHeight, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
 		}
 		if requireQC {
-			if err := VerifyQuorumCertificate(c.validators, c.blocks[0].Hash(), blk.Header, blk.QC); err != nil {
+			if err := VerifyQuorumCertificate(c.validators, c.GenesisHash(), blk.Header, blk.QC); err != nil {
 				return err
 			}
 		}
 	} else {
 		// Non-BFT single-proposer mode (devnet / pre-stake bootstrap): ONLY the
 		// authorized genesis proposer may sign blocks. Reject arbitrary keys.
-		if len(c.blocks) == 0 || blk.Header.Proposer != c.blocks[0].Header.Proposer {
+		gen, ok := c.blocks.Genesis()
+		if !ok || blk.Header.Proposer != gen.Header.Proposer {
 			return fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
-				ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), c.blocks[0].Header.Proposer.Short())
+				ErrUnexpectedProposer, expectedHeight, blk.Header.Proposer.Short(), gen.Header.Proposer.Short())
 		}
 	}
 
@@ -1302,6 +1432,8 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	if blk.Header.Epoch != epoch {
 		return fmt.Errorf("%w: header epoch %d != active epoch %d", ErrInvalidBlock, blk.Header.Epoch, epoch)
 	}
+	c.ledger.ResetTouched()
+	c.blockTouchedExtra = c.blockTouchedExtra[:0]
 	_, hCommit, hExam, hReveal, hFinal := c.schedule.Bounds(epoch)
 
 	// Phase A2 zero-I/O ExamPayload & ExamRoot enforcement:
@@ -1428,7 +1560,8 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 		return fmt.Errorf("%w: local baseline weight root %s != header %s", ErrStateRootMismatch, c.activeEpoch.Baseline().WeightRoot().Short(), blk.Header.BaselineWeightRoot.Short())
 	}
 
-	c.blocks = append(c.blocks, blk)
+	c.blocks.Append(blk)
+	c.recordTouchedForHeight(expectedHeight)
 	if c.txIndex != nil {
 		c.indexBlockTxs(blk)
 	}
@@ -1446,8 +1579,8 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 }
 
 func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, hReveal, hFinal uint64) string {
-	if tx.Nonce < c.nonces[tx.Sender] {
-		return fmt.Sprintf("%s: tx nonce %d < account next nonce %d", ErrInvalidNonce.Error(), tx.Nonce, c.nonces[tx.Sender])
+	if nextN := c.NextNonce(tx.Sender); tx.Nonce < nextN {
+		return fmt.Sprintf("%s: tx nonce %d < account next nonce %d", ErrInvalidNonce.Error(), tx.Nonce, nextN)
 	}
 	switch tx.Type {
 	case TxCommit, TxBootstrapCommit:
@@ -1493,7 +1626,11 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 	if err := VerifyTx(tx); err != nil {
 		return err
 	}
-	if tx.Nonce != c.nonces[tx.Sender] {
+	return c.applyTxValidated(tx, proposerAddr, height, hCommit, hExam, hReveal, hFinal)
+}
+
+func (c *Chain) applyTxValidated(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, hExam, hReveal, hFinal uint64) error {
+	if tx.Nonce != c.NextNonce(tx.Sender) {
 		return ErrInvalidNonce
 	}
 	if c.ledger.BalanceOf(tx.Sender) < tx.Fee {
@@ -1580,6 +1717,7 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		}
 		c.validatorStakes[tx.Sender] = newStake
 		c.validatorPubKeys[tx.Sender] = append([]byte(nil), tx.SenderPubKey...)
+		c.blockTouchedExtra = append(c.blockTouchedExtra, tx.Sender)
 		if err := c.rebuildStakedValidators(); err != nil {
 			return err
 		}
@@ -1612,6 +1750,7 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		} else {
 			c.validatorStakes[tx.Sender] = rem
 		}
+		c.blockTouchedExtra = append(c.blockTouchedExtra, tx.Sender)
 		if err := c.rebuildStakedValidators(); err != nil {
 			return err
 		}
@@ -1620,7 +1759,9 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 		return ErrInvalidTxPayload
 	}
 
-	c.nonces[tx.Sender]++
+	c.nonces = c.nonces.Set(tx.Sender, c.NextNonce(tx.Sender)+1)
+	c.stateRootDirty[tx.Sender[0]>>6] |= 1 << (tx.Sender[0] & 63)
+	c.blockTouchedExtra = append(c.blockTouchedExtra, tx.Sender)
 	return nil
 }
 
@@ -1629,43 +1770,56 @@ func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, h
 // conservation without re-executing VM state transitions. Suitable for fast
 // status polling; use VerifyChain for full Genesis-to-Tip state replay.
 func (c *Chain) VerifyHeaders() error {
-	if len(c.blocks) == 0 {
+	gen, ok := c.blocks.Genesis()
+	if !ok || gen == nil {
 		return ErrChainLinkBroken
 	}
-	genesisProposer := c.blocks[0].Header.Proposer
-	for i, blk := range c.blocks {
+	genesisHash := gen.Hash()
+	genesisProposer := gen.Header.Proposer
+	var verifyErr error
+	var prevBlk *Block
+	c.forEachBlock(0, func(i int, blk *Block) bool {
 		if blk.Header.Height != uint64(i) {
-			return fmt.Errorf("%w: index %d has height %d", ErrChainLinkBroken, i, blk.Header.Height)
+			verifyErr = fmt.Errorf("%w: index %d has height %d", ErrChainLinkBroken, i, blk.Header.Height)
+			return false
 		}
 		if i > 0 {
-			if blk.Header.PrevHash != c.blocks[i-1].Hash() {
-				return fmt.Errorf("%w: height %d prev hash mismatch", ErrChainLinkBroken, i)
+			if blk.Header.PrevHash != prevBlk.Hash() {
+				verifyErr = fmt.Errorf("%w: height %d prev hash mismatch", ErrChainLinkBroken, i)
+				return false
 			}
-			if err := ValidateBlockTimestamp(c.blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
-				return fmt.Errorf("%w: height %d parent=%d got=%d", err, i, c.blocks[i-1].Header.TimestampUnix, blk.Header.TimestampUnix)
+			if err := ValidateBlockTimestamp(prevBlk.Header.TimestampUnix, blk.Header.TimestampUnix); err != nil {
+				verifyErr = fmt.Errorf("%w: height %d parent=%d got=%d", err, i, prevBlk.Header.TimestampUnix, blk.Header.TimestampUnix)
+				return false
 			}
 		}
 		if ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
-			return fmt.Errorf("%w: height %d proposer address mismatch", ErrInvalidBlock, i)
+			verifyErr = fmt.Errorf("%w: height %d proposer address mismatch", ErrInvalidBlock, i)
+			return false
 		}
 		if err := ncrypto.Verify(blk.ProposerPubKey, ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
-			return fmt.Errorf("%w: height %d signature: %v", ErrInvalidBlock, i, err)
+			verifyErr = fmt.Errorf("%w: height %d signature: %v", ErrInvalidBlock, i, err)
+			return false
 		}
 		if ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
-			return fmt.Errorf("%w: height %d tx root mismatch", ErrInvalidBlock, i)
+			verifyErr = fmt.Errorf("%w: height %d tx root mismatch", ErrInvalidBlock, i)
+			return false
 		}
 		if i > 0 {
 			vs, hasSnap := c.validatorSetAtHeight[blk.Header.Height]
 			if hasSnap && vs != nil {
-				expectedProp, err := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, c.blocks[i-1].Hash())
+				expectedProp, err := vs.ProposerForRound(blk.Header.Height, blk.Header.Round, prevBlk.Hash())
 				if err != nil {
-					return fmt.Errorf("height %d: %w", i, err)
+					verifyErr = fmt.Errorf("height %d: %w", i, err)
+					return false
 				}
 				if blk.Header.Proposer != expectedProp.Address {
-					return fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+					verifyErr = fmt.Errorf("%w: height %d round %d got %s, scheduled %s", ErrUnexpectedProposer, i, blk.Header.Round, blk.Header.Proposer.Short(), expectedProp.Address.Short())
+					return false
 				}
-				if err := VerifyQuorumCertificate(vs, c.blocks[0].Hash(), blk.Header, blk.QC); err != nil {
-					return fmt.Errorf("height %d QC: %w", i, err)
+				if err := VerifyQuorumCertificate(vs, genesisHash, blk.Header, blk.QC); err != nil {
+					verifyErr = fmt.Errorf("height %d QC: %w", i, err)
+					return false
 				}
 			} else if c.validators != nil {
 				// Height older than the evidence slashing window has been pruned from
@@ -1675,31 +1829,43 @@ func (c *Chain) VerifyHeaders() error {
 				tipH := c.Height()
 				epDur := c.schedule.EpochDuration()
 				if epDur == 0 || blk.Header.Height+epDur > tipH {
-					return fmt.Errorf("%w: height %d missing validator-set snapshot inside slashing window (tip=%d)", ErrInvalidBlock, i, tipH)
+					verifyErr = fmt.Errorf("%w: height %d missing validator-set snapshot inside slashing window (tip=%d)", ErrInvalidBlock, i, tipH)
+					return false
 				}
 				if blk.Header.ValidatorsHash.IsZero() {
-					return fmt.Errorf("%w: height %d zero ValidatorsHash in BFT mode", ErrInvalidBlock, i)
+					verifyErr = fmt.Errorf("%w: height %d zero ValidatorsHash in BFT mode", ErrInvalidBlock, i)
+					return false
 				}
 				if i == 1 {
 					if c.bootstrapValidators != nil && blk.Header.ValidatorsHash != c.bootstrapValidators.Hash() {
-						return fmt.Errorf("%w: height 1 ValidatorsHash mismatch against genesis committee", ErrInvalidBlock)
+						verifyErr = fmt.Errorf("%w: height 1 ValidatorsHash mismatch against genesis committee", ErrInvalidBlock)
+						return false
 					}
-				} else if blk.Header.ValidatorsHash != c.blocks[i-1].Header.NextValidatorsHash {
-					return fmt.Errorf("%w: height %d ValidatorsHash mismatch against parent NextValidatorsHash", ErrInvalidBlock, i)
+				} else if blk.Header.ValidatorsHash != prevBlk.Header.NextValidatorsHash {
+					verifyErr = fmt.Errorf("%w: height %d ValidatorsHash mismatch against parent NextValidatorsHash", ErrInvalidBlock, i)
+					return false
 				}
 				if blk.QC == nil || blk.QC.Height != blk.Header.Height || blk.QC.BlockHash != blk.Hash() {
-					return fmt.Errorf("%w: height %d missing or mismatched QC", ErrInvalidBlock, i)
+					verifyErr = fmt.Errorf("%w: height %d missing or mismatched QC", ErrInvalidBlock, i)
+					return false
 				}
 			} else if blk.Header.Proposer != genesisProposer {
-				return fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
+				verifyErr = fmt.Errorf("%w: height %d non-BFT proposer %s != authorized genesis proposer %s",
 					ErrUnexpectedProposer, i, blk.Header.Proposer.Short(), genesisProposer.Short())
+				return false
 			}
 		}
 		for _, tx := range blk.Txs {
 			if err := VerifyTx(tx); err != nil {
-				return fmt.Errorf("%w: height %d tx %s: %v", ErrInvalidBlock, i, tx.ID().Short(), err)
+				verifyErr = fmt.Errorf("%w: height %d tx %s: %v", ErrInvalidBlock, i, tx.ID().Short(), err)
+				return false
 			}
 		}
+		prevBlk = blk
+		return true
+	})
+	if verifyErr != nil {
+		return verifyErr
 	}
 	return c.ledger.CheckConservation()
 }
@@ -1712,7 +1878,7 @@ func (c *Chain) VerifyChain() error {
 	if err := c.VerifyHeaders(); err != nil {
 		return err
 	}
-	if len(c.blocks) <= 1 {
+	if c.blocks.Len() <= 1 {
 		return nil
 	}
 	if c.genesisBaseline == nil {
@@ -1732,6 +1898,10 @@ func (c *Chain) VerifyChain() error {
 	if c.bootstrapValidators != nil {
 		replayNextVS = c.bootstrapValidators.CopyIncrementProposerPriority(1)
 	}
+	replayBlocks := counted.NewBlockLog[*Block](c.blocks.Len())
+	if gen, ok := c.blocks.Genesis(); ok {
+		replayBlocks.Append(gen)
+	}
 	replay := &Chain{
 		schedule:              c.schedule,
 		policy:                c.policy,
@@ -1745,21 +1915,36 @@ func (c *Chain) VerifyChain() error {
 		slashedEquivocations:  make(map[string]bool),
 		freeSlotBanUntilEpoch: make(map[ncrypto.Address]uint64),
 		ledger:                led,
-		nonces:                make(map[ncrypto.Address]uint64),
-		blocks:                []*Block{c.blocks[0]},
+		nonces:                nil,
+		blocks:                replayBlocks,
+		touchedByHeight:       make(map[uint64][]ncrypto.Address),
 		mp:                    newMempoolIndex(),
 		activeEpoch:           ep1,
 		genesisBalances:       c.genesisBalances,
 		genesisBaseline:       c.genesisBaseline,
 	}
-	for i := 1; i < len(c.blocks); i++ {
-		if err := replay.ApplyBlock(c.blocks[i]); err != nil {
-			return fmt.Errorf("replay height %d: %w", i, err)
+	var replayErr error
+	c.forEachBlock(1, func(i int, blk *Block) bool {
+		if err := replay.ApplyBlock(blk); err != nil {
+			replayErr = fmt.Errorf("replay height %d: %w", i, err)
+			return false
 		}
+		return true
+	})
+	if replayErr != nil {
+		return replayErr
 	}
 	if replay.ComputeStateRoot() != c.ComputeStateRoot() {
 		return fmt.Errorf("%w: full replay state root %s != live chain %s",
 			ErrStateRootMismatch, replay.ComputeStateRoot().Short(), c.ComputeStateRoot().Short())
+	}
+	// Round-9 P0 #2: Independent full-sum conservation audit across every account
+	// in both live and replayed ledgers (cross-checks O(1) incremental counters).
+	if err := c.ledger.CheckConservationFull(); err != nil {
+		return fmt.Errorf("live chain full conservation check: %w", err)
+	}
+	if err := replay.ledger.CheckConservationFull(); err != nil {
+		return fmt.Errorf("replayed chain full conservation check: %w", err)
 	}
 	return nil
 }

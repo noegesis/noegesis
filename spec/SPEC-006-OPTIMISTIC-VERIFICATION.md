@@ -300,7 +300,7 @@ WeightRootV2       = ComputeMerkleRoot([TensorLeaf(0), ..., TensorLeaf(numTensor
 format             ∈ {0x01 DENSE_Q16, 0x02 Q8_B32, 0x03 Q4_B32}
 ```
 
-- **Storage-word `cols` semantics**: For `DENSE_Q16 (0x01)`, `cols` is the number of `Q16.16` `int32` elements per row. For block-quantized tensors `Q8_B32 (0x02)` and `Q4_B32 (0x03)`, `cols` is the **packed storage word (`int32`) count per row** (i.e., `9 * (logical_cols / 32)` for `Q8_B32` and `5 * (logical_cols / 32)` for `Q4_B32`). Across all three formats, `len(Values) == rows * cols` and `RowBytes = 4 * cols`.
+- **Storage-word `cols` semantics & Wire `v11` Admission-Time Alignment**: For `DENSE_Q16 (0x01)`, `cols` is the number of `Q16.16` `int32` elements per row. For block-quantized tensors `Q8_B32 (0x02)` and `Q4_B32 (0x03)`, `cols` is the **packed storage word (`int32`) count per row** (i.e., `9 * (logical_cols / 32)` for `Q8_B32` and `5 * (logical_cols / 32)` for `Q4_B32`). Across all three formats, `len(Values) == rows * cols` and `RowBytes = 4 * cols`. Starting with Wire `v11`, block-quantized storage alignment (`cols % 9 == 0` for `Q8_B32`, `cols % 5 == 0` for `Q4_B32`) MUST be enforced **uniformly at admission** (`Brain.Validate`, `miner.DecodeBrain`, `WeightRootV2`, and `TxReveal` validation) so misaligned tensors are rejected before reveal admission and NEVER admitted only to be slashed later during canary/DAS screening.
 - The header lives only in `TensorLeaf`. The chunk stream is pure payload, so row `r`
   occupies exactly `[r*RowBytes, (r+1)*RowBytes)`.
 - A row opening is the chunks covering that byte range, plus their index-bound Merkle paths (`crypto.VerifyMerkleProofAt`). That is `ceil(RowBytes/4096) + 1` chunks at most.
@@ -317,7 +317,7 @@ All `.noe` brain binaries MUST conform to the canonical v2 byte layout (legacy v
 Magic       : 8 bytes   = ASCII "NOEBRAIN"
 Version     : be32      = 2 (version 1 rejected; any version != 2 rejected)
 NameLen     : be32      (<= 1024)
-Name        : [NameLen]byte (valid UTF-8; invalid UTF-8 byte sequences MUST be rejected)
+Name        : [NameLen]byte (valid UTF-8; invalid UTF-8 byte sequences AND leading UTF-8 BOM 0xEF 0xBB 0xBF MUST be rejected in Wire v11)
 ProgLen     : be32      (1 <= ProgLen <= MaxProgramBytes = 4 MiB)
 Program     : [ProgLen]byte (canonical SPEC-001 §3 bytecode; zero trailing bytes permitted)
 NumTensors  : be32      (1 <= NumTensors <= MaxBrainTensors = 65536; 0 rejected)
@@ -330,7 +330,15 @@ For i = 0 .. NumTensors - 1:
 EOF         : EXACT END OF STREAM — trailing bytes MUST be rejected by all decoders
 ```
 
-Cross-language Go, Python, and JavaScript decoders MUST enforce identical rejection on: (a) bad magic or `version != 2`, (b) `NameLen > 1024` or invalid UTF-8 `Name`, (c) `ProgLen == 0 || ProgLen > MaxProgramBytes` or truncated/trailing bytes inside `Program`, (d) `NumTensors == 0 || NumTensors > MaxBrainTensors`, (e) invalid `Format`, (f) `ValLen == 0 || ValLen != Rows * Cols` (without `uint32` overflow), and (g) trailing bytes after the last tensor. Normative golden vectors (including per-chunk leaf hashes and canonical `.noe` v2 bytes SHA-256) live in [`evalvm/testdata/weight_root_v2_golden_vectors.json`](../evalvm/testdata/weight_root_v2_golden_vectors.json).
+Cross-language Go, Python, and JavaScript decoders MUST enforce identical rejection on: (a) bad magic or `version != 2`, (b) `NameLen > 1024`, invalid UTF-8 `Name`, or (Wire `v11` cutover) leading UTF-8 BOM (`0xEF 0xBB 0xBF`) in `Name`, (c) `ProgLen == 0 || ProgLen > MaxProgramBytes` or truncated/trailing bytes inside `Program`, (d) `NumTensors == 0 || NumTensors > MaxBrainTensors`, (e) invalid `Format`, (f) `ValLen == 0 || ValLen != Rows * Cols` (without `uint32` overflow), and (g) trailing bytes after the last tensor. Normative golden vectors (including per-chunk leaf hashes and canonical `.noe` v2 bytes SHA-256) live in [`evalvm/testdata/weight_root_v2_golden_vectors.json`](../evalvm/testdata/weight_root_v2_golden_vectors.json).
+
+- **Wire `v11` Non-Replay Cutover**: Chain history from Wire `v <= 10` is **NOT replayed** across the Wire `v11` cutover (`v11` starts from a fresh genesis per `SPEC-003 §3.8`), so tightening `.noe` v2 `Name` decoding to reject leading UTF-8 BOM (`0xEF 0xBB 0xBF`) cannot break replay of historical blocks.
+- **Normative Cross-Language BOM-Rejection Golden Vectors** (minimal valid `OpAddBias` brain with `VocabSize = 4`, `RegisterDims = [4]`, 1 `DENSE_Q16` tensor `1×4` all zeros):
+  - **Accepted (`Name = "foo"`, 96 B, `SHA-256 = 7565d2e51bc7bdfb6d1a7059ffa4925322b15d92b953309e09b6b3b07c938741`)**:
+    `4e4f45425241494e0000000200000003666f6f0000002800000004000000010000000400000000000000000001030000000000000000000000000000000000000000010000000100000004010000000400000000000000000000000000000000`
+  - **Rejected in Wire `v11` (`Name = "\xEF\xBB\xBFfoo"`, 99 B, `SHA-256 = dfb096c1107b2bb523e3b150a1d396ff17164d60c67752e39b179bd7d6eecbba`)**:
+    `4e4f45425241494e0000000200000006efbbbf666f6f0000002800000004000000010000000400000000000000000001030000000000000000000000000000000000000000010000000100000004010000000400000000000000000000000000000000`
+    Go (`miner.DecodeBrain`), Python (`sdk/python/noegesis_miner.py`), and JavaScript (`site/vm.js`) MUST ALL accept the 96 B vector and reject the 99 B vector.
 
 `WeightRootV2` changes every commitment hash, and it also changes the SPEC-005 Epoch 0
 baseline hashing. **It must land before any public genesis.**

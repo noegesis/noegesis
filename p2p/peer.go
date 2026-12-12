@@ -676,6 +676,7 @@ type PeerNode struct {
 	OnBlockCommittedLocked func(*ledger.Block) error                                                                           // Optional hook invoked under chainMu immediately AFTER CommitPreparedBlock (indexes/lineage/snapshot)
 	OnBlockApplied         func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
 	OnTxDropped            func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
+	OnMempoolChanged       func()                                                                                              // Optional hook invoked when P2P gossip/eviction mutates Chain's mempool
 	OnExamBundle           func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
 	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
 	OnUpgradeSignal        func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
@@ -802,8 +803,16 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		if cnt > DefaultMaxSeenBlocks {
 			from = uint64(cnt - DefaultMaxSeenBlocks)
 		}
-		for _, b := range chain.BlockRange(from, uint64(cnt-1), DefaultMaxSeenBlocks) {
-			seen.Add(b.Hash())
+		end := uint64(cnt - 1)
+		for cur := from; cur <= end; {
+			batch := chain.BlockRange(cur, end)
+			if len(batch) == 0 {
+				break
+			}
+			for _, b := range batch {
+				seen.Add(b.Hash())
+			}
+			cur = batch[len(batch)-1].Header.Height + 1
 		}
 	}
 	var fetchKey [32]byte
@@ -2183,7 +2192,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				if maxEnd := startH + MaxBlocksPerResponse; endH > maxEnd {
 					endH = maxEnd
 				}
-				missedBlocks = p.Chain.BlockRange(startH+1, endH, MaxBlocksPerResponse)
+				missedBlocks = p.Chain.BlockRange(startH+1, endH)
 			}
 			p.chainMu.RUnlock()
 			for _, blk := range missedBlocks {
@@ -2227,7 +2236,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
 				endH = maxEnd
 			}
-			toSend := p.Chain.BlockRange(req.FromHeight, endH, MaxBlocksPerResponse)
+			toSend := p.Chain.BlockRange(req.FromHeight, endH)
 			p.chainMu.RUnlock()
 
 			epochSet := make(map[uint64]struct{})
@@ -2750,6 +2759,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.seenTxMu.Lock()
 			newlySeen := p.seenTx.Add(txID)
 			p.seenTxMu.Unlock()
+			if cb := p.OnMempoolChanged; cb != nil {
+				cb()
+			}
 			if newlySeen {
 				p.BroadcastTx(tx, pc)
 			}

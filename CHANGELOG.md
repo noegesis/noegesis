@@ -98,6 +98,67 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Incremental HTTP snapshot (`crypto.Trie32`), complete compiler-enforced counted encapsulation (`internal/counted`), O(1) append-only CoW `BlockLog.Clone`, lock-free `atomic.Uint64` work counters, `MempoolEvent` stream with explicit `MempoolEventReason`, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
+  (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3, Round-12 P0 #3, Round-13 P0 #3, Round-14 P0 #3 & Round-15 P0 #4, pending architect re-verification):
+  Added zero-dependency immutable structurally-shared 16-way compressed radix trie
+  `crypto.Trie32` instrumented with lock-free `atomic.Uint64` `Trie32NodeVisitCount`
+  in `crypto/hash_metrics.go` (eliminating global mutex serialization on parallel
+  HTTP snapshot reads, verified via `crypto/audit_r13C_trie_contention_test.go`,
+  with `Trie32Iter.Next()` flushing visits on every step so early exit never drops
+  counts: `TestR13_P0_3_Trie32IterEarlyExitFlushesVisits`), powering incremental
+  `O(touched × log16 N)` **HTTP `nodeSnapshot`** account state and height-segmented
+  `TxLookupLimit` (`DefaultTxLookupLimit = 65_536`) `txID` snapshots in `node/snapshot.go`;
+  encapsulated ALL protected chain, mempool, and node collections (`Chain.blocks`,
+  `Chain.txIndex`, `Chain.txIndexQueue`, `Chain.stateRootBuckets`,
+  `DevnetNode.txIndexQueue`, `mempoolIndex.byID`, `mempoolIndex.pendingByAcct`,
+  `mempoolIndex.queuedByAcct`, `mempoolIndex.pendingTails`,
+  `mempoolIndex.acctTotalCost`, `mempoolIndex.pendingTailHeap`,
+  `mempoolIndex.queuedHeap`) into compiler-enforced container types in repo-level
+  `internal/counted` (`BlockLog`, `HashMap`, `AddressMap`, `AccountNonceMap`,
+  `IndexedHeap`, `FIFOQueue`, `StateRootBuckets`) with dedicated unit tests
+  (`internal/counted/counted_test.go`): `BlockLog.Clone()` uses an `O(1)` append-only
+  copy-on-write shared read-only prefix (deleted unused `SetLast`/`overrides`;
+  parent MUST NOT be mutated concurrently while clones live) with
+  `CommitFromOverlay` keeping the live chain flat (eliminating `O(history)` copies in
+  `CloneForProposal` — `1k→1M` blocks stays `1.00x` alloc bytes in
+  `ledger/audit_r14C_counted_escape_test.go`), `HashMap.ForEachSorted` and
+  `AddressMap.ForEachSorted` charge full `N` keys up-front before early-break,
+  `AccountNonceMap` charges `MempoolAcctStepCount` up-front on ALL 4 sorting iterators
+  (`SortedAccountNonces`, `ForEachAccountEntrySorted`, `SortedAccounts`,
+  `ForEachAllAccountsSorted`), and `TestA4ConsensusInvariantsASTGate` auto-derives
+  all non-test packages importing `ledger` or `internal/counted` and forbids
+  `reflect`/`unsafe` imports across all of them; tightened runtime gates to exact
+  constants (`produceWork.BlockIterSteps == 25`, `produceWork.MempoolByIDSteps == 0`,
+  `publishWork.BlockIterSteps == 50` from `BlockAt` + `BlockSummaryAt` per block,
+  `submitWork.MempoolByIDSteps == 0 && MempoolAcctSteps == 0`) AND exact
+  mempool-scaled produce bounds across `N ∈ {16, 128, 512}` (`6*N` `MempoolAcctSteps`
+  for all-pending multi-tx inclusion, `5*N+1` for 1-pending + `(N-1)`-queued, `byID==0`,
+  `blk==1` in `TestR15_P0_4_ProduceBlockExactMempoolAcctSteps` and
+  `TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs`);
+  added a lossless `ledger.Chain` `MempoolEvent` stream with explicit `MempoolEventReason`
+  (`Included` / `Evicted` / `Replaced` / `Moved`, preserved across `commitFromClone`) and
+  refreshed stale non-`included`/non-`pending` `TxStatuses` entries back to `"pending"` on
+  `MempoolEventAdded` re-admission without pushing duplicate `"pending"` entries into
+  `RecentTxStatuses` (`node/audit_r12C_readmit_test.go`, `node/audit_r13C_recentdup_test.go`,
+  `node/audit_r11C_mempool_events_test.go` with follower-applied `incB` passing across seeds
+  `1, 9, 11, 20261210` with 0 mislabels); removed all wall-clock gates in
+  `TestR9_P0_2_FullMempool4096SubmitAndDropAreO1UnderLock` and
+  `TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs` (wall-clock timings
+  logged for diagnostics only) and gated strictly on real execution-point
+  `WorkCounters` + `TotalAlloc` ratios over `2k → 200k` accounts and real `ApplyBlock`
+  historical transactions (`100,352` txs in non-race; `10,240` txs under `-race` CI
+  unless `NOEGESIS_FULL_100K_SCALE=1`); used `main`'s `O(log N)` indexed min-heaps
+  for pending/queued eviction (`ledger/audit_r11C_evict_heap_test.go`); retained an
+  independent full-sum `CheckConservationFull()` walk in `Chain.VerifyChain()` and
+  tests; protected committed (`included`) tx status from ever being overwritten by
+  `rejected`; removed the caller-supplied `maxBlocks` parameter from
+  `ledger.Chain.BlockRange(from, to)` so `DefaultMaxBlockRange = 128` is strictly
+  enforced by the library. *Honest complexity boundary*: block production and block
+  validation (`ProduceBlockWithExam` / `ApplyBlock`) remain `O(accounts)` (~0.9 ms at
+  2k accounts vs ~8.5 ms at 200k accounts) because `BlockHeader.StateRoot` hashes the
+  flat serialized account table; a Merkle state trie is deferred to a separate spec
+  after Wire `v11`.
+
 - **Round-8 P2 #12 / Round-10 P1 #5 / Round-11 P1 #6 / Round-12 P1 #4 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
   - **Key-file & `node-identity.json` hardening (`node/`)**:
     Unix key opens (`ValidatorKeyFromFile` and `LoadOrCreateNodeIdentity`) now

@@ -186,8 +186,8 @@ func TestA7AdversarialBondedWinnerLiarSlashedWithoutChallenger(t *testing.T) {
 			t.Fatalf("bonded liar %s slashed=%d reward=%d, want slashed=%d reward=0",
 				addr.Short(), rec.BondSlashed, rec.RewardMinted, policy.MinBondNoets)
 		}
-		if led.balances[addr] != 400*NoetsPerNOE {
-			t.Fatalf("bonded liar %s balance=%d, want 400 NOE (100 NOE slashed)", addr.Short(), led.balances[addr])
+		if led.BalanceOf(addr) != 400*NoetsPerNOE {
+			t.Fatalf("bonded liar %s balance=%d, want 400 NOE (100 NOE slashed)", addr.Short(), led.BalanceOf(addr))
 		}
 	}
 
@@ -201,8 +201,8 @@ func TestA7AdversarialBondedWinnerLiarSlashedWithoutChallenger(t *testing.T) {
 	if summary.MintedNoets == 0 {
 		t.Fatalf("expected positive reward minted to honest runner-up")
 	}
-	if led.balances[honest.Address] != 500*NoetsPerNOE+summary.MintedNoets {
-		t.Fatalf("honest winner balance mismatch: got %d, want %d", led.balances[honest.Address], 500*NoetsPerNOE+summary.MintedNoets)
+	if led.BalanceOf(honest.Address) != 500*NoetsPerNOE+summary.MintedNoets {
+		t.Fatalf("honest winner balance mismatch: got %d, want %d", led.BalanceOf(honest.Address), 500*NoetsPerNOE+summary.MintedNoets)
 	}
 	if err := led.CheckConservation(); err != nil {
 		t.Fatalf("ledger conservation failed after Stage 7 bonded slash: %v", err)

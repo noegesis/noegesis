@@ -19,7 +19,7 @@ check_five_security_headers() {
     "x-frame-options: deny" \
     "x-content-type-options: nosniff" \
     "referrer-policy: no-referrer"; do
-    if ! printf '%s\n' "$lower" | grep -qF "$needle"; then
+    if ! grep -qF "$needle" <<<"$lower"; then
       echo "FAIL [$label]: missing required security header matching '$needle'" >&2
       cat "$hdr_file" >&2
       exit 1
@@ -33,7 +33,7 @@ check_status_200() {
   local hdr_file="$2"
   local status_line
   status_line="$(head -n 1 "$hdr_file" | tr -d '\r')"
-  if ! printf '%s\n' "$status_line" | grep -qE '^HTTP/[0-9.]+ 200'; then
+  if ! grep -qE '^HTTP/[0-9.]+ 200' <<<"$status_line"; then
     echo "FAIL [$label]: expected HTTP 200, got '$status_line'" >&2
     cat "$hdr_file" >&2
     exit 1

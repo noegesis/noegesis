@@ -788,3 +788,16 @@ footer {
     font-size: 12px;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .step:not(:last-child)::after {
+    background: linear-gradient(90deg, #90adff55 30%, var(--accent, #5192ff), #90adff55 70%) 0 / 250% 100%;
+    animation: trace-source 3s ease-in-out infinite;
+  }
+  .step:nth-child(2)::after { animation-delay: 1.5s; }
+  @keyframes trace-source { from { background-position: 100%; } to { background-position: 0%; } }
+  .status.ok, .status.fail { animation: show-check .32s ease-out; }
+  @keyframes show-check { from { opacity: .4; transform: translateY(4px); } }
+  .step .icon { transition: transform .3s; }
+  .step:hover .icon { transform: translateY(-4px); }
+}
