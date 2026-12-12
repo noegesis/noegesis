@@ -20,11 +20,16 @@ func TestPEXThreeNodeAutoMeshDiscovery(t *testing.T) {
 	nodeC := NewPeerNode("node-C", chainC)
 	for _, n := range []*PeerNode{seedA, nodeB, nodeC} {
 		n.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+		n.allowLoopbackPEXForTest = true // Local loopback PEX mesh unit test opt-in
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatalf("start %s: %v", n.ID, err)
 		}
 		defer n.Close()
 	}
+	// Round-11 P1 #6: MsgPeers never dials directly; PEX dials happen exclusively
+	// through addrman.Select in the reconnect loop.
+	nodeB.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
+	nodeC.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
 
 	// B dials ONLY Seed A
 	if err := nodeB.Connect(seedA.Addr()); err != nil {
@@ -144,12 +149,20 @@ func TestResolveDNSSeedsAndFallback(t *testing.T) {
 func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 	chainA := newUpgradeTestChain(t)
 	chainB := newUpgradeTestChain(t)
+	chainC := newUpgradeTestChain(t)
 
 	seedA := NewPeerNode("seed-A", chainA)
 	nodeB := NewPeerNode("nat-node-B", chainB)
+	nodeC := NewPeerNode("host-node-C", chainC)
 	seedA.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+	seedA.allowLoopbackPEXForTest = true // Local loopback test verifies hostname->socket-IP collapse
 	nodeB.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
-	nodeB.AdvertiseAddr = "peer-b.example.com:9090"
+	nodeC.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+	// Valid globally routable IP-literal AdvertiseAddr is accepted directly into PEX.
+	nodeB.AdvertiseAddr = "93.184.216.42:9090"
+	// Hostname AdvertiseAddr MUST NOT enter PEX as a hostname; its port binds to
+	// the observed TCP remote IP (127.0.0.1:9091) to prevent wildcard-DNS bucket bypass.
+	nodeC.AdvertiseAddr = "peer-c.example.com:9091"
 
 	if err := seedA.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
@@ -159,20 +172,41 @@ func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nodeB.Close()
+	if err := nodeC.Start("0.0.0.0:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer nodeC.Close()
 
 	if err := nodeB.Connect(seedA.Addr()); err != nil {
 		t.Fatal(err)
 	}
+	if err := nodeC.Connect(seedA.Addr()); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, a := range seedA.KnownPeers() {
-			if a == "peer-b.example.com:9090" {
-				return
+		known := seedA.KnownPeers()
+		hasIP, hasCollapsed, hasHost := false, false, false
+		for _, a := range known {
+			if a == "93.184.216.42:9090" {
+				hasIP = true
 			}
+			if a == "127.0.0.1:9091" {
+				hasCollapsed = true
+			}
+			if a == "peer-c.example.com:9091" {
+				hasHost = true
+			}
+		}
+		if hasHost {
+			t.Fatalf("hostname leaked into PEX known peers: %v", known)
+		}
+		if hasIP && hasCollapsed {
+			return
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("expected seedA to record AdvertiseAddr peer-b.example.com:9090, got %v", seedA.KnownPeers())
+	t.Fatalf("expected seedA to record IP AdvertiseAddr 93.184.216.42:9090 and collapsed 127.0.0.1:9091, got %v", seedA.KnownPeers())
 }
 
 // TestP1_11_ConcurrentOutboundDialDedupAndSelfDialRejection verifies that:

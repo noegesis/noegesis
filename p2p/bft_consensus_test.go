@@ -94,8 +94,10 @@ func TestCrossProcessP2PBFTVotingFaultToleranceAndByzantineDefense(t *testing.T)
 		nodeByAddr[kps[i].Address] = n
 	}
 
-	// Connect nodes 0, 1, 2, 3 into a ring/mesh: 1->0, 2->0, 2->1, 3->0
-	for _, pair := range [][2]int{{1, 0}, {2, 0}, {2, 1}, {3, 0}} {
+	// Connect nodes 0, 1, 2, 3 into a 2-connected ring/mesh: 1->0, 2->0, 2->1, 3->0, 3->1
+	// (so taking any single validator offline leaves the remaining 3 validators connected
+	// without relying on non-routable loopback PEX auto-dialing).
+	for _, pair := range [][2]int{{1, 0}, {2, 0}, {2, 1}, {3, 0}, {3, 1}} {
 		if err := nodes[pair[0]].Connect(nodes[pair[1]].Addr()); err != nil {
 			t.Fatalf("connect %d->%d: %v", pair[0], pair[1], err)
 		}

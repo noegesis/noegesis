@@ -71,6 +71,7 @@ type Config struct {
 	DataDir                string
 	P2PAddr                string
 	P2PAdvertise           string // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
+	P2PAllowPrivateAddrs   bool   // Optional operator opt-in to admit RFC1918/ULA private IPs into PEX addrman (e.g. Docker/LAN clusters)
 	Peers                  []string
 	DNSSeeds               []string            // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
 	RealityFeeds           map[string]string   // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
@@ -614,7 +615,13 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
 		peer.SetFatalLatch(node.fatalLatch)
 		peer.AdvertiseAddr = cfg.P2PAdvertise
+		peer.AllowPrivateAddrs = cfg.P2PAllowPrivateAddrs
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
+		if cfg.DataDir != "" {
+			if err := peer.SetPeersFilePath(filepath.Join(cfg.DataDir, "peers.dat")); err != nil {
+				return nil, fmt.Errorf("node: load peers.dat addrman: %w", err)
+			}
+		}
 		if node.ValidatorKey != nil {
 			peer.SetValidatorKey(node.ValidatorKey)
 			walPath := filepath.Join(cfg.DataDir, "priv_validator_state.json")

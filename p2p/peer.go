@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -596,20 +598,30 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 // PeerNode wraps a local ledger.Chain with a zero-dependency TCP gossip and
 // block/brain synchronization server.
 type PeerNode struct {
-	ID                string
-	NetworkID         string
-	ProtocolVersion   uint32
-	MinPeerVersion    uint32
-	ClientVersion     string
-	AdvertiseAddr     string // Optional public/service host:port advertised in HelloMsg for PEX behind 0.0.0.0/NAT
-	Chain             *ledger.Chain
-	chainMu           *sync.RWMutex
-	ln                net.Listener
-	peersMu           sync.RWMutex
-	peers             map[*peerConn]struct{}
-	nextConnID        uint64   // Locally assigned monotonic connection counter (never peer-controlled)
-	fetchSecretKey    [32]byte // Node-local CSPRNG secret key for unpredictable fetch round-robin ranking (Round-14 P0 #1)
-	knownAddrs        map[string]struct{}
+	ID                      string
+	NetworkID               string
+	ProtocolVersion         uint32
+	MinPeerVersion          uint32
+	ClientVersion           string
+	AdvertiseAddr           string // Optional public/service host:port advertised in HelloMsg for PEX behind 0.0.0.0/NAT
+	AllowPrivateAddrs       bool   // Operator opt-in to admit RFC1918/ULA private IPs into PEX addrman (default false = public routable only)
+	allowLoopbackPEXForTest bool   // Package-private test opt-in for local loopback PEX mesh unit tests only
+	Chain                   *ledger.Chain
+	chainMu                 *sync.RWMutex
+	ln                      net.Listener
+	peersMu                 sync.RWMutex
+	peers                   map[*peerConn]struct{}
+	nextConnID              uint64   // Locally assigned monotonic connection counter (never peer-controlled)
+	fetchSecretKey          [32]byte // Node-local CSPRNG secret key for unpredictable fetch round-robin ranking (Round-14 P0 #1)
+	addrBook                *pexAddrBook
+	peersFilePath           string
+	peersSaveMu             sync.Mutex    // Serializes peers.dat disk writes completely outside peersMu (Round-12 P1 #4)
+	PeersSaveInterval       time.Duration // Optional periodic peers.dat flush interval (0 = DefaultPeersSaveInterval)
+	// OnPeersSaveError reports a peers.dat save failure. To stop the node
+	// from this hook, call Close in a separate goroutine. Periodic saves
+	// run on a worker that Close must wait for.
+	OnPeersSaveError  func(error)
+	lastPeersSaveErr  error
 	persistentPeers   map[string]struct{}
 	incompatiblePeers map[string]struct{}
 	bannedIPs         map[string]time.Time
@@ -659,6 +671,7 @@ type PeerNode struct {
 	examBundles            map[uint64]*miner.RealityBundle
 	examCandidates         map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
 	rejectedExams          int
+	valSetFillMu           sync.Mutex
 	bftMu                  sync.Mutex
 	bft                    bftState
 	fatalLatch             *FatalLatch                                                                                         // Single authoritative first-error-wins fatal latch shared across SignStateStore/PeerNode/DevnetNode (Round-14 P0 #1)
@@ -671,7 +684,9 @@ type PeerNode struct {
 	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
 	OnUpgradeSignal        func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
 	OnFatalConsensusError  func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
+	stopOnce               sync.Once
 	closeOnce              sync.Once
+	closeErr               error
 	fatalCallbackOnce      sync.Once
 	closed                 chan struct{}
 	wg                     sync.WaitGroup
@@ -761,7 +776,7 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 		return
 	}
 	wrapped := p.LatchFatalStop(err)
-	p.closeOnce.Do(func() {
+	p.stopOnce.Do(func() {
 		close(p.closed)
 	})
 	if p.ln != nil {
@@ -818,7 +833,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		chainMu:           mu,
 		peers:             make(map[*peerConn]struct{}),
 		fetchSecretKey:    fetchKey,
-		knownAddrs:        make(map[string]struct{}),
+		addrBook:          newPEXAddrBook(id),
 		persistentPeers:   make(map[string]struct{}),
 		incompatiblePeers: make(map[string]struct{}),
 		bannedIPs:         make(map[string]time.Time),
@@ -967,12 +982,7 @@ func fetchPeerRank(secretKey [32]byte, groupKey string, connID uint64) ncrypto.H
 func (p *PeerNode) KnownPeers() []string {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
-	out := make([]string, 0, len(p.knownAddrs))
-	for a := range p.knownAddrs {
-		out = append(out, a)
-	}
-	sort.Strings(out)
-	return out
+	return p.addrBook.All()
 }
 
 // RequestPeers broadcasts a MsgGetPeers PEX query to all currently connected peers.
@@ -1317,21 +1327,20 @@ func (p *PeerNode) FetchExamBundleByRootFromPeers(epoch uint64, expectedFutureBH
 	selfAddr := p.advertiseAddr()
 	p.peersMu.RLock()
 	seenAddr := make(map[string]bool)
+	if selfAddr != "" {
+		seenAddr[selfAddr] = true
+	}
 	var addrs []string
 	for pc := range p.peers {
-		if pc.remoteListen != "" && pc.remoteListen != selfAddr && !seenAddr[pc.remoteListen] {
+		if pc.remoteListen != "" && !seenAddr[pc.remoteListen] {
 			seenAddr[pc.remoteListen] = true
 			addrs = append(addrs, pc.remoteListen)
 		}
 	}
-	for a := range p.knownAddrs {
-		if a != "" && a != selfAddr && !seenAddr[a] {
-			seenAddr[a] = true
-			addrs = append(addrs, a)
-		}
-	}
-	p.peersMu.RUnlock()
 	sort.Strings(addrs)
+	// Append randomized 50/50 tried/new addrman candidates (NEVER lexicographic All()).
+	addrs = append(addrs, p.addrBook.SelectMany(MaxAutoDialPeers, seenAddr)...)
+	p.peersMu.RUnlock()
 
 	for _, addr := range addrs {
 		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
@@ -1441,21 +1450,20 @@ func (p *PeerNode) FetchExamBundleFromPeers(epoch uint64, expectedFutureBH ncryp
 	selfAddr := p.advertiseAddr()
 	p.peersMu.RLock()
 	seenAddr := make(map[string]bool)
+	if selfAddr != "" {
+		seenAddr[selfAddr] = true
+	}
 	var addrs []string
 	for pc := range p.peers {
-		if pc.remoteListen != "" && pc.remoteListen != selfAddr && !seenAddr[pc.remoteListen] {
+		if pc.remoteListen != "" && !seenAddr[pc.remoteListen] {
 			seenAddr[pc.remoteListen] = true
 			addrs = append(addrs, pc.remoteListen)
 		}
 	}
-	for a := range p.knownAddrs {
-		if a != selfAddr && !seenAddr[a] {
-			seenAddr[a] = true
-			addrs = append(addrs, a)
-		}
-	}
-	p.peersMu.RUnlock()
 	sort.Strings(addrs)
+	// Append randomized 50/50 tried/new addrman candidates (NEVER lexicographic All()).
+	addrs = append(addrs, p.addrBook.SelectMany(MaxAutoDialPeers, seenAddr)...)
+	p.peersMu.RUnlock()
 
 	for _, addr := range addrs {
 		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
@@ -1522,24 +1530,101 @@ func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.H
 }
 
 // Close shuts down the listener and all active peer connections cleanly.
-func (p *PeerNode) Close() error {
-	p.closeOnce.Do(func() {
-		close(p.closed)
-	})
-	p.bftMu.Lock()
-	p.stopBFTTimersLocked()
-	p.bftMu.Unlock()
-	var err error
-	if p.ln != nil {
-		err = p.ln.Close()
+// isPEXAddrRoutable enforces Bitcoin Core IsRoutable filtering on all PEX
+// ingress/egress/dialing paths: rejects 0/8, 127/8, 169.254/16, 224/4, 240/4,
+// 255.255.255.255, ::, ::1, fe80::/10, ff00::/8, and RFC1918/CGNAT/ULA private
+// space unless operator-enabled via AllowPrivateAddrs.
+func (p *PeerNode) isPEXAddrRoutable(addr string) bool {
+	norm, ok := ValidatePeerAddr(addr)
+	if !ok {
+		return false
+	}
+	host, _, err := net.SplitHostPort(norm)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if IsRoutableIP(ip, p.AllowPrivateAddrs) {
+		return true
+	}
+	return p.allowLoopbackPEXForTest && ip.IsLoopback()
+}
+
+// LastPeersSaveError returns the most recent error encountered when persisting
+// peers.dat (periodic or shutdown flush), or nil if no save error occurred.
+func (p *PeerNode) LastPeersSaveError() error {
+	if p == nil {
+		return nil
+	}
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	return p.lastPeersSaveErr
+}
+
+func (p *PeerNode) reportPeersSaveError(err error) {
+	if err == nil {
+		return
 	}
 	p.peersMu.Lock()
-	for pc := range p.peers {
-		_ = pc.conn.Close()
-	}
+	p.lastPeersSaveErr = err
+	cb := p.OnPeersSaveError
 	p.peersMu.Unlock()
-	p.wg.Wait()
-	return err
+	fmt.Fprintf(os.Stderr, "[P2P] ERROR: failed to save peers.dat: %v\n", err)
+	if cb != nil {
+		cb(err)
+	}
+}
+
+func (p *PeerNode) Close() error {
+	var saveErr error
+	var saveErrCB func(error)
+	p.closeOnce.Do(func() {
+		p.stopOnce.Do(func() {
+			close(p.closed)
+		})
+		p.bftMu.Lock()
+		p.stopBFTTimersLocked()
+		p.bftMu.Unlock()
+		var err error
+		if p.ln != nil {
+			if cerr := p.ln.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
+				err = cerr
+			}
+		}
+		p.peersMu.Lock()
+		for pc := range p.peers {
+			_ = pc.conn.Close()
+		}
+		p.peersMu.Unlock()
+		p.wg.Wait()
+		p.peersMu.Lock()
+		peersPath := p.peersFilePath
+		var rawPeers []byte
+		if peersPath != "" {
+			rawPeers, saveErr = p.addrBook.MarshalBinary()
+		}
+		saveErrCB = p.OnPeersSaveError
+		p.peersMu.Unlock()
+		if peersPath != "" && saveErr == nil {
+			p.peersSaveMu.Lock()
+			saveErr = writePeersFileAtomic(peersPath, rawPeers)
+			p.peersSaveMu.Unlock()
+		}
+		if saveErr != nil {
+			p.peersMu.Lock()
+			p.lastPeersSaveErr = saveErr
+			p.peersMu.Unlock()
+			fmt.Fprintf(os.Stderr, "[P2P] ERROR: failed to save peers.dat on shutdown: %v\n", saveErr)
+		}
+		p.closeErr = errors.Join(err, saveErr)
+	})
+	if saveErr != nil && saveErrCB != nil {
+		saveErrCB(saveErr)
+	}
+	return p.closeErr
 }
 
 // Connect dials a remote peer, registers the connection, and exchanges Hello.
@@ -1548,7 +1633,7 @@ func (p *PeerNode) Close() error {
 // duplicate TCP sockets to the same address (Round-5 #11).
 func (p *PeerNode) Connect(remoteAddr string) error {
 	norm := remoteAddr
-	if n, ok := ValidatePeerAddr(remoteAddr); ok {
+	if n, ok := ValidateDialAddr(remoteAddr); ok {
 		norm = n
 	}
 	selfAddr := p.advertiseAddr()
@@ -1836,6 +1921,11 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		if norm, ok := ValidatePeerAddr(dialedAddr); ok {
 			pc.dialedAddr = norm
 			pc.remoteListen = norm
+		} else if _, port, err := net.SplitHostPort(dialedAddr); err == nil && ip != "" {
+			if ipNorm, ok := ValidatePeerAddr(net.JoinHostPort(ip, port)); ok {
+				pc.dialedAddr = ipNorm
+				pc.remoteListen = ipNorm
+			}
 		}
 	}
 	now := time.Now()
@@ -1880,8 +1970,8 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 	p.nextConnID++
 	pc.connID = p.nextConnID
 	p.peers[pc] = struct{}{}
-	if pc.remoteListen != "" && len(p.knownAddrs) < MaxKnownPeers {
-		p.knownAddrs[pc.remoteListen] = struct{}{}
+	if pc.remoteListen != "" && p.isPEXAddrRoutable(pc.remoteListen) {
+		p.addrBook.Add(pc.remoteListen, pexNetGroup(pc.remoteListen))
 	}
 	netID := p.NetworkID
 	protoVer := p.ProtocolVersion
@@ -2033,10 +2123,28 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			pc.remoteMin = h.MinPeerVersion
 			pc.remoteClient = h.ClientVersion
 			pc.remoteHeight = h.Height
-			if norm, ok := ValidatePeerAddr(h.ListenAddr); ok && norm != selfAddr {
-				pc.remoteListen = norm
-				if len(p.knownAddrs) < MaxKnownPeers {
-					p.knownAddrs[norm] = struct{}{}
+			if !pc.inbound && pc.remoteListen != "" && pc.remoteListen != selfAddr && p.isPEXAddrRoutable(pc.remoteListen) {
+				// Verified outbound connection completed MsgHello handshake:
+				// promote to the eclipse-resistant `tried` table (Bitcoin addrman MarkGood).
+				p.addrBook.MarkGood(pc.remoteListen)
+			}
+			// Resolve advertised ListenAddr strictly to a routable IP literal: if the
+			// peer advertised a hostname (e.g. Docker service name), bind its
+			// advertised port to the observed TCP remote IP so hostnames never
+			// enter PEX/addrman, and enforce IsRoutable filtering.
+			advertisedIPAddr, advertisedOK := ValidatePeerAddr(h.ListenAddr)
+			if !advertisedOK && h.ListenAddr != "" {
+				if _, port, err := net.SplitHostPort(strings.TrimSpace(h.ListenAddr)); err == nil && pc.remoteIP != "" {
+					advertisedIPAddr, advertisedOK = ValidatePeerAddr(net.JoinHostPort(pc.remoteIP, port))
+				}
+			}
+			if advertisedOK && advertisedIPAddr != selfAddr && p.isPEXAddrRoutable(advertisedIPAddr) {
+				if !pc.inbound && advertisedIPAddr == pc.remoteListen {
+					// Already promoted to `tried` above.
+				} else {
+					pc.remoteListen = advertisedIPAddr
+					srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
+					p.addrBook.Add(advertisedIPAddr, srcGroup)
 				}
 			}
 			st := p.computeUpgradeStatusLocked()
@@ -2411,17 +2519,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			selfAddr := p.advertiseAddr()
 			p.peersMu.RLock()
 			requesterAddr := pc.remoteListen
-			addrs := make([]string, 0, len(p.knownAddrs))
-			for a := range p.knownAddrs {
-				if a != selfAddr && a != requesterAddr {
-					addrs = append(addrs, a)
-				}
-			}
+			addrs := p.addrBook.ShareAddrs(selfAddr, requesterAddr, limit)
 			p.peersMu.RUnlock()
-			sort.Strings(addrs)
-			if len(addrs) > limit {
-				addrs = addrs[:limit]
-			}
 			_ = pc.send(MsgPeers, PeersMsg{Addrs: addrs})
 
 		case MsgPeers:
@@ -2429,64 +2528,24 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&pm); err != nil {
 				continue
 			}
+			// Round-11 P1 #6: MsgPeers NEVER dials peer-supplied addresses directly.
+			// Valid, routable addresses are ONLY admitted into addrman's `new` table
+			// (subject to IsRoutable + per-/16 bucket caps); all outbound PEX dials
+			// happen exclusively through addrman.Select in the reconnect loop.
 			selfAddr := p.advertiseAddr()
-			var toDial []string
+			srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
 			p.peersMu.Lock()
-			// Build set of already-connected remote addresses (always trust our
-			// own outbound dialedAddr; for unauthenticated inbound peers, only
-			// consider remoteListen when its host IP matches the socket's remoteIP
-			// so off-host spoofers cannot suppress PEX auto-dials).
-			connected := make(map[string]bool, len(p.peers))
-			for existing := range p.peers {
-				if existing.dialedAddr != "" {
-					connected[existing.dialedAddr] = true
-				}
-				if existing.remoteListen != "" {
-					if !existing.inbound {
-						connected[existing.remoteListen] = true
-					} else if host, _, err := net.SplitHostPort(existing.remoteListen); err == nil && rateLimitIPKey(host) == existing.remoteIP {
-						connected[existing.remoteListen] = true
-					}
-				}
-			}
 			for i, raw := range pm.Addrs {
 				if i >= MaxPEXShare {
 					break // bound per-message processing against PEX flooding
 				}
 				norm, ok := ValidatePeerAddr(raw)
-				if !ok || norm == selfAddr {
+				if !ok || norm == selfAddr || !p.isPEXAddrRoutable(norm) {
 					continue
 				}
-				if _, known := p.knownAddrs[norm]; !known {
-					if len(p.knownAddrs) >= MaxKnownPeers {
-						continue
-					}
-					p.knownAddrs[norm] = struct{}{}
-				}
-				if !connected[norm] && !p.dialingAddrs[norm] && len(p.peers)+len(p.dialingAddrs) < MaxAutoDialPeers {
-					p.dialingAddrs[norm] = true
-					toDial = append(toDial, norm)
-				}
+				p.addrBook.Add(norm, srcGroup)
 			}
 			p.peersMu.Unlock()
-
-			for _, addr := range toDial {
-				p.wg.Add(1)
-				go func(target string) {
-					defer p.wg.Done()
-					defer func() {
-						p.peersMu.Lock()
-						delete(p.dialingAddrs, target)
-						p.peersMu.Unlock()
-					}()
-					select {
-					case <-p.closed:
-						return
-					default:
-					}
-					_ = p.connectReserved(target, 5*time.Second)
-				}(addr)
-			}
 
 		case MsgGetExamBundle:
 			var req GetExamBundleMsg
