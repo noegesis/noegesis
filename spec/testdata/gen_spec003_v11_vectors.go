@@ -200,7 +200,7 @@ var (
 		SunsetHandoverStakeNoets: 100_000_000_000, // 1,000 NOE
 		SunsetMinValidators:      4,
 		SunsetDecayEpochs:        4,
-		SignedBlocksWindow:       100,
+		SignedBlocksWindow:       10,   // <= testnet EpochDuration (10 blocks); Round-15 Blocker 1
 		MinSignedPerWindowBps:    5000, // 50% (Cosmos x/slashing default; Round-14 B-1)
 	}
 )
@@ -210,6 +210,10 @@ var (
 // bootstrap-sunset and Cosmos signed-blocks-window parameters appended after
 // ExamParamSetHash.
 func computePolicyHashV3(p protocol.NichePolicy, s sunsetPolicyParams) []byte {
+	epochDur := p.PhaseDurations.CommitBlocks + p.PhaseDurations.FutureDelayBlocks + p.PhaseDurations.RevealBlocks + p.PhaseDurations.ChallengeBlocks
+	if s.SignedBlocksWindow == 0 || s.SignedBlocksWindow > maxSignedBlocksWindow || s.SignedBlocksWindow > epochDur {
+		panic(fmt.Sprintf("invalid SignedBlocksWindow %d (must be in [1, min(%d, EpochDuration=%d)])", s.SignedBlocksWindow, maxSignedBlocksWindow, epochDur))
+	}
 	var buf []byte
 	buf = append(buf, be32(3)...) // PolicyVersion = 3
 	buf = append(buf, be32(p.Tier.TierID)...)
