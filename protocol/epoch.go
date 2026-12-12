@@ -65,29 +65,105 @@ const (
 	ErrNoExamInEpoch          = ncrypto.SentinelError("protocol: epoch has no exam (stagnant; 0 NOE minted)")
 )
 
+// LedgerAccount holds a single account's liquid balance and escrowed bond
+// balance inside the persistent structurally-shared Ledger trie.
+type LedgerAccount struct {
+	Balance    uint64
+	LockedBond uint64
+}
+
 // Ledger tracks post-quantum account balances, escrowed bonds, cumulative
-// issuance, and permanent deflationary burns in exact integer noets.
+// issuance, and permanent deflationary burns in exact integer noets using a
+// persistent structurally-shared radix-16 trie (O(1) Clone, O(1) CheckConservation,
+// O(touched * log16 N) block updates, and exact sorted iteration with zero sorting).
 type Ledger struct {
-	balances     map[ncrypto.Address]uint64
-	lockedBonds  map[ncrypto.Address]uint64
-	totalGenesis uint64
-	totalMinted  uint64
-	totalBurned  uint64
+	accounts       *ncrypto.Trie32[LedgerAccount]
+	sumBalances    uint64
+	sumLockedBonds uint64
+	totalGenesis   uint64
+	totalMinted    uint64
+	totalBurned    uint64
+	touched        []ncrypto.Address // Non-consensus per-block dirty address log
+	dirtyBuckets   [4]uint64         // Non-consensus 256-bit first-byte dirty bitset for CoW StateRoot cache
 }
 
 // NewLedger initializes an empty protocol ledger.
 func NewLedger() *Ledger {
-	return &Ledger{
-		balances:    make(map[ncrypto.Address]uint64),
-		lockedBonds: make(map[ncrypto.Address]uint64),
+	return &Ledger{}
+}
+
+func (l *Ledger) recordTouched(addr ncrypto.Address) {
+	l.touched = append(l.touched, addr)
+	l.dirtyBuckets[addr[0]>>6] |= 1 << (addr[0] & 63)
+}
+
+// HasDirtyBuckets reports whether any account bucket has been mutated since
+// the last DrainDirtyBuckets call.
+func (l *Ledger) HasDirtyBuckets() bool {
+	if l == nil {
+		return false
 	}
+	return (l.dirtyBuckets[0] | l.dirtyBuckets[1] | l.dirtyBuckets[2] | l.dirtyBuckets[3]) != 0
+}
+
+// DrainDirtyBuckets returns and clears the non-consensus 256-bit bitset of
+// first-byte address buckets modified since the last drain.
+func (l *Ledger) DrainDirtyBuckets() [4]uint64 {
+	if l == nil {
+		return [4]uint64{}
+	}
+	out := l.dirtyBuckets
+	l.dirtyBuckets = [4]uint64{}
+	return out
+}
+
+// ResetTouched clears the non-consensus per-block touched address log.
+func (l *Ledger) ResetTouched() {
+	if l != nil {
+		l.touched = l.touched[:0]
+	}
+}
+
+// DrainTouched returns and clears the non-consensus per-block touched address log.
+func (l *Ledger) DrainTouched() []ncrypto.Address {
+	if l == nil || len(l.touched) == 0 {
+		return nil
+	}
+	out := append([]ncrypto.Address(nil), l.touched...)
+	l.touched = l.touched[:0]
+	return out
 }
 
 // CreditGenesis seeds initial test/bootstrap balances (counts toward supply cap
 // accounting cleanly so RemainingReserve never exceeds MaxSupplyNoets).
 func (l *Ledger) CreditGenesis(addr ncrypto.Address, amount uint64) {
-	l.balances[addr] += amount
+	acct, _ := l.accounts.Get(addr)
+	acct.Balance += amount
+	l.accounts = l.accounts.Set(addr, acct)
+	l.sumBalances += amount
 	l.totalGenesis += amount
+	l.recordTouched(addr)
+}
+
+// SeedGenesisBalances bulk-seeds genesis balances into an empty Ledger using
+// Trie32Builder (zero intermediate copy-on-write allocations), producing an
+// identical persistent Ledger state to repeated CreditGenesis calls.
+func (l *Ledger) SeedGenesisBalances(addrs []ncrypto.Address, balances map[ncrypto.Address]uint64) {
+	if l.accounts != nil {
+		for _, a := range addrs {
+			l.CreditGenesis(a, balances[a])
+		}
+		return
+	}
+	var builder ncrypto.Trie32Builder[LedgerAccount]
+	for _, a := range addrs {
+		amt := balances[a]
+		builder.Set(a, LedgerAccount{Balance: amt})
+		l.sumBalances += amt
+		l.totalGenesis += amt
+		l.dirtyBuckets[a[0]>>6] |= 1 << (a[0] & 63)
+	}
+	l.accounts = builder.Build()
 }
 
 // CheckedCirculatingSupply returns genesis + minted - burned, failing with
@@ -125,11 +201,16 @@ func (l *Ledger) RemainingReserve() uint64 {
 
 // LockBond moves amount from liquid balance to locked bond escrow.
 func (l *Ledger) LockBond(addr ncrypto.Address, amount uint64) error {
-	if l.balances[addr] < amount {
+	acct, _ := l.accounts.Get(addr)
+	if acct.Balance < amount {
 		return ErrInsufficientBalance
 	}
-	l.balances[addr] -= amount
-	l.lockedBonds[addr] += amount
+	acct.Balance -= amount
+	acct.LockedBond += amount
+	l.accounts = l.accounts.Set(addr, acct)
+	l.sumBalances -= amount
+	l.sumLockedBonds += amount
+	l.recordTouched(addr)
 	return nil
 }
 
@@ -137,22 +218,35 @@ func (l *Ledger) LockBond(addr ncrypto.Address, amount uint64) error {
 // Fails with ErrInsufficientLockedBond if locked escrow is smaller than amount
 // (never silently clamps).
 func (l *Ledger) UnlockBond(addr ncrypto.Address, amount uint64) error {
-	if l.lockedBonds[addr] < amount {
-		return fmt.Errorf("%w: unlock %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.lockedBonds[addr])
+	acct, _ := l.accounts.Get(addr)
+	if acct.LockedBond < amount {
+		return fmt.Errorf("%w: unlock %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, acct.LockedBond)
 	}
-	l.lockedBonds[addr] -= amount
-	l.balances[addr] += amount
+	acct.LockedBond -= amount
+	acct.Balance += amount
+	l.accounts = l.accounts.Set(addr, acct)
+	l.sumLockedBonds -= amount
+	l.sumBalances += amount
+	l.recordTouched(addr)
 	return nil
 }
 
 // PayEscrow transfers locked escrow funds atomically from sponsor to beneficiary
 // (used by Layer 3 Market Bounties while preserving strict ledger conservation).
 func (l *Ledger) PayEscrow(from, to ncrypto.Address, amount uint64) error {
-	if l.lockedBonds[from] < amount {
+	fromAcct, _ := l.accounts.Get(from)
+	if fromAcct.LockedBond < amount {
 		return ErrInsufficientLockedBond
 	}
-	l.lockedBonds[from] -= amount
-	l.balances[to] += amount
+	fromAcct.LockedBond -= amount
+	l.accounts = l.accounts.Set(from, fromAcct)
+	toAcct, _ := l.accounts.Get(to)
+	toAcct.Balance += amount
+	l.accounts = l.accounts.Set(to, toAcct)
+	l.sumLockedBonds -= amount
+	l.sumBalances += amount
+	l.recordTouched(from)
+	l.recordTouched(to)
 	return nil
 }
 
@@ -169,10 +263,14 @@ func (l *Ledger) SlashBond(addr ncrypto.Address, amount uint64, beneficiary *ncr
 // Fails with ErrInsufficientLockedBond if locked escrow is smaller than amount
 // (never silently clamps).
 func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, beneficiary *ncrypto.Address, bountyBps uint64) (burned uint64, rewarded uint64, err error) {
-	if l.lockedBonds[addr] < amount {
-		return 0, 0, fmt.Errorf("%w: slash %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, l.lockedBonds[addr])
+	acct, _ := l.accounts.Get(addr)
+	if acct.LockedBond < amount {
+		return 0, 0, fmt.Errorf("%w: slash %s want %d, have %d", ErrInsufficientLockedBond, addr.Short(), amount, acct.LockedBond)
 	}
-	l.lockedBonds[addr] -= amount
+	acct.LockedBond -= amount
+	l.accounts = l.accounts.Set(addr, acct)
+	l.sumLockedBonds -= amount
+	l.recordTouched(addr)
 	if beneficiary == nil || bountyBps == 0 {
 		l.totalBurned += amount
 		return amount, 0, nil
@@ -183,7 +281,11 @@ func (l *Ledger) SlashBondWithBountyBps(addr ncrypto.Address, amount uint64, ben
 	rewarded = (amount * bountyBps) / BasisPoints
 	burned = amount - rewarded
 	l.totalBurned += burned
-	l.balances[*beneficiary] += rewarded
+	benAcct, _ := l.accounts.Get(*beneficiary)
+	benAcct.Balance += rewarded
+	l.accounts = l.accounts.Set(*beneficiary, benAcct)
+	l.sumBalances += rewarded
+	l.recordTouched(*beneficiary)
 	return burned, rewarded, nil
 }
 
@@ -196,25 +298,65 @@ func (l *Ledger) Mint(addr ncrypto.Address, amount uint64) {
 		amount = rem
 	}
 	l.totalMinted += amount
-	l.balances[addr] += amount
+	acct, _ := l.accounts.Get(addr)
+	acct.Balance += amount
+	l.accounts = l.accounts.Set(addr, acct)
+	l.sumBalances += amount
+	l.recordTouched(addr)
 }
 
-// CheckConservation verifies the fundamental accounting invariant:
+// CheckConservation verifies the fundamental accounting invariant in O(1):
 // sum(Balances) + sum(LockedBonds) == TotalGenesis + TotalMinted - TotalBurned.
+// CheckConservation verifies the O(1) incremental balance + locked bond counters
+// against CheckedCirculatingSupply on every block execution hot path.
 func (l *Ledger) CheckConservation() error {
 	want, err := l.CheckedCirculatingSupply()
 	if err != nil {
 		return err
 	}
-	var sum uint64
-	for _, a := range ncrypto.SortedAddressKeys(l.balances) {
-		sum += l.balances[a]
-	}
-	for _, a := range ncrypto.SortedAddressKeys(l.lockedBonds) {
-		sum += l.lockedBonds[a]
-	}
-	if sum != want {
+	sum := l.sumBalances + l.sumLockedBonds
+	if sum < l.sumBalances || sum != want {
 		return fmt.Errorf("ledger conservation violated: accounts+locked=%d != circulating=%d", sum, want)
+	}
+	return nil
+}
+
+// CheckConservationFull independently walks EVERY account in the persistent
+// accounts trie from scratch, summing all liquid balances and locked bonds and
+// asserting exact equality with BOTH the incremental counters (sumBalances,
+// sumLockedBonds) AND CheckedCirculatingSupply (Round-9 P0 #2). Called by
+// Chain.VerifyChain() and tests as an independent audit of the O(1) counters.
+func (l *Ledger) CheckConservationFull() error {
+	want, err := l.CheckedCirculatingSupply()
+	if err != nil {
+		return err
+	}
+	var fullBal, fullLocked uint64
+	var overflowErr error
+	l.accounts.ForEachSorted(func(_ [32]byte, acct LedgerAccount) bool {
+		if fullBal+acct.Balance < fullBal {
+			overflowErr = fmt.Errorf("ledger full conservation overflow summing balances")
+			return false
+		}
+		fullBal += acct.Balance
+		if fullLocked+acct.LockedBond < fullLocked {
+			overflowErr = fmt.Errorf("ledger full conservation overflow summing locked bonds")
+			return false
+		}
+		fullLocked += acct.LockedBond
+		return true
+	})
+	if overflowErr != nil {
+		return overflowErr
+	}
+	if fullBal != l.sumBalances || fullLocked != l.sumLockedBonds {
+		return fmt.Errorf("ledger incremental counter drift: full=(bal:%d,locked:%d) != cached=(bal:%d,locked:%d)",
+			fullBal, fullLocked, l.sumBalances, l.sumLockedBonds)
+	}
+	sum := fullBal + fullLocked
+	if sum < fullBal || sum != want {
+		return fmt.Errorf("ledger full conservation violated: accounts(%d)+locked(%d)=%d != circulating=%d",
+			fullBal, fullLocked, sum, want)
 	}
 	return nil
 }
@@ -477,22 +619,21 @@ func (e *EpochEngine) CloneForDryRun(clonedLedger *Ledger) *EpochEngine {
 	return &cp
 }
 
-// Clone returns an isolated deep copy of the Ledger balances, locked bonds, and supply counters.
+// Clone returns an isolated O(1) structurally-shared copy of the Ledger balances,
+// locked bonds, and supply counters (persistent radix-16 trie root copy).
 func (l *Ledger) Clone() *Ledger {
-	cp := &Ledger{
-		balances:     make(map[ncrypto.Address]uint64, len(l.balances)),
-		lockedBonds:  make(map[ncrypto.Address]uint64, len(l.lockedBonds)),
-		totalGenesis: l.totalGenesis,
-		totalMinted:  l.totalMinted,
-		totalBurned:  l.totalBurned,
+	if l == nil {
+		return nil
 	}
-	for _, k := range ncrypto.SortedAddressKeys(l.balances) {
-		cp.balances[k] = l.balances[k]
+	return &Ledger{
+		accounts:       l.accounts,
+		sumBalances:    l.sumBalances,
+		sumLockedBonds: l.sumLockedBonds,
+		totalGenesis:   l.totalGenesis,
+		totalMinted:    l.totalMinted,
+		totalBurned:    l.totalBurned,
+		dirtyBuckets:   l.dirtyBuckets,
 	}
-	for _, k := range ncrypto.SortedAddressKeys(l.lockedBonds) {
-		cp.lockedBonds[k] = l.lockedBonds[k]
-	}
-	return cp
 }
 
 // NewEpochEngine creates a Stage 1 (Commit) engine seeded with incumbent baseline M_{t-1}.

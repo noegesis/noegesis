@@ -908,3 +908,16 @@ body:has(#detail[open]) {
   line-height: 1.7;
 }
 #join-box .action { display: inline-block; margin-top: 14px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  #champions .score-line b {
+    transform-origin: left;
+    animation: compare-loss .65s cubic-bezier(.2,.65,.25,1) backwards;
+  }
+  #champions .score-line + .score-line b { animation-delay: .1s; }
+  @keyframes compare-loss { from { transform: scaleX(0); } }
+  #generations button b { transition: transform .25s, color .25s; }
+  #generations button:hover b { transform: translateY(-2px); }
+  dialog[open] { animation: show-record .23s ease-out; }
+  @keyframes show-record { from { opacity: .5; translate: 0 9px; } }
+}

@@ -10,7 +10,10 @@
       nav_faq: "常见问题",
       nav_mech: "技术资料",
       hero_kind: "开源 AI 网络",
-      hero_title: "一个持续进化的公共开源 AI",
+      hero_title: "一个持续进化的",
+      hero_em: "公共开源 AI",
+      drag_hint: "⟲　拖动旋转 · 进化示意",
+      lineage_heading: "模型进化",
       hero_subtitle: "谁都可以训练新模型。新旧模型做同一套题，区块链记录成绩。胜出的模型公开分享，成为下一轮的起点。",
       cta_play: "立即体验",
       cta_join: "我能做什么",
@@ -277,7 +280,10 @@
       nav_faq: "FAQ",
       nav_mech: "Resources",
       hero_kind: "Open-source AI network",
-      hero_title: "An open AI model that keeps evolving",
+      hero_title: "An open AI model",
+      hero_em: "that keeps evolving",
+      drag_hint: "⟲　Drag to rotate · Illustration",
+      lineage_heading: "Model evolution",
       hero_subtitle: "Anyone can train a challenger. Both models take the same test, and the blockchain records the scores. The winning model is shared for everyone to build on.",
       cta_play: "Try a sentence",
       cta_join: "Get involved",
@@ -968,11 +974,6 @@
     renderStatic();
   });
 
-  $("theme-toggle").addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme");
-    document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
-  });
-
   $("bisect-step-btn").addEventListener("click", stepBisect);
   $("bisect-reset-btn").addEventListener("click", resetBisect);
 
@@ -1003,21 +1004,6 @@
     $("in-cand").value = "2850000";
     renderLab();
   });
-
-  const mobileBtn = $("mobile-menu-btn");
-  const mobileDrawer = $("mobile-nav-drawer");
-  if (mobileBtn && mobileDrawer) {
-    mobileBtn.addEventListener("click", () => {
-      const open = mobileDrawer.classList.toggle("open");
-      mobileBtn.setAttribute("aria-expanded", String(open));
-    });
-    mobileDrawer.querySelectorAll("a").forEach((a) => {
-      a.addEventListener("click", () => {
-        mobileDrawer.classList.remove("open");
-        mobileBtn.setAttribute("aria-expanded", "false");
-      });
-    });
-  }
 
   // Direct links to the existing sections must still reveal their contents.
   function revealSection(hash) {
@@ -1070,6 +1056,7 @@ function initPlayground() {
 
   function selectGen(i) {
     activeIdx = i;
+    document.getElementById("generation-index").textContent = "0" + (i + 1) + " / 03";
     syncModelLinks();
     if (auditBox) auditBox.hidden = true;
     gensEl.querySelectorAll("button").forEach((btn, index) => {
@@ -1094,7 +1081,8 @@ function initPlayground() {
         const step = document.createElement("button");
         step.type = "button";
         step.title = g.label;
-        step.textContent = "Gen " + String(i).padStart(2, "0");
+        step.innerHTML = `<svg viewBox="0 0 64 64" aria-hidden="true"></svg>
+          <span><small>GEN 0${i}</small><span class="model-name"></span></span><span class="model-note"></span>`;
         step.addEventListener("click", () => selectGen(i));
         lineage.append(step);
       }
@@ -1194,7 +1182,12 @@ function initPlayground() {
   // Show the same per-byte loss as the detailed view, relative to uniform guessing.
   function renderComparison() {
     const labels = zh() ? ["随机猜", "第 1 代", "第 2 代"] : ["Random", "Gen 1", "Gen 2"];
-    [...lineage.children].forEach((el, i) => { el.textContent = labels[i]; });
+    const names = zh() ? ["创世模型", "第 1 代冠军", "第 2 代冠军"] : ["Genesis", "Gen 1 winner", "Gen 2 winner"];
+    const notes = zh() ? ["随机预测", "学习相邻字节", "结合前文预测"] : ["Random", "Previous byte", "More context"];
+    [...lineage.children].forEach((el, i) => {
+      el.querySelector(".model-name").textContent = names[i];
+      el.querySelector(".model-note").textContent = notes[i];
+    });
     hint.hidden = !/[^\x00-\x7f]/.test(promptEl.value);
     hint.textContent = zh() ? "模型按字节预测。一个汉字通常占三个字节，英文训练的模型可能猜不准。" :
       "These models predict bytes. Characters spanning several bytes can be harder for these English-trained models.";
