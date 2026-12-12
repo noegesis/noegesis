@@ -87,6 +87,14 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Pending-quorum fetch demotion, IPv6 `/32` grouping, NAT bad-peer recovery, atomic `FatalLatch`, CSPRNG fail-closed & `make stress-race` timeout**
+  (`#50` follow-up / Round-15 P0 #3):
+  - Changed IPv6 fetch group & bad-peer aggregation from `/64` to Bitcoin Core `addrman`'s `/32` prefix (collapsing `/48` reconnect churn into one group) and fixed `rateLimitIPKey` / `fetchRemoteGroupKey` to preserve `::1` loopback verbatim (and strip IPv6 zones).
+  - Bounded cross-height global fetch demotion to strictly one pass per height on the secret-keyed ring (eliminating exponential starvation behind fresh subnets) and reset a group's global timeout counter to `0` upon successful valid block delivery.
+  - Cleared `pendingFetchBadPeers` when all connected candidates are marked bad and the `maxBackoffTicks` (5s) cooldown expires so honest neighbors sharing a NAT IP recover automatically.
+  - Closed the `SignStateStore.LockOutFatal` vs `AttachFatalLatch` race by holding `s.mu` across latch lookup & recording (`0/3000` lost fatals in `TestAuditR15B1_LatchRace`), with callbacks still invoked outside all locks.
+  - Removed the public node-ID fallback on OS CSPRNG failure in `p2p` (`TryNewPeerNodeWithLock` returns `ErrCSPRNGUnavailable`; `NewPeerNodeWithLock` panics fail-closed).
+  - Added explicit `-timeout 25m` (`< 30m` CI job limit) to `Makefile` `stress-race` and parallelized/accelerated the four slow `p2p` audit tests without weakening assertions.
 - **SDK client-side pre-submit & `--resume` content license gate**
   (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and

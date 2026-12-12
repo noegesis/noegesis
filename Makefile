@@ -106,4 +106,4 @@ docker-e2e:
 	./scripts/ci/docker_e2e.sh
 
 stress-race:
-	go test $(GOTESTFLAGS) -race -count=5 ./p2p ./sim ./ledger
+	go test $(GOTESTFLAGS) -race -count=5 -timeout 25m ./p2p ./sim ./ledger

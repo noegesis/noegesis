@@ -197,22 +197,24 @@ type bftState struct {
 	// (strictly single-in-flight bound to a locally assigned connID, IP/subnet-keyed
 	// timeout & bad-peer accounting that survives reconnects, node-local secret keyed
 	// round-robin ranking independent of PeerID, and bounded LRU cross-height demotion).
-	pendingQuorumHeight        uint64
-	pendingQuorumHash          ncrypto.Hash
-	pendingQuorumQC            *ledger.QuorumCertificate
-	pendingFetchHash           ncrypto.Hash
-	pendingFetchInFlight       bool
-	pendingFetchTargetConnID   uint64
-	pendingFetchTargetGroup    string
-	pendingFetchWaitTicks      uint32
-	pendingFetchBackoffTicks   uint32
-	pendingFetchLastRank       ncrypto.Hash
-	pendingFetchHasLastRank    bool
-	pendingFetchBadPeers       map[string]struct{}
-	pendingFetchGroupTimeouts  map[string]int
-	pendingFetchConnTimeouts   map[uint64]int
-	pendingFetchMaxConnByGroup map[string]int
-	pendingFetchGlobalTimeouts *fetchTimeoutLRU
+	pendingQuorumHeight          uint64
+	pendingQuorumHash            ncrypto.Hash
+	pendingQuorumQC              *ledger.QuorumCertificate
+	pendingFetchHash             ncrypto.Hash
+	pendingFetchInFlight         bool
+	pendingFetchBadCooldownTicks uint32
+	pendingFetchTargetConnID     uint64
+	pendingFetchTargetGroup      string
+	pendingFetchWaitTicks        uint32
+	pendingFetchBackoffTicks     uint32
+	pendingFetchLastRank         ncrypto.Hash
+	pendingFetchHasLastRank      bool
+	pendingFetchBadPeers         map[string]struct{}
+	pendingFetchGroupTimeouts    map[string]int
+	pendingFetchConnTimeouts     map[uint64]int
+	pendingFetchMaxConnByGroup   map[string]int
+	pendingFetchDemotionSkipped  map[string]bool
+	pendingFetchGlobalTimeouts   *fetchTimeoutLRU
 
 	// Round-10/14 P0 #1: CometBFT LastCommit archive for the just-finalized height (curH).
 	// lastCommitVotes holds ONLY verified precommits at lastCommitCommitRound voting for
@@ -326,6 +328,7 @@ func (p *PeerNode) clearPendingQuorumLocked() {
 	p.bft.pendingQuorumQC = nil
 	p.bft.pendingFetchHash = ncrypto.Hash{}
 	p.bft.pendingFetchInFlight = false
+	p.bft.pendingFetchBadCooldownTicks = 0
 	p.bft.pendingFetchTargetConnID = 0
 	p.bft.pendingFetchTargetGroup = ""
 	p.bft.pendingFetchWaitTicks = 0
@@ -336,6 +339,21 @@ func (p *PeerNode) clearPendingQuorumLocked() {
 	p.bft.pendingFetchGroupTimeouts = nil
 	p.bft.pendingFetchConnTimeouts = nil
 	p.bft.pendingFetchMaxConnByGroup = nil
+	p.bft.pendingFetchDemotionSkipped = nil
+}
+
+// clearFetchGlobalTimeout resets cross-height global fetch demotion for pc's
+// remote group once pc delivers a valid block (Round-15 P0 #3).
+func (p *PeerNode) clearFetchGlobalTimeout(pc *peerConn) {
+	grp := fetchRemoteGroupKey(pc)
+	if grp == "" {
+		return
+	}
+	p.bftMu.Lock()
+	if p.bft.pendingFetchGlobalTimeouts != nil {
+		p.bft.pendingFetchGlobalTimeouts.Clear(grp)
+	}
+	p.bftMu.Unlock()
 }
 
 // markPendingFetchPeerBad records that pc served a commitment-failing body for
@@ -360,7 +378,12 @@ func (p *PeerNode) markPendingFetchPeerBad(pc *peerConn, blkHash ncrypto.Hash) b
 		if p.bft.pendingFetchBadPeers == nil {
 			p.bft.pendingFetchBadPeers = make(map[string]struct{})
 		}
-		p.bft.pendingFetchBadPeers[badKey] = struct{}{}
+		if _, already := p.bft.pendingFetchBadPeers[badKey]; !already {
+			p.bft.pendingFetchBadPeers[badKey] = struct{}{}
+			if p.bft.pendingFetchBadCooldownTicks == 0 {
+				p.bft.pendingFetchBadCooldownTicks = pendingFetchMaxBackoffTicks
+			}
+		}
 	}
 	if p.bft.pendingFetchInFlight && connID != 0 && p.bft.pendingFetchTargetConnID == connID {
 		p.bft.pendingFetchInFlight = false
@@ -386,11 +409,17 @@ func (p *PeerNode) markPendingFetchPeerBad(pc *peerConn, blkHash ncrypto.Hash) b
 //   - Exponential tick backoff across completed passes (5 -> 10 -> 20 -> 25 ticks
 //     at 200ms gossip cadence = 1s -> 2s -> 4s -> 5s, well below honest peer
 //     GetBlocks refill of 4/s).
+const (
+	pendingFetchInitialBackoffTicks uint32 = 5  // 1.0s at 200ms gossip tick
+	pendingFetchMaxBackoffTicks     uint32 = 25 // 5.0s cap (~0.2 req/s << 4 req/s server refill)
+	pendingFetchMaxGlobalTrack             = 1024
+)
+
 func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceRotate bool) {
 	const (
-		initialBackoffTicks   uint32 = 5  // 1.0s at 200ms gossip tick
-		maxBackoffTicks       uint32 = 25 // 5.0s cap (~0.2 req/s << 4 req/s server refill)
-		maxGlobalTimeoutTrack        = 1024
+		initialBackoffTicks   = pendingFetchInitialBackoffTicks
+		maxBackoffTicks       = pendingFetchMaxBackoffTicks
+		maxGlobalTimeoutTrack = pendingFetchMaxGlobalTrack
 	)
 	peers := p.connectedPeers(nil)
 	if len(peers) == 0 {
@@ -409,6 +438,7 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 	if p.bft.pendingFetchHash != targetHash {
 		p.bft.pendingFetchHash = targetHash
 		p.bft.pendingFetchInFlight = false
+		p.bft.pendingFetchBadCooldownTicks = 0
 		p.bft.pendingFetchTargetConnID = 0
 		p.bft.pendingFetchTargetGroup = ""
 		p.bft.pendingFetchWaitTicks = 0
@@ -419,6 +449,11 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 		p.bft.pendingFetchGroupTimeouts = nil
 		p.bft.pendingFetchConnTimeouts = nil
 		p.bft.pendingFetchMaxConnByGroup = nil
+		p.bft.pendingFetchDemotionSkipped = nil
+	}
+
+	if fromGossipTick && p.bft.pendingFetchBadCooldownTicks > 0 {
+		p.bft.pendingFetchBadCooldownTicks--
 	}
 
 	if p.bft.pendingFetchInFlight {
@@ -481,48 +516,63 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 	if p.bft.pendingFetchConnTimeouts == nil {
 		p.bft.pendingFetchConnTimeouts = make(map[uint64]int, len(peers))
 	}
-	cands := make([]fetchCandidate, 0, len(peers))
-	minGroupTimeouts := -1
-	for _, pc := range peers {
-		badKey := fetchBadPeerKey(pc)
-		if badKey != "" && p.bft.pendingFetchBadPeers != nil {
-			if _, isBad := p.bft.pendingFetchBadPeers[badKey]; isBad {
-				continue
+	buildCands := func() ([]fetchCandidate, int) {
+		out := make([]fetchCandidate, 0, len(peers))
+		minGT := -1
+		for _, pc := range peers {
+			badKey := fetchBadPeerKey(pc)
+			if badKey != "" && p.bft.pendingFetchBadPeers != nil {
+				if _, isBad := p.bft.pendingFetchBadPeers[badKey]; isBad {
+					continue
+				}
 			}
+			grp := fetchRemoteGroupKey(pc)
+			gt := p.bft.pendingFetchGroupTimeouts[grp]
+			ct, seenConn := p.bft.pendingFetchConnTimeouts[pc.connID]
+			if !seenConn {
+				// New connection arriving from an IP/subnet group that has already
+				// timed out at this height inherits the group's highest connection
+				// timeout tier so rapid reconnects on a shared IP/loopback can NEVER
+				// reset their pass count below already-connected honest peers.
+				ct = p.bft.pendingFetchMaxConnByGroup[grp]
+				p.bft.pendingFetchConnTimeouts[pc.connID] = ct
+			}
+			glob := p.bft.pendingFetchGlobalTimeouts.Get(grp)
+			if minGT < 0 || gt < minGT {
+				minGT = gt
+			}
+			out = append(out, fetchCandidate{
+				pc:             pc,
+				connID:         pc.connID,
+				groupKey:       grp,
+				rank:           fetchPeerRank(p.fetchSecretKey, grp, pc.connID),
+				groupTimeouts:  gt,
+				connTimeouts:   ct,
+				globalTimeouts: glob,
+			})
 		}
-		grp := fetchRemoteGroupKey(pc)
-		gt := p.bft.pendingFetchGroupTimeouts[grp]
-		ct, seenConn := p.bft.pendingFetchConnTimeouts[pc.connID]
-		if !seenConn {
-			// New connection arriving from an IP/subnet group that has already
-			// timed out at this height inherits the group's highest connection
-			// timeout tier so rapid reconnects on a shared IP/loopback can NEVER
-			// reset their pass count below already-connected honest peers.
-			ct = p.bft.pendingFetchMaxConnByGroup[grp]
-			p.bft.pendingFetchConnTimeouts[pc.connID] = ct
-		}
-		glob := p.bft.pendingFetchGlobalTimeouts.Get(grp)
-		if minGroupTimeouts < 0 || gt < minGroupTimeouts {
-			minGroupTimeouts = gt
-		}
-		cands = append(cands, fetchCandidate{
-			pc:             pc,
-			connID:         pc.connID,
-			groupKey:       grp,
-			rank:           fetchPeerRank(p.fetchSecretKey, grp, pc.connID),
-			groupTimeouts:  gt,
-			connTimeouts:   ct,
-			globalTimeouts: glob,
-		})
+		return out, minGT
+	}
+	cands, minGroupTimeouts := buildCands()
+	// Clear pendingFetchBadPeers once its cooldown has expired AND either all
+	// connected peers are marked bad OR every non-bad peer has already timed out
+	// at least once (so an honest neighbor sharing a NAT IP with a bad peer
+	// recovers instead of being skipped forever while silent peers spin, Round-15 P0 #3).
+	if len(p.bft.pendingFetchBadPeers) > 0 && p.bft.pendingFetchBadCooldownTicks == 0 && (len(cands) == 0 || minGroupTimeouts >= 1) {
+		p.bft.pendingFetchBadPeers = nil
+		cands, minGroupTimeouts = buildCands()
 	}
 	if len(cands) == 0 {
-		// All currently connected peers are marked bad for this hash; back off
-		// for maxBackoffTicks (25 gossip ticks = 5s) before re-checking for
-		// newly connected peers.
+		// All currently connected peers are marked bad and cooldown is still active;
+		// wait the remaining cooldown ticks before clearing pendingFetchBadPeers.
+		wait := p.bft.pendingFetchBadCooldownTicks
+		if wait == 0 {
+			wait = maxBackoffTicks
+		}
 		p.bft.pendingFetchInFlight = true
 		p.bft.pendingFetchTargetConnID = 0
 		p.bft.pendingFetchTargetGroup = ""
-		p.bft.pendingFetchWaitTicks = maxBackoffTicks
+		p.bft.pendingFetchWaitTicks = wait
 		p.bftMu.Unlock()
 		return
 	}
@@ -547,25 +597,54 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 			tier = append(tier, c)
 		}
 	}
-	// Deterministic ordering: fewer cross-height LRU timeouts first (demoting
-	// chronically silent IP/subnets), tie-broken by node-local secret keyed rank.
+	// Order strictly by the node-local secret-keyed ring (NEVER putting
+	// cross-height globalTimeouts ahead of the ring, which would allow a stream
+	// of fresh subnets to starve a once-timed-out honest peer, Round-15 P0 #3).
 	sort.Slice(tier, func(i, j int) bool {
-		if tier[i].globalTimeouts != tier[j].globalTimeouts {
-			return tier[i].globalTimeouts < tier[j].globalTimeouts
-		}
 		return bytes.Compare(tier[i].rank[:], tier[j].rank[:]) < 0
 	})
 
-	// Advance strictly past pendingFetchLastRank on the secret-keyed ring so
-	// reconnecting peers landing randomly on the ring cannot pin themselves
-	// ahead of already-connected honest peers (Round-14 P0 #1 B1-2).
-	chosen := tier[0]
+	// Find clockwise starting index strictly past pendingFetchLastRank on the
+	// secret-keyed ring.
+	startIdx := 0
 	if p.bft.pendingFetchHasLastRank {
-		for _, c := range tier {
+		for i, c := range tier {
 			if bytes.Compare(c.rank[:], p.bft.pendingFetchLastRank[:]) > 0 {
-				chosen = c
+				startIdx = i
 				break
 			}
+		}
+	}
+
+	// Cross-height global demotion affects strictly ONE pass at this height:
+	// if a peer's group has prior globalTimeouts and has not yet paid its
+	// one-time yield at this height, AND at least one non-demoted candidate
+	// exists in tier, yield once (recording pendingFetchDemotionSkipped[grp])
+	// and pick the next non-demoted peer clockwise. On the very next turn
+	// around the ring, that group competes equally on the secret-keyed ring.
+	isDemoted := func(c fetchCandidate) bool {
+		return c.globalTimeouts > 0 && !p.bft.pendingFetchDemotionSkipped[c.groupKey]
+	}
+	hasUndemoted := false
+	for _, c := range tier {
+		if !isDemoted(c) {
+			hasUndemoted = true
+			break
+		}
+	}
+	chosen := tier[startIdx]
+	if hasUndemoted && isDemoted(chosen) {
+		for off := 0; off < len(tier); off++ {
+			cand := tier[(startIdx+off)%len(tier)]
+			if isDemoted(cand) {
+				if p.bft.pendingFetchDemotionSkipped == nil {
+					p.bft.pendingFetchDemotionSkipped = make(map[string]bool)
+				}
+				p.bft.pendingFetchDemotionSkipped[cand.groupKey] = true
+				continue
+			}
+			chosen = cand
+			break
 		}
 	}
 
@@ -2760,7 +2839,9 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 	}
 	p.flushOutboundBFT(outbound)
 	if commitBlk != nil && commitQC != nil {
-		_, _ = p.commitWithQC(commitBlk, commitQC)
+		if _, cerr := p.commitWithQC(commitBlk, commitQC); cerr == nil {
+			p.clearFetchGlobalTimeout(pc)
+		}
 	} else {
 		p.requestPendingQuorumBlockIfNeeded(false, false)
 	}

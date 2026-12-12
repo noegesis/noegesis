@@ -8,6 +8,7 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sort"
@@ -507,16 +508,17 @@ func (pc *peerConn) allowGetBlocks(now time.Time) bool {
 }
 
 // rateLimitIPKey normalizes a remote IP address for per-IP connection limits
-// and ban tracking: IPv4 (and IPv4-mapped IPv6) addresses are keyed verbatim,
-// while IPv6 addresses are aggregated by their /64 prefix so a single /64
-// allocation cannot bypass per-IP limits by cycling interface identifiers.
+// and ban tracking: IPv4 (and IPv4-mapped IPv6) and loopback addresses (127.0.0.1,
+// ::1) are keyed verbatim, while non-loopback IPv6 addresses are aggregated by
+// their /64 prefix so a single /64 allocation cannot bypass per-IP limits by
+// cycling interface identifiers.
 func rateLimitIPKey(rawIP string) string {
 	addr, err := netip.ParseAddr(rawIP)
 	if err != nil {
 		return rawIP
 	}
-	addr = addr.Unmap()
-	if addr.Is4() {
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() || addr.IsLoopback() {
 		return addr.String()
 	}
 	return netip.PrefixFrom(addr, 64).Masked().String()
@@ -773,6 +775,21 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 	})
 }
 
+// ErrCSPRNGUnavailable is returned when the OS CSPRNG fails to supply entropy
+// for node-local P2P secrets (fail-closed; never falls back to public IDs).
+var ErrCSPRNGUnavailable = errors.New("p2p: OS CSPRNG unavailable")
+
+func newFetchSecretKey(r io.Reader) ([32]byte, error) {
+	var key [32]byte
+	if r == nil {
+		r = rand.Reader
+	}
+	if _, err := io.ReadFull(r, key[:]); err != nil {
+		return [32]byte{}, fmt.Errorf("%w: fetch secret key: %v", ErrCSPRNGUnavailable, err)
+	}
+	return key, nil
+}
+
 // NewPeerNode initializes a P2P node around an existing ledger.Chain.
 func NewPeerNode(id string, chain *ledger.Chain) *PeerNode {
 	return NewPeerNodeWithLock(id, chain, &sync.RWMutex{})
@@ -780,9 +797,29 @@ func NewPeerNode(id string, chain *ledger.Chain) *PeerNode {
 
 // NewPeerNodeWithLock initializes a P2P node sharing an external RWMutex with
 // a host node (e.g. DevnetNode) so all concurrent Chain accesses are race-free.
+// Panics fail-closed if OS CSPRNG is unavailable; production callers should
+// prefer TryNewPeerNodeWithLock to handle errors explicitly.
 func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *PeerNode {
+	pn, err := TryNewPeerNodeWithLock(id, chain, mu)
+	if err != nil {
+		panic(err)
+	}
+	return pn
+}
+
+// TryNewPeerNodeWithLock initializes a P2P node sharing an external RWMutex and
+// returns an explicit error if OS CSPRNG fails (Round-15 P0 #3).
+func TryNewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) (*PeerNode, error) {
+	return newPeerNodeWithRand(id, chain, mu, rand.Reader)
+}
+
+func newPeerNodeWithRand(id string, chain *ledger.Chain, mu *sync.RWMutex, entropy io.Reader) (*PeerNode, error) {
 	if mu == nil {
 		mu = &sync.RWMutex{}
+	}
+	fetchKey, err := newFetchSecretKey(entropy)
+	if err != nil {
+		return nil, err
 	}
 	seen := newBoundedHashSet(DefaultMaxSeenBlocks)
 	if cnt := chain.BlockCount(); cnt > 0 {
@@ -793,11 +830,6 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		for _, b := range chain.BlockRange(from, uint64(cnt-1), DefaultMaxSeenBlocks) {
 			seen.Add(b.Hash())
 		}
-	}
-	var fetchKey [32]byte
-	if _, err := rand.Read(fetchKey[:]); err != nil {
-		// Fallback only if OS CSPRNG ever failed (Go 1.24+ crypto/rand.Read never fails).
-		fetchKey = ncrypto.DomainHash("noegesis/v0/fetch-secret-fallback", []byte(id))
 	}
 	return &PeerNode{
 		ID:                id,
@@ -823,7 +855,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		bft:               newBFTState(),
 		fatalLatch:        NewFatalLatch(),
 		closed:            make(chan struct{}),
-	}
+	}, nil
 }
 
 // fetchTimeoutLRU is a bounded least-recently-used counter map for cross-height
@@ -883,11 +915,25 @@ func (l *fetchTimeoutLRU) Record(key string) int {
 	return 1
 }
 
+// Clear removes key from the cross-height timeout LRU (called when a peer in
+// that group successfully delivers a valid block, Round-15 P0 #3).
+func (l *fetchTimeoutLRU) Clear(key string) {
+	if l == nil || key == "" {
+		return
+	}
+	if el, ok := l.items[key]; ok {
+		l.order.Remove(el)
+		delete(l.items, key)
+	}
+}
+
 // fetchRemoteGroupKey derives an unauthenticated, reconnect-invariant network
-// group key strictly from the TCP remote IP (IPv4 exact IP, IPv6 /64 prefix,
-// loopback collapsed to "127.0.0.1"/"::1"). Prior to Wire v11 STS authentication,
-// this NEVER incorporates self-reported HelloMsg.PeerID or ephemeral ports
-// (Round-14 P0 #1 B1-2).
+// group key strictly from the TCP remote IP: IPv4 exact IP, loopback verbatim
+// ("127.0.0.1"/"::1"), and non-loopback IPv6 aggregated by /32 prefix (matching
+// Bitcoin Core addrman's IPv6 group rule so an attacker owning a /48 cannot
+// mint fresh groups per reconnect). Prior to Wire v11 STS authentication, this
+// NEVER incorporates self-reported HelloMsg.PeerID or ephemeral ports
+// (Round-14 P0 #1 B1-2 / Round-15 P0 #3).
 func fetchRemoteGroupKey(pc *peerConn) string {
 	if pc == nil {
 		return ""
@@ -899,23 +945,24 @@ func fetchRemoteGroupKey(pc *peerConn) string {
 	if rawIP == "" {
 		return ""
 	}
-	addr, err := netip.ParseAddr(rawIP)
-	if err != nil {
+	var addr netip.Addr
+	if a, err := netip.ParseAddr(rawIP); err == nil {
+		addr = a
+	} else if pfx, err := netip.ParsePrefix(rawIP); err == nil {
+		addr = pfx.Addr()
+	} else {
 		return rawIP
 	}
-	addr = addr.Unmap()
-	if addr.Is4() {
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() || addr.IsLoopback() {
 		return addr.String()
 	}
-	if addr.IsLoopback() {
-		return addr.String()
-	}
-	return netip.PrefixFrom(addr, 64).Masked().String()
+	return netip.PrefixFrom(addr, 32).Masked().String()
 }
 
 // fetchBadPeerKey returns the reconnect-invariant key used to skip peers that
 // served a commitment-failing block body for a pending quorum hash:
-//   - For non-loopback peers: remote IP (IPv4) or /64 prefix (IPv6), so
+//   - For non-loopback peers: remote IP (IPv4) or /32 prefix (IPv6), so
 //     reconnecting from the same IP/subnet cannot clear bad-peer status.
 //   - For loopback peers (co-located local/test nodes on 127.0.0.1/::1):
 //     outbound dials key on the locally dialed listening address (dialedAddr);
@@ -2205,6 +2252,10 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 					}
 					continue
 				}
+				// Valid body matched the +2/3 quorum hash: reset cross-height fetch
+				// demotion for this peer's group BEFORE committing height so callers
+				// observing height+1 immediately see the cleared counter.
+				p.clearFetchGlobalTimeout(pc)
 				_, _ = p.commitWithQC(blk, pendingQC)
 				continue
 			}
@@ -2257,6 +2308,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.chainMu.Unlock()
 
 			p.markSeen(bHash)
+			p.clearFetchGlobalTimeout(pc)
 			if cb := p.OnBlockApplied; cb != nil {
 				cb(blk)
 			}

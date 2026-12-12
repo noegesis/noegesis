@@ -30,19 +30,19 @@ func TestR14_P0_1_FetchTimeoutLRUAndGroupKeys(t *testing.T) {
 	}
 
 	v6a := &peerConn{connID: 3, remoteIP: "2001:db8:cafe:1234::1", remoteID: "id-1"}
-	v6b := &peerConn{connID: 4, remoteIP: "2001:db8:cafe:1234:abcd:ef01:2345:6789", remoteID: "id-2"}
-	v6c := &peerConn{connID: 5, remoteIP: "2001:db8:cafe:1235::1", remoteID: "id-1"}
-	if fetchRemoteGroupKey(v6a) != "2001:db8:cafe:1234::/64" {
-		t.Fatalf("IPv6 group key = %q, want 2001:db8:cafe:1234::/64", fetchRemoteGroupKey(v6a))
+	v6b := &peerConn{connID: 4, remoteIP: "2001:db8:cafe:1235:abcd:ef01:2345:6789", remoteID: "id-2"}
+	v6c := &peerConn{connID: 5, remoteIP: "2001:db9:cafe:1234::1", remoteID: "id-1"}
+	if fetchRemoteGroupKey(v6a) != "2001:db8::/32" {
+		t.Fatalf("IPv6 group key = %q, want 2001:db8::/32", fetchRemoteGroupKey(v6a))
 	}
 	if fetchRemoteGroupKey(v6a) != fetchRemoteGroupKey(v6b) {
-		t.Fatalf("same IPv6 /64 must share group key: %q vs %q", fetchRemoteGroupKey(v6a), fetchRemoteGroupKey(v6b))
+		t.Fatalf("same IPv6 /32 must share group key: %q vs %q", fetchRemoteGroupKey(v6a), fetchRemoteGroupKey(v6b))
 	}
 	if fetchRemoteGroupKey(v6a) == fetchRemoteGroupKey(v6c) {
-		t.Fatalf("distinct IPv6 /64 must differ: %q", fetchRemoteGroupKey(v6a))
+		t.Fatalf("distinct IPv6 /32 must differ: %q", fetchRemoteGroupKey(v6a))
 	}
 	if fetchBadPeerKey(v6a) != fetchBadPeerKey(v6b) {
-		t.Fatalf("non-loopback IPv6 /64 bad-peer key must survive reconnect: %q vs %q", fetchBadPeerKey(v6a), fetchBadPeerKey(v6b))
+		t.Fatalf("non-loopback IPv6 /32 bad-peer key must survive reconnect: %q vs %q", fetchBadPeerKey(v6a), fetchBadPeerKey(v6b))
 	}
 
 	// Secret-keyed rank depends on local secret key and ignores PeerID.
