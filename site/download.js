@@ -35,19 +35,6 @@
     document.documentElement.lang = "en";
     document.querySelectorAll("[data-en]").forEach((el) => (el.textContent = el.dataset.en));
   }
-  const theme = $("#theme");
-  document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
-  theme.onclick = () => {
-    document.documentElement.dataset.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    const next = new URL(location.href);
-    next.searchParams.set("theme", document.documentElement.dataset.theme);
-    history.replaceState(null, "", next.href);
-    for (const a of document.querySelectorAll("#language, #versions a")) {
-      const target = new URL(a.href);
-      target.searchParams.set("theme", document.documentElement.dataset.theme);
-      a.href = target.href;
-    }
-  };
   for (const m of models) {
     const a = document.createElement("a");
     const u = new URL(location.href);

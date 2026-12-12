@@ -231,8 +231,14 @@
     lineage: ["模型", "Model"],
   };
   let pending = null;
+  let returnToSearch = false;
   $("detail").addEventListener("close", () => {
     if (pending) setData(pending.pulse, pending.mode);
+    if (returnToSearch) {
+      returnToSearch = false;
+      $("query").focus({ preventScroll: true });
+      $("results").hidden = true;
+    }
   });
   let currentData = SNAPSHOT,
     active = "blocks",
@@ -708,21 +714,6 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     });
   });
 
-  const mobileBtn = document.getElementById("mobile-menu-btn");
-  const mobileDrawer = document.getElementById("mobile-nav-drawer");
-  if (mobileBtn && mobileDrawer) {
-    mobileBtn.addEventListener("click", () => {
-      const open = mobileDrawer.classList.toggle("open");
-      mobileBtn.setAttribute("aria-expanded", String(open));
-    });
-    mobileDrawer.querySelectorAll("a").forEach((a) => {
-      a.addEventListener("click", () => {
-        mobileDrawer.classList.remove("open");
-        mobileBtn.setAttribute("aria-expanded", "false");
-      });
-    });
-  }
-
   function showReset() {
     const gr = currentData.genesis_reset;
     $("genesis-reset-banner").hidden = !gr?.previous_genesis_hash || !gr?.new_genesis_hash;
@@ -839,7 +830,6 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
   }
 
   function open(title, body) {
-    if (document.activeElement.closest(".search")) document.activeElement.blur();
     $("results").hidden = true;
     $("detail-title").textContent = title;
     $("content").innerHTML = body;
@@ -1051,10 +1041,6 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     lang = "en";
     translate();
   };
-  $("theme-toggle").onclick = () => {
-    const root = document.documentElement;
-    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
-  };
   $("query").oninput = $("query").onfocus = search;
   $("query").onkeydown = (e) => {
     if (e.key === "Enter" && !e.isComposing) {
@@ -1102,7 +1088,11 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     const button = e.target.closest("button");
     if (button) {
       const { kind, id, tab, model } = button.dataset;
-      if (kind) showRecord(kind, +id);
+      if (kind) {
+        // Keep the original opener while following links inside the dialog.
+        if (!$("detail").open) returnToSearch = $("results").contains(button);
+        showRecord(kind, +id);
+      }
       if (tab) {
         active = tab;
         if (tab === "accounts") loadAccounts();

@@ -340,6 +340,8 @@ void main(){
   const resize = new ResizeObserver(redraw);
   resize.observe(area);
   resize.observe(area.closest(".hero-stage"));
+  // The drawer moves the artwork without resizing it, even while paused.
+  resize.observe(document.querySelector(".site-header"));
   select(generation);
   change = 1;
   fit();
