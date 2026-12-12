@@ -147,7 +147,11 @@ func TestR10_P0_2_LiveVoteEquivocationSlashesWithin3Blocks(t *testing.T) {
 		}
 		return false
 	}, "twin connected to honest peer at consensus height 5")
-	twinNode.broadcastLastCommitVote(MsgPrecommit, twinVote, nil)
+	for _, pc := range twinNode.connectedPeers(nil) {
+		if err := pc.send(MsgPrecommit, twinVote); err != nil {
+			t.Fatalf("twin send conflicting precommit: %v", err)
+		}
+	}
 
 	// Wait until at least one honest validator detects the equivocation via the
 	// live vote path and admits verified EquivocationEvidence into its pool.
@@ -645,19 +649,23 @@ func TestR13_P0_1_LastCommitGossipConvergesSplitConflictingVotes(t *testing.T) {
 	nA.GossipCurrentBFTVotes()
 	nB.GossipCurrentBFTVotes()
 
-	// LastCommit gossip over TCP must deliver the conflicting vote to both peers!
+	// Partitioned-then-connected ordering: nA's LastCommit holds commit-block
+	// precommit cvA and gossips it to nB (entering H+1 StepPropose); nB detects
+	// the conflict against cvB and gossips verified EquivocationEvidence back to
+	// nA via MsgEvidence (matching CometBFT; non-commit vote cvB is NOT gossiped
+	// via LastCommit). Both peers converge on EvidencePoolCount == 1.
 	waitExamCond(t, 3*time.Second, func() bool {
-		return nA.DetectedEquivocations() >= 1 && nB.DetectedEquivocations() >= 1
-	}, "both honest peers converged on split conflicting votes via LastCommit gossip")
+		nA.chainMu.RLock()
+		ea := nA.Chain.EvidencePoolCount()
+		nA.chainMu.RUnlock()
+		nB.chainMu.RLock()
+		eb := nB.Chain.EvidencePoolCount()
+		nB.chainMu.RUnlock()
+		return ea == 1 && eb == 1
+	}, "both honest peers converged on verified EquivocationEvidence via LastCommit + MsgEvidence gossip")
 
-	nA.chainMu.RLock()
-	evA := nA.Chain.EvidencePoolCount()
-	nA.chainMu.RUnlock()
-	nB.chainMu.RLock()
-	evB := nB.Chain.EvidencePoolCount()
-	nB.chainMu.RUnlock()
-	if evA != 1 || evB != 1 {
-		t.Fatalf("expected EvidencePoolCount==1 on both peers via LastCommit gossip, got nA=%d nB=%d", evA, evB)
+	if nB.DetectedEquivocations() < 1 {
+		t.Fatalf("expected nB.DetectedEquivocations >= 1 after receiving cvA, got %d", nB.DetectedEquivocations())
 	}
 }
 

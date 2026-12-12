@@ -145,10 +145,9 @@ type DevnetNode struct {
 	bftWG          sync.WaitGroup
 	recordedEpochs int
 
-	fatalMu   sync.Mutex
-	fatalErr  error
-	fatalCh   chan struct{}
-	fatalOnce sync.Once
+	// Single authoritative fatal latch shared with PeerNode and SignStateStore
+	// (Round-14 P0 #1: first-error-wins across all layers, zero drift).
+	fatalLatch *p2p.FatalLatch
 
 	// Evolutionary lineage of permanently open-sourced brains
 	Lineage []BrainGeneration
@@ -446,6 +445,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	}
 	node.Chain = chain
 	node.store = cas
+	node.fatalLatch = p2p.NewFatalLatch()
 
 	// Load optional local BFT validator signing key BEFORE WAL replay
 	if cfg.ValidatorKeyFile != "" {
@@ -555,6 +555,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			nodeID = "noegesis-node"
 		}
 		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		peer.SetFatalLatch(node.fatalLatch)
 		peer.AdvertiseAddr = cfg.P2PAdvertise
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
 		if node.ValidatorKey != nil {
@@ -720,40 +721,28 @@ func (n *DevnetNode) Close() error {
 }
 
 // FatalError returns the unrecoverable consensus error that stopped this node, if any.
+// Reads strictly from the single authoritative FatalLatch shared with PeerNode and SignStateStore.
 func (n *DevnetNode) FatalError() error {
-	n.fatalMu.Lock()
-	defer n.fatalMu.Unlock()
-	return n.fatalErr
+	if n == nil || n.fatalLatch == nil {
+		return nil
+	}
+	return n.fatalLatch.Err()
 }
 
 // FatalCh returns a channel closed immediately when an unrecoverable consensus
-// commit error halts the node (Round-8 P0 #1).
+// commit error halts the node (Round-8 P0 #1 / Round-14 P0 #1).
 func (n *DevnetNode) FatalCh() <-chan struct{} {
-	n.fatalMu.Lock()
-	if n.fatalCh == nil {
-		n.fatalCh = make(chan struct{})
+	if n == nil || n.fatalLatch == nil {
+		return nil
 	}
-	ch := n.fatalCh
-	n.fatalMu.Unlock()
-	return ch
+	return n.fatalLatch.Ch()
 }
 
 func (n *DevnetNode) recordFatalError(err error) {
-	if err == nil {
+	if n == nil || err == nil || n.fatalLatch == nil {
 		return
 	}
-	n.fatalMu.Lock()
-	if n.fatalErr == nil {
-		n.fatalErr = err
-	}
-	if n.fatalCh == nil {
-		n.fatalCh = make(chan struct{})
-	}
-	ch := n.fatalCh
-	n.fatalMu.Unlock()
-	n.fatalOnce.Do(func() {
-		close(ch)
-	})
+	n.fatalLatch.Latch(err)
 }
 
 // P2PAddr returns the active TCP listen address, or "" if P2P is disabled.

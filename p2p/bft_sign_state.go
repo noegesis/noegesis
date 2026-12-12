@@ -122,21 +122,108 @@ func (osWALDirSyncer) SyncDir(dirPath string) error {
 	return syncWALDir(dirPath)
 }
 
+// FatalLatch is the single authoritative first-error-wins fatal stop latch
+// shared across SignStateStore, PeerNode, and DevnetNode (Round-14 P0 #1).
+// All latched errors match errors.Is(err, ErrFatalConsensusStop).
+type FatalLatch struct {
+	mu   sync.Mutex
+	err  error
+	ch   chan struct{}
+	once sync.Once
+}
+
+// NewFatalLatch initializes a fresh un-triggered FatalLatch.
+func NewFatalLatch() *FatalLatch {
+	return &FatalLatch{ch: make(chan struct{})}
+}
+
+// Latch records err as the single canonical fatal stop error (first-error-wins),
+// wraps it with ErrFatalConsensusStop, closes Ch(), and returns the latched error.
+func (l *FatalLatch) Latch(err error) error {
+	if l == nil || err == nil {
+		return nil
+	}
+	wrapped := wrapFatalStop(err)
+	l.mu.Lock()
+	if l.err == nil {
+		l.err = wrapped
+	} else {
+		wrapped = l.err
+	}
+	if l.ch == nil {
+		l.ch = make(chan struct{})
+	}
+	ch := l.ch
+	l.mu.Unlock()
+	l.once.Do(func() {
+		close(ch)
+	})
+	return wrapped
+}
+
+// Err returns the single latched fatal error, or nil if healthy.
+func (l *FatalLatch) Err() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
+}
+
+// Ch returns the channel closed immediately upon the first Latch call.
+func (l *FatalLatch) Ch() <-chan struct{} {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	if l.ch == nil {
+		l.ch = make(chan struct{})
+	}
+	ch := l.ch
+	l.mu.Unlock()
+	return ch
+}
+
 // SignStateStore persists the validator's last signed (Height, Round, Step, BlockHash),
 // CometBFT FilePV LastSignBytes/LastSignature for idempotent same-(h,r) restart
 // re-emission, and active Tendermint lock/valid blocks with atomic temp-file +
 // fsync + rename + directory fsync BEFORE emitting any BFT signature.
 //
 // Once any persistence or WAL self-validation failure occurs, SignStateStore
-// latches fatalErr permanently and refuses all subsequent signing/persistence
-// calls (CometBFT FilePV fail-closed halt semantics, Round-10 P0 #3).
+// latches its shared FatalLatch permanently and refuses all subsequent signing
+// or persistence calls (CometBFT FilePV fail-closed halt semantics, Round-10 P0 #3).
 type SignStateStore struct {
 	mu          sync.Mutex
 	path        string
 	genesisHash ncrypto.Hash
 	state       ValidatorSignState
 	dirSyncer   walDirSyncer
-	fatalErr    error
+	fatalLatch  *FatalLatch
+}
+
+func (s *SignStateStore) latchLocked() *FatalLatch {
+	if s.fatalLatch == nil {
+		s.fatalLatch = NewFatalLatch()
+	}
+	return s.fatalLatch
+}
+
+// AttachFatalLatch binds this SignStateStore to a shared authoritative FatalLatch
+// (owned by PeerNode / DevnetNode) so all layers observe the exact same first
+// fatal error without independent latches drifting (Round-14 P0 #1).
+func (s *SignStateStore) AttachFatalLatch(shared *FatalLatch) {
+	if s == nil || shared == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.fatalLatch != nil && s.fatalLatch != shared {
+		if prev := s.fatalLatch.Err(); prev != nil {
+			shared.Latch(prev)
+		}
+	}
+	s.fatalLatch = shared
+	s.mu.Unlock()
 }
 
 // FatalError returns the latched fatal WAL persistence/corruption error, if any.
@@ -145,28 +232,27 @@ func (s *SignStateStore) FatalError() error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.fatalErr
+	l := s.fatalLatch
+	s.mu.Unlock()
+	return l.Err()
 }
 
 // LockOutFatal permanently locks this SignStateStore after a fatal consensus or
 // WAL error so no subsequent signing or persistence call can succeed.
-// All locked-out errors unify under ErrFatalConsensusStop (Round-13 P0 #1).
+// All locked-out errors unify under ErrFatalConsensusStop (Round-13/14 P0 #1).
 func (s *SignStateStore) LockOutFatal(err error) {
 	if s == nil || err == nil {
 		return
 	}
-	wrapped := wrapFatalStop(err)
 	s.mu.Lock()
-	if s.fatalErr == nil {
-		s.fatalErr = wrapped
-	}
+	l := s.latchLocked()
 	s.mu.Unlock()
+	l.Latch(err)
 }
 
 func (s *SignStateStore) latchCorruptLocked(err error) error {
-	if s != nil && err != nil && errors.Is(err, ErrSignStateCorrupt) && s.fatalErr == nil {
-		s.fatalErr = err
+	if s != nil && err != nil && errors.Is(err, ErrSignStateCorrupt) {
+		return s.latchLocked().Latch(err)
 	}
 	return err
 }
@@ -707,8 +793,8 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return nil, nil, s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return nil, nil, ferr
 	}
 
 	cur := s.state
@@ -832,8 +918,8 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 		next.LastPrevoteSignatureHex = ""
 	}
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
-		s.fatalErr = fmt.Errorf("%w: fsync proposal sign state %s: %v", ErrFatalWALPersist, s.path, err)
-		return nil, nil, s.fatalErr
+		ferr := s.latchLocked().Latch(fmt.Errorf("%w: fsync proposal sign state %s: %v", ErrFatalWALPersist, s.path, err))
+		return nil, nil, ferr
 	}
 	s.state = next
 	return blk, sig, nil
@@ -860,8 +946,8 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return ledger.CommitVote{}, s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return ledger.CommitVote{}, ferr
 	}
 
 	cur := s.state
@@ -974,8 +1060,8 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 		next.LastPrevoteSignatureHex = ""
 	}
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
-		s.fatalErr = fmt.Errorf("%w: fsync sign state %s: %v", ErrFatalWALPersist, s.path, err)
-		return ledger.CommitVote{}, s.fatalErr
+		ferr := s.latchLocked().Latch(fmt.Errorf("%w: fsync sign state %s: %v", ErrFatalWALPersist, s.path, err))
+		return ledger.CommitVote{}, ferr
 	}
 	s.state = next
 	return cv, nil
@@ -998,8 +1084,8 @@ func (s *SignStateStore) RecoverVoteFromWAL(kp *ncrypto.KeyPair, genesisHash ncr
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return ledger.CommitVote{}, s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return ledger.CommitVote{}, ferr
 	}
 	cur := s.state
 	var sbHex, sigHex string
@@ -1055,8 +1141,8 @@ func (s *SignStateStore) PersistLockAndValid(
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return ferr
 	}
 
 	cur := s.state
@@ -1128,8 +1214,7 @@ func (s *SignStateStore) PersistLockAndValid(
 	}
 
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
-		s.fatalErr = fmt.Errorf("%w: fsync lock/valid state %s: %v", ErrFatalWALPersist, s.path, err)
-		return s.fatalErr
+		return s.latchLocked().Latch(fmt.Errorf("%w: fsync lock/valid state %s: %v", ErrFatalWALPersist, s.path, err))
 	}
 	s.state = next
 	return nil
