@@ -774,13 +774,25 @@ func (c *Chain) validatePhaseDuration(height uint64, blockTs int64, epoch uint64
 }
 
 func (c *Chain) produceBlockForRound(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
-	dry := c.CloneForProposal()
-	blk, err := dry.produceBlockForRoundInPlace(proposer, round, timestampUnix, examPayload)
+	blk, dry, err := c.PrepareProducedBlockWithExam(proposer, round, timestampUnix, examPayload)
 	if err != nil {
 		return nil, err
 	}
 	c.commitFromClone(dry)
-	return blk.Clone(), nil
+	return blk, nil
+}
+
+// PrepareProducedBlockWithExam builds and validates Height+1 on an isolated
+// dry-run clone WITHOUT advancing c's in-memory tip. Callers holding the chain
+// write lock can persist the sealed block to disk first (CometBFT ordering) and
+// then invoke CommitPreparedBlock(dry).
+func (c *Chain) PrepareProducedBlockWithExam(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, *Chain, error) {
+	dry := c.CloneForProposal()
+	blk, err := dry.produceBlockForRoundInPlace(proposer, round, timestampUnix, examPayload)
+	if err != nil {
+		return nil, nil, err
+	}
+	return blk.Clone(), dry, nil
 }
 
 func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uint32, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
@@ -1046,17 +1058,29 @@ func (c *Chain) ProduceBFTBlock(proposer *ncrypto.KeyPair, signers []*ncrypto.Ke
 }
 
 func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*ncrypto.KeyPair, timestampUnix int64, examPayload *BlockExamPayload) (*Block, error) {
+	blk, dry, err := c.PrepareBFTBlockWithExam(proposer, signers, timestampUnix, examPayload)
+	if err != nil {
+		return nil, err
+	}
+	c.commitFromClone(dry)
+	return blk, nil
+}
+
+// PrepareBFTBlockWithExam builds and QC-seals Height+1 on an isolated dry-run
+// clone WITHOUT advancing c's in-memory tip so callers can persist to disk
+// before calling CommitPreparedBlock(dry) under the same lock.
+func (c *Chain) PrepareBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*ncrypto.KeyPair, timestampUnix int64, examPayload *BlockExamPayload) (*Block, *Chain, error) {
 	if c.validators == nil {
-		return nil, ErrEmptyValidatorSet
+		return nil, nil, ErrEmptyValidatorSet
 	}
 	blockVS := c.validators // Committee governing this block height (before any in-block stake changes take effect at H+1)
 	nextHeight := c.Height() + 1
 	expected, err := blockVS.ProposerForHeight(nextHeight, c.Tip().Hash())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if proposer.Address != expected.Address {
-		return nil, fmt.Errorf("%w: got %s, scheduled %s", ErrUnexpectedProposer, proposer.Address.Short(), expected.Address.Short())
+		return nil, nil, fmt.Errorf("%w: got %s, scheduled %s", ErrUnexpectedProposer, proposer.Address.Short(), expected.Address.Short())
 	}
 
 	// Verify quorum BEFORE mutating chain state by pre-checking signer power
@@ -1064,7 +1088,7 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 	seen := make(map[ncrypto.Address]bool, len(signers))
 	for _, s := range signers {
 		if seen[s.Address] {
-			return nil, ErrDuplicateVote
+			return nil, nil, ErrDuplicateVote
 		}
 		if v, ok := blockVS.byAddr[s.Address]; ok {
 			seen[s.Address] = true
@@ -1072,13 +1096,13 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		}
 	}
 	if potentialPower < blockVS.QuorumPower() {
-		return nil, fmt.Errorf("%w: signers have %d < quorum %d", ErrInsufficientQuorum, potentialPower, blockVS.QuorumPower())
+		return nil, nil, fmt.Errorf("%w: signers have %d < quorum %d", ErrInsufficientQuorum, potentialPower, blockVS.QuorumPower())
 	}
 
 	dry := c.CloneForProposal()
 	blk, err := dry.produceBlockForRoundInPlace(proposer, 0, timestampUnix, examPayload)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	genesisHash := c.GenesisHash()
@@ -1086,7 +1110,7 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 	for _, s := range signers {
 		vote, err := SignCommitVote(s, genesisHash, blk.Header)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		votes = append(votes, vote)
 	}
@@ -1097,11 +1121,10 @@ func (c *Chain) ProduceBFTBlockWithExam(proposer *ncrypto.KeyPair, signers []*nc
 		Votes:     votes,
 	}
 	if err := VerifyQuorumCertificate(blockVS, genesisHash, blk.Header, qc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	blk.QC = qc
-	c.commitFromClone(dry)
-	return blk.Clone(), nil
+	return blk.Clone(), dry, nil
 }
 
 // commitFromClone atomically swaps verified state produced on a dry-run clone
@@ -1289,20 +1312,40 @@ func (c *Chain) VerifyCandidateBlock(blk *Block) error {
 	return dry.applyBlock(blk, false)
 }
 
+// PrepareBlock validates and replays blk on an isolated dry-run clone without
+// advancing c's in-memory tip. Callers holding the chain write lock may persist
+// blk to disk before calling CommitPreparedBlock(dry) (CometBFT ordering).
+func (c *Chain) PrepareBlock(blk *Block) (*Chain, error) {
+	if blk == nil {
+		return nil, ErrInvalidBlock
+	}
+	blkCopy := blk.Clone()
+	dry := c.CloneForProposal()
+	if err := dry.applyBlock(blkCopy, true); err != nil {
+		return nil, err
+	}
+	return dry, nil
+}
+
+// CommitPreparedBlock atomically commits a dry-run clone produced by
+// PrepareBlock, PrepareProducedBlockWithExam, or PrepareBFTBlockWithExam.
+func (c *Chain) CommitPreparedBlock(dry *Chain) {
+	if dry == nil {
+		return
+	}
+	c.commitFromClone(dry)
+}
+
 // ApplyBlock atomically verifies and replays a block received from a remote peer
 // on an isolated dry-run clone, committing state back to c ONLY if every header,
 // signature, proposer/QC, ExamPayload/ExamRoot, transaction, conservation, and
 // StateRoot check passes. Any rejected block leaves c completely unchanged.
 func (c *Chain) ApplyBlock(blk *Block) error {
-	if blk == nil {
-		return ErrInvalidBlock
-	}
-	blkCopy := blk.Clone()
-	dry := c.CloneForProposal()
-	if err := dry.applyBlock(blkCopy, true); err != nil {
+	dry, err := c.PrepareBlock(blk)
+	if err != nil {
 		return err
 	}
-	c.commitFromClone(dry)
+	c.CommitPreparedBlock(dry)
 	return nil
 }
 

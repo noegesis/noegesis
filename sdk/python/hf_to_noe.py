@@ -530,7 +530,7 @@ def write_license_sidecar(out_noe: str, brain_name: str, arch_hash: str, weight_
                 "source": source,
                 "license": license_id or "unknown",
                 "arch_hash": arch_hash,
-                "weight_root": weight_root,
+                "weight_root_v2": weight_root,
             },
             f,
             indent=2,

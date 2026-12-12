@@ -3,6 +3,8 @@ package p2p
 import (
 	"bytes"
 	"container/list"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -183,32 +185,35 @@ type peerVoteKey struct {
 }
 
 type peerConn struct {
-	conn            net.Conn
-	wmu             sync.Mutex
-	inbound         bool
-	remoteIP        string
-	dialedAddr      string // Set ONLY for outbound connections we initiated (never overwritten by remote Hello)
-	helloSeen       bool
-	helloSentHeight uint64
-	remoteID        string
-	remoteNetID     string
-	remoteProto     uint32
-	remoteMin       uint32
-	remoteClient    string
-	remoteListen    string
-	remoteHeight    uint64
-	score           int
-	gbTokensMilli   int64
-	gbLastRefill    time.Time
-	txTokensMilli   int64
-	txLastRefill    time.Time
-	writeTimeout    time.Duration
-	voteMu          sync.Mutex
-	prsHeight       uint64
-	prsRound        uint32
-	prsStep         uint8
-	voteHeight      uint64
-	knownVotes      map[peerVoteKey]struct{}
+	conn                net.Conn
+	connID              uint64 // Locally assigned monotonic connection ID (never peer-controlled)
+	wmu                 sync.Mutex
+	inbound             bool
+	remoteIP            string
+	dialedAddr          string // Set ONLY for outbound connections we initiated (never overwritten by remote Hello)
+	helloSeen           bool
+	helloSentHeight     uint64
+	remoteID            string
+	remoteNetID         string
+	remoteProto         uint32
+	remoteMin           uint32
+	remoteClient        string
+	remoteListen        string
+	remoteHeight        uint64
+	score               int
+	gbTokensMilli       int64
+	gbLastRefill        time.Time
+	txTokensMilli       int64
+	txLastRefill        time.Time
+	writeTimeout        time.Duration
+	voteMu              sync.Mutex
+	prsHeight           uint64
+	prsRound            uint32
+	prsStep             uint8
+	voteHeight          uint64
+	knownVotes          map[peerVoteKey]struct{}
+	lastCommitBitHeight uint64
+	lastCommitSentBits  []uint64 // CometBFT validator-index bit array for LastCommit precommit gossip (zero cap overflow)
 }
 
 func voteKeyFromMsg(vm BFTVoteMsg) peerVoteKey {
@@ -337,6 +342,70 @@ func (pc *peerConn) unclaimVoteSend(vm BFTVoteMsg) {
 	if pc.knownVotes != nil && pc.voteHeight == vm.Height {
 		delete(pc.knownVotes, voteKeyFromMsg(vm))
 	}
+}
+
+// tryClaimLastCommitVoteSend atomically checks whether pc needs LastCommit
+// precommits for height under CometBFT PeerRoundState rules:
+//   - pc.prsHeight == height (peer is still deciding height and needs commit votes), OR
+//   - pc.prsHeight == height+1 && pc.prsStep == StepPropose (peer just entered height+1
+//     and is assembling LastCommit before prevoting height+1).
+//
+// Sent status is tracked in a per-peer validator-index bit array (1 bit per
+// validator index 0..numVals-1) with NO fixed 4096-entry cap that could overflow
+// into unbounded re-gossip (Round-14 P0 #1).
+func (pc *peerConn) tryClaimLastCommitVoteSend(height uint64, valIdx int, numVals int) bool {
+	if pc == nil || height == 0 || valIdx < 0 || valIdx >= numVals {
+		return false
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.prsHeight != height && !(pc.prsHeight == height+1 && pc.prsStep == uint8(StepPropose)) {
+		return false
+	}
+	words := (numVals + 63) / 64
+	if pc.lastCommitBitHeight != height || len(pc.lastCommitSentBits) < words {
+		pc.lastCommitBitHeight = height
+		pc.lastCommitSentBits = make([]uint64, words)
+	}
+	word := valIdx / 64
+	mask := uint64(1) << uint(valIdx%64)
+	if pc.lastCommitSentBits[word]&mask != 0 {
+		return false
+	}
+	pc.lastCommitSentBits[word] |= mask
+	return true
+}
+
+// unclaimLastCommitVoteSend rolls back a claimed LastCommit bit when pc.send fails.
+func (pc *peerConn) unclaimLastCommitVoteSend(height uint64, valIdx int) {
+	if pc == nil || height == 0 || valIdx < 0 {
+		return
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	if pc.lastCommitBitHeight != height {
+		return
+	}
+	word := valIdx / 64
+	if word < len(pc.lastCommitSentBits) {
+		pc.lastCommitSentBits[word] &^= uint64(1) << uint(valIdx%64)
+	}
+}
+
+// markPeerHasLastCommitVote marks valIdx as already known to pc for LastCommit
+// height so we never echo a LastCommit precommit back to its sender.
+func (pc *peerConn) markPeerHasLastCommitVote(height uint64, valIdx int, numVals int) {
+	if pc == nil || height == 0 || valIdx < 0 || valIdx >= numVals {
+		return
+	}
+	pc.voteMu.Lock()
+	defer pc.voteMu.Unlock()
+	words := (numVals + 63) / 64
+	if pc.lastCommitBitHeight != height || len(pc.lastCommitSentBits) < words {
+		pc.lastCommitBitHeight = height
+		pc.lastCommitSentBits = make([]uint64, words)
+	}
+	pc.lastCommitSentBits[valIdx/64] |= uint64(1) << uint(valIdx%64)
 }
 
 // markVoteSent records that vm was transmitted to pc ONLY if pc is still at
@@ -538,6 +607,8 @@ type PeerNode struct {
 	ln                net.Listener
 	peersMu           sync.RWMutex
 	peers             map[*peerConn]struct{}
+	nextConnID        uint64   // Locally assigned monotonic connection counter (never peer-controlled)
+	fetchSecretKey    [32]byte // Node-local CSPRNG secret key for unpredictable fetch round-robin ranking (Round-14 P0 #1)
 	knownAddrs        map[string]struct{}
 	persistentPeers   map[string]struct{}
 	incompatiblePeers map[string]struct{}
@@ -573,53 +644,113 @@ type PeerNode struct {
 	VoteGossipInterval time.Duration
 	DisableAutoTimers  bool // Test-only opt-out to drive OnTimeout* deterministically
 
-	seenMu                sync.Mutex
-	seen                  *boundedHashSet
-	seenTxMu              sync.Mutex
-	seenTx                *boundedHashSet
-	rejectedTx            *rejectedTxLRU
-	seenEvMu              sync.Mutex
-	seenEvidence          *boundedHashSet
-	dedupedEvidence       int
-	TxBurst               int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
-	TxRefillPerSec        int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
-	rejected              int
-	examMu                sync.RWMutex
-	examBundles           map[uint64]*miner.RealityBundle
-	examCandidates        map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
-	rejectedExams         int
-	bftMu                 sync.Mutex
-	bft                   bftState
-	OnBlockApplied        func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
-	OnTxDropped           func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
-	OnMempoolChanged      func()                                                                                              // Optional hook invoked when P2P gossip/eviction mutates Chain's mempool
-	OnExamBundle          func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
-	BuildExamPayload      func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
-	OnUpgradeSignal       func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
-	OnFatalConsensusError func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
-	fatalMu               sync.Mutex
-	fatalErr              error
-	closeOnce             sync.Once
-	closed                chan struct{}
-	wg                    sync.WaitGroup
+	seenMu                 sync.Mutex
+	seen                   *boundedHashSet
+	seenTxMu               sync.Mutex
+	seenTx                 *boundedHashSet
+	rejectedTx             *rejectedTxLRU
+	seenEvMu               sync.Mutex
+	seenEvidence           *boundedHashSet
+	dedupedEvidence        int
+	TxBurst                int // Optional per-peer MsgTx token-bucket burst (0 = DefaultTxBurst)
+	TxRefillPerSec         int // Optional per-peer MsgTx token-bucket refill/s (0 = DefaultTxRefillPerSec)
+	rejected               int
+	examMu                 sync.RWMutex
+	examBundles            map[uint64]*miner.RealityBundle
+	examCandidates         map[ncrypto.Hash]*miner.RealityBundle // Verified candidate bundles keyed by ExamRoot for H_exam+1 BFT convergence
+	rejectedExams          int
+	bftMu                  sync.Mutex
+	bft                    bftState
+	fatalLatch             *FatalLatch                                                                                         // Single authoritative first-error-wins fatal latch shared across SignStateStore/PeerNode/DevnetNode (Round-14 P0 #1)
+	OnPersistBlockLocked   func(*ledger.Block) error                                                                           // Optional hook invoked under chainMu BEFORE CommitPreparedBlock (CometBFT save-before-advance)
+	OnBlockCommittedLocked func(*ledger.Block) error                                                                           // Optional hook invoked under chainMu immediately AFTER CommitPreparedBlock (indexes/lineage/snapshot)
+	OnBlockApplied         func(*ledger.Block)                                                                                 // Optional hook invoked after a remote block is verified & applied
+	OnTxDropped            func([]ledger.TxRejection)                                                                          // Optional hook invoked when mempool txs are rejected or dropped
+	OnMempoolChanged       func()                                                                                              // Optional hook invoked when P2P gossip/eviction mutates Chain's mempool
+	OnExamBundle           func(*miner.RealityBundle)                                                                          // Optional hook invoked after a verified Layer 1 RealityBundle arrives
+	BuildExamPayload       func(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, error) // Off-consensus proposer-only callback invoked strictly before proposing H_exam+1
+	OnUpgradeSignal        func(UpgradeStatus)                                                                                 // Optional hook invoked when peers signal a newer protocol version
+	OnFatalConsensusError  func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
+	closeOnce              sync.Once
+	fatalCallbackOnce      sync.Once
+	closed                 chan struct{}
+	wg                     sync.WaitGroup
 }
 
-// FatalError returns the unrecoverable consensus commit error that halted this
-// node, or nil if the node is healthy.
-func (p *PeerNode) FatalError() error {
-	p.fatalMu.Lock()
-	err := p.fatalErr
-	p.fatalMu.Unlock()
-	if err != nil {
-		return err
+// FatalLatch returns this PeerNode's single authoritative FatalLatch.
+func (p *PeerNode) FatalLatch() *FatalLatch {
+	if p == nil {
+		return nil
 	}
 	p.bftMu.Lock()
-	ss := p.bft.signState
-	p.bftMu.Unlock()
-	if ss != nil {
-		return ss.FatalError()
+	if p.fatalLatch == nil {
+		p.fatalLatch = NewFatalLatch()
 	}
-	return nil
+	l := p.fatalLatch
+	p.bftMu.Unlock()
+	return l
+}
+
+// SetFatalLatch binds this PeerNode (and any attached SignStateStore) to an
+// external shared FatalLatch (e.g. owned by DevnetNode) so all layers read and
+// write literally one latch instance (Round-14 P0 #1).
+func (p *PeerNode) SetFatalLatch(shared *FatalLatch) {
+	if p == nil || shared == nil {
+		return
+	}
+	p.bftMu.Lock()
+	if p.fatalLatch != nil && p.fatalLatch != shared {
+		if prev := p.fatalLatch.Err(); prev != nil {
+			shared.Latch(prev)
+		}
+	}
+	p.fatalLatch = shared
+	if p.bft.signState != nil {
+		p.bft.signState.AttachFatalLatch(shared)
+	}
+	p.bftMu.Unlock()
+}
+
+// FatalError returns the single latched unrecoverable consensus, WAL, or
+// blockstore persistence error (always matching errors.Is(err, ErrFatalConsensusStop)),
+// or nil if the node is healthy.
+func (p *PeerNode) FatalError() error {
+	if p == nil {
+		return nil
+	}
+	return p.FatalLatch().Err()
+}
+
+// LatchFatalStop atomically latches an unrecoverable fatal error on the single
+// authoritative FatalLatch under p.bftMu (setting p.bft.halted and stopping
+// BFT timers) WITHOUT invoking external callbacks or closing listeners yet.
+// Safe to call while holding p.chainMu (== node.mu) so halted is visible to
+// all concurrent goroutines BEFORE chainMu is released (Round-13/14 P0 #1).
+// Callers MUST subsequently invoke TriggerFatalConsensusStop(wrapped) after
+// releasing chainMu to complete shutdown side effects.
+func (p *PeerNode) LatchFatalStop(err error) error {
+	if err == nil {
+		return nil
+	}
+	p.bftMu.Lock()
+	if p.fatalLatch == nil {
+		p.fatalLatch = NewFatalLatch()
+	}
+	wrapped := p.fatalLatch.Latch(err)
+	p.bft.halted = true
+	if p.bft.signState != nil {
+		p.bft.signState.AttachFatalLatch(p.fatalLatch)
+	}
+	p.stopBFTTimersLocked()
+	p.bftMu.Unlock()
+	return wrapped
+}
+
+// TriggerFatalConsensusStop records an unrecoverable consensus or blockstore
+// persistence error, halts all BFT state transitions/voting/proposing, closes
+// the node listener/shutdown channel, and notifies OnFatalConsensusError.
+func (p *PeerNode) TriggerFatalConsensusStop(err error) {
+	p.triggerFatalConsensusStop(err)
 }
 
 // triggerFatalConsensusStop records an unrecoverable consensus commit failure,
@@ -629,32 +760,18 @@ func (p *PeerNode) triggerFatalConsensusStop(err error) {
 	if err == nil {
 		return
 	}
-	p.fatalMu.Lock()
-	first := p.fatalErr == nil
-	if first {
-		p.fatalErr = err
-	}
-	p.fatalMu.Unlock()
-
-	p.bftMu.Lock()
-	p.bft.halted = true
-	if p.bft.signState != nil {
-		p.bft.signState.LockOutFatal(err)
-	}
-	p.stopBFTTimersLocked()
-	p.bftMu.Unlock()
-
+	wrapped := p.LatchFatalStop(err)
 	p.closeOnce.Do(func() {
 		close(p.closed)
 	})
 	if p.ln != nil {
 		_ = p.ln.Close()
 	}
-	if first {
+	p.fatalCallbackOnce.Do(func() {
 		if cb := p.OnFatalConsensusError; cb != nil {
-			cb(err)
+			cb(wrapped)
 		}
-	}
+	})
 }
 
 // NewPeerNode initializes a P2P node around an existing ledger.Chain.
@@ -686,6 +803,11 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 			cur = batch[len(batch)-1].Header.Height + 1
 		}
 	}
+	var fetchKey [32]byte
+	if _, err := rand.Read(fetchKey[:]); err != nil {
+		// Fallback only if OS CSPRNG ever failed (Go 1.24+ crypto/rand.Read never fails).
+		fetchKey = ncrypto.DomainHash("noegesis/v0/fetch-secret-fallback", []byte(id))
+	}
 	return &PeerNode{
 		ID:                id,
 		NetworkID:         DefaultNetworkID,
@@ -695,6 +817,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		Chain:             chain,
 		chainMu:           mu,
 		peers:             make(map[*peerConn]struct{}),
+		fetchSecretKey:    fetchKey,
 		knownAddrs:        make(map[string]struct{}),
 		persistentPeers:   make(map[string]struct{}),
 		incompatiblePeers: make(map[string]struct{}),
@@ -707,8 +830,136 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		examBundles:       make(map[uint64]*miner.RealityBundle),
 		examCandidates:    make(map[ncrypto.Hash]*miner.RealityBundle),
 		bft:               newBFTState(),
+		fatalLatch:        NewFatalLatch(),
 		closed:            make(chan struct{}),
 	}
+}
+
+// fetchTimeoutLRU is a bounded least-recently-used counter map for cross-height
+// fetch timeout demotion keyed by remote IP/subnet group (Round-14 P0 #1).
+// Evicts strictly the least-recently-used single entry at capacity (never bulk-clearing).
+type fetchTimeoutLRU struct {
+	cap   int
+	order *list.List
+	items map[string]*list.Element
+}
+
+type fetchTimeoutEntry struct {
+	key   string
+	count int
+}
+
+func newFetchTimeoutLRU(capacity int) *fetchTimeoutLRU {
+	if capacity <= 0 {
+		capacity = 1024
+	}
+	return &fetchTimeoutLRU{
+		cap:   capacity,
+		order: list.New(),
+		items: make(map[string]*list.Element, 64),
+	}
+}
+
+func (l *fetchTimeoutLRU) Get(key string) int {
+	if l == nil || key == "" {
+		return 0
+	}
+	if el, ok := l.items[key]; ok {
+		return el.Value.(*fetchTimeoutEntry).count
+	}
+	return 0
+}
+
+func (l *fetchTimeoutLRU) Record(key string) int {
+	if l == nil || key == "" {
+		return 0
+	}
+	if el, ok := l.items[key]; ok {
+		ent := el.Value.(*fetchTimeoutEntry)
+		ent.count++
+		l.order.MoveToFront(el)
+		return ent.count
+	}
+	if l.order.Len() >= l.cap {
+		if back := l.order.Back(); back != nil {
+			l.order.Remove(back)
+			delete(l.items, back.Value.(*fetchTimeoutEntry).key)
+		}
+	}
+	ent := &fetchTimeoutEntry{key: key, count: 1}
+	el := l.order.PushFront(ent)
+	l.items[key] = el
+	return 1
+}
+
+// fetchRemoteGroupKey derives an unauthenticated, reconnect-invariant network
+// group key strictly from the TCP remote IP (IPv4 exact IP, IPv6 /64 prefix,
+// loopback collapsed to "127.0.0.1"/"::1"). Prior to Wire v11 STS authentication,
+// this NEVER incorporates self-reported HelloMsg.PeerID or ephemeral ports
+// (Round-14 P0 #1 B1-2).
+func fetchRemoteGroupKey(pc *peerConn) string {
+	if pc == nil {
+		return ""
+	}
+	rawIP := pc.remoteIP
+	if rawIP == "" && pc.conn != nil && pc.conn.RemoteAddr() != nil {
+		rawIP = remoteIPFromConn(pc.conn)
+	}
+	if rawIP == "" {
+		return ""
+	}
+	addr, err := netip.ParseAddr(rawIP)
+	if err != nil {
+		return rawIP
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	if addr.IsLoopback() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
+// fetchBadPeerKey returns the reconnect-invariant key used to skip peers that
+// served a commitment-failing block body for a pending quorum hash:
+//   - For non-loopback peers: remote IP (IPv4) or /64 prefix (IPv6), so
+//     reconnecting from the same IP/subnet cannot clear bad-peer status.
+//   - For loopback peers (co-located local/test nodes on 127.0.0.1/::1):
+//     outbound dials key on the locally dialed listening address (dialedAddr);
+//     inbound loopback connections key on the locally assigned connID.
+//
+// Never uses self-reported PeerID or remote ephemeral ports.
+func fetchBadPeerKey(pc *peerConn) string {
+	if pc == nil {
+		return ""
+	}
+	group := fetchRemoteGroupKey(pc)
+	if group == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(group); err == nil && addr.IsLoopback() {
+		if pc.dialedAddr != "" {
+			return "loopback:out:" + pc.dialedAddr
+		}
+		return fmt.Sprintf("loopback:in:%d", pc.connID)
+	}
+	return group
+}
+
+// fetchPeerRank computes a node-local secret keyed rank for round-robin fetch
+// ordering (analogous to addrman nKey). Because the key is a 32-byte local
+// CSPRNG secret and the input uses only the remote IP/subnet group + locally
+// assigned connID (never self-reported PeerID), a remote peer cannot choose
+// its position in the rotation ring (Round-14 P0 #1 B1-2).
+func fetchPeerRank(secretKey [32]byte, groupKey string, connID uint64) ncrypto.Hash {
+	buf := make([]byte, 0, 32+4+len(groupKey)+8)
+	buf = append(buf, secretKey[:]...)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(groupKey)))
+	buf = append(buf, groupKey...)
+	buf = binary.BigEndian.AppendUint64(buf, connID)
+	return ncrypto.DomainHash("noegesis/v0/fetch-rank", buf)
 }
 
 // KnownPeers returns a sorted snapshot of validated peer addresses learned via
@@ -1340,8 +1591,16 @@ func (p *PeerNode) connectReserved(remoteAddr string, timeout time.Duration) err
 	return nil
 }
 
-// ProduceAndBroadcast seals a new block on this node and gossips it to all peers.
+// ProduceAndBroadcast seals a new block on this node (gating on halted/fatal,
+// persisting to disk under chainMu BEFORE advancing in-memory tip when hooks
+// are wired) and gossips it to all peers (Round-13 P0 #1).
 func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix int64) (*ledger.Block, error) {
+	if ferr := p.FatalError(); ferr != nil {
+		return nil, ferr
+	}
+	if p.IsBFTHalted() {
+		return nil, ErrFatalConsensusCommit
+	}
 	p.chainMu.RLock()
 	nextH := p.Chain.Height() + 1
 	curEp := p.Chain.ActiveEpochNumber()
@@ -1367,12 +1626,45 @@ func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix 
 	}
 
 	p.chainMu.Lock()
-	blk, err := p.Chain.ProduceBlockWithExam(proposer, timestampUnix, examPayload)
-	p.chainMu.Unlock()
+	if p.IsBFTHalted() || p.FatalError() != nil {
+		ferr := p.FatalError()
+		if ferr == nil {
+			ferr = ErrFatalConsensusCommit
+		}
+		p.chainMu.Unlock()
+		return nil, ferr
+	}
+	blk, prepared, err := p.Chain.PrepareProducedBlockWithExam(proposer, 0, timestampUnix, examPayload)
 	if err != nil {
+		p.chainMu.Unlock()
 		return nil, err
 	}
+	if persist := p.OnPersistBlockLocked; persist != nil {
+		if perr := persist(blk); perr != nil {
+			wrapped := p.LatchFatalStop(perr)
+			p.chainMu.Unlock()
+			p.triggerFatalConsensusStop(wrapped)
+			return nil, wrapped
+		}
+	}
+	p.Chain.CommitPreparedBlock(prepared)
+	if post := p.OnBlockCommittedLocked; post != nil {
+		if cerr := post(blk); cerr != nil {
+			wrapped := p.LatchFatalStop(cerr)
+			p.chainMu.Unlock()
+			p.triggerFatalConsensusStop(wrapped)
+			return nil, wrapped
+		}
+	}
+	p.chainMu.Unlock()
+
 	p.markSeen(blk.Hash())
+	if cb := p.OnBlockApplied; cb != nil {
+		cb(blk)
+	}
+	if ferr := p.FatalError(); ferr != nil || p.IsBFTHalted() {
+		return nil, ferr
+	}
 	p.BroadcastBlock(blk, nil)
 	return blk, nil
 }
@@ -1585,6 +1877,8 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		p.peersMu.Unlock()
 		return false, true
 	}
+	p.nextConnID++
+	pc.connID = p.nextConnID
 	p.peers[pc] = struct{}{}
 	if pc.remoteListen != "" && len(p.knownAddrs) < MaxKnownPeers {
 		p.knownAddrs[pc.remoteListen] = struct{}{}
@@ -1822,6 +2116,15 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			tipH := p.Chain.Height()
 			if req.FromHeight == 0 || req.FromHeight > tipH {
 				p.chainMu.RUnlock()
+				// Round-10 P0 #2: If a peer observed a +2/3 precommit quorum for
+				// tipH+1 without having received the candidate block body yet,
+				// re-send any cached ProposalMsg(s) we hold for height tipH+1 so
+				// it can verify and finalize via commitWithQC.
+				if req.FromHeight == tipH+1 {
+					for _, pm := range p.cachedProposalsForHeight(req.FromHeight) {
+						_ = pc.send(MsgProposal, *pm)
+					}
+				}
 				continue
 			}
 			endH := tipH
@@ -1861,6 +2164,10 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 
 		case MsgBlock:
+			// Round-11 P0 #2: halted gate MUST cover the plain MsgBlock sync apply path.
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				return
+			}
 			var wb WireBlock
 			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&wb); err != nil {
 				if p.penalizePeer(pc, 35) {
@@ -1883,7 +2190,39 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 
+			// Round-11/13 P0 #1: If we already observed a +2/3 precommit quorum for
+			// (blk.Header.Height, bHash) while missing the block body, run the shared
+			// stateless block-body gate BEFORE commitWithQC. A commitment/signature
+			// mismatch is strictly a peer fault (reject & penalize sender; ONLY
+			// clear in-flight and rotate if pc IS the in-flight request target,
+			// never letting unsolicited pushes trigger a fetch storm).
+			if pendingQC := p.pendingQuorumQCFor(blk.Header.Height, bHash); pendingQC != nil {
+				p.chainMu.RLock()
+				sched := p.Chain.Schedule()
+				p.chainMu.RUnlock()
+				if err := validateBlockBodyStateless(blk, &sched, false); err != nil {
+					p.chainMu.Lock()
+					p.rejected++
+					p.chainMu.Unlock()
+					wasTarget := p.markPendingFetchPeerBad(pc, bHash)
+					banned := p.penalizePeer(pc, 50)
+					if wasTarget {
+						p.requestPendingQuorumBlockIfNeeded(false, true)
+					}
+					if banned {
+						return
+					}
+					continue
+				}
+				_, _ = p.commitWithQC(blk, pendingQC)
+				continue
+			}
+
 			p.chainMu.Lock()
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				p.chainMu.Unlock()
+				return
+			}
 			curH := p.Chain.Height()
 			if blk.Header.Height > curH+1 {
 				// We are missing intermediate blocks -> request catch-up from peer
@@ -1895,8 +2234,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Unlock()
 				continue
 			}
-			// ApplyBlock is strictly atomic (dry-run clone + commitFromClone in ledger).
-			applyErr := p.Chain.ApplyBlock(blk)
+			// Round-13 P0 #1 (CometBFT ordering under single chainMu lock):
+			// dry-run validate -> persist to disk -> advance in-memory tip -> post-commit.
+			prepared, applyErr := p.Chain.PrepareBlock(blk)
 			if applyErr != nil {
 				p.rejected++
 				p.chainMu.Unlock()
@@ -1905,14 +2245,34 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 				continue
 			}
+			if persist := p.OnPersistBlockLocked; persist != nil {
+				if perr := persist(blk); perr != nil {
+					wrapped := p.LatchFatalStop(perr)
+					p.chainMu.Unlock()
+					p.triggerFatalConsensusStop(wrapped)
+					return
+				}
+			}
+			p.Chain.CommitPreparedBlock(prepared)
+			if post := p.OnBlockCommittedLocked; post != nil {
+				if cerr := post(blk); cerr != nil {
+					wrapped := p.LatchFatalStop(cerr)
+					p.chainMu.Unlock()
+					p.triggerFatalConsensusStop(wrapped)
+					return
+				}
+			}
 			newH := p.Chain.Height()
 			p.chainMu.Unlock()
 
 			p.markSeen(bHash)
-			p.onBFTHeightCommitted(blk)
 			if cb := p.OnBlockApplied; cb != nil {
 				cb(blk)
 			}
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				return
+			}
+			p.onBFTHeightCommitted(blk)
 			// If catching up across batched >MaxBlocksPerResponse sync, request next page.
 			if newH%MaxBlocksPerResponse == 0 && pc.remoteHeight > newH {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: newH + 1})
@@ -2080,10 +2440,17 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			if cb := p.OnExamBundle; cb != nil {
 				cb(b)
 			}
+			if p.IsBFTHalted() || p.FatalError() != nil {
+				return
+			}
 			p.BroadcastExamBundle(b, pc)
 
 		case MsgProposal:
-			p.handleProposal(pc, payload)
+			if pts := p.handleProposal(pc, payload); pts > 0 {
+				if p.penalizePeer(pc, pts) {
+					return
+				}
+			}
 
 		case MsgPrevote:
 			if p.handleBFTVote(pc, MsgPrevote, payload) {
