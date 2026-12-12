@@ -385,33 +385,49 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
    At the end of every epoch at `H_final` (after Step 1 signing-window update, evidence,
    transactions, Stage 7 minting, and matured unbondings; strictly before
    `advanceValidatorsForNextHeight`), while `BootstrapSunsetCompleted == false`,
-   consensus evaluates:
-   - **All Active Bonded NOE Validators (`AllBondedNOE`)**: Every non-tombstoned validator
-     `v` with active real NOE stake `ValidatorStakes[v] > 0`. Let:
+   consensus evaluates sunset eligibility strictly against the **Cosmos-style top-`256`
+   active validator set** (`SPEC-003 §3.8.2 & §4.5.8`, `SelectActiveValidators`):
+   - Let `step_next = BootstrapDecayStep + 1` (`1 <= step_next <= D`) and compute each
+     bootstrap validator's hypothetical post-step remaining weight:
+     ```text
+     b_next(v) = min(BootstrapValidatorStakes[v], floor(BootstrapInitialStakes[v] * uint64(D - step_next) / uint64(D)))
+     ```
+     (for addresses without bootstrap weight, `b_next(v) = 0`).
+   - **Selected Top-`256` Set (`SelectedSet_next`, matching `V_{H_final + 2}` if `step_next`
+     advances)**: Take all addresses `v` NOT in `TombstonedValidators` with
+     `ActivePower_next(v) = b_next(v) + ValidatorStakes[v] > 0`, sort strictly by
+     **`ActivePower_next(v)` descending, then raw 32-byte `Address` ascending**, and take
+     the **top `MaxActiveValidators = 256`** entries. All quantities below count **ONLY
+     validators in `SelectedSet_next`**, so the denominator `B_next + TotalBondedNOEStake`
+     matches the exact actual voting power of `V_{H_final + 2}` (unselected bonded stakers
+     ranked `> 256` retain their stake and still count toward `MaxTotalVotingPower`
+     overflow checks, but have zero voting power and are excluded from `AllBondedNOE`,
+     `TotalBondedNOEStake`, `QualifyingSet`, `Q_online`, `N_min`, `B_next`, `B_next_online`,
+     and the `<= 1/3` concentration check):
+   - **All Selected Bonded NOE Validators (`AllBondedNOE`)**: Every `v in SelectedSet_next`
+     with active real NOE stake `ValidatorStakes[v] > 0`. Let:
      ```text
      TotalBondedNOEStake = sum(ValidatorStakes[v] for v in AllBondedNOE)
      ```
    - **Qualifying Proven-Online NOE Validator Set (`QualifyingSet`)**: A validator `v` is
      included in `QualifyingSet` iff ALL of:
-     1. `v` is NOT in `TombstonedValidators`;
+     1. `v in SelectedSet_next` (not tombstoned and within top `256` active validators);
      2. `ValidatorStakes[v] >= MinValidatorStakeNoets` (holds active real NOE stake);
      3. **`WindowQualified(v)`** holds (defaults: `SignedBlocksWindow = 1000` mainnet /
         `10` testnet, `MinSignedPerWindowBps = 5000` = 50%, *calibrate*).
         Offline or newly-staked validators who have not yet proven liveness across a full
-        signing window are excluded from `QualifyingSet` (making handover harder, never
-        exempting them from `AllBondedNOE` concentration checks).
-   - Let `Q_online = TotalQualifyingNOEStake = sum(ValidatorStakes[v] for v in QualifyingSet)`.
-   - Let `step_next = BootstrapDecayStep + 1` (`1 <= step_next <= D`) and compute BOTH
-     post-step remaining bootstrap weight totals that would exist if `step_next` were
-     applied:
+        signing window (including unselected validators newly promoted into the top `256`)
+        are excluded from `QualifyingSet` (making handover harder, never exempting any
+        `v in AllBondedNOE` from concentration checks).
+   - Let `Q_online = TotalQualifyingNOEStake = sum(ValidatorStakes[v] for v in QualifyingSet)`
+     and compute BOTH post-step remaining bootstrap weight totals over `SelectedSet_next`:
      ```text
-     b_next(v)     = min(BootstrapValidatorStakes[v], floor(BootstrapInitialStakes[v] * uint64(D - step_next) / uint64(D)))
-     B_next        = sum_{v with BootstrapValidatorStakes[v] > 0}(b_next(v))
-     B_next_online = sum_{v with BootstrapValidatorStakes[v] > 0 and WindowQualified(v)}(b_next(v))
+     B_next        = sum_{v in SelectedSet_next, b_next(v) > 0}(b_next(v))
+     B_next_online = sum_{v in SelectedSet_next, b_next(v) > 0 and WindowQualified(v)}(b_next(v))
      ```
-     (`B_next_online` counts ONLY bootstrap validators whose signing window proves online
-     participation, preventing dead genesis bootstrap validators from inflating the liveness
-     margin.)
+     (`B_next_online` counts ONLY selected bootstrap validators whose signing window proves
+     online participation, preventing dead genesis bootstrap validators from inflating the
+     liveness margin.)
    - **Simultaneous Handover Conditions**: Decay advances at `H_final` **if and only if
      ALL FIVE conditions hold simultaneously**:
      1. **Epoch maturation floor**: `epoch >= K_sunset` (`SunsetMinEpoch >= 1`; default
@@ -443,15 +459,19 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
         - **Exact Provable Scope & Residual Outage Caveats**: This inequality mathematically
           implies `B_next_online + Q_online >= (2 * (B_next + TotalBondedNOEStake)) / 3 + 1`,
           guaranteeing that **at the moment of evaluation, per the sliding-window data, the
-          post-step committee still has a `> 2/3` quorum** (including when part of the
-          bootstrap committee itself has been offline since genesis). However, this guard
-          does **NOT** unconditionally guarantee that the chain can never halt: (a) a
-          concentrated validator outage occurring during the final half-window
+          post-step committee `V_{H_final + 2}` still has a `> 2/3` quorum** (including when
+          part of the bootstrap committee itself has been offline since genesis). However,
+          this guard does **NOT** unconditionally guarantee that the chain can never halt:
+          (a) a concentrated validator outage occurring during the final half-window
           (`<= floor(W * (10_000 - MinSignedPerWindowBps) / 10_000)` blocks) immediately
           before `H_final` has not yet fallen out of the signing window and can still cause
-          a halt if it drops active online power below `2/3`; and (b) once sunset completes
-          (`BootstrapDecayStep == D`), any `>= 1/3` simultaneous outage halts consensus
-          until validators reconnect, as in any Tendermint/CometBFT chain.
+          a halt if it drops active online power below `2/3`; (b) because each decay step
+          takes effect with the CometBFT **`H + 2` validator-set activation delay**
+          (`V_{H_final + 2}`), an outage that begins at or after `H_final` — as well as any
+          `>= 1/3` simultaneous outage occurring **after** a mid-decay evaluation — can
+          likewise halt consensus; and (c) once sunset completes (`BootstrapDecayStep == D`),
+          any `>= 1/3` simultaneous outage halts consensus until validators reconnect, as in
+          any Tendermint/CometBFT chain.
    - **Linear Decay Over `D` Epochs (Pause & Resume, Never One-Shot Burn)**:
      Consensus tracks `BootstrapDecayStep uint32` (`0..D`) and immutable
      `BootstrapInitialStakes[v]` (Block #0 initial bootstrap weight per validator), both
@@ -539,7 +559,7 @@ custodial pool. It is implemented after §1–§5.
 | 1 | §2 log-relative reward with path-independent drawdown + §3 significance gate | Splitting a gain of `n ∈ {0.3, 1, 6, 20}` units into up to 20 epochs never pays more than a one-shot reveal + 100 noets; `r_unit` multiples reproduce the v0.9 envelope at `n = 1`; the Q48 constants are regenerated and match; a noise-only "improvement" (same model, re-quantized) fails the significance gate; integer results identical on amd64/arm64 golden vectors |
 | 2 | §4.1–4.3 fees, pool, bonds | Copy-the-baseline spam has strictly negative expected value; a fraudulent bonded winner loses 100% of the bond and the runner-up is promoted; pool distribution is deterministic and sums exactly |
 | 3 | §4.4 free slots | A squatter submitting 1000 cheap tickets cannot take the slots without out-working honest miners; the difficulty floor is enforced |
-| 4 | §5 bootstrap sunset (R9 & Round-14/15) | Linear decay over `D` epochs brings bootstrap power to `0` while the chain keeps running on NOE-staked validators; `ValidatorSigningInfo` updates as **Step 1 of `ApplyBlock(B_H)`** (`H >= 2`, Cosmos `BeginBlock` order, strictly before sunset evaluation) from header-committed `Block.LastCommit` (`Header.LastCommitHash`, `nil` precommits count as absent), producing identical `StateRoot_v1` across nodes observing distinct `Block.QC` subsets; `NichePolicy.Validate()` enforces `1 <= SignedBlocksWindow <= min(MaxSignedBlocksWindow, Schedule.EpochDuration())`; **Counterexample 1 ("100 NOE attacker")**: a lone validator staking `100 NOE` (`MinValidatorStakeNoets`) at/after `K_sunset` cannot advance decay or take over the committee (blocked by `S_handover`, `N_min >= 4`, and `<= 1/3` concentration bound); **Counterexample 2 ("mid-decay >1/3 offline NOE stakers — mainnet & testnet")**: (a) on mainnet (`100k` bootstrap, 8 × `25k` NOE, `W=1000`, `Epoch=10,080`), 3/8 NOE offline after step 1 pauses at step 9/13 without halting; (b) on testnet (`1k` bootstrap, 8 × `250` NOE, `D=4`, `Epoch=10`), `W=10` (replacing stale `W=100`, which halted 41/41 offline moments) detects offline validators within one epoch and pauses cleanly; (c) **offline bootstrap weight (Round-15 ruling)**: with 30% bootstrap dead since genesis + 34% NOE offline before decay, `3*(B_next_online + Q_online) > 2*(B_next + TotalBondedNOEStake)` pauses at step 7/13 without halting (whereas counting dead bootstrap weight as online halted after step 8). Provable scope: the guard guarantees quorum at evaluation time per window data only (concentrated drop in the final half-window before `H_final`, or any `>= 1/3` drop after sunset completes, can still halt); **Counterexample 3 ("under-signing whale", Round-14 B-3)**: a validator holding `120k NOE` (`44.4%` of `270k` bonded NOE) who deliberately signs below `MinSignedPerWindowBps` is excluded from `QualifyingSet` yet STILL fails `3 * ValidatorStakes[v] <= TotalBondedNOEStake`, blocking handover at step `0` |
+| 4 | §5 bootstrap sunset & top-256 `MaxActiveValidators` (R9 & Round-14/15/16) | Linear decay over `D` epochs brings bootstrap power to `0` while the chain keeps running on NOE-staked validators; `ValidatorSigningInfo` updates as **Step 1 of `ApplyBlock(B_H)`** (`H >= 2`, Cosmos `BeginBlock` order, strictly before sunset evaluation) from header-committed `Block.LastCommit` (`Header.LastCommitHash`, `nil` precommits count as absent), producing identical `StateRoot_v1` across nodes observing distinct `Block.QC` subsets; `NichePolicy.Validate()` enforces `1 <= SignedBlocksWindow <= min(MaxSignedBlocksWindow, Schedule.EpochDuration())`; **Counterexample 1 ("100 NOE attacker")**: a lone validator staking `100 NOE` (`MinValidatorStakeNoets`) at/after `K_sunset` cannot advance decay or take over the committee (blocked by `S_handover`, `N_min >= 4`, and `<= 1/3` concentration bound); **Counterexample 2 ("mid-decay >1/3 offline NOE stakers — mainnet & testnet")**: (a) on mainnet (`100k` bootstrap, 8 × `25k` NOE, `W=1000`, `Epoch=10,080`), 3/8 NOE offline after step 1 pauses at step 9/13 without halting; (b) on testnet (`1k` bootstrap, 8 × `250` NOE, `D=4`, `Epoch=10`), `W=10` (replacing stale `W=100`, which halted 41/41 offline moments) detects offline validators within one epoch and pauses cleanly; (c) **offline bootstrap weight (Round-15 ruling)**: with 30% bootstrap dead since genesis + 34% NOE offline before decay, `3*(B_next_online + Q_online) > 2*(B_next + TotalBondedNOEStake)` pauses at step 7/13 without halting (whereas counting dead bootstrap weight as online halted after step 8). Provable scope: the guard guarantees quorum at evaluation time per window data only (concentrated drop in the final half-window before `H_final`, an outage beginning at or after `H_final` across the `H + 2` delay, any `>= 1/3` drop after a mid-decay evaluation, or any `>= 1/3` drop after sunset completes can still halt); **Counterexample 3 ("under-signing whale", Round-14 B-3)**: a validator holding `120k NOE` (`44.4%` of `270k` bonded NOE) who deliberately signs below `MinSignedPerWindowBps` is excluded from `QualifyingSet` yet STILL fails `3 * ValidatorStakes[v] <= TotalBondedNOEStake`, blocking handover at step `0`; **Top-256 `MaxActiveValidators` selection (Round-16)**: (a) **257th validator evicts lowest**: with 256 active validators, a 257th staker with strictly higher `ActivePower` is accepted by `TxValidatorStake`, enters `V_{H+2}`, and displaces the lowest-power validator (whose stake remains bonded with 0 voting power, and whose `ValidatorSigningInfo` resets to zero if it later re-enters); (b) **tie-breaking by ascending `Address` bytes**: two validators tied at the 256/257 boundary select the lexicographically smaller 32-byte `Address` deterministically; (c) **intra-block `TxValidatorUnstake` / `TxValidatorStake` order invariance**: executing `unstake A` then `stake B` vs. `stake B` then `unstake A` in the same block `H` produces the exact same `V_{H+2}` active set |
 | 5 | §1 Epoch 0 tournament | Two independent compiles of the same upstream commit produce identical roots; a nomination whose weights postdate the anchor is rejected |
 | 6 | §6 payout split | The split sums exactly, and remainder dust is assigned deterministically |
 
