@@ -54,6 +54,7 @@ COPY crypto/ ./crypto/
 COPY evalvm/ ./evalvm/
 COPY protocol/ ./protocol/
 COPY storage/ ./storage/
+COPY internal/ ./internal/
 COPY ledger/ ./ledger/
 COPY miner/ ./miner/
 COPY p2p/ ./p2p/
