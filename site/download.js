@@ -75,8 +75,8 @@
     : t("创世模型", "Genesis model");
   document.title = $("#title").textContent + " · Noegesis";
   $("#epoch").textContent = id
-    ? t("测试网 · 第 " + epoch + " 期", "Testnet · Epoch " + epoch)
-    : t("测试网 · 起点", "Testnet · Baseline");
+    ? t("历史测试网 · 第 " + epoch + " 期", "Archive · Epoch " + epoch)
+    : t("历史测试网 · 起点", "Archive · Baseline");
   $("#score").textContent = id
     ? t("同卷预测损失下降 ", "Loss down ") + ((1 - after / before) * 100).toFixed(2) + "%"
     : "8.000 bpb";
@@ -95,6 +95,7 @@
     ),
   ][id];
   const lang = t("zh", "en");
+  $(".brand").href = "/?gen=" + id + "&lang=" + lang;
   $("#try").href = $("#trial").href = "/?gen=" + id + "&lang=" + lang + "#playground";
   $("#explore").href = $(".exp").href = "explorer.html?gen=" + id + "&lang=" + lang + "#lineage";
   $("#spec").textContent =

@@ -1524,3 +1524,5 @@ footer { overflow-wrap: anywhere; }
   .index .nav-links { display: none; }
   .index .mobile-menu-btn { display: grid; place-items: center; }
 }
+
+.scope-note { color: var(--ink-muted); line-height: 1.7; margin: 1.25rem 0; }

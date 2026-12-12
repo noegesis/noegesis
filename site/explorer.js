@@ -223,7 +223,7 @@
   const shape = (g) => Math.max(0, Number(g.generation) % 3);
   const arch = (b) => b.baseline_arch || b.baseline_arch_hash;
   const titles = {
-    blocks: ["最新区块", "Blocks"],
+    blocks: ["区块记录", "Blocks"],
     epochs: ["纪元结算", "Epochs"],
     validators: ["验证者", "Validators"],
     accounts: ["账户", "Accounts"],
@@ -326,6 +326,9 @@
     render();
     return true;
   }
+  function archived() {
+    return currentData.status.network_id === NoegesisModels.network;
+  }
   function renderSource() {
     const st = currentData.status,
       cached = source === "snapshot" || currentData.live === false;
@@ -334,15 +337,26 @@
         ? t("离线示例", "Offline sample")
         : source === "local"
         ? t("本地节点", "Local node")
+        : archived()
+        ? t("历史测试网", "Archive")
         : st.network === "testnet"
         ? t("测试网", "Testnet")
         : st.network_id || t("公共节点", "Public feed");
     $("source-pill").textContent = label + (source !== "snapshot" && cached ? t(" · 缓存", " · Cached") : "");
-    $("source").classList.toggle("cached", cached);
+    $("source").classList.toggle("cached", cached || archived());
+    const note = $("archive-note");
+    note.hidden = !archived();
+    if (archived()) {
+      const block = view.blocks.find(b => b.height === st.height);
+      note.textContent = t("历史演示 · 旧测试网余额已作废，公开测试网尚未开放。",
+        "Historical demo · Old balances are void. The public testnet is not open.") +
+        (block?.timestamp ? t(" 末次出块 ", " Last block ") + fmtUnixUtc(block.timestamp) : "");
+    }
     $("origin").textContent = [
       st.network_id,
       currentData.local_origin,
-      currentData.snapshot_meta?.snapshot_at_utc || fmtUnixUtc(currentData.pushed_at_unix),
+      currentData.snapshot_meta?.snapshot_at_utc || (currentData.pushed_at_unix
+        ? t("中继刷新 ", "Relay updated ") + fmtUnixUtc(currentData.pushed_at_unix) : ""),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -351,9 +365,9 @@
     const st = currentData.status;
     renderSource();
     const units = [
-      [t("最新区块", "Block height"), "#" + number(st.height)],
+      [t("区块高度", "Block height"), "#" + number(st.height)],
       [
-        t("当前纪元", "Current epoch"),
+        archived() ? t("存档纪元", "Archived epoch") : t("当前纪元", "Current epoch"),
         number(st.epoch),
         {
           "1.COMMIT": t("提交", "Commit"),
@@ -366,7 +380,7 @@
         t("验证者", "Validators"),
         number(currentData.validators?.validator_count ?? (view.validators.length || null)),
       ],
-      [t("当前模型", "Current model"), gen(st)],
+      [archived() ? t("存档冠军", "Archived winner") : t("当前模型", "Current model"), gen(st)],
       [t("累计铸造", "Total minted"), number(st.total_minted_noe, 2), "NOE"],
     ];
     $("vitals-grid").innerHTML = units
@@ -399,6 +413,20 @@
     const all = view.lineage,
       g = model(),
       box = $("champions");
+    const matched = g && NoegesisModels.match(currentData.status, g);
+    const page = new URL(location.href);
+    if (selected !== null && matched) page.searchParams.set("gen", matched.id);
+    else page.searchParams.delete("gen");
+    if (page.searchParams.has("lang") || lang === "en") page.searchParams.set("lang", lang);
+    if (page.href !== location.href) window.history.replaceState(null, "", page.href);
+    for (const a of document.querySelectorAll("[data-model-link], a[href^='/']")) {
+      const url = new URL(a.href);
+      if (url.pathname !== "/" && !a.hasAttribute("data-model-link")) continue;
+      if (matched) url.searchParams.set("gen", matched.id);
+      else url.searchParams.delete("gen");
+      url.searchParams.set("lang", lang);
+      a.setAttribute("href", url.pathname + url.search + url.hash);
+    }
     $("history").disabled = !g;
     if (!g) {
       $("generations").innerHTML = $("pages").innerHTML = "";
@@ -431,7 +459,7 @@
       current = g.generation === currentData.status.generation;
     box.dataset.shape = shape(g);
     const head = `<div class="model-title"><strong>${gen(g)}</strong><span>${
-      current ? t("当前模型", "Current model") : epoch(g.epoch)
+      current ? archived() ? t("存档冠军", "Archived winner") : t("当前模型", "Current model") : epoch(g.epoch)
     }</span></div>
       <h3>${esc(g.name)}</h3>`;
     const score = s
@@ -457,8 +485,7 @@
               )
             : t("本期没有同卷对比数据。", "No paired scores available.")
         }</p>`;
-    const copy = NoegesisModels.match(currentData.status, g);
-    const trial = copy ? `/?gen=${copy.id}&amp;lang=${lang}#playground` : "/#playground";
+    const trial = matched ? `/?gen=${matched.id}&amp;lang=${lang}#playground` : "/?lang=" + lang + "#playground";
     const htmlDetail =
       head +
       score +
@@ -554,99 +581,64 @@
       lastTable = table;
     }
   }
-  let activeRole = "neuron";
+  let activeRole = ["evolver", "cortex"].includes(params.get("role")) ? params.get("role") : "neuron";
   const localNodeCommands = `git clone --branch main https://github.com/noegesis/noegesis.git
 cd noegesis
-go build -o noegesis-node ./cmd/noegesis-node
-go build -o noegesis-wallet ./cmd/noegesis-wallet
-./noegesis-node -network devnet -addr 127.0.0.1:8090 -data-dir ./data-neuron`;
+go build -o ./bin/noegesis-node ./cmd/noegesis-node
+go build -o ./bin/noegesis-wallet ./cmd/noegesis-wallet
+./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./bin/data-devnet`;
+  const trainCommands = `./bin/noegesis-wallet devnet-key -name Alice -out ./bin/data-devnet/alice.json
+python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin ./bin/noegesis-wallet --wallet ./bin/data-devnet/alice.json --train WHITEPAPER.md,README.md --state-file ./bin/data-devnet/pending.json --wait-timeout 120`;
+  const clusterCommand = "docker compose -f docker-compose.bft.yml up --build";
   const ROLE_GUIDES = {
     neuron: {
       zh: {
-        title: "在电脑上运行本地节点",
-        badge: "需要 Git 和 Go 1.27+",
-        desc: "从 main 构建当前版本。旧版 v0.9.0 已停止支持。启动后请在浏览器打开 http://127.0.0.1:8090/ 。",
+        title: "在电脑上启动单节点开发网",
+        badge: "Git · Go 1.27+",
+        desc: "保持终端开启，打开 http://127.0.0.1:8090/ 查看本地区块。请使用 main 源码，旧版 v0.9.0 已停止支持。",
         cmd: localNodeCommands,
       },
       en: {
-        title: "Run a node on your computer",
-        badge: "Requires Git and Go 1.27+",
-        desc: "Build from main. The archived v0.9.0 is unsupported. After launch, open http://127.0.0.1:8090/ in your browser.",
+        title: "Start a single-node devnet",
+        badge: "Git · Go 1.27+",
+        desc: "Keep this terminal open. Visit http://127.0.0.1:8090/ to see local blocks. Build from main. The old v0.9.0 release is unsupported.",
         cmd: localNodeCommands,
       },
     },
     evolver: {
       zh: {
-        title: "训练一个模型，和当前模型做同一份考卷",
-        badge: "需要 Python 3 和本地节点",
-        desc: "先按“运行节点”启动开发网，再用下方示例训练和测试。加入测试网时，提交由本地钱包签名。",
-        cmd: `# 前置：先按「运行节点」启动本地节点监听 http://127.0.0.1:8090（推荐新手先跑 -network devnet）
-git clone https://github.com/noegesis/noegesis.git && cd noegesis
-
-# 方式 A：基于当前开源冠军做神经 SSM 开源棘轮挑战（纯 Python 3 零依赖约 30-50s；安装 pip3 install torch 可提速 ~10-20x 至 2-4s）
-# - 在 devnet 本地体验（自动推进块并当场看到铸币）：
-python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md --auto-advance
-# - 在零预挖 testnet 上提交（客户端钱包本地签名 0-NOE bootstrap_commit）：
-python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet ./data-neuron/node-identity.json --train WHITEPAPER.md,README.md
-
-# 方式 B：导入 HuggingFace 模型编译为纯整数 SPEC-002 .noe 并双层本地验真（需 Go 1.27+）
-pip3 install -U huggingface_hub
-hf download Qwen/Qwen2.5-0.5B --local-dir ./qwen2.5-0.5b
-go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
-go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`,
+        title: "在本机训练并与本地基线比较",
+        badge: "Python 3",
+        desc: "先按「运行节点」启动开发网。另开终端，进入刚下载的 noegesis 目录。首次运行时创建 Alice 演示钱包，已有该钱包请跳过第一行。仅供本机演示，结果不会提交到公网。",
+        cmd: trainCommands,
+        more: "其他训练方式与模型导入 ↗",
+        path: "README.md",
       },
       en: {
-        title: "Train a challenger and compare it with the current model",
-        badge: "Requires Python 3 and a local node",
-        desc: "Follow “Run a node” to start a devnet. Train and evaluate with the examples below. Testnet submissions are signed locally.",
-        cmd: `# Prerequisite: start a local node on http://127.0.0.1:8090 first (see Run a node; use -network devnet for instant standalone demo)
-git clone https://github.com/noegesis/noegesis.git && cd noegesis
-
-# Option A: Open-Source Ratchet Neural SSM trainer (zero-dep pure Python ~30-50s; optional 'pip3 install torch' gives ~10-20x speedup)
-# - On local devnet (auto-advances epochs & mints immediately):
-python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --train WHITEPAPER.md,README.md --auto-advance
-# - On zero-premine testnet (client-signed 0-NOE bootstrap_commit):
-python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet ./data-neuron/node-identity.json --train WHITEPAPER.md,README.md
-
-# Option B: Compile HuggingFace Safetensors -> pure-integer SPEC-002 .noe & verify (requires Go 1.27+)
-pip3 install -U huggingface_hub
-hf download Qwen/Qwen2.5-0.5B --local-dir ./qwen2.5-0.5b
-go run ./cmd/noegesis-import -model-dir ./qwen2.5-0.5b -out qwen2.5-0.5b-q8.noe -layer-quant q8 -head-quant q8 -kv-cap 512
-go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2.5-0.5b/tokenizer.json -brain qwen2.5-0.5b-q8.noe`,
+        title: "Train against your local baseline",
+        badge: "Python 3",
+        desc: "Start the devnet under Run a node. In another terminal, open the cloned noegesis directory. Skip the first line if the Alice demo wallet exists. Use it only locally. Results stay on the devnet.",
+        cmd: trainCommands,
+        more: "More training and import examples ↗",
+        path: "README.md",
       },
     },
     cortex: {
       zh: {
-        title: "参与区块验证",
-        badge: "需要 Go 1.27+ 或 Docker",
-        desc: "先从 main 构建程序并加入 PATH。可用 Docker 体验本地验证，或按目标网络规则质押。创世投票权重不能用作账户余额。",
-        cmd: `# 1. 生成抗量子 0600 钱包（预编译二进制或 go run ./cmd/noegesis-wallet；务必离线备份钱包文件！）
-noegesis-wallet keygen -out ~/.noegesis/validator-wallet.json
-
-# 2A. 加入已运行的 -dynamic-bft 网络（推荐：无许可、无需编辑 bft-committee.json）
-noegesis-wallet stake -wallet ~/.noegesis/validator-wallet.json -amount 100 -node http://127.0.0.1:8090
-
-# 2B. 或自建新创世 BFT 委员会：导出不含私钥的公开描述符，交给其他创世成员拼成数组 bft-committee.json
-noegesis-node validator-pubkey -validator-key ~/.noegesis/validator-wallet.json -power-noe 100 > val1-pub.json
-
-# 2C. 仅限本机测试（需安装 Docker；使用公开演示种子 -allow-insecure-demo-seeds，切勿用于公网！）
-docker compose -f docker-compose.bft.yml up --build -d`,
+        title: "观察本地多节点验证",
+        badge: "Docker Compose",
+        desc: "在 noegesis 目录运行。先停止单节点演示，避免端口冲突。此示例使用公开的演示身份，仅限本地测试。公开测试网尚未开放。",
+        cmd: clusterCommand,
+        more: "查看验证者配置与测试网状态 ↗",
+        path: "docs/PUBLIC-TESTNET.md",
       },
       en: {
-        title: "Validate blocks",
-        badge: "Requires Go 1.27+ or Docker",
-        desc: "Build from main and add the binaries to your PATH. Try the local Docker demo or check the network’s staking requirements. Genesis voting weight cannot be spent.",
-        cmd: `# 1. Generate a 0600 post-quantum wallet (prebuilt binary or go run ./cmd/noegesis-wallet; BACK UP OFFLINE!)
-noegesis-wallet keygen -out ~/.noegesis/validator-wallet.json
-
-# 2A. Join a live -dynamic-bft network permissionlessly (no bft-committee.json needed):
-noegesis-wallet stake -wallet ~/.noegesis/validator-wallet.json -amount 100 -node http://127.0.0.1:8090
-
-# 2B. Or bootstrap a new genesis BFT committee: share this secret-free JSON with peer operators to build bft-committee.json
-noegesis-node validator-pubkey -validator-key ~/.noegesis/validator-wallet.json -power-noe 100 > val1-pub.json
-
-# 2C. Local single-machine demo ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public networks!)
-docker compose -f docker-compose.bft.yml up --build -d`,
+        title: "Watch local validators agree on blocks",
+        badge: "Docker Compose",
+        desc: "In the noegesis directory, stop the single-node demo first to avoid port conflicts. The cluster uses public demo identities for local testing only. The public testnet is not open.",
+        cmd: clusterCommand,
+        more: "Validator setup and testnet status ↗",
+        path: "docs/PUBLIC-TESTNET.md",
       },
     },
   };
@@ -673,6 +665,13 @@ docker compose -f docker-compose.bft.yml up --build -d`,
       <div style="font-size:0.86rem;color:var(--ink-muted);line-height:1.55;">${esc(g.desc)}</div>
       <pre class="join-pre" id="join-cmd-pre">${esc(g.cmd)}</pre>
     `;
+    if (g.more) {
+      const link = document.createElement("a");
+      link.href = "https://github.com/noegesis/noegesis/blob/main/" + g.path;
+      link.className = "action";
+      link.textContent = g.more;
+      box.append(link);
+    }
     const copyBtn = document.getElementById("btn-copy-join");
     if (copyBtn) {
       copyBtn.addEventListener("click", () => {
@@ -695,7 +694,10 @@ docker compose -f docker-compose.bft.yml up --build -d`,
 
   document.querySelectorAll("#role-tabs .role-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      activeRole = btn.getAttribute("data-role") || "neuron";
+      activeRole = btn.dataset.role;
+      const page = new URL(location.href);
+      page.searchParams.set("role", activeRole);
+      window.history.replaceState(null, "", page.href);
       renderJoinGuide();
     });
   });
@@ -1029,7 +1031,6 @@ docker compose -f docker-compose.bft.yml up --build -d`,
       el.textContent = t(el.dataset.zh, el.dataset.en);
     });
     for (const l of ["zh", "en"]) $("lang-" + l).classList.toggle("active", lang === l);
-    document.querySelectorAll("[data-model-link]").forEach(el => { el.href = "download.html?lang=" + lang; });
     document.title = document.querySelector("h1").textContent + " · Noegesis";
     $("query").placeholder = t("搜索区块高度、哈希、模型或地址", "Block, hash, model or address");
     $("query").setAttribute("aria-label", $("query").placeholder);

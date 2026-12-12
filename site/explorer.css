@@ -898,3 +898,13 @@ body:has(#detail[open]) {
   .explorer .nav-links { display: none; }
   .explorer .mobile-menu-btn { display: grid; place-items: center; }
 }
+
+#archive-note {
+  margin: -6px 0 18px;
+  padding-left: 12px;
+  border-left: 2px solid var(--amber);
+  color: var(--ink-muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+#join-box .action { display: inline-block; margin-top: 14px; }
