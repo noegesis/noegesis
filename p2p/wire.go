@@ -22,10 +22,12 @@ import (
 )
 
 const (
-	MaxFrameBytes         = 16 * 1024 * 1024 // 16 MiB max wire message frame
-	MaxExamBundleBytes    = 256 * 1024       // 256 KiB max raw exam payload per Layer 1 RealityBundle
-	MaxExamBundlesPerSync = 64               // Bound bundles prefetched during block catch-up
-	MaxBlocksPerResponse  = 128              // Max blocks served per MsgGetBlocks request (anti-amplification)
+	MaxFrameBytes = 16 * 1024 * 1024 // 16 MiB max wire message frame
+	// MsgBlock has a one-byte tag inside its length-delimited frame.
+	MaxEncodedBlockBytes  = MaxFrameBytes - 1
+	MaxExamBundleBytes    = 256 * 1024 // 256 KiB max raw exam payload per Layer 1 RealityBundle
+	MaxExamBundlesPerSync = 64         // Bound bundles prefetched during block catch-up
+	MaxBlocksPerResponse  = 128        // Max blocks served per MsgGetBlocks request (anti-amplification)
 
 	// CurrentProtocolVersion is monotonically incremented on wire/consensus upgrades.
 	// Wire v10 adopts PolicyHash v2 (u64 serialization + bounded int fields,
@@ -71,8 +73,9 @@ var (
 	// (MsgHello), /api/status, and startup logs: "noegesis-node/<version>+<shortcommit>".
 	CurrentClientVersion = FormatClientVersion(BuildVersion, BuildCommit)
 
-	ErrFrameTooLarge = errors.New("p2p: frame exceeds MaxFrameBytes")
-	ErrUnknownMsg    = errors.New("p2p: unknown wire message type")
+	ErrFrameTooLarge        = errors.New("p2p: frame exceeds MaxFrameBytes")
+	ErrBlockEncodedTooLarge = errors.New("p2p: locally re-encoded block exceeds local frame budget")
+	ErrUnknownMsg           = errors.New("p2p: unknown wire message type")
 )
 
 func init() {
@@ -549,6 +552,25 @@ func EncodeBlock(b *ledger.Block) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// CheckEncodedBlockSize includes the entire QC for sync and missing-block fetch.
+func CheckEncodedBlockSize(blk *ledger.Block) (int, error) {
+	return checkBlockLimit(blk, MaxEncodedBlockBytes)
+}
+
+func checkBlockLimit(blk *ledger.Block, limit int) (int, error) {
+	if blk == nil {
+		return 0, errors.New("p2p: nil block")
+	}
+	raw, err := EncodeBlock(blk)
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) > limit {
+		return len(raw), fmt.Errorf("%w: %d > %d bytes", ErrBlockEncodedTooLarge, len(raw), limit)
+	}
+	return len(raw), nil
 }
 
 // DecodeBlock deserializes a block encoded by EncodeBlock.

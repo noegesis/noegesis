@@ -2377,6 +2377,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 			return nil, err
 		}
 	}
+	if serr := CheckProducedBlockSize(cand, len(vs.Validators)); serr != nil {
+		return nil, serr
+	}
 
 	pm := existingPM
 	if pm == nil {
@@ -2389,6 +2392,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		// crash-restart where only TimestampUnix differed), align cand to pm.Block.
 		if pm.Block != nil {
 			if restored, rerr := fromWireBlock(pm.Block); rerr == nil && restored != nil {
+				if serr := CheckProducedBlockSize(restored, len(vs.Validators)); serr != nil {
+					return nil, serr
+				}
 				cand = restored
 			}
 		}
@@ -2646,8 +2652,9 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 	// local fatal stop so a subsequent honest copy for (h,r) processes normally.
 	p.chainMu.RLock()
 	sched := p.Chain.Schedule()
+	limit := ProposalBlockLimit(p.Chain.ValidatorCount())
 	p.chainMu.RUnlock()
-	if err := validateBlockBodyStateless(blk, &sched, true); err != nil {
+	if err := validateBlockBodyWithLimit(blk, &sched, true, limit); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
@@ -3165,6 +3172,6 @@ func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate
 		return nil, ferr
 	}
 	p.onBFTHeightCommitted(finalBlk)
-	p.BroadcastBlock(finalBlk, nil)
+	p.queueBlockRelay(finalBlk.Header.Height, nil)
 	return finalBlk, nil
 }

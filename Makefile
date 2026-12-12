@@ -81,6 +81,8 @@ changelog-check:
 	./scripts/ci/check_changelog.sh
 
 test-race:
+	# Exercise the full-size TCP fixtures with production timing before race instrumentation.
+	go test $(GOTESTFLAGS) -count=1 -run '^TestAuditR17B1_' ./p2p
 	# Go skips testdata directories when expanding ./...
 	go test $(GOTESTFLAGS) -race -count=1 ./... ./spec/testdata
 

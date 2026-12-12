@@ -169,6 +169,12 @@ All compatibility statements below were **empirically tested** between tag
   (`152c7f9`/`a523880` resolved vs remaining Phase B gaps), added verified
   `go test` repro commands for every section, and kept all acceptance verdicts
   strictly in `docs/ARCHITECTURE-DIRECTION.md §5`.
+
+- **Whole-block local re-encoding admission/production gate & decoupled `blocks.log` reload limit**
+  (Round-15 P0 #2 / Round-16 III #1 — closes Wire v10 uncommitted-field padding restart-brick attack):
+  - Bound sync and missing-block fetch by the full encoded record plus its frame tag. Proposal bodies reserve space for the signed envelope, one QC or POL vote per active validator, and 4 KiB for gob variation. Local WAL recovery keeps structural and signature validation without a network size gate.
+  - Price signed transactions at wire size for local admission and packing. Defer entries that do not fit alongside the exam and evidence, continuing with other senders. Keep v10 validity and fee ordering unchanged. Relay committed tips outside connection readers so simultaneous large writes do not block reciprocal reads.
+  - Decoupled `node.DiskStore.LoadBlocks()` single-record reload cap (`node.MaxPersistedBlockRecordBytes = 32 MiB`) from `p2p.MaxFrameBytes` (`16 MiB`) while keeping `AppendBlock` free of independent size rejection. Incorporated `node/audit_r15B2_name_padding_test.go`, `p2p/audit_r15B2_stage_test.go`, and `p2p/r15_p0_2_block_size_gate_test.go`.
 - **Round-10 P2 #8 & Round-11 P2 #7 (`#40` follow-up) — deny-by-default `fmt` whitelist AST gate, lock-free `atomic.Uint64` counters & runtime alloc-byte mempool work guards** *(pending architect acceptance)*:
   - Rewrote the consensus `fmt` AST gate in `ledger/invariants_test.go` from a blacklist to a strict deny-by-default whitelist: every formatted argument must recursively unwrap to basic integer, `bool`, `string`, `[]byte`, or fixed-size `[N]byte` values (no nested/unexported-field method exemptions); `error`/`fmt.Stringer` is allowed strictly at top level with `%v`/`%s`/`%q`/`%x`/`%X` (and `%w` strictly in `fmt.Errorf`, never `fmt.Sprintf`/`fmt.Appendf`); incorporated verbatim `ledger/audit_r10F_gate_test.go` (4/4 pass) and `ledger/audit_r11F_fmtgate_test.go` (14/14 escapes caught).
   - Moved `crypto.VerifyCallCount()` / `crypto.DomainHashCallCount()` to lock-free `atomic.Uint64` in dedicated `crypto/hash_metrics.go` (narrowly exempted for `sync/atomic` only on that single file in the consensus AST gate), eliminating parallel mutex contention (`crypto/audit_r11F_dhcost_test.go`).

@@ -673,8 +673,14 @@ type PeerNode struct {
 	OnFatalConsensusError  func(error)                                                                                         // Optional hook invoked when applying a +2/3 committed BFT block fails (CometBFT fatal stop)
 	closeOnce              sync.Once
 	fatalCallbackOnce      sync.Once
-	closed                 chan struct{}
-	wg                     sync.WaitGroup
+	// A connection reader must not synchronously write the entire committed
+	// block back to another reader doing the same thing.
+	relayOnce    sync.Once
+	relayHeight  uint64 // protected by peersMu
+	relayExclude *peerConn
+
+	closed chan struct{}
+	wg     sync.WaitGroup
 }
 
 // FatalLatch returns this PeerNode's single authoritative FatalLatch.
@@ -786,6 +792,7 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 		mu = &sync.RWMutex{}
 	}
 	seen := newBoundedHashSet(DefaultMaxSeenBlocks)
+	chain.InstallPackingPolicy(WirePackingPolicy{})
 	if cnt := chain.BlockCount(); cnt > 0 {
 		from := uint64(0)
 		if cnt > DefaultMaxSeenBlocks {
@@ -1639,6 +1646,10 @@ func (p *PeerNode) ProduceAndBroadcast(proposer *ncrypto.KeyPair, timestampUnix 
 		p.chainMu.Unlock()
 		return nil, err
 	}
+	if serr := CheckProducedBlockSize(blk, p.Chain.ValidatorCount()); serr != nil {
+		p.chainMu.Unlock()
+		return nil, serr
+	}
 	if persist := p.OnPersistBlockLocked; persist != nil {
 		if perr := persist(blk); perr != nil {
 			wrapped := p.LatchFatalStop(perr)
@@ -1680,6 +1691,47 @@ func (p *PeerNode) connectedPeers(exclude *peerConn) []*peerConn {
 	}
 	p.peersMu.RUnlock()
 	return targets
+}
+
+// queueBlockRelay retains one pending tip, never a backlog of model bytes.
+// A peer missing intermediate heights asks for them via MsgGetBlocks.
+func (p *PeerNode) queueBlockRelay(height uint64, exclude *peerConn) {
+	p.peersMu.Lock()
+	defer p.peersMu.Unlock()
+	if height <= p.relayHeight {
+		return
+	}
+	p.relayHeight, p.relayExclude = height, exclude
+}
+
+// A network-only gossip tick drains the latest tip. No timer, channel
+// operation or goroutine launch occurs on the commit path.
+func (p *PeerNode) relayCommittedBlocks() {
+	defer p.wg.Done()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	var sent uint64
+	for {
+		select {
+		case <-p.closed:
+			return
+		case <-ticker.C:
+		}
+		p.peersMu.Lock()
+		height, exclude := p.relayHeight, p.relayExclude
+		p.relayExclude = nil
+		p.peersMu.Unlock()
+		if height <= sent {
+			continue
+		}
+		sent = height
+		p.chainMu.RLock()
+		blk, ok := p.Chain.BlockAt(height)
+		p.chainMu.RUnlock()
+		if ok {
+			p.BroadcastBlock(blk, exclude)
+		}
+	}
 }
 
 // BroadcastBlock sends a block (including canonical .noe reveal brains) to all
@@ -1914,6 +1966,10 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 
 func (p *PeerNode) readLoop(pc *peerConn) {
 	defer p.wg.Done()
+	p.relayOnce.Do(func() {
+		p.wg.Add(1)
+		go p.relayCommittedBlocks()
+	})
 	defer func() {
 		p.peersMu.Lock()
 		delete(p.peers, pc)
@@ -2376,7 +2432,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: newH + 1})
 			}
 			// Gossip valid block onward to other peers
-			p.BroadcastBlock(blk, pc)
+			p.queueBlockRelay(blk.Header.Height, pc)
 
 		case MsgGetManifest:
 			p.chainMu.RLock()

@@ -46,6 +46,7 @@ func (s SubmitTxWorkStats) TotalWork() uint64 {
 // worst-case liquid balance cost, and queued admission height) so hot-path
 // SubmitTx, RBF, eviction, and block packing never re-hash or rebuild the pool.
 type mempoolEntry struct {
+	wireBytes      int // local packing only, zero for entries admitted before policy installation
 	tx             *Tx
 	id             ncrypto.Hash
 	size           uint64
@@ -752,10 +753,25 @@ func (c *Chain) promoteAllQueued() {
 	}
 }
 
+// PackingPolicy supplies local encoding costs only for admission and production.
+// Replay and incoming block validation always use the v10 EstimateTxBytes rules.
+type PackingPolicy interface {
+	TxBytes(*Tx) (int, error)
+	TxBudget(int, *BlockExamPayload, []*EquivocationEvidence) (int, error)
+}
+
+// InstallPackingPolicy binds the node codec before the chain is shared.
+// Preserve the original policy and its cached sizes when attaching a peer.
+func (c *Chain) InstallPackingPolicy(policy PackingPolicy) {
+	if c.packing == nil {
+		c.packing = policy
+	}
+}
+
 // selectPendingForBlock returns executable pending transactions ordered by
 // descending fee/byte while strictly respecting per-sender nonce ordering
 // (go-ethereum TransactionsByPriceAndNonce semantics, 100% deterministic).
-func (c *Chain) selectPendingForBlock() []*Tx {
+func (c *Chain) selectPendingForBlock() []*mempoolEntry {
 	mp := c.ensureMempool()
 	if mp.pendingCount == 0 {
 		return nil
@@ -769,7 +785,7 @@ func (c *Chain) selectPendingForBlock() []*Tx {
 		})
 	}
 	heads := make([]int, len(senders))
-	ordered := make([]*Tx, 0, mp.pendingCount)
+	ordered := make([]*mempoolEntry, 0, mp.pendingCount)
 	for {
 		bestSenderIdx := -1
 		var bestEntry *mempoolEntry
@@ -786,7 +802,7 @@ func (c *Chain) selectPendingForBlock() []*Tx {
 		if bestSenderIdx < 0 {
 			break
 		}
-		ordered = append(ordered, bestEntry.tx)
+		ordered = append(ordered, bestEntry)
 		heads[bestSenderIdx]++
 	}
 	return ordered
@@ -828,6 +844,20 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 		return err
 	}
 	txSize := EstimateTxBytes(tx)
+	var wireBytes int
+	if c.packing != nil {
+		wireBytes, err = c.packing.TxBytes(tx)
+		if err != nil {
+			return err
+		}
+		budget, err := c.packing.TxBudget(c.ValidatorCount(), nil, nil)
+		if err != nil {
+			return err
+		}
+		if wireBytes > budget {
+			return fmt.Errorf("mempool: encoded transaction needs %d bytes, empty proposal budget %d", wireBytes, budget)
+		}
+	}
 
 	// Locate any existing same-(Sender, Nonce) tx for RBF replacement.
 	existing, _ := mp.pendingByAcct.Get(tx.Sender, tx.Nonce)
@@ -852,6 +882,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 		tx:             tx,
 		id:             id,
 		size:           txSize,
+		wireBytes:      wireBytes,
 		cost:           cost,
 		pendingHeapIdx: -1,
 		queuedHeapIdx:  -1,
