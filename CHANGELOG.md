@@ -76,6 +76,13 @@ All compatibility statements below were **empirically tested** between tag
 6. **BFT Validator WAL (`priv_validator_state.json`) upgrade & load-vs-recovery validation boundary** (Round-11 P1 #5 / Round-12 P1 #5):
    - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
    - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
+7. **Strict `0600` keyfile permission check on `node-identity.json` and validator keys (no silent `chmod`)**:
+   Nodes no longer silently `chmod 0600` existing key files on startup. On Unix
+   systems, if an existing `node-identity.json` or validator key file has
+   group/world permissions (such as `0644`), `noegesis-node` now refuses to
+   start (`O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/UID/mode check).
+   **Action required before upgrading**: run `chmod 600 <data-dir>/node-identity.json`
+   (and `chmod 600` on any validator seed/key file).
 
 ### Added
 
