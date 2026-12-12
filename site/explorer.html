@@ -3,258 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Noegesis Evolution Explorer — Living Superintelligence Observatory</title>
-  <meta name="description" content="Not a legacy block explorer — observe the live evolutionary progress, architecture mutations, entropy drop, and frontier champions of Noegesis (NOE)." />
+  <title>区块与模型浏览器 · Noegesis</title>
+  <meta name="description" content="Explore Noegesis blocks, compare open AI models on the same exam, and trace the results to network settlements." />
   <meta name="theme-color" content="#040810" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="stylesheet" href="styles.css" />
-  <style>
-    .exp-top {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.8rem;
-      padding: 2.2rem 0 1.5rem;
-      border-bottom: 1px solid var(--border);
-    }
-    .exp-top h1 {
-      font-family: var(--sans);
-      font-size: clamp(1.65rem, 3.2vw, 2.35rem);
-      margin: 0.25rem 0 0.35rem;
-      line-height: 1.2;
-    }
-    .node-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.45rem;
-      align-items: center;
-      background: var(--bg-elev);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
-      padding: 0.45rem 0.65rem;
-    }
-    .node-bar input {
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      padding: 0.3rem 0.55rem;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      background: var(--bg);
-      color: var(--ink);
-      width: 215px;
-    }
-    .vitals-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 0.85rem;
-      margin-top: 1.25rem;
-    }
-    .vital-card {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 0.95rem 1.05rem;
-    }
-    .vital-card.accent {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-    .niche-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 1rem;
-    }
-    .niche-card {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 1.1rem 1.2rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-    }
-    .niche-card.live {
-      border-color: var(--accent);
-    }
-    .niche-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 0.5rem;
-    }
-    .niche-badge {
-      font-family: var(--mono);
-      font-size: 0.7rem;
-      font-weight: 700;
-      padding: 0.14rem 0.48rem;
-      border-radius: 3px;
-      background: var(--accent-soft);
-      color: var(--accent);
-    }
-    .niche-badge.pending {
-      background: var(--bg-subtle);
-      color: var(--ink-faint);
-    }
-    .niche-stat {
-      font-family: var(--mono);
-      font-size: 1.45rem;
-      font-weight: 700;
-      color: var(--ink);
-    }
-    .niche-meta {
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      color: var(--ink-muted);
-      line-height: 1.55;
-    }
-    .niche-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.4rem;
-      margin-top: auto;
-      padding-top: 0.5rem;
-    }
-    .lineage-list {
-      display: flex;
-      flex-direction: column;
-      gap: 0.85rem;
-      margin-top: 1.1rem;
-    }
-    .fossil-card {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--accent);
-      border-radius: var(--radius);
-      padding: 1rem 1.2rem;
-      display: grid;
-      grid-template-columns: 110px 1fr auto;
-      gap: 1rem;
-      align-items: center;
-    }
-    .fossil-gen {
-      font-family: var(--mono);
-    }
-    .fossil-gen .g-num {
-      font-size: 1.15rem;
-      font-weight: 700;
-      color: var(--accent);
-    }
-    .fossil-gen .g-ep {
-      font-size: 0.74rem;
-      color: var(--ink-faint);
-    }
-    .fossil-body h3 {
-      margin: 0 0 0.25rem;
-      font-size: 1.02rem;
-    }
-    .fossil-diff {
-      font-family: var(--mono);
-      font-size: 0.76rem;
-      color: var(--ink-muted);
-      margin-bottom: 0.35rem;
-    }
-    .fossil-hashes {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      color: var(--ink-faint);
-    }
-    .fossil-right {
-      text-align: right;
-      font-family: var(--mono);
-    }
-    .fossil-bpb {
-      font-size: 1.1rem;
-      font-weight: 700;
-      color: var(--ink);
-    }
-    .fossil-mint {
-      font-size: 0.76rem;
-      color: var(--accent);
-      margin-top: 0.15rem;
-    }
-    .arena-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 1rem;
-    }
-    .arena-grid > *, .vitals-grid > *, .niche-grid > *, .fossil-card > * {
-      min-width: 0;
-    }
-    .table-wrap {
-      max-width: 100%;
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-    }
-    .hf-banner {
-      background: var(--bg-subtle);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
-      padding: 1rem 1.2rem;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.8rem;
-      margin-top: 1.1rem;
-    }
-    .role-tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      margin: 1rem 0 0.9rem;
-    }
-    .role-tab {
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      padding: 0.45rem 0.85rem;
-      border-radius: var(--radius);
-      border: 1px solid var(--border-strong);
-      background: var(--bg-elev);
-      color: var(--ink-muted);
-      cursor: pointer;
-    }
-    .role-tab.active {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-weight: 700;
-    }
-    .join-box {
-      background: var(--bg-elev);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
-      padding: 1.15rem 1.25rem;
-    }
-    .join-head {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 0.6rem;
-      margin-bottom: 0.65rem;
-    }
-    .join-pre {
-      margin: 0.7rem 0 0;
-      padding: 0.9rem 1rem;
-      border-radius: 6px;
-      background: var(--bg-subtle);
-      border: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 0.76rem;
-      line-height: 1.6;
-      overflow-x: auto;
-      white-space: pre;
-      color: var(--ink);
-    }
-    @media (max-width: 860px) {
-      .vitals-grid, .niche-grid, .arena-grid { grid-template-columns: 1fr; }
-      .fossil-card { grid-template-columns: 1fr; gap: 0.5rem; }
-      .fossil-right { text-align: left; }
-      .node-bar input { width: 100%; min-width: 0; }
-    }
-  </style>
+  <link rel="stylesheet" href="explorer.css" />
 </head>
 <body class="explorer">
   <header class="site-header">
@@ -264,12 +19,11 @@
         <span class="brand-ticker">EXPLORER</span>
       </a>
       <nav class="nav-links" aria-label="Explorer">
-        <a href="/" data-i18n="nav_home">← 返回首页</a>
-        <a href="#champions" data-i18n="nav_champ">当前冠军</a>
-        <a href="#lineage" data-i18n="nav_lin">进化谱系</a>
-        <a href="#arena" data-i18n="nav_arena">纪元战报与悬赏</a>
-        <a href="#join" data-i18n="nav_join">加入网络</a>
-        <a href="#plumbing" data-i18n="nav_plumb">底层账本</a>
+        <a href="/" data-en="Home">首页</a>
+        <a href="#lineage" data-en="AI evolution">模型进化</a>
+        <a href="#plumbing" data-en="Blocks">区块记录</a>
+        <a href="#arena" data-en="Network">网络详情</a>
+        <a href="#join" data-en="Get involved">加入网络</a>
       </nav>
       <div class="controls">
         <a class="source-link" href="https://github.com/noegesis/noegesis" target="_blank" rel="noopener" aria-label="GitHub"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.03 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.12-.12-.29-.51-1.47.11-3.07 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.63 1.6.24 2.78.12 3.07.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.15v3.19c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg></a>
@@ -280,154 +34,82 @@
       </div>
     </div>
     <nav id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Mobile Navigation">
-      <a href="/" data-i18n="nav_home">← 返回首页</a>
-      <a href="#champions" data-i18n="nav_champ">当前冠军</a>
-      <a href="#lineage" data-i18n="nav_lin">进化谱系</a>
-      <a href="#arena" data-i18n="nav_arena">纪元战报与悬赏</a>
-      <a href="#join" data-i18n="nav_join">加入网络</a>
-      <a href="#plumbing" data-i18n="nav_plumb">底层账本</a>
-      <a href="security.html" data-i18n="nav_sec">验签安全</a>
+      <a href="/" data-en="Home">首页</a>
+      <a href="#lineage" data-en="AI evolution">模型进化</a>
+      <a href="#plumbing" data-en="Blocks">区块记录</a>
+      <a href="#arena" data-en="Network">网络详情</a>
+      <a href="#join" data-en="Get involved">加入网络</a>
+      <a href="security.html" data-en="Security">验签安全</a>
     </nav>
   </header>
 
   <main>
-    <div class="exp-top">
-      <div>
-        <div class="sec-num" data-i18n="top_kicker">LIVE SUPERINTELLIGENCE OBSERVATORY · 实时开源 AI 进化观测台</div>
-        <h1 data-i18n="top_title">开源 AI 进化观测台</h1>
-        <p style="margin:0;color:var(--ink-muted);font-size:0.95rem;" data-i18n="top_sub">实时展示 noegesis-testnet-1 创世测试网每一代开源模型的同卷净熵减、架构演进与抗量子 BFT 共识状态。</p>
+    <div class="toolbar">
+      <div class="heading">
+        <h1 data-en="Block &amp; AI Explorer">区块与模型浏览器</h1>
+        <button id="source" aria-expanded="false" aria-controls="connection"><i></i><span id="source-pill"></span>⌄</button>
       </div>
-      <div class="node-bar">
-        <span style="font-family:var(--mono);font-size:0.72rem;color:var(--ink-faint);" id="source-pill">Live Stream: Connecting...</span>
-        <input id="node-url" type="text" placeholder="http://127.0.0.1:8090" title="需先在本机运行 noegesis-node（默认 127.0.0.1:8090）" />
-        <button id="btn-connect" class="btn-ctrl active" type="button" data-i18n="btn_conn">接入本地节点</button>
+      <div class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+        <input type="search" id="query" autocomplete="off" aria-controls="results" />
+        <kbd>/</kbd>
+        <div id="results" hidden></div>
       </div>
     </div>
-
-    <div class="notice-box" id="genesis-reset-banner" hidden style="margin-top:0.85rem;border-color:var(--amber);"></div>
-
-    <!-- SUPERINTELLIGENCE VITALS -->
-    <div class="vitals-grid" id="vitals-grid"></div>
-
-    <!-- 1. FRONTIER CHAMPIONS BY COMPUTE NICHE -->
-    <section id="champions">
-      <div class="sec-num" data-i18n="c_num">01 · Frontier Champions by Compute Niche</div>
-      <h2 data-i18n="c_title">当前各算力生态位世界冠军大脑</h2>
-      <p class="lead" data-i18n="c_lead">每个生态位独立维护不可逆的开源棘轮主线；所有权重均可在浏览器纯整数验真或一键同步至 HuggingFace 公共镜像。</p>
-
-      <div class="niche-grid" id="niche-grid"></div>
-
-      <div class="hf-banner">
-        <div>
-          <strong style="font-family:var(--sans);font-size:1.02rem;" data-i18n="hf_title">HuggingFace 双向镜像飞轮（防死种 + 全球进化者招募入口）</strong>
-          <div style="font-size:0.86rem;color:var(--ink-muted);margin-top:0.2rem;" data-i18n="hf_desc">
-            链上 32 字节 WeightRoot 是唯一防伪真相；每代冠军同步镜像至 HuggingFace（附 .noe + Safetensors + 链上证明），既提供全球免费 CDN 分发，又让全网开发者看到「击败它即可铸造 NOE」。
-          </div>
+    <form id="connection" class="panel" hidden>
+      <div id="origin"></div>
+      <div class="node-bar">
+        <input id="node-url" aria-label="节点地址 / Node URL" placeholder="http://127.0.0.1:8090" />
+        <button class="btn-ctrl active" id="btn-connect" data-en="Connect to node">接入本地节点</button>
+        <button type="button" class="btn-ctrl" id="relay" data-en="Use public feed">切回公共数据</button>
+      </div>
+      <div role="status" id="connect-note"></div>
+    </form>
+    <div id="genesis-reset-banner" hidden></div>
+    <div id="vitals-grid" class="panel"></div>
+    <section id="lineage" class="panel">
+      <div class="visual">
+        <div class="section-head">
+          <h2 data-en="AI evolution">模型进化</h2>
+          <button id="history" class="action" data-en="Compare all →">历代对比 →</button>
         </div>
-        <a class="btn-cta" href="/#playground" data-i18n="hf_btn">在首页现场试跑当前冠军 Gen #2 →</a>
+        <p data-en="Each new model has to beat the previous one on the same test.">新模型要在同一份考卷上胜过上一代，才能接棒。</p>
+        <div id="track">
+          <canvas id="evolution" aria-hidden="true"></canvas>
+          <div id="generations"></div>
+        </div>
+        <div id="pages"></div>
       </div>
+      <div id="champions" aria-live="polite"></div>
     </section>
-
-    <!-- 2. EVOLUTIONARY LINEAGE & ARCHITECTURE MUTATIONS -->
-    <section id="lineage">
-      <div class="sec-num" data-i18n="l_num">02 · Irreversible Evolutionary Lineage</div>
-      <h2 data-i18n="l_title">不可逆智能进化曲线与同卷头对头化石层</h2>
-      <p class="lead" data-i18n="l_lead">记录每一次通过时间之箭未见考卷验收的真实跃迁。</p>
-
-      <div class="notice-box" id="same-exam-note"></div>
-
-      <div class="diagram-box">
-        <div id="exp-curve-svg"></div>
-      </div>
-
-      <div class="lineage-list" id="lineage-list"></div>
+    <section id="plumbing" class="panel">
+      <div class="ledger-head"><div id="tabs"></div><span id="scope"></span></div>
+      <div class="records" id="records"></div>
     </section>
-
-    <!-- 3. EPOCH ARENA & LAYER 3 BOUNTIES -->
     <section id="arena">
-      <div class="sec-num" data-i18n="a_num">03 · Epoch Arena &amp; Layer 3 Market Bounties</div>
-      <h2 data-i18n="a_title">纪元博弈战报、欺诈罚没与第三层市场悬赏</h2>
-      <p class="lead" data-i18n="a_lead">展示每期突破铸币、无突破零增发通缩、DAS 防扣留/二分欺诈罚没，以及脱离交叉熵的 Layer 3 功能精确匹配悬赏。</p>
-
-      <div class="arena-grid">
-        <div class="card">
-          <h3 data-i18n="a_ep_title">纪元裁决与安全事件</h3>
-          <div id="arena-events" style="display:flex;flex-direction:column;gap:0.65rem;margin-top:0.65rem;"></div>
-        </div>
-        <div class="card">
-          <h3 data-i18n="a_bn_title">Layer 3 NOE 市场悬赏进度</h3>
-          <div id="arena-bounties" style="display:flex;flex-direction:column;gap:0.65rem;margin-top:0.65rem;"></div>
-        </div>
-      </div>
-
-      <div class="arena-grid" style="margin-top:1rem;">
-        <div class="card">
-          <h3 data-i18n="t_l1_title">Layer 1 多源后置现实考卷溯源（防单源灌水）</h3>
-          <div id="telemetry-l1" style="margin-top:0.65rem;font-size:0.84rem;"></div>
-        </div>
-        <div class="card">
-          <h3 data-i18n="t_l2_title">Layer 2 零预言机形式化推理考卷（blockhash(H_exam) 派生）</h3>
-          <div id="telemetry-l2" style="margin-top:0.65rem;font-size:0.84rem;"></div>
-        </div>
-      </div>
-
-      <div class="arena-grid" style="margin-top:1rem;">
-        <div class="card">
-          <h3 data-i18n="t_p2p_title">0-NOE 永久免费槽（SPEC-003）与突触网络（Synapse）</h3>
-          <div id="telemetry-p2p" style="margin-top:0.65rem;font-size:0.84rem;"></div>
-        </div>
-        <div class="card">
-          <h3 data-i18n="t_bft_title">快层抗量子皮层委员会（Cortex BFT）、50/50 手续费分成与超时切主</h3>
-          <div id="telemetry-bft" style="margin-top:0.65rem;font-size:0.84rem;"></div>
-        </div>
-      </div>
+      <h2 data-en="Network details">网络详情</h2>
+      <div id="network"></div>
     </section>
-
-    <!-- 4. INTERACTIVE 3-ROLE ONBOARDING GUIDE -->
-    <section id="join">
-      <div class="sec-num" data-i18n="j_num">04 · PERMISSIONLESS PARTICIPATION</div>
-      <h2 data-i18n="j_title">如何加入智生网络：三种无许可角色一键上手</h2>
-      <p class="lead" data-i18n="j_lead">零外部 Go 依赖、零白名单、零强制自动更新。按你的目标选择角色，下载并经 FIPS 204 ML-DSA-65 验签后即可接入。</p>
-      <div class="role-tabs" id="role-tabs">
-        <button class="role-tab active" type="button" data-role="neuron" data-i18n="r_neuron">① 节点 · Node（同步 / 推理）</button>
-        <button class="role-tab" type="button" data-role="evolver" data-i18n="r_evolver">② 矿工 · Miner / Evolver（0 币挑擂）</button>
-        <button class="role-tab" type="button" data-role="cortex" data-i18n="r_cortex">③ 验证者 · Validator / Cortex（BFT 出块）</button>
+    <section id="join" class="panel">
+      <div class="section-head">
+        <h2 data-en="Get involved">加入网络</h2>
+        <a class="action" href="/#playground" data-en="Try the models first ↗">先试试模型 ↗</a>
       </div>
-      <div class="join-box" id="join-box"></div>
+      <div id="role-tabs">
+        <button class="role-tab active" data-role="neuron" data-en="Run a node">运行节点</button>
+        <button class="role-tab" data-role="evolver" data-en="Train a model">训练模型</button>
+        <button class="role-tab" data-role="cortex" data-en="Validate blocks">验证区块</button>
+      </div>
+      <div id="join-box"></div>
     </section>
-
-    <!-- 5. COLLAPSIBLE LEGACY LEDGER PLUMBING -->
-    <section id="plumbing">
-      <details class="drawer-box">
-        <summary data-i18n="p_summary">底层抗量子账本审计视图（区块高度、ML-DSA-65 账户余额与 StateRoot，退居幕后）</summary>
-        <div style="padding-top:1rem;">
-          <div class="two-col">
-            <div>
-              <div class="sec-num" data-i18n="p_acc">账户与 NOE 余额（或用 noegesis-wallet balance 查询）</div>
-              <div class="table-wrap" style="margin-top:0.5rem;">
-                <table>
-                  <thead><tr><th>Account</th><th>Address</th><th>Liquid NOE</th><th>Nonce</th></tr></thead>
-                  <tbody id="tb-exp-acc"></tbody>
-                </table>
-              </div>
-            </div>
-            <div>
-              <div class="sec-num" data-i18n="p_blk">最新快层区块（ML-DSA-65 + SHA-256）</div>
-              <div class="table-wrap" style="margin-top:0.5rem;">
-                <table>
-                  <thead><tr><th>Height</th><th>Epoch</th><th>Tip / Hash</th><th>StateRoot</th></tr></thead>
-                  <tbody id="tb-exp-blk"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
-      </details>
-    </section>
+    <dialog id="detail" aria-labelledby="detail-title">
+      <div class="section-head"><h2 id="detail-title"></h2><button id="close" aria-label="关闭 / Close">×</button></div>
+      <div id="content"></div>
+    </dialog>
   </main>
 
   <footer>
-    <div>Noegesis Evolution Explorer · <strong>noegesis.com/explorer</strong> · v0.9.0 · Site source: <a href="https://github.com/noegesis/noegesis/tree/main/site" target="_blank" rel="noopener">github.com/noegesis/noegesis/site</a></div>
+    <div>Noegesis Evolution Explorer · <strong>noegesis.com/explorer</strong> ·  <a href="https://github.com/noegesis/noegesis/tree/main/site" target="_blank" rel="noopener">github.com/noegesis/noegesis/site</a></div>
     <div style="margin-top:0.4rem;">
       <a href="/">Home &amp; Live Playground</a> ·
       <a href="security.html">Security &amp; Signer</a> ·
@@ -437,6 +119,7 @@
     </div>
   </footer>
 
+  <script src="lineage.js"></script>
   <script src="explorer.js"></script>
 </body>
 </html>
