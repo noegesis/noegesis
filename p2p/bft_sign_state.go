@@ -14,7 +14,31 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 )
 
+type fatalSentinelError struct {
+	msg string
+}
+
+func (e fatalSentinelError) Error() string { return e.msg }
+func (e fatalSentinelError) Unwrap() error { return ErrFatalConsensusStop }
+
+func wrapFatalStop(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrFatalConsensusStop) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrFatalConsensusStop, err)
+}
+
 var (
+	// ErrFatalConsensusStop is the single unified LockOutFatal root sentinel
+	// across all fatal consensus, WAL persistence, WAL corruption, and local
+	// blockstore persistence failures (Round-13 P0 #1). All specific fatal
+	// sentinels (ErrFatalConsensusCommit, ErrFatalWALPersist, ErrSignStateCorrupt)
+	// and node disk-fatal errors match errors.Is(err, ErrFatalConsensusStop).
+	ErrFatalConsensusStop = errors.New("p2p: fatal unrecoverable consensus stop")
+
 	// ErrDoubleSignPrevented is returned when a validator attempts to sign a
 	// conflicting block hash for the same (Height, Round, Step) or regress below
 	// its persisted high-water mark (Tendermint priv_validator_state).
@@ -37,14 +61,14 @@ var (
 	// undecodable block body, a block whose canonical hash or height disagrees with
 	// its committed LockedBlockHash/ValidBlockHash, or inconsistent hash/round fields.
 	// Validators MUST refuse startup rather than silently downgrading WAL state (Round-7 P1 #4).
-	ErrSignStateCorrupt = errors.New("p2p: corrupted priv_validator_state WAL")
+	ErrSignStateCorrupt error = fatalSentinelError{msg: "p2p: corrupted priv_validator_state WAL"}
 
 	// ErrFatalWALPersist is returned whenever atomically persisting/fsyncing
 	// priv_validator_state.json fails (disk full, permission denied, directory
 	// fsync error). Following CometBFT FilePV semantics, callers MUST treat this
 	// as an unrecoverable fatal consensus stop without mutating in-memory lock
 	// or vote state (Round-9 P1 #4).
-	ErrFatalWALPersist = errors.New("p2p: fatal priv_validator_state WAL persistence failure")
+	ErrFatalWALPersist error = fatalSentinelError{msg: "p2p: fatal priv_validator_state WAL persistence failure"}
 )
 
 const (
@@ -98,21 +122,121 @@ func (osWALDirSyncer) SyncDir(dirPath string) error {
 	return syncWALDir(dirPath)
 }
 
+// FatalLatch is the single authoritative first-error-wins fatal stop latch
+// shared across SignStateStore, PeerNode, and DevnetNode (Round-14 P0 #1).
+// All latched errors match errors.Is(err, ErrFatalConsensusStop).
+// Uses zero channels so p2p/bft_sign_state.go remains strictly compliant with
+// TestA4ConsensusInvariantsASTGate; callers requiring a signal channel register
+// a callback via SetOnFirstFatal.
+type FatalLatch struct {
+	mu           sync.Mutex
+	err          error
+	onFirstFatal func()
+}
+
+// NewFatalLatch initializes a fresh un-triggered FatalLatch.
+func NewFatalLatch() *FatalLatch {
+	return &FatalLatch{}
+}
+
+// SetOnFirstFatal registers a callback invoked once when the latch first
+// transitions to fatal. If the latch is already triggered, fn runs immediately.
+func (l *FatalLatch) SetOnFirstFatal(fn func()) {
+	if l == nil || fn == nil {
+		return
+	}
+	l.mu.Lock()
+	already := l.err != nil
+	if !already {
+		prev := l.onFirstFatal
+		if prev == nil {
+			l.onFirstFatal = fn
+		} else {
+			l.onFirstFatal = func() {
+				prev()
+				fn()
+			}
+		}
+	}
+	l.mu.Unlock()
+	if already {
+		fn()
+	}
+}
+
+// Latch records err as the single canonical fatal stop error (first-error-wins),
+// wraps it with ErrFatalConsensusStop, invokes any registered first-fatal
+// callback outside the lock, and returns the latched error.
+func (l *FatalLatch) Latch(err error) error {
+	if l == nil || err == nil {
+		return nil
+	}
+	wrapped := wrapFatalStop(err)
+	var cb func()
+	l.mu.Lock()
+	if l.err == nil {
+		l.err = wrapped
+		cb = l.onFirstFatal
+		l.onFirstFatal = nil
+	} else {
+		wrapped = l.err
+	}
+	l.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return wrapped
+}
+
+// Err returns the single latched fatal error, or nil if healthy.
+func (l *FatalLatch) Err() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
+}
+
 // SignStateStore persists the validator's last signed (Height, Round, Step, BlockHash),
 // CometBFT FilePV LastSignBytes/LastSignature for idempotent same-(h,r) restart
 // re-emission, and active Tendermint lock/valid blocks with atomic temp-file +
 // fsync + rename + directory fsync BEFORE emitting any BFT signature.
 //
 // Once any persistence or WAL self-validation failure occurs, SignStateStore
-// latches fatalErr permanently and refuses all subsequent signing/persistence
-// calls (CometBFT FilePV fail-closed halt semantics, Round-10 P0 #3).
+// latches its shared FatalLatch permanently and refuses all subsequent signing
+// or persistence calls (CometBFT FilePV fail-closed halt semantics, Round-10 P0 #3).
 type SignStateStore struct {
 	mu          sync.Mutex
 	path        string
 	genesisHash ncrypto.Hash
 	state       ValidatorSignState
 	dirSyncer   walDirSyncer
-	fatalErr    error
+	fatalLatch  *FatalLatch
+}
+
+func (s *SignStateStore) latchLocked() *FatalLatch {
+	if s.fatalLatch == nil {
+		s.fatalLatch = NewFatalLatch()
+	}
+	return s.fatalLatch
+}
+
+// AttachFatalLatch binds this SignStateStore to a shared authoritative FatalLatch
+// (owned by PeerNode / DevnetNode) so all layers observe the exact same first
+// fatal error without independent latches drifting (Round-14 P0 #1).
+func (s *SignStateStore) AttachFatalLatch(shared *FatalLatch) {
+	if s == nil || shared == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.fatalLatch != nil && s.fatalLatch != shared {
+		if prev := s.fatalLatch.Err(); prev != nil {
+			shared.Latch(prev)
+		}
+	}
+	s.fatalLatch = shared
+	s.mu.Unlock()
 }
 
 // FatalError returns the latched fatal WAL persistence/corruption error, if any.
@@ -121,26 +245,27 @@ func (s *SignStateStore) FatalError() error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.fatalErr
+	l := s.fatalLatch
+	s.mu.Unlock()
+	return l.Err()
 }
 
 // LockOutFatal permanently locks this SignStateStore after a fatal consensus or
 // WAL error so no subsequent signing or persistence call can succeed.
+// All locked-out errors unify under ErrFatalConsensusStop (Round-13/14 P0 #1).
 func (s *SignStateStore) LockOutFatal(err error) {
 	if s == nil || err == nil {
 		return
 	}
 	s.mu.Lock()
-	if s.fatalErr == nil {
-		s.fatalErr = err
-	}
+	l := s.latchLocked()
 	s.mu.Unlock()
+	l.Latch(err)
 }
 
 func (s *SignStateStore) latchCorruptLocked(err error) error {
-	if s != nil && err != nil && errors.Is(err, ErrSignStateCorrupt) && s.fatalErr == nil {
-		s.fatalErr = err
+	if s != nil && err != nil && errors.Is(err, ErrSignStateCorrupt) {
+		return s.latchLocked().Latch(err)
 	}
 	return err
 }
@@ -210,110 +335,129 @@ func decodeWALHashHex(field, hexStr string) (ncrypto.Hash, error) {
 	return h, nil
 }
 
-// validateWALBlockStateless runs full stateless block-body validation on a WAL
-// block payload (Round-8 P1 #6 & Round-9 P1 #4): proposer pubkey/address binding,
-// ML-DSA-65 proposer signature over Header.Encode(), TxCount & TxRoot, per-tx
-// ledger.VerifyTx (closing SenderPubKey single-byte flips), tx size bounds,
-// EvidenceHash, per-evidence ledger.VerifyEquivocationEvidence & size bounds,
-// nil QC (pre-finality WAL blocks must not carry an unverified QC), and
-// ExamPayload/ExamRoot consistency.
-func validateWALBlockStateless(field string, blk *ledger.Block) error {
+// validateBlockBodyStateless is the shared stateless block-body gate used by
+// WAL load validation, pending-quorum missing-block fetch delivery (Round-11
+// P0 #2), and proposal entry gating (Round-11 P0 #1). Any failure is strictly
+// a stateless commitment/signature defect (peer fault on the network, or
+// ErrSignStateCorrupt on WAL load) — never a local execution divergence.
+func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, requireNilQC bool) error {
 	if blk == nil {
-		return fmt.Errorf("%w: %s nil block", ErrSignStateCorrupt, field)
+		return errors.New("nil block")
 	}
 	if blk.Header.Height == 0 {
-		return fmt.Errorf("%w: %s cannot lock/validate genesis height 0", ErrSignStateCorrupt, field)
+		return errors.New("cannot lock/validate genesis height 0")
 	}
 	if blk.Header.Round > ledger.MaxBFTRound {
-		return fmt.Errorf("%w: %s header round %d exceeds MaxBFTRound %d", ErrSignStateCorrupt, field, blk.Header.Round, ledger.MaxBFTRound)
+		return fmt.Errorf("header round %d exceeds MaxBFTRound %d", blk.Header.Round, ledger.MaxBFTRound)
 	}
-	if blk.QC != nil {
-		return fmt.Errorf("%w: %s unexpected non-nil QC on pre-finality WAL block", ErrSignStateCorrupt, field)
+	if requireNilQC && blk.QC != nil {
+		return errors.New("unexpected non-nil QC on pre-finality block")
 	}
 	if len(blk.ProposerPubKey) != ncrypto.PublicKeySize || ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
-		return fmt.Errorf("%w: %s proposer public key/address mismatch", ErrSignStateCorrupt, field)
+		return errors.New("proposer public key/address mismatch")
 	}
 	if err := ncrypto.Verify(blk.ProposerPubKey, ledger.ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
-		return fmt.Errorf("%w: %s invalid proposer signature over Header.Encode: %v", ErrSignStateCorrupt, field, err)
+		return fmt.Errorf("invalid proposer signature over Header.Encode: %v", err)
 	}
 	if len(blk.Txs) > ledger.MaxBlockTxs {
-		return fmt.Errorf("%w: %s tx count %d exceeds MaxBlockTxs %d", ErrSignStateCorrupt, field, len(blk.Txs), ledger.MaxBlockTxs)
+		return fmt.Errorf("tx count %d exceeds MaxBlockTxs %d", len(blk.Txs), ledger.MaxBlockTxs)
 	}
 	if blk.Header.TxCount != uint32(len(blk.Txs)) {
-		return fmt.Errorf("%w: %s header TxCount %d != len(Txs) %d", ErrSignStateCorrupt, field, blk.Header.TxCount, len(blk.Txs))
+		return fmt.Errorf("header TxCount %d != len(Txs) %d", blk.Header.TxCount, len(blk.Txs))
 	}
 	var txBytes uint64
 	for i, tx := range blk.Txs {
 		if tx == nil {
-			return fmt.Errorf("%w: %s nil tx at index %d", ErrSignStateCorrupt, field, i)
+			return fmt.Errorf("nil tx at index %d", i)
 		}
 		if err := ledger.VerifyTx(tx); err != nil {
-			return fmt.Errorf("%w: %s tx[%d] failed stateless VerifyTx: %v", ErrSignStateCorrupt, field, i, err)
+			return fmt.Errorf("tx[%d] failed stateless VerifyTx: %v", i, err)
 		}
 		txBytes += ledger.EstimateTxBytes(tx)
 		if txBytes > ledger.MaxBlockTxBytes {
-			return fmt.Errorf("%w: %s tx bytes %d exceeds MaxBlockTxBytes %d", ErrSignStateCorrupt, field, txBytes, ledger.MaxBlockTxBytes)
+			return fmt.Errorf("tx bytes %d exceeds MaxBlockTxBytes %d", txBytes, ledger.MaxBlockTxBytes)
 		}
 	}
 	if ledger.ComputeTxRoot(blk.Txs) != blk.Header.TxRoot {
-		return fmt.Errorf("%w: %s TxRoot mismatch", ErrSignStateCorrupt, field)
+		return errors.New("TxRoot mismatch")
 	}
 	if len(blk.Evidence) > ledger.MaxBlockEvidenceCount {
-		return fmt.Errorf("%w: %s evidence count %d exceeds MaxBlockEvidenceCount %d", ErrSignStateCorrupt, field, len(blk.Evidence), ledger.MaxBlockEvidenceCount)
+		return fmt.Errorf("evidence count %d exceeds MaxBlockEvidenceCount %d", len(blk.Evidence), ledger.MaxBlockEvidenceCount)
 	}
 	var evBytes uint64
 	for i, ev := range blk.Evidence {
 		if ev == nil {
-			return fmt.Errorf("%w: %s nil evidence at index %d", ErrSignStateCorrupt, field, i)
+			return fmt.Errorf("nil evidence at index %d", i)
 		}
 		if err := ledger.VerifyEquivocationEvidence(ev); err != nil {
-			return fmt.Errorf("%w: %s evidence[%d] failed stateless VerifyEquivocationEvidence: %v", ErrSignStateCorrupt, field, i, err)
+			return fmt.Errorf("evidence[%d] failed stateless VerifyEquivocationEvidence: %v", i, err)
 		}
 		evBytes += ledger.EstimateEvidenceBytes(ev)
 		if evBytes > ledger.MaxBlockEvidenceBytes {
-			return fmt.Errorf("%w: %s evidence bytes %d exceeds MaxBlockEvidenceBytes %d", ErrSignStateCorrupt, field, evBytes, ledger.MaxBlockEvidenceBytes)
+			return fmt.Errorf("evidence bytes %d exceeds MaxBlockEvidenceBytes %d", evBytes, ledger.MaxBlockEvidenceBytes)
 		}
 	}
 	if ledger.ComputeEvidenceRoot(blk.Evidence) != blk.Header.EvidenceHash {
-		return fmt.Errorf("%w: %s EvidenceHash mismatch", ErrSignStateCorrupt, field)
+		return errors.New("EvidenceHash mismatch")
 	}
 	if blk.ExamPayload != nil {
 		if err := blk.ExamPayload.Validate(); err != nil {
-			return fmt.Errorf("%w: %s invalid ExamPayload: %v", ErrSignStateCorrupt, field, err)
+			return fmt.Errorf("invalid ExamPayload: %v", err)
 		}
 		expectedRoot := blk.ExamPayload.CanonicalExamRoot(blk.Header.Epoch, blk.Header.PrevHash)
 		if blk.Header.ExamRoot != expectedRoot {
-			return fmt.Errorf("%w: %s ExamRoot %s != CanonicalExamRoot %s", ErrSignStateCorrupt, field, blk.Header.ExamRoot.Short(), expectedRoot.Short())
+			return fmt.Errorf("ExamRoot %s != CanonicalExamRoot %s", blk.Header.ExamRoot.Short(), expectedRoot.Short())
+		}
+	}
+	if sched != nil {
+		if err := validateBlockSchedule(blk, sched); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func validateWALBlockSchedule(field string, blk *ledger.Block, sched *ledger.EpochSchedule) error {
+func validateBlockSchedule(blk *ledger.Block, sched *ledger.EpochSchedule) error {
 	if sched == nil || blk == nil {
 		return nil
 	}
 	if blk.Header.Epoch == 0 {
-		return fmt.Errorf("%w: %s invalid epoch 0", ErrSignStateCorrupt, field)
+		return errors.New("invalid epoch 0")
 	}
 	hStart, _, hExam, _, hFinal := sched.Bounds(blk.Header.Epoch)
 	h := blk.Header.Height
 	if h < hStart || h > hFinal {
-		return fmt.Errorf("%w: %s height %d outside epoch %d bounds [%d,%d]", ErrSignStateCorrupt, field, h, blk.Header.Epoch, hStart, hFinal)
+		return fmt.Errorf("height %d outside epoch %d bounds [%d,%d]", h, blk.Header.Epoch, hStart, hFinal)
 	}
 	if h <= hExam {
 		if blk.ExamPayload != nil {
-			return fmt.Errorf("%w: %s premature ExamPayload at height %d <= H_exam %d", ErrSignStateCorrupt, field, h, hExam)
+			return fmt.Errorf("premature ExamPayload at height %d <= H_exam %d", h, hExam)
 		}
 		if !blk.Header.ExamRoot.IsZero() {
-			return fmt.Errorf("%w: %s premature non-zero ExamRoot at height %d <= H_exam %d", ErrSignStateCorrupt, field, h, hExam)
+			return fmt.Errorf("premature non-zero ExamRoot at height %d <= H_exam %d", h, hExam)
 		}
 	} else if h == hExam+1 {
 		if blk.ExamPayload == nil && !blk.Header.ExamRoot.IsZero() {
-			return fmt.Errorf("%w: %s nil ExamPayload with non-zero ExamRoot at H_exam+1 (%d)", ErrSignStateCorrupt, field, h)
+			return fmt.Errorf("nil ExamPayload with non-zero ExamRoot at H_exam+1 (%d)", h)
 		}
 	} else if blk.ExamPayload != nil {
-		return fmt.Errorf("%w: %s unexpected ExamPayload at height %d (only allowed at H_exam+1=%d)", ErrSignStateCorrupt, field, h, hExam+1)
+		return fmt.Errorf("unexpected ExamPayload at height %d (only allowed at H_exam+1=%d)", h, hExam+1)
+	}
+	return nil
+}
+
+// validateWALBlockStateless runs full stateless block-body validation on a WAL
+// block payload (Round-8 P1 #6 & Round-9 P1 #4).
+func validateWALBlockStateless(field string, blk *ledger.Block) error {
+	if err := validateBlockBodyStateless(blk, nil, true); err != nil {
+		return fmt.Errorf("%w: %s %v", ErrSignStateCorrupt, field, err)
+	}
+	return nil
+}
+
+func validateWALBlockSchedule(field string, blk *ledger.Block, sched *ledger.EpochSchedule) error {
+	if err := validateBlockSchedule(blk, sched); err != nil {
+		return fmt.Errorf("%w: %s %v", ErrSignStateCorrupt, field, err)
 	}
 	return nil
 }
@@ -662,8 +806,8 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return nil, nil, s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return nil, nil, ferr
 	}
 
 	cur := s.state
@@ -787,8 +931,8 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 		next.LastPrevoteSignatureHex = ""
 	}
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
-		s.fatalErr = fmt.Errorf("%w: fsync proposal sign state %s: %v", ErrFatalWALPersist, s.path, err)
-		return nil, nil, s.fatalErr
+		ferr := s.latchLocked().Latch(fmt.Errorf("%w: fsync proposal sign state %s: %v", ErrFatalWALPersist, s.path, err))
+		return nil, nil, ferr
 	}
 	s.state = next
 	return blk, sig, nil
@@ -815,8 +959,8 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return ledger.CommitVote{}, s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return ledger.CommitVote{}, ferr
 	}
 
 	cur := s.state
@@ -929,8 +1073,8 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 		next.LastPrevoteSignatureHex = ""
 	}
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
-		s.fatalErr = fmt.Errorf("%w: fsync sign state %s: %v", ErrFatalWALPersist, s.path, err)
-		return ledger.CommitVote{}, s.fatalErr
+		ferr := s.latchLocked().Latch(fmt.Errorf("%w: fsync sign state %s: %v", ErrFatalWALPersist, s.path, err))
+		return ledger.CommitVote{}, ferr
 	}
 	s.state = next
 	return cv, nil
@@ -953,8 +1097,8 @@ func (s *SignStateStore) RecoverVoteFromWAL(kp *ncrypto.KeyPair, genesisHash ncr
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return ledger.CommitVote{}, s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return ledger.CommitVote{}, ferr
 	}
 	cur := s.state
 	var sbHex, sigHex string
@@ -1010,8 +1154,8 @@ func (s *SignStateStore) PersistLockAndValid(
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fatalErr != nil {
-		return s.fatalErr
+	if ferr := s.latchLocked().Err(); ferr != nil {
+		return ferr
 	}
 
 	cur := s.state
@@ -1083,8 +1227,7 @@ func (s *SignStateStore) PersistLockAndValid(
 	}
 
 	if err := atomicWriteSyncJSONWithSyncer(s.path, next, s.syncer()); err != nil {
-		s.fatalErr = fmt.Errorf("%w: fsync lock/valid state %s: %v", ErrFatalWALPersist, s.path, err)
-		return s.fatalErr
+		return s.latchLocked().Latch(fmt.Errorf("%w: fsync lock/valid state %s: %v", ErrFatalWALPersist, s.path, err))
 	}
 	s.state = next
 	return nil

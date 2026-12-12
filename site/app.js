@@ -3,45 +3,71 @@
 
   const CONTENT = {
     zh: {
-      nav_start: "我是谁",
-      nav_play: "现场体验",
-      nav_exp: "进化观测台",
-      nav_mech: "核心机制",
-      nav_genesis: "快速接入",
-      nav_sec: "验签安全",
-      nav_econ: "纪元与铸币",
-      nav_faq: "问答与边界",
-      hero_meta: "NOEGESIS.COM · v0.9.0 · 开源 AI 竞赛协议 · 零预挖",
-      hero_title: "Noegesis（智生）：点对点永续进化的开源 AI 网络",
-      hero_subtitle: "一句话看懂：全球开发者与研究者比赛训练更好的开源 AI——谁在「先交卷、后出题」的未知新考卷上把模型变得更聪明，谁就拿 NOE 奖励，且胜出模型永远免费公开。",
-      cta_join: "3 步快速参与 / 运行节点 ↓",
-      cta_exp: "查看实时进化观测台 →",
-      cta_play: "现场试跑开源模型 ↓",
-      cta_wp: "完整中英白皮书 ↗",
-      fact1_k: "怎么产生奖励",
-      fact1_v: "让开源 AI 变聪明",
-      fact2_k: "怎么防止作弊",
-      fact2_v: "先交卷后出题 · 纯整数验收",
-      fact3_k: "新手门槛",
-      fact3_v: "0 预挖 · 0 币可参赛",
-      fact4_k: "模型归属",
-      fact4_v: "胜出即永久免费开源",
-      tri1_tag: "① 只想先看看（手机 / 浏览器）",
-      tri1_title: "零安装观察 & 手机一键验真",
-      tri1_desc: "在浏览器直接试跑线上测试网最新演进的开源模型，或点「手机/浏览器一键验真」校验哈希；实时观看测试网出题与进化曲线。",
-      tri1_meta: "设备：任意手机或电脑 · 无需安装 · 注：跑完整节点/训练需电脑",
-      tri1_btn: "试跑并一键验真 ↓",
-      tri2_tag: "② 有电脑想跑节点（macOS / Linux）",
-      tri2_title: "1 分钟运行节点 + 本地钱包",
-      tri2_desc: "下载零依赖静态二进制，先用系统工具验签再启动节点，自动生成 0600 抗量子钱包；本地单机（devnet）立即可玩完整训练与对话。",
-      tri2_meta: "设备：普通笔记本即可（无需显卡） · 收获：独立验真与本地推理",
-      tri2_btn: "查看 3 步运行命令 ↓",
-      tri3_tag: "③ 有电脑/显卡想参赛赚 NOE",
-      tri3_title: "0 持币挑战当前冠军，赢取 NOE",
-      tri3_desc: "免费下载当前冠军模型，用 Python/PyTorch 改进或导入开源模型提交挑战；在同一张未知新考卷上击败旧冠军即可铸造 NOE。",
-      tri3_meta: "设备：CPU 可起步，有 GPU 快 10–20× · 收获：突破即获 NOE 铸币",
-      tri3_btn: "进入参赛指南 →",
-      gloss_summary: "看不懂专业词？点此展开 1 分钟白话名词对照表（bpb / 开源棘轮 / 节点 / 免费槽）",
+      nav_play: "体验 AI",
+      nav_start: "如何参与",
+      nav_exp: "进化记录",
+      nav_faq: "常见问题",
+      nav_mech: "技术资料",
+      hero_kind: "开源 AI 网络",
+      hero_title: "让每个人都能改进 AI",
+      hero_subtitle: "大家用同一套题比较 AI，区块链记录成绩。获胜的模型公开分享，任何人都能在它的基础上继续改进。",
+      cta_play: "立即体验",
+      cta_join: "我能做什么",
+      hero_note: "手机或电脑都能试，无需注册和安装。",
+      s_play_num: "01  /  亲自试试",
+      s_play_title: "同一句话，谁猜得更准？",
+      s_play_lead: "三个模型边读边猜接下来会出现什么。选个例句，或换成你自己的话。",
+      play_label: "输入一句话",
+      play_run: "比一比",
+      play_presets_lbl: "换个例子",
+      sun: "日出",
+      music: "音乐",
+      numbers: "数数",
+      play_honest_note: "文字只在你的设备上处理。模型更熟悉英文，目前还不能聊天。",
+      score_help: "猜得越准，记录这句话需要的空间就越小。以随机猜的空间为 100%，横条越短越好。",
+      model_details: "查看模型详情、验证或下载",
+      join_num: "02  /  一起参与",
+      join_title: "你想从哪里开始？",
+      tri1_tag: "不用写代码",
+      tri1_title: "分享你的发现",
+      tri1_desc: "哪句话让你意外？把不含隐私的例句和结果带到社区，和大家一起找原因。",
+      tri1_btn: "去 GitHub 讨论 ↗",
+      tri2_tag: "手机就能做",
+      tri2_title: "检查模型文件",
+      tri2_desc: "看看你拿到的模型和公开版本是否一致。选一代模型，点「一键验真」就能检查。",
+      tri2_btn: "去验证模型 →",
+      tri3_tag: "适合开发者",
+      tri3_title: "改进下一代 AI",
+      tri3_desc: "下载开源模型，在电脑上训练新版本，先在本地测试它能否超过上一代。",
+      tri3_btn: "查看开发指南 →",
+      s8_title: "第一次来，可能想问",
+      basic_q0: "这里的 AI 能和我聊天吗？",
+      basic_a0: "目前不能。它们学的是根据前面的文字预测下一个字节。你可以把这当作一场接龙比赛，看看哪一代更懂这句话的规律。",
+      basic_q1: "我输入的句子会被拿去训练吗？",
+      basic_a1: "不会。比较在浏览器里完成，输入的内容不会上传。想让社区看到你的发现，需要你自己去讨论区分享。",
+      basic_q2: "为什么有时旧模型表现更好？",
+      basic_a2: "一句话只能测出模型在这句话上的表现。正式比较会让新旧模型做同一套题，用整套题的成绩来判断有没有进步。",
+      basic_q3: "参与需要买币吗？",
+      basic_a3: "体验模型、验证文件和参与社区讨论都不需要钱包或代币。项目目前处于测试阶段，在这里试用不会获得代币。",
+      learn_title: "深入了解",
+      nav_sec: "安全与验签",
+      cta_wp: "阅读白皮书 ↗",
+      contribute: "贡献代码 ↗",
+      gen_cli_head: "先在电脑上运行本地节点（需要 Git 和 Go 1.27+）",
+      node_open: "启动后在浏览器打开 http://127.0.0.1:8090/ 。旧版 v0.9.0 已停止支持。",
+      train_guide: "训练与参赛指南 →",
+      network_guide: "测试网接入说明 ↗",
+      learn_genesis: "如何在电脑上运行节点、训练模型？",
+      learn_mechanism: "模型如何评分，为什么要公开？",
+      learn_economics: "每轮比赛如何进行，奖励如何计算？",
+      learn_prototype: "查看历代模型的测试记录",
+      "learn_advanced-faq": "技术问答与待解决的问题",
+      more_links: "项目链接与协议规范",
+      hero_meta: "测试网",
+      pm_verify: "模型文件指纹",
+      pm_bpb: "平均每字节所需比特（越低越好）",
+      pm_heat_lbl: "逐字节预测结果（绿色表示更准，红色表示偏差更大）",
+      gloss_summary: "术语速查 · bpb、开源棘轮、节点与免费席位",
       glossary: [
         { k: "bpb（每字节比特数）", v: "衡量 AI 预测下一个字节有多准。随机乱猜是 8.000 bpb，越低代表越聪明。注意：每期考卷不同，只能在「同一张考卷」上比较新旧冠军！" },
         { k: "ΔL（净熵减）与 μnat", v: "同一张考卷上「旧冠军得分 − 新冠军得分」的净进步量（1 bpb ≈ 693,147 μnat）。只有 ΔL 达标才会铸造 NOE。" },
@@ -49,30 +75,14 @@
         { k: "节点（Node / 神经元）", v: "运行在电脑上的客户端软件（noegesis-node），负责同步账本、验证模型真伪和本地推理。" },
         { k: "验证者（Validator / 皮层）", v: "负责出块和 2/3+ BFT 共识签名的节点。新用户需先通过挖矿获得 ≥100 NOE 后本地签名质押加入。" },
         { k: "实时事件流（SSE / 突触脉冲）", v: "替代老式区块链轮询 RPC 的实时推送通道，让网页秒级看到测试网最新高度、考卷和进化记录。" },
-        { k: "Q16.16 纯整数 & gas/byte", v: "验收时完全禁用浮点数，用固定小数位整数运算，保证全球任何 CPU 算出的分数逐 bit 一致；gas/byte 是单字节计算成本上限。" },
+        { k: "Q16.16 纯整数 & gas/byte", v: "验收时禁用浮点数，用固定小数位整数运算，目标是让符合规范的纯整数实现算出一致分数（已在 CI 的 5 个 OS/arch 目标上通过黄金向量验证）；gas/byte 是单字节计算成本上限。" },
         { k: "0-NOE 免费槽（SPEC-003）", v: "每个纪元重置并永久保留 8 个免费参赛席位，零持币新手用几毫秒 CPU 微 PoW 门票即可代替 100 NOE 押金参赛。" }
       ],
-      s_play_num: "LIVE · 与线上测试网完全同步的 3 代真实 .noe 模型",
-      s_play_title: "零安装现场体验：直接运行线上测试网演进出的 3 代真实 .noe 模型",
-      s_play_lead: "这里加载的 3 个 .noe 文件与进化观测台（noegesis-testnet-1 实时链）完全同源、哈希逐 bit 一致。切换 Gen #0 → Gen #2，直接在你的浏览器里运行纯整数虚拟机并验证 SHA-256 指纹！",
-      play_honest_note: "诚实说明（避免误解）：这里运行的是早期 257–321 KiB 字节级压缩基座（以英文论文/代码语料训练），不是聊天对话大模型，也不会回答问题。输入英文可看到明显逐字节压缩进步；中文得分偏高属正常现象——这正是等你用更好模型来击败它并铸造 NOE 的地方！",
-      play_run: "纯整数推理",
-      play_presets_lbl: "推荐英文测试句：",
-      play_audit_btn: "手机/浏览器一键验真",
+      play_audit_btn: "一键验真",
       play_dl: "下载当前 .noe ↓",
-      pm_bpb: "当前句子压缩率（越低越准）",
       pm_ratio: "无损压缩倍数",
-      pm_verify: "浏览器本地 WebCrypto SHA-256 零信任验真",
-      pm_heat_lbl: "逐字节预测惊喜度热力图（绿 = 精准猜中 <2 bpb · 黄 = 中等 · 红 = 盲猜 >5.5 bpb，切换 Gen #0 → Gen #2 肉眼可见变绿！）",
       pm_top_lbl: "Top-5 下一个字节预测分布（Q16.16 纯整数输出）",
 
-      s1_num: "01 · CORE MECHANISM",
-      s1_title: "五大公理与开源棘轮",
-      s1_lead: "不靠无意义哈希耗电，也不写死 Transformer：每个算力档位用时间之箭与纯整数确定性验收持续筛选唯一最强开源基线。",
-      s_gen_num: "02 · ZERO-PREMINE GENESIS & USER #1",
-      s_gen_title: "如何创世？第一枚 NOE 怎么来？第一个用户如何对接？",
-      s_gen_lead: "严格零预挖（TotalGenesis = 0 NOE，无创始人预留、无白名单）。第一个用户无需买币，靠轻量 CPU 微 PoW 门票即可铸造全宇宙第一批 NOE。",
-      gen_cli_head: "新手 3 步快速上手（自动识别平台 · OS 先验哈希 · 本地持久化钱包）",
       genesis_steps: [
         {
           tag: "STEP 01 · BLOCK #0",
@@ -87,12 +97,9 @@
         {
           tag: "STEP 03 · JOIN NOW",
           title: "启动节点、持久化钱包并接入",
-          body: "运行节点（noegesis-node，带 -data-dir）自动在目录内生成 0600 权限的 ML-DSA-65 钱包（node-identity.json）；新手建议先用 -network devnet 在本地 Studio 体验完整训练与对话，或用 -network testnet + -peers / docker-compose.bft.yml 接入零预挖网络。"
+          body: "先用 devnet 在自己的电脑上测试。请妥善保管数据目录中的钱包文件。公开网络接入条件请查看测试网说明。"
         }
       ],
-      s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",
-      s_econ_title: "七阶段纪元状态机与弹性铸币实验室",
-      s_econ_lead: "点击下方阶段查看防作弊不变量，拖动滑块检验「无突破零增发」与「反藏私非凹公式」。",
       bisect_drawer: "展开交互演推：乐观二分欺诈挑战模拟器（O(log₂ T) 单步裁决）",
       sec_drawer: "展开查看：四大对抗攻击面防御 & 六大诚实未解前沿难题",
       eras: [
@@ -121,8 +128,8 @@
         },
         {
           idx: "AXIOM 03",
-          title: "训练自由、验收逐 bit 确定（Deterministic Truth）",
-          body: "链下训练不限算法与硬件（BF16/FP8/进化搜索/神经符号）；全网验收必须运行在纯整数定点张量沙箱（SPEC-001）下，零浮点、固定规约顺序，确保不同 CPU/GPU/OS 算出的 Loss_int64 逐 bit 100% 一致。",
+          title: "训练自由、纯整数确定性验收（Deterministic Truth）",
+          body: "链下训练不限算法与硬件（BF16/FP8/进化搜索/神经符号）；全网验收运行在纯整数定点张量沙箱（SPEC-001）下，零浮点、固定规约顺序，已在 CI 的 5 个 OS/arch 目标（linux/amd64、linux/arm64、darwin/arm64、darwin/amd64、windows/amd64）上验证 Loss_int64 一致。",
           formula: "qmul(a, b) = sat32((int64(a) * int64(b)) >> 16)   →   Loss_int64 ∈ ℤ (micro-nats)"
         },
         {
@@ -202,7 +209,7 @@
           num: "05", short: "确定性评估", name: "Stage 5 · 确定性评估（Deterministic Eval）", window: "(H_canary, H_eval]",
           desc: "通过金丝雀快筛的候选者按全量考卷 Loss_int64 排序。最优者若满足 ΔL ≥ ΔL_min，提交步级检查点根 TraceRoot 成为暂定胜者；否则进入无突破零增发路径。",
           inp: "SPEC-001 纯整数虚拟机全量考卷执行",
-          inv: "全网任意硬件得出逐 bit 相同的 Loss_int64",
+          inv: "纯整数确定性 Loss_int64（已在 CI 的 5 个 OS/arch 目标上验证一致）",
           def: "防御：浮点漂移共识分叉"
         },
         {
@@ -256,15 +263,12 @@
       frontiers: [
         { tag: "Open 01", title: "无信任预言机的现实语料流规范化", body: "第二层形式化题已完全无预言机；但第一层真实世界流如何抗女巫灌水、抗审查且让全网节点拼出逐字节一致的 ExamRoot，仍是最难问题。" },
         { tag: "Open 02", title: "交叉熵与具身/长程智能间的古德哈特定律", body: "词元压缩率虽强相关世界模型，但长程规划与工具使用需靠第二层形式化验证与第三层市场悬赏合理配权，避免代理指标过拟合。" },
-        { tag: "Open 03", title: "纯整数确定性 VM 与前沿加速卡的速度差", body: "纯整数逐 bit 确定性消除了分叉，但需协同设计固定规约树的 INT8/INT16 原语，使其在现代 GPU/NPU 上接近原生吞吐。" },
+        { tag: "Open 03", title: "纯整数确定性 VM 与前沿加速卡的速度差", body: "纯整数 SPEC-001 避免了 VM 计分中的浮点舍入分歧（已在 CI 的 5 个 OS/arch 目标上交叉验证），但需协同设计固定规约树的 INT8/INT16 原语，使其在现代 GPU/NPU 上接近原生吞吐。" },
         { tag: "Open 04", title: "大体积开源大脑的去中心化数据可用性", body: "揭示阶段分发数十 GB 级权重需要可验证纠删码存储与带宽激励，避免重新依赖中心化云盘或 CDN。" },
         { tag: "Open 05", title: "跨架构公平的确定性 Gas 定价", body: "在稠密矩阵乘、稀疏 MoE、循环状态与随机访存之间建立忠实反映物理能耗的 Gas 价目表，避免暗中偏袒某一种神经网络范式。" },
         { tag: "Open 06", title: "不可阻挡开源超级智能的双用途安全边界", body: "永久开源消除了巨头垄断，却带来高危双用途能力扩散难题；如何在不重设中心化审查开关的前提下设计考卷过滤与安全悬赏仍是文明级课题。" }
       ],
 
-      s8_num: "SECTION 08 · 尖锐质疑与第一性原理问答",
-      s8_title: "关于「唯卡论」、验证尺度与冷启动",
-      s8_lead: "直面 AI 行业最常见、也最具迷惑性的工程与经济质疑，用第一性原理逐条拆解。",
       faq: [
         {
           qTag: "Q1",
@@ -314,8 +318,8 @@
           q: "「是不是有一道墙，墙前面是题目，墙后面是 Challenge，而且两边都是形式化的？」",
           a: [
             "这个直觉极其精准：墙就是 H_commit（时间之箭 + 盲承诺），确保模型先锁死、考题后诞生，物理上杜绝背题。",
-            "墙前面（考题与打分）：打分尺子 100% 形式化（SPEC-001/002 纯整数 Loss_int64 逐 bit 一致）；考题本身则是「形式化 + 真实世界」互补——第二层（未来区块哈希现场生成的数学/代码验证题）和第三层（市场悬赏验收器）是 100% 形式化机器题，第一层（截止后诞生的真实论文与开源代码）提供开放世界真实熵源，防止模型退化为纯做题家。",
-            "墙后面（Challenge 裁决）：100% 纯数学形式化、零人类裁判。任何质疑都在 T 步 SHA-256 检查点上执行 O(⌈log₂ T⌉) 轮二分定位，只重放唯一分歧单步即可定案。"
+            "墙前面（考题与打分）：打分尺子采用确定性纯整数规则（SPEC-001/002 Loss_int64，已跨五平台 CI 黄金向量校验）；考题本身则是「形式化 + 真实世界」互补——第二层（由后置随机信标现场生成的数学/代码验证题）和第三层（市场悬赏验收器）为确定性机器题，第一层（截止后上链的公开论文与开源代码）提供开放世界真实熵源，防止模型退化为纯做题家。",
+            "墙后面（Challenge 裁决）：采用确定性单步重放裁决（Phase C SPEC-006 目标设计），不依赖人工裁判。任何质疑都在 T 步 SHA-256 检查点上执行 O(⌈log₂ T⌉) 轮二分定位，只重放唯一分歧单步即可定案。"
           ]
         },
         {
@@ -337,11 +341,11 @@
         },
         {
           qTag: "Q9",
-          q: "「这套机制的核心在于不要透题——如何保证绝对不透题？」",
+          q: "「这套机制的核心在于防透题——如何限制并防御透题与污染？」",
           a: [
-            "Noegesis 绝不靠「考官签保密协议」来防透题，而是靠物理因果律（时间之箭）+ 密码学盲承诺：在全网矿工于 H_commit 交卷封箱的那一刻，考卷在物理宇宙中根本还不存在——连协议作者与验证者自己都不知道题目是什么。",
-            "第二层（形式化数学/逻辑/代码验收题）100% 物理级不可透题：题目由未来区块哈希 blockhash(H_commit + k) 现场程序化生成，交卷时该区块尚未诞生，无人可提前预测。",
-            "第一层（真实世界公开流）只采纳晚于 H_commit 才首次发布的新论文与开源代码提交；第三层（市场悬赏）同样在全网交卷锁死后再揭示隐藏测试集。真正需防御的是交卷后的「反向现实灌水」，由多源抗女巫流 + 免疫灌水的第二层形式化真理共同制约（详见 Section 07 Open 01）。"
+            "Noegesis 不依赖「考官签保密协议」，而是按 SPEC-004 区分两层防线：第一层公开数据流只能证明截止后上链，无法在物理上证明首次创作时间，设计目标（Phase B，未实现）是通过 100% 销毁 DataFee 与双侧 10% 截尾配对比较在经济上压制污染（v0.9 原型第一层仍由出块者组装）；第二层形式化题由后置随机信标现场生成。",
+            "第二层（形式化数学/逻辑/代码验收题）按后置随机信标现场程序化生成（Phase B SPEC-004 升级为带罚没的验证者 commit-reveal 信标，替代原型中的未来区块哈希），在诚实多数假设下交卷前难以提前预测具体题目。",
+            "第一层（真实世界公开流）证明数据在 H_commit 之后上链；第三层（市场悬赏）同样在全网交卷锁死后再揭示隐藏测试集。真正需防御的是交卷后的「反向现实灌水」，Phase B 设计目标（未实现）是由销毁 DataFee + 双侧截尾配对比较 + 第二层形式化不退化共同制约（详见 Section 07 Open 01）。"
           ]
         },
         {
@@ -354,9 +358,6 @@
         }
       ],
 
-      s9_num: "SECTION 09 · 可运行代码与跨平台实证 (v0.9.0)",
-      s9_title: "零外部依赖 Go 1.27 参考实现、P2P PEX 与抗量子钱包",
-      s9_lead: "不空谈愿景——10 个零依赖 Go 1.27 核心包（SPEC-001/002/003 纯整数 VM、P2MR 双叶子抗量子账户、TCP 增量分片与 PEX 自动组网、CAS/DAS 防扣留存储、Layer 3 悬赏与只读 check-update）及自主 RSI / HF 工具链均已通过三平台 CI 验证。",
       proto_curve_cap: "实测开源棘轮曲线（与观测台同源 /synapse/pulse，纵轴为累计同卷等效进度）：Gen #0 创世均匀分布 8.000 bpb → Gen #1（Ep 6 同卷 8.000→4.607，-3.393 bpb）→ Gen #2（Ep 12 同卷 5.017→4.801，-0.217 bpb，累计等效 4.390 eq. bpb，324 KiB，全纯整数逐 bit 验收）。",
       proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.9.0）",
       protos: [
@@ -379,76 +380,86 @@
     },
 
     en: {
-      nav_start: "Start Here",
-      nav_play: "Live Demo",
-      nav_exp: "Explorer",
-      nav_mech: "Mechanism",
-      nav_genesis: "Quick Start",
+      nav_play: "Try AI",
+      nav_start: "Get involved",
+      nav_exp: "Model history",
+      nav_faq: "FAQ",
+      nav_mech: "Resources",
+      hero_kind: "Open-source AI network",
+      hero_title: "An AI everyone can improve",
+      hero_subtitle: "Anyone can enter a model. Each round uses the same test for every entry. The blockchain records the scores and everyone can build on the winning model.",
+      cta_play: "Try a sentence",
+      cta_join: "Get involved",
+      hero_note: "Use your phone or computer. No sign-up or installation.",
+      s_play_num: "01  /  Try it yourself",
+      s_play_title: "Which AI predicts your sentence best?",
+      s_play_lead: "Three models read the same sentence and predict what comes next. Try an example or type your own.",
+      play_label: "Your sentence",
+      play_run: "Compare",
+      play_presets_lbl: "Examples",
+      sun: "Sunrise",
+      music: "Music",
+      numbers: "Counting",
+      play_honest_note: "Text stays on this device. These early models work best in English and cannot chat.",
+      score_help: "Shorter bars mean better predictions. They estimate the space needed to encode this text, relative to random guessing at 100%.",
+      model_details: "Inspect, verify or download a model",
+      join_num: "02  /  Get involved",
+      join_title: "How would you like to help?",
+      tri1_tag: "No coding",
+      tri1_title: "Share what you noticed",
+      tri1_desc: "Did something surprise you? Share a non-private example and your result in the community.",
+      tri1_btn: "Join the discussion ↗",
+      tri2_tag: "On your phone",
+      tri2_title: "Check a model",
+      tri2_desc: "Select a generation and tap “Verify model” to check your copy against the published fingerprints.",
+      tri2_btn: "Choose a model →",
+      tri3_tag: "For developers",
+      tri3_title: "Improve the next model",
+      tri3_desc: "Download an open model, train your own version and test it locally against the previous generation.",
+      tri3_btn: "Developer guide →",
+      s8_title: "Frequently asked questions",
+      basic_q0: "Can I chat with these models?",
+      basic_a0: "These models predict the next byte of text. Think of it as a word completion exercise. They cannot hold a conversation.",
+      basic_q1: "Will my text train a model?",
+      basic_a1: "No. Your browser runs the comparison locally. Nothing you type here is uploaded. You decide whether to share an example in the community.",
+      basic_q2: "Why can an older model win?",
+      basic_a2: "Your example measures one sentence. A full evaluation compares the models on the same set of questions to see whether the new model improves overall.",
+      basic_q3: "Do I need to buy tokens?",
+      basic_a3: "You need no wallet or tokens to try models, verify files or join the discussion. This is a test network. The browser demo pays no rewards.",
+      learn_title: "Technical resources",
       nav_sec: "Security",
-      nav_econ: "Epochs & Mint",
-      nav_faq: "FAQ & Frontier",
-      hero_meta: "NOEGESIS.COM · v0.9.0 · OPEN AI COMPETITION · ZERO PREMINE",
-      hero_title: "Noegesis: A Peer-to-Peer Perpetually Evolving Open AI Network",
-      hero_subtitle: "In plain English: people worldwide compete to train better open-source AI—whoever makes the public model measurably smarter on unseen future tests earns NOE, and every winning model stays free and open forever.",
-      cta_join: "3-Step Quick Start / Run Node ↓",
-      cta_exp: "Live Evolution Explorer →",
-      cta_play: "Try Open Model In-Browser ↓",
-      cta_wp: "Full Whitepaper ↗",
-      fact1_k: "How Rewards Work",
-      fact1_v: "Make Open AI Smarter",
-      fact2_k: "Anti-Cheating",
-      fact2_v: "Commit First, Test on Future Data",
-      fact3_k: "Barrier to Entry",
-      fact3_v: "0 Premine · 0-NOE Free Slots",
-      fact4_k: "Model Ownership",
-      fact4_v: "Winners Open-Sourced Forever",
-      tri1_tag: "① Just Exploring (Phone / Browser)",
-      tri1_title: "Zero-Install Demo & 1-Click Mobile Verify",
-      tri1_desc: "Test the live testnet's evolved open models right in your browser, verify SHA-256 hashes on your phone, and watch real-time exams and evolution.",
-      tri1_meta: "Device: any phone or laptop · Zero install · Note: full node/training needs a computer",
-      tri1_btn: "Try & Verify Now ↓",
-      tri2_tag: "② Have a Laptop (macOS / Linux)",
-      tri2_title: "1-Minute Node + Persisted 0600 Wallet",
-      tri2_desc: "Download the zero-dependency binary, verify checksums with OS tools, and launch a node with an auto-persisted 0600 ML-DSA-65 wallet.",
-      tri2_meta: "Device: any laptop (no GPU needed) · Gain: independent verification & local inference",
-      tri2_btn: "See 3-Step Commands ↓",
-      tri3_tag: "③ Have CPU / GPU & Want to Earn NOE",
-      tri3_title: "Challenge the Champion with 0 NOE",
-      tri3_desc: "Download the current champion .noe for free, improve it with Python/PyTorch or open weights, and mint NOE when you beat it on the same unseen exam.",
-      tri3_meta: "Device: CPU starts, GPU is 10-20x faster · Gain: mint NOE on verified breakthroughs",
-      tri3_btn: "Open Miner Guide →",
-      gloss_summary: "New to these terms? Expand 1-minute plain-English glossary (bpb / Ratchet / Node / Free Slots)",
+      cta_wp: "Whitepaper ↗",
+      contribute: "Contribute code ↗",
+      gen_cli_head: "Run a local node with Git and Go 1.27+",
+      node_open: "Open http://127.0.0.1:8090/ after startup. The archived v0.9.0 release is unsupported.",
+      train_guide: "Training guide →",
+      network_guide: "Testnet guide ↗",
+      learn_genesis: "Run a node and train a model",
+      learn_mechanism: "How scoring and open models work",
+      learn_economics: "Explore competition rounds and rewards",
+      learn_prototype: "Explore historical test results",
+      "learn_advanced-faq": "Technical questions and limitations",
+      more_links: "Project links and specifications",
+      hero_meta: "Testnet",
+      pm_verify: "Model fingerprints",
+      pm_bpb: "Bits per byte (lower is better)",
+      pm_heat_lbl: "Predictions by byte (green is better, red is worse)",
+      gloss_summary: "Glossary · bpb, ratchet, nodes and free slots",
       glossary: [
         { k: "bpb (bits per byte)", v: "How accurately a model predicts the next byte. Uniform guessing = 8.000 bpb; lower is smarter. Because each epoch uses a brand-new exam, raw bpb is only comparable on the SAME epoch exam." },
         { k: "ΔL (net gain) & μnat", v: "Same-exam improvement: Old Champion score minus New Champion score (1 bpb ≈ 693,147 μnat). NOE mints only when ΔL clears ΔL_min." },
         { k: "Open-Source Ratchet", v: "A one-way ratchet: winners must publish full weights in exchange for NOE, permanently lifting the free public starting line for the next epoch." },
-        { k: "Node (Neuron)", v: "The local software (noegesis-node) that syncs blocks, verifies models bit-identically, and serves local inference." },
+        { k: "Node (Neuron)", v: "The local software (noegesis-node) that syncs blocks, verifies models deterministically in pure-integer SPEC-001/002, and serves local inference." },
         { k: "Validator (Cortex)", v: "A BFT consensus node signing 2/3+ blocks. New participants acquire >=100 NOE via mining, then sign TxValidatorStake locally via noegesis-wallet." },
         { k: "Live Event Stream (SSE / Synapse)", v: "Server-Sent Events pushing live chain state, Layer 1 & Layer 2 exams to browsers—replacing legacy pull-only JSON-RPC polling." },
-        { k: "Q16.16 Pure-Int & gas/byte", v: "Zero floating-point math during verification so every CPU computes the exact same score bit-for-bit; gas/byte caps compute cost per byte." },
+        { k: "Q16.16 Pure-Int & gas/byte", v: "Zero floating-point math during verification so conforming pure-integer implementations compute identical scores (verified in CI across 5 OS/arch targets); gas/byte caps compute cost per byte." },
         { k: "0-NOE Free Slots (SPEC-003)", v: "8 free slots reset every epoch so zero-balance miners can submit via tiny CPU micro-PoW tickets instead of a 100 NOE bond." }
       ],
-      s_play_num: "LIVE · Synced With Live Testnet's 3 Real .noe Generations",
-      s_play_title: "Zero-Install Live Experience: Run the Live Testnet's 3 Evolved .noe Models",
-      s_play_lead: "These 3 .noe binaries match the live Evolution Explorer (noegesis-testnet-1) bit-for-bit. Switch Gen #0 -> Gen #2 to run the pure-integer VM locally and verify SHA-256 roots!",
-      play_honest_note: "Honest expectation: these are early 257-321 KiB byte-level compression floors trained mainly on English papers & code—NOT a chat LLM. English sentences visibly improve across generations, while non-English UTF-8 bytes remain weak—a direct open opportunity for you to beat it and mint NOE!",
-      play_run: "Run Pure-Int VM",
-      play_presets_lbl: "Sample English prompts:",
-      play_audit_btn: "1-Click Mobile/Browser Verify",
+      play_audit_btn: "Verify model",
       play_dl: "Download .noe ↓",
-      pm_bpb: "Prompt Bits/Byte (Lower = Smarter)",
       pm_ratio: "Lossless Compression",
-      pm_verify: "In-Browser WebCrypto SHA-256 Verification",
-      pm_heat_lbl: "Per-Byte Surprise Heatmap (Green = predicted <2 bpb · Amber = medium · Red = surprised >5.5 bpb — switch Gen #0 -> Gen #2!)",
       pm_top_lbl: "Top-5 Next-Byte Predictions (Q16.16 Pure-Integer Logits)",
 
-      s1_num: "01 · CORE MECHANISM",
-      s1_title: "Five Axioms & The Open-Source Ratchet",
-      s1_lead: "Zero wasted PoW heat and zero Transformer lock-in: each compute niche uses the Arrow of Time and pure-integer verification to evolve one unbeatable public baseline.",
-      s_gen_num: "02 · ZERO-PREMINE GENESIS & USER #1",
-      s_gen_title: "How Does Genesis Work? Where Does the First NOE Come From?",
-      s_gen_lead: "Strict zero premine (TotalGenesis = 0 NOE, no founder allocation, no whitelist). User #1 needs zero tokens to start—a lightweight CPU micro-PoW ticket mints the universe's very first NOE.",
-      gen_cli_head: "Quick Start · 3 Steps (Auto-Detect OS/Arch · OS SHA-256 First · 0600 Local Wallet)",
       genesis_steps: [
         {
           tag: "STEP 01 · BLOCK #0",
@@ -463,12 +474,9 @@
         {
           tag: "STEP 03 · JOIN NOW",
           title: "Run a Node, Persist Wallet & Verify",
-          body: "Launch noegesis-node with -data-dir to persist a 0600 ML-DSA-65 wallet (node-identity.json). Start with -network devnet for an instant local Studio sandbox, or join zero-premine testnet via -peers or docker-compose.bft.yml."
+          body: "Start on your own computer with devnet. Keep the wallet in your data directory safe. Check the testnet guide before connecting to a public network."
         }
       ],
-      s_econ_num: "03 · EPOCH STATE MACHINE & MONETARY LAB",
-      s_econ_title: "Seven-Stage Epoch & Elastic Issuance Lab",
-      s_econ_lead: "Inspect every anti-cheating invariant below and drag the sliders to test zero-mint stagnation and anti-sandbagging math.",
       bisect_drawer: "Open Interactive Simulator: Optimistic Bisection Challenge (O(log₂ T) Arbitration)",
       sec_drawer: "Expand: Four Adversarial Attack Defenses & Six Honest Open Frontier Problems",
       eras: [
@@ -492,13 +500,13 @@
         {
           idx: "AXIOM 02",
           title: "The Arrow of Time",
-          body: "Candidate brains freeze before H_commit. Exams are constructed strictly from post-cutoff public reality streams and formal math/code verifiers seeded by future blockhash(H_commit + k), making memorization physically impossible.",
+          body: "Candidate brains freeze before H_commit. Exams combine post-cutoff public data streams with formal math/code verifiers seeded after H_commit (upgrading from future blockhash in v0.9 to a slashed validator commit-reveal beacon in Phase B SPEC-004), bounding pre-commit memorization economically rather than claiming physical impossibility.",
           formula: "seed_t = SHA256(blockhash(H_commit + k) || epoch_t),  k > 0"
         },
         {
           idx: "AXIOM 03",
-          title: "Unconstrained Training, Bit-Exact Verification",
-          body: "Off-chain training is completely unconstrained (BF16/FP8/evolution/neuro-symbolic). Consensus verification runs in pure-integer SPEC-001 with fixed reduction order, producing bit-identical Loss_int64 on every CPU, GPU, and OS.",
+          title: "Unconstrained Training, Pure-Integer Verification",
+          body: "Off-chain training is unconstrained (BF16/FP8/evolution/neuro-symbolic). Consensus verification runs in pure-integer SPEC-001 with fixed reduction order, verified in CI to produce identical Loss_int64 across 5 OS/arch targets (linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64).",
           formula: "qmul(a, b) = sat32((int64(a) * int64(b)) >> 16)   →   Loss_int64 ∈ ℤ (micro-nats)"
         },
         {
@@ -550,7 +558,7 @@
           num: "01", short: "Commit", name: "Stage 1 · Blind Commit", window: "[H_start, H_commit]",
           desc: "Miners hash their offline-trained brain's arch_hash, weight_merkle_root, address, and nonce, sign with ML-DSA-65, and lock bond B_i ≥ B_min. Nothing about weights or architecture is disclosed.",
           inp: "ML-DSA-65 signed C_i + NOE bond",
-          inv: "Zero weight leakage prior to cutoff; front-running impossible",
+          inv: "Weights remain hidden behind SHA-256 blind commitments prior to cutoff, mitigating mempool front-running",
           def: "Defends against: plagiarism & mempool front-running"
         },
         {
@@ -578,7 +586,7 @@
           num: "05", short: "Eval", name: "Stage 5 · Deterministic Evaluation", window: "(H_canary, H_eval]",
           desc: "Survivors rank by full-exam Loss_int64. The top model beating M_{t-1} by at least ΔL_min posts its step-checkpoint TraceRoot as provisional winner; otherwise the epoch enters zero-mint stagnation.",
           inp: "SPEC-001 pure-integer VM over full ExamRoot",
-          inv: "Deterministic pure-integer Loss_int64 verified on 5 CI platforms (linux/darwin/windows, amd64/arm64)",
+          inv: "Deterministic pure-integer Loss_int64 verified on 5 CI OS/arch targets",
           def: "Defends against: floating-point consensus forks"
         },
         {
@@ -620,7 +628,7 @@
       s6_title: "Four Attack Surfaces & Defenses",
       s6_lead: "Assuming every actor is ruthlessly rational or adversarial, cryptographic commitments and economic incentives render cheating strictly negative-EV.",
       attacks: [
-        { tag: "Attack 01", title: "Memorization, Poisoning & Exam Collusion", body: "Causally locked after H_commit: post-cutoff public reality streams + blockhash(H_commit + k)-seeded formal verifiers eliminate any single trusted exam author." },
+        { tag: "Attack 01", title: "Memorization, Poisoning & Exam Collusion", body: "Phase B (SPEC-004) removes single-proposer discretion via on-chain TxExamData, a slashed commit-reveal beacon, and 10% trimmed paired comparison (the v0.9 prototype still relies on a trusted H_exam proposer for Layer 1)." },
         { tag: "Attack 02", title: "Front-Running, Plagiarism & Trivial Tweaks", body: "Blind commits bind addr || arch_hash || weight_root || nonce. Copying revealed weights fails pre-cutoff commit verification (0 reward); copying M_{t-1} fails ΔL_min." },
         { tag: "Attack 03", title: "Sybil Spam DoS & Dishonest Loss Claims", body: "Mandatory NOE bonds + 1% Canary pre-screening slash garbage early (50% burned); O(log T) bisection challenges allow any single honest verifier to prove fraud and claim 50% bounty." },
         { tag: "Attack 04", title: "Sandbagging, Hardware Monopoly & Closed Cartels", body: "Linear-to-cap non-concave issuance plus shrinking U_t removes splitting bonuses; 60% of rewards go to compute-bounded niches; one open defector resets every closed rival's moat." }
@@ -632,15 +640,12 @@
       frontiers: [
         { tag: "Open 01", title: "Oracle-Free Canonical World-Stream Assembly", body: "Layer 2 formal verifiers are completely oracle-free, but assembling post-cutoff public reality streams in a Sybil-resistant, censorship-resistant, byte-reproducible way remains the hardest oracle problem." },
         { tag: "Open 02", title: "Goodhart's Law Between Loss and Agentic Capability", body: "Next-token compression correlates deeply with world models, yet long-horizon planning and tool use require carefully calibrated Layer 2 formal truth and Layer 3 market bounties." },
-        { tag: "Open 03", title: "Integer-VM Throughput vs. Native Accelerators", body: "Pure-integer SPEC-001 guarantees zero consensus forks; co-designing deterministic fixed-tree INT8/INT16 kernels that run at near-native GPU/NPU speed is a primary engineering milestone." },
+        { tag: "Open 03", title: "Integer-VM Throughput vs. Native Accelerators", body: "Pure-integer SPEC-001 removes floating-point rounding divergence from VM scoring (cross-verified in CI across 5 OS/arch targets); co-designing deterministic fixed-tree INT8/INT16 kernels that run at near-native GPU/NPU speed is a primary engineering milestone." },
         { tag: "Open 04", title: "Decentralized Data Availability for Large Brains", body: "Reliably distributing multi-gigabyte open models during Reveal without central cloud hosts requires verifiable erasure-coded storage and bandwidth incentives." },
         { tag: "Open 05", title: "Architecture-Neutral Deterministic Gas Pricing", body: "Pricing dense matmul, sparse MoE routing, recurrence, and memory access so gas faithfully reflects physical cost without subtly favoring one neural paradigm." },
         { tag: "Open 06", title: "Dual-Use Safety of Unstoppable Open Intelligence", body: "Eliminating corporate monopoly introduces irreversible proliferation risks in bio/cyber dual-use domains; designing safety filters without recreating a centralized kill-switch remains open." }
       ],
 
-      s8_num: "SECTION 08 · Critical Objections & FAQ",
-      s8_title: "Compute Skepticism, Scale & Cold Start",
-      s8_lead: "Addressing the sharpest engineering and economic objections directly from first principles.",
       faq: [
         {
           qTag: "Q1",
@@ -690,8 +695,8 @@
           q: "\"Is there a wall where the front is the exam and the back is the challenge—and are both sides formalized?\"",
           a: [
             "That is a razor-sharp mental model: the Wall is H_commit (Arrow of Time + Blind Commitment), freezing candidate weights before future reality exists.",
-            "In front of the wall (Exam): scoring is 100% formal (bit-exact pure-integer Loss_int64 in SPEC-001/002), while inputs intentionally combine two worlds—Layer 2 (future-blockhash-seeded formal math/code verifiers) and Layer 3 (deterministic bounty suites) are 100% formal, whereas Layer 1 ingests raw post-cutoff public reality so models cannot overfit a closed synthetic sandbox.",
-            "Behind the wall (Challenge): 100% pure mathematical formalism with zero human judges. Any dispute runs O(⌈log₂ T⌉) interactive bisection over SHA-256 checkpoints until one disputed token step is replayed deterministically."
+            "In front of the wall (Exam): scoring uses deterministic pure-integer rules (SPEC-001/002 Loss_int64, cross-verified across 5 CI OS/arch targets), while inputs intentionally combine two worlds—Layer 2 (post-cutoff beacon-seeded formal math/code verifiers) and Layer 3 (deterministic bounty suites) are machine-verified, whereas Layer 1 ingests post-cutoff public data streams so models cannot overfit a closed synthetic sandbox.",
+            "Behind the wall (Challenge): deterministic single-step dispute replay without human judges (Phase C SPEC-006 target design). Any dispute runs O(⌈log₂ T⌉) interactive bisection over SHA-256 checkpoints until one disputed token step is replayed deterministically."
           ]
         },
         {
@@ -713,10 +718,10 @@
         },
         {
           qTag: "Q9",
-          q: "\"Everything hinges on zero exam leakage—how do you actually guarantee no one leaks the test?\"",
+          q: "\"Everything hinges on preventing exam leakage—how do you actually defend against leakage and contamination?\"",
           a: [
-            "Noegesis never relies on trusted committees signing NDAs. It guarantees zero leakage via causal physics (the Arrow of Time) + cryptographic blind commitments: at cutoff H_commit when every miner freezes their weights, the exam does not exist in the universe yet—not even authors or validators know it.",
-            "Layer 2 (formal math/logic/code verifiers) is 100% physically unleakable: tasks are generated deterministically from future blockhash(H_commit + k), which has not been mined yet at H_commit.",
+            "Noegesis does not rely on NDA-bound committees. Instead, it separates two defenses (SPEC-004): Layer 1 open-world data proves post-commit on-chain inclusion, with a Phase B design target (not yet implemented) to bound contamination economically via 100% burned DataFee and 10% trimmed paired comparison (v0.9 prototype Layer 1 remains proposer-mediated), while Layer 2 formal items are seeded after H_commit.",
+            "Layer 2 (formal math/logic/code verifiers) is generated deterministically from a post-cutoff randomness seed (upgrading from future blockhash in the v0.9 prototype to a slashed validator commit-reveal beacon in Phase B SPEC-004), making pre-commit prediction infeasible under an honest-majority assumption.",
             "Layer 1 ingests only public papers/code timestamped strictly after H_commit, and Layer 3 market bounties reveal their committed hidden test suites only after miners freeze. The real residual risk is post-cutoff reality poisoning on Layer 1—mitigated by multi-source curated feeds plus unpoisonable Layer 2 formal truth (see Section 07 Open 01)."
           ]
         },
@@ -730,9 +735,6 @@
         }
       ],
 
-      s9_num: "SECTION 09 · Running Code & Empirical Verification (v0.9.0)",
-      s9_title: "Zero-Dependency Go 1.27 Implementation, P2P PEX & PQ Wallet",
-      s9_lead: "Grounded in running code—not vaporware. Ten zero-dependency Go 1.27 packages (SPEC-001/002/003 VM, P2MR dual-leaf accounts, TCP delta sync & PEX auto-mesh, CAS/DAS storage, Layer 3 bounties, read-only PQ check-update) plus autonomous RSI & HF tooling pass 3-platform CI.",
       proto_curve_cap: "Empirical Open-Source Ratchet curve synced live from /synapse/pulse (y-axis = cumulative same-exam progress): Gen #0 Uniform 8.000 bpb -> Gen #1 (Ep 6 same-exam 8.000→4.607, -3.393 bpb) -> Gen #2 (Ep 12 same-exam 5.017→4.801, -0.217 bpb, cumulative eq. 4.390 eq. bpb, 324 KiB, pure-integer bit-exact).",
       proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.9.0)",
       protos: [
@@ -819,7 +821,7 @@
         <div class="axiom-body">
           <h3>${a.title}</h3>
           <p>${a.body}</p>
-          <div class="formula">${a.formula}</div>
+          <div class="formula">${a.formula.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</div>
         </div>
       </div>`
       )
@@ -1229,6 +1231,20 @@
     });
   }
 
+  // Direct links to the existing sections must still reveal their contents.
+  function revealSection(hash) {
+    const target = $(hash.slice(1));
+    if (!target) return;
+    for (let el = target; el; el = el.parentElement) {
+      if (el.tagName === "DETAILS") el.open = true;
+    }
+  }
+  document.querySelectorAll('a[href^="#"]').forEach(link => {
+    link.addEventListener("click", () => revealSection(link.hash));
+  });
+  window.addEventListener("hashchange", () => revealSection(location.hash));
+  revealSection(location.hash);
+
   // Initial render
   renderStatic();
   initPlayground();
@@ -1250,7 +1266,7 @@ function initPlayground() {
       label: "Gen #0 · Uniform",
       sub: "8.000 bpb · 1.1 KiB · +0 NOE",
       expectedArch: "c09861a2c22e138b",
-      expectedWRoot: "f00d96f5b51edbbc"
+      expectedWRoot: "fd56ec725d24483fae6af0a9db4004db6a5815ff18fb28786c9d8874dd2ac651"
     },
     {
       id: 1,
@@ -1258,7 +1274,7 @@ function initPlayground() {
       label: "Gen #1 · KN-Bigram",
       sub: "Ep 6: 8.000→4.607 (-3.393 bpb) · +28.7k NOE",
       expectedArch: "cc809684964dfcda",
-      expectedWRoot: "83c4a925961127ff"
+      expectedWRoot: "e2023ac5774b8f248ae2044d983277fbed402ee4baad2803a914442586ca36f8"
     },
     {
       id: 2,
@@ -1266,31 +1282,51 @@ function initPlayground() {
       label: "Gen #2 · NeuralSSM-d32",
       sub: "Ep 12: 5.017→4.801 (-0.217 bpb) · +8.6k NOE",
       expectedArch: "323ce1dc6b97c422",
-      expectedWRoot: "52a6f680094ec37f"
+      expectedWRoot: "589bd61b211025a92eb9a35060d952b817ded441331e524cfff34730d555e252"
     }
   ];
 
-  const cache = {};
+  const cache = new Map();
   let activeIdx = 2;
 
   const gensEl = document.getElementById("play-gens");
   const promptEl = document.getElementById("play-prompt");
   const dlEl = document.getElementById("play-download");
 
+  // Both views select the same bundled model. Keep the controls mounted for keyboard focus.
+  const lineage = document.getElementById("lineage-select");
+  const auditBox = document.getElementById("play-audit-box");
+  let runId = 0;
+
+  function selectGen(i) {
+    activeIdx = i;
+    if (auditBox) auditBox.hidden = true;
+    gensEl.querySelectorAll("button").forEach((btn, index) => {
+      btn.classList.toggle("active", index === i);
+      btn.setAttribute("aria-pressed", String(index === i));
+      lineage?.children[index].setAttribute("aria-pressed", String(index === i));
+    });
+    runCurrent();
+  }
+
   function renderGenButtons() {
-    gensEl.innerHTML = GENS.map(
-      (g, i) => `
-      <button type="button" class="play-gen-btn ${i === activeIdx ? "active" : ""}" data-gen="${i}">
-        <span class="g-top">${g.label}</span>
-        <span class="g-sub">${g.sub}</span>
-      </button>`
-    ).join("");
-    gensEl.querySelectorAll(".play-gen-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        activeIdx = Number(btn.getAttribute("data-gen"));
-        renderGenButtons();
-        runCurrent();
-      });
+    GENS.forEach((g, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "play-gen-btn";
+      btn.dataset.gen = i;
+      btn.innerHTML = `<span class="g-top">${g.label}</span><span class="g-sub">${g.sub}</span>`;
+      btn.addEventListener("click", () => selectGen(i));
+      gensEl.append(btn);
+
+      if (lineage) {
+        const step = document.createElement("button");
+        step.type = "button";
+        step.title = g.label;
+        step.textContent = "Gen " + String(i).padStart(2, "0");
+        step.addEventListener("click", () => selectGen(i));
+        lineage.append(step);
+      }
     });
   }
 
@@ -1345,8 +1381,17 @@ function initPlayground() {
     return { brain, hashes, archOK, wrootOK };
   }
 
-  async function loadBrain(idx) {
-    if (cache[idx]) return cache[idx];
+  function loadBrain(idx) {
+    if (!cache.has(idx)) {
+      cache.set(idx, verifyModel(idx).catch(err => {
+        cache.delete(idx);
+        throw err;
+      }));
+    }
+    return cache.get(idx);
+  }
+
+  async function verifyModel(idx) {
     const g = GENS[idx];
     let loaded = await fetchAndVerifyBrain(g, {});
     if (!loaded.archOK || !loaded.wrootOK) {
@@ -1361,20 +1406,84 @@ function initPlayground() {
         );
       }
     }
-    cache[idx] = { brain: loaded.brain, hashes: loaded.hashes };
-    return cache[idx];
+    return { brain: loaded.brain, hashes: loaded.hashes };
   }
 
-  async function runCurrent() {
+  const bars = document.getElementById("score-bars");
+  const verdict = document.getElementById("trial-verdict");
+  const hint = document.getElementById("play-nonascii-hint");
+  const zh = () => document.documentElement.lang.startsWith("zh");
+  let scores = [];
+  let state = "loading";
+
+  // Show the same per-byte loss as the detailed view, relative to uniform guessing.
+  function renderComparison() {
+    const labels = zh() ? ["随机猜", "第 1 代", "第 2 代"] : ["Random", "Gen 1", "Gen 2"];
+    [...lineage.children].forEach((el, i) => { el.textContent = labels[i]; });
+    hint.hidden = !/[^\x00-\x7f]/.test(promptEl.value);
+    hint.textContent = zh() ? "模型按字节预测。一个汉字通常占三个字节，英文训练的模型可能猜不准。" :
+      "These models predict bytes. Characters spanning several bytes can be harder for these English-trained models.";
+    const status = {
+      loading: zh() ? "正在比较三个模型…" : "Comparing three models…",
+      long: zh() ? "文字较长，点「比一比」开始，可能需要一点时间。" : "Select Compare to process longer text. It may take a moment.",
+      short: zh() ? "请再输入几个字，试试完整的一句话。" : "Enter a few more characters to compare.",
+      failed: zh() ? "模型未能全部加载或通过校验，请联网后再试。" : "Some models could not load or verify. Reconnect and try again."
+    };
+    if (state !== "ready") {
+      bars.replaceChildren();
+      verdict.textContent = status[state];
+      return;
+    }
+    const best = Math.min(...scores);
+    const winner = scores.indexOf(best);
+    const tie = scores.filter(s => s === best).length > 1;
+    verdict.textContent = tie ? (zh() ? "这句话上，几个模型并列第一" : "A tie on this sentence") :
+      (zh() ? `这句话，${labels[winner]}表现最好` : `${labels[winner]} predicts this sentence best`);
+    const max = Math.max(...scores);
+    bars.innerHTML = scores.map((score, i) => `
+      <div class="score-row ${score === best ? "best" : ""}">
+        <span>${labels[i]}</span>
+        <span class="score-track"><span style="width:${100 * score / max}%"></span></span>
+        <span>${score}%</span>
+      </div>`).join("");
+  }
+  window.__refreshPlaygroundLang = renderComparison;
+
+  async function runCurrent(event) {
+    const request = ++runId;
     const g = GENS[activeIdx];
-    const text = promptEl.value || "Noegesis: Proof of Intelligence ";
+    const text = promptEl.value;
     dlEl.href = g.file;
     dlEl.download = "noegesis-" + g.file.split("/").pop();
+    state = event?.type === "input" && text.length > 500 ? "long" : text.trim().length < 2 ? "short" : "loading";
+    const valid = state === "loading";
+    renderComparison();
+    for (const id of ["pm-bpb", "pm-delta", "pm-ratio", "pm-gas", "pm-hashes", "play-heatmap", "play-top5"]) {
+      document.getElementById(id).textContent = "";
+    }
+    document.getElementById("pm-verify").textContent = valid ? "Loading & hashing " + g.file + "..." : "—";
+    if (!valid) return;
 
-    document.getElementById("pm-verify").textContent = "Loading & hashing " + g.file + "...";
+    // A missing peer model must not prevent inspecting a verified local model.
+    const runs = GENS.map(async (_, i) => {
+      const loaded = await loadBrain(i);
+      if (request !== runId) return;
+      return { ...loaded, res: window.NoegesisVM.analyzePrompt(loaded.brain, text) };
+    });
+    Promise.all(runs).then(results => {
+      if (request !== runId) return;
+      scores = results.map(({ res }) => +(res.promptBitsPerByte / 8 * 100).toFixed(1));
+      state = "ready";
+      renderComparison();
+    }).catch(() => {
+      if (request !== runId) return;
+      state = "failed";
+      renderComparison();
+    });
     try {
-      const { brain, hashes } = await loadBrain(activeIdx);
-      const res = window.NoegesisVM.analyzePrompt(brain, text);
+      const result = await runs[activeIdx];
+      if (request !== runId) return;
+      const { brain, hashes, res } = result;
 
       const archOK = hashes.archHashHex.startsWith(g.expectedArch);
       const wrootOK = hashes.weightRootHex.startsWith(g.expectedWRoot);
@@ -1393,24 +1502,6 @@ function initPlayground() {
       document.getElementById("pm-verify").style.color = verifiedOK ? "var(--accent)" : "var(--amber)";
       document.getElementById("pm-hashes").textContent =
         "Arch: " + hashes.archHashHex.slice(0, 12) + "… · WRoot: " + hashes.weightRootHex.slice(0, 12) + "…";
-
-      function renderNonAsciiHint() {
-        const nonAsciiEl = document.getElementById("play-nonascii-hint");
-        if (!nonAsciiEl) return;
-        const curText = promptEl.value || "Noegesis: Proof of Intelligence ";
-        const hasNonAscii = /[^\x00-\x7f]/.test(curText);
-        if (hasNonAscii && activeIdx > 0) {
-          nonAsciiEl.hidden = false;
-          const isZh = (document.documentElement.lang || "zh").toLowerCase().startsWith("zh");
-          nonAsciiEl.innerHTML = isZh
-            ? `<strong>为什么中文得分偏高、热力图显示 0x 字节？</strong> 当前 Gen #${g.id} 仅为 321 KiB 的早期英文语料字节基座，UTF-8 中文每个字占 3 字节，尚未被充分训练——<strong>这正是开放给你用多语言模型击败它并赚取 NOE 的机会！</strong> <a href="explorer.html#join" style="color:var(--accent);font-weight:700;">去提交更强模型 →</a>`
-            : `<strong>Why is non-English text scoring high / showing 0x hex bytes?</strong> Current Gen #${g.id} is an early 321 KiB English-trained byte floor—UTF-8 multi-byte characters are under-trained. <strong>That gap is your exact open opportunity to beat it and mint NOE!</strong> <a href="explorer.html#join" style="color:var(--accent);font-weight:700;">Submit a stronger model →</a>`;
-        } else {
-          nonAsciiEl.hidden = true;
-        }
-      }
-      renderNonAsciiHint();
-      window.__refreshPlaygroundLang = renderNonAsciiHint;
 
       // Per-byte surprise heatmap
       const hm = document.getElementById("play-heatmap");
@@ -1438,12 +1529,16 @@ function initPlayground() {
         })
         .join("");
     } catch (err) {
+      if (request !== runId) return;
       document.getElementById("pm-verify").textContent = "Error: " + err.message;
     }
   }
 
   document.getElementById("play-run").addEventListener("click", runCurrent);
   promptEl.addEventListener("input", runCurrent);
+  promptEl.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing) runCurrent();
+  });
   document.querySelectorAll(".play-preset").forEach((btn) => {
     btn.addEventListener("click", () => {
       promptEl.value = btn.getAttribute("data-prompt");
@@ -1453,7 +1548,6 @@ function initPlayground() {
 
   // 1-Click Mobile Light Verifier & Watcher Audit (Canary + Merkle Root + Resource Bounds)
   const auditBtn = document.getElementById("play-audit-btn");
-  const auditBox = document.getElementById("play-audit-box");
   if (auditBtn && auditBox) {
     auditBtn.addEventListener("click", async () => {
       const g = GENS[activeIdx];
@@ -1462,23 +1556,26 @@ function initPlayground() {
       auditBox.textContent = "Running Light Verifier (SHA-256 Root + Merkle DAS chunks + SPEC-001 Canary)...";
       try {
         const { brain, hashes } = await loadBrain(activeIdx);
+        if (g !== GENS[activeIdx]) return;
         const archMatch = hashes.archHashHex.startsWith(g.expectedArch);
         const wrootMatch = hashes.weightRootHex.startsWith(g.expectedWRoot);
-        const canarySample = "SPEC-001 pure-integer Q16.16 deterministic evaluation ensures bit-identical Loss_int64 across mobile, desktop, and server CPUs.";
+        const canarySample = "SPEC-001 pure-integer Q16.16 deterministic evaluation is verified in CI to produce identical Loss_int64 across 5 OS/arch targets.";
         const canaryRes = window.NoegesisVM.analyzePrompt(brain, canarySample);
         const memOK = brain.byteLength <= 512 * 1024;
         const gasOK = brain.gasPerToken <= 131072;
         const allPass = archMatch && wrootMatch && memOK && gasOK;
         const ms = (performance.now() - t0).toFixed(1);
-        const pwaHint = (navigator.serviceWorker && navigator.serviceWorker.controller)
-          ? "Offline PWA Cached"
-          : "Add to Home Screen for 100% Offline Mode";
+        const summary = zh()
+          ? (allPass ? "检查通过。模型指纹与网站公布的记录一致。" : "检查未通过，请重新加载模型。")
+          : (allPass ? "Checks passed. The fingerprints match the published model." : "Checks failed. Reload the model.");
         auditBox.innerHTML =
-          `<div><strong>${allPass ? "✓ MOBILE LIGHT VERIFIER PASSED" : "⚠ AUDIT MISMATCH"}</strong> (${ms} ms · 0 floats · ${pwaHint})</div>` +
-          `<div>1. Root Audit  : ArchHash=${hashes.archHashHex.slice(0, 16)} (${archMatch ? "MATCH" : "FAIL"}) · WeightRoot=${hashes.weightRootHex.slice(0, 16)} (${wrootMatch ? "MATCH" : "FAIL"})</div>` +
-          `<div>2. Merkle DAS  : ${brain.tensors.length}/${brain.tensors.length} tensor chunks intact (${(brain.totalWeightBytes / 1024).toFixed(1)} KiB) · Bounds: Mem=${memOK ? "OK" : "EXCEED"} Gas=${gasOK ? "OK" : "EXCEED"}</div>` +
-          `<div>3. Canary Slice: ${canaryRes.promptBitsPerByte.toFixed(3)} bpb (${canaryRes.compressionRatio.toFixed(2)}x) · Any falsified claim triggers O(log₂ T) challenge &amp; 50% challenger bounty!</div>`;
+          `<strong>${summary}</strong><details><summary>${zh() ? "查看检查记录" : "View checks"}</summary>` +
+          `<div>${allPass ? "MOBILE LIGHT VERIFIER PASSED" : "AUDIT MISMATCH"} (${ms} ms)</div>` +
+          `<div>ArchHash ${hashes.archHashHex.slice(0, 16)} (${archMatch ? "MATCH" : "FAIL"}) · WeightRoot ${hashes.weightRootHex.slice(0, 16)} (${wrootMatch ? "MATCH" : "FAIL"})</div>` +
+          `<div>${brain.tensors.length} tensors · ${(brain.totalWeightBytes / 1024).toFixed(1)} KiB · Memory ${memOK ? "OK" : "EXCEEDED"} · Gas ${gasOK ? "OK" : "EXCEEDED"}</div>` +
+          `<div>SPEC-001 canary · ${canaryRes.promptBitsPerByte.toFixed(3)} bpb (${canaryRes.compressionRatio.toFixed(2)}x)</div></details>`;
       } catch (err) {
+        if (g !== GENS[activeIdx]) return;
         auditBox.textContent = "Light Verifier error: " + err.message;
       }
     });
@@ -1490,5 +1587,5 @@ function initPlayground() {
   }
 
   renderGenButtons();
-  runCurrent();
+  selectGen(activeIdx);
 }

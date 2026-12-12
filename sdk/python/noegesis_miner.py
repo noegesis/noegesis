@@ -86,6 +86,213 @@ MAX_BRAIN_NAME_BYTES = 1024
 MAX_PROGRAM_BYTES = 4 * 1024 * 1024
 MAX_BRAIN_TENSORS = 65536
 
+CONTENT_LICENSE_DOC = "docs/CONTENT-LICENSE.md"
+CONTENT_LICENSE_URL = "https://github.com/noegesis/noegesis/blob/main/docs/CONTENT-LICENSE.md"
+PERMITTED_WEIGHT_LICENSES: Dict[str, str] = {
+    "mit": "MIT",
+    "apache-2.0": "Apache-2.0",
+    "bsd-2-clause": "BSD-2-Clause",
+    "bsd-3-clause": "BSD-3-Clause",
+    "isc": "ISC",
+    "0bsd": "0BSD",
+    "unlicense": "Unlicense",
+    "cc0-1.0": "CC0-1.0",
+    "cc-by-4.0": "CC-BY-4.0",
+    "cc-by-sa-4.0": "CC-BY-SA-4.0",
+}
+
+
+def _is_valid_spdx_token(value: str) -> bool:
+    return 1 <= len(value) <= 64 and all(0x21 <= ord(ch) <= 0x7E for ch in value)
+
+
+def _read_bound_sidecar_license(brain_path: str) -> Tuple[Optional[str], str]:
+    """
+    Reads `<brain_path>.meta.json` and cryptographically binds its `weight_root_v2`
+    to the actual `.noe` binary at `brain_path` (Round-11 P2 #8 / Round-12 P2 #9).
+    Returns `(license_or_none, source_label)`:
+      - Raises ValueError if a sidecar exists but is unreadable/malformed or its
+        `weight_root_v2` is missing or does not match the decoded `.noe` binary.
+      - Returns `(None, "missing_sidecar:...")` if no sidecar file exists.
+    """
+    bp = os.path.expanduser((brain_path or "").strip())
+    if not bp:
+        return None, ""
+    meta_path = bp + ".meta.json"
+    if not os.path.isfile(meta_path):
+        return None, f"missing_sidecar:{os.path.basename(meta_path)}"
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"Malformed sidecar {meta_path}: {exc}. Fix or remove the corrupted sidecar before submitting."
+        ) from exc
+    if not isinstance(meta, dict):
+        raise ValueError(f"Malformed sidecar {meta_path}: expected JSON object.")
+
+    if not os.path.isfile(bp):
+        raise ValueError(f"Brain file not found for sidecar binding: {bp}")
+    try:
+        _, _, _, actual_weight_root = inspect_noe_file(bp)
+    except Exception as exc:
+        raise ValueError(
+            f"Cannot verify sidecar weight_root_v2 binding because {bp} is not a valid .noe binary: {exc}"
+        ) from exc
+    declared_wr = str(meta.get("weight_root_v2") or "").strip().lower()
+    if not declared_wr or declared_wr != actual_weight_root.lower():
+        raise ValueError(
+            f"Sidecar {os.path.basename(meta_path)} weight_root_v2 mismatch "
+            f"(sidecar={declared_wr or '<missing>'}, actual={actual_weight_root}): "
+            f"refusing foreign/unbound sidecar. See {CONTENT_LICENSE_DOC}."
+        )
+    raw_lic = meta.get("license")
+    if isinstance(raw_lic, str) and raw_lic.strip():
+        v = raw_lic.strip()
+        return PERMITTED_WEIGHT_LICENSES.get(v.lower(), v), f"sidecar:{os.path.basename(meta_path)}"
+    return "unknown", f"sidecar_missing_license:{os.path.basename(meta_path)}"
+
+
+def resolve_submission_license(
+    brain_path: str = "",
+    explicit_license: str = "",
+    attested_license: str = "",
+) -> Tuple[str, str, bool]:
+    """
+    Resolves the SPDX license for an on-chain model submission (Round-11 P2 #8 / Round-12 P2 #9):
+      1. If `<brain_path>.meta.json` exists, it is ALWAYS validated and cryptographically bound
+         via `weight_root_v2` against the decoded `.noe` binary (including on the attestation path).
+      2. --i-have-redistribution-rights <spdx> (explicit legal attestation; rejects 'unknown')
+      3. Bound `<brain_path>.meta.json` sidecar license
+      4. --license <spdx> (MUST NOT silently override a conflicting sidecar license)
+      5. 'unknown' (fail-closed on testnet/mainnet; never defaults to MIT)
+    Returns (spdx_id, source_label, attested).
+    """
+    att = (attested_license or "").strip()
+    if att:
+        if att.lower() == "unknown" or not _is_valid_spdx_token(att):
+            raise ValueError(
+                f"Invalid --i-have-redistribution-rights value {attested_license!r}: "
+                "must be a non-empty printable-ASCII SPDX identifier (1..64 chars) and never 'unknown'. "
+                f"See {CONTENT_LICENSE_DOC} ({CONTENT_LICENSE_URL})."
+            )
+        # Round-12 P2 #9: Attestation MUST NOT bypass sidecar integrity / weight_root_v2 binding.
+        _read_bound_sidecar_license(brain_path)
+        return PERMITTED_WEIGHT_LICENSES.get(att.lower(), att), "cli:--i-have-redistribution-rights", True
+
+    exp = (explicit_license or "").strip()
+    exp_norm = ""
+    if exp:
+        if not _is_valid_spdx_token(exp):
+            raise ValueError(
+                f"Invalid --license value {explicit_license!r}: "
+                f"must be a printable-ASCII SPDX identifier (1..64 chars). See {CONTENT_LICENSE_DOC}."
+            )
+        exp_norm = PERMITTED_WEIGHT_LICENSES.get(exp.lower(), exp)
+
+    sidecar_lic, sidecar_src = _read_bound_sidecar_license(brain_path)
+    if sidecar_lic is not None:
+        if exp_norm and sidecar_lic.lower() != exp_norm.lower():
+            raise ValueError(
+                f"--license {exp_norm!r} conflicts with sidecar license {sidecar_lic!r} ({sidecar_src}): "
+                "--license cannot silently override a model sidecar. If you hold redistribution rights, "
+                f"pass --i-have-redistribution-rights {exp_norm}. See {CONTENT_LICENSE_DOC}."
+            )
+        return sidecar_lic, sidecar_src, False
+
+    if exp_norm:
+        return exp_norm, "cli:--license", False
+
+    if sidecar_src:
+        return "unknown", sidecar_src, False
+
+    return "unknown", "unspecified", False
+
+
+def enforce_submission_license(
+    status: Dict,
+    *,
+    brain_path: str = "",
+    explicit_license: str = "",
+    attested_license: str = "",
+    stream=None,
+) -> Dict:
+    """
+    Client-side pre-submit gate enforcing docs/CONTENT-LICENSE.md §2:
+      - Permitted §2 SPDX identifiers pass on all networks.
+      - 'unknown' or unlisted licenses are REFUSED on testnet/mainnet (and any non-'devnet' network),
+        and emit a WARNING only on exact local 'devnet'.
+      - --i-have-redistribution-rights <spdx> explicitly attests redistribution rights for a
+        non-'unknown' SPDX identifier (warns if outside the standard §2 table; still enforces
+        sidecar `weight_root_v2` binding when a sidecar file is present).
+    """
+    out_stream = sys.stderr if stream is None else stream
+    raw_net = (status or {}).get("network")
+    network = raw_net if isinstance(raw_net, str) and raw_net else "unknown"
+    is_devnet = network == "devnet"
+
+    lic, src, attested = resolve_submission_license(
+        brain_path=brain_path,
+        explicit_license=explicit_license,
+        attested_license=attested_license,
+    )
+    is_permitted = lic.lower() in PERMITTED_WEIGHT_LICENSES
+
+    if is_permitted:
+        if lic == "CC-BY-SA-4.0":
+            print(
+                f"[INFO] License is CC-BY-SA-4.0 (source: {src}): downstream derivatives may inherit "
+                f"ShareAlike obligations; preserve CC-BY-SA-4.0 in <brain>.noe.meta.json and exported "
+                f"Hugging Face model cards ({CONTENT_LICENSE_DOC}).",
+                file=out_stream,
+            )
+        return {
+            "license": lic,
+            "source": src,
+            "attested": attested,
+            "permitted": True,
+            "network": network,
+            "warning": "",
+        }
+
+    if attested:
+        warn = (
+            f"[WARNING] Submitting weights under non-standard SPDX license {lic!r} on {network} "
+            f"via explicit --i-have-redistribution-rights attestation. Submitter bears sole legal "
+            f"responsibility for permanent on-chain redistribution ({CONTENT_LICENSE_DOC} / {CONTENT_LICENSE_URL})."
+        )
+        print(warn, file=out_stream)
+        return {
+            "license": lic,
+            "source": src,
+            "attested": True,
+            "permitted": False,
+            "network": network,
+            "warning": warn,
+        }
+
+    allowed_list = ", ".join(PERMITTED_WEIGHT_LICENSES.values())
+    detail = (
+        f"Model license {lic!r} (source: {src}) is not in the permitted on-chain allowlist "
+        f"[{allowed_list}]. On-chain weight submission causes permanent worldwide replication; "
+        f"see {CONTENT_LICENSE_DOC} ({CONTENT_LICENSE_URL}). "
+        f"Provide a permitted SPDX tag via --license <spdx> or <brain>.noe.meta.json, or pass "
+        f"--i-have-redistribution-rights <spdx> if you hold legal redistribution rights."
+    )
+    if is_devnet:
+        warn = f"[WARNING] (devnet only) {detail}"
+        print(warn, file=out_stream)
+        return {
+            "license": lic,
+            "source": src,
+            "attested": False,
+            "permitted": False,
+            "network": network,
+            "warning": warn,
+        }
+
+    raise ValueError(f"Refusing on-chain submission on {network}: {detail}")
+
 
 def compute_merkle_root(leaves: List[bytes]) -> bytes:
     if not leaves:
@@ -596,23 +803,45 @@ def preflight_miner_checks(
     *,
     train_files: Optional[List[str]] = None,
     submit_brain: str = "",
+    license_id: str = "",
+    attested_license: str = "",
     resume: bool = False,
+    state_file: str = "",
 ) -> Dict:
     """
-    Runs fast preflight validation in [1/6] BEFORE off-chain training starts:
-      - validates --train / --submit-brain files exist
+    Runs fast preflight validation in [1/6] BEFORE off-chain training or reveal starts:
+      - validates --train / --submit-brain / --resume pending reveal files exist
+      - enforces docs/CONTENT-LICENSE.md weight license policy on BOTH fresh commits AND --resume
+        reveals (blocks unknown/unlisted on testnet/mainnet, warns on devnet)
       - queries live Bech32m balance via /api/balance?address=noe1...
       - checks commit mode (bonded commit vs 0-NOE bootstrap free slot) & free-slot availability
       - reports current commit window status (height vs h_commit)
     """
     resolved_train: List[str] = []
-    if not resume:
+    if resume:
+        pending = load_pending_reveal(state_file)
+        saved_brain = str(pending.get("brain_path") or "")
+        saved_lic = str(pending.get("license") or "")
+        saved_att = str(pending.get("attested_license") or "")
+        license_info = enforce_submission_license(
+            status,
+            brain_path=saved_brain,
+            explicit_license=license_id or saved_lic,
+            attested_license=attested_license or saved_att,
+        )
+    else:
         if submit_brain:
             sb = os.path.expanduser(submit_brain.strip())
             if not os.path.isfile(sb):
                 raise FileNotFoundError(f"Pre-compiled brain file not found: {sb}")
         else:
             resolved_train = resolve_train_files(",".join(train_files or []))
+        license_info = enforce_submission_license(
+            status,
+            brain_path=submit_brain,
+            explicit_license=license_id,
+            attested_license=attested_license,
+        )
 
     bal = get_balance(base_url, address=identity["address"])
     use_bootstrap = bool(identity.get("force_bootstrap")) or bal < 101.0
@@ -628,6 +857,9 @@ def preflight_miner_checks(
         "balance_noe": bal,
         "commit_mode": "bootstrap_commit" if use_bootstrap else "commit",
         "train_files": resolved_train,
+        "license": license_info["license"],
+        "license_source": license_info["source"],
+        "license_permitted": license_info["permitted"],
         "height": int(status.get("height", 0)),
         "h_commit": int(status.get("h_commit", 0)),
         "commit_blocks_remaining": int(status.get("h_commit", 0)) - int(status.get("height", 0)),
@@ -718,11 +950,13 @@ def save_pending_reveal(
     arch_hash: str,
     weight_root: str,
     nonce_hex: str,
+    license_id: str = "",
+    attested_license: str = "",
 ) -> Dict:
     """
-    Persists (epoch, nonce, .noe brain file, commit_hash, commit_tx_id) to disk
-    with 0600 permissions immediately after commit so an interrupted miner can
-    resume via --resume without losing its free slot or bond.
+    Persists (epoch, nonce, .noe brain file, commit_hash, commit_tx_id, license)
+    to disk with 0600 permissions immediately after commit so an interrupted
+    miner can resume via --resume while preserving license enforcement before reveal.
     """
     sf = os.path.expanduser(state_file or default_pending_state_path())
     parent = os.path.dirname(os.path.abspath(sf))
@@ -750,6 +984,8 @@ def save_pending_reveal(
         "brain_path": brain_path,
         "arch_hash": arch_hash,
         "weight_root": weight_root,
+        "license": license_id,
+        "attested_license": attested_license,
     }
     fd = os.open(sf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -957,13 +1193,21 @@ def inspect_noe_file(path: str) -> Tuple[str, bytes, str, str]:
 
 
 def run_cli():
-    ap = argparse.ArgumentParser(description="Noegesis External Python Miner SDK")
+    ap = argparse.ArgumentParser(
+        description="Noegesis External Python Miner SDK",
+        epilog=(
+            "On-Chain Content License Policy: submitted weights are permanently replicated across the network. "
+            "See docs/CONTENT-LICENSE.md (unknown or unlisted licenses are blocked on testnet/mainnet and warn-only on devnet)."
+        ),
+    )
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Noegesis node HTTP URL")
     ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on all networks; defaults to ~/.noegesis/wallet.json if present)")
     ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
     ap.add_argument("--bootstrap", action="store_true", help="Use SPEC-003 0-NOE micro-PoW free slot (auto-enabled when balance < 101 NOE)")
     ap.add_argument("--train", default="", help="Local off-chain training corpus file path (required unless --submit-brain or --resume is set)")
-    ap.add_argument("--submit-brain", default="", help="Optional path to an already compiled .noe binary to submit directly (skip built-in training)")
+    ap.add_argument("--submit-brain", default="", help="Optional path to an already compiled .noe binary to submit directly (skip built-in training; reads <brain>.noe.meta.json for license)")
+    ap.add_argument("--license", default="", help="SPDX license identifier for submitted weights (e.g. MIT, Apache-2.0; auto-read from <brain>.noe.meta.json when using --submit-brain). See docs/CONTENT-LICENSE.md")
+    ap.add_argument("--i-have-redistribution-rights", dest="attested_license", metavar="SPDX", default="", help="Explicitly attest legal redistribution rights under a non-unknown SPDX identifier (overrides missing/unknown sidecar on testnet/mainnet; submitter bears sole responsibility)")
     ap.add_argument("--name", default="PythonSDK-KneserNey-Bigram", help="Submitted brain name")
     ap.add_argument("--state-file", default=default_pending_state_path(), help="Path to persist pending reveal state (mode 0600)")
     ap.add_argument("--resume", action="store_true", help="Resume a previously committed pending reveal from --state-file")
@@ -973,7 +1217,7 @@ def run_cli():
 
     base = args.node.rstrip("/")
 
-    # 1. Preflight checks BEFORE training (node reachability, wallet, Bech32m balance, --train files, window status)
+    # 1. Preflight checks BEFORE training (node reachability, wallet, license policy, Bech32m balance, --train files, window status)
     status = http_json("GET", f"{base}/api/status")
     identity = resolve_miner_identity(base, status, "", args.wallet, args.wallet_bin, args.bootstrap)
     preflight = preflight_miner_checks(
@@ -982,7 +1226,10 @@ def run_cli():
         identity,
         train_files=[args.train] if args.train else [],
         submit_brain=args.submit_brain,
+        license_id=args.license,
+        attested_license=args.attested_license,
         resume=args.resume,
+        state_file=args.state_file,
     )
     print(
         f"[1/6] Connected to {base} | Network: {status.get('network','devnet')} | Epoch {status['epoch']} "
@@ -995,6 +1242,12 @@ def run_cli():
 
     if args.resume:
         pending = load_pending_reveal(args.state_file)
+        enforce_submission_license(
+            status,
+            brain_path=str(pending.get("brain_path") or ""),
+            explicit_license=args.license or str(pending.get("license") or ""),
+            attested_license=args.attested_license or str(pending.get("attested_license") or ""),
+        )
         with open(pending["brain_path"], "rb") as bf:
             noe_bytes = bf.read()
         nonce_hex = pending["nonce_hex"]
@@ -1053,6 +1306,8 @@ def run_cli():
         arch_hash=arch_hash,
         weight_root=weight_root,
         nonce_hex=nonce_hex,
+        license_id=preflight.get("license", "") if preflight.get("license") != "unknown" else "",
+        attested_license=args.attested_license,
     )
     if mode_used == "bootstrap_commit":
         print(

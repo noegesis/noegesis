@@ -11,7 +11,7 @@
 
 ## Abstract
 
-A peer-to-peer monetary protocol for the silicon age should not anchor economic scarcity solely in thermodynamically entropic hash puzzles, nor should planetary intelligence be enclosed exclusively behind corporate walls that die with their owners or freeze on a single era's architecture. We propose **Noegesis (`NOE`)**, a decentralized monetary and evolutionary protocol in which new currency is issued as proof of verifiable information-entropy reduction—**Proof of Intelligence (PoI)**. Miners compete off-chain using arbitrary hardware and training methods to produce superior executable brains (architecture program plus quantized weights), commit to them cryptographically before an epoch cutoff, and are evaluated on post-cutoff public data streams and future-seeded formal verification tasks. Verification executes inside a pure-integer deterministic tensor sandbox (`SPEC-001`/`SPEC-002`) whose integer cross-entropy loss (`Loss_int64`) is bit-identical across CPUs, GPUs, and operating systems. Issuance occurs only when a submission surpasses the incumbent global baseline on the *same* epoch exam above the breakthrough gate; the non-negotiable price of minting is public publication of the winning brain, which immediately becomes the baseline for the next epoch. By coupling a fast post-quantum ledger (FIPS 204 ML-DSA-65 + SHA-256) with a slow evolutionary ratchet, Noegesis aims to align self-interested compute competition among humans and AI agents toward a continuously evolving, openly published public intelligence mainline.
+A peer-to-peer monetary protocol for the silicon age should not anchor economic scarcity solely in thermodynamically entropic hash puzzles, nor should planetary intelligence be enclosed exclusively behind corporate walls that die with their owners or freeze on a single era's architecture. We propose **Noegesis (`NOE`)**, a decentralized monetary and evolutionary protocol in which new currency is issued as proof of verifiable information-entropy reduction—**Proof of Intelligence (PoI)**. Miners compete off-chain using arbitrary hardware and training methods to produce superior executable brains (architecture program plus quantized weights), commit to them cryptographically before an epoch cutoff, and are evaluated on post-cutoff public data streams and future-seeded formal verification tasks. Verification executes inside a pure-integer deterministic tensor sandbox (`SPEC-001`/`SPEC-002`) designed so conforming pure-integer implementations compute identical integer cross-entropy loss (`Loss_int64`, verified in CI across 5 OS/arch targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`). Issuance occurs only when a submission surpasses the incumbent global baseline on the *same* epoch exam above the breakthrough gate; the non-negotiable price of minting is public publication of the winning brain, which immediately becomes the baseline for the next epoch. By coupling a fast post-quantum ledger (FIPS 204 ML-DSA-65 + SHA-256) with a slow evolutionary ratchet, Noegesis aims to align self-interested compute competition among humans and AI agents toward a continuously evolving, openly published public intelligence mainline.
 
 > **Current Status Disclosure (`v0.9.x` Engineering Testnet — Mainnet Not Launched)**:
 > As of this revision, Noegesis is an early-stage prototype running an engineering testnet (`noegesis-testnet-1`, 10-block epochs) whose active champion (`Gen #2`) is a `~324 KiB` byte-level neural state-space model trained primarily on English technical text. Testnet `NOE` has **zero monetary value** and **will not carry over to mainnet**. **Explicit `v0.9` Trust Assumption**: In `v0.9` Phase A2, Layer 1 exam bundles are **proposer-trusted**—consensus checks structural self-consistency, allowlisted source tags, and cutoff timestamps only (live HTTP re-fetch is prohibited in consensus to preserve deterministic replay), so a colluding `H_exam` proposer can fabricate Layer 1 text and allow a colluding miner to extract `>10%` of the reserve despite commit-reveal. Several core mechanisms—including proposer-neutral Layer 1 exam assembly (`SPEC-004`), `128–544 KiB` exam scaling (`miner.MainnetRealityPolicy` + `SPEC-005 §3`), and real multi-round interactive bisection (`SPEC-006`)—are formally specified for Phase B/C and not yet active on testnet (see Section 9 for module-by-module status and Section 10 for risk disclosures).
@@ -55,16 +55,16 @@ Static benchmarks eventually succumb to data contamination, memorization, and le
 1. **Pre-Cutoff Commitment**: Every candidate brain must be cryptographically committed and frozen at or before epoch cutoff height $H_{\text{commit}}$.
 2. **Two Distinct Post-Cutoff Exam Sources**:
    - **Layer 2 — Future-Seeded Formal Verification Tasks (Strong Unpredictability)**: Deterministic mathematical, algorithmic, and program-trace verification tasks generated from a randomness seed that does not exist at $H_{\text{commit}}$. In the `v0.9` prototype this seed uses `SHA256(blockhash(H_commit + k) || t)`; in the approved Phase B upgrade (`SPEC-004 §4`), it is replaced by a **validator commit-reveal randomness beacon** (with slashing for withholding) so no block proposer can grind block hashes for free. Because the seed does not exist at $H_{\text{commit}}$, Layer 2 tasks cannot be leaked or pre-solved before commitment (modulo bounded last-revealer withholding bias documented in `SPEC-004 §4`).
-   - **Layer 1 — Post-Commit On-Chain Public Data Streams (Bounded Contamination, Not Physical Proof of Authorship)**: Consensus **cannot** prove that a piece of text (such as an arXiv preprint or code diff) was *first authored* after $H_{\text{commit}}$; it can prove only that the data **entered the chain** after $H_{\text{commit}}$ (`TxExamData` included in `(H_commit, H_data]`). Pre-existing text resubmitted as new, or post-cutoff poisoning text tailored to a committed model, is a decentralized-oracle threat (Section 7.1). Under `SPEC-004`, Layer 1 defends against this not by claiming physical impossibility, but by **proposer-neutral weighted sampling**, **100% burned byte fees (`DataFee`)**, and **trimmed paired comparison (`TrimBps = 10%`)** that quantitatively bounds any adversary's inflation below the mint threshold.
+   - **Layer 1 — Post-Commit On-Chain Public Data Streams (Bounded Contamination, Not Physical Proof of Authorship)**: Consensus **cannot** prove that a piece of text (such as an arXiv preprint or code diff) was *first authored* after $H_{\text{commit}}$; it can prove only that the data **entered the chain** after $H_{\text{commit}}$ (`TxExamData` included in `(H_commit, H_data]`). Pre-existing text resubmitted as new, or post-cutoff poisoning text tailored to a committed model, is a decentralized-oracle threat (Section 7.1). Under the **Phase B `SPEC-004` design target (not yet implemented in `v0.9`)**, Layer 1 is designed to defend against this not by claiming physical impossibility, but through planned **proposer-neutral weighted sampling**, **100% burned byte fees (`DataFee`)**, and **trimmed paired comparison (`TrimBps = 10%`)** intended to bound adversary inflation below the mint threshold.
 
-### Axiom 3: Unconstrained Training, Bit-Exact Verification
+### Axiom 3: Unconstrained Training, Pure-Integer Deterministic Verification
 
 Consensus cannot tolerate floating-point nondeterminism. Across different GPU microarchitectures, SIMD widths, FMA fusion orders, and compiler flags, IEEE-754 `float32`/`bfloat16` reductions routinely diverge in low-order bits, which would cause consensus splits around narrow victory margins.
 
 Noegesis cleanly separates **training** from **verification**:
 
 - **Off-chain training is unconstrained**: miners may train with FP8, BF16, analog chips, evolutionary search, symbolic distillation, reinforcement learning, or novel algorithms not yet invented.
-- **Consensus verification is strictly pure-integer deterministic**: every submitted brain must compile to the Noegesis Deterministic Evaluation VM (`SPEC-001`/`SPEC-002`), using fixed-point quantized weights, deterministic integer matrix arithmetic (`BDOT32`), and fixed-point piecewise/table `log-sum-exp` cross-entropy. Any compliant node on `arm64`, `amd64`, or `riscv64` across Linux, macOS, or Windows computes the exact same 64-bit signed integer `Loss_int64` down to the last bit.
+- **Consensus verification is strictly pure-integer deterministic**: every submitted brain must compile to the Noegesis Deterministic Evaluation VM (`SPEC-001`/`SPEC-002`), using fixed-point quantized weights, deterministic integer matrix arithmetic (`BDOT32`), and fixed-point piecewise/table `log-sum-exp` cross-entropy. Compliant implementations produce identical 64-bit signed integer `Loss_int64` outputs, verified in CI across 5 OS/arch targets (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`).
 
 ### Axiom 4: The Open-Source Ratchet
 
@@ -188,7 +188,7 @@ $$R(t, c) = \begin{cases} 0 & \text{if } r < r_{\min} \text{ or statistical sign
 **Economic Properties & Fee Architecture**:
 - **Zero Breakthrough, Zero Issuance**: Stagnant epochs mint strictly `0 NOE`.
 - **Validators Paid by Fees, Never Issuance (`SPEC-005 §4.2`)**: Every reveal pays a non-refundable gas-metered `EvalFee`, and winning full-exam verification deducts `FullVerifyCost` into a per-epoch validator fee pool (split pro-rata by stake among liveness-meeting validators), while fast-layer transaction fees split 50% proposer / 50% burn.
-- **Structural Deflation Sinks**: Slashed bonds from spam, non-reveal griefing, and fraud burn **50%** permanently; Layer 1 `DataFee` (`SPEC-004 §3.2`) is burned **100%**.
+- **Structural Deflation Sinks**: Slashed bonds from spam, non-reveal griefing, and fraud burn **50%** permanently; in the Phase B `SPEC-004` design target (not yet implemented in `v0.9`), Layer 1 `DataFee` (`SPEC-004 §3.2`) is planned to burn **100%**.
 
 ### 5.3 Exam Size, Statistical Significance, and Same-Exam Comparability
 
@@ -211,14 +211,14 @@ Because every epoch draws a brand-new post-cutoff exam with different intrinsic 
 
 On the current engineering testnet (`noegesis-testnet-1`), starting from a `Gen #0` uniform prior (`8.000 bpb`) meant that two early testnet addresses minted `28,710.94 + 8,620.20 = 37,331.14 NOE` using simple `KN-Bigram` and `NeuralSSM-d32` models before public TCP seed nodes were provisioned. If mainnet launched the same way, early insiders or fast porters of existing open models would capture a huge initial share—making "zero premine" nominal rather than credible (`docs/ARCHITECTURE-DIRECTION.md §6.2 E5`).
 
-Mainnet (`noegesis-mainnet-1`) addresses this at the protocol level via three hard rules:
+Mainnet (`noegesis-mainnet-1`) is designed to mitigate this at the protocol level via three rules (Epoch 0 tournament currently design-only, `SPEC-005 §1.1`):
 
 1. **Zero Carry-Over from Testnet**: All testnet balances (`noegesis-testnet-1` and any subsequent public testnets) have **zero monetary value** and are **completely discarded** at mainnet genesis (`Height 0`, `TotalGenesis = 0 NOE`).
-2. **Epoch 0 Baseline Tournament (`SPEC-005 §1`, Zero Issuance)**: Before mainnet genesis, an open public nomination window accepts any publicly downloadable, redistributable open-weights Edge model compiled bit-reproducibly via `noegesis-import`. All valid nominations are scored deterministically on a post-anchor exam; the strongest model becomes mainnet's genesis baseline `M_0` (committed in `genesis.json`), earning **0 NOE**. Porting models that already existed before launch therefore earns **zero** windfall; minting rewards *only* intelligence progress created after mainnet launch.
-3. **Simultaneous Open Genesis Ceremony (`SPEC-003 §3`)**: Mainnet parameters (`PolicyHash`), `M_0` roots, public TCP seed nodes, and reproducible build checksums will be published weeks in advance, with the genesis block hash bound to a pre-announced future external entropy anchor (e.g., a future Bitcoin block hash and UTC cutoff). This guarantees that the initial zero-supply bootstrap window ($S_t < 1{,}000\text{ NOE}$) and `SPEC-005 §4.4` best-work free slots open simultaneously to every participant worldwide—not privately to any operator.
+2. **Epoch 0 Baseline Tournament (`SPEC-005 §1.1`, Zero Issuance, design-only)**: Before mainnet genesis, an open public nomination window is designed to accept any publicly downloadable, redistributable open-weights Edge model compiled bit-reproducibly via `noegesis-import`. Valid nominations are scored deterministically on a post-anchor exam, with the strongest model intended to become mainnet's genesis baseline `M_0` (committed in `genesis.json`) for **0 NOE**—mitigating windfalls from porting pre-launch models so issuance targets intelligence progress created after mainnet launch.
+3. **Simultaneous Open Genesis Ceremony (`SPEC-003 §3`)**: Mainnet parameters (`PolicyHash`), `M_0` roots, public TCP seed nodes, and reproducible build checksums will be published weeks in advance, with the genesis block hash bound to a pre-announced future external entropy anchor (e.g., a future Bitcoin block hash and UTC cutoff). This is designed so that the initial zero-supply bootstrap window ($S_t < 1{,}000\text{ NOE}$) and `SPEC-005 §4.4` best-work free slots open simultaneously to every participant worldwide—not privately to any operator.
 
 **Quantitative Fair-Launch Analysis (Why Epoch 0 `M_0` Replaces Early Caps & Preserves Free-Slot Minting)**:
-Under the path-independent Edge-tier formula (`U = 21,000,000 NOE`, $w_c = 25\%$, `r_unit = 3361`), launching from an `8.000 bpb` uniform prior (`5.545 nat/B`) would let a single ordinary pre-existing `~1.01 nat/B` model (`5.5×` loss drop) mint **`671,046.99 NOE` (`3.20%` of max supply)** on Epoch 1. Mainnet rejects two naive workarounds—*early-epoch reward caps* would re-introduce `E9` split-arbitrage hoarding, and *forbidding free-slot minting* would permanently deadlock a zero-premine chain at $S_0 = 0\text{ NOE}$ where nobody holds NOE to post a bond. Instead, starting mainnet at a strong public Epoch 0 baseline `M_0` (e.g. `1.150 nat/B ≈ 1.66 bpb` compiled at 0 issuance) brings every post-launch improvement directly into a bounded, proportional curve (exact integer Q48 `ComputeEpochReward` output):
+Under the path-independent Edge-tier formula (`U = 21,000,000 NOE`, $w_c = 25\%$, `r_unit = 3361`), launching from an `8.000 bpb` uniform prior (`5.545 nat/B`) would let a single ordinary pre-existing `~1.01 nat/B` model (`5.5×` loss drop) mint **`671,046.99 NOE` (`3.20%` of max supply)** on Epoch 1. Mainnet rejects two naive workarounds—*early-epoch reward caps* would re-introduce `E9` split-arbitrage hoarding, and *forbidding free-slot minting* would permanently deadlock a zero-premine chain at $S_0 = 0\text{ NOE}$ where nobody holds NOE to post a bond. Instead, the planned Epoch 0 Baseline Tournament (`SPEC-005 §1.1`, design-only) is designed to initialize mainnet at a strong public baseline `M_0` (e.g. `1.150 nat/B ≈ 1.66 bpb` compiled at 0 issuance), placing post-launch improvements on a bounded, proportional curve (exact integer Q48 `ComputeEpochReward` output):
 
 | Scenario (Edge Tier, $U = 21\text{M NOE}$) | $L_{\text{base}} \to L_{\text{new}}$ (nat/B) | $r_{\text{Q16}}$ | Exact Minted Reward | Share of 21M Cap |
 | :--- | :---: | :---: | :---: | :---: |
@@ -296,7 +296,7 @@ Within the **single-company closed-source paradigm**—trying to pretrain a mono
 
 ### Q2: "How does Noegesis cold-start when `NOE` has no market price on Day 1?"
 
-Like Bitcoin's 2009 CPU bootstrap, mainnet begins with `Tier 0 Edge` where consumer GPUs, university labs, and independent researchers can compete at modest electricity cost without upfront foundation subsidies. Unlike `noegesis-testnet-1` (which started from uniform `8.0 bpb`), mainnet starts from the Epoch 0 Baseline Tournament champion `M_0` (`SPEC-005 §1`), so early minting rewards genuine post-launch progress rather than trivial scripts.
+Like Bitcoin's 2009 CPU bootstrap, mainnet begins with `Tier 0 Edge` where consumer GPUs, university labs, and independent researchers can compete at modest electricity cost without upfront foundation subsidies. Unlike `noegesis-testnet-1` (which started from uniform `8.0 bpb`), mainnet is designed to start from the planned Epoch 0 Baseline Tournament champion `M_0` (`SPEC-005 §1.1`, design-only), so that early minting reflects post-launch progress rather than trivial scripts.
 
 ### Q3: "Why would GPU owners mine `NOE` instead of renting compute for fiat or selling closed APIs?"
 
@@ -347,7 +347,7 @@ We do **not** claim "100% physical impossibility" for the entire exam. Instead, 
 
 1. **Freeze First (`H_commit`)**: Every candidate brain commits its `SHA-256` hash before $H_{\text{commit}}$; altering any weight afterward invalidates the commitment.
 2. **Layer 2 (Formal Math/Logic/Code Verifiers — Strong Unpredictability)**: Generated deterministically from a post-commit randomness seed (`SPEC-004 §4` validator commit-reveal beacon, replacing the prototype's grindable blockhash). Because the beacon secrets are revealed strictly *after* $H_{\text{commit}}$ and $H_{\text{data}}$, Layer 2 questions do not exist when models freeze (with residual last-revealer withhold bias bounded by `BeaconSlashNoets`).
-3. **Layer 1 (Open-World Data — Post-Commit Inclusion, NOT Provable Post-Commit Creation)**: Consensus **cannot** verify whether an arXiv preprint or code snippet existed privately or publicly before $H_{\text{commit}}$; it proves only that `TxExamData` entered the chain in `(H_commit, H_data]`. Both pre-commit contamination and post-commit poisoning are real attack vectors (Section 7.1). `SPEC-004` bounds them economically via proposer-neutral sampling, 100% burned `DataFee`, `10%` trimmed paired comparison, and Layer 2 non-regression. *(In `v0.9` prototype, Layer 1 is still proposer-mediated and is NOT yet decentralized.)*
+3. **Layer 1 (Open-World Data — Post-Commit Inclusion, NOT Provable Post-Commit Creation)**: Consensus **cannot** verify whether an arXiv preprint or code snippet existed privately or publicly before $H_{\text{commit}}$; it proves only that `TxExamData` entered the chain in `(H_commit, H_data]`. Both pre-commit contamination and post-commit poisoning are real attack vectors (Section 7.1). As a **Phase B design target (`SPEC-004`, not yet implemented in `v0.9`)**, these vectors are intended to be bounded economically via proposer-neutral sampling, 100% burned `DataFee`, `10%` trimmed paired comparison, and Layer 2 non-regression. *(In the `v0.9` prototype, Layer 1 is still proposer-mediated and is NOT yet decentralized.)*
 4. **Layer 3 (Market Bounties)**: Sponsors commit a hash of their hidden test suite before $H_{\text{commit}}$ and reveal tests after freeze (or seed them from the post-commit beacon).
 
 ### Q10: "Zero premine, zero ICO, zero team allocation—where does the very first `NOE` come from if committing requires a bond?"
@@ -355,7 +355,7 @@ We do **not** claim "100% physical impossibility" for the entire exam. Instead, 
 Genesis starts with **`TotalGenesis = 0 NOE`** (`protocol/genesis.go`), and genesis BFT validators hold only non-spendable, non-minted bootstrap voting weight (`0` liquid `NOE`, see Section 10.1):
 
 1. **Zero-Supply Bootstrap Window ($S_t < 1{,}000\text{ NOE}$)**: While circulating supply is below `1,000 NOE`, any miner may submit a CPU micro-PoW **`GenesisTicket`** (`TxBootstrapCommit`) in place of an `NOE` bond.
-2. **First `NOE` Minted Strictly via PoI**: `GenesisTicket` itself mints **zero** coins. The first `NOE` is minted only when a verified `.noe` brain beats mainnet's Epoch 0 champion `M_0` (`SPEC-005 §1`) across the statistical significance and breakthrough gates.
+2. **First `NOE` Minted Strictly via PoI**: `GenesisTicket` itself mints **zero** coins. The first `NOE` is designed to be minted only when a verified `.noe` brain beats the planned Epoch 0 Baseline Tournament champion `M_0` (`SPEC-005 §1.1`, design-only) across the statistical significance and breakthrough gates.
 3. **Permanent Bounded Free-Entry Slots (`MaxFreeEntrySlotsPerEpoch = 8`)**: Once $S_t \ge 1{,}000\text{ NOE}$, bonded miners enter without PoW, while 8 zero-bond slots remain permanently open per epoch so any `0 NOE` researcher can still compete. In `v0.9` these use exponential `+1` bit/slot ramp (`protocol/genesis.go`); in `SPEC-005 §4.4`, allocation upgrades to **lowest ticket-hash (best work) at $H_{\text{commit}}$** with a verification-cost difficulty floor to prevent slot-squatting. Note that on live `explorer.html`, `0 / 8` reflects the *current* epoch (the counter resets to `0/8` every epoch), whereas earlier generations (`Gen #1`, `Gen #2`) were admitted via free slots in historical epochs (`Ep 6`, `Ep 12`).
 
 ---
@@ -422,7 +422,7 @@ Noegesis version numbers remain in `0.x` until all six mainnet readiness gates (
 
 ## 摘要
 
-面向硅基时代的点对点货币协议，不应把经济稀缺性仅锚定在消耗电力、制造热力学增熵的哈希碰撞上；人类文明的行星级智能，也不应被永远封闭在会随公司兴衰、受垄断寻租与单一时代架构锁死的闭源围墙之内。本文提出 **Noegesis（中文名「智生」，原生货币 `NOE`）**——一种将货币发行与智能进化耦合的去中心化协议。协议不再通过工作量证明（PoW）增发货币，而是依据**可验证的信息熵减——智能证明（Proof of Intelligence, PoI）**释放铸币权。矿工可在链下自由使用任意硬件与训练范式构建可执行大脑（架构程序 + 定点量化权重），于纪元截止高度前加密锁定承诺，并在截止高度*之后*进入链上的公开数据流与未来随机种子生成的形式化验证题上接受考核。全网验收运行在纯整数确定性张量虚拟机规范（`SPEC-001`/`SPEC-002`）之下，确保任何 CPU、GPU 与操作系统算出的整数交叉熵损失 `Loss_int64` 逐 bit 一致。仅当候选大脑在**同一张纪元考卷**上超越当前全局基线并跨过突破与统计显著性门槛时才触发铸币，而领取铸币权的唯一对价是公开发布胜出大脑，并使其立即成为下一纪元的新起跑线。通过将抗量子极简快账本（FIPS 204 ML-DSA-65 + SHA-256）与慢层进化棘轮解耦，Noegesis 旨在把全人类与 AI Agent 的自利算力竞争引导为一条持续演化、公开发布的开源智能主干。
+面向硅基时代的点对点货币协议，不应把经济稀缺性仅锚定在消耗电力、制造热力学增熵的哈希碰撞上；人类文明的行星级智能，也不应被永远封闭在会随公司兴衰、受垄断寻租与单一时代架构锁死的闭源围墙之内。本文提出 **Noegesis（中文名「智生」，原生货币 `NOE`）**——一种将货币发行与智能进化耦合的去中心化协议。协议不再通过工作量证明（PoW）增发货币，而是依据**可验证的信息熵减——智能证明（Proof of Intelligence, PoI）**释放铸币权。矿工可在链下自由使用任意硬件与训练范式构建可执行大脑（架构程序 + 定点量化权重），于纪元截止高度前加密锁定承诺，并在截止高度*之后*进入链上的公开数据流与未来随机种子生成的形式化验证题上接受考核。全网验收运行在纯整数确定性张量虚拟机规范（`SPEC-001`/`SPEC-002`）之下，使遵循同一规范的节点输出相同的整数交叉熵损失 `Loss_int64`（当前已在 5 个 OS/arch 目标的 CI 上验证一致性）。仅当候选大脑在**同一张纪元考卷**上超越当前全局基线并跨过突破与统计显著性门槛时才触发铸币，而领取铸币权的唯一对价是公开发布胜出大脑，并使其立即成为下一纪元的新起跑线。通过将抗量子极简快账本（FIPS 204 ML-DSA-65 + SHA-256）与慢层进化棘轮解耦，Noegesis 旨在把全人类与 AI Agent 的自利算力竞争引导为一条持续演化、公开发布的开源智能主干。
 
 > **当前现状如实披露（`v0.9.x` 工程测试网阶段——主网尚未启动）**：
 > 截至本版修订，Noegesis 处于早期工程测试网阶段（`noegesis-testnet-1`，每纪元仅 10 区块），当前线上活跃冠军（`Gen #2`）是一个约 `324 KiB`、以英文技术语料为主的字节级神经状态空间模型（SSM）。测试网 `NOE` **没有任何货币价值，且绝不会延续至主网**。**明确的 `v0.9` 信任假设**：在 `v0.9` Phase A2 阶段，Layer 1 考卷组装**假设当前 `H_exam` 出块人可信**——共识仅校验考卷结构自洽、来源白名单与截止时间戳（共识内禁止实时 HTTP 回源以保证确定性重放），因此若出块人与矿工合谋伪造 Layer 1 文本，即使存在 commit-reveal 也可获得近乎零损失并提取超过 `10%` 储备。出块者零裁量的 Layer 1 考卷预言机（`SPEC-004`）、`128–544 KiB` 考卷扩容（`miner.MainnetRealityPolicy` + `SPEC-005 §3`）以及真正的多轮链上交互式二分挑战（`SPEC-006`）均在 Phase B/C 规范中定义并尚未在测试网启用（逐模块实现状态见第 9 节，治理与风险披露见第 10 节）。
@@ -466,16 +466,16 @@ $$L(M; D) = -\frac{1}{N}\sum_{i=1}^{N} \ln P_M(x_i \mid x_{<i}) \approx H(P^*) +
 1. **截止前盲承诺**：所有候选大脑必须在纪元截止高度 $H_{\text{commit}}$ 之前提交加密承诺并锁死；
 2. **两类性质不同的后置考卷来源**：
    - **Layer 2 — 未来随机种子生成的形式化真理题（强不可预知性）**：由在 $H_{\text{commit}}$ 时刻尚未存在的随机种子程序化生成数学、符号代数、程序轨迹预测与约束求解题。`v0.9` 原型暂用 `SHA256(blockhash(H_commit + k) || t)`；已拍板的 Phase B 升级（`SPEC-004 §4`）将其替换为**验证者先承诺后揭示的随机信标（Commit-Reveal Beacon）**（弃权不揭示即罚没），消除出块者免费研磨区块哈希的漏洞。因为随机种子在 $H_{\text{commit}}$ 时不存在，Layer 2 考题在封箱交卷前无法被泄露或预计算（仅存 `SPEC-004 §4` 如实披露、受罚没约束的末位揭示者弃权偏差）。
-   - **Layer 1 — 截止后上链的公开数据流（有界防污染，而非「物理证明首次创作时间」）**：共识**无法证明**某段文本（如 arXiv 预印本或未合并代码 PR）是在 $H_{\text{commit}}$ 之后才*首次写成或公开*的；共识只能证明该数据是在 $H_{\text{commit}}$ 之后才**被打包上链**（`SPEC-004` 的 `TxExamData` 位于 `(H_commit, H_data]` 窗口内）。旧文本重投导致的数据污染、或交卷后针对已锁定模型的定向灌水，是核心的去中心化预言机问题（第 7.1 节）。`SPEC-004` 不宣称物理上杜绝污染，而是通过**出块者零裁量加权抽样**、**100% 销毁的按字节数据费（`DataFee`）**与**双侧 10% 截尾配对比较（`TrimBps`）**，将攻击者的作弊收益定量压制在铸币门槛之下。
+   - **Layer 1 — 截止后上链的公开数据流（有界防污染，而非「物理证明首次创作时间」）**：共识**无法证明**某段文本（如 arXiv 预印本或未合并代码 PR）是在 $H_{\text{commit}}$ 之后才*首次写成或公开*的；共识只能证明该数据是在 $H_{\text{commit}}$ 之后才**被打包上链**（`SPEC-004` 的 `TxExamData` 位于 `(H_commit, H_data]` 窗口内）。旧文本重投导致的数据污染、或交卷后针对已锁定模型的定向灌水，是核心的去中心化预言机问题（第 7.1 节）。作为 **Phase B 设计目标（`SPEC-004`，`v0.9` 尚未实现）**，该方案不宣称物理上杜绝污染，而是计划通过**出块者零裁量加权抽样**、**100% 销毁的按字节数据费（`DataFee`）**与**双侧 10% 截尾配对比较（`TrimBps`）**，将攻击者的作弊收益定量压制在铸币门槛之下。
 
-### 公理三：训练自由、验收逐 bit 确定（Deterministic Truth）
+### 公理三：训练自由、纯整数确定性验收（Deterministic Integer Verification）
 
 分布式共识不能容忍浮点漂移。在不同 GPU 微架构、SIMD 宽度、FMA 融合指令与编译器优化下，IEEE-754 `float32`/`bfloat16` 的累加顺序差异会导致低位误差，在微小胜负差处引发共识分叉。
 
 Noegesis 将**训练**与**验收**彻底分离：
 
 - **链下训练完全自由**：矿工可使用 FP8、BF16、模拟芯片、进化搜索、符号蒸馏、强化学习或未来尚未发明的任何算法与硬件进行训练。
-- **全网共识验收严格纯整数确定性**：提交的大脑必须编译到 Noegesis 纯整数确定性评估虚拟机（`SPEC-001`/`SPEC-002`）——采用定点量化权重、结合律精确分块点积 `BDOT32` 以及定点分段/查表 `log-sum-exp` 交叉熵。任何遵循规范的节点，无论在 `arm64`、`amd64`、`riscv64` 还是 Linux、macOS、Windows 上，算出的 64 位有符号整数 `Loss_int64` 逐 bit 一致。
+- **全网共识验收严格纯整数确定性**：提交的大脑必须编译到 Noegesis 纯整数确定性评估虚拟机（`SPEC-001`/`SPEC-002`）——采用定点量化权重、结合律精确分块点积 `BDOT32` 以及定点分段/查表 `log-sum-exp` 交叉熵。遵循同一规范的实现输出相同的 64 位有符号整数 `Loss_int64`（当前已在 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`darwin/amd64`、`windows/amd64` 这 5 个 OS/arch 目标的 CI 上验证）。
 
 ### 公理四：开源棘轮（The Open-Source Ratchet）
 
@@ -619,18 +619,18 @@ $$R(t, c) = \begin{cases} 0 & \text{若 } r < r_{\min} \text{ 或未通过批均
 
 在当前工程测试网（`noegesis-testnet-1`）中，由于创世基线为 `8.000 bpb` 均匀分布且公网 TCP 种子尚未上线，两个早期测试地址分别凭 `KN-Bigram` 与 `NeuralSSM-d32` 铸出了 `28,710.94 + 8,620.20 = 37,331.14 NOE`。如果主网沿用这一方式，最先搬运现有开源模型或熟悉工具链的内部人就会拿走早期最大一笔铸币，使「零预挖」流于名义（`docs/ARCHITECTURE-DIRECTION.md §6.2 E5`）。
 
-主网（`noegesis-mainnet-1`）通过三条硬机制从协议层根治：
+主网（`noegesis-mainnet-1`）计划通过三条机制在协议层缓解（其中纪元 0 锦标赛当前为仅设计，`SPEC-005 §1.1`）：
 
 1. **测试网币绝不延续到主网**：`noegesis-testnet-1` 及后续所有公开测试网的 `NOE` **价值归零、彻底清零**；主网从全新创世块（`Height 0`、`TotalGenesis = 0 NOE`）启动。
-2. **纪元 0 基线锦标赛（`SPEC-005 §1`，零奖励）**：主网创世前开设公开提名窗口，任何人均可提名上线前公开可下载、许可证允许再分发且可用 `noegesis-import` 逐 bit 复现编译的 Edge 开源权重模型。所有有效提名在同一份锚定后考卷上确定性评测，最优者写入 `genesis.json` 成为主网创世基线 `M_0`，**提名者获得 0 NOE**。由此彻底堵死「搬运上线前存量开源模型领暴利」的漏洞——主网铸币只奖励主网上线*之后*产生的新增进步。
-3. **全球同步公开创世仪式（`SPEC-003 §3`）**：主网参数（`PolicyHash`）、`M_0` 根哈希、公网 TCP 种子节点与可复现构建校验和将提前数周公开；创世块哈希绑定到一个提前公告的未来外部熵源（如未来某一比特币区块哈希与 UTC 截止时间），确保零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）与 `SPEC-005 §4.4` 最佳工作量免费槽竞争对全球所有人**同一时刻开放**。
+2. **纪元 0 基线锦标赛（`SPEC-005 §1.1`，零奖励，仅设计）**：主网创世前拟开设公开提名窗口，接受上线前公开可下载、许可证允许再分发且可用 `noegesis-import` 逐 bit 复现编译的 Edge 开源权重模型；所有有效提名在同一份锚定后考卷上确定性评测，最优者写入 `genesis.json` 作为主网创世基线 `M_0`，**提名者获得 0 NOE**，以缓解「搬运上线前存量开源模型领暴利」问题，使主网铸币主要面向主网上线*之后*产生的新增进步。
+3. **全球同步公开创世仪式（`SPEC-003 §3`）**：主网参数（`PolicyHash`）、`M_0` 根哈希、公网 TCP 种子节点与可复现构建校验和将提前数周公开；创世块哈希绑定到一个提前公告的未来外部熵源（如未来某一比特币区块哈希与 UTC 截止时间），使零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）与 `SPEC-005 §4.4` 最佳工作量免费槽竞争对全球所有人**同一时刻开放**。
 
 **公平启动量化论证（为何用纪元 0 强基线 `M_0`，而非前 N 期封顶或禁止免费槽铸币）**：
-在路径无关的 Edge 档指数提取公式下（$U = 21{,}000{,}000\text{ NOE}$、$w_c = 25\%$、`r_unit = 3361`），若直接从 `8.000 bpb` 均匀分布（`5.545 nat/B`）启动，搬运一个普通存量 `~1.01 nat/B` 模型（`5.5×` 降幅）即可在第 1 纪元一次铸出 **`671,046.99 NOE`（总上限的 `3.20%`）**。主网不采用两类表面补丁——**前 N 期加奖励封顶**会重新引入 `E9` 藏私拆期套利，而**禁止免费槽位铸币**会让零预挖冷启动（$S_0 = 0\text{ NOE}$，无人持币交押金）永久死锁。采用 `SPEC-005 §1` 纪元 0 零奖励锦标赛把起点直接锚定在上线时最强公开 Edge 模型 `M_0`（例如 `1.150 nat/B ≈ 1.66 bpb`）后，上线后的真实增量进步全部落在温和且与贡献成正比的区间（纯整数 Q48 `ComputeEpochReward` 实算）：
+在路径无关的 Edge 档指数提取公式下（$U = 21{,}000{,}000\text{ NOE}$、$w_c = 25\%$、`r_unit = 3361`），若直接从 `8.000 bpb` 均匀分布（`5.545 nat/B`）启动，搬运一个普通存量 `~1.01 nat/B` 模型（`5.5×` 降幅）即可在第 1 纪元一次铸出 **`671,046.99 NOE`（总上限的 `3.20%`）**。主网不采用两类表面补丁——**前 N 期加奖励封顶**会重新引入 `E9` 藏私拆期套利，而**禁止免费槽位铸币**会让零预挖冷启动（$S_0 = 0\text{ NOE}$，无人持币交押金）永久死锁。主网拟采用 `SPEC-005 §1.1`（仅设计）纪元 0 零奖励锦标赛把起点锚定在上线时最强公开 Edge 模型 `M_0`（例如 `1.150 nat/B ≈ 1.66 bpb`），使上线后的真实增量进步落在温和且与贡献成正比的区间（纯整数 Q48 `ComputeEpochReward` 实算）：
 
 | 场景（Edge 档，$U = 2100\text{ 万 NOE}$） | $L_{\text{base}} \to L_{\text{new}}$ (nat/B) | $r_{\text{Q16}}$ | 精确铸币奖励 | 占 2100 万上限比例 |
 | :--- | :---: | :---: | :---: | :---: |
-| *已否决：均匀分布 `8.0 bpb` 起步（`5.5×` 跳变）* | `5.545 → 1.008` | `111,718` | `671,046.99 NOE` | **`3.20%`** *（已被 `M_0` 消除）* |
+| *已否决：均匀分布 `8.0 bpb` 起步（`5.5×` 跳变）* | `5.545 → 1.008` | `111,718` | `671,046.99 NOE` | **`3.20%`** *（拟由仅设计的纪元 0 `M_0` 锦标赛缓解，`SPEC-005 §1.1`）* |
 | **主网强基线 `M_0` 相对进步 +1%** | `1.150 → 1.139` | `650` | **`3,967.56 NOE`** | `0.019%` |
 | **主网强基线 `M_0` 相对进步 +5%** | `1.150 → 1.095` | `3,196` | **`19,501.28 NOE`** | `0.093%` |
 | **主网强基线 `M_0` 相对进步 +10%** | `1.150 → 1.045` | `6,244` | **`38,082.89 NOE`** | `0.181%` |
@@ -699,12 +699,12 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
 在**「单一公司闭源从零硬卷下一个旗舰模型」**的旧范式里，算力规模确实占绝对主导。但将其用于否定 Noegesis，犯了三个范畴错误：
 
 1. **混淆了「协议设计者」与「矿工」**：中本聪运行比特币创世节点时只有一台普通电脑 CPU，既无水电站也无矿机厂。协议的职责是定义客观验收标准（`SPEC-001`/`SPEC-002`）与激励相容的棘轮，吸引全球分散算力自利接入。
-2. **混淆了「训出绝对旗舰巨兽」与「验证机制及架构效率」**：Chinchilla 缩放律、MoE、状态空间模型、FlashAttention、低比特量化都是在小规模固定算力预算下先证明更低 Loss 曲线再放大的。主网先从 **Edge（Tier 0）** 起步，消费级硬件从第一天即可逐 bit 验证机制与架构创新。
+2. **混淆了「训出绝对旗舰巨兽」与「验证机制及架构效率」**：Chinchilla 缩放律、MoE、状态空间模型、FlashAttention、低比特量化都是在小规模固定算力预算下先证明更低 Loss 曲线再放大的。主网先从 **Edge（Tier 0）** 起步，消费级硬件从第一天即可按纯整数 VM 确定性验证机制与架构创新。
 3. **颠倒了因果**：正因为 GPU 资本向少数巨头集中，才需要把「架构发现」与「超大集群」解耦再通过开源棘轮重新接通。
 
 ### Q2：「第一天 `NOE` 还没有市场价格时，如何解决冷启动？」
 
-与比特币 2009 年 CPU 创世同构，主网从 `Tier 0 Edge` 轻量档起步，普通消费级显卡、高校实验室与独立研究者以低电费成本即可参与，无需基金会提前补贴。与 `noegesis-testnet-1`（从 `8.0 bpb` 均匀基线起步）不同，主网以纪元 0 锦标赛选出的公开最强 Edge 模型 `M_0` 为起跑线（`SPEC-005 §1`），确保早期铸币对应真实进步而非演示脚本。
+与比特币 2009 年 CPU 创世同构，主网从 `Tier 0 Edge` 轻量档起步，普通消费级显卡、高校实验室与独立研究者以低电费成本即可参与，无需基金会提前补贴。与 `noegesis-testnet-1`（从 `8.0 bpb` 均匀基线起步）不同，主网拟以纪元 0 基线锦标赛（`SPEC-005 §1.1`，仅设计）选出的公开最强 Edge 模型 `M_0` 为起跑线，使早期铸币对应上线后的真实进步而非演示脚本。
 
 ### Q3：「有卡的算力方为什么要来挖 `NOE`，而不是直接卖云算力或做闭源 API？」
 
@@ -722,7 +722,7 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
    - 每个档位都有硬性 $(S_{\max}, G_{\max}, W_{\max})$ 上限（`SPEC-002 §6` 目标：`Edge ≤ 2 GiB`、`Desktop ≤ 16 GiB`、`Flagship ≤ 256 GiB`），70B+ 巨型模型不经蒸馏量化无法进入 Edge 档。
    - 实测纯整数 CPU 评估 `Qwen2.5-0.5B` 约 `49 tok/s`，在 `544 KiB` 考卷上每节点单纪元需 `~1.5–2` 小时（文档级并行前，`SPEC-004 §9`），这对 **Edge 档**可行；但 **Desktop（7B–24B）与 Flagship（70B+）在全节点 CPU 复算模式下不可行**，必须等待 Phase C 真正交互式二分与 GPU 整数加速落地后才会开放。因此 Noegesis 仅能在**当前已开放档位的预算与验证能力范围内**吸收开源生态。
 2. **协议对「搬运外部开源模型」的明确立场**：
-   - **主网上线前的存量模型：0 奖励**：通过纪元 0 基线锦标赛（`SPEC-005 §1`）零铸币吸收为创世基线 `M_0`，杜绝开局搬运暴利。
+   - **主网上线前的存量模型：设计为 0 奖励**：纪元 0 基线锦标赛（`SPEC-005 §1.1`，仅设计）拟将上线前公开可再分发的最强 Edge 模型以零铸币吸收为创世基线 `M_0`，以缓解开局搬运暴利。
    - **主网上线后的外部新开源模型：允许编译提交**：无许可共识无法在密码学上区分「从零自训」与「编译/量化外部新权重」，且将外部新突破及时纳入确定性公共主干本就是协议目标（`SPEC-005 §1.2`）。但在 `SPEC-005 §2` 对数相对进步公式与 `SPEC-004 §6.5` Layer 2 推理题约束下，单纯搬运只能获得与其相对增益成比例的增量奖励，而后续任何在此基础上做蒸馏、微调或架构创新的人将赢得下一纪元。
 3. **许可证兼容性（「技术公开」与「法律永久开源」的区分）**：
    - 链上共识只能验证 `.noe` 字节与 `WeightRoot` 匹配且公开可下载（**技术公开可用**），**无法在链上执行著作权与开源许可法**。
@@ -755,7 +755,7 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
 
 1. **先封箱交卷（`H_commit`）**：所有候选大脑在 $H_{\text{commit}}$ 前锁死 `SHA-256` 承诺，事后改 1 个参数即失效。
 2. **Layer 2（形式化真理题——强不可预知）**：由后置随机信标（`SPEC-004 §4` 验证者先承诺后揭示信标，替代原型中可被出块者研磨的区块哈希）现场生成。封箱交卷时种子尚未揭示，题目尚不存在（仅存受 `BeaconSlashNoets` 罚没约束的末位揭示者弃权偏差）。
-3. **Layer 1（真实世界数据流——只能证明「截止后上链」，不能证明「截止后才写成」）**：例如 arXiv 预印本或未合并 PR 在上链前可能已存在，共识无法检测旧文本重投或事后定向灌水（见第 7.1 节）。`SPEC-004` 通过出块者零裁量抽样、100% 销毁 `DataFee`、双侧 `10%` 截尾配对比较与 Layer 2 不退化约束，将投毒收益压制到铸币门槛以下。*（`v0.9` 原型中 Layer 1 仍由出块者决定，尚未完成去中心化。）*
+3. **Layer 1（真实世界数据流——只能证明「截止后上链」，不能证明「截止后才写成」）**：例如 arXiv 预印本或未合并 PR 在上链前可能已存在，共识无法检测旧文本重投或事后定向灌水（见第 7.1 节）。在 Phase B `SPEC-004` 设计目标（`v0.9` 尚未实现）中，计划通过出块者零裁量抽样、100% 销毁 `DataFee`、双侧 `10%` 截尾配对比较与 Layer 2 不退化约束，将投毒收益压制到铸币门槛以下。*（`v0.9` 原型中 Layer 1 仍由出块者决定，尚未完成去中心化。）*
 4. **Layer 3（市场悬赏）**：悬赏方在 $H_{\text{commit}}$ 前仅锁定隐藏测试集哈希承诺，待全网交卷封箱后再揭示（或结合后置信标派生）。
 
 ### Q10：「零预挖、零 ICO、零团队分配——如果交卷需要押金，第一枚 `NOE` 从哪来？」
@@ -763,7 +763,7 @@ Layer 2（后置随机信标生成的形式化题）无需预言机；但 Layer 
 创世账本严格满足 **`TotalGenesis = 0 NOE`**（`protocol/genesis.go`），创世 BFT 验证者仅持不可花费的共识启动权重（`0` 流动 `NOE`，见 10.1 节）：
 
 1. **零流通创世窗口（$S_t < 1{,}000\text{ NOE}$）**：流通量低于 `1,000 NOE` 时，任何矿工可用 CPU 微 PoW 门票 **`GenesisTicket`**（`TxBootstrapCommit`）替代 `NOE` 押金提交承诺。
-2. **第一枚 `NOE` 严格源于智能证明**：`GenesisTicket` 本身铸造 **0 枚币**。主网第一枚 `NOE` 仅在首个经复验的 `.noe` 大脑击败纪元 0 基线 `M_0`（`SPEC-005 §1`）并通过显著性门禁时诞生。
+2. **第一枚 `NOE` 严格源于智能证明**：`GenesisTicket` 本身铸造 **0 枚币**。主网第一枚 `NOE` 拟仅在首个经复验的 `.noe` 大脑击败纪元 0 基线锦标赛选出的 `M_0`（`SPEC-005 §1.1`，仅设计）并通过显著性门禁时诞生。
 3. **永久有界免费槽（每纪元 8 席）**：流通量跨过 `1,000 NOE` 后，持币矿工走无上限押金通道，同时每纪元永久保留 8 个零押金免费槽，确保 `0 NOE` 研究者永远可无许可入场。`v0.9` 采用每多占 1 席 `+1 bit` 翻倍难度；`SPEC-005 §4.4` 将其升级为在 $H_{\text{commit}}$ **按最低门票哈希（最大工作量）竞争录取**且难度下限与验证成本挂钩，防止低成本抢占。注：官网 `explorer.html` 显示的 `0 / 8` 仅统计**当前纪元**（每纪元清零重置为 8 席），历史 `Gen #1`、`Gen #2` 均经各自纪元（`Ep 6`、`Ep 12`）的免费槽入场铸币。
 
 ---
