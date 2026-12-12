@@ -197,29 +197,29 @@ type bftState struct {
 	// (strictly single-in-flight bound to a locally assigned connID, IP/subnet-keyed
 	// timeout & bad-peer accounting that survives reconnects, node-local secret keyed
 	// round-robin ranking independent of PeerID, and bounded LRU cross-height demotion).
-	pendingQuorumHeight          uint64
-	pendingQuorumHash            ncrypto.Hash
-	pendingQuorumQC              *ledger.QuorumCertificate
-	pendingFetchHash             ncrypto.Hash
-	pendingFetchInFlight         bool
-	pendingFetchTick             uint64
-	pendingFetchAskSeq           uint64
-	pendingFetchNextSlotOld      bool
-	pendingFetchLastAskedGroup   string
-	pendingFetchTargetConnID     uint64
-	pendingFetchTargetGroup      string
-	pendingFetchWaitTicks        uint32
-	pendingFetchBackoffTicks     uint32
-	pendingFetchLastRank         ncrypto.Hash
-	pendingFetchHasLastRank      bool
-	pendingFetchBadPeers         map[string]uint64 // badKey -> expiresTick (pruned once pendingFetchTick >= expiresTick)
-	pendingFetchBadStrikes       map[string]uint32 // badKey -> per-height bad-body strike count (doubles cooldown up to cap)
-	pendingFetchGroupLastAsk     map[string]uint64 // groupKey -> last ask sequence number at this height
-	pendingFetchGroupTimeouts    map[string]int
-	pendingFetchConnTimeouts     map[uint64]int
-	pendingFetchMaxConnByGroup   map[string]int
-	pendingFetchDemotionSkipped  map[string]bool
-	pendingFetchGlobalTimeouts   *fetchTimeoutLRU
+	pendingQuorumHeight         uint64
+	pendingQuorumHash           ncrypto.Hash
+	pendingQuorumQC             *ledger.QuorumCertificate
+	pendingFetchHash            ncrypto.Hash
+	pendingFetchInFlight        bool
+	pendingFetchTick            uint64
+	pendingFetchAskSeq          uint64
+	pendingFetchNextSlotOld     bool
+	pendingFetchLastAskedGroup  string
+	pendingFetchTargetConnID    uint64
+	pendingFetchTargetGroup     string
+	pendingFetchWaitTicks       uint32
+	pendingFetchBackoffTicks    uint32
+	pendingFetchLastRank        ncrypto.Hash
+	pendingFetchHasLastRank     bool
+	pendingFetchBadPeers        map[string]uint64 // badKey -> expiresTick (pruned once pendingFetchTick >= expiresTick)
+	pendingFetchBadStrikes      map[string]uint32 // badKey -> per-height bad-body strike count (doubles cooldown up to cap)
+	pendingFetchGroupLastAsk    map[string]uint64 // groupKey -> last ask sequence number at this height
+	pendingFetchGroupTimeouts   map[string]int
+	pendingFetchConnTimeouts    map[uint64]int
+	pendingFetchMaxConnByGroup  map[string]int
+	pendingFetchDemotionSkipped map[string]bool
+	pendingFetchGlobalTimeouts  *fetchTimeoutLRU
 
 	// Round-10/14 P0 #1: CometBFT LastCommit archive for the just-finalized height (curH).
 	// lastCommitVotes holds ONLY verified precommits at lastCommitCommitRound voting for
@@ -496,8 +496,8 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 	// Expire any bad-peer keys whose individual cooldown timer has elapsed,
 	// completely independent of other peers' timeout state (Round-16 #72).
 	if len(p.bft.pendingFetchBadPeers) > 0 {
-		for k, exp := range p.bft.pendingFetchBadPeers {
-			if p.bft.pendingFetchTick >= exp {
+		for _, k := range ncrypto.SortedKeys(p.bft.pendingFetchBadPeers) {
+			if p.bft.pendingFetchTick >= p.bft.pendingFetchBadPeers[k] {
 				delete(p.bft.pendingFetchBadPeers, k)
 			}
 		}
@@ -595,7 +595,7 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 		for _, pc := range peers {
 			live[pc.connID] = struct{}{}
 		}
-		for cid := range p.bft.pendingFetchConnTimeouts {
+		for _, cid := range ncrypto.SortedKeys(p.bft.pendingFetchConnTimeouts) {
 			if _, ok := live[cid]; !ok {
 				delete(p.bft.pendingFetchConnTimeouts, cid)
 			}
@@ -741,8 +741,8 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 			}
 		}
 		tier := make([]fetchCandidate, 0, len(byGroup))
-		for _, c := range byGroup {
-			tier = append(tier, c)
+		for _, grp := range ncrypto.SortedKeys(byGroup) {
+			tier = append(tier, byGroup[grp])
 		}
 		sort.Slice(tier, func(i, j int) bool {
 			return bytes.Compare(tier[i].rank[:], tier[j].rank[:]) < 0
