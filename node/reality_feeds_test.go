@@ -627,12 +627,14 @@ func TestP0_3InsufficientRealityFeedsStagnatesZeroMintAndRefundsBonds(t *testing
 // without configured -reality-feeds have nil RealityCorpus and MUST refuse to
 // assemble/propose an exam at H_exam+1 (ErrRealityFeedsRequired).
 func TestP0_3TestnetAndMainnetProposerWithoutFeedsRefusesToProposeExam(t *testing.T) {
+	comm, _, _ := testPublicGenesisCommittee(t, "p03-no-feeds")
 	for _, mode := range []string{NetworkTestnet, NetworkMainnet} {
 		t.Run(mode, func(t *testing.T) {
 			nd, err := NewDevnetNodeWithConfig(Config{
-				Network: mode,
-				NodeID:  "no-feeds-" + mode,
-				DataDir: t.TempDir(),
+				Network:          mode,
+				GenesisCommittee: comm,
+				NodeID:           "no-feeds-" + mode,
+				DataDir:          t.TempDir(),
 			})
 			if err != nil {
 				t.Fatalf("boot %s node: %v", mode, err)
@@ -672,10 +674,12 @@ func TestP0_5_ValidatorRefusesStartupWithoutRealityFeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	comm := []ValidatorPubEntry{FormatValidatorPubEntry(kp, 10_000_000_000)}
 	for _, mode := range []string{NetworkTestnet, NetworkMainnet} {
 		t.Run(mode+"_validator_no_feeds_rejected", func(t *testing.T) {
 			nd, err := NewDevnetNodeWithConfig(Config{
 				Network:          mode,
+				GenesisCommittee: comm,
 				NodeID:           "p05-val-" + mode,
 				DataDir:          t.TempDir(),
 				ValidatorKeyFile: keyPath,
@@ -690,9 +694,10 @@ func TestP0_5_ValidatorRefusesStartupWithoutRealityFeeds(t *testing.T) {
 
 		t.Run(mode+"_follower_no_feeds_allowed", func(t *testing.T) {
 			nd, err := NewDevnetNodeWithConfig(Config{
-				Network: mode,
-				NodeID:  "p05-follower-" + mode,
-				DataDir: t.TempDir(),
+				Network:          mode,
+				GenesisCommittee: comm,
+				NodeID:           "p05-follower-" + mode,
+				DataDir:          t.TempDir(),
 			})
 			if err != nil {
 				t.Fatalf("%s non-validator follower without feeds should boot cleanly: %v", mode, err)

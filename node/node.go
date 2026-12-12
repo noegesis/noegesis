@@ -324,14 +324,28 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		bootstrapVS = vs
 	}
 
-	var proposer *ncrypto.KeyPair
+	// Zero-premine public networks (testnet/mainnet) MUST boot with a non-empty
+	// genesis BFT committee; single-proposer mode is restricted to devnet so no
+	// publicly-derivable genesis proposer key can ever authorize blocks on public chains.
+	if netSpec.ZeroPremine && bootstrapVS == nil {
+		return nil, fmt.Errorf("%w: network=%s", ErrCommitteeRequired, netSpec.Mode)
+	}
+
+	var genesisProposer *ncrypto.KeyPair
 	if cfg.GenesisAnchor != "" {
-		proposer, err = deriveFairLaunchProposer(netSpec.NetworkID, cfg.GenesisAnchor)
+		genesisProposer, err = deriveFairLaunchProposer(netSpec.NetworkID, cfg.GenesisAnchor)
 	} else {
-		proposer, err = devnetKey(netSpec.ProposerKey)
+		genesisProposer, err = devnetKey(netSpec.ProposerKey)
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Never retain a publicly-derivable proposer private key on testnet/mainnet.
+	// genesisProposer is passed strictly to NewChainWithCommittee to keep Wire v10
+	// Block #0's GenesisHash bit-identical for committee-governed genesis files.
+	var retainedProposer *ncrypto.KeyPair
+	if !netSpec.ZeroPremine {
+		retainedProposer = genesisProposer
 	}
 
 	var names []string
@@ -394,7 +408,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		Network:       netSpec,
 		GenesisAnchor: cfg.GenesisAnchor,
 		CorpusRoot:    CorpusHash(realityCorpus),
-		Proposer:      proposer,
+		Proposer:      retainedProposer,
 		AccountAddrs:  accountAddrs,
 		AccOrder:      names,
 		TrainCorpus:   trainCorpus,
@@ -431,7 +445,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	chain, err := ledger.NewChainWithCommittee(
 		netSpec.Schedule,
 		policy,
-		proposer,
+		genesisProposer,
 		genesisBalances,
 		genesisBrain,
 		bootstrapVS,
@@ -984,6 +998,8 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		var err error
 		if n.Chain.Validators() != nil {
 			blk, prepared, err = n.prepareBFTBlockLocked(ts, examPayload)
+		} else if n.Proposer == nil {
+			err = ErrCommitteeRequired
 		} else {
 			blk, prepared, err = n.Chain.PrepareProducedBlockWithExam(n.Proposer, 0, ts, examPayload)
 		}

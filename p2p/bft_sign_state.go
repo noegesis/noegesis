@@ -337,9 +337,13 @@ func decodeWALHashHex(field, hexStr string) (ncrypto.Hash, error) {
 
 // validateBlockBodyStateless is the shared stateless block-body gate used by
 // WAL load validation, pending-quorum missing-block fetch delivery (Round-11
-// P0 #2), and proposal entry gating (Round-11 P0 #1). Any failure is strictly
-// a stateless commitment/signature defect (peer fault on the network, or
-// ErrSignStateCorrupt on WAL load) — never a local execution divergence.
+// P0 #2), proposal entry gating, and MsgBlock sync gating (Round-11/13 P0 #2).
+// Cheap count, byte-bound, schedule, and SHA-256 commitment checks (TxCount,
+// TxRoot, EvidenceHash, ExamRoot) run BEFORE expensive ML-DSA-65 signature
+// verifications (ProposerSig, VerifyTx, VerifyEquivocationEvidence).
+// Any failure is strictly a stateless commitment/signature defect (peer fault
+// on the network, or ErrSignStateCorrupt on WAL load) — never a local execution
+// divergence.
 func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, requireNilQC bool) error {
 	if blk == nil {
 		return errors.New("nil block")
@@ -356,9 +360,8 @@ func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, 
 	if len(blk.ProposerPubKey) != ncrypto.PublicKeySize || ncrypto.AddressFromPublicKey(blk.ProposerPubKey) != blk.Header.Proposer {
 		return errors.New("proposer public key/address mismatch")
 	}
-	if err := ncrypto.Verify(blk.ProposerPubKey, ledger.ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
-		return fmt.Errorf("invalid proposer signature over Header.Encode: %v", err)
-	}
+	// Cheap count, nil-element, byte-size, and commitment-root checks FIRST
+	// (before ML-DSA-65 signature verification across up to MaxBlockTxs=2048).
 	if len(blk.Txs) > ledger.MaxBlockTxs {
 		return fmt.Errorf("tx count %d exceeds MaxBlockTxs %d", len(blk.Txs), ledger.MaxBlockTxs)
 	}
@@ -369,9 +372,6 @@ func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, 
 	for i, tx := range blk.Txs {
 		if tx == nil {
 			return fmt.Errorf("nil tx at index %d", i)
-		}
-		if err := ledger.VerifyTx(tx); err != nil {
-			return fmt.Errorf("tx[%d] failed stateless VerifyTx: %v", i, err)
 		}
 		txBytes += ledger.EstimateTxBytes(tx)
 		if txBytes > ledger.MaxBlockTxBytes {
@@ -388,9 +388,6 @@ func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, 
 	for i, ev := range blk.Evidence {
 		if ev == nil {
 			return fmt.Errorf("nil evidence at index %d", i)
-		}
-		if err := ledger.VerifyEquivocationEvidence(ev); err != nil {
-			return fmt.Errorf("evidence[%d] failed stateless VerifyEquivocationEvidence: %v", i, err)
 		}
 		evBytes += ledger.EstimateEvidenceBytes(ev)
 		if evBytes > ledger.MaxBlockEvidenceBytes {
@@ -412,6 +409,20 @@ func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, 
 	if sched != nil {
 		if err := validateBlockSchedule(blk, sched); err != nil {
 			return err
+		}
+	}
+	// Expensive ML-DSA-65 signature verifications ONLY after all cheap commitment checks pass.
+	if err := ncrypto.Verify(blk.ProposerPubKey, ledger.ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
+		return fmt.Errorf("invalid proposer signature over Header.Encode: %v", err)
+	}
+	for i, tx := range blk.Txs {
+		if err := ledger.VerifyTx(tx); err != nil {
+			return fmt.Errorf("tx[%d] failed stateless VerifyTx: %v", i, err)
+		}
+	}
+	for i, ev := range blk.Evidence {
+		if err := ledger.VerifyEquivocationEvidence(ev); err != nil {
+			return fmt.Errorf("evidence[%d] failed stateless VerifyEquivocationEvidence: %v", i, err)
 		}
 	}
 	return nil

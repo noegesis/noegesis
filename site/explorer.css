@@ -890,3 +890,21 @@ dd {
 body:has(#detail[open]) {
   overflow: hidden;
 }
+
+.model-actions { flex-wrap: wrap; gap: 10px 16px; }
+.explorer .model-download { color: var(--accent); font-weight: 600; }
+.no-copy { color: var(--ink-muted); font-size: .83rem; }
+@media (max-width: 1280px) {
+  .explorer .nav-links { display: none; }
+  .explorer .mobile-menu-btn { display: grid; place-items: center; }
+}
+
+#archive-note {
+  margin: -6px 0 18px;
+  padding-left: 12px;
+  border-left: 2px solid var(--amber);
+  color: var(--ink-muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+#join-box .action { display: inline-block; margin-top: 14px; }
