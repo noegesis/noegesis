@@ -28,7 +28,7 @@ const (
 	DomainTensorContent = "noegesis/v1/tensor-content"
 
 	ErrChunkNotFound    = ncrypto.SentinelError("storage: content-addressed tensor missing")
-	ErrDataWithholding  = ncrypto.SentinelError("storage: data availability audit failed (miner withheld chunk)")
+	ErrDataWithholding  = ncrypto.SentinelError("storage: data availability audit failed (local CAS self-check mismatch in v0.9; Phase C network DAS withholding)")
 	ErrCorruptedChunk   = ncrypto.SentinelError("storage: tensor leaf hash mismatch")
 	ErrManifestMismatch = ncrypto.SentinelError("storage: reconstructed brain hashes disagree with manifest")
 )
@@ -346,6 +346,9 @@ func (s *CASStore) PutBrain(brain *evalvm.Brain) (*BrainManifest, PutStats, erro
 	defer s.mu.Unlock()
 
 	n := len(brain.Weights.Tensors)
+	if n == 0 {
+		return nil, PutStats{}, fmt.Errorf("%w: brain must contain at least 1 weight tensor", evalvm.ErrEmptyTensor)
+	}
 	tensorLeaves := make([]ncrypto.Hash, n)
 	tensorChunkRoots := make([]ncrypto.Hash, n)
 	tensorMeta := make([]evalvm.TensorLeafFields, n)
