@@ -77,8 +77,26 @@ All compatibility statements below were **empirically tested** between tag
    - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
    - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
 
+7. **SDK `testnet`/`mainnet` license gate (breaking CLI change)**:
+   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
+   `sdk/python/rsi_agent.py` now **refuse** submissions (including `--resume`
+   reveals) on `testnet`/`mainnet` unless a permitted `docs/CONTENT-LICENSE.md §2.1`
+   SPDX license is supplied via a `weight_root`-bound `<brain>.noe.meta.json`
+   sidecar, `--license <spdx>`, or `--i-have-redistribution-rights <spdx>`.
+   Local `devnet` emits a warning only.
+
 ### Added
 
+- **SDK client-side pre-submit & `--resume` content license gate**
+  (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
+  `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
+  `sdk/python/rsi_agent.py` enforce `docs/CONTENT-LICENSE.md §2.1` before both
+  commit and `--resume` reveal: `<brain>.noe.meta.json` sidecars are
+  cryptographically bound to the decoded `.noe` binary's `weight_root` (foreign
+  or unbound sidecars are refused); `--license` cannot silently override a
+  conflicting sidecar (explicit `--i-have-redistribution-rights <spdx>`
+  attestation is required); `unknown`, unlisted, or non-exact-`devnet`
+  submissions fail closed on `testnet`/`mainnet` and warn only on `devnet`.
 - **Sync `docs/status/consensus-evidence.md` factual implementation notes & repro commands to Wire `v10`**
   (`consensus-evidence.md` review / Round-12 P2 #11):
   Updated `docs/status/consensus-evidence.md` to current `Wire v10` (`v8 → v9 → v10`
