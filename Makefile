@@ -21,7 +21,7 @@ help:
 	@echo "  make e2e          Closed-loop simulator + README Quick Start E2E via scripts/ci/e2e_quickstart.sh (~1 min; requires Go 1.27.0+, python3, curl; override ports via E2E_PORT=18090)."
 	@echo "  make docker-e2e   Docker scratch image + 3-node PEX & Wire v9 BFT Compose clusters via scripts/ci/docker_e2e.sh (~1-2 min; requires Docker, python3)."
 	@echo "  make ci-full      Full parity with .github/workflows/ci.yml (linux/amd64): ci + e2e + docker-e2e (~3-4 min)."
-	@echo "  make stress-race  Run go test -race -count=5 ./p2p ./sim ./ledger (~4-5 min; requires Go 1.27.0+)."
+	@echo "  make stress-race  Run go test -race -count=5 -timeout 25m ./p2p ./sim ./ledger (~10-11 min local; requires Go 1.27.0+)."
 	@echo ""
 	@echo "Individual sub-targets & options:"
 	@echo "  zero-deps | fmt-check | vet | gates | test-race | cross-lang | cross-build"
@@ -107,4 +107,4 @@ docker-e2e:
 	./scripts/ci/docker_e2e.sh
 
 stress-race:
-	go test $(GOTESTFLAGS) -race -count=5 ./p2p ./sim ./ledger
+	go test $(GOTESTFLAGS) -race -count=5 -timeout 25m ./p2p ./sim ./ledger

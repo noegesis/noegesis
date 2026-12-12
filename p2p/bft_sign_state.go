@@ -164,12 +164,12 @@ func (l *FatalLatch) SetOnFirstFatal(fn func()) {
 	}
 }
 
-// Latch records err as the single canonical fatal stop error (first-error-wins),
-// wraps it with ErrFatalConsensusStop, invokes any registered first-fatal
-// callback outside the lock, and returns the latched error.
-func (l *FatalLatch) Latch(err error) error {
+// latchNoCallback records err as the single canonical fatal stop error
+// (first-error-wins) and returns the latched error plus any one-shot first-fatal
+// callback to invoke OUTSIDE all locks.
+func (l *FatalLatch) latchNoCallback(err error) (error, func()) {
 	if l == nil || err == nil {
-		return nil
+		return nil, nil
 	}
 	wrapped := wrapFatalStop(err)
 	var cb func()
@@ -182,6 +182,14 @@ func (l *FatalLatch) Latch(err error) error {
 		wrapped = l.err
 	}
 	l.mu.Unlock()
+	return wrapped, cb
+}
+
+// Latch records err as the single canonical fatal stop error (first-error-wins),
+// wraps it with ErrFatalConsensusStop, invokes any registered first-fatal
+// callback outside the lock, and returns the latched error.
+func (l *FatalLatch) Latch(err error) error {
+	wrapped, cb := l.latchNoCallback(err)
 	if cb != nil {
 		cb()
 	}
@@ -224,19 +232,23 @@ func (s *SignStateStore) latchLocked() *FatalLatch {
 
 // AttachFatalLatch binds this SignStateStore to a shared authoritative FatalLatch
 // (owned by PeerNode / DevnetNode) so all layers observe the exact same first
-// fatal error without independent latches drifting (Round-14 P0 #1).
+// fatal error without independent latches drifting (Round-14 P0 #1 / Round-15 P0 #3).
 func (s *SignStateStore) AttachFatalLatch(shared *FatalLatch) {
 	if s == nil || shared == nil {
 		return
 	}
+	var cb func()
 	s.mu.Lock()
 	if s.fatalLatch != nil && s.fatalLatch != shared {
 		if prev := s.fatalLatch.Err(); prev != nil {
-			shared.Latch(prev)
+			_, cb = shared.latchNoCallback(prev)
 		}
 	}
 	s.fatalLatch = shared
 	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 // FatalError returns the latched fatal WAL persistence/corruption error, if any.
@@ -252,15 +264,19 @@ func (s *SignStateStore) FatalError() error {
 
 // LockOutFatal permanently locks this SignStateStore after a fatal consensus or
 // WAL error so no subsequent signing or persistence call can succeed.
-// All locked-out errors unify under ErrFatalConsensusStop (Round-13/14 P0 #1).
+// All locked-out errors unify under ErrFatalConsensusStop (Round-13/14/15 P0 #1/#3).
+// Latching happens under s.mu (with callbacks invoked after unlock) so a
+// concurrent AttachFatalLatch can never swap latches across an unlocked gap.
 func (s *SignStateStore) LockOutFatal(err error) {
 	if s == nil || err == nil {
 		return
 	}
 	s.mu.Lock()
-	l := s.latchLocked()
+	_, cb := s.latchLocked().latchNoCallback(err)
 	s.mu.Unlock()
-	l.Latch(err)
+	if cb != nil {
+		cb()
+	}
 }
 
 func (s *SignStateStore) latchCorruptLocked(err error) error {

@@ -3,6 +3,7 @@ package p2p
 import (
 	"fmt"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,9 +20,11 @@ import (
 // placed right after pendingFetchLastKey, so it is picked again forever and
 // the connected honest server holding the block is never asked.
 func TestAuditR14B1_ReconnectingSybilStarvesHonestServer(t *testing.T) {
+	t.Parallel()
 	for _, reconnect := range []bool{false, true} {
 		reconnect := reconnect
 		t.Run(fmt.Sprintf("reconnect=%v", reconnect), func(t *testing.T) {
+			t.Parallel()
 			e := newR11IEnv(t, "r14b1-starve", true)
 			var asked atomic.Int64
 			seq := &r13b1Log{}
@@ -100,6 +103,7 @@ func TestAuditR14B1_ReconnectingSybilStarvesHonestServer(t *testing.T) {
 // is re-sent every 200ms forever. Two validators signing a (non-equivocating)
 // precommit at every round 1..4096 for the last height suffice.
 func TestAuditR14B1_LastCommitRegossipAmplification(t *testing.T) {
+	t.Parallel()
 	e := newR11IEnv(t, "r14b1-amp", true)
 	h := r13b1Node(t, e, "r14b1-amp-honest")
 	h.processProposalMsg(nil, e.pm)
@@ -112,18 +116,41 @@ func TestAuditR14B1_LastCommitRegossipAmplification(t *testing.T) {
 		return e.victim.Chain.Height() == 1
 	}, "victim commits h=1")
 	const rounds = 4096
-	injected := 0
-	for _, kp := range e.kps[2:] {
-		for r := uint32(1); r <= rounds; r++ {
-			bh := ncrypto.DomainHash("r14b1/amp", []byte{byte(r), byte(r >> 8), kp.Address[0]})
-			cv, err := ledger.SignBFTVote(kp, e.gen, 1, r, ledger.VoteTypeCommit, bh)
-			if err != nil {
-				t.Fatal(err)
-			}
-			e.victim.processBFTVote(nil, MsgPrecommit, BFTVoteMsg{Height: 1, Round: r, VoteType: ledger.VoteTypeCommit, BlockHash: bh, Vote: cv})
-			injected++
-		}
+	kps := e.kps[2:]
+	totalVotes := len(kps) * rounds
+	preSigned := make([]BFTVoteMsg, totalVotes)
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
 	}
+	var signErr atomic.Pointer[error]
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for idx := w; idx < totalVotes; idx += workers {
+				ki := idx / rounds
+				r := uint32(idx%rounds + 1)
+				kp := kps[ki]
+				bh := ncrypto.DomainHash("r14b1/amp", []byte{byte(r), byte(r >> 8), kp.Address[0]})
+				cv, err := ledger.SignBFTVote(kp, e.gen, 1, r, ledger.VoteTypeCommit, bh)
+				if err != nil {
+					signErr.CompareAndSwap(nil, &err)
+					return
+				}
+				preSigned[idx] = BFTVoteMsg{Height: 1, Round: r, VoteType: ledger.VoteTypeCommit, BlockHash: bh, Vote: cv}
+			}
+		}(w)
+	}
+	wg.Wait()
+	if errPtr := signErr.Load(); errPtr != nil {
+		t.Fatal(*errPtr)
+	}
+	for _, vm := range preSigned {
+		e.victim.processBFTVote(nil, MsgPrecommit, vm)
+	}
+	injected := len(preSigned)
 	archived := len(e.victim.LastCommitPrecommits(1))
 	t.Logf("injected %d late precommits; archived LastCommit precommits = %d", injected, archived)
 
