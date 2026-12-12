@@ -2218,6 +2218,71 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 
+			// Round-14 P0 #2: Stage-based classification on the MsgBlock sync path
+			// (no sentinel guessing via errors.Is):
+			//   Stage 1: Verify Height/PrevHash chain link and +2/3 QuorumCertificate
+			//            (failure => peer fault, +50 penalty, discard).
+			//   Stage 2: Run shared stateless block-body gate validateBlockBodyStateless
+			//            (failure => peer fault, +50 penalty, discard).
+			//   Stage 3: Execute PrepareBlock + OnPersistBlockLocked + CommitPreparedBlock
+			//            + OnBlockCommittedLocked under chainMu. Once Stages 1 & 2 pass
+			//            with a verified +2/3 QC, ANY execution error (regardless of
+			//            wrapped sentinel) is local consensus divergence => LockOutFatal
+			//            with ZERO peer penalty, matching commitWithQC identically.
+			p.chainMu.RLock()
+			curHPre := p.Chain.Height()
+			tipHashPre := p.Chain.TipHash()
+			hasValsPre := p.Chain.HasValidators()
+			var vsPre *ledger.ValidatorSet
+			var genHashPre ncrypto.Hash
+			if hasValsPre {
+				vsPre = p.Chain.Validators()
+				genHashPre = p.Chain.GenesisHash()
+			}
+			schedSync := p.Chain.Schedule()
+			p.chainMu.RUnlock()
+			if blk.Header.Height > curHPre+1 {
+				// We are missing intermediate blocks -> request catch-up from peer
+				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: curHPre + 1})
+				continue
+			}
+			if blk.Header.Height <= curHPre {
+				continue
+			}
+			// Stage 1 (pre-lock): chain link + QuorumCertificate verification.
+			if blk.Header.PrevHash != tipHashPre {
+				p.chainMu.Lock()
+				p.rejected++
+				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+			qcVerifiedPre := false
+			if hasValsPre {
+				if vsPre == nil || blk.QC == nil || ledger.VerifyQuorumCertificate(vsPre, genHashPre, blk.Header, blk.QC) != nil {
+					p.chainMu.Lock()
+					p.rejected++
+					p.chainMu.Unlock()
+					if p.penalizePeer(pc, 50) {
+						return
+					}
+					continue
+				}
+				qcVerifiedPre = true
+			}
+			// Stage 2 (pre-lock): shared stateless block-body gate.
+			if err := validateBlockBodyStateless(blk, &schedSync, false); err != nil {
+				p.chainMu.Lock()
+				p.rejected++
+				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+
 			p.chainMu.Lock()
 			if p.IsBFTHalted() || p.FatalError() != nil {
 				p.chainMu.Unlock()
@@ -2234,10 +2299,43 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.chainMu.Unlock()
 				continue
 			}
-			// Round-13 P0 #1 (CometBFT ordering under single chainMu lock):
+			// Re-check Stage 1 link/QC under write lock in case tip advanced concurrently.
+			if blk.Header.PrevHash != p.Chain.TipHash() {
+				p.rejected++
+				p.chainMu.Unlock()
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+			qcVerified := false
+			if p.Chain.HasValidators() {
+				if qcVerifiedPre && curH == curHPre && p.Chain.TipHash() == tipHashPre {
+					qcVerified = true
+				} else {
+					vsCur := p.Chain.Validators()
+					if vsCur == nil || blk.QC == nil || ledger.VerifyQuorumCertificate(vsCur, p.Chain.GenesisHash(), blk.Header, blk.QC) != nil {
+						p.rejected++
+						p.chainMu.Unlock()
+						if p.penalizePeer(pc, 50) {
+							return
+						}
+						continue
+					}
+					qcVerified = true
+				}
+			}
+			// Stage 3 (CometBFT ordering under single chainMu lock):
 			// dry-run validate -> persist to disk -> advance in-memory tip -> post-commit.
 			prepared, applyErr := p.Chain.PrepareBlock(blk)
 			if applyErr != nil {
+				if qcVerified {
+					fatalErr := fmt.Errorf("%w: sync height=%d hash=%s: %v", ErrFatalConsensusCommit, blk.Header.Height, bHash.Short(), applyErr)
+					wrapped := p.LatchFatalStop(fatalErr)
+					p.chainMu.Unlock()
+					p.triggerFatalConsensusStop(wrapped)
+					return
+				}
 				p.rejected++
 				p.chainMu.Unlock()
 				if p.penalizePeer(pc, 50) {

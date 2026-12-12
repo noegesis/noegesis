@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>模型下载 · Noegesis</title>
+    <link rel="icon" type="image/svg+xml" href="icon.svg" />
+    <link rel="stylesheet" href="download.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <a class="brand" href="/"><img src="icon.svg" width="32" height="32" alt="" />Noegesis</a>
+        <nav>
+          <a href="/#playground" id="try" data-en="Try AI">体验 AI</a
+          ><a class="exp" href="explorer.html#lineage" data-en="Explorer ↗">区块浏览器 ↗</a
+          ><a href="#model" aria-current="page" data-en="Downloads">下载模型</a
+          ><a href="#distribution" data-en="Distribution">分发方式</a>
+        </nav>
+        <div class="flex">
+          <a class="badge" id="language" lang="en" href="?lang=en">EN</a
+          ><button id="theme" aria-label="切换主题 / Toggle theme">◐</button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section class="hero" id="model">
+        <div class="wrap stage">
+          <div class="copy">
+            <div id="versions" class="tabs" role="group" aria-label="选择代次 / Select generation"></div>
+            <h1 id="title">模型下载</h1>
+            <noscript>请启用 JavaScript 验证下载文件。 Enable JavaScript to verify model files.</noscript>
+            <p id="missing" hidden data-en="No published copy for this request. Choose a version above.">
+              该请求没有对应的公开副本，请选择上方版本。
+            </p>
+            <div id="info" hidden>
+              <p class="tag"><i data-i="trophy"></i><strong id="epoch"></strong><span id="score"></span></p>
+              <p class="desc"><span id="about"></span> <a id="trial" data-en="Try this model ↗">在线试用 ↗</a></p>
+              <p class="spec" id="spec"></p>
+              <div class="actions">
+                <button class="btn primary" id="download" disabled>
+                  <i data-i="down"></i><span data-en="Download">下载模型</span></button
+                ><button class="btn" id="check">
+                  <i data-i="shield"></i><span data-en="Check local file">验证本地文件</span></button
+                ><input type="file" id="file" hidden />
+              </div>
+              <div class="status" role="status" id="state"></div>
+              <div class="status" role="status" id="result" hidden></div>
+              <div class="direct">
+                <span data-en="Other source">备用来源</span
+                ><a id="mirror" target="_blank" rel="noopener" data-en="GitHub copy ↗">GitHub 副本 ↗</a
+                ><a href="#proof" id="showProof" data-en="View fingerprints ↓">查看校验依据 ↓</a>
+              </div>
+            </div>
+          </div>
+          <div class="art" aria-hidden="true">
+            <canvas></canvas><span class="label l1"><i data-i="globe"></i><span data-en="Website">官网</span></span
+            ><span class="label l2"><i data-i="box"></i>GitHub</span
+            ><span class="label l3"><i data-i="pc"></i><span data-en="Your device">你的设备</span></span
+            ><span class="caption" data-en="Illustration · One model, multiple sources"
+              >分发示意 · 同一模型，多个来源</span
+            >
+          </div>
+        </div>
+      </section>
+      <section class="wrap dist" id="distribution">
+        <div class="sectionTitle">
+          <h2 data-en="Where do models come from?">模型从哪里来？</h2>
+          <span class="badge" data-en="Testnet archive · Block 295">测试网存档 · 第 295 块</span>
+        </div>
+        <div class="steps">
+          <div class="step">
+            <div class="icon"><i data-i="trophy"></i></div>
+            <h3 data-en="The chain records the winner">区块链记录冠军</h3>
+            <p
+              data-en="Each round compares models on the same test. Explore the scores and fingerprints for each generation."
+            >
+              新模型和上一代做同一份考卷。打开进化记录，就能查到每代的成绩和模型指纹。
+            </p>
+            <a href="explorer.html#lineage" id="explore" data-en="See model history ↗">查看进化记录 ↗</a>
+          </div>
+          <div class="step">
+            <div class="icon"><i data-i="nodes"></i></div>
+            <h3 data-en="Choose a source">从任一副本下载</h3>
+            <p
+              data-en="Full nodes receive small models in blocks. You can also get these archived files from this site or GitHub."
+            >
+              小模型随区块同步到全节点。这里展示的历史版本也有官网和 GitHub 副本，任选一个就够了。
+            </p>
+            <a href="#node" id="nodeGuide" data-en="Use your own node →">如何从自己的节点获取 →</a>
+          </div>
+          <div class="step">
+            <div class="icon"><i data-i="shield"></i></div>
+            <h3 data-en="Check on your device">在你的设备上核对</h3>
+            <p data-en="Your browser compares the file with this published version. Your file stays on your device.">
+              选中下载的文件，浏览器会把它与所选版本比对。文件始终留在你的设备上。
+            </p>
+            <button id="verifyAgain" hidden data-en="Check a file →">选择文件验证 →</button>
+          </div>
+        </div>
+      </section>
+      <section class="wrap faq">
+        <details id="proof" hidden>
+          <summary data-en="What does the check verify?">这个文件和公开记录一致吗？</summary>
+          <div class="bodycopy">
+            <p
+              data-en="This archive uses the testnet feed at block 295, not a live tip. The file digest, program and weights are checked locally. This does not verify consensus signatures."
+            >
+              本页使用测试网第 295
+              块的历史快照。浏览器核对文件摘要、模型程序和权重，不独立验证区块签名，也不判断它是否仍是最新冠军。
+            </p>
+            <p
+              data-en="The same tensors were re-encoded as .noe v2. The old snapshot and v2 use different weight fingerprint algorithms."
+            >
+              公开文件已重新封装为 .noe v2。同一组权重在旧快照和新版文件中使用不同的指纹算法。
+            </p>
+            <dl id="hashes"></dl>
+            <a href="https://github.com/noegesis/noegesis/commit/b5d8799" data-en="See format migration ↗"
+              >查看格式迁移 ↗</a
+            >
+          </div>
+        </details>
+        <details id="node">
+          <summary data-en="Can I download from my own node?">怎样从自己的节点下载？</summary>
+          <div class="bodycopy">
+            <p
+              data-en="On your synced node, confirm the network and generation in /api/status and /api/brain/lineage. Replace N with the confirmed generation and check the proof before downloading."
+            >
+              先在已同步的本机节点上用 /api/status 和 /api/brain/lineage 核对网络及代次。把 N
+              换成查到的代次，先核对来源证明，再下载。
+            </p>
+            <code>http://127.0.0.1:8090/api/brain/provenance?gen=N</code><br /><code
+              >http://127.0.0.1:8090/api/brain/download?gen=N</code
+            >
+            <p
+              data-en="An unknown generation may return the latest model. Check the fingerprints. This page verifies only the published archive files."
+            >
+              不存在的代次可能返回最新模型，下载后仍需核对指纹。本页只能验证所列的公开文件。
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary data-en="How will very large models be distributed?">上万亿参数的大模型怎么分发？</summary>
+          <div
+            class="bodycopy"
+            data-en="Planned only. The chain would identify the winning model. Publishers and independent mirrors would host shards. A downloader could verify and resume each part, switching sources if necessary. If no source has a required part, the download cannot finish."
+          >
+            规划中。链上记录冠军和模型指纹，由提交者和社区镜像自行提供文件。下载器按片验证、断点续传，来源中断就换一个补齐。若所有来源都缺同一片，下载就无法完成。官网尚未提供这项服务。
+          </div>
+        </details>
+      </section>
+    </main>
+    <footer class="wrap">
+      Noegesis　·　noegesis-testnet-1　·　<a href="https://github.com/noegesis/noegesis/blob/main/LICENSE">MIT ↗</a>
+    </footer>
+    <script src="vm.js"></script>
+    <script src="models.js"></script>
+    <script src="download.js"></script>
+    <script src="distribution.js"></script>
+  </body>
+</html>
