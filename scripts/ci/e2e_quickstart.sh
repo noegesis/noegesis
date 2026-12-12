@@ -144,10 +144,14 @@ test -f "${TMP_DIR}/qs-devnet/node-identity.json"
 "${TMP_DIR}/noegesis-wallet" address -wallet "${TMP_DIR}/qs-devnet/node-identity.json"
 "${TMP_DIR}/noegesis-wallet" balance -node "http://127.0.0.1:${E2E_PORT}" -wallet "${TMP_DIR}/qs-devnet/node-identity.json"
 
-echo "[e2e] Verifying fair-launch genesis -> verify-genesis -> testnet genesis_anchor on 127.0.0.1:${E2E_TESTNET_PORT}..."
+echo "[e2e] Verifying fair-launch genesis (with required committee) -> verify-genesis -> testnet genesis_anchor on 127.0.0.1:${E2E_TESTNET_PORT}..."
+"${TMP_DIR}/noegesis-wallet" keygen -out "${TMP_DIR}/qs-val1.json"
+VAL1_PUB=$("${TMP_DIR}/noegesis-node" validator-pubkey -validator-key "${TMP_DIR}/qs-val1.json" -power-noe 100)
+printf '[\n%s\n]\n' "${VAL1_PUB}" > "${TMP_DIR}/qs-committee.json"
 "${TMP_DIR}/noegesis-node" genesis \
   -network testnet \
   -anchor "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | ci-test" \
+  -committee "${TMP_DIR}/qs-committee.json" \
   -out "${TMP_DIR}/qs-genesis.json"
 VERIFY_OUT="$("${TMP_DIR}/noegesis-node" verify-genesis -file "${TMP_DIR}/qs-genesis.json")"
 grep -q "file integrity only" <<<"${VERIFY_OUT}"

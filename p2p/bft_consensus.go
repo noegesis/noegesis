@@ -2521,7 +2521,7 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
-		return 0
+		return 50
 	}
 	blkHash := blk.Hash()
 
@@ -2565,7 +2565,7 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 			p.bftMu.Lock()
 			p.bft.rejectedProposals++
 			p.bftMu.Unlock()
-			return 0
+			return 50
 		}
 	} else {
 		if blk.Header.Round > uint32(pm.ValidRound) {
@@ -2635,25 +2635,28 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 	}
 	p.bftMu.Unlock()
 
-	// Round-11 P0 #2: If this proposal matches a pending +2/3 precommit quorum
-	// whose block body we are fetching, run the shared stateless block-body gate
-	// BEFORE storing into blocksByHash or committing. Any commitment/signature
-	// defect is a peer fault (reject, penalize, rotate peer) and MUST NOT fatal.
-	statelessBodyOK := false
-	if matchesPendingQuorum {
-		p.chainMu.RLock()
-		sched := p.Chain.Schedule()
-		p.chainMu.RUnlock()
-		if err := validateBlockBodyStateless(blk, &sched, true); err != nil {
-			p.bftMu.Lock()
-			p.bft.rejectedProposals++
-			p.bftMu.Unlock()
+	// Round-11/12 P0 #1: Shared stateless block-body entry gate for ALL
+	// proposals (fresh, POL, and pending-quorum fetch) BEFORE writing to
+	// proposalsByHR or blocksByHash. Because ProposalMsg.ProposerSig only signs
+	// Header.Hash(), a malicious relay can mutate ProposerSig, ProposerPubKey,
+	// Txs, Evidence, or ExamPayload while keeping the proposal signature valid.
+	// Any stateless body mismatch is strictly a sender fault: reject, do NOT
+	// occupy the (h,r) dedup slot, penalize sender (+50), rotate peer only if
+	// sender is the active in-flight pending-quorum target, and NEVER trigger
+	// local fatal stop so a subsequent honest copy for (h,r) processes normally.
+	p.chainMu.RLock()
+	sched := p.Chain.Schedule()
+	p.chainMu.RUnlock()
+	if err := validateBlockBodyStateless(blk, &sched, true); err != nil {
+		p.bftMu.Lock()
+		p.bft.rejectedProposals++
+		p.bftMu.Unlock()
+		if matchesPendingQuorum {
 			if p.markPendingFetchPeerBad(pc, blkHash) {
 				p.requestPendingQuorumBlockIfNeeded(false, true)
 			}
-			return 50
 		}
-		statelessBodyOK = true
+		return 50
 	}
 
 	// Independently verify candidate block deterministically (zero mutation, zero I/O, zero wall clock).
@@ -2714,8 +2717,8 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		}
 	}
 	matchesPending := p.bft.pendingQuorumQC != nil && p.bft.pendingQuorumHeight == pm.Height && p.bft.pendingQuorumHash == blkHash
-	if _, exists := p.bft.proposalsByHR[hr]; !exists || (matchesPending && statelessBodyOK) {
-		if valid || (matchesPending && statelessBodyOK) {
+	if _, exists := p.bft.proposalsByHR[hr]; !exists || matchesPending {
+		if valid || matchesPending {
 			p.bft.blocksByHash[blkHash] = blk
 		}
 		if !exists {

@@ -63,15 +63,18 @@ A credible zero-premine launch requires a public pre-commitment **before** the e
    ```text
    btc:<height>:<64-hex-blockhash> | <ISO8601-UTC-date> | <exact-agreed-headline>
    ```
-3. **Deterministic Genesis Generation**:
+3. **Deterministic Genesis Generation** (`-committee` is **mandatory** on `testnet` and `mainnet` — committeeless genesis is refused with `ErrCommitteeRequired` so no publicly-derivable proposer key can ever authorize blocks on public networks):
    ```bash
    ./noegesis-node genesis \
      -network testnet \
      -anchor "btc:950000:000000000000000000012345... | 2026-12-15T00:00:00Z | Noegesis Phase D Fair Launch" \
+     -committee ./bft-committee.json \
      -out genesis.json
 
    ./noegesis-node verify-genesis -file genesis.json
    ```
+
+   > **Migration from legacy committeeless `testnet`/`mainnet` data directories**: Any `-data-dir` previously initialized without a `genesis_committee` **cannot be migrated in place** (the committee-bound `GenesisHash` differs and legacy blocks lack BFT QCs). Operators MUST wipe or archive the old committeeless `-data-dir` before booting with a committee-bound `-genesis-file genesis.json`. Existing `genesis.json` files that already embed `genesis_committee` keep the exact same `GenesisHash` and remain compatible without regeneration.
 
 ### 2.2 What `verify-genesis` Does — and Does NOT — Verify
 
@@ -97,7 +100,7 @@ On `main` (`v0.9.1+`), every running node exposes both `genesis_hash` and `genes
 
 ### 3.1 Why Two Connected Plain `testnet` Nodes Stay at `height = 0`
 
-If you launch two plain `-network testnet` nodes with the same `genesis.json` and connect them via `-peers`, they will establish a P2P mesh (`peer_count = 1`), **but block height will remain `0` (`stage = 1.COMMIT`) by design**.
+If you launch two plain `-genesis-file genesis.json` (`testnet`) nodes with the same committee-bound `genesis.json` and connect them via `-peers`, they will establish a P2P mesh (`peer_count = 1`), **but block height will remain `0` (`stage = 1.COMMIT`) by design**. Committeeless `testnet` and `mainnet` genesis/startup are rejected (`ErrCommitteeRequired`) and cannot be used on any public network.
 
 On zero-premine `testnet` and `mainnet`:
 - **Plain full nodes (Neurons)** sync blocks, verify `SPEC-001/002` evaluations, and gossip transactions, **but never produce blocks**.

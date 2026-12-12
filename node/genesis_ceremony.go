@@ -17,6 +17,7 @@ const DomainFairLaunchGenesis = "noegesis/v0/fair-launch-genesis"
 var (
 	ErrEmptyGenesisAnchor  = errors.New("node: fair-launch genesis requires a non-empty public external anchor (e.g. Bitcoin block hash + headline)")
 	ErrGenesisRequires0    = errors.New("node: fair-launch genesis ceremony is only valid for zero-premine networks (testnet or mainnet)")
+	ErrCommitteeRequired   = errors.New("node: testnet and mainnet require a non-empty genesis_committee (single-proposer mode is restricted to devnet)")
 	ErrGenesisFileMismatch = errors.New("node: genesis.json verification failed (recomputed GenesisHash or roots disagree)")
 )
 
@@ -42,6 +43,11 @@ type GenesisFileSpec struct {
 	GenesisHash          string              `json:"genesis_hash"`
 }
 
+// deriveFairLaunchProposer deterministically derives the Wire v10 Block #0
+// anchor header proposer key from (networkID, externalAnchor). Because both
+// inputs are public, this key MUST NEVER be retained as a live block-signing
+// key on testnet/mainnet; it is used exclusively to reproduce Block #0's
+// bit-identical GenesisHash on committee-governed zero-premine chains.
 func deriveFairLaunchProposer(networkID, externalAnchor string) (*ncrypto.KeyPair, error) {
 	seed := ncrypto.DomainHashFields(
 		DomainFairLaunchGenesis,
@@ -51,16 +57,17 @@ func deriveFairLaunchProposer(networkID, externalAnchor string) (*ncrypto.KeyPai
 	return ncrypto.KeyPairFromSeed(seed)
 }
 
-// BuildFairLaunchGenesis constructs a deterministic, zero-premine GenesisFileSpec
-// anchored to externalAnchor without a genesis BFT committee.
+// BuildFairLaunchGenesis attempts to construct a zero-premine GenesisFileSpec
+// without a genesis BFT committee. On testnet and mainnet this is rejected with
+// ErrCommitteeRequired because single-proposer mode is restricted to devnet.
 func BuildFairLaunchGenesis(mode, externalAnchor string, genesisUnix int64) (*GenesisFileSpec, error) {
 	return BuildFairLaunchGenesisWithCommittee(mode, externalAnchor, genesisUnix, nil)
 }
 
 // BuildFairLaunchGenesisWithCommittee constructs a deterministic, zero-premine
-// GenesisFileSpec anchored to externalAnchor and cryptographically binding an
-// optional genesis BFT committee (pubkeys + voting powers) into GenesisHash
-// (SPEC-003 §3.8).
+// GenesisFileSpec anchored to externalAnchor and cryptographically binding a
+// required non-empty genesis BFT committee (pubkeys + voting powers) into
+// GenesisHash (SPEC-003 §3.8).
 func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUnix int64, committee []ValidatorPubEntry) (*GenesisFileSpec, error) {
 	externalAnchor = strings.TrimSpace(externalAnchor)
 	if externalAnchor == "" {
@@ -72,6 +79,9 @@ func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUni
 	}
 	if !netSpec.ZeroPremine {
 		return nil, ErrGenesisRequires0
+	}
+	if len(committee) == 0 {
+		return nil, fmt.Errorf("%w: network=%s", ErrCommitteeRequired, netSpec.Mode)
 	}
 
 	var canonicalEntries []ValidatorPubEntry
@@ -138,11 +148,15 @@ func VerifyGenesisFile(spec *GenesisFileSpec) error {
 	if !spec.ZeroPremine {
 		return ErrGenesisRequires0
 	}
+	if len(spec.GenesisCommittee) == 0 {
+		return fmt.Errorf("%w: genesis.json has empty genesis_committee", ErrCommitteeRequired)
+	}
 	recomputed, err := BuildFairLaunchGenesisWithCommittee(spec.Network, spec.ExternalAnchor, spec.GenesisUnix, spec.GenesisCommittee)
 	if err != nil {
 		return err
 	}
-	if spec.NetworkID != recomputed.NetworkID ||
+	if spec.Network != recomputed.Network ||
+		spec.NetworkID != recomputed.NetworkID ||
 		spec.GenesisHash != recomputed.GenesisHash ||
 		spec.PolicyHash != recomputed.PolicyHash ||
 		spec.GenesisCommitteeHash != recomputed.GenesisCommitteeHash ||
