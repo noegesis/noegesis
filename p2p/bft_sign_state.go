@@ -345,6 +345,13 @@ func decodeWALHashHex(field, hexStr string) (ncrypto.Hash, error) {
 // on the network, or ErrSignStateCorrupt on WAL load) — never a local execution
 // divergence.
 func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, requireNilQC bool) error {
+	return validateBlockBodyWithLimit(blk, sched, requireNilQC, MaxEncodedBlockBytes)
+}
+
+// Local WAL replay has no transport ceiling. All other checks still apply.
+const replayWithoutFrameLimit = -1
+
+func validateBlockBodyWithLimit(blk *ledger.Block, sched *ledger.EpochSchedule, requireNilQC bool, limit int) error {
 	if blk == nil {
 		return errors.New("nil block")
 	}
@@ -413,10 +420,12 @@ func validateBlockBodyStateless(blk *ledger.Block, sched *ledger.EpochSchedule, 
 	}
 	// Whole-block canonical re-encoding size bound BEFORE ML-DSA-65 verification
 	// (Round-15 P0 #2): rejects relay-padded uncommitted fields (ExamPayload.Name,
-	// Brain.Name, unused tx fields, etc.) as a recoverable peer fault so local
-	// forwarding and blocks.log reload can never overflow.
-	if _, err := CheckEncodedBlockSize(blk); err != nil {
-		return err
+	// Brain.Name, unused tx fields, etc.) as a recoverable peer fault so
+	// the block can be forwarded within the corresponding frame budget.
+	if limit != replayWithoutFrameLimit {
+		if _, err := checkBlockLimit(blk, limit); err != nil {
+			return err
+		}
 	}
 	// Expensive ML-DSA-65 signature verifications ONLY after all cheap commitment checks pass.
 	if err := ncrypto.Verify(blk.ProposerPubKey, ledger.ContextBlock, blk.Header.Encode(), blk.ProposerSig); err != nil {
@@ -467,7 +476,7 @@ func validateBlockSchedule(blk *ledger.Block, sched *ledger.EpochSchedule) error
 // validateWALBlockStateless runs full stateless block-body validation on a WAL
 // block payload (Round-8 P1 #6 & Round-9 P1 #4).
 func validateWALBlockStateless(field string, blk *ledger.Block) error {
-	if err := validateBlockBodyStateless(blk, nil, true); err != nil {
+	if err := validateBlockBodyWithLimit(blk, nil, true, replayWithoutFrameLimit); err != nil {
 		return fmt.Errorf("%w: %s %v", ErrSignStateCorrupt, field, err)
 	}
 	return nil

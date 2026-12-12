@@ -29,8 +29,8 @@ const (
 
 	// MaxPersistedBlockRecordBytes decouples blocks.log reload capacity from the
 	// P2P wire MaxFrameBytes limit (Round-15 P0 #2). Strictly larger than both
-	// p2p.MaxEncodedBlockBytes (15 MiB) and p2p.MaxFrameBytes (16 MiB) so no
-	// persisted record can ever brick node restart. AppendBlock intentionally
+	// the sync payload and p2p.MaxFrameBytes (16 MiB) to allow larger legacy
+	// records to reload. AppendBlock intentionally
 	// does NOT reject writes by size on its own.
 	MaxPersistedBlockRecordBytes = 32 * 1024 * 1024 // 32 MiB
 )

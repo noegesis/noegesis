@@ -492,6 +492,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	if err := chain.EnableDAS(cas, 4); err != nil {
 		return nil, err
 	}
+	chain.InstallPackingPolicy(p2p.WirePackingPolicy{})
 	node.Chain = chain
 	node.store = cas
 	node.fatalLatch = p2p.NewFatalLatch()
@@ -1040,7 +1041,7 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 			n.mu.Unlock()
 			return produced, err
 		}
-		if _, serr := p2p.CheckEncodedBlockSize(blk); serr != nil {
+		if serr := p2p.CheckProducedBlockSize(blk, n.Chain.ValidatorCount()); serr != nil {
 			n.mu.Unlock()
 			return produced, serr
 		}

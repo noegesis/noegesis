@@ -15,12 +15,8 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
-// TestR15_P0_2_MaxHonestBlockFitsBelowEncodedGate empirically measures the
-// canonical local EncodeBlock(blk) size of a worst-case honest block (packed to
-// MaxBlockTxBytes = 8 MiB of valid signed txs, MaxBlockEvidenceCount = 16 valid
-// signed equivocation evidences, a full 256 KiB ExamPayload, and a 256-validator
-// QC) and proves it fits comfortably below MaxEncodedBlockBytes (15 MiB) and
-// MaxFrameBytes (16 MiB), guaranteeing zero false rejections of honest blocks.
+// A size fixture with full token, evidence and transaction budgets. Repeated
+// signatures model encoding lengths only. This is not a validity vector.
 func TestR15_P0_2_MaxHonestBlockFitsBelowEncodedGate(t *testing.T) {
 	if MaxEncodedBlockBytes+1 > MaxFrameBytes {
 		t.Fatalf("MaxEncodedBlockBytes (%d) + 1 exceeds MaxFrameBytes (%d)", MaxEncodedBlockBytes, MaxFrameBytes)
@@ -35,7 +31,18 @@ func TestR15_P0_2_MaxHonestBlockFitsBelowEncodedGate(t *testing.T) {
 	// Note: 1 signed transfer is ~5.4 KiB (1952 B pubkey + 3309 B sig + fields),
 	// so filling MaxBlockTxBytes (8 MiB) takes ~1550 transfers (<= MaxBlockTxs=2048).
 	var txs []*ledger.Tx
-	var txEst uint64
+	brain := testfixtures.NewBigramBrain()
+	brain.Program.StateRegs = make([]uint16, 1<<20)
+	rev, err := protocol.SignReveal(senderKP, protocol.DefaultEdgePolicy().Tier.TierID, 1, brain, ncrypto.Hash{}, 0, 0, ncrypto.Hash{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reveal, err := ledger.NewRevealTx(senderKP, rev, ledger.DefaultMinMempoolFeeNoets, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txs = append(txs, reveal)
+	txEst := ledger.EstimateTxBytes(reveal)
 	sampleTx, err := ledger.NewTransferTx(senderKP, recvKP.Address, 1, ledger.DefaultMinMempoolFeeNoets, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -74,14 +81,14 @@ func TestR15_P0_2_MaxHonestBlockFitsBelowEncodedGate(t *testing.T) {
 		})
 	}
 
-	// Build a full ExamPayload (128 KiB full tokens + 16 KiB canary tokens = 36,864 uint32s).
+	// Build a full ExamPayload (256 KiB combined).
 	canaryToks := make([]uint32, 4096)
-	fullToks := make([]uint32, 32768)
+	fullToks := make([]uint32, ledger.MaxBlockExamBytes/4-len(canaryToks))
 	for i := range canaryToks {
-		canaryToks[i] = uint32(i % 256)
+		canaryToks[i] = ^uint32(0)
 	}
 	for i := range fullToks {
-		fullToks[i] = uint32(i % 256)
+		fullToks[i] = ^uint32(0)
 	}
 	exam := &ledger.BlockExamPayload{
 		Name:         "mainnet-max-honest-exam-epoch-1",
@@ -89,7 +96,7 @@ func TestR15_P0_2_MaxHonestBlockFitsBelowEncodedGate(t *testing.T) {
 		FullTokens:   fullToks,
 	}
 
-	// Build a 256-validator QC (the SPEC-003 MaxActiveValidators cap).
+	// Build a 256-validator QC (the planned v11 committee cap).
 	qcVotes := make([]ledger.CommitVote, 256)
 	sampleCV, err := ledger.SignBFTVote(propKP, genHash, 1, 0, ledger.VoteTypeCommit, hA)
 	if err != nil {
@@ -125,8 +132,11 @@ func TestR15_P0_2_MaxHonestBlockFitsBelowEncodedGate(t *testing.T) {
 		},
 	}
 
+	if err := CheckProducedBlockSize(blk, 256); err != nil {
+		t.Fatal(err)
+	}
 	encSize, err := CheckEncodedBlockSize(blk)
-	t.Logf("max-honest block: txs=%d (est=%d B), evidence=%d, examTokens=%d+%d, qcVotes=%d -> EncodeBlock=%d bytes (%.2f MiB) vs MaxEncodedBlockBytes=%d (%.2f MiB), headroom=%d B",
+	t.Logf("size fixture with reveal: txs=%d (est=%d B), evidence=%d, examTokens=%d+%d, qcVotes=%d -> EncodeBlock=%d bytes (%.2f MiB) vs MaxEncodedBlockBytes=%d (%.2f MiB), headroom=%d B",
 		len(txs), txEst, len(evs), len(canaryToks), len(fullToks), len(qcVotes),
 		encSize, float64(encSize)/(1024*1024),
 		MaxEncodedBlockBytes, float64(MaxEncodedBlockBytes)/(1024*1024),
@@ -166,7 +176,7 @@ func TestR15_P0_2_WholeBlockGateRejectsArbitraryUncommittedPaddingWithoutFieldLi
 		t.Fatalf("padded QC vote signature: validateBlockBodyStateless err = %v, want ErrBlockEncodedTooLarge", err)
 	}
 
-	// 3. Producer-side check: ProposeBFTBlockOverP2PForRound & ProduceAndBroadcast refuse oversized blocks.
+	// 3. Producer-side check: ProduceAndBroadcast refuses oversized blocks.
 	sched := ledger.DefaultTestnetSchedule()
 	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
 	devKP := p2pSecKey(t, "r15-p0-2-devprod")
@@ -187,7 +197,7 @@ func TestR15_P0_2_WholeBlockGateRejectsArbitraryUncommittedPaddingWithoutFieldLi
 		if err != nil {
 			return nil, err
 		}
-		ep.Name = strings.Repeat("x", MaxEncodedBlockBytes+1024)
+		ep.Name = strings.Repeat("x", ProposalBlockLimit(0))
 		return ep, nil
 	}
 	if _, err := pn.ProduceAndBroadcast(devKP, ts+18); !errors.Is(err, ErrBlockEncodedTooLarge) {
