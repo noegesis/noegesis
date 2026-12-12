@@ -147,7 +147,10 @@ type DevnetNode struct {
 
 	// Single authoritative fatal latch shared with PeerNode and SignStateStore
 	// (Round-14 P0 #1: first-error-wins across all layers, zero drift).
-	fatalLatch *p2p.FatalLatch
+	// fatalCh is a pure notification channel closed via fatalLatch.SetOnFirstFatal.
+	fatalLatch     *p2p.FatalLatch
+	fatalCh        chan struct{}
+	fatalCloseOnce sync.Once
 
 	// Evolutionary lineage of permanently open-sourced brains
 	Lineage []BrainGeneration
@@ -446,6 +449,12 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	node.Chain = chain
 	node.store = cas
 	node.fatalLatch = p2p.NewFatalLatch()
+	node.fatalCh = make(chan struct{})
+	node.fatalLatch.SetOnFirstFatal(func() {
+		node.fatalCloseOnce.Do(func() {
+			close(node.fatalCh)
+		})
+	})
 
 	// Load optional local BFT validator signing key BEFORE WAL replay
 	if cfg.ValidatorKeyFile != "" {
@@ -732,10 +741,10 @@ func (n *DevnetNode) FatalError() error {
 // FatalCh returns a channel closed immediately when an unrecoverable consensus
 // commit error halts the node (Round-8 P0 #1 / Round-14 P0 #1).
 func (n *DevnetNode) FatalCh() <-chan struct{} {
-	if n == nil || n.fatalLatch == nil {
+	if n == nil {
 		return nil
 	}
-	return n.fatalLatch.Ch()
+	return n.fatalCh
 }
 
 func (n *DevnetNode) recordFatalError(err error) {

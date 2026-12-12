@@ -125,39 +125,66 @@ func (osWALDirSyncer) SyncDir(dirPath string) error {
 // FatalLatch is the single authoritative first-error-wins fatal stop latch
 // shared across SignStateStore, PeerNode, and DevnetNode (Round-14 P0 #1).
 // All latched errors match errors.Is(err, ErrFatalConsensusStop).
+// Uses zero channels so p2p/bft_sign_state.go remains strictly compliant with
+// TestA4ConsensusInvariantsASTGate; callers requiring a signal channel register
+// a callback via SetOnFirstFatal.
 type FatalLatch struct {
-	mu   sync.Mutex
-	err  error
-	ch   chan struct{}
-	once sync.Once
+	mu           sync.Mutex
+	err          error
+	onFirstFatal func()
 }
 
 // NewFatalLatch initializes a fresh un-triggered FatalLatch.
 func NewFatalLatch() *FatalLatch {
-	return &FatalLatch{ch: make(chan struct{})}
+	return &FatalLatch{}
+}
+
+// SetOnFirstFatal registers a callback invoked once when the latch first
+// transitions to fatal. If the latch is already triggered, fn runs immediately.
+func (l *FatalLatch) SetOnFirstFatal(fn func()) {
+	if l == nil || fn == nil {
+		return
+	}
+	l.mu.Lock()
+	already := l.err != nil
+	if !already {
+		prev := l.onFirstFatal
+		if prev == nil {
+			l.onFirstFatal = fn
+		} else {
+			l.onFirstFatal = func() {
+				prev()
+				fn()
+			}
+		}
+	}
+	l.mu.Unlock()
+	if already {
+		fn()
+	}
 }
 
 // Latch records err as the single canonical fatal stop error (first-error-wins),
-// wraps it with ErrFatalConsensusStop, closes Ch(), and returns the latched error.
+// wraps it with ErrFatalConsensusStop, invokes any registered first-fatal
+// callback outside the lock, and returns the latched error.
 func (l *FatalLatch) Latch(err error) error {
 	if l == nil || err == nil {
 		return nil
 	}
 	wrapped := wrapFatalStop(err)
+	var cb func()
 	l.mu.Lock()
 	if l.err == nil {
 		l.err = wrapped
+		cb = l.onFirstFatal
+		l.onFirstFatal = nil
 	} else {
 		wrapped = l.err
 	}
-	if l.ch == nil {
-		l.ch = make(chan struct{})
-	}
-	ch := l.ch
 	l.mu.Unlock()
-	l.once.Do(func() {
-		close(ch)
-	})
+	if cb != nil {
+		cb()
+	}
 	return wrapped
 }
 
@@ -169,20 +196,6 @@ func (l *FatalLatch) Err() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.err
-}
-
-// Ch returns the channel closed immediately upon the first Latch call.
-func (l *FatalLatch) Ch() <-chan struct{} {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	if l.ch == nil {
-		l.ch = make(chan struct{})
-	}
-	ch := l.ch
-	l.mu.Unlock()
-	return ch
 }
 
 // SignStateStore persists the validator's last signed (Height, Round, Step, BlockHash),

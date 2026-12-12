@@ -152,6 +152,13 @@ func TestR14_P0_1_SingleAuthoritativeFatalLatch(t *testing.T) {
 	pn.bftMu.Unlock()
 
 	// Latch via SignStateStore first, then attempt different error on PeerNode.
+	fired := make(chan struct{}, 1)
+	pn.FatalLatch().SetOnFirstFatal(func() {
+		select {
+		case fired <- struct{}{}:
+		default:
+		}
+	})
 	ss.LockOutFatal(firstErr)
 	gotPeer := pn.LatchFatalStop(secondErr)
 
@@ -162,8 +169,8 @@ func TestR14_P0_1_SingleAuthoritativeFatalLatch(t *testing.T) {
 		t.Fatalf("PeerNode.FatalError (%v) != SignStateStore.FatalError (%v)", pn.FatalError(), ss.FatalError())
 	}
 	select {
-	case <-pn.FatalLatch().Ch():
+	case <-fired:
 	case <-time.After(time.Second):
-		t.Fatal("shared FatalLatch.Ch() not closed after LockOutFatal")
+		t.Fatal("shared FatalLatch OnFirstFatal callback not invoked after LockOutFatal")
 	}
 }
