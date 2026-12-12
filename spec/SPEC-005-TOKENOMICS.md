@@ -438,7 +438,7 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
         *calibrate*);
      3. **Minimum distinct qualifying validators**: `len(QualifyingSet) >= N_min`, where
         `N_min >= 4` (hard consensus floor guaranteeing BFT fault tolerance `f >= 1`);
-     4. **Per-validator concentration bound (`<= 1/3`) over ALL bonded NOE stake (B-3)**:
+     4. **Per-validator concentration bound (`<= 1/3`) over the bonded NOE stake of validators in `SelectedSet_next` (B-3)**:
         `TotalBondedNOEStake > 0` AND for **EVERY** `v in AllBondedNOE` (including
         under-signing or newly-staked validators NOT in `QualifyingSet`):
         ```text
@@ -508,19 +508,32 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
      - **Sybil Splitting Cannot Be Prevented On-Chain**: Just as noted in §5.4, on-chain
        consensus cannot distinguish four independent operators from a single well-capitalized
        entity splitting `S_handover` across `N_min >= 4` distinct validator keys (each
-       holding `<= 1/3` of `TotalBondedNOEStake`). The handover gates raise the **capital
-       cost** of takeover to at least `S_handover` (and prevent low-stake opportunistic
-       capture, under-signing whales, or stale-window decay halts), but do NOT cryptographically
-       prevent Sybil stake splitting.
-     - **Permanent Decay-Veto Cost (No Downtime Jailing in Wire `v11`)**: Because Wire `v11`
-       does not include automated downtime jailing/unbonding of persistently offline
-       validators, an adversary who bonds `> 1/3` of total NOE stake (e.g., `> 100,000 NOE`
-       alongside `200,000 NOE` of honest stake) OR bonds ~`100,000 NOE` across `>= 4`
-       permanently offline validator keys can **indefinitely pause bootstrap decay**
-       (failing Condition 4 or Condition 5). The chain remains live on existing bootstrap +
-       online NOE voting power, so **liveness is preserved, but "bootstrap weight is
-       guaranteed to reach zero" does NOT hold** without adding downtime jailing in a future
-       protocol upgrade.
+       holding `<= 1/3` of `TotalBondedNOEStake`). The threshold requires that much qualifying stake
+       in aggregate. It gives no lower bound on the cost of delaying handover.
+     - **Decay veto with a full committee**. A change in rank can displace online stake
+       from the projected top 256. This can reduce `Q_online` as well as change the
+       denominator in Condition 5. Wire v11 has no automatic downtime removal.
+       With dispersed stake, a persistent veto can therefore cost less than 100,000 NOE.
+       In shortened simulations with the mainnet thresholds and eight of the 256
+       online validators each also holding 12,500 bootstrap units, the observed costs
+       were about **65,688 NOE** at 781 NOE per online validator and **2,406 NOE**
+       at 400 NOE each. These examples depend on the stake distribution.
+     - **An honest committee can also stall**. If the projected decay would displace
+       bootstrap-only validators, their replacements count in the denominator of
+       Condition 5 but lack signing windows. While decay is paused, they may remain
+       outside the active set and cannot earn those windows. With unchanged stakes
+       this can persist indefinitely even while the current committee keeps signing
+       blocks. In a shortened simulation (20 blocks per epoch, `W = 10`, `K = 2`,
+       `D = 13`), 300 online stakers at 900 NOE each and 100 genesis validators at
+       1,000 bootstrap units each stalled after step 1 of 13. Tested committees of
+       4, 21, 64 and 80 sharing the same initial bootstrap budget completed decay.
+       Projected-out bootstrap validators can voluntarily unstake in stages
+       (`TxValidatorUnstake`, SPEC-003 §3.6 and §3.8) so replacements enter the
+       actual committee and build signing windows before the next step. Bootstrap
+       weight follows its burn rules and never becomes spendable NOE. Re-evaluate
+       all five conditions at each finalization. **A mainnet genesis committee of
+       at most 64 is recommended** as operating guidance. The consensus cap remains
+       256. This recommendation cannot guarantee completion.
      - **`S_handover` Defaults (*calibrate*)**:
        - **Mainnet (`100,000 NOE`)**: Set equal to `MaxBootstrapVotingPower` (`100,000 NOE`-equivalent)
          and sized relative to multi-month PoI issuance over `>= K_sunset = 26` epochs (~6 months),
