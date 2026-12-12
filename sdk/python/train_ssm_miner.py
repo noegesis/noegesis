@@ -278,12 +278,20 @@ def train_ssm_pure_python(
 
 
 def run_cli():
-    ap = argparse.ArgumentParser(description="Noegesis Open-Source Ratchet Recurrent SSM Miner")
+    ap = argparse.ArgumentParser(
+        description="Noegesis Open-Source Ratchet Recurrent SSM Miner",
+        epilog=(
+            "On-Chain Content License Policy: submitted weights are permanently replicated across the network. "
+            "See docs/CONTENT-LICENSE.md (unknown or unlisted licenses are blocked on testnet/mainnet and warn-only on devnet)."
+        ),
+    )
     ap.add_argument("--node", default="http://127.0.0.1:8090", help="Live Noegesis node URL")
     ap.add_argument("--wallet", default="", help="Local 0600 ML-DSA-65 wallet JSON file for client-side signing via noegesis-wallet (required on all networks; defaults to ~/.noegesis/wallet.json if present)")
     ap.add_argument("--wallet-bin", default="", help="Optional path to noegesis-wallet binary (auto-detected from PATH or `go run`)")
     ap.add_argument("--bootstrap", action="store_true", help="Use SPEC-003 0-NOE micro-PoW free slot (auto-enabled when balance < 101 NOE)")
     ap.add_argument("--train", default="", help="Comma-separated off-chain training corpus files (required unless --resume is set)")
+    ap.add_argument("--license", default="", help="SPDX license identifier for the submitted weights (e.g. MIT, Apache-2.0; required on testnet/mainnet unless --i-have-redistribution-rights is set). See docs/CONTENT-LICENSE.md")
+    ap.add_argument("--i-have-redistribution-rights", dest="attested_license", metavar="SPDX", default="", help="Explicitly attest legal redistribution rights under a non-unknown SPDX identifier (overrides missing/unknown license on testnet/mainnet; submitter bears sole responsibility)")
     ap.add_argument("--name", default="PythonSSM-RecurrentResidual-v2", help="New evolved brain name")
     ap.add_argument("--state-dim", type=int, default=32, help="Recurrent state vector dimension")
     ap.add_argument("--state-file", default=sdk.default_pending_state_path(), help="Path to persist pending reveal state (mode 0600)")
@@ -295,7 +303,7 @@ def run_cli():
     t0 = time.time()
     base_url = args.node.rstrip("/")
 
-    # 1. Preflight checks BEFORE training (wallet, Bech32m balance, --train files, window status)
+    # 1. Preflight checks BEFORE training (wallet, license policy, Bech32m balance, --train files, window status)
     status = sdk.http_json("GET", f"{base_url}/api/status")
     identity = sdk.resolve_miner_identity(base_url, status, "", args.wallet, args.wallet_bin, args.bootstrap)
     preflight = sdk.preflight_miner_checks(
@@ -303,6 +311,8 @@ def run_cli():
         status,
         identity,
         train_files=[p.strip() for p in args.train.split(",") if p.strip()],
+        license_id=args.license,
+        attested_license=args.attested_license,
         resume=args.resume,
     )
     print(
