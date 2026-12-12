@@ -1,5 +1,3 @@
-//go:build ignore
-
 // Generator & verifier for SPEC-003 / SPEC-006 Wire v11 normative golden vectors
 // and the canonical genesis.json golden file (uses Go standard library + in-repo
 // packages crypto, miner, protocol; zero third-party dependencies).
@@ -19,6 +17,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -144,6 +143,7 @@ const (
 	goldenGenesisTime     = int64(1770000000)
 	goldenVotingPower0    = uint64(10_000_000_000) // 100 NOE-equivalent bootstrap weight (MinValidatorStakeNoets)
 	goldenVotingPower1    = uint64(25_000_000_000) // 250 NOE-equivalent bootstrap weight
+	maxActiveValidators   = 256                    // SPEC-003 §3.8.2, all networks
 	minValidatorStake     = uint64(10_000_000_000)
 	maxBootstrapPower     = uint64(10_000_000_000_000)
 	maxSignedBlocksWindow = uint64(100_000)
@@ -160,9 +160,10 @@ const (
 )
 
 var (
-	networkIDRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$`)
-	lowerHex64Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	lowerHexOnlyRe = regexp.MustCompile(`^[0-9a-f]+$`)
+	errCommitteeTooLarge = errors.New("ErrCommitteeTooLarge")
+	networkIDRe          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$`)
+	lowerHex64Re         = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	lowerHexOnlyRe       = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
 func rejectForbiddenGenesisRunes(field, s string) error {
@@ -380,8 +381,13 @@ type builtGenesisInfo struct {
 }
 
 func buildCanonicalGenesisGolden() (*builtGenesisInfo, error) {
-	policy := protocol.InterimDevnetDesktopPolicy()
-	policyHash := computePolicyHashV3(policy, testnetSunsetDefaults)
+	return buildGenesisFixture(testnetSunsetDefaults, []uint64{goldenVotingPower0, goldenVotingPower1})
+}
+
+// buildGenesisFixture also builds signed negative test inputs. Only the
+// canonical two-validator fixture is exported by the generator.
+func buildGenesisFixture(sunset sunsetPolicyParams, powers []uint64) (*builtGenesisInfo, error) {
+	policyHash := computePolicyHashV3(protocol.InterimDevnetDesktopPolicy(), sunset)
 
 	baseline := miner.NewByteUniformBrain()
 	archHash := baseline.ArchHash()
@@ -395,38 +401,31 @@ func buildCanonicalGenesisGolden() (*builtGenesisInfo, error) {
 		gentxDigest []byte
 		sig         []byte
 	}
-	rawSpecs := []struct {
-		label string
-		power uint64
-	}{
-		{"noegesis/v11/spec-golden-validator-0", goldenVotingPower0},
-		{"noegesis/v11/spec-golden-validator-1", goldenVotingPower1},
-	}
-
-	vals := make([]valRec, 0, len(rawSpecs))
-	for _, rs := range rawSpecs {
-		seed := sha256.Sum256([]byte(rs.label))
+	vals := make([]valRec, 0, len(powers))
+	for i, power := range powers {
+		label := fmt.Sprintf("noegesis/v11/spec-golden-validator-%d", i)
+		seed := sha256.Sum256([]byte(label))
 		kp, err := ncrypto.KeyPairFromSeed(seed)
 		if err != nil {
-			return nil, fmt.Errorf("derive ML-DSA-65 key %s: %w", rs.label, err)
+			return nil, fmt.Errorf("derive ML-DSA-65 key %s: %w", label, err)
 		}
 		pk := kp.PublicKeyBytes()
 		if len(pk) != mldsa.MLDSA65PublicKeySize {
 			return nil, fmt.Errorf("unexpected pubkey len %d", len(pk))
 		}
-		dig := computeGentxDigest(goldenNetworkID, goldenExternalAnchor, goldenGenesisTime, policyHash, kp.Address[:], pk, rs.power)
+		dig := computeGentxDigest(goldenNetworkID, goldenExternalAnchor, goldenGenesisTime, policyHash, kp.Address[:], pk, power)
 		sig, err := kp.SignDeterministic(gentxContext, dig)
 		if err != nil {
-			return nil, fmt.Errorf("sign gentx %s: %w", rs.label, err)
+			return nil, fmt.Errorf("sign gentx %s: %w", label, err)
 		}
 		if err := ncrypto.Verify(pk, gentxContext, dig, sig); err != nil {
-			return nil, fmt.Errorf("self-verify gentx %s: %w", rs.label, err)
+			return nil, fmt.Errorf("self-verify gentx %s: %w", label, err)
 		}
 		vals = append(vals, valRec{
 			seed:        seed,
 			addrRaw:     kp.Address,
 			pubKey:      pk,
-			votingPower: rs.power,
+			votingPower: power,
 			gentxDigest: dig,
 			sig:         sig,
 		})
@@ -506,6 +505,10 @@ func verifyGenesisGoldenFile(path string) error {
 	if err != nil {
 		return err
 	}
+	return verifyGenesisGolden(raw, testnetSunsetDefaults)
+}
+
+func verifyGenesisGolden(raw []byte, sunset sunsetPolicyParams) error {
 	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
 		return fmt.Errorf("genesis golden has leading UTF-8 BOM")
 	}
@@ -580,7 +583,7 @@ func verifyGenesisGoldenFile(path string) error {
 			return fmt.Errorf("field %s must be strict 64-char lowercase hex, got %q", field, h)
 		}
 	}
-	expectedLocalPol := computePolicyHashV3(protocol.InterimDevnetDesktopPolicy(), testnetSunsetDefaults)
+	expectedLocalPol := computePolicyHashV3(protocol.InterimDevnetDesktopPolicy(), sunset)
 	if g.PolicyHash != hex.EncodeToString(expectedLocalPol) {
 		return fmt.Errorf("local NichePolicy.PolicyHash() %x != genesis.policy_hash %s", expectedLocalPol, g.PolicyHash)
 	}
@@ -606,6 +609,9 @@ func verifyGenesisGoldenFile(path string) error {
 	}
 	if len(g.GenesisCommittee) == 0 {
 		return fmt.Errorf("empty genesis_committee")
+	}
+	if len(g.GenesisCommittee) > maxActiveValidators {
+		return fmt.Errorf("%w: got %d validators, maximum %d", errCommitteeTooLarge, len(g.GenesisCommittee), maxActiveValidators)
 	}
 
 	var prevAddr ncrypto.Address
@@ -658,8 +664,8 @@ func verifyGenesisGoldenFile(path string) error {
 	if totalPower > maxBootstrapPower {
 		return fmt.Errorf("total bootstrap power %d exceeds MaxBootstrapVotingPower %d", totalPower, maxBootstrapPower)
 	}
-	if totalPower > testnetSunsetDefaults.SunsetHandoverStakeNoets {
-		return fmt.Errorf("total bootstrap power %d exceeds S_handover %d", totalPower, testnetSunsetDefaults.SunsetHandoverStakeNoets)
+	if totalPower > sunset.SunsetHandoverStakeNoets {
+		return fmt.Errorf("total bootstrap power %d exceeds S_handover %d", totalPower, sunset.SunsetHandoverStakeNoets)
 	}
 	wantVS := dh(valSetDomain, vsPreimage)
 	if hex.EncodeToString(wantVS) != g.GenesisCommitteeHash {
@@ -693,7 +699,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "VERIFY FAILED: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("VERIFY OK: %s passed all SPEC-003 §3.8.2 & §5.3 checks\n", *verifyGenesis)
+		fmt.Printf("VERIFY OK: %s passed the Wire v11 genesis fixture checks\n", *verifyGenesis)
 		return
 	}
 
