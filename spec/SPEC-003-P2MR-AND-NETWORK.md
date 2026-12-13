@@ -453,6 +453,7 @@ Frames with `payloadLen == 0` or `payloadLen > MaxFrameBytes` (`16 MiB = 16,777,
 >    - **Stateless unused-field zero/nil rejection (`ledger.VerifyTx`, §4.5.8)**: every field not used by `tx.Type` MUST be zero/nil (`ErrInvalidTxPayload`), and any `CanonicalTxBytes(tx)` encode failure is statelessly invalid (Case A Peer Fault);
 >    - **Consensus transaction byte accounting (`ledger.EstimateTxBytes`)**: `EstimateTxBytes(tx) == len(CanonicalTxBytes(tx))`, including `StateRegs` (§4.5.8);
 >    - **Non-empty UTF-8 `BlockExamPayload.Name` (`ledger.BlockExamPayload.Validate`, §4.5.8)**: `BlockExamPayload.Name` (and `fullExam.Name` in `FinalizeFutureReality`) MUST satisfy `1 <= len(Name) <= 256` and valid UTF-8, removing the legacy empty-name `"block-exam"` rewrite and committing `Name` verbatim into `ExamRoot v1`.
+>    - **Reveal signature coverage of `ClaimedSteps` (`ledger.VerifyTx`, §4.5.9)**: `RevealSubmission` signatures MUST cover `ClaimedSteps` under domain `"noegesis/v1/reveal-tx"` (`DomainRevealTxV1`) so relays cannot alter `ClaimedSteps` before block inclusion.
 > 5. **Weak-subjectivity checkpoint + ZIP-221/FlyClient MMR `HistoryRoot`** in `BlockHeader.Encode()` (`O(log H)` inclusion proofs, operator-supplied trusted checkpoint with off-consensus freshness check `< 2/3 × Σ Min*DurationSec`; §5.3);
 > 6. **CometBFT consensus gossip with strict rate/height/reply bounds** (`MsgNewRoundStep = 0x13`, `MsgVoteSetMaj23 = 0x15`, `MsgVoteSetBits = 0x16`; §4.5.6).
 >
