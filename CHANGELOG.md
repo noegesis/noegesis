@@ -76,6 +76,13 @@ All compatibility statements below were **empirically tested** between tag
 6. **BFT Validator WAL (`priv_validator_state.json`) upgrade & load-vs-recovery validation boundary** (Round-11 P1 #5 / Round-12 P1 #5):
    - **Load path (`OpenSignStateStore` / `SetSignStatePath`)**: Fail-closed full structural and cryptographic validation of persisted `LockedBlockHex` / `ValidBlockHex` (proposer signature, `TxCount`/`TxRoot`, `EvidenceHash`, `ExamRoot`, `QC == nil`, every `VerifyTx`, every `VerifyEquivocationEvidence`, `ValidPOLPrevotes` against `ValidatorSetAtHeight`), plus mandatory cached proposal signature fields (`LastSignBytesHex` / `LastSignatureHex` / `LastProposalValidRound`) whenever `LastProposalBlockHex` is present. Legacy pre-`#38` WAL files lacking cached proposal signatures are rejected on startup and must be explicitly re-initialized with `noegesis-node init-validator-state` (skipping the in-progress height).
    - **Recovery path (`resetHeightLocked` / `RecoverVoteFromWAL`)**: Replays already-validated in-memory `SignStateStore` state on height transitions rather than re-running full block/tx verification on every height reset; however, any `RecoverVoteFromWAL` failure (e.g. validator key mismatch or corrupted cached vote bytes) now immediately locks out `SignStateStore.LockOutFatal`, halts BFT (`halted = true`), and fires `triggerFatalConsensusStop` rather than silently skipping vote recovery.
+7. **Strict `0600` keyfile permission check on `node-identity.json` and validator keys (no silent `chmod`)**:
+   Nodes no longer silently `chmod 0600` existing key files on startup. On Unix
+   systems, if an existing `node-identity.json` or validator key file has
+   group/world permissions (such as `0644`), `noegesis-node` now refuses to
+   start (`O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/UID/mode check).
+   **Action required before upgrading**: run `chmod 600 <data-dir>/node-identity.json`
+   (and `chmod 600` on any validator seed/key file).
 
 7. **SDK `testnet`/`mainnet` license gate (breaking CLI change)**:
    `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
@@ -151,6 +158,50 @@ All compatibility statements below were **empirically tested** between tag
   2k accounts vs ~8.5 ms at 200k accounts) because `BlockHeader.StateRoot` hashes the
   flat serialized account table; a Merkle state trie is deferred to a separate spec
   after Wire `v11`.
+
+- **Round-8 P2 #12 / Round-10 P1 #5 / Round-11 P1 #6 / Round-12 P1 #4 cross-package security & Bitcoin Core `addrman` hardening** *(pending architect acceptance)*:
+  - **Key-file & `node-identity.json` hardening (`node/`)**:
+    Unix key opens (`ValidatorKeyFromFile` and `LoadOrCreateNodeIdentity`) now
+    use `O_NOFOLLOW|O_NONBLOCK` + `fstat` regular-file/mode `0600`/UID checks
+    (no silent `chmod` on load); Windows POSIX permission subtests use explicit
+    `t.Skip(...)` with documented rationale.
+  - **Bitcoin Core `addrman` two-table PEX (`p2p/pex_addrman.go`, `p2p/discovery.go`, `p2p/reconnect.go`, `p2p/peer.go`, `p2p/peers_file_*.go`) & single-flight validator-set cache (`p2p/bft_consensus.go`)**:
+    Replaced flat `knownAddrs` with Bitcoin Core's two-table `addrman`
+    (`new`: 1024 buckets × 64 slots, 64 buckets per `/16` IPv4 or `/32` IPv6
+    source group, single collapsed `"loopback"` group — never per `ip:port` —
+    and `IsTerrible`-only eviction; `tried`: 256 buckets × 64 slots, 8 buckets
+    per address group, populated exclusively via `MarkGood` with full Bitcoin
+    Core **test-before-evict**: 4h `ADDRMAN_REPLACEMENT` keeping recent
+    occupants without probing, 60s failed-probe grace, 40m `TEST_WINDOW`
+    skipping re-probes of occupants tried within the last 40 minutes, and a full
+    P2P `MsgHello` handshake probe rejecting bare TCP, wrong genesis, and
+    stateless echo servers); removed all direct dialing from `MsgPeers`
+    (addresses enter `addrman` only and all outbound PEX dials go exclusively
+    through `addrman.SelectMany()` in `p2p/reconnect.go`); aligned
+    `IsRoutableIP`/`IsRoutableAddr` with Bitcoin Core `CNetAddr::IsRoutable`
+    (rejecting `0/8`, `127/8`, `169.254/16`, `224/4`, `240/4`, `255.255.255.255`,
+    RFC 2544 `198.18/15`, RFC 5737 `192.0.2/24` / `198.51.100/24` /
+    `203.0.113/24`, `::`, `::1`, `fe80::/10`, `ff00::/8`, `2001:db8::/32`,
+    `2001:10::/28`, `2001:20::/28`, `fec0::/10`, embedded-IPv4 recursion for
+    `6to4` `2002::/16` / `NAT64` `64:ff9b::/96` / IPv4-compatible `::/96`, and
+    RFC1918/CGNAT/ULA unless operator-enabled via `-p2p-allow-private-addrs`);
+    restricted PEX and `ValidatePeerAddr` strictly to IP literals (rejecting
+    wildcard DNS hostnames); replaced JSON `peers.dat` with compact fixed-size
+    binary format (`NPX3` v3: 44B header + 52B/entry + 32B SHA256d trailer,
+    derived `MaxPeersFileBytes = 4,259,916` fitting all 81,920 IPv4/IPv6
+    entries), enforcing `O_NOFOLLOW`/`Lstat` symlink refusal, `0600` Unix
+    permissions, and per-entry `IsRoutableIP` filtering on `Load`, lock-free
+    disk writes (snapshot under `peersMu.RLock`, atomic write outside `peersMu`
+    under `peersSaveMu`), periodic persistence in the reconnect loop, and
+    fail-loud error reporting; serialized `activeConsensusContext` cache misses
+    via single-flight `valSetFillMu`.
+  - **Protocol sampling test alignment (`protocol/`)**:
+    Routed `TestSpec004AppendixAChiSquaredMillionDocs` directly through the
+    production `protocol.SelectWeightedDocs` function. *(Note: un-specced
+    validity/state changes — `.noe` v2 BOM rejection, `CreditGenesis` cap,
+    128-bit `SlashBondWithBountyBps`, `ParseAddress` whitespace removal, and
+    forced P2MR height-4 CLI policy — are excluded from this PR and tracked
+    under Wire `v11` SPEC PR `#35`.)*
 - **SDK client-side pre-submit & `--resume` content license gate**
   (`docs/CONTENT-LICENSE.md` P1 #1 / Round-11 P2 #8, single-concern SDK PR):
   `sdk/python/noegesis_miner.py`, `sdk/python/train_ssm_miner.py`, and
@@ -161,6 +212,15 @@ All compatibility statements below were **empirically tested** between tag
   conflicting sidecar (explicit `--i-have-redistribution-rights <spdx>`
   attestation is required); `unknown`, unlisted, or non-exact-`devnet`
   submissions fail closed on `testnet`/`mainnet` and warn only on `devnet`.
+
+- **Pending-quorum fetch scheduling, IPv6 `/32` timeout grouping vs `/64` bad-peer cooldown, atomic `FatalLatch`, CSPRNG fail-closed & `make stress-race` timeout**
+  (`#50` follow-up / Round-15 P0 #3 & Round-16 #72):
+  - Split IPv6 fetch key granularity: `fetchRemoteGroupKey` aggregates non-loopback IPv6 by plain `/32` prefix (collapsing `/48` reconnect churn into one timeout group; unlike Bitcoin Core `addrman`, it does not extract embedded IPv4 addresses for 6to4/Teredo/NAT64), while `fetchBadPeerKey` uses IPv6 `/64` so one bad host does not cool down unrelated `/64` neighbors in the same `/32`; preserved `::1` loopback verbatim (and stripped IPv6 zones).
+  - Replaced strict `minGroupTimeouts` layering with **alternating slot allocation** (one slot to the least-timeouts layer collapsed to one representative per group with one-pass cross-height global demotion yield on a dedicated fresh-ring cursor, alternating with one slot to the least-recently-asked online already-asked group ignoring timeout count), bounding wait time for any online asked group to `~2 × (groups asked at this height, including returning groups)` under fresh-subnet churn while keeping same-IP reconnects collapsed to a single group slot (`<= 2*k - 1` for `k` fixed attacker groups), and resetting a group's global timeout counter to `0` on valid block delivery.
+  - Replaced global `pendingFetchBadPeers` clearing with **per-key expiring cooldowns** (`25 -> 50 -> 100 -> 200` ticks = `5s..40s` exponential doubling per strike at the same height), ignoring duplicate marks until expiry, retaining strike history in a 1,024-entry LRU and rotating equal-timeout representatives clockwise, and pruned disconnected `connID`s from `pendingFetchConnTimeouts` to bound per-height state under churn.
+  - Closed the `SignStateStore.LockOutFatal` vs `AttachFatalLatch` race by holding `s.mu` across latch lookup & recording (`0/3000` lost fatals in `TestAuditR15B1_LatchRace`), with callbacks still invoked outside all locks.
+  - Removed the public node-ID fallback on OS CSPRNG failure in `p2p` (`TryNewPeerNodeWithLock` returns `ErrCSPRNGUnavailable`; `NewPeerNodeWithLock` panics fail-closed).
+  - Added explicit `-timeout 25m` (`< 30m` CI job limit) to `Makefile` `stress-race`, updated its `Makefile` help text to the measured `~10-11 min` local runtime, and parallelized/accelerated the four slow `p2p` audit tests without weakening assertions.
 - **Sync `docs/status/consensus-evidence.md` factual implementation notes & repro commands to Wire `v10`**
   (`consensus-evidence.md` review / Round-12 P2 #11):
   Updated `docs/status/consensus-evidence.md` to current `Wire v10` (`v8 → v9 → v10`
@@ -309,6 +369,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Changed
 
+- Count node pending transaction and sender indexes, check follower block application work, and extend the encapsulation gate to indirect ledger importers.
+
 - **Independent 5-platform CI replay matrix, tightened AST gate, and O(log N) mempool deterministic work assertions**
   (Round-8 P1 #8, pending architect re-verification):
   Split deterministic cross-platform replay in `.github/workflows/ci.yml` into a
@@ -360,6 +422,9 @@ All compatibility statements below were **empirically tested** between tag
 
 - **Incorporate verbatim Round-11 follow-up audit guards for PR #37 and PR #49 (Round-11 P2 #9 / Round-12 P2 #10, pending architect re-verification)**:
   Added verbatim `p2p/audit_r11D_r9dcopy_test.go` (4/4 pass) and `node/audit_r11D_timeoutrace_test.go` (`TestAuditR11D_StartBFTLoopTimeoutInitVsConcurrentReaders`, `-race` clean), added `node/audit_r12_timeoutrace_loop_test.go` looping startup/init 24 times per invocation so reverting `a8eb36b` fails reliably in a single `-race` run, restored `t.Fatalf` on `MsgHello` write failure in `p2p/r8_p0_4_peer_impersonation_test.go` (`dialAndSendSpoofedHello`) while isolating rejection-tolerant dialing (`dialAndSendSpoofedHelloAllowReject`) strictly to `TestAuditR11D_R9Dcopy_PerIPCapStillBoundsDuplicates`, moved the `PeerCount() <= 4` check in `sim/attack_scenarios_test.go` into a standalone post-`waitUntil` assertion, and aligned the `docs/ARCHITECTURE-DIRECTION.md §5` evidence entry to cite the exact files in the repository.
+
+- **Treat v0.9 local DAS self-check failure as fatal internal invariant error across all paths and reject zero-tensor brains at `Brain.Validate`/`PutBrain` (Round-11 P1 #4 / Round-12 P2 #12, pending architect re-verification)**:
+  Updated `protocol.EpochEngine.RunCanaryScreening` so a `storage.RunDASAuditAgainstRoot` failure in v0.9 local self-check mode returns `protocol.ErrInternalDASInvariant` (CometBFT-style fatal internal invariant violation) and never slashes the miner's bond (`StatusDataWithholdingSlash` is reserved strictly for Phase C `SPEC-006` network P2P DAS); unified `errors.Is(err, protocol.ErrInternalDASInvariant)` across commit (`commitWithQC`), proposal validation (`processProposalMsg`), proposer block building (`ProposeBFTBlockOverP2PForRound` + `node.StartBFTLoop`), and block sync (`MsgBlock`) to trigger `triggerFatalConsensusStop` / `SignStateStore.LockOutFatal` with zero peer penalty and no `nil` vote; enforced `len(Tensors) >= 1` in both `evalvm.Brain.Validate` and `storage.CASStore.PutBrain`; updated `storage/das.go` and `ErrDataWithholding` wording; incorporated verbatim audit guards `storage/audit_r11D_dasfuzz_test.go`, `protocol/audit_r12D_zerotensor_test.go`, and `storage/audit_r12D_dasfuzz2_test.go` plus `storage/r12_p2_12_das_zero_tensor_guard_test.go` and `p2p/r12_p2_12_das_fatal_all_paths_test.go`.
 - **Route `resetHeightLocked` `RecoverVoteFromWAL` errors to `LockOutFatal`, document WAL load/recovery asymmetry, and expand invariant gate to `GOARCH=arm64` (Round-12 P1 #5, `#38` follow-up, pending architect re-verification)**:
   Updated `p2p/bft_consensus.go` (`resetHeightLocked` and all callers) so any `RecoverVoteFromWAL` error immediately locks out `SignStateStore.LockOutFatal`, sets `bft.halted = true`, and invokes `triggerFatalConsensusStop` (and `PeerNode.FatalError()` also surfaces latched `SignStateStore.FatalError()`); documented the WAL load-path vs recovery-path validation asymmetry in Breaking/Migration item #6; expanded `ledger/invariants_test.go` multi-platform transitive dependency and `p2p/bft_*.go` AST scanning from `GOARCH=amd64` only to all 5 CI `GOOS/GOARCH` pairs (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`); added `p2p/r12_p1_5_wal_recover_fatal_test.go`.
 - **Revert `8580621` Q8/Q4 `Cols` alignment rejection in `storage.BrainManifest.Validate` (Round-10 P0 #1)**:

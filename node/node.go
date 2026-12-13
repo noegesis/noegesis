@@ -71,6 +71,7 @@ type Config struct {
 	DataDir                string
 	P2PAddr                string
 	P2PAdvertise           string // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
+	P2PAllowPrivateAddrs   bool   // Optional operator opt-in to admit RFC1918/ULA private IPs into PEX addrman (e.g. Docker/LAN clusters)
 	Peers                  []string
 	DNSSeeds               []string            // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
 	RealityFeeds           map[string]string   // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
@@ -187,8 +188,8 @@ type DevnetNode struct {
 	txStatusesTrie        *ncrypto.Trie32[*TxStatusRecord]
 
 	// Incremental O(1) persistent mempool state tries + O(1) writer-side mirrors (Round-9/10 P0 #4)
-	memPendingByID         map[ncrypto.Hash]*memPendingEntry
-	memPendingSenderCounts map[ncrypto.Address]uint64
+	memPendingByID         *counted.HashMap[*memPendingEntry]
+	memPendingSenderCounts *counted.AddressMap[uint64]
 	memPendingTrie         *ncrypto.Trie32[*memPendingEntry]
 	memPendingBySenderTrie *ncrypto.Trie32[uint64]
 	memPendingFreeSlots    int
@@ -612,10 +613,19 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		if nodeID == "" {
 			nodeID = "noegesis-node"
 		}
-		peer := p2p.NewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		peer, err := p2p.TryNewPeerNodeWithLock(nodeID, node.Chain, &node.mu)
+		if err != nil {
+			return nil, fmt.Errorf("node: init p2p node: %w", err)
+		}
 		peer.SetFatalLatch(node.fatalLatch)
 		peer.AdvertiseAddr = cfg.P2PAdvertise
+		peer.AllowPrivateAddrs = cfg.P2PAllowPrivateAddrs
 		peer.SetProtocolIdentity(netSpec.NetworkID, cfg.ProtocolVersion, cfg.MinPeerVersion, cfg.ClientVersion)
+		if cfg.DataDir != "" {
+			if err := peer.SetPeersFilePath(filepath.Join(cfg.DataDir, "peers.dat")); err != nil {
+				return nil, fmt.Errorf("node: load peers.dat addrman: %w", err)
+			}
+		}
 		if node.ValidatorKey != nil {
 			peer.SetValidatorKey(node.ValidatorKey)
 			walPath := filepath.Join(cfg.DataDir, "priv_validator_state.json")

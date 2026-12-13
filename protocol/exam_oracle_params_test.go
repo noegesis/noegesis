@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -146,7 +145,8 @@ func TestSpec004AppendixAQ62AccuracyAndTieBreak(t *testing.T) {
 
 // TestSpec004AppendixAChiSquaredMillionDocs runs a first-draw marginal
 // goodness-of-fit test across 250,000 independent 4-document pools (1,000,000
-// document draws) for SPEC-004 Appendix A. Note: this checks only first-draw
+// document draws) directly through the production protocol.SelectWeightedDocs
+// function (SPEC-004 Appendix A, Round-8 P2 #12). Note: this checks first-draw
 // marginal class frequencies; full multi-select without-replacement ordering is
 // verified separately in TestSpec004AppendixAMultiSelectWithoutReplacementDistribution.
 func TestSpec004AppendixAChiSquaredMillionDocs(t *testing.T) {
@@ -155,26 +155,23 @@ func TestSpec004AppendixAChiSquaredMillionDocs(t *testing.T) {
 	const numPools = 250_000 // 250,000 * 4 = 1,000,000 documents evaluated
 	var wins [4]uint64
 
-	seed := ncrypto.DomainHash("spec004-chi2-seed", []byte("million-doc-test-v1"))
-	var buf [32 + 8]byte
-	copy(buf[:32], seed[:])
+	baseDocs := make([]WeightedDocCandidate, 4)
+	weightToClass := make(map[ncrypto.Hash]int, 4)
+	for k := 0; k < 4; k++ {
+		h := ncrypto.DomainHash("spec004-chi2-doc", []byte{byte(k)})
+		baseDocs[k] = WeightedDocCandidate{ContentHash: h, Weight: weights[k]}
+		weightToClass[h] = k
+	}
 
+	var seedBuf [8]byte
 	for pool := uint64(0); pool < numPools; pool++ {
-		var bestIdx int
-		var bestEHi, bestELo, bestW uint64
-		var bestTie [32]byte
-		for k := 0; k < 4; k++ {
-			docID := pool*4 + uint64(k)
-			binary.BigEndian.PutUint64(buf[32:40], docID)
-			h := sha256.Sum256(buf[:])
-			u := binary.BigEndian.Uint64(h[0:8]) | 1
-			eHi, eLo := NegLog2Q62(u)
-			if k == 0 || CompareWeightedKeys(eHi, eLo, weights[k], h, bestEHi, bestELo, bestW, bestTie) < 0 {
-				bestIdx = k
-				bestEHi, bestELo, bestW, bestTie = eHi, eLo, weights[k], h
-			}
+		binary.BigEndian.PutUint64(seedBuf[:], pool)
+		poolSeed := ncrypto.DomainHash("spec004-chi2-pool-seed-v2", seedBuf[:])
+		selected, err := SelectWeightedDocs(poolSeed, baseDocs, 1)
+		if err != nil || len(selected) != 1 {
+			t.Fatalf("pool %d SelectWeightedDocs(k=1) failed: len=%d err=%v", pool, len(selected), err)
 		}
-		wins[bestIdx]++
+		wins[weightToClass[selected[0].ContentHash]]++
 	}
 
 	var chi2 float64
@@ -185,7 +182,7 @@ func TestSpec004AppendixAChiSquaredMillionDocs(t *testing.T) {
 		t.Logf("weight=%5d B: observed=%6d expected=%9.1f ratio=%.5f (want %.5f)",
 			weights[k], wins[k], expected, float64(wins[k])/float64(numPools), float64(weights[k])/totalWeight)
 	}
-	t.Logf("250k-pool (1M docs) first-draw marginal chi-squared (df=3) = %.4f (critical alpha=0.001: 16.266)", chi2)
+	t.Logf("250k-pool (1M docs) production SelectWeightedDocs first-draw chi-squared (df=3) = %.4f (critical alpha=0.001: 16.266)", chi2)
 	if chi2 >= 16.266 {
 		t.Fatalf("first-draw marginal chi-squared failed: chi2=%.4f >= 16.266", chi2)
 	}

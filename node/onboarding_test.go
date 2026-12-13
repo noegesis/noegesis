@@ -38,17 +38,20 @@ func TestNoviceOnboardingFixesP0AndP1(t *testing.T) {
 		t.Fatalf("expected persisted node identity in data-dir")
 	}
 
-	// Verify node-identity.json exists with strict 0600 permissions.
+	// Verify node-identity.json exists with strict 0600 permissions (explicit t.Skip on Windows).
 	idPath := filepath.Join(dir, "node-identity.json")
 	info, err := os.Stat(idPath)
 	if err != nil {
 		t.Fatalf("stat %s: %v", idPath, err)
 	}
-	if runtime.GOOS != "windows" {
+	t.Run("unix_node_identity_mode_0600", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX 0600 file mode bits are not enforced by Windows ACLs")
+		}
 		if perm := info.Mode().Perm(); perm != 0o600 {
 			t.Fatalf("expected node-identity.json mode 0600, got %#o", perm)
 		}
-	}
+	})
 	firstAddr := n1.Identity.LatticeKey.Address.String()
 	firstHex := n1.Identity.LatticeKey.Address.Hex()
 

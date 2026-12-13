@@ -535,5 +535,9 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 		}
 	}
 
+	if len(ws.Tensors) == 0 {
+		return 0, fmt.Errorf("%w: brain must contain at least 1 weight tensor", ErrEmptyTensor)
+	}
+
 	return gasPerToken, nil
 }
