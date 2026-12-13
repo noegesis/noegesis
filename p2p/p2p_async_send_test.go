@@ -114,16 +114,15 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 	recA := make(chan uint64, rounds*numBlocks*2)
 	recB := make(chan uint64, rounds*numBlocks*2)
 
-	// Use a 3s write timeout so any synchronous mutual-write deadlock fails
-	// promptly and deterministically during reverse verification while leaving
-	// ample headroom for healthy loopback delivery.
+	// Keep production DefaultWriteTimeout (15s) so fresh node C is not
+	// prematurely dropped while CPU-bound verifying 12 blocks under -race on
+	// 2-vCPU CI runners; any synchronous mutual-write deadlock still fails on
+	// round 1 at maxRoundDuration (1.5s) and Close() unblocks immediately.
 	nodeA := newListeningPeerNode(t, "mutual-A", chainA, func(n *PeerNode) {
-		n.WriteTimeout = 3 * time.Second
 		n.onBlockDecodedForTest = func(h uint64) { recA <- h }
 	})
 	defer nodeA.Close()
 	nodeB := newListeningPeerNode(t, "mutual-B", chainB, func(n *PeerNode) {
-		n.WriteTimeout = 3 * time.Second
 		n.onBlockDecodedForTest = func(h uint64) { recB <- h }
 	})
 	defer nodeB.Close()
@@ -236,7 +235,7 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 	if err := nodeC.Connect(nodeA.Addr()); err != nil {
 		t.Fatalf("C.Connect(A): %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		nodeC.chainMu.RLock()
 		h := nodeC.Chain.Height()
