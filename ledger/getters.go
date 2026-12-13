@@ -13,10 +13,19 @@ import (
 // packages (node/, p2p/, cmd/, sim/) cannot mutate balances, nonces, blocks,
 // epoch state, validator sets, or slashing state outside ApplyBlock/ProduceBlock*.
 
-func (c *Chain) Schedule() EpochSchedule            { return c.schedule }
-func (c *Chain) Policy() protocol.NichePolicy       { return c.policy }
-func (c *Chain) HasValidators() bool                { return c.validators != nil }
-func (c *Chain) ValidatorsHash() ncrypto.Hash       { return validatorSetHash(c.validators) }
+func (c *Chain) Schedule() EpochSchedule      { return c.schedule }
+func (c *Chain) Policy() protocol.NichePolicy { return c.policy }
+func (c *Chain) HasValidators() bool          { return c.validators != nil }
+func (c *Chain) ValidatorsHash() ncrypto.Hash { return validatorSetHash(c.validators) }
+
+// ValidatorCount returns the active committee size without copying its keys.
+func (c *Chain) ValidatorCount() int {
+	if c.validators == nil {
+		return 0
+	}
+	return len(c.validators.Validators)
+}
+
 func (c *Chain) Validators() *ValidatorSet          { return c.validators.Clone() }
 func (c *Chain) NextValidators() *ValidatorSet      { return c.nextValidators.Clone() }
 func (c *Chain) BootstrapValidators() *ValidatorSet { return c.bootstrapValidators.Clone() }

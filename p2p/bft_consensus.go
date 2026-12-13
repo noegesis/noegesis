@@ -369,9 +369,12 @@ func (p *PeerNode) clearFetchGlobalTimeout(pc *peerConn) {
 
 // markPendingFetchPeerBad records that pc served a commitment-failing body for
 // blkHash so subsequent pending-quorum fetches cool down pc's reconnect-invariant
-// IP/subnet key (fetchBadPeerKey: IPv4 exact or IPv6 /64). Each bad key expires
-// independently on its own per-key timer with exponential doubling per strike
-// at this height (25 -> 50 -> 100 -> 200 ticks = 5s -> 10s -> 20s -> 40s),
+// IP/subnet key (fetchBadPeerKey: IPv4 exact or IPv6 /64) ONLY when pc IS the
+// current in-flight request target (Round-18 Section 5.1). Unsolicited tampered
+// bodies still penalize the sending connection at the caller without cooling
+// down a shared NAT IP or resetting an expiring cooldown window. Each bad key
+// expires independently on its own per-key timer with exponential doubling per
+// strike at this height (25 -> 50 -> 100 -> 200 ticks = 5s -> 10s -> 20s -> 40s),
 // avoiding both indefinite starvation behind fresh peers and rapid re-marking
 // amplification (Round-16 #72). Per Round-13 P0 #1 (B1-1), the active in-flight
 // fetch slot is cleared ONLY if pc IS the current in-flight request target.
@@ -386,9 +389,10 @@ func (p *PeerNode) markPendingFetchPeerBad(pc *peerConn, blkHash ncrypto.Hash) b
 	if p.bft.pendingQuorumQC == nil || p.bft.pendingQuorumHash != blkHash {
 		return false
 	}
-	// Shared addresses must get a chance to recover. A repeat during
-	// cooldown cannot increase the strike count or extend the deadline.
-	if badKey != "" && p.bft.pendingFetchBadPeers[badKey] <= p.bft.pendingFetchTick {
+	// Shared addresses must get a chance to recover. Only a solicited bad reply
+	// from the current fetch target triggers cooldown; an unsolicited push
+	// (or a repeat during cooldown) cannot increase strikes or extend expiry.
+	if solicited := p.bft.pendingFetchInFlight && connID != 0 && p.bft.pendingFetchTargetConnID == connID; solicited && badKey != "" && p.bft.pendingFetchBadPeers[badKey] <= p.bft.pendingFetchTick {
 		if p.bft.pendingFetchBadPeers == nil {
 			p.bft.pendingFetchBadPeers = make(map[string]uint64)
 		}
@@ -801,8 +805,8 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 	// Backoff scales exponentially by chosen connection's pass count:
 	// Pass 0 (fresh peers): 5 ticks (1s); Pass 1: 10 ticks (2s); Pass 2: 20 ticks (4s); Pass 3+: 25 ticks (5s).
 	// While untried fresh peers still exist (minGroupTimeouts == 0), cap old-slot
-	// revisit wait at 10 ticks (2s, still 8x below the 4 req/s server refill) so a
-	// single repeatedly-silent peer cannot stretch fresh-peer sweeps to 6s/peer.
+	// revisit wait at 5 ticks (1s, matching initialBackoffTicks) so a single
+	// repeatedly-silent peer cannot stretch fresh-peer sweeps to 6s/peer.
 	waitTicks := initialBackoffTicks
 	for pass := 0; pass < chosen.connTimeouts; pass++ {
 		waitTicks *= 2
@@ -2652,6 +2656,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 			return nil, err
 		}
 	}
+	if serr := CheckProducedBlockSize(cand, len(vs.Validators)); serr != nil {
+		return nil, serr
+	}
 
 	pm := existingPM
 	if pm == nil {
@@ -2667,6 +2674,9 @@ func (p *PeerNode) ProposeBFTBlockOverP2PForRound(round uint32, timestampUnix in
 		// crash-restart where only TimestampUnix differed), align cand to pm.Block.
 		if pm.Block != nil {
 			if restored, rerr := fromWireBlock(pm.Block); rerr == nil && restored != nil {
+				if serr := CheckProducedBlockSize(restored, len(vs.Validators)); serr != nil {
+					return nil, serr
+				}
 				cand = restored
 			}
 		}
@@ -2924,8 +2934,9 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 	// local fatal stop so a subsequent honest copy for (h,r) processes normally.
 	p.chainMu.RLock()
 	sched := p.Chain.Schedule()
+	limit := ProposalBlockLimit(p.Chain.ValidatorCount())
 	p.chainMu.RUnlock()
-	if err := validateBlockBodyStateless(blk, &sched, true); err != nil {
+	if err := validateBlockBodyWithLimit(blk, &sched, true, limit); err != nil {
 		p.bftMu.Lock()
 		p.bft.rejectedProposals++
 		p.bftMu.Unlock()
@@ -3452,6 +3463,6 @@ func (p *PeerNode) commitWithQC(cand *ledger.Block, qc *ledger.QuorumCertificate
 		return nil, ferr
 	}
 	p.onBFTHeightCommitted(finalBlk)
-	p.BroadcastBlock(finalBlk, nil)
+	p.queueBlockRelay(finalBlk.Header.Height, nil)
 	return finalBlk, nil
 }

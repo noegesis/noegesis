@@ -92,15 +92,16 @@ type Chain struct {
 	stateRootBuckets       counted.StateRootBuckets                 // Non-consensus CoW serialized 56B account records partitioned by addr[0]
 	stateRootDirty         [4]uint64                                // Non-consensus 256-bit dirty bucket mask for nonces
 	stateRootCacheReady    bool                                     // Non-consensus flag: stateRootBuckets initialized
-	mp                     *mempoolIndex                            // Incremental O(1)/O(log S) pending+queued mempool index
-	evPool                 *evidencePool                            // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
-	MaxMempoolSize         int                                      // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
-	MaxQueuedMempoolSize   int                                      // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
-	MaxMempoolPerSender    int                                      // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
-	MaxQueuedPerSender     int                                      // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
-	MinMempoolFeeNoets     uint64                                   // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
-	QueuedTxLifetimeBlocks uint64                                   // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
-	LastDroppedTxs         []TxRejection                            // Non-consensus operational log of txs dropped/evicted on the last block
+	packing                PackingPolicy
+	mp                     *mempoolIndex // Incremental O(1)/O(log S) pending+queued mempool index
+	evPool                 *evidencePool // Independent CometBFT verified equivocation evidence pool (no sender/nonce/fee)
+	MaxMempoolSize         int           // Global pending mempool tx cap (0 = DefaultMaxMempoolSize)
+	MaxQueuedMempoolSize   int           // Global queued future-nonce tx cap (0 = DefaultMaxQueuedMempoolSize)
+	MaxMempoolPerSender    int           // Per-sender pending tx cap (0 = DefaultMaxMempoolPerSender)
+	MaxQueuedPerSender     int           // Per-sender queued tx cap (0 = DefaultMaxQueuedPerSender)
+	MinMempoolFeeNoets     uint64        // Minimum mempool fee floor (0 = DefaultMinMempoolFeeNoets)
+	QueuedTxLifetimeBlocks uint64        // Block-height TTL for queued future-nonce txs (0 = DefaultQueuedTxLifetimeBlocks)
+	LastDroppedTxs         []TxRejection // Non-consensus operational log of txs dropped/evicted on the last block
 	activeEpoch            *protocol.EpochEngine
 	epochHistory           []*protocol.EpochSummary
 	daStore                *storage.CASStore
@@ -842,23 +843,47 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	// Pack executable pending transactions in descending fee/byte order while
 	// strictly preserving per-sender ascending nonce order and enforcing per-block
 	// tx-count (MaxBlockTxs) and byte-size (MaxBlockTxBytes <= MaxFrameBytes/2) caps.
+	evidence := c.selectPendingEvidenceForBlock()
+	var remaining int
+	if c.packing != nil {
+		budget, err := c.packing.TxBudget(c.ValidatorCount(), examPayload, evidence)
+		if err != nil {
+			return nil, err
+		}
+		remaining = budget
+	}
 	ordered := c.selectPendingForBlock()
 	c.LastDroppedTxs = nil
 
 	var included []*Tx
 	includedIDs := make(map[ncrypto.Hash]struct{}, len(ordered))
 	var blockTxBytes uint64
-	for _, tx := range ordered {
+	for _, entry := range ordered {
+		tx := entry.tx
 		if len(included) >= MaxBlockTxs {
 			break
 		}
-		txBytes := EstimateTxBytes(tx)
+		txBytes := entry.size
 		if blockTxBytes+txBytes > MaxBlockTxBytes {
 			continue
 		}
 		expectedNonce := c.NextNonce(tx.Sender)
 		if tx.Nonce > expectedNonce {
 			continue
+		}
+		wireBytes := entry.wireBytes
+		if c.packing != nil {
+			if wireBytes == 0 {
+				n, err := c.packing.TxBytes(tx)
+				if err != nil {
+					return nil, err
+				}
+				wireBytes = n
+			}
+			// Defer only this transaction. Later senders may still fit.
+			if wireBytes > remaining {
+				continue
+			}
 		}
 		// Mempool entries already passed VerifyTx on admission and were cloned
 		// into immutable mempoolEntry copies; applyTxValidated skips duplicate
@@ -876,6 +901,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 			c.EvictMempoolTx(tx.ID())
 			continue
 		}
+		remaining -= wireBytes
 		included = append(included, tx.Clone())
 		includedIDs[tx.ID()] = struct{}{}
 		blockTxBytes += txBytes
@@ -885,7 +911,7 @@ func (c *Chain) produceBlockForRoundInPlace(proposer *ncrypto.KeyPair, round uin
 	// Pull verified equivocation evidences from the independent CometBFT evidence
 	// pool (no sender/nonce/fee) and execute them before releasing unbondings.
 	var includedEvidence []*EquivocationEvidence
-	for _, ev := range c.selectPendingEvidenceForBlock() {
+	for _, ev := range evidence {
 		if err := c.applyEvidence(ev, proposer.Address, nextHeight); err != nil {
 			continue
 		}
@@ -1224,6 +1250,7 @@ func (c *Chain) CloneForProposal() *Chain {
 	var clonedBuckets counted.StateRootBuckets
 	clonedBuckets.CopyFrom(&c.stateRootBuckets)
 	return &Chain{
+		packing:                c.packing,
 		schedule:               c.schedule,
 		policy:                 c.policy,
 		validators:             c.validators.Clone(),
