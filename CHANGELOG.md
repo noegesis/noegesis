@@ -372,6 +372,8 @@ All compatibility statements below were **empirically tested** between tag
   Added `-dev-solo-validator` for single-command local BFT devnet block
   production and updated `sdk/python/` to Bech32m addresses and client-signed
   BFT commit/reveal flow.
+- **Wire `v11` History MMR & `HistoryRoot` (`crypto/mmr.go`, Plan item 14, SPEC-003 §5.3; test-only, not wired into v10 production paths)**:
+  Added peak-only append-only `crypto.HistoryMMR` (`Append`, `Root`, `Peaks`, `Clone`), `ComputeHistoryMMRRoot`, `BuildMMRInclusionProof`, and overflow-safe `VerifyMMRInclusionProof` (checking all three proof list lengths before hashing and safe up to `count = math.MaxUint64`) with zero `ledger` dependency; verified all 7 SPEC-003 §5.3 golden roots, both golden inclusion proofs, exhaustive `0..300` reference parity + all-height proofs, and full adversarial mutation suite in `crypto/mmr_test.go`.
 
 ### Changed
 
