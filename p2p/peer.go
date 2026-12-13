@@ -2332,7 +2332,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			p.chainMu.RUnlock()
 			for _, blk := range missedBlocks {
-				if err := pc.send(MsgBlock, blk); err != nil {
+				wb, err := toWireBlock(blk)
+				if err != nil {
+					continue
+				}
+				if err := pc.send(MsgBlock, wb); err != nil {
 					break
 				}
 			}

@@ -419,6 +419,7 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+- **Encode handshake missed-blocks resend via `toWireBlock` (`p2p/peer.go`, Round-19 §4.1)**: The handshake race-window missed-blocks resend loop now converts each `*ledger.Block` via `toWireBlock(blk)` before sending `MsgBlock` (matching `relayCommittedBlocks` and `MsgGetBlocks`), preventing `TxReveal` payloads from being dropped on `WireBlock` decode and stopping honest senders from being penalized +50 for `TxRoot` mismatch; covered by `p2p/r19_missed_blocks_wire_test.go`.
 - **Solicited-only bad-peer fetch cooldown (`p2p/bft_consensus.go`, Round-18 §5.1)**: `markPendingFetchPeerBad` now triggers per-key cooldown and strike backoff only when the sender is the active in-flight fetch target (`pendingFetchInFlight && pendingFetchTargetConnID == connID`); unsolicited tampered bodies still penalize the sending connection without cooling down shared NAT peers. Incorporated `p2p/audit_r18B2_fetch_test.go` and `p2p/audit_r18B2_state_test.go` with failing assertions, adapted 3 existing fetch tests to query the bad peer before bad replies, and fixed the stale 10-tick comment to 5 ticks.
 - **`attachConnStatus` shutdown race fix (`p2p/peer.go`, Round-18 §5.2)**: Check `p.closed` and call `p.wg.Add(1)` inside `peersMu` before registering a connection in `attachConnStatus`, preventing post-`Close()` peer registration/leaks and `WaitGroup` add/wait races; covered by `p2p/r18_attach_close_race_test.go`.
 
