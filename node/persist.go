@@ -26,6 +26,13 @@ const (
 	examsSubDir       = "exams"
 	realityCorpusFile = "reality_corpus.bin"
 	nodeIdentityFile  = "node-identity.json"
+
+	// MaxPersistedBlockRecordBytes decouples blocks.log reload capacity from the
+	// P2P wire MaxFrameBytes limit (Round-15 P0 #2). Strictly larger than both
+	// the sync payload and p2p.MaxFrameBytes (16 MiB) to allow larger legacy
+	// records to reload. AppendBlock intentionally
+	// does NOT reject writes by size on its own.
+	MaxPersistedBlockRecordBytes = 32 * 1024 * 1024 // 32 MiB
 )
 
 // NodeIdentityFile is persisted under <dataDir>/node-identity.json with 0600
@@ -232,7 +239,7 @@ func (ds *DiskStore) loadBlocksLocked() ([]*ledger.Block, error) {
 			return nil, fmt.Errorf("node: read block header in %s: %w", path, err)
 		}
 		n := binary.BigEndian.Uint32(hdr[:])
-		if n == 0 || n > p2p.MaxFrameBytes {
+		if n == 0 || n > MaxPersistedBlockRecordBytes {
 			return nil, fmt.Errorf("node: invalid block frame size %d in %s", n, path)
 		}
 		buf := make([]byte, n)
