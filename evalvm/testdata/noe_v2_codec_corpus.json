@@ -20,7 +20,9 @@
       "sha256": "dfb096c1107b2bb523e3b150a1d396ff17164d60c67752e39b179bd7d6eecbba",
       "expect_v10_ok": true,
       "expect_v11_ok": false,
-      "check_roundtrip": false
+      "check_roundtrip": false,
+      "js_default_decoded_name": "foo",
+      "js_default_note": "JS default TextDecoder('utf-8', {fatal: true}) strips leading UTF-8 BOM (ignoreBOM defaults to false), returning 'foo' instead of '\\ufefffoo'."
     },
     {
       "id": "bom_in_middle_of_name",
@@ -40,7 +42,9 @@
       "sha256": "50638dd9d05aa3c9c8f21f0634e1138e444dd0a4c04a5506cc967a033eec2049",
       "expect_v10_ok": true,
       "expect_v11_ok": false,
-      "check_roundtrip": false
+      "check_roundtrip": false,
+      "js_default_decoded_name": "",
+      "js_default_note": "JS default TextDecoder('utf-8', {fatal: true}) strips leading UTF-8 BOM (ignoreBOM defaults to false), returning '' instead of '\\ufeff'."
     },
     {
       "id": "name_1024_bytes",

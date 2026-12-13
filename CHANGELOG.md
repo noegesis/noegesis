@@ -98,6 +98,9 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Wire `v11` `PolicyHashV3` & `SunsetPolicyParams` validation (Plan item 07, SPEC-003 §3.8.1 / SPEC-005 §5.2; test-only, not wired into v10 production paths)**:
+  Added standalone `protocol.SunsetPolicyParams`, `protocol.PolicyHashV3`, `protocol.ValidatePolicyV3`, and `PhaseDurations.EpochDurationChecked` in `protocol/policy_v3.go` with 128-bit `bits.Mul64` overflow protection on `SunsetMinValidators * MinValidatorStakeNoets`, moved `MinValidatorStakeNoets` to `protocol` (with `ledger.MinValidatorStakeNoets` aliased to it), and verified both SPEC-003 §3.8.1 v3 golden vectors and all parameter bounds in `protocol/policy_v3_test.go`; Wire v10 `NichePolicy`, `PolicyHash()`, and `Validate()` remain byte-for-byte unchanged.
+
 - **Wire `v11` `.noe` v2 strict input validation (`evalvm/v11_strict.go`, `miner/codec_v11.go`, `sdk/python/noegesis_miner.py`, Plan item 01, SPEC-006 §6.1 / §6.1.1; test-only, not wired into v10 production paths)**:
   Added standalone Wire v11 strict validators (`evalvm.ValidateBrainStrictV11`, `miner.DecodeBrainV11` / `DecodeBrainWithLimitV11` / `EncodeBrainV11` / `WriteBrainV11` delegating to existing v10 codecs without duplication, and optional `strict_v11=False` flag on Python `decode_brain_noe` / `encode_brain_noe`) enforcing leading UTF-8 BOM rejection and `Q8_B32` (`cols % 9 == 0`) / `Q4_B32` (`cols % 5 == 0`) alignment on both decode and encode; added shared cross-language corpus `evalvm/testdata/noe_v2_codec_corpus.json` verified identically by Go (`miner/codec_v11_test.go`) and Python (`sdk/python/test_weight_root_v2.py`) plus byte-exact round-trip checks on all valid vectors and `site/brains/gen{0,1,2}.noe`. Wire v10 `DecodeBrain`, `Brain.Validate`, `WeightRootV2`, and `site/vm.js` remain untouched.
 
@@ -369,6 +372,8 @@ All compatibility statements below were **empirically tested** between tag
   Added `-dev-solo-validator` for single-command local BFT devnet block
   production and updated `sdk/python/` to Bech32m addresses and client-signed
   BFT commit/reveal flow.
+- **Wire `v11` History MMR & `HistoryRoot` (`crypto/mmr.go`, Plan item 14, SPEC-003 §5.3; test-only, not wired into v10 production paths)**:
+  Added peak-only append-only `crypto.HistoryMMR` (`Append`, `Root`, `Peaks`, `Clone`), `ComputeHistoryMMRRoot`, `BuildMMRInclusionProof`, and overflow-safe `VerifyMMRInclusionProof` (checking all three proof list lengths before hashing and safe up to `count = math.MaxUint64`) with zero `ledger` dependency; verified all 7 SPEC-003 §5.3 golden roots, both golden inclusion proofs, exhaustive `0..300` reference parity + all-height proofs, and full adversarial mutation suite in `crypto/mmr_test.go`.
 
 ### Changed
 
