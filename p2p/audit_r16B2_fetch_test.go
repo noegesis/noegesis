@@ -231,23 +231,24 @@ func TestAuditR16B2_NetNATBadBodyWithFreshSilentConns(t *testing.T) {
 				n++
 				r15b1Attach(t, e.victim, r16b2Fresh4(n)+":4000", fmt.Sprintf("atk%d", n), func(r *r15b1Raw) { asked <- r })
 			}
-			for i := 0; i < 3; i++ {
-				mk()
-			}
-			bad := r15b1Attach(t, e.victim, "203.0.113.1:5000", "bad", nil)
 			tam, err := toWireBlock(e.tampered(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writeFrame(bad.conn, MsgBlock, tam); err != nil {
-				t.Fatal(err)
-			}
-			waitExamCond(t, 3*time.Second, func() bool {
+			// Round-18 Section 5.1: only a solicited bad reply cools down the shared NAT key.
+			// Attach bad first so it is queried and replies with the tampered body.
+			bad := r15b1Attach(t, e.victim, "203.0.113.1:5000", "bad", func(r *r15b1Raw) {
+				_ = writeFrame(r.conn, MsgBlock, tam)
+			})
+			waitExamCond(t, 5*time.Second, func() bool {
 				e.victim.bftMu.Lock()
 				defer e.victim.bftMu.Unlock()
 				return len(e.victim.bft.pendingFetchBadPeers) == 1
 			}, "bad marked")
 			_ = bad.conn.Close()
+			for i := 0; i < 3; i++ {
+				mk()
+			}
 			honest := r15b1Attach(t, e.victim, "203.0.113.1:6000", "honest", func(r *r15b1Raw) { _ = writeFrame(r.conn, MsgBlock, good) })
 			start := time.Now()
 			for time.Since(start) < 40*time.Second && r15b1Height(e.victim) == 0 {

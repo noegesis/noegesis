@@ -127,9 +127,16 @@ func TestR16_B2_BadPeerPerKeyCooldownAndExponentialBackoff(t *testing.T) {
 	s := newR15B1Sim(t, e.victim, "r16-cd")
 	bad := s.add(v4("203.0.113.1"))
 	other := s.add(v4("198.51.100.2"))
+	markSolicited := func(pc *peerConn) {
+		s.p.bftMu.Lock()
+		s.p.bft.pendingFetchInFlight = true
+		s.p.bft.pendingFetchTargetConnID = pc.connID
+		s.p.bftMu.Unlock()
+		_ = s.p.markPendingFetchPeerBad(pc, s.p.bft.pendingQuorumHash)
+	}
 	// Initialize pendingFetchHash on tick 1 so markPendingFetchPeerBad tracks tick accurately.
 	s.p.requestPendingQuorumBlockIfNeeded(true, false)
-	_ = s.p.markPendingFetchPeerBad(bad, s.p.bft.pendingQuorumHash)
+	markSolicited(bad)
 
 	s.p.bftMu.Lock()
 	startTick := s.p.bft.pendingFetchTick
@@ -179,7 +186,7 @@ func TestR16_B2_BadPeerPerKeyCooldownAndExponentialBackoff(t *testing.T) {
 		s.p.bftMu.Lock()
 		tNow := s.p.bft.pendingFetchTick
 		s.p.bftMu.Unlock()
-		_ = s.p.markPendingFetchPeerBad(bad, s.p.bft.pendingQuorumHash)
+		markSolicited(bad)
 		s.p.bftMu.Lock()
 		got := s.p.bft.pendingFetchBadPeers["203.0.113.1"] - tNow
 		s.p.bftMu.Unlock()
@@ -199,6 +206,10 @@ func TestR17BadStrikeLRUEvictsOnlyOldest(t *testing.T) {
 	s.add(v4("203.0.113.9")) // Keep the gossip tick advancing between marks.
 	mark := func(i int) {
 		pc := s.add(v4(fmt.Sprintf("198.51.%d.%d", i/256, i%256)))
+		s.p.bftMu.Lock()
+		s.p.bft.pendingFetchInFlight = true
+		s.p.bft.pendingFetchTargetConnID = pc.connID
+		s.p.bftMu.Unlock()
 		s.p.markPendingFetchPeerBad(pc, s.p.bft.pendingQuorumHash)
 		s.drop(pc)
 	}
