@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 import worker from "./synapse.js";
@@ -801,4 +802,79 @@ test("Well-known Round-10 P1 #7: single-source fail-closed 503, HEAD 200 parity,
   }
   assert.equal(validateRFC9116Expires("Expires: 2027-01-01T00:00:00Z\n", fixedNow, true).ok, false, "<60d must fail when enforceRenewal=true");
   assert.equal(validateRFC9116Expires("Expires: 2027-01-01T00:00:00Z\n", fixedNow, false).ok, true, "<60d must not fail unrelated PRs when enforceRenewal=false");
+});
+
+test("Plan 01 (JS): site/vm.js decodeBrainNOE matches shared .noe v2 corpus in default and strict v11 modes", () => {
+  const vmSrc = fs.readFileSync(path.join(repoRoot, "site", "vm.js"), "utf8");
+  const ctx = {
+    window: {},
+    crypto: globalThis.crypto,
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    Int32Array,
+    DataView,
+    BigInt,
+    Promise,
+    Array,
+    Math,
+    Error,
+  };
+  vm.runInNewContext(vmSrc, ctx);
+  const { decodeBrainNOE } = ctx.window.NoegesisVM;
+  assert.equal(typeof decodeBrainNOE, "function");
+
+  const corpusPath = path.join(repoRoot, "evalvm", "testdata", "noe_v2_codec_corpus.json");
+  const corpus = JSON.parse(fs.readFileSync(corpusPath, "utf8"));
+  assert.ok(Array.isArray(corpus.cases) && corpus.cases.length >= 30, "shared corpus must contain all Plan 01 cases");
+
+  let saw99ByteBOM = false;
+  for (const tc of corpus.cases) {
+    const raw = Buffer.from(tc.hex, "hex");
+    assert.equal(raw.length, tc.byte_len, `${tc.id}: byte_len mismatch`);
+    const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+
+    // 1. Default mode (no 2nd arg and explicit false): preserves v10 website behavior.
+    if (tc.expect_v10_ok) {
+      const def = decodeBrainNOE(ab);
+      const defFalse = decodeBrainNOE(ab, false);
+      assert.equal(def.name, defFalse.name, `${tc.id}: default vs false name mismatch`);
+      if (Object.prototype.hasOwnProperty.call(tc, "js_default_decoded_name")) {
+        assert.equal(
+          def.name,
+          tc.js_default_decoded_name,
+          `${tc.id}: JS default mode must preserve TextDecoder BOM stripping (${JSON.stringify(tc.js_default_decoded_name)})`
+        );
+      }
+      if (tc.id === "spec_99b_leading_bom") {
+        saw99ByteBOM = true;
+        assert.equal(def.name, "foo", "99B BOM vector must still decode to 'foo' in default JS mode");
+      }
+    } else {
+      assert.throws(() => decodeBrainNOE(ab), `${tc.id}: default mode must reject illegal vector`);
+      assert.throws(() => decodeBrainNOE(ab, false), `${tc.id}: explicit false mode must reject illegal vector`);
+    }
+
+    // 2. Wire v11 strict mode (boolean true and { strictV11: true }): rejects leading BOM and misaligned Q8/Q4 cols.
+    if (tc.expect_v11_ok) {
+      const s1 = decodeBrainNOE(ab, true);
+      const s2 = decodeBrainNOE(ab, { strictV11: true });
+      assert.equal(s1.name, s2.name, `${tc.id}: strict boolean vs options object mismatch`);
+    } else {
+      assert.throws(() => decodeBrainNOE(ab, true), `${tc.id}: strict v11 mode must reject vector`);
+      assert.throws(() => decodeBrainNOE(ab, { strictV11: true }), `${tc.id}: strict options mode must reject vector`);
+    }
+  }
+  assert.equal(saw99ByteBOM, true, "shared corpus must include spec_99b_leading_bom");
+
+  // 3. All three existing site/brains/*.noe files must pass both default and strict v11 modes.
+  for (const fname of ["gen0.noe", "gen1.noe", "gen2.noe"]) {
+    const raw = fs.readFileSync(path.join(repoRoot, "site", "brains", fname));
+    const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+    const def = decodeBrainNOE(ab);
+    const strict = decodeBrainNOE(ab, true);
+    assert.equal(strict.name, def.name, `${fname}: strict name mismatch`);
+    assert.equal(strict.byteLength, raw.length, `${fname}: byteLength mismatch`);
+    assert.equal(strict.tensors.length, def.tensors.length, `${fname}: tensor count mismatch`);
+  }
 });
