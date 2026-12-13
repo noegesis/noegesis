@@ -67,8 +67,8 @@ for exact local commands and [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_R
 for the required PR checklist.
 
 - **Architect-owned documents.** `AGENTS.md`, `docs/ARCHITECTURE-DIRECTION.md` (everything
-  except the evidence column of the §5 status table), the mainnet gate, and invariant
-  exemptions are changed only by the architect. Implementers may edit the §5 evidence
+  except the evidence column of the §5 status table), `docs/WIRE-V11-PLAN.md`, the mainnet
+  gate, and invariant exemptions are changed only by the architect. Implementers may edit the §5 evidence
   column and `docs/status/`; propose anything else in the PR description. An exemption
   is valid only if the gate implements exactly what the text says, no wider.
 - **One PR, one concern.** The PR description must say which invariant-relevant code
