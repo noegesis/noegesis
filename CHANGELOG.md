@@ -413,6 +413,7 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+- **`attachConnStatus` shutdown race fix (`p2p/peer.go`, Round-18 §5.2)**: Check `p.closed` and call `p.wg.Add(1)` inside `peersMu` before registering a connection in `attachConnStatus`, preventing post-`Close()` peer registration/leaks and `WaitGroup` add/wait races; covered by `p2p/r18_attach_close_race_test.go`.
 
 - **Incorporate verbatim Round-11 follow-up audit guards for PR #37 and PR #49 (Round-11 P2 #9 / Round-12 P2 #10, pending architect re-verification)**:
   Added verbatim `p2p/audit_r11D_r9dcopy_test.go` (4/4 pass) and `node/audit_r11D_timeoutrace_test.go` (`TestAuditR11D_StartBFTLoopTimeoutInitVsConcurrentReaders`, `-race` clean), added `node/audit_r12_timeoutrace_loop_test.go` looping startup/init 24 times per invocation so reverting `a8eb36b` fails reliably in a single `-race` run, restored `t.Fatalf` on `MsgHello` write failure in `p2p/r8_p0_4_peer_impersonation_test.go` (`dialAndSendSpoofedHello`) while isolating rejection-tolerant dialing (`dialAndSendSpoofedHelloAllowReject`) strictly to `TestAuditR11D_R9Dcopy_PerIPCapStillBoundsDuplicates`, moved the `PeerCount() <= 4` check in `sim/attack_scenarios_test.go` into a standalone post-`waitUntil` assertion, and aligned the `docs/ARCHITECTURE-DIRECTION.md §5` evidence entry to cite the exact files in the repository.
