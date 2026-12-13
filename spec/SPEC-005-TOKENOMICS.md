@@ -513,11 +513,15 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
      - **Decay veto with a full committee**. A change in rank can displace online stake
        from the projected top 256. This can reduce `Q_online` as well as change the
        denominator in Condition 5. Wire v11 has no automatic downtime removal.
+       Holding more than 1/3 of bonded NOE stake can also veto decay via Condition 4.
        With dispersed stake, a persistent veto can therefore cost less than 100,000 NOE.
        In shortened simulations with the mainnet thresholds and eight of the 256
        online validators each also holding 12,500 bootstrap units, the observed costs
        were about **65,688 NOE** at 781 NOE per online validator and **2,406 NOE**
-       at 400 NOE each. These examples depend on the stake distribution.
+       at 400 NOE each. These examples vary with both the stake distribution and
+       address ordering (which breaks equal-stake ties when selecting the projected
+       top 256). Wire v11 does not guarantee that bootstrap weight reaches zero without
+       adding downtime jailing in a future protocol upgrade.
      - **An honest committee can also stall**. If the projected decay would displace
        bootstrap-only validators, their replacements count in the denominator of
        Condition 5 but lack signing windows. While decay is paused, they may remain
