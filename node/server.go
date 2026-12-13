@@ -69,61 +69,89 @@ import (
 // a POST/PUT/PATCH/DELETE request body (defends against body Slowloris stalls).
 const DefaultBodyReadTimeout = 15 * time.Second
 
+// Bounded GET /api/status response caps (T3 observability).
+const (
+	// MaxStatusValidators caps the number of active validators included in
+	// GET /api/status validator_signing so response size stays bounded.
+	MaxStatusValidators = 256
+	// MaxStatusKnownPeers caps known_peers in GET /api/status so a full PEX
+	// address book cannot bloat the status payload.
+	MaxStatusKnownPeers = 64
+	// MaxStatusResponseBytes is the target upper bound on serialized
+	// GET /api/status responses under worst-case bounded fields.
+	MaxStatusResponseBytes = 64 * 1024
+)
+
+// ValidatorSigningStatus reports the latest committed block height at which an
+// active BFT validator's QC vote was included on chain. LastSignedHeight is nil
+// (JSON null) when the validator has never signed any committed block.
+type ValidatorSigningStatus struct {
+	Address          string  `json:"address"`
+	LastSignedHeight *uint64 `json:"last_signed_height"`
+}
+
 // StatusResponse is returned by GET /api/status.
 type StatusResponse struct {
-	Network             string             `json:"network"`
-	NetworkID           string             `json:"network_id"`
-	ZeroPremine         bool               `json:"zero_premine"`
-	BootstrapOpen       bool               `json:"bootstrap_open"`
-	BootstrapDifficulty uint8              `json:"bootstrap_difficulty_bits"`
-	FreeSlotsUsed       int                `json:"free_slots_used"`
-	PendingFreeSlots    int                `json:"pending_free_slots"`
-	FreeSlotsMax        int                `json:"free_slots_max"`
-	TierID              uint32             `json:"tier_id"`
-	MinBondNoets        uint64             `json:"min_bond_noets"`
-	GenesisHash         string             `json:"genesis_hash"`
-	GenesisAnchor       string             `json:"genesis_anchor,omitempty"`
-	CorpusRoot          string             `json:"corpus_root"`
-	ProtocolVersion     uint32             `json:"protocol_version"`
-	ClientVersion       string             `json:"client_version"`
-	ClientCommit        string             `json:"client_commit"`
-	Height              uint64             `json:"height"`
-	TipHash             string             `json:"tip_hash"`
-	Epoch               uint64             `json:"epoch"`
-	Stage               string             `json:"stage"`
-	HStart              uint64             `json:"h_start"`
-	HCommit             uint64             `json:"h_commit"`
-	HExam               uint64             `json:"h_exam"`
-	HReveal             uint64             `json:"h_reveal"`
-	HFinal              uint64             `json:"h_final"`
-	MempoolCount        int                `json:"mempool_count"`
-	Generation          int                `json:"generation"`
-	BaselineName        string             `json:"baseline_name"`
-	BaselineBitsPerByte float64            `json:"baseline_bits_per_byte"`
-	BaselineLossMicro   int64              `json:"baseline_loss_micro_nats"`
-	BaselineGasPerToken uint64             `json:"baseline_gas_per_token"`
-	BaselineMemoryKiB   float64            `json:"baseline_memory_kib"`
-	BaselineArchHash    string             `json:"baseline_arch_hash"`
-	BaselineWeightRoot  string             `json:"baseline_weight_root"`
-	CirculatingNOE      float64            `json:"circulating_noe"`
-	TotalMintedNOE      float64            `json:"total_minted_noe"`
-	TotalBurnedNOE      float64            `json:"total_burned_noe"`
-	RemainingReserveNOE float64            `json:"remaining_reserve_noe"`
-	StorageChunks       int                `json:"storage_chunks"`
-	StorageBytes        uint64             `json:"storage_bytes"`
-	NodeAddress         string             `json:"node_address,omitempty"`
-	NodeAddressHex      string             `json:"node_address_hex,omitempty"`
-	ValidatorAddress    string             `json:"validator_address,omitempty"`
-	ValidatorAddressHex string             `json:"validator_address_hex,omitempty"`
-	IdentityFile        string             `json:"identity_file,omitempty"`
-	DataDir             string             `json:"data_dir,omitempty"`
-	P2PAddr             string             `json:"p2p_addr,omitempty"`
-	PeerCount           int                `json:"peer_count"`
-	KnownPeers          []string           `json:"known_peers,omitempty"`
-	Isolated            bool               `json:"isolated"`
-	SyncWarning         string             `json:"sync_warning,omitempty"`
-	Upgrade             *p2p.UpgradeStatus `json:"upgrade,omitempty"`
-	ChainVerified       bool               `json:"chain_verified"`
+	Network                   string                   `json:"network"`
+	NetworkID                 string                   `json:"network_id"`
+	ZeroPremine               bool                     `json:"zero_premine"`
+	BootstrapOpen             bool                     `json:"bootstrap_open"`
+	BootstrapDifficulty       uint8                    `json:"bootstrap_difficulty_bits"`
+	FreeSlotsUsed             int                      `json:"free_slots_used"`
+	PendingFreeSlots          int                      `json:"pending_free_slots"`
+	FreeSlotsMax              int                      `json:"free_slots_max"`
+	TierID                    uint32                   `json:"tier_id"`
+	MinBondNoets              uint64                   `json:"min_bond_noets"`
+	GenesisHash               string                   `json:"genesis_hash"`
+	GenesisAnchor             string                   `json:"genesis_anchor,omitempty"`
+	CorpusRoot                string                   `json:"corpus_root"`
+	ProtocolVersion           uint32                   `json:"protocol_version"`
+	ClientVersion             string                   `json:"client_version"`
+	ClientCommit              string                   `json:"client_commit"`
+	Height                    uint64                   `json:"height"`
+	TipHash                   string                   `json:"tip_hash"`
+	StateRoot                 string                   `json:"state_root,omitempty"`
+	BFTActive                 bool                     `json:"bft_active"`
+	CurrentRound              *uint32                  `json:"current_round,omitempty"`
+	CurrentStep               *uint8                   `json:"current_step,omitempty"`
+	ValidatorCount            int                      `json:"validator_count,omitempty"`
+	ValidatorSigning          []ValidatorSigningStatus `json:"validator_signing,omitempty"`
+	ValidatorSigningTruncated bool                     `json:"validator_signing_truncated,omitempty"`
+	Epoch                     uint64                   `json:"epoch"`
+	Stage                     string                   `json:"stage"`
+	HStart                    uint64                   `json:"h_start"`
+	HCommit                   uint64                   `json:"h_commit"`
+	HExam                     uint64                   `json:"h_exam"`
+	HReveal                   uint64                   `json:"h_reveal"`
+	HFinal                    uint64                   `json:"h_final"`
+	MempoolCount              int                      `json:"mempool_count"`
+	Generation                int                      `json:"generation"`
+	BaselineName              string                   `json:"baseline_name"`
+	BaselineBitsPerByte       float64                  `json:"baseline_bits_per_byte"`
+	BaselineLossMicro         int64                    `json:"baseline_loss_micro_nats"`
+	BaselineGasPerToken       uint64                   `json:"baseline_gas_per_token"`
+	BaselineMemoryKiB         float64                  `json:"baseline_memory_kib"`
+	BaselineArchHash          string                   `json:"baseline_arch_hash"`
+	BaselineWeightRoot        string                   `json:"baseline_weight_root"`
+	CirculatingNOE            float64                  `json:"circulating_noe"`
+	TotalMintedNOE            float64                  `json:"total_minted_noe"`
+	TotalBurnedNOE            float64                  `json:"total_burned_noe"`
+	RemainingReserveNOE       float64                  `json:"remaining_reserve_noe"`
+	StorageChunks             int                      `json:"storage_chunks"`
+	StorageBytes              uint64                   `json:"storage_bytes"`
+	NodeAddress               string                   `json:"node_address,omitempty"`
+	NodeAddressHex            string                   `json:"node_address_hex,omitempty"`
+	ValidatorAddress          string                   `json:"validator_address,omitempty"`
+	ValidatorAddressHex       string                   `json:"validator_address_hex,omitempty"`
+	IdentityFile              string                   `json:"identity_file,omitempty"`
+	DataDir                   string                   `json:"data_dir,omitempty"`
+	P2PAddr                   string                   `json:"p2p_addr,omitempty"`
+	PeerCount                 int                      `json:"peer_count"`
+	KnownPeers                []string                 `json:"known_peers,omitempty"`
+	Isolated                  bool                     `json:"isolated"`
+	SyncWarning               string                   `json:"sync_warning,omitempty"`
+	Upgrade                   *p2p.UpgradeStatus       `json:"upgrade,omitempty"`
+	ChainVerified             bool                     `json:"chain_verified"`
 }
 
 // BlockDTO is a JSON view of a sealed Fast Layer block.
@@ -340,6 +368,8 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 
 	var upgrade *p2p.UpgradeStatus
 	var knownPeers []string
+	var curRound *uint32
+	var curStep *uint8
 	protoVer := p2p.CurrentProtocolVersion
 	clientVer := p2p.CurrentClientVersion
 	if n.Peer != nil {
@@ -348,6 +378,17 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		protoVer = st.LocalProtocol
 		clientVer = st.LocalClient
 		knownPeers = n.Peer.KnownPeers()
+		if len(knownPeers) > MaxStatusKnownPeers {
+			knownPeers = knownPeers[:MaxStatusKnownPeers]
+		}
+		if snap.BFTActive {
+			if bftH, bftR, bftS, ok := n.Peer.BFTRoundState(); ok && bftH == snap.Height+1 {
+				r := bftR
+				s := bftS
+				curRound = &r
+				curStep = &s
+			}
+		}
 	}
 
 	peers := n.PeerCount()
@@ -362,51 +403,58 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		valAddrHex = n.ValidatorKey.Address.Hex()
 	}
 	writeJSON(w, http.StatusOK, StatusResponse{
-		Network:             n.Network.Mode,
-		NetworkID:           n.Network.NetworkID,
-		ZeroPremine:         n.Network.ZeroPremine,
-		BootstrapOpen:       bootstrapOpen,
-		BootstrapDifficulty: bootstrapDiff,
-		FreeSlotsUsed:       snap.FreeSlotsUsed,
-		PendingFreeSlots:    ms.PendingFreeSlots,
-		FreeSlotsMax:        protocol.MaxFreeEntrySlotsPerEpoch,
-		TierID:              snap.TierLimits.TierID,
-		MinBondNoets:        snap.MinBondNoets,
-		GenesisHash:         snap.GenesisHash,
-		GenesisAnchor:       n.GenesisAnchor,
-		CorpusRoot:          n.CorpusRoot.Hex(),
-		ProtocolVersion:     protoVer,
-		ClientVersion:       clientVer,
-		ClientCommit:        p2p.ShortCommit(),
-		Height:              snap.Height,
-		TipHash:             snap.TipHash,
-		Epoch:               snap.Epoch,
-		Stage:               snap.Stage,
-		HStart:              snap.HStart,
-		HCommit:             snap.HCommit,
-		HExam:               snap.HExam,
-		HReveal:             snap.HReveal,
-		HFinal:              snap.HFinal,
-		MempoolCount:        ms.MempoolCount,
-		Generation:          latestGen.Generation,
-		BaselineName:        latestGen.Name,
-		BaselineBitsPerByte: latestGen.BitsPerByte,
-		BaselineLossMicro:   latestGen.LossMicroNats,
-		BaselineGasPerToken: latestGen.GasPerToken,
-		BaselineMemoryKiB:   latestGen.MemoryKiB,
-		BaselineArchHash:    latestGen.ArchHash,
-		BaselineWeightRoot:  latestGen.WeightRoot,
-		CirculatingNOE:      noetsToNOE(snap.CirculatingNoets),
-		TotalMintedNOE:      noetsToNOE(snap.TotalMintedNoets),
-		TotalBurnedNOE:      noetsToNOE(snap.TotalBurnedNoets),
-		RemainingReserveNOE: noetsToNOE(snap.RemainingReserve),
-		StorageChunks:       snap.StorageChunks,
-		StorageBytes:        snap.StorageBytes,
-		NodeAddress:         nodeAddr,
-		NodeAddressHex:      nodeAddrHex,
-		ValidatorAddress:    valAddr,
-		ValidatorAddressHex: valAddrHex,
-		IdentityFile:        n.IdentityPath,
+		Network:                   n.Network.Mode,
+		NetworkID:                 n.Network.NetworkID,
+		ZeroPremine:               n.Network.ZeroPremine,
+		BootstrapOpen:             bootstrapOpen,
+		BootstrapDifficulty:       bootstrapDiff,
+		FreeSlotsUsed:             snap.FreeSlotsUsed,
+		PendingFreeSlots:          ms.PendingFreeSlots,
+		FreeSlotsMax:              protocol.MaxFreeEntrySlotsPerEpoch,
+		TierID:                    snap.TierLimits.TierID,
+		MinBondNoets:              snap.MinBondNoets,
+		GenesisHash:               snap.GenesisHash,
+		GenesisAnchor:             n.GenesisAnchor,
+		CorpusRoot:                n.CorpusRoot.Hex(),
+		ProtocolVersion:           protoVer,
+		ClientVersion:             clientVer,
+		ClientCommit:              p2p.ShortCommit(),
+		Height:                    snap.Height,
+		TipHash:                   snap.TipHash,
+		StateRoot:                 snap.StateRoot,
+		BFTActive:                 snap.BFTActive,
+		CurrentRound:              curRound,
+		CurrentStep:               curStep,
+		ValidatorCount:            snap.ValidatorCount,
+		ValidatorSigning:          snap.ValidatorSigning,
+		ValidatorSigningTruncated: snap.ValidatorSigningTruncated,
+		Epoch:                     snap.Epoch,
+		Stage:                     snap.Stage,
+		HStart:                    snap.HStart,
+		HCommit:                   snap.HCommit,
+		HExam:                     snap.HExam,
+		HReveal:                   snap.HReveal,
+		HFinal:                    snap.HFinal,
+		MempoolCount:              ms.MempoolCount,
+		Generation:                latestGen.Generation,
+		BaselineName:              latestGen.Name,
+		BaselineBitsPerByte:       latestGen.BitsPerByte,
+		BaselineLossMicro:         latestGen.LossMicroNats,
+		BaselineGasPerToken:       latestGen.GasPerToken,
+		BaselineMemoryKiB:         latestGen.MemoryKiB,
+		BaselineArchHash:          latestGen.ArchHash,
+		BaselineWeightRoot:        latestGen.WeightRoot,
+		CirculatingNOE:            noetsToNOE(snap.CirculatingNoets),
+		TotalMintedNOE:            noetsToNOE(snap.TotalMintedNoets),
+		TotalBurnedNOE:            noetsToNOE(snap.TotalBurnedNoets),
+		RemainingReserveNOE:       noetsToNOE(snap.RemainingReserve),
+		StorageChunks:             snap.StorageChunks,
+		StorageBytes:              snap.StorageBytes,
+		NodeAddress:               nodeAddr,
+		NodeAddressHex:            nodeAddrHex,
+		ValidatorAddress:          valAddr,
+		ValidatorAddressHex:       valAddrHex,
+		IdentityFile:              n.IdentityPath,
 		DataDir: func() string {
 			if n.Disk != nil {
 				return n.Disk.Dir
