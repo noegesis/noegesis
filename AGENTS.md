@@ -66,9 +66,10 @@ This section is the **single authoritative source** for repository PR and workfl
 for exact local commands and [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)
 for the required PR checklist.
 
-- **Architect-owned documents.** `AGENTS.md`, `docs/ARCHITECTURE-DIRECTION.md` (everything
-  except the evidence column of the §5 status table), `docs/WIRE-V11-PLAN.md`, the mainnet
-  gate, and invariant exemptions are changed only by the architect. Implementers may edit the §5 evidence
+- **Architect-owned documents.** `AGENTS.md`, `docs/ARCHITECTURE-DIRECTION.md`
+  (everything except the evidence column of the §5 status table),
+  `docs/WIRE-V11-PLAN.md`, `docs/TECH-TESTNET-PLAN.md`, the mainnet gate, and invariant
+  exemptions are changed only by the architect. Implementers may edit the §5 evidence
   column and `docs/status/`; propose anything else in the PR description. An exemption
   is valid only if the gate implements exactly what the text says, no wider.
 - **One PR, one concern.** The PR description must say which invariant-relevant code
@@ -137,7 +138,11 @@ Credibility is a core asset of this project.
    test in its §10.
    - `WeightRootV2` (row-openable weights) must land before any public genesis.
    - Desktop and Flagship tiers must not open until SPEC-006 is fully implemented.
-4. **Phase D:** Edge-tier-only public testnet.
+4. **Technical testnet (after Wire v11 cutover, before Phase D).** Invited operators,
+   valueless tokens, no rewards of any kind. Follow
+   [`docs/TECH-TESTNET-PLAN.md`](docs/TECH-TESTNET-PLAN.md). Its items T3–T6 may run in
+   parallel with Wire v11; this does not unfreeze Phase B or Phase C.
+5. **Phase D:** Edge-tier-only public testnet.
 
 Do not start a later phase's features while an earlier phase still has open P0 items,
 unless the architect explicitly approves.
