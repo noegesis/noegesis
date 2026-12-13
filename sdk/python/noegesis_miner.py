@@ -374,24 +374,43 @@ def encode_program(
     return bytes(out)
 
 
+def _validate_v11_strict_fields(
+    name_bytes: bytes,
+    tensors: List[Tuple[int, int, List[int], int]],
+) -> None:
+    """Enforces Wire v11 SPEC-006 §6.1 / §6.1.1 strict rules (leading BOM + Q8/Q4 cols alignment)."""
+    if name_bytes.startswith(b"\xef\xbb\xbf"):
+        raise ValueError("brain name must not start with UTF-8 BOM (0xEF 0xBB 0xBF)")
+    for i, (_rows, cols, _values, fmt) in enumerate(tensors):
+        if fmt == TENSOR_FORMAT_Q8_B32 and (cols == 0 or cols % 9 != 0):
+            raise ValueError(f"tensor {i} Q8_B32 cols={cols} must be a positive multiple of 9")
+        if fmt == TENSOR_FORMAT_Q4_B32 and (cols == 0 or cols % 5 != 0):
+            raise ValueError(f"tensor {i} Q4_B32 cols={cols} must be a positive multiple of 5")
+
+
 def encode_brain_noe(
     name: str,
     prog_bytes: bytes,
     tensors: List[Tuple[int, int, List[int], int]],
+    strict_v11: bool = False,
 ) -> Tuple[bytes, str, str]:
     """
     Encodes a SPEC-001/002 Brain into canonical v2 .noe binary format and returns
     (noe_bytes, arch_hash_hex, weight_root_v2_hex) matching Go evalvm bit-for-bit.
+    When strict_v11=True, also enforces Wire v11 SPEC-006 §6.1 / §6.1.1 rules
+    (leading UTF-8 BOM rejection and Q8_B32/Q4_B32 cols alignment).
     """
+    name_b = name.encode("utf-8")
+    if len(name_b) > MAX_BRAIN_NAME_BYTES:
+        raise ValueError(f"brain name exceeds {MAX_BRAIN_NAME_BYTES} UTF-8 bytes")
+    if strict_v11:
+        _validate_v11_strict_fields(name_b, tensors)
     arch_hash_hex, weight_root_hex = compute_brain_hashes(prog_bytes, tensors)
 
     # Canonical v2 .noe file format matching miner.EncodeBrain()
     noe = bytearray()
     noe += b"NOEBRAIN"
     noe += struct.pack(">I", NOE_FORMAT_VERSION)  # format version 2
-    name_b = name.encode("utf-8")
-    if len(name_b) > MAX_BRAIN_NAME_BYTES:
-        raise ValueError(f"brain name exceeds {MAX_BRAIN_NAME_BYTES} UTF-8 bytes")
     if len(prog_bytes) == 0 or len(prog_bytes) > MAX_PROGRAM_BYTES:
         raise ValueError(f"invalid program length {len(prog_bytes)}")
     decode_program(prog_bytes)
@@ -447,8 +466,13 @@ def decode_program(prog_bytes: bytes):
     return vocab_size, reg_dims, state_regs, output_reg, instructions
 
 
-def decode_brain_noe(data: bytes):
-    """Decodes a canonical v2 .noe binary into (name, prog_bytes, tensors) per SPEC-006 §6.1.1."""
+def decode_brain_noe(data: bytes, strict_v11: bool = False):
+    """Decodes a canonical v2 .noe binary into (name, prog_bytes, tensors) per SPEC-006 §6.1.1.
+
+    When strict_v11=True, also enforces Wire v11 SPEC-006 §6.1 / §6.1.1 rules
+    (leading UTF-8 BOM rejection and Q8_B32/Q4_B32 cols alignment). Defaults to
+    False so Wire v10 behavior remains unchanged.
+    """
     total = len(data)
     off = 0
     if total < 12 or data[off:off + 8] != b"NOEBRAIN":
@@ -466,8 +490,9 @@ def decode_brain_noe(data: bytes):
     off += 4
     if name_len > MAX_BRAIN_NAME_BYTES or name_len > total - off:
         raise ValueError(f"invalid .noe name length {name_len}")
+    name_bytes = data[off:off + name_len]
     try:
-        name = data[off:off + name_len].decode("utf-8")
+        name = name_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"invalid UTF-8 name in .noe: {exc}") from exc
     off += name_len
@@ -505,6 +530,8 @@ def decode_brain_noe(data: bytes):
         tensors.append((rows, cols, vals, fmt))
     if off != total:
         raise ValueError(f"unexpected trailing bytes in .noe: {total - off}")
+    if strict_v11:
+        _validate_v11_strict_fields(name_bytes, tensors)
     return name, prog_bytes, tensors
 
 
