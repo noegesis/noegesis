@@ -578,7 +578,7 @@ func TestAuditR15B2_DevnetNoValidatorSetModes(t *testing.T) {
 		}
 		_ = pc.send(MsgBlock, wb)
 	}
-	for _, b := range blocks {
+	for i, b := range blocks {
 		// evil: self-signed foreign-proposer block, and genuine-proposer-sig-less root forgery.
 		f := b.Clone()
 		f.Header.Proposer = evil.Address
@@ -587,6 +587,21 @@ func TestAuditR15B2_DevnetNoValidatorSetModes(t *testing.T) {
 		g.Header.StateRoot[0] ^= 1
 		send(conns[0], f)
 		send(conns[0], g)
+		if i == 0 {
+			// A forgery arriving after the honest copy committed is a stale height and
+			// is skipped uncharged. Let the first round's forgery be judged before any
+			// honest copy is sent; later rounds keep racing.
+			waitExamCond(t, 10*time.Second, func() bool {
+				victim.peersMu.RLock()
+				defer victim.peersMu.RUnlock()
+				for pc := range victim.peers {
+					if pc.remoteID == "r15-dev-s0" {
+						return pc.score > 0
+					}
+				}
+				return false
+			}, "forger charged")
+		}
 		var wg sync.WaitGroup
 		for _, pc := range conns[1:] {
 			wg.Add(1)
