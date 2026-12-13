@@ -68,8 +68,9 @@ for the required PR checklist.
 
 - **Architect-owned documents.** `AGENTS.md`, `docs/ARCHITECTURE-DIRECTION.md`
   (everything except the evidence column of the §5 status table),
-  `docs/WIRE-V11-PLAN.md`, `docs/TECH-TESTNET-PLAN.md`, the mainnet gate, and invariant
-  exemptions are changed only by the architect. Implementers may edit the §5 evidence
+  `docs/WIRE-V11-PLAN.md`, `docs/TECH-TESTNET-PLAN.md`,
+  `docs/BRAIN-DISTRIBUTION-PLAN.md`, the mainnet gate, and invariant exemptions are
+  changed only by the architect. Implementers may edit the §5 evidence
   column and `docs/status/`; propose anything else in the PR description. An exemption
   is valid only if the gate implements exactly what the text says, no wider.
 - **One PR, one concern.** The PR description must say which invariant-relevant code
@@ -142,7 +143,10 @@ Credibility is a core asset of this project.
    valueless tokens, no rewards of any kind. Follow
    [`docs/TECH-TESTNET-PLAN.md`](docs/TECH-TESTNET-PLAN.md). Its items T3–T6 may run in
    parallel with Wire v11; this does not unfreeze Phase B or Phase C.
-5. **Phase D:** Edge-tier-only public testnet.
+5. **Chunked brain distribution (moved ahead of Phase C, required before Phase D).**
+   Follow [`docs/BRAIN-DISTRIBUTION-PLAN.md`](docs/BRAIN-DISTRIBUTION-PLAN.md). Only D1
+   (spec) and D2 (measurement) may start now. Interactive dissection stays in Phase C.
+6. **Phase D:** Edge-tier-only public testnet. Requires Phase B, item 5, and E5-a.
 
 Do not start a later phase's features while an earlier phase still has open P0 items,
 unless the architect explicitly approves.
