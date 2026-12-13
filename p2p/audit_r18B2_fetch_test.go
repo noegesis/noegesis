@@ -73,6 +73,7 @@ func r18q(xs []int) string {
 // ticks from a new connection; q silent attacker IPs keep the request slot busy,
 // so cooldown expiry and slot availability need not coincide.
 func TestAuditR18B2_NATPushPlusSilentSlots(t *testing.T) {
+	t.Parallel()
 	e := newR11IEnv(t, "r18b2-a", false)
 	const cap = 18000 // 1h
 	for _, q := range []int{0, 1, 3, 8} {
@@ -118,75 +119,80 @@ func TestAuditR18B2_NATPushPlusSilentSlots(t *testing.T) {
 // C: honest shares /32 with m instant bad-body responders on rotating /64s.
 // flood: additional stream of fresh silent groups, honest's group already timed out.
 func TestAuditR18B2_SameSlash32(t *testing.T) {
+	t.Parallel()
 	e := newR11IEnv(t, "r18b2-c", false)
 	for _, flood := range []int{0, 1, 3} {
 		for _, m := range []int{1, 8, 32} {
-			var asks []int
-			for tr := 0; tr < 200; tr++ {
-				s := newR18Sim(e.victim, fmt.Sprintf("r18c-%d-%d-%d", flood, m, tr))
-				pcs := map[uint64]*peerConn{}
-				fl := map[uint64]*peerConn{}
-				n, f := 0, 0
-				mk := func() {
-					n++
-					pc := s.add(fmt.Sprintf("2a01:4f8:aaaa:%x::1", n%65536))
-					pcs[pc.connID] = pc
-				}
-				mkf := func() {
-					f++
-					pc := s.add(fmt.Sprintf("%d.%d.%d.7", 20+f/65536, f/256%256, f%256))
-					fl[pc.connID] = pc
-				}
-				h := s.add("2a01:4f8:bbbb::1")
-				if flood > 0 { // let honest time out once
-					for i := 0; i < 8; i++ {
-						s.tick()
+			flood, m := flood, m
+			t.Run(fmt.Sprintf("flood=%d/m=%d", flood, m), func(t *testing.T) {
+				t.Parallel()
+				var asks []int
+				for tr := 0; tr < 200; tr++ {
+					s := newR18Sim(e.victim, fmt.Sprintf("r18c-%d-%d-%d", flood, m, tr))
+					pcs := map[uint64]*peerConn{}
+					fl := map[uint64]*peerConn{}
+					n, f := 0, 0
+					mk := func() {
+						n++
+						pc := s.add(fmt.Sprintf("2a01:4f8:aaaa:%x::1", n%65536))
+						pcs[pc.connID] = pc
 					}
-				}
-				for j := 0; j < m; j++ {
-					mk()
-				}
-				for j := 0; j < flood; j++ {
-					mkf()
-				}
-				for i := 0; i < 60 && s.tgt() == h.connID; i++ {
-					s.tick()
-				}
-				a, last := 0, uint64(0)
-				for tk := 0; a < 3000 && tk < 60000; tk++ {
-					id := s.tgt()
-					if id == h.connID {
-						break
+					mkf := func() {
+						f++
+						pc := s.add(fmt.Sprintf("%d.%d.%d.7", 20+f/65536, f/256%256, f%256))
+						fl[pc.connID] = pc
 					}
-					if pc := pcs[id]; pc != nil {
-						a++
-						delete(pcs, id)
-						s.p.markPendingFetchPeerBad(pc, s.p.bft.pendingQuorumHash)
-						s.drop(pc)
+					h := s.add("2a01:4f8:bbbb::1")
+					if flood > 0 { // let honest time out once
+						for i := 0; i < 8; i++ {
+							s.tick()
+						}
+					}
+					for j := 0; j < m; j++ {
 						mk()
-						s.p.requestPendingQuorumBlockIfNeeded(false, true)
-						continue
 					}
-					s.tick()
-					if pc := fl[last]; pc != nil && s.tgt() != last {
-						delete(fl, last)
-						s.drop(pc)
+					for j := 0; j < flood; j++ {
 						mkf()
 					}
-					last = s.tgt()
+					for i := 0; i < 60 && s.tgt() == h.connID; i++ {
+						s.tick()
+					}
+					a, last := 0, uint64(0)
+					for tk := 0; a < 3000 && tk < 60000; tk++ {
+						id := s.tgt()
+						if id == h.connID {
+							break
+						}
+						if pc := pcs[id]; pc != nil {
+							a++
+							delete(pcs, id)
+							s.p.markPendingFetchPeerBad(pc, s.p.bft.pendingQuorumHash)
+							s.drop(pc)
+							mk()
+							s.p.requestPendingQuorumBlockIfNeeded(false, true)
+							continue
+						}
+						s.tick()
+						if pc := fl[last]; pc != nil && s.tgt() != last {
+							delete(fl, last)
+							s.drop(pc)
+							mkf()
+						}
+						last = s.tgt()
+					}
+					asks = append(asks, a)
 				}
-				asks = append(asks, a)
-			}
-			capn := 0
-			for _, a := range asks {
-				if a >= 3000 {
-					capn++
+				capn := 0
+				for _, a := range asks {
+					if a >= 3000 {
+						capn++
+					}
 				}
-			}
-			t.Logf("C flood=%d m=%d: bad bodies before honest %s; capped=%d/200", flood, m, r18q(asks), capn)
-			if capn > 0 {
-				t.Errorf("C flood=%d m=%d: honest peer capped at 3000 bad bodies in %d/200 trials", flood, m, capn)
-			}
+				t.Logf("C flood=%d m=%d: bad bodies before honest %s; capped=%d/200", flood, m, r18q(asks), capn)
+				if capn > 0 {
+					t.Errorf("C flood=%d m=%d: honest peer capped at 3000 bad bodies in %d/200 trials", flood, m, capn)
+				}
+			})
 		}
 	}
 }
@@ -194,6 +200,7 @@ func TestAuditR18B2_SameSlash32(t *testing.T) {
 // A2: the attacker knows when it struck, so it only pushes a short burst (one
 // body per second for 6 s) around each expected expiry instead of continuously.
 func TestAuditR18B2_NATBurstAtExpiry(t *testing.T) {
+	t.Parallel()
 	e := newR11IEnv(t, "r18b2-a2", false)
 	for _, q := range []int{1, 3, 8} {
 		never, pushes := 0, 0
