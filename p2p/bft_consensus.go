@@ -837,8 +837,9 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 	p.bft.pendingFetchWaitTicks = waitTicks
 	p.bftMu.Unlock()
 
-	if err := chosen.pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: targetH}); err != nil {
-		// Send failed on chosen peer: clear in-flight only if it is still this target.
+	clearPending := func() {
+		// Send failed or dropped before transmission on chosen peer: clear
+		// in-flight only if it is still this target.
 		p.bftMu.Lock()
 		if p.bft.pendingFetchHash == targetHash && p.bft.pendingFetchTargetConnID == chosen.connID {
 			p.bft.pendingFetchInFlight = false
@@ -847,6 +848,9 @@ func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceR
 			p.bft.pendingFetchWaitTicks = 1
 		}
 		p.bftMu.Unlock()
+	}
+	if err := chosen.pc.sendWithOnDrop(MsgGetBlocks, GetBlocksMsg{FromHeight: targetH}, clearPending); err != nil {
+		clearPending()
 	}
 }
 
@@ -862,12 +866,20 @@ func (p *PeerNode) broadcastLastCommitVote(msgType byte, msg BFTVoteMsg, valIdx 
 	if halted || valIdx < 0 || valIdx >= numVals {
 		return
 	}
+	raw, err := encodeWireFrame(msgType, msg)
+	if err != nil {
+		return
+	}
 	for _, pc := range p.connectedPeers(exclude) {
 		if !pc.tryClaimLastCommitVoteSend(msg.Height, valIdx, numVals) {
 			continue
 		}
-		if err := pc.send(msgType, msg); err != nil {
-			pc.unclaimLastCommitVoteSend(msg.Height, valIdx)
+		target := pc
+		onDrop := func() {
+			target.unclaimLastCommitVoteSend(msg.Height, valIdx)
+		}
+		if err := target.sendEncoded(msgType, raw, onDrop); err != nil {
+			onDrop()
 		}
 	}
 }
@@ -1503,8 +1515,12 @@ func (p *PeerNode) BroadcastNewRoundStep(nrs NewRoundStepMsg) {
 	if nrs.Height == 0 {
 		return
 	}
+	raw, err := encodeWireFrame(MsgNewRoundStep, nrs)
+	if err != nil {
+		return
+	}
 	for _, pc := range p.connectedPeers(nil) {
-		_ = pc.send(MsgNewRoundStep, nrs)
+		_ = pc.sendEncoded(MsgNewRoundStep, raw, nil)
 	}
 }
 
@@ -1572,11 +1588,17 @@ func (p *PeerNode) gossipActiveVotesToPeer(pc *peerConn, targetHeight uint64) {
 		p.bftMu.Lock()
 		p.bft.gossipVotesSent++
 		p.bftMu.Unlock()
-		if err := pc.send(m.msgType, m.vote); err != nil {
-			pc.unclaimVoteSend(m.vote)
+		vote := m.vote
+		onDrop := func() {
+			pc.unclaimVoteSend(vote)
 			p.bftMu.Lock()
-			p.bft.gossipVotesSent--
+			if p.bft.gossipVotesSent > 0 {
+				p.bft.gossipVotesSent--
+			}
 			p.bftMu.Unlock()
+		}
+		if err := pc.sendWithOnDrop(m.msgType, vote, onDrop); err != nil {
+			onDrop()
 		}
 	}
 }
@@ -1770,8 +1792,12 @@ func (p *PeerNode) BroadcastProposalMsg(pm *ProposalMsg, exclude *peerConn) {
 	if pm == nil {
 		return
 	}
+	raw, err := encodeWireFrame(MsgProposal, *pm)
+	if err != nil {
+		return
+	}
 	for _, pc := range p.connectedPeers(exclude) {
-		_ = pc.send(MsgProposal, *pm)
+		_ = pc.sendEncoded(MsgProposal, raw, nil)
 	}
 }
 
@@ -1780,6 +1806,10 @@ func (p *PeerNode) BroadcastProposalMsg(pm *ProposalMsg, exclude *peerConn) {
 // that are not already known to hold msg, marking the vote sent ONLY when the
 // peer is at msg.Height (SPEC-003 §4.5.6, Round-7 P1 #3).
 func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerConn) {
+	raw, err := encodeWireFrame(msgType, msg)
+	if err != nil {
+		return
+	}
 	for _, pc := range p.connectedPeers(exclude) {
 		if !pc.tryClaimVoteSend(msg) {
 			continue
@@ -1787,11 +1817,17 @@ func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerC
 		p.bftMu.Lock()
 		p.bft.gossipVotesSent++
 		p.bftMu.Unlock()
-		if err := pc.send(msgType, msg); err != nil {
-			pc.unclaimVoteSend(msg)
+		target := pc
+		onDrop := func() {
+			target.unclaimVoteSend(msg)
 			p.bftMu.Lock()
-			p.bft.gossipVotesSent--
+			if p.bft.gossipVotesSent > 0 {
+				p.bft.gossipVotesSent--
+			}
 			p.bftMu.Unlock()
+		}
+		if err := target.sendEncoded(msgType, raw, onDrop); err != nil {
+			onDrop()
 		}
 	}
 }

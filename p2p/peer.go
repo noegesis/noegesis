@@ -51,7 +51,17 @@ const (
 	DefaultGetBlocksRefillPerSec = 4
 	DefaultTxBurst               = 128
 	DefaultTxRefillPerSec        = 64
+	DefaultSendHighMaxCount      = 256
+	DefaultSendHighMaxBytes      = 32 * 1024 * 1024 // 32 MiB bounded consensus/control send lane
+	DefaultSendLowMaxCount       = 256
+	DefaultSendLowMaxBytes       = 64 * 1024 * 1024 // 64 MiB bounded bulk sync/gossip send lane
+	DefaultSendStallTimeout      = 5 * time.Second  // Disconnect persistently congested/stalled peer
 )
+
+// ErrSendQueueFull is returned when a peer connection's bounded outbound queue
+// is at capacity (frame count or byte limit) and cannot accept the frame
+// without blocking.
+var ErrSendQueueFull = errors.New("p2p: peer send queue full")
 
 // boundedHashSet is an O(1) lookup, O(1) FIFO-evicting bounded hash set that
 // prevents unbounded memory growth in seen / seenTx gossip caches.
@@ -188,10 +198,306 @@ type peerVoteKey struct {
 	BlockHash ncrypto.Hash
 }
 
+type peerSendDriver interface {
+	enqueue(msgType byte, raw []byte, onDrop func()) error
+	closeSend()
+}
+
+type queuedFrame struct {
+	raw    []byte
+	onDrop func()
+}
+
+type sendQueue struct {
+	items []queuedFrame
+	head  int
+	bytes int
+}
+
+func (q *sendQueue) len() int {
+	return len(q.items) - q.head
+}
+
+func (q *sendQueue) push(f queuedFrame) {
+	q.items = append(q.items, f)
+	q.bytes += len(f.raw)
+}
+
+func (q *sendQueue) pop() (queuedFrame, bool) {
+	if q.head >= len(q.items) {
+		return queuedFrame{}, false
+	}
+	f := q.items[q.head]
+	q.items[q.head] = queuedFrame{}
+	q.head++
+	q.bytes -= len(f.raw)
+	if q.head == len(q.items) {
+		q.items = q.items[:0]
+		q.head = 0
+		q.bytes = 0
+	} else if q.head >= 64 && q.head*2 >= len(q.items) {
+		remaining := copy(q.items, q.items[q.head:])
+		clear(q.items[remaining:])
+		q.items = q.items[:remaining]
+		q.head = 0
+	}
+	return f, true
+}
+
+func (q *sendQueue) drainCallbacks(dst []func()) []func() {
+	for i := q.head; i < len(q.items); i++ {
+		if q.items[i].onDrop != nil {
+			dst = append(dst, q.items[i].onDrop)
+		}
+		q.items[i] = queuedFrame{}
+	}
+	q.items = q.items[:0]
+	q.head = 0
+	q.bytes = 0
+	return dst
+}
+
+// isConsensusPriorityMsg classifies wire message types into the high-priority
+// consensus/handshake/control lane vs the low-priority bulk sync/gossip lane.
+// High-priority messages have an independent bounded queue and are always
+// drained before bulk frames so block sync bursts never crowd out or drop
+// proposals, votes, or NewRoundStep advertisements.
+func isConsensusPriorityMsg(msgType byte) bool {
+	switch msgType {
+	case MsgHello, MsgProposal, MsgPrevote, MsgPrecommit, MsgNewRoundStep, MsgEvidence, MsgGetBlocks:
+		return true
+	default:
+		return false
+	}
+}
+
+type asyncPeerWriter struct {
+	conn         net.Conn
+	writeTimeout time.Duration
+	stallTimeout time.Duration
+	highMaxCount int
+	highMaxBytes int
+	lowMaxCount  int
+	lowMaxBytes  int
+
+	mu            sync.Mutex
+	cond          *sync.Cond
+	closed        bool
+	highQ         sendQueue
+	lowQ          sendQueue
+	highFullSince time.Time
+	lowFullSince  time.Time
+	helloDone     chan struct{}
+	helloOnce     sync.Once
+}
+
+func newAsyncPeerWriter(
+	conn net.Conn,
+	writeTimeout, stallTimeout time.Duration,
+	highMaxCount, highMaxBytes, lowMaxCount, lowMaxBytes int,
+) *asyncPeerWriter {
+	if writeTimeout <= 0 {
+		writeTimeout = DefaultWriteTimeout
+	}
+	if stallTimeout <= 0 {
+		stallTimeout = DefaultSendStallTimeout
+	}
+	if highMaxCount <= 0 {
+		highMaxCount = DefaultSendHighMaxCount
+	}
+	if highMaxBytes <= 0 {
+		highMaxBytes = DefaultSendHighMaxBytes
+	}
+	if lowMaxCount <= 0 {
+		lowMaxCount = DefaultSendLowMaxCount
+	}
+	if lowMaxBytes <= 0 {
+		lowMaxBytes = DefaultSendLowMaxBytes
+	}
+	w := &asyncPeerWriter{
+		conn:         conn,
+		writeTimeout: writeTimeout,
+		stallTimeout: stallTimeout,
+		highMaxCount: highMaxCount,
+		highMaxBytes: highMaxBytes,
+		lowMaxCount:  lowMaxCount,
+		lowMaxBytes:  lowMaxBytes,
+		helloDone:    make(chan struct{}),
+	}
+	w.cond = sync.NewCond(&w.mu)
+	return w
+}
+
+func (w *asyncPeerWriter) markHelloDone() {
+	w.helloOnce.Do(func() {
+		close(w.helloDone)
+	})
+}
+
+func (w *asyncPeerWriter) waitHelloFlushed(stop <-chan struct{}, timeout time.Duration) {
+	if w == nil {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-w.helloDone:
+	case <-stop:
+	case <-timer.C:
+	}
+}
+
+func (w *asyncPeerWriter) enqueue(msgType byte, raw []byte, onDrop func()) error {
+	high := isConsensusPriorityMsg(msgType)
+	var shouldClose bool
+
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return net.ErrClosed
+	}
+	if high {
+		canFit := w.highQ.len() < w.highMaxCount && (w.highQ.bytes+len(raw) <= w.highMaxBytes || w.highQ.len() == 0)
+		if !canFit {
+			now := time.Now()
+			if w.highFullSince.IsZero() {
+				w.highFullSince = now
+			} else if now.Sub(w.highFullSince) >= w.stallTimeout {
+				shouldClose = true
+			}
+			w.mu.Unlock()
+			if shouldClose {
+				w.closeSend()
+			}
+			return ErrSendQueueFull
+		}
+		w.highQ.push(queuedFrame{raw: raw, onDrop: onDrop})
+		w.cond.Signal()
+		w.mu.Unlock()
+		return nil
+	}
+
+	canFit := w.lowQ.len() < w.lowMaxCount && (w.lowQ.bytes+len(raw) <= w.lowMaxBytes || w.lowQ.len() == 0)
+	if !canFit {
+		now := time.Now()
+		if w.lowFullSince.IsZero() {
+			w.lowFullSince = now
+		} else if now.Sub(w.lowFullSince) >= w.stallTimeout {
+			shouldClose = true
+		}
+		w.mu.Unlock()
+		if shouldClose {
+			w.closeSend()
+		}
+		return ErrSendQueueFull
+	}
+	w.lowQ.push(queuedFrame{raw: raw, onDrop: onDrop})
+	w.cond.Signal()
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *asyncPeerWriter) closeSend() {
+	var callbacks []func()
+	var conn net.Conn
+
+	w.mu.Lock()
+	if !w.closed {
+		w.closed = true
+		conn = w.conn
+	}
+	callbacks = w.highQ.drainCallbacks(callbacks)
+	callbacks = w.lowQ.drainCallbacks(callbacks)
+	w.cond.Broadcast()
+	w.mu.Unlock()
+
+	if conn != nil {
+		_ = conn.Close()
+	}
+	for _, cb := range callbacks {
+		cb()
+	}
+}
+
+func (w *asyncPeerWriter) runWriteLoop() {
+	defer w.markHelloDone()
+	for {
+		w.mu.Lock()
+		for !w.closed && w.highQ.len() == 0 && w.lowQ.len() == 0 {
+			w.cond.Wait()
+		}
+		if w.closed {
+			w.mu.Unlock()
+			return
+		}
+		var frame queuedFrame
+		var fromHigh bool
+		if f, ok := w.highQ.pop(); ok {
+			frame = f
+			fromHigh = true
+		} else if f, ok := w.lowQ.pop(); ok {
+			frame = f
+		} else {
+			w.mu.Unlock()
+			continue
+		}
+		conn := w.conn
+		wt := w.writeTimeout
+		w.mu.Unlock()
+
+		if conn == nil {
+			w.closeSend()
+			if frame.onDrop != nil {
+				frame.onDrop()
+			}
+			return
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(wt))
+		if err := writeFull(conn, frame.raw); err != nil {
+			// Any write error (including partial-frame timeout) closes the
+			// connection immediately and stops writing so no subsequent frame
+			// can ever follow a truncated frame on the TCP stream.
+			w.closeSend()
+			if frame.onDrop != nil {
+				frame.onDrop()
+			}
+			return
+		}
+		// Frame #0 is always MsgHello; signal handshake flush so readLoop can
+		// safely wait for our MsgHello to hit the socket before closing on a
+		// handshake mismatch.
+		w.markHelloDone()
+
+		var stalled bool
+		w.mu.Lock()
+		if fromHigh {
+			if w.highQ.len()*4 <= w.highMaxCount*3 && w.highQ.bytes*4 <= w.highMaxBytes*3 {
+				w.highFullSince = time.Time{}
+			} else if !w.highFullSince.IsZero() && time.Since(w.highFullSince) >= w.stallTimeout {
+				stalled = true
+			}
+		} else {
+			if w.lowQ.len()*4 <= w.lowMaxCount*3 && w.lowQ.bytes*4 <= w.lowMaxBytes*3 {
+				w.lowFullSince = time.Time{}
+			} else if !w.lowFullSince.IsZero() && time.Since(w.lowFullSince) >= w.stallTimeout {
+				stalled = true
+			}
+		}
+		w.mu.Unlock()
+		if stalled {
+			w.closeSend()
+			return
+		}
+	}
+}
+
 type peerConn struct {
 	conn                net.Conn
 	connID              uint64 // Locally assigned monotonic connection ID (never peer-controlled)
 	wmu                 sync.Mutex
+	sendMu              sync.Mutex
+	sendClosed          bool
+	writer              peerSendDriver
 	inbound             bool
 	remoteIP            string
 	dialedAddr          string // Set ONLY for outbound connections we initiated (never overwritten by remote Hello)
@@ -587,15 +893,95 @@ type UpgradeStatus struct {
 	Notice              string `json:"notice,omitempty"`
 }
 
+// preEncodedFrame lets callers pre-serialize a wire frame once (e.g. across
+// peers in Broadcast*) and optionally attach an onDrop callback invoked iff an
+// accepted frame is later dropped before complete wire transmission.
+type preEncodedFrame struct {
+	raw    []byte
+	onDrop func()
+}
+
+// sendEncoded queues (or writes on bare test peerConns) a pre-encoded wire
+// frame. If it returns a non-nil error, the frame was NOT accepted and onDrop
+// is NOT called (caller handles rollback). If it returns nil, onDrop is called
+// asynchronously if and only if the frame is later dropped on close or fails
+// to finish writing onto the wire.
+func (pc *peerConn) sendEncoded(msgType byte, raw []byte, onDrop func()) error {
+	return pc.send(msgType, preEncodedFrame{raw: raw, onDrop: onDrop})
+}
+
+// sendWithOnDrop encodes payload and delivers it with the same onDrop contract
+// as sendEncoded.
+func (pc *peerConn) sendWithOnDrop(msgType byte, payload any, onDrop func()) error {
+	raw, err := encodeWireFrame(msgType, payload)
+	if err != nil {
+		return err
+	}
+	return pc.send(msgType, preEncodedFrame{raw: raw, onDrop: onDrop})
+}
+
+func (pc *peerConn) closeSend() {
+	if pc == nil {
+		return
+	}
+	if pc.writer != nil {
+		pc.writer.closeSend()
+		return
+	}
+	pc.sendMu.Lock()
+	var conn net.Conn
+	if !pc.sendClosed {
+		pc.sendClosed = true
+		conn = pc.conn
+	}
+	pc.sendMu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
 func (pc *peerConn) send(msgType byte, payload any) error {
+	if pc == nil {
+		return net.ErrClosed
+	}
+	var raw []byte
+	var onDrop func()
+	if pf, ok := payload.(preEncodedFrame); ok {
+		raw = pf.raw
+		onDrop = pf.onDrop
+	} else {
+		var err error
+		raw, err = encodeWireFrame(msgType, payload)
+		if err != nil {
+			return err
+		}
+	}
+	if pc.writer != nil {
+		return pc.writer.enqueue(msgType, raw, onDrop)
+	}
+	// Synchronous fallback for bare &peerConn{} unit-test fixtures that do not
+	// attach a PeerNode writeLoop. Still strictly enforces close-on-write-error:
+	// any write error (including partial-frame timeout) closes pc.conn and
+	// permanently latches sendClosed so no further frame can be written.
 	pc.wmu.Lock()
 	defer pc.wmu.Unlock()
+	pc.sendMu.Lock()
+	closed := pc.sendClosed
+	conn := pc.conn
+	pc.sendMu.Unlock()
+	if closed || conn == nil {
+		return net.ErrClosed
+	}
 	wt := pc.writeTimeout
 	if wt <= 0 {
 		wt = DefaultWriteTimeout
 	}
-	_ = pc.conn.SetWriteDeadline(time.Now().Add(wt))
-	return writeFrame(pc.conn, msgType, payload)
+	_ = conn.SetWriteDeadline(time.Now().Add(wt))
+	if err := writeFull(conn, raw); err != nil {
+		pc.closeSend()
+		return err
+	}
+	return nil
 }
 
 // PeerNode wraps a local ledger.Chain with a zero-dependency TCP gossip and
@@ -641,8 +1027,16 @@ type PeerNode struct {
 	FrameReadTimeout time.Duration
 	IdleReadTimeout  time.Duration
 	WriteTimeout     time.Duration
+	SendStallTimeout time.Duration
+	SendHighMaxCount int
+	SendHighMaxBytes int
+	SendLowMaxCount  int
+	SendLowMaxBytes  int
 	BanThreshold     int
 	BanDuration      time.Duration
+
+	// Package-private test hook invoked on valid MsgBlock decode in readLoop.
+	onBlockDecodedForTest func(height uint64)
 
 	// CometBFT PBTS validator-side proposal timestamp bounds (strictly in p2p/
 	// voting decisions on fresh ValidRound == -1 proposals, never inside ledger.applyBlock).
@@ -1265,6 +1659,10 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 	if err != nil {
 		return
 	}
+	raw, err := encodeWireFrame(MsgTx, TxMsg{Tx: wt})
+	if err != nil {
+		return
+	}
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
@@ -1280,7 +1678,7 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 		p.seenTxMu.Unlock()
 	}
 	for _, pc := range targets {
-		_ = pc.send(MsgTx, TxMsg{Tx: wt})
+		_ = pc.sendEncoded(MsgTx, raw, nil)
 	}
 }
 
@@ -1293,8 +1691,12 @@ func (p *PeerNode) BroadcastEvidence(ev *ledger.EquivocationEvidence, exclude *p
 	p.markSeenEvidence(ev.Hash())
 	targets := p.connectedPeers(exclude)
 	msg := EvidenceMsg{Evidence: ev.Clone()}
+	raw, err := encodeWireFrame(MsgEvidence, msg)
+	if err != nil {
+		return
+	}
 	for _, pc := range targets {
-		_ = pc.send(MsgEvidence, msg)
+		_ = pc.sendEncoded(MsgEvidence, raw, nil)
 	}
 }
 
@@ -1470,6 +1872,10 @@ func (p *PeerNode) BroadcastExamBundle(b *miner.RealityBundle, exclude *peerConn
 	if err != nil {
 		return
 	}
+	raw, err := encodeWireFrame(MsgExamBundle, ExamBundleMsg{Bundle: wb})
+	if err != nil {
+		return
+	}
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
@@ -1479,12 +1885,16 @@ func (p *PeerNode) BroadcastExamBundle(b *miner.RealityBundle, exclude *peerConn
 	}
 	p.peersMu.RUnlock()
 	for _, pc := range targets {
-		_ = pc.send(MsgExamBundle, ExamBundleMsg{Bundle: wb})
+		_ = pc.sendEncoded(MsgExamBundle, raw, nil)
 	}
 }
 
 // RequestExamBundle sends MsgGetExamBundle(epoch) to all currently connected peers.
 func (p *PeerNode) RequestExamBundle(epoch uint64) {
+	raw, err := encodeWireFrame(MsgGetExamBundle, GetExamBundleMsg{Epoch: epoch})
+	if err != nil {
+		return
+	}
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
@@ -1492,7 +1902,7 @@ func (p *PeerNode) RequestExamBundle(epoch uint64) {
 	}
 	p.peersMu.RUnlock()
 	for _, pc := range targets {
-		_ = pc.send(MsgGetExamBundle, GetExamBundleMsg{Epoch: epoch})
+		_ = pc.sendEncoded(MsgGetExamBundle, raw, nil)
 	}
 }
 
@@ -1669,10 +2079,14 @@ func (p *PeerNode) Close() error {
 			}
 		}
 		p.peersMu.Lock()
+		toClose := make([]*peerConn, 0, len(p.peers))
 		for pc := range p.peers {
-			_ = pc.conn.Close()
+			toClose = append(toClose, pc)
 		}
 		p.peersMu.Unlock()
+		for _, pc := range toClose {
+			pc.closeSend()
+		}
 		p.wg.Wait()
 		p.peersMu.Lock()
 		peersPath := p.peersFilePath
@@ -1893,6 +2307,10 @@ func (p *PeerNode) BroadcastBlock(blk *ledger.Block, exclude *peerConn) {
 	if err != nil {
 		return
 	}
+	raw, err := encodeWireFrame(MsgBlock, wb)
+	if err != nil {
+		return
+	}
 	p.peersMu.RLock()
 	targets := make([]*peerConn, 0, len(p.peers))
 	for pc := range p.peers {
@@ -1903,7 +2321,7 @@ func (p *PeerNode) BroadcastBlock(blk *ledger.Block, exclude *peerConn) {
 	p.peersMu.RUnlock()
 
 	for _, pc := range targets {
-		_ = pc.send(MsgBlock, wb)
+		_ = pc.sendEncoded(MsgBlock, raw, nil)
 	}
 }
 
@@ -2047,6 +2465,12 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 			}
 		}
 	}
+	p.chainMu.RLock()
+	helloPolicyHash := p.Chain.Policy().PolicyHash()
+	helloGenesisHash := p.Chain.GenesisHash()
+	helloHeight := p.Chain.Height()
+	p.chainMu.RUnlock()
+
 	now := time.Now()
 	p.peersMu.Lock()
 	select {
@@ -2092,43 +2516,52 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		p.peersMu.Unlock()
 		return false, true
 	}
+	writer := newAsyncPeerWriter(
+		conn,
+		p.WriteTimeout,
+		p.SendStallTimeout,
+		p.SendHighMaxCount,
+		p.SendHighMaxBytes,
+		p.SendLowMaxCount,
+		p.SendLowMaxBytes,
+	)
+	pc.writer = writer
+	pc.helloSentHeight = helloHeight
+	hello := HelloMsg{
+		PeerID:          p.ID,
+		NetworkID:       p.NetworkID,
+		ProtocolVersion: p.ProtocolVersion,
+		MinPeerVersion:  p.MinPeerVersion,
+		ClientVersion:   p.ClientVersion,
+		ListenAddr:      p.advertiseAddr(),
+		PolicyHash:      helloPolicyHash,
+		GenesisHash:     helloGenesisHash,
+		Height:          helloHeight,
+	}
+	// Enqueue MsgHello BEFORE registering pc in p.peers so no concurrent
+	// broadcast can ever race ahead of the mandatory handshake frame.
+	_ = pc.send(MsgHello, hello)
+
 	p.nextConnID++
 	pc.connID = p.nextConnID
 	p.peers[pc] = struct{}{}
-	// Track readLoop in p.wg BEFORE unlocking peersMu: Close() closes p.closed
-	// before acquiring peersMu and only calls p.wg.Wait() after releasing it,
-	// so checking p.closed and calling p.wg.Add(1) inside peersMu eliminates
-	// both leaked post-close peers and wg.Add/wg.Wait races.
-	p.wg.Add(1)
+	// Track BOTH readLoop and writeLoop in p.wg BEFORE unlocking peersMu:
+	// Close() closes p.closed before acquiring peersMu and only calls p.wg.Wait()
+	// after releasing it, eliminating post-close leaks and wg.Add/wg.Wait races.
+	p.wg.Add(2)
 	if pc.remoteListen != "" && p.isPEXAddrRoutable(pc.remoteListen) {
 		p.addrBook.Add(pc.remoteListen, pexNetGroup(pc.remoteListen))
 	}
-	netID := p.NetworkID
-	protoVer := p.ProtocolVersion
-	minVer := p.MinPeerVersion
-	clientVer := p.ClientVersion
-	selfAddr := p.advertiseAddr()
 	p.peersMu.Unlock()
 
-	// Send Hello immediately
-	p.chainMu.RLock()
-	hello := HelloMsg{
-		PeerID:          p.ID,
-		NetworkID:       netID,
-		ProtocolVersion: protoVer,
-		MinPeerVersion:  minVer,
-		ClientVersion:   clientVer,
-		ListenAddr:      selfAddr,
-		PolicyHash:      p.Chain.Policy().PolicyHash(),
-		GenesisHash:     p.Chain.GenesisHash(),
-		Height:          p.Chain.Height(),
-	}
-	p.chainMu.RUnlock()
-	pc.helloSentHeight = hello.Height
-	_ = pc.send(MsgHello, hello)
-
+	go p.writeLoop(writer)
 	go p.readLoop(pc)
 	return true, false
+}
+
+func (p *PeerNode) writeLoop(w *asyncPeerWriter) {
+	defer p.wg.Done()
+	w.runWriteLoop()
 }
 
 func (p *PeerNode) readLoop(pc *peerConn) {
@@ -2141,7 +2574,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		p.peersMu.Lock()
 		delete(p.peers, pc)
 		p.peersMu.Unlock()
-		_ = pc.conn.Close()
+		pc.closeSend()
 	}()
 
 	for {
@@ -2204,12 +2637,23 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 			}
 
+			flushHelloBeforeReject := func() {
+				// Allow writeLoop a brief bounded window to flush our own
+				// queued MsgHello onto the TCP socket before closing on
+				// mismatch, so honest peers observe the mismatch symmetrically
+				// instead of seeing an abrupt EOF.
+				if w, ok := pc.writer.(*asyncPeerWriter); ok {
+					w.waitHelloFlushed(p.closed, 100*time.Millisecond)
+				}
+			}
+
 			// Enforce strict NetworkID isolation (prevents mainnet <-> testnet cross-talk)
 			if h.NetworkID != "" && myNetID != "" && h.NetworkID != myNetID {
 				p.peersMu.Lock()
 				p.rejectedPeers++
 				markIncompatibleOutbound()
 				p.peersMu.Unlock()
+				flushHelloBeforeReject()
 				return
 			}
 			// Enforce local MinPeerVersion unconditionally (rejects legacy/v7 and zero versions).
@@ -2218,6 +2662,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.rejectedPeers++
 				markIncompatibleOutbound()
 				p.peersMu.Unlock()
+				flushHelloBeforeReject()
 				return
 			}
 			// SPEC-003 §3.8 & §4.2: Explicitly verify NichePolicy commitment before GenesisHash
@@ -2228,6 +2673,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.policyMismatches++
 				markIncompatibleOutbound()
 				p.peersMu.Unlock()
+				flushHelloBeforeReject()
 				return
 			}
 			if h.GenesisHash != myGenesis {
@@ -2235,6 +2681,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.rejectedPeers++
 				markIncompatibleOutbound()
 				p.peersMu.Unlock()
+				flushHelloBeforeReject()
 				return // incompatible chain
 			}
 
@@ -2404,7 +2851,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			for _, blk := range toSend {
 				if wb, err := toWireBlock(blk); err == nil {
-					_ = pc.send(MsgBlock, wb)
+					if err := pc.send(MsgBlock, wb); err != nil {
+						break
+					}
 				}
 			}
 
@@ -2429,6 +2878,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 					return
 				}
 				continue
+			}
+			if cb := p.onBlockDecodedForTest; cb != nil {
+				cb(blk.Header.Height)
 			}
 			bHash := blk.Hash()
 			if p.hasSeen(bHash) {
