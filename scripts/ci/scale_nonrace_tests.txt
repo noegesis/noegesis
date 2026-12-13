@@ -1,16 +1,21 @@
-# Single authoritative manifest of strictly single-threaded scale, serialization,
-# and statistical simulation tests executed in the dedicated non-race pass
-# (`make test-scale`) instead of `make test-race` / `make stress-race`.
+# Single authoritative manifest of scale, serialization, and statistical
+# simulation tests executed in the dedicated non-race pass (`make test-scale`)
+# instead of `make test-race` / `make stress-race`.
 #
 # Rules:
-# - Every test listed here MUST exercise zero concurrency in the code under test
-#   (any test covering goroutine/lock/HTTP/TCP concurrency MUST stay in -race).
+# - Tests listed here must not be concurrency-safety tests: by default they
+#   spawn no goroutines or network listeners of their own; any explicit
+#   architect-approved exception (e.g., parallel fixture preparation with
+#   sequential single-request exercise, while concurrent paths remain covered
+#   by dedicated `-race` tests) MUST be documented inline on its entry line.
+#   Any test exercising concurrent goroutine/lock/HTTP/TCP safety MUST stay in
+#   `-race`.
 # - Every test listed here is skipped in `-race` via `go test -skip` (never
 #   `t.Skip`) and MUST execute and PASS in `make test-scale`.
 # - `scripts/ci/run_split_tests.sh scale` fails CI if any listed test is
 #   missing, skipped, or does not emit `--- PASS: <TestName>`.
 
-./node TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs
+./node TestR8_P0_3_RealisticScale2kTo200kAccountsAnd100kHistoricalTxs # exception: 3 go funcs only pre-sign test fixtures and httptest server handles strictly sequential single requests; concurrent HTTP paths stay in -race
 ./node TestAuditR11CRandomizedMempoolEventStream
 ./node TestAuditR10CDistinctSenderEvictionLockHold
 ./node TestAuditR10CQueuedEvictionLockHold

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Single-source runner for split race vs non-race single-threaded scale tests.
+# Single-source runner for split race vs non-race scale and simulation tests.
 # Modes:
 #   race         Run `go test -race` skipping manifest tests (-timeout 15m).
 #   scale        Run manifest tests without `-race` and verify every single
 #                listed test actually executed and PASSED (0 missing, 0 skipped).
 #   stress-race  Run `go test -race -count=5 -timeout 25m` on ./p2p ./sim ./ledger
-#                skipping single-threaded manifest tests.
+#                skipping manifest tests.
 
 MODE="${1:-}"
 MANIFEST="${SCALE_NONRACE_MANIFEST:-scripts/ci/scale_nonrace_tests.txt}"
