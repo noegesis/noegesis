@@ -78,7 +78,10 @@
   const MAX_PROGRAM_BYTES = 4 * 1024 * 1024;
   const MAX_BRAIN_TENSORS = 65536;
 
-  function decodeBrainNOE(arrayBuffer) {
+  function decodeBrainNOE(arrayBuffer, strictV11 = false) {
+    const strict = typeof strictV11 === "object" && strictV11 !== null
+      ? Boolean(strictV11.strictV11)
+      : Boolean(strictV11);
     const bytes = new Uint8Array(arrayBuffer);
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let off = 0;
@@ -97,7 +100,11 @@
     if (nameLen > MAX_BRAIN_NAME_BYTES || nameLen > bytes.length - off) {
       throw new Error("Invalid .noe name length " + nameLen);
     }
-    const name = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(off, off + nameLen));
+    const nameBytes = bytes.subarray(off, off + nameLen);
+    if (strict && nameBytes.length >= 3 && nameBytes[0] === 0xef && nameBytes[1] === 0xbb && nameBytes[2] === 0xbf) {
+      throw new Error("Brain name must not start with UTF-8 BOM (0xEF 0xBB 0xBF)");
+    }
+    const name = new TextDecoder("utf-8", { fatal: true }).decode(nameBytes);
     off += nameLen;
 
     if (off + 4 > bytes.length) throw new Error("Truncated .noe program length");
@@ -168,6 +175,14 @@
       const valLen = dv.getUint32(off, false); off += 4;
       if (rows === 0 || cols === 0 || valLen === 0 || BigInt(rows) * BigInt(cols) !== BigInt(valLen)) {
         throw new Error("Tensor " + i + " shape mismatch or empty");
+      }
+      if (strict) {
+        if (format === 2 && cols % 9 !== 0) {
+          throw new Error("Tensor " + i + " Q8_B32 cols=" + cols + " must be a multiple of 9");
+        }
+        if (format === 3 && cols % 5 !== 0) {
+          throw new Error("Tensor " + i + " Q4_B32 cols=" + cols + " must be a multiple of 5");
+        }
       }
       if (valLen * 4 > bytes.length - off) {
         throw new Error("Tensor " + i + " payload truncated");
