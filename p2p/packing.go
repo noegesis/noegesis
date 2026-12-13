@@ -10,7 +10,8 @@ import (
 // Both QC and POL use CommitVote. A 32-byte address costs at most 64 gob
 // data bytes. The other 64 cover field tags, lengths and the terminator.
 // The fixed envelope includes the frame tag, keys, signature and 1 KiB for
-// metadata. Keep another 4 KiB for process-dependent gob type IDs.
+// metadata, plus 4 KiB of conservative framing/metadata safety slack (gob type
+// IDs themselves are fixed deterministically in p2p/wire.go init()).
 func ProposalBlockLimit(validators int) int {
 	const envelope = 1 + ncrypto.PublicKeySize + ncrypto.SignatureSize + 1024
 	const vote = ncrypto.SignatureSize + 128

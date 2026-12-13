@@ -79,6 +79,10 @@ var (
 )
 
 func init() {
+	// Prime gob type IDs deterministically before any process-dependent
+	// message or disk-reload sequence runs so EncodeBlock produces an
+	// identical byte length on every honest node for the same block.
+	_ = gob.NewEncoder(io.Discard).Encode(ProposalMsg{Block: &WireBlock{}})
 	if isUnknownCommit(BuildCommit) {
 		if info, ok := debug.ReadBuildInfo(); ok {
 			var rev string

@@ -107,7 +107,7 @@ func (w *r17Net) proposer(t *testing.T, h uint64) *PeerNode {
 func (w *r17Net) advance(t *testing.T, from, to uint64) {
 	t.Helper()
 	for h := from; h <= to; h++ {
-		if _, err := w.proposer(t, h).ProposeBFTBlockOverP2P(int64(1770000000+h), 90*time.Second); err != nil {
+		if _, err := w.proposer(t, h).ProposeBFTBlockOverP2P(int64(1770000000+h), 30*time.Second); err != nil {
 			t.Fatalf("h=%d: %v", h, err)
 		}
 		for _, n := range w.nodes {
