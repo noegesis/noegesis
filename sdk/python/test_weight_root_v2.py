@@ -210,9 +210,20 @@ const NoegesisVM = ctx.window.NoegesisVM;
         ]
         assert sdk.compute_weight_root_v2(demo_tensors).hex() == demo_wroot
 
-    # Verify site/brains/gen{0,1,2}.noe.meta.json license & provenance sidecars match exact .noe bytes and hashes.
+    # Verify site/brains/gen{0,1,2}.noe.meta.json license & provenance sidecars match exact .noe bytes and hashes,
+    # and verify byte-exact decode -> encode round-trip under strict_v11=True (read-only on site/brains).
+    site_brains_dir = os.path.join(REPO_ROOT, "site", "brains")
+    noe_files = sorted(f for f in os.listdir(site_brains_dir) if f.endswith(".noe"))
+    assert len(noe_files) >= 3, f"expected >= 3 .noe files in {site_brains_dir}, got {noe_files}"
+    for fname in noe_files:
+        noe_p = os.path.join(site_brains_dir, fname)
+        raw_noe = open(noe_p, "rb").read()
+        b_name, b_prog, b_tensors = sdk.decode_brain_noe(raw_noe, strict_v11=True)
+        re_noe, _, _ = sdk.encode_brain_noe(b_name, b_prog, b_tensors, strict_v11=True)
+        assert re_noe == raw_noe, f"{fname} strict_v11 decode->encode round-trip byte mismatch"
+
     for gen in (0, 1, 2):
-        noe_p = os.path.join(REPO_ROOT, "site", "brains", f"gen{gen}.noe")
+        noe_p = os.path.join(site_brains_dir, f"gen{gen}.noe")
         meta_p = noe_p + ".meta.json"
         assert os.path.isfile(meta_p), f"missing license/provenance sidecar: {meta_p}"
         with open(meta_p, "r", encoding="utf-8") as mf:
@@ -227,7 +238,66 @@ const NoegesisVM = ctx.window.NoegesisVM;
         assert meta["weight_root_v2"] == b_wroot, f"gen{gen} meta weight_root_v2 mismatch"
         assert meta["license"] == "MIT", f"gen{gen} meta license mismatch: {meta['license']}"
 
-    print(f"PYTHON WEIGHTROOT_V2 GOLDEN OK: {got_root}")
+    # Verify shared cross-language .noe v2 codec corpus (Plan item 01, SPEC-006 §6.1 / §6.1.1)
+    # against both v10 default (strict_v11=False) and Wire v11 strict (strict_v11=True).
+    corpus_path = os.path.join(REPO_ROOT, "evalvm", "testdata", "noe_v2_codec_corpus.json")
+    with open(corpus_path, "r", encoding="utf-8") as cf:
+        corpus = json.load(cf)
+    assert len(corpus["cases"]) >= 30, f"corpus unexpectedly small: {len(corpus['cases'])}"
+    for tc in corpus["cases"]:
+        cid = tc["id"]
+        raw = bytes.fromhex(tc["hex"])
+        assert len(raw) == tc["byte_len"], f"{cid}: byte_len mismatch"
+        assert hashlib.sha256(raw).hexdigest() == tc["sha256"], f"{cid}: sha256 mismatch"
+
+        # v10 (default strict_v11=False)
+        if tc["expect_v10_ok"]:
+            dec10 = sdk.decode_brain_noe(raw)
+        else:
+            try:
+                sdk.decode_brain_noe(raw)
+                raise AssertionError(f"Python v10 decode_brain_noe accepted illegal {cid}")
+            except ValueError:
+                dec10 = None
+
+        # v11 (strict_v11=True)
+        if tc["expect_v11_ok"]:
+            dec11 = sdk.decode_brain_noe(raw, strict_v11=True)
+        else:
+            try:
+                sdk.decode_brain_noe(raw, strict_v11=True)
+                raise AssertionError(f"Python v11 decode_brain_noe(strict_v11=True) accepted {cid}")
+            except ValueError:
+                dec11 = None
+
+        # Byte-exact decode -> encode round-trip for valid vectors
+        if tc["check_roundtrip"]:
+            assert dec10 is not None and dec11 is not None
+            re10, _, _ = sdk.encode_brain_noe(dec10[0], dec10[1], dec10[2])
+            assert re10 == raw, f"{cid}: Python v10 round-trip byte mismatch"
+            re11, _, _ = sdk.encode_brain_noe(dec11[0], dec11[1], dec11[2], strict_v11=True)
+            assert re11 == raw, f"{cid}: Python v11 round-trip byte mismatch"
+
+    # Encode-direction strict_v11 checks (default False keeps v10 behavior, True rejects BOM / misaligned Q8/Q4)
+    bom_name = "\ufefffoo"
+    re_v10_bom, _, _ = sdk.encode_brain_noe(bom_name, prog, [(1, 4, [0, 0, 0, 0], sdk.TENSOR_FORMAT_DENSE_Q16)])
+    assert len(re_v10_bom) == 99
+    for label, enc_name, enc_tensors in [
+        ("leading-bom", bom_name, [(1, 4, [0, 0, 0, 0], sdk.TENSOR_FORMAT_DENSE_Q16)]),
+        ("only-bom", "\ufeff", [(1, 4, [0, 0, 0, 0], sdk.TENSOR_FORMAT_DENSE_Q16)]),
+        ("q8-misaligned-4", "q8-bad", [(1, 4, [1, 2, 3, 4], sdk.TENSOR_FORMAT_Q8_B32)]),
+        ("q4-misaligned-4", "q4-bad", [(1, 4, [1, 2, 3, 4], sdk.TENSOR_FORMAT_Q4_B32)]),
+    ]:
+        # Default strict_v11=False remains permissive (v10 behavior)
+        sdk.encode_brain_noe(enc_name, prog, enc_tensors)
+        # strict_v11=True MUST reject
+        try:
+            sdk.encode_brain_noe(enc_name, prog, enc_tensors, strict_v11=True)
+            raise AssertionError(f"Python encode_brain_noe(strict_v11=True) accepted {label}")
+        except ValueError:
+            pass
+
+    print(f"PYTHON WEIGHTROOT_V2 + NOE_V2_CORPUS ({len(corpus['cases'])} cases) GOLDEN OK: {got_root}")
 
 
 if __name__ == "__main__":
