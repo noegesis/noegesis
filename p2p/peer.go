@@ -1997,6 +1997,12 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 	}
 	now := time.Now()
 	p.peersMu.Lock()
+	select {
+	case <-p.closed:
+		p.peersMu.Unlock()
+		return false, false
+	default:
+	}
 	if inbound {
 		if until, banned := p.bannedIPs[ip]; banned {
 			if now.Before(until) {
@@ -2037,6 +2043,11 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 	p.nextConnID++
 	pc.connID = p.nextConnID
 	p.peers[pc] = struct{}{}
+	// Track readLoop in p.wg BEFORE unlocking peersMu: Close() closes p.closed
+	// before acquiring peersMu and only calls p.wg.Wait() after releasing it,
+	// so checking p.closed and calling p.wg.Add(1) inside peersMu eliminates
+	// both leaked post-close peers and wg.Add/wg.Wait races.
+	p.wg.Add(1)
 	if pc.remoteListen != "" && p.isPEXAddrRoutable(pc.remoteListen) {
 		p.addrBook.Add(pc.remoteListen, pexNetGroup(pc.remoteListen))
 	}
@@ -2064,7 +2075,6 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 	pc.helloSentHeight = hello.Height
 	_ = pc.send(MsgHello, hello)
 
-	p.wg.Add(1)
 	go p.readLoop(pc)
 	return true, false
 }
