@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fmt-check zero-deps vet gates changelog-check test-race cross-lang cross-build
+.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fmt-check zero-deps vet gates changelog-check test-race test-scale cross-lang cross-build
 
 GOTESTFLAGS    ?=
 EXPECTED_GATES ?= 4
@@ -17,14 +17,14 @@ help:
 	@echo "  make help         Show this help summary (default target)."
 	@echo "  make build        Build all 7 cmd/* binaries into ./bin/ with release ldflags (~5s; requires Go 1.27.0+, toolchain go1.27.2)."
 	@echo "  make clean        Remove ./bin/ and local noegesis:ci-check Docker image if present."
-	@echo "  make ci           Core CI: zero-deps, fmt-check, vet, gates, test-race, cross-lang, cross-build (~1 min; requires Go 1.27.0+, python3, node 22+)."
+	@echo "  make ci           Core CI: zero-deps, fmt-check, vet, gates, test-race, test-scale, cross-lang, cross-build (~2-3 min; requires Go 1.27.0+, python3, node 22+)."
 	@echo "  make e2e          Closed-loop simulator + README Quick Start E2E via scripts/ci/e2e_quickstart.sh (~1 min; requires Go 1.27.0+, python3, curl; override ports via E2E_PORT=18090)."
 	@echo "  make docker-e2e   Docker scratch image + 3-node PEX & Wire v9 BFT Compose clusters via scripts/ci/docker_e2e.sh (~1-2 min; requires Docker, python3)."
 	@echo "  make ci-full      Full parity with .github/workflows/ci.yml (linux/amd64): ci + e2e + docker-e2e (~3-4 min)."
-	@echo "  make stress-race  Run go test -race -count=5 -timeout 25m ./p2p ./sim ./ledger (~16-25 min depending on CPU; requires Go 1.27.0+)."
+	@echo "  make stress-race  Run concurrent tests with -race -count=5 -timeout 25m on ./p2p ./sim ./ledger (~8-15 min depending on CPU; requires Go 1.27.0+)."
 	@echo ""
 	@echo "Individual sub-targets & options:"
-	@echo "  zero-deps | fmt-check | vet | gates | test-race | cross-lang | cross-build"
+	@echo "  zero-deps | fmt-check | vet | gates | test-race | test-scale | cross-lang | cross-build"
 	@echo "  GOTESTFLAGS=-v    Pass extra flags to 'go test' in test-race (CI sets GOTESTFLAGS=-v)."
 	@echo "  E2E_PORT=18090    Base loopback port for make e2e (uses E2E_PORT and E2E_PORT+1)."
 
@@ -43,7 +43,7 @@ clean:
 	fi
 
 # Core local CI entrypoint (no Docker required; shared with .github/workflows/ci.yml & release.yml).
-ci: zero-deps fmt-check vet gates changelog-check test-race cross-lang cross-build
+ci: zero-deps fmt-check vet gates changelog-check test-race test-scale cross-lang cross-build
 
 # Full CI parity with .github/workflows/ci.yml (linux/amd64): core CI + Quick Start E2E + Docker Compose clusters.
 ci-full: ci e2e docker-e2e
@@ -81,8 +81,10 @@ changelog-check:
 	./scripts/ci/check_changelog.sh
 
 test-race:
-	# Go skips testdata directories when expanding ./...
-	go test $(GOTESTFLAGS) -race -count=1 ./... ./spec/testdata
+	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh race
+
+test-scale:
+	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh scale
 
 cross-lang:
 	@command -v python3 >/dev/null 2>&1 || { echo "cross-lang requires python3 (install Python 3.9+ / 3.12)" >&2; exit 2; }
@@ -107,4 +109,4 @@ docker-e2e:
 	./scripts/ci/docker_e2e.sh
 
 stress-race:
-	go test $(GOTESTFLAGS) -race -count=5 -timeout 25m ./p2p ./sim ./ledger
+	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh stress-race

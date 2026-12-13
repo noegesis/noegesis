@@ -167,6 +167,10 @@ jobs:
         if: "!matrix.is_windows"
         run: make test-race GOTESTFLAGS=-v
 
+      - name: Run single-threaded scale and simulation tests without -race (Unix)
+        if: "!matrix.is_windows"
+        run: make test-scale GOTESTFLAGS=-v
+
       - name: Run full Go test suite on windows/amd64
         if: matrix.is_windows
         shell: bash

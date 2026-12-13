@@ -140,7 +140,10 @@ func TestAuditR13B1_HonestRefetchCommits_NoteCommitsViaTimeoutRotationBeforePush
 // second time. Measured sequence of GetBlocks recipients among raw peers.
 func TestAuditR13B1_SilentPeersRotationIsRoundRobin(t *testing.T) {
 	t.Parallel()
-	e := newR11IEnv(t, "r13b1-rot", true)
+	// Connect all K+1 peers BEFORE injecting the quorum precommits so a slow
+	// final dial cannot arrive after the first 1s fetch timeout and inherit
+	// the group's timeout pass before the initial round-robin sweep begins.
+	e := newR11IEnv(t, "r13b1-rot", false)
 	log := &r13b1Log{}
 	const K = 4
 	raws := make([]*r13b1Raw, K)
@@ -148,6 +151,16 @@ func TestAuditR13B1_SilentPeersRotationIsRoundRobin(t *testing.T) {
 		raws[i] = r13b1Dial(t, e.victim.Addr(), fmt.Sprintf("silent-%d", i), log)
 	}
 	waitExamCond(t, 3*time.Second, func() bool { return e.victim.PeerCount() == K+1 }, "victim has K+1 peers")
+	for i := 0; i < 3; i++ {
+		cv, err := ledger.SignBFTVote(e.kps[i], e.gen, 1, 0, ledger.VoteTypeCommit, e.cand.Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.victim.processBFTVote(nil, MsgPrecommit, BFTVoteMsg{Height: 1, Round: 0, VoteType: ledger.VoteTypeCommit, BlockHash: e.cand.Hash(), Vote: cv})
+	}
+	if e.victim.pendingQuorumQCFor(1, e.cand.Hash()) == nil {
+		t.Fatal("precondition: victim has no pendingQuorumQC")
+	}
 	time.Sleep(22 * time.Second)
 	seq := log.snapshot()
 	t.Logf("GetBlocks recipient sequence among raw peers (mal not observable): %v", seq)

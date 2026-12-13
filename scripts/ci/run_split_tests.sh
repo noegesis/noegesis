@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Single-source runner for split race vs non-race single-threaded scale tests.
+# Modes:
+#   race         Run `go test -race` skipping manifest tests (-timeout 15m).
+#   scale        Run manifest tests without `-race` and verify every single
+#                listed test actually executed and PASSED (0 missing, 0 skipped).
+#   stress-race  Run `go test -race -count=5 -timeout 25m` on ./p2p ./sim ./ledger
+#                skipping single-threaded manifest tests.
+
+MODE="${1:-}"
+MANIFEST="${SCALE_NONRACE_MANIFEST:-scripts/ci/scale_nonrace_tests.txt}"
+
+if [ -z "$MODE" ]; then
+  echo "usage: $0 <race|scale|stress-race>" >&2
+  exit 2
+fi
+
+if [ ! -f "$MANIFEST" ]; then
+  echo "ERROR: manifest not found: $MANIFEST" >&2
+  exit 1
+fi
+
+# Parse and validate manifest strictly (no duplicates, valid pkg/test syntax).
+PARSED="$(python3 - "$MANIFEST" <<'PY'
+import re, sys
+
+manifest = sys.argv[1]
+seen = set()
+entries = []
+with open(manifest, "r", encoding="utf-8") as f:
+    for lineno, raw in enumerate(f, 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            sys.stderr.write(f"ERROR: {manifest}:{lineno}: expected '<pkg> <TestName>', got {raw.strip()!r}\n")
+            sys.exit(1)
+        pkg, name = parts
+        if not re.fullmatch(r"\./[A-Za-z0-9_./-]+", pkg):
+            sys.stderr.write(f"ERROR: {manifest}:{lineno}: invalid package path {pkg!r}\n")
+            sys.exit(1)
+        if not re.fullmatch(r"Test[A-Za-z0-9_]+", name):
+            sys.stderr.write(f"ERROR: {manifest}:{lineno}: invalid test name {name!r}\n")
+            sys.exit(1)
+        if name in seen:
+            sys.stderr.write(f"ERROR: {manifest}:{lineno}: duplicate test name {name!r}\n")
+            sys.exit(1)
+        seen.add(name)
+        entries.append((pkg, name))
+
+if not entries:
+    sys.stderr.write(f"ERROR: {manifest}: manifest is empty\n")
+    sys.exit(1)
+
+for pkg, name in entries:
+    print(f"{pkg} {name}")
+PY
+)"
+
+SKIP_RE="$(printf '%s\n' "$PARSED" | python3 -c '
+import sys
+names = [line.split()[1] for line in sys.stdin if line.strip()]
+print("^(" + "|".join(names) + ")$")
+')"
+
+case "$MODE" in
+  race)
+    # Go skips testdata directories when expanding ./...
+    # Explicit -timeout 15m is a safety net; darwin/amd64 targets <= 5m per package.
+    # shellcheck disable=SC2086
+    exec go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -skip "$SKIP_RE" ./... ./spec/testdata
+    ;;
+
+  stress-race)
+    # shellcheck disable=SC2086
+    exec go test ${GOTESTFLAGS:-} -race -count=5 -timeout 25m -skip "$SKIP_RE" ./p2p ./sim ./ledger
+    ;;
+
+  scale)
+    python3 - "$PARSED" <<'PY'
+import collections, os, re, shlex, subprocess, sys
+
+entries = [tuple(line.split()) for line in sys.argv[1].splitlines() if line.strip()]
+by_pkg = collections.OrderedDict()
+for pkg, name in entries:
+    by_pkg.setdefault(pkg, []).append(name)
+
+extra_flags = shlex.split(os.environ.get("GOTESTFLAGS", ""))
+# Ensure -v is always set so every top-level `--- PASS:` line is emitted for verification.
+if "-v" not in extra_flags:
+    extra_flags.append("-v")
+
+total_verified = 0
+for pkg, names in by_pkg.items():
+    run_re = "^(" + "|".join(names) + ")$"
+    cmd = ["go", "test"] + extra_flags + ["-count=1", "-timeout", "10m", "-run", run_re, pkg]
+    print(f"=== [test-scale] {' '.join(cmd)} ===", flush=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        lines.append(line)
+    rc = proc.wait()
+    if rc != 0:
+        sys.stderr.write(f"ERROR: [test-scale] {pkg} failed with exit code {rc}\n")
+        sys.exit(rc)
+
+    passed = set()
+    skipped = set()
+    for line in lines:
+        m_pass = re.match(r"^--- PASS: (Test[A-Za-z0-9_]+) \(", line)
+        if m_pass:
+            passed.add(m_pass.group(1))
+        m_skip = re.match(r"^--- SKIP: (Test[A-Za-z0-9_]+) \(", line)
+        if m_skip:
+            skipped.add(m_skip.group(1))
+
+    missing = [n for n in names if n not in passed]
+    was_skipped = [n for n in names if n in skipped]
+    if was_skipped or missing:
+        sys.stderr.write(
+            f"ERROR: [test-scale] coverage guard failed for {pkg}: "
+            f"missing={missing} skipped={was_skipped}\n"
+        )
+        sys.exit(1)
+    total_verified += len(names)
+
+print(f"test-scale coverage guard verified {total_verified}/{len(entries)} manifest tests PASSED (0 missing, 0 skipped).")
+PY
+    ;;
+
+  *)
+    echo "ERROR: unknown mode '$MODE' (expected race, scale, or stress-race)" >&2
+    exit 2
+    ;;
+esac

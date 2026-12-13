@@ -227,11 +227,7 @@ func TestAuditR17B2_PoolRotationBeatsOnlineBound(t *testing.T) {
 		s.run(h, 5000, on)
 		var gaps []int
 		tot, reach := 0, -1
-		// Run full pool warm-up plus 20 steady-state wraparound cycles per pool
-		// (Round-18 §5.4: keeps pool={16,254,1024} and the exact worst-gap
-		// assertion while avoiding 170+ redundant steady-state cycles under -race).
-		iters := pool + 20
-		for i := 0; i < iters && len(gaps) < iters; i++ {
+		for i := 0; i < 1200 && len(gaps) < 1200; i++ {
 			a, tk := s.run(h, 8000, on)
 			gaps = append(gaps, a)
 			tot += tk
