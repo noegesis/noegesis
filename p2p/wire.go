@@ -601,9 +601,38 @@ func encodeWireFrame(msgType byte, payload any) ([]byte, error) {
 	return raw, nil
 }
 
+const writeProgressChunkBytes = 64 * 1024
+
 func writeFull(w io.Writer, buf []byte) error {
 	for len(buf) > 0 {
 		n, err := w.Write(buf)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		buf = buf[n:]
+	}
+	return nil
+}
+
+// writeFullChunked writes buf onto conn in bounded chunks, refreshing the write
+// deadline before each chunk so a continuously reading slow peer makes steady
+// progress while a stalled/non-reading peer times out after idleTimeout of zero
+// write progress. Any error (including partial-chunk timeout) returns
+// immediately so the caller closes conn without corrupting framing.
+func writeFullChunked(conn net.Conn, buf []byte, idleTimeout time.Duration) error {
+	if idleTimeout <= 0 {
+		idleTimeout = DefaultWriteTimeout
+	}
+	for len(buf) > 0 {
+		chunk := buf
+		if len(chunk) > writeProgressChunkBytes {
+			chunk = buf[:writeProgressChunkBytes]
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(idleTimeout))
+		n, err := conn.Write(chunk)
 		if err != nil {
 			return err
 		}

@@ -501,15 +501,16 @@ func TestP2PAsyncSend_HalfFrameWriteTimeoutClosesConnAndStopsWrites(t *testing.T
 // deterministically fill bounded send queues and observe exact wire write order.
 type gatedConn struct {
 	net.Conn
-	gate      chan struct{}
-	writeErr  atomic.Value // optional error to return from Write
-	mu        sync.Mutex
-	written   []byte
-	closed    bool
-	closedC   chan struct{}
-	inWrite   atomic.Bool
-	inWriteC  chan struct{}
-	exitedWrC chan struct{}
+	gate          chan struct{}
+	writeErr      atomic.Value // optional error to return from Write
+	mu            sync.Mutex
+	written       []byte
+	writeDeadline time.Time
+	closed        bool
+	closedC       chan struct{}
+	inWrite       atomic.Bool
+	inWriteC      chan struct{}
+	exitedWrC     chan struct{}
 }
 
 func newGatedConn(base net.Conn) *gatedConn {
@@ -532,6 +533,13 @@ func (g *gatedConn) release() {
 	g.mu.Unlock()
 }
 
+func (g *gatedConn) SetWriteDeadline(t time.Time) error {
+	g.mu.Lock()
+	g.writeDeadline = t
+	g.mu.Unlock()
+	return g.Conn.SetWriteDeadline(t)
+}
+
 func (g *gatedConn) Write(p []byte) (int, error) {
 	g.inWrite.Store(true)
 	select {
@@ -546,10 +554,28 @@ func (g *gatedConn) Write(p []byte) (int, error) {
 		}
 	}()
 
+	g.mu.Lock()
+	dl := g.writeDeadline
+	g.mu.Unlock()
+
+	var timer *time.Timer
+	var dlCh <-chan time.Time
+	if !dl.IsZero() {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			return 0, os.ErrDeadlineExceeded
+		}
+		timer = time.NewTimer(rem)
+		defer timer.Stop()
+		dlCh = timer.C
+	}
+
 	select {
 	case <-g.gate:
 	case <-g.closedC:
 		return 0, net.ErrClosed
+	case <-dlCh:
+		return 0, os.ErrDeadlineExceeded
 	}
 	if v := g.writeErr.Load(); v != nil {
 		if err, ok := v.(error); ok && err != nil {

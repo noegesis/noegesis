@@ -33,6 +33,7 @@
 ./p2p TestAuditR18B2_SameSlash32
 ./p2p TestAuditR18B2_NATBurstAtExpiry
 ./p2p TestAuditR18B2_StrikeFlushAndActiveTable
+./p2p TestAuditR22_FreshSyncCompletes # exception: architect-approved large-transfer sync test (85 MiB / 20 Mbit/s); concurrent send safety covered by -race TestP2PAsyncSend_*
 
 ./ledger TestAuditR11CPendingEvictionHeapScaling
 ./ledger TestR15_P0_4_ProduceBlockExactMempoolAcctSteps
