@@ -18,7 +18,7 @@ BFT 共识、抗量子账户、P2P、Explorer、SSE、发布签名——全部�
 
 - **当前阶段**：**Phase A 工程原型（`v0.9.x`，主网尚未启动）**。Phase B（考卷预言机 `SPEC-004` + 代币经济 `SPEC-005`）与 Phase C（乐观验证 `SPEC-006`）在 Phase A 验收关闭前保持冻结。
 - **测试网/开发网代币价值**：当前 `devnet` / `testnet` 上的 NOE **没有任何真实经济价值**，且在机制升级或重置创世时会随时清零。
-- **何时可参与**：现阶段欢迎安全研究、对抗测试与代码贡献（本地复现命令见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)）；面向外部矿工的公开测试网将于 **Phase D**（仅 Edge 档、且完成 E5-a 纪元 0 基线锦标赛后）开放。
+- **何时可参与**：现阶段欢迎安全研究、对抗测试与代码贡献（本地复现命令见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)）；Wire v11 切换后，先开**受邀的技术测试网**（代币无价值、随时清零，见 [`TECH-TESTNET-PLAN.md`](TECH-TESTNET-PLAN.md)）；面向外部矿工的公开测试网将于 **Phase D**（仅 Edge 档、且完成 E5-a 纪元 0 基线锦标赛后）开放。两者目前都未开放。
 - **项目维护与安全联系**：由 Noegesis 开源维护组维护（仓库 `https://github.com/noegesis/noegesis`）；安全漏洞请严格通过 [`SECURITY.md`](../SECURITY.md) 私密渠道上报，切勿公开披露未修复漏洞。
 
 ---
@@ -124,6 +124,10 @@ v0.9 过渡考卷仅 1,536 B（`InterimDevnetDesktopPolicy`），64 B 批短于�
 ### Phase C — 可扩展验证
 - 规范已起草：`spec/SPEC-006-OPTIMISTIC-VERIFICATION.md`。
 - 四级交互式二分挑战、`WeightRootV2` 按行打开与网络侧 P2P DA 抽样。Desktop / Flagship 档在 Phase C 完整落地前**不得开放**。
+
+### 技术测试网（Phase A 之后、Phase D 之前）
+- 项目负责人 2026-12-13 决定。只检验联网、出块、换届、重启、同步和升级，不检验考卷公平和经济模型；准备工作、开放条件和停止条件见 [`TECH-TESTNET-PLAN.md`](TECH-TESTNET-PLAN.md)。
+- 前置是 Wire v11 切换，不等 Phase B，也不解除 Phase B、Phase C 的冻结。代币无价值，不承诺任何奖励，运行时间不计入主网门槛第 6 条。
 
 ### Phase D — 只开 Edge 档的公开测试网
 - 仅开放 Tier 0（Edge 档），跑真实多纪元并设红队赏金。
