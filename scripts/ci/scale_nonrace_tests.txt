@@ -29,6 +29,10 @@
 ./p2p TestAuditR17B2_SameSlash32BadBodyRotation
 ./p2p TestAuditR17B2_FirstAskUnderFreshFlood
 ./p2p TestAuditR17B2_BadBodyLoopRate
+./p2p TestAuditR18B2_NATPushPlusSilentSlots
+./p2p TestAuditR18B2_SameSlash32
+./p2p TestAuditR18B2_NATBurstAtExpiry
+./p2p TestAuditR18B2_StrikeFlushAndActiveTable
 
 ./ledger TestAuditR11CPendingEvictionHeapScaling
 ./ledger TestR15_P0_4_ProduceBlockExactMempoolAcctSteps
