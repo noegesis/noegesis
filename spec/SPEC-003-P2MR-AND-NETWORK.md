@@ -146,6 +146,7 @@ reqBits    = 12 + used + (2 if CirculatingSupply >= 1,000 NOE else 0)   // range
 
 - **Tier 0 Edge & Phase A Interim Rule**: In `v0.9`, `FinalizeRatchetAndMint` unconditionally re-executes `evalvm.Evaluate` on full $E_t$ for any `Bond == 0` provisional winner (Phase A `E1` extends unconditional full re-verification to **all** winners—bonded or unbonded—until Phase C interactive bisection ships).
 - **Tier 1 Desktop & Tier 2 Flagship Boundary**: Full-network re-execution of `Bond == 0` winners is **computationally infeasible** for `7B–400B` models. Therefore, Desktop and Flagship tiers **do NOT permit `Bond == 0` free slots** and will open only in **Phase C** under optimistic interactive $O(\log_2 T)$ bisection with reward-scaled bonds ($B_i \ge \beta \cdot R_{\text{claimed}}, \beta \ge 1$, `SPEC-005 §4.3`).
+- **Reveal Signature Coverage of `ClaimedSteps` (`Wire v11`)**: Starting in Wire `v11`, the miner's `RevealSubmission` signature MUST cover `ClaimedSteps` under domain `"noegesis/v1/reveal-tx"` (§4.5.9) so relays cannot strip or pad `ClaimedSteps` before block inclusion; Wire `v10` keeps its legacy signing layout unchanged.
 
 ### 3.4 Permissionless BFT Validator Staking & 50/50 Fee Split (`ledger/tx.go`, `ledger/bft.go`)
 
@@ -892,6 +893,64 @@ To guarantee that no malicious relay can mutate any non-committed byte of a `+2/
         - `B.ExamPayload` matches `B.Header.ExamRoot` (present with matching `CanonicalExamRoot` iff `H == H_exam + 1`, nil otherwise).
    - **Case A — Peer Fault (Recoverable)**: If **any** check in the Pre-Execution Gate above fails, the received message was corrupted, tampered with, or forged by a peer/relay. The node MUST **penalize the sending peer**, discard the corrupted copy, **NOT** halt, and re-fetch the block for `B.Header.Hash()` from other peers.
    - **Case B — Fatal Consensus Divergence / Storage Failure (Unrecoverable)**: If **all** checks in the Pre-Execution Gate pass (proving `>2/3` of `V_H` committed this exact, un-malleated block body) AND `Chain.ApplyBlock(B)` or persistent storage `Disk.AppendBlock(B)` still returns an error, the node has suffered an unrecoverable consensus divergence or disk failure. The node MUST immediately **halt BFT voting/signing**, emit the fatal error on `FatalCh` (causing the node binary to exit with non-zero code `1`), and **MUST NOT penalize the honest peer** that delivered the committed block.
+
+#### 4.5.9 Reveal Submission Signature Coverage of `ClaimedSteps` (`Wire v11`)
+
+In Wire `v10`, neither `RevealSubmission.signBytes()` (`"noegesis/v0/reveal-tx"`) nor `Tx.ID()` (`"noegesis/v0/tx-reveal"`) covers `RevealSubmission.ClaimedSteps`. While Wire `v11`'s `WTxID` (§4.5.8) freezes `ClaimedSteps` once a transaction is included in a block, `WTxID` does **not** prevent pre-inclusion tampering during P2P gossip or mempool admission:
+- A relay can strip or flip `ClaimedSteps` on an honest miner's `TxReveal` while keeping both `RevealSubmission.Signature` and `Tx.Signature` valid; after block inclusion, a challenger calling `ChallengeProvisionalWinner` observes a step-list length or checkpoint mismatch, slashing the honest miner's entire bond and collecting half as the challenger reward.
+- A relay can also append arbitrary `ClaimedSteps` entries to bloat the transaction while keeping the same `Tx.ID()`, occupying the mempool deduplication slot ahead of the honest copy.
+
+**Normative Wire `v11` Rule (v10 Unchanged)**:
+1. **Wire `v10` Compatibility**: Wire `v10` MUST NOT modify `RevealSubmission.signBytes()`, its signing domain/context, or `ChallengeProvisionalWinner`'s fraud-slashing rules; changing either is a consensus-breaking rule change.
+2. **Wire `v11` Domain Separation & Signing Context**:
+   - Reveal signing preimage domain: `DomainRevealTxV1 = "noegesis/v1/reveal-tx"` (`21` ASCII bytes).
+   - Step-list digest domain: `DomainRevealStepsV1 = "noegesis/v1/reveal-steps"` (`24` ASCII bytes).
+   - FIPS 204 ML-DSA-65 signing context (`ctx`): `ContextRevealV1 = "noegesis/v1/sig/reveal"` (`22` ASCII bytes).
+3. **Domain-Separated `ClaimedSteps` Digest**:
+   For `steps = r.ClaimedSteps` (`[]Hash`, where each element is 32 bytes):
+   - If `uint64(len(steps)) > 0xFFFFFFFF` (`math.MaxUint32`), signing and verification MUST reject the reveal before encoding (no silent truncation).
+   - `nil` and empty `[]Hash{}` encode identically (`len(steps) == 0`).
+   ```text
+   ClaimedStepsHash(steps) = DomainHash("noegesis/v1/reveal-steps",
+       be32(len(steps)) || concat_{s in steps}(s[32]))
+   ```
+   Expanded byte preimage of `SHA-256`:
+   `"noegesis/v1/reveal-steps" (24 B) || 0x00 (1 B) || be32(len(steps)) (4 B) || steps[0] (32 B) || ... || steps[k-1] (32 B)`.
+4. **Canonical Byte-by-Byte Layout of `RevealSignBytesV1(r)` (Fixed `246` Bytes)**:
+   If `r == nil` or `r.Brain == nil`, signing and verification MUST reject the reveal. Otherwise, `RevealSignBytesV1(r)` appends `be32(len(r.ClaimedSteps))` and `ClaimedStepsHash(r.ClaimedSteps)` directly after the legacy v10 fields under the new `v1` domain prefix:
+
+   | Byte Offset | Length | Field | Encoding |
+   | :---: | :---: | :--- | :--- |
+   | `0..20` | `21` | `DomainRevealTxV1` | ASCII `"noegesis/v1/reveal-tx"` |
+   | `21` | `1` | Domain separator | `0x00` |
+   | `22..53` | `32` | `r.MinerAddr` | Raw 32-byte address |
+   | `54..57` | `4` | `r.Tier` | `be32(r.Tier)` |
+   | `58..65` | `8` | `r.Epoch` | `be64(r.Epoch)` |
+   | `66..97` | `32` | `r.Brain.ArchHash()` | Raw 32-byte SHA-256 digest |
+   | `98..129` | `32` | `r.Brain.WeightRoot()` | Raw 32-byte SHA-256 digest |
+   | `130..161` | `32` | `r.Nonce` | Raw 32-byte `[32]byte` commit nonce |
+   | `162..169` | `8` | `r.ClaimedCanaryLoss` | `be64(uint64(r.ClaimedCanaryLoss))` (two's-complement `int64`) |
+   | `170..177` | `8` | `r.ClaimedFullLoss` | `be64(uint64(r.ClaimedFullLoss))` (two's-complement `int64`) |
+   | `178..209` | `32` | `r.ClaimedTraceRoot` | Raw 32-byte SHA-256 digest |
+   | `210..213` | `4` | `len(r.ClaimedSteps)` | `be32(len(r.ClaimedSteps))` |
+   | `214..245` | `32` | `ClaimedStepsHash` | `ClaimedStepsHash(r.ClaimedSteps)` (32 bytes) |
+
+   - `SignReveal` signs `RevealSignBytesV1(r)` with the miner's ML-DSA-65 private key under context `"noegesis/v1/sig/reveal"`.
+   - `VerifyRevealSignature(r)` checks `r != nil && r.Brain != nil`, `uint64(len(r.ClaimedSteps)) <= 0xFFFFFFFF`, `AddressFromPublicKey(r.MinerPubKey) == r.MinerAddr`, and `Verify(r.MinerPubKey, "noegesis/v1/sig/reveal", RevealSignBytesV1(r), r.Signature)`.
+   - Because `ledger.VerifyTx` calls `protocol.VerifyRevealSignature(tx.Reveal)` before mempool admission, P2P transaction gossip, and block-body validation, any relay-stripped, flipped, or step-padded `TxReveal` is rejected prior to mempool entry and block inclusion while keeping `Tx.ID()` unchanged.
+5. **Normative `RevealSignBytesV1` Golden Vectors**:
+   Common inputs: `MinerAddr = 0x11*32`, `Tier = 0`, `Epoch = 1`, `ArchHash = 0x55*32`, `WeightRoot = 0x66*32`, `Nonce = 0x77*32`, `ClaimedCanaryLoss = 12345`, `ClaimedFullLoss = 67890`, `ClaimedTraceRoot = 0x88*32` (exact `RevealSignBytesV1` length = `246` bytes for all cases):
+
+   | Case | `ClaimedSteps` | `ClaimedStepsHash` | `SHA256(RevealSignBytesV1)` |
+   | :--- | :--- | :--- | :--- |
+   | Empty (`nil` or `[]`) | `[]` (`len = 0`) | `e8a54ed8edeed20852fe63004c8bb461494f4aacf032009dadc2969e994ad21b` | `8da0e9992434d2b7542116856c6c75968f8f5ae242561f6ed6741939a55bf413` |
+   | Two steps | `[0x91*32, 0x92*32]` (`len = 2`) | `7a101a47f54418510c27d917df64721a4677139505cff9354f764fde30052538` | `103b43fb4b289674bd14eb49db3ae2d3c8a23f35a8e475e1f6ef628d09db592e` |
+   | Step 0 byte 0 flipped | `[0x6e \|\| 0x91*31, 0x92*32]` (`len = 2`) | `cb5c24d2bb152b7cd3ce530fe96f0bfeccd8b8a2adc6fa49a814c1346f475f6b` | `de59635e245658d4e91a2afda1ea1a7047f0c02ef3a4159866f84353fd29a133` |
+
+6. **Mandatory Implementation Tests (v11 Cutover PR)**:
+   When implementing this rule (after `02` in the Wire `v11` split plan), the implementation PR MUST:
+   - incorporate `r18repro/E/protocol/audit_r18E_steps_test.go`, replacing its `t.Skipf` with a strict assertion that `VerifyRevealSignature` rejects both `stripped` and `one-step-flipped` while `control` succeeds; and
+   - update the stale `t.Skip` note in `p2p/audit_r13B2_gate_test.go` (`TestAuditR13B2_RevealClaimedStepsMalleableThroughGate`) so it accurately attributes the pre-inclusion fix to §4.5.9 (not `WTxID` alone).
 
 ### 4.6 Transport Security, Handshake Gate, and DoS Bounds (`Wire v11`)
 
