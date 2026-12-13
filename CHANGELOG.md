@@ -98,6 +98,9 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Wire `v11` `PolicyHashV3` & `SunsetPolicyParams` validation (Plan item 07, SPEC-003 §3.8.1 / SPEC-005 §5.2; test-only, not wired into v10 production paths)**:
+  Added standalone `protocol.SunsetPolicyParams`, `protocol.PolicyHashV3`, `protocol.ValidatePolicyV3`, and `PhaseDurations.EpochDurationChecked` in `protocol/policy_v3.go` with 128-bit `bits.Mul64` overflow protection on `SunsetMinValidators * MinValidatorStakeNoets`, moved `MinValidatorStakeNoets` to `protocol` (with `ledger.MinValidatorStakeNoets` aliased to it), and verified both SPEC-003 §3.8.1 v3 golden vectors and all parameter bounds in `protocol/policy_v3_test.go`; Wire v10 `NichePolicy`, `PolicyHash()`, and `Validate()` remain byte-for-byte unchanged.
+
 - **Incremental HTTP snapshot (`crypto.Trie32`), complete compiler-enforced counted encapsulation (`internal/counted`), O(1) append-only CoW `BlockLog.Clone`, lock-free `atomic.Uint64` work counters, `MempoolEvent` stream with explicit `MempoolEventReason`, `TxLookupLimit`, full-sum `CheckConservationFull` & library-enforced `BlockRange`**
   (Round-8 P0 #3, Round-9 P0 #2, Round-10 P0 #4, Round-11 P0 #3, Round-12 P0 #3, Round-13 P0 #3, Round-14 P0 #3 & Round-15 P0 #4, pending architect re-verification):
   Added zero-dependency immutable structurally-shared 16-way compressed radix trie
