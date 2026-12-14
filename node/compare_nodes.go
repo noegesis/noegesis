@@ -31,6 +31,7 @@ const (
 	MaxCompareStatusResponseBytes = 128 * 1024
 	MaxCompareBlockResponseBytes  = 16 * 1024
 	MaxCompareTotalDurationCap    = 10 * time.Minute
+	MaxCompareErrorTextBytes      = 256
 )
 
 // CompareNodesConfig configures a read-only cross-node comparison run.
@@ -78,6 +79,16 @@ type LaggingNodeReport struct {
 	MaxAllowedLag uint64 `json:"max_allowed_lag"`
 }
 
+// StalledNodeReport identifies a reachable node whose height failed to advance
+// while the highest reachable node advanced by >= 2 blocks, or regressed below
+// its initial height during the observation window.
+type StalledNodeReport struct {
+	URL           string `json:"url"`
+	InitialHeight uint64 `json:"initial_height"`
+	FinalHeight   uint64 `json:"final_height"`
+	Reason        string `json:"reason"`
+}
+
 // CompareNodesReport is the full machine-readable output of CompareNodes.
 type CompareNodesReport struct {
 	ExitCode                 int                   `json:"exit_code"`
@@ -92,9 +103,12 @@ type CompareNodesReport struct {
 	CommonHeight             *uint64               `json:"common_height,omitempty"`
 	CommonHeightValues       []NodeBlockCommitment `json:"common_height_values,omitempty"`
 	Diverged                 bool                  `json:"diverged"`
+	EarliestDivergenceExact  *bool                 `json:"earliest_divergence_exact,omitempty"`
 	EarliestDivergenceHeight *uint64               `json:"earliest_divergence_height,omitempty"`
+	EarliestDivergenceBound  *uint64               `json:"earliest_divergence_upper_bound,omitempty"`
 	EarliestDivergenceValues []NodeBlockCommitment `json:"earliest_divergence_values,omitempty"`
 	Stalled                  bool                  `json:"stalled"`
+	StalledNodes             []StalledNodeReport   `json:"stalled_nodes,omitempty"`
 	LaggingNodes             []LaggingNodeReport   `json:"lagging_nodes,omitempty"`
 	UnreachableOrInvalid     []NodeErrorReport     `json:"unreachable_or_invalid,omitempty"`
 }
@@ -107,24 +121,119 @@ func isHex64(s string) bool {
 	return err == nil
 }
 
+// sanitizeCompareText escapes ASCII/Unicode control characters (including ESC,
+// CR, LF, TAB, and Unicode line/paragraph separators) and truncates the result
+// to at most maxBytes UTF-8 bytes so untrusted remote error bodies cannot clear
+// the terminal or forge report lines.
+func sanitizeCompareText(s string, maxBytes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case r == '\u2028' || r == '\u2029':
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if maxBytes <= 0 || len(out) <= maxBytes {
+		return out
+	}
+	if maxBytes <= 3 {
+		return out[:maxBytes]
+	}
+	// Truncate cleanly on a UTF-8 rune boundary leaving room for "...".
+	limit := maxBytes - 3
+	cut := 0
+	for idx := range out {
+		if idx > limit {
+			break
+		}
+		cut = idx
+	}
+	return out[:cut] + "..."
+}
+
+// redactURLForError strips any embedded userinfo (user:pass@) from a raw URL
+// string before formatting it in an error message so credentials are never
+// leaked even when url.Parse fails.
+func redactURLForError(raw string) string {
+	s := strings.TrimSpace(raw)
+	prefix := ""
+	rest := s
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		prefix = s[:idx+3]
+		rest = s[idx+3:]
+	}
+	// Authority ends at the first '/', '?', or '#'.
+	authEnd := len(rest)
+	for _, sep := range []string{"/", "?", "#"} {
+		if i := strings.Index(rest, sep); i >= 0 && i < authEnd {
+			authEnd = i
+		}
+	}
+	auth := rest[:authEnd]
+	tail := rest[authEnd:]
+	if at := strings.LastIndex(auth, "@"); at >= 0 {
+		auth = "<redacted>@" + auth[at+1:]
+	}
+	return sanitizeCompareText(prefix+auth+tail, MaxCompareErrorTextBytes)
+}
+
+// EffectiveCompareTotalDuration computes the effective total timeout cap for a
+// compare-nodes run, clamping to MaxCompareTotalDurationCap (10m).
+func EffectiveCompareTotalDuration(observe, maxTotal time.Duration) time.Duration {
+	totalTimeout := maxTotal
+	if totalTimeout <= 0 {
+		totalTimeout = observe + 30*time.Second
+		if totalTimeout < 60*time.Second {
+			totalTimeout = 60 * time.Second
+		}
+	}
+	if totalTimeout > MaxCompareTotalDurationCap {
+		totalTimeout = MaxCompareTotalDurationCap
+	}
+	return totalTimeout
+}
+
 // NormalizeCompareNodeURL validates and normalizes a node base URL.
+// Embedded credentials (http://user:pass@host) are rejected without leaking
+// the password in any error message.
 func NormalizeCompareNodeURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", errors.New("empty node URL")
 	}
+	safeRaw := redactURLForError(s)
 	u, err := url.Parse(s)
 	if err != nil {
-		return "", fmt.Errorf("invalid URL %q: %w", raw, err)
+		// Unwrap *url.Error so Go's stdlib never re-embeds the raw URL with credentials.
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.Err != nil {
+			return "", fmt.Errorf("invalid URL %q: %s", safeRaw, sanitizeCompareText(ue.Err.Error(), MaxCompareErrorTextBytes))
+		}
+		return "", fmt.Errorf("invalid URL %q: malformed URL", safeRaw)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("invalid URL %q: embedded credentials (userinfo) are not allowed", safeRaw)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("invalid URL %q: scheme must be http or https", raw)
+		return "", fmt.Errorf("invalid URL %q: scheme must be http or https", safeRaw)
 	}
 	if u.Host == "" {
-		return "", fmt.Errorf("invalid URL %q: missing host", raw)
+		return "", fmt.Errorf("invalid URL %q: missing host", safeRaw)
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("invalid URL %q: base node URL must not include query or fragment", raw)
+		return "", fmt.Errorf("invalid URL %q: base node URL must not include query or fragment", safeRaw)
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	return u.String(), nil
@@ -166,7 +275,7 @@ func fetchCompareJSON(ctx context.Context, client *http.Client, reqTimeout time.
 		return nil, fmt.Errorf("response body exceeded limit (%d bytes)", maxBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, sanitizeCompareText(strings.TrimSpace(string(body)), MaxCompareErrorTextBytes))
 	}
 	return body, nil
 }
@@ -203,11 +312,11 @@ func fetchNodeStatusSample(ctx context.Context, client *http.Client, reqTimeout 
 	}
 	return NodeStatusSample{
 		URL:             baseURL,
-		GenesisHash:     raw.GenesisHash,
+		GenesisHash:     strings.ToLower(raw.GenesisHash),
 		ProtocolVersion: *raw.ProtocolVersion,
 		Height:          *raw.Height,
-		TipHash:         raw.TipHash,
-		StateRoot:       raw.StateRoot,
+		TipHash:         strings.ToLower(raw.TipHash),
+		StateRoot:       strings.ToLower(raw.StateRoot),
 	}, nil
 }
 
@@ -241,9 +350,9 @@ func fetchNodeBlockCommitment(ctx context.Context, client *http.Client, reqTimeo
 	return NodeBlockCommitment{
 		URL:         baseURL,
 		Height:      *raw.Height,
-		Hash:        raw.Hash,
-		StateRoot:   raw.StateRoot,
-		GenesisHash: raw.GenesisHash,
+		Hash:        strings.ToLower(raw.Hash),
+		StateRoot:   strings.ToLower(raw.StateRoot),
+		GenesisHash: strings.ToLower(raw.GenesisHash),
 	}, nil
 }
 
@@ -333,15 +442,23 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 		}
 		return rep, CompareExitUsageOrConfig
 	}
-	totalTimeout := cfg.MaxTotalDuration
-	if totalTimeout <= 0 {
-		totalTimeout = cfg.ObserveDuration + 30*time.Second
-		if totalTimeout < 60*time.Second {
-			totalTimeout = 60 * time.Second
+	if cfg.MaxTotalDuration < 0 {
+		rep := &CompareNodesReport{
+			ExitCode:       CompareExitUsageOrConfig,
+			Status:         "usage_or_config_error",
+			ConfigMismatch: "max-total duration must be >= 0",
 		}
+		return rep, CompareExitUsageOrConfig
 	}
-	if totalTimeout > MaxCompareTotalDurationCap {
-		totalTimeout = MaxCompareTotalDurationCap
+	totalTimeout := EffectiveCompareTotalDuration(cfg.ObserveDuration, cfg.MaxTotalDuration)
+	if cfg.ObserveDuration >= totalTimeout {
+		rep := &CompareNodesReport{
+			ExitCode: CompareExitUsageOrConfig,
+			Status:   "usage_or_config_error",
+			ConfigMismatch: fmt.Sprintf("observe duration (%s) must be strictly less than effective max-total duration (%s; cap %s)",
+				cfg.ObserveDuration, totalTimeout, MaxCompareTotalDurationCap),
+		}
+		return rep, CompareExitUsageOrConfig
 	}
 
 	totalCtx, cancel := context.WithTimeout(ctx, totalTimeout)
@@ -452,7 +569,30 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 		}
 	}
 
-	// Check stall: all nodes observed at both start and end failed to advance height.
+	// Check stall (chain-wide and per-node) & height regression across observed nodes.
+	var maxInitH uint64
+	if len(initSamples) > 0 {
+		maxInitH = initSamples[0].Height
+		for _, is := range initSamples[1:] {
+			if is.Height > maxInitH {
+				maxInitH = is.Height
+			}
+		}
+	}
+	var maxFinalH uint64
+	if len(finalSamples) > 0 {
+		maxFinalH = finalSamples[0].Height
+		for _, fs := range finalSamples[1:] {
+			if fs.Height > maxFinalH {
+				maxFinalH = fs.Height
+			}
+		}
+	}
+	var maxHeightDelta uint64
+	if len(initSamples) > 0 && len(finalSamples) > 0 && maxFinalH > maxInitH {
+		maxHeightDelta = maxFinalH - maxInitH
+	}
+
 	bothCount := 0
 	anyAdvanced := false
 	for _, fs := range finalSamples {
@@ -460,6 +600,21 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 			bothCount++
 			if fs.Height > is.Height {
 				anyAdvanced = true
+			} else if fs.Height < is.Height {
+				report.StalledNodes = append(report.StalledNodes, StalledNodeReport{
+					URL:           fs.URL,
+					InitialHeight: is.Height,
+					FinalHeight:   fs.Height,
+					Reason:        fmt.Sprintf("height regressed from %d to %d during observation", is.Height, fs.Height),
+				})
+			} else if maxHeightDelta >= 2 {
+				report.StalledNodes = append(report.StalledNodes, StalledNodeReport{
+					URL:           fs.URL,
+					InitialHeight: is.Height,
+					FinalHeight:   fs.Height,
+					Reason: fmt.Sprintf("height unchanged at %d while highest reachable node advanced by %d blocks (%d -> %d)",
+						fs.Height, maxHeightDelta, maxInitH, maxFinalH),
+				})
 			}
 		}
 	}
@@ -469,12 +624,6 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 
 	// Check lag across final reachable nodes.
 	if len(finalSamples) >= 2 {
-		maxFinalH := finalSamples[0].Height
-		for _, fs := range finalSamples[1:] {
-			if fs.Height > maxFinalH {
-				maxFinalH = fs.Height
-			}
-		}
 		for _, fs := range finalSamples {
 			lag := maxFinalH - fs.Height
 			if lag > cfg.MaxLag {
@@ -555,8 +704,9 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 
 		if commitmentsDiverge(commonVals) {
 			report.Diverged = true
-			earliestH := commonH
-			earliestVals := commonVals
+			boundH := commonH
+			boundVals := commonVals
+			exact := true
 
 			// Binary-search [0, commonH] for the earliest height where reachable nodes diverge.
 			divURLs := make([]string, len(commonVals))
@@ -568,22 +718,30 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 				mid := lo + (hi-lo)/2
 				midVals, midErrs := fetchAtHeight(divURLs, mid, fmt.Sprintf("bisect_height_%d", mid))
 				report.UnreachableOrInvalid = append(report.UnreachableOrInvalid, midErrs...)
-				if len(midVals) < len(divURLs) {
+				if len(midErrs) > 0 || len(midVals) < len(divURLs) {
 					// One or more participating nodes failed at mid; stop bisecting
 					// so a missing diverging node cannot falsely advance lo past its fork.
+					exact = false
 					break
 				}
 				if commitmentsDiverge(midVals) {
-					earliestH = mid
-					earliestVals = midVals
+					boundH = mid
+					boundVals = midVals
 					hi = mid
 				} else {
 					lo = mid + 1
 				}
 			}
-			ehCopy := earliestH
-			report.EarliestDivergenceHeight = &ehCopy
-			report.EarliestDivergenceValues = earliestVals
+			exactCopy := exact
+			report.EarliestDivergenceExact = &exactCopy
+			report.EarliestDivergenceValues = boundVals
+			if exact {
+				ehCopy := boundH
+				report.EarliestDivergenceHeight = &ehCopy
+			} else {
+				ubCopy := boundH
+				report.EarliestDivergenceBound = &ubCopy
+			}
 		}
 	}
 
@@ -595,7 +753,7 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 	case len(report.UnreachableOrInvalid) > 0:
 		report.ExitCode = CompareExitUnreachableOrInvalid
 		report.Status = "unreachable_or_invalid"
-	case report.Stalled || len(report.LaggingNodes) > 0:
+	case report.Stalled || len(report.StalledNodes) > 0 || len(report.LaggingNodes) > 0:
 		report.ExitCode = CompareExitStallOrLag
 		report.Status = "stalled_or_lagging"
 	default:
@@ -606,7 +764,8 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 }
 
 // FormatCompareReport formats a human-readable summary listing ALL detected
-// issues (even when multiple failure classes occur simultaneously).
+// issues (even when multiple failure classes occur simultaneously). All
+// untrusted text fields are escaped and length-bounded before printing.
 func FormatCompareReport(r *CompareNodesReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Compare Status : %s (exit=%d)\n", r.Status, r.ExitCode)
@@ -614,7 +773,7 @@ func FormatCompareReport(r *CompareNodesReport) string {
 		fmt.Fprintf(&b, "Genesis / Proto: %s (protocol v%d)\n", r.GenesisHash, r.ProtocolVersion)
 	}
 	if r.ConfigMismatch != "" {
-		fmt.Fprintf(&b, "CONFIG ERROR   : %s\n", r.ConfigMismatch)
+		fmt.Fprintf(&b, "CONFIG ERROR   : %s\n", sanitizeCompareText(r.ConfigMismatch, MaxCompareErrorTextBytes))
 	}
 	if r.CommonHeight != nil {
 		fmt.Fprintf(&b, "Common Height  : %d\n", *r.CommonHeight)
@@ -623,7 +782,14 @@ func FormatCompareReport(r *CompareNodesReport) string {
 		if r.EarliestDivergenceHeight != nil {
 			fmt.Fprintf(&b, "DIVERGENCE     : earliest divergence at height %d\n", *r.EarliestDivergenceHeight)
 			for _, v := range r.EarliestDivergenceValues {
-				fmt.Fprintf(&b, "  - %s | height=%d hash=%s state_root=%s\n", v.URL, v.Height, v.Hash, v.StateRoot)
+				fmt.Fprintf(&b, "  - %s | height=%d hash=%s state_root=%s\n",
+					sanitizeCompareText(v.URL, MaxCompareErrorTextBytes), v.Height, v.Hash, v.StateRoot)
+			}
+		} else if r.EarliestDivergenceBound != nil {
+			fmt.Fprintf(&b, "DIVERGENCE     : earliest divergence height undetermined (at most height %d)\n", *r.EarliestDivergenceBound)
+			for _, v := range r.EarliestDivergenceValues {
+				fmt.Fprintf(&b, "  - %s | height=%d hash=%s state_root=%s\n",
+					sanitizeCompareText(v.URL, MaxCompareErrorTextBytes), v.Height, v.Hash, v.StateRoot)
 			}
 		} else {
 			fmt.Fprintf(&b, "DIVERGENCE     : mismatch at common height\n")
@@ -636,16 +802,29 @@ func FormatCompareReport(r *CompareNodesReport) string {
 	if len(r.UnreachableOrInvalid) > 0 {
 		fmt.Fprintf(&b, "UNREACHABLE/INVALID (%d):\n", len(r.UnreachableOrInvalid))
 		for _, e := range r.UnreachableOrInvalid {
-			fmt.Fprintf(&b, "  - %s [%s]: %s\n", e.URL, e.Phase, e.Error)
+			fmt.Fprintf(&b, "  - %s [%s]: %s\n",
+				sanitizeCompareText(e.URL, MaxCompareErrorTextBytes),
+				sanitizeCompareText(e.Phase, 64),
+				sanitizeCompareText(e.Error, MaxCompareErrorTextBytes))
 		}
 	}
 	if r.Stalled {
 		fmt.Fprintf(&b, "STALLED        : no reachable node advanced in height during %dms observation window\n", r.ObserveDurationMs)
 	}
+	if len(r.StalledNodes) > 0 {
+		fmt.Fprintf(&b, "STALLED NODES (%d):\n", len(r.StalledNodes))
+		for _, sn := range r.StalledNodes {
+			fmt.Fprintf(&b, "  - %s: initial_height=%d final_height=%d (%s)\n",
+				sanitizeCompareText(sn.URL, MaxCompareErrorTextBytes),
+				sn.InitialHeight, sn.FinalHeight,
+				sanitizeCompareText(sn.Reason, MaxCompareErrorTextBytes))
+		}
+	}
 	if len(r.LaggingNodes) > 0 {
 		fmt.Fprintf(&b, "LAGGING (%d):\n", len(r.LaggingNodes))
 		for _, l := range r.LaggingNodes {
-			fmt.Fprintf(&b, "  - %s: height=%d (max=%d, lag=%d > allowed=%d)\n", l.URL, l.Height, l.MaxHeight, l.Lag, l.MaxAllowedLag)
+			fmt.Fprintf(&b, "  - %s: height=%d (max=%d, lag=%d > allowed=%d)\n",
+				sanitizeCompareText(l.URL, MaxCompareErrorTextBytes), l.Height, l.MaxHeight, l.Lag, l.MaxAllowedLag)
 		}
 	}
 	return b.String()

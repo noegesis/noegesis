@@ -24,7 +24,7 @@ func TestT4_CompareNodesCLIHelpAndUsageErrors(t *testing.T) {
 		t.Fatalf("compare-nodes -h exit=%d, want 0 (stderr=%s)", code, errBuf.String())
 	}
 	help := out.String()
-	for _, token := range []string{"0  Consistent", "2  Usage", "3  Consensus divergence", "4  Chain stalled", "5  Node unreachable", "3 > 5 > 4"} {
+	for _, token := range []string{"0  Consistent", "2  Usage", "3  Consensus divergence", "4  Chain stalled", "5  Node unreachable", "3 > 5 > 4", "6x", "default 1m0s"} {
 		if !strings.Contains(help, token) {
 			t.Fatalf("compare-nodes -h missing %q:\n%s", token, help)
 		}
@@ -42,6 +42,23 @@ func TestT4_CompareNodesCLIHelpAndUsageErrors(t *testing.T) {
 	errBuf.Reset()
 	if code := runCLI([]string{"compare-nodes", "-observe", "0s", "http://127.0.0.1:8090", "http://127.0.0.1:8091"}, strings.NewReader(""), &out, &errBuf); code != node.CompareExitUsageOrConfig {
 		t.Fatalf("-observe 0s exit=%d, want 2", code)
+	}
+
+	// -observe >= -max-total -> exit 2 immediately without probing
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"compare-nodes", "-observe", "3s", "-max-total", "1s", "http://127.0.0.1:8090", "http://127.0.0.1:8091"}, strings.NewReader(""), &out, &errBuf); code != node.CompareExitUsageOrConfig {
+		t.Fatalf("-observe 3s -max-total 1s exit=%d, want 2 (stderr=%s)", code, errBuf.String())
+	}
+
+	// Credentials in URL -> exit 2 and secret MUST NOT appear in output
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"compare-nodes", "-observe", "1s", "http://alice:TopSecretCLI99@127.0.0.1:8090", "http://127.0.0.1:8091"}, strings.NewReader(""), &out, &errBuf); code != node.CompareExitUsageOrConfig {
+		t.Fatalf("credential URL exit=%d, want 2", code)
+	}
+	if strings.Contains(out.String()+errBuf.String(), "TopSecretCLI99") {
+		t.Fatalf("CLI output leaked password: stdout=%s stderr=%s", out.String(), errBuf.String())
 	}
 }
 

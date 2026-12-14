@@ -481,15 +481,17 @@ Read-only cross-node consistency & liveness comparator (GET-only, zero keys).
 Checks genesis_hash & protocol_version agreement, observes height progress and
 lag across the observation window, and verifies full block hash and state_root
 agreement at the lowest common height (bisecting to the earliest divergence).
+Recommended -observe duration: at least 6x the target block interval (default 60s).
 
 Exit Codes (when multiple issues coexist, all are printed; priority 3 > 5 > 4):
   0  Consistent (all nodes reachable, live, within -max-lag, matching hash & state_root)
-  2  Usage or configuration error (bad flags, <2 URLs, genesis_hash or protocol_version mismatch)
-  3  Consensus divergence (block hash or state_root mismatch; earliest height reported)
-  4  Chain stalled (no height progress during -observe) or a node lags > -max-lag
+  2  Usage or configuration error (bad flags, <2 URLs, invalid/credential URL, -observe >= -max-total, genesis_hash or protocol_version mismatch)
+  3  Consensus divergence (block hash or state_root mismatch; earliest height or upper bound reported)
+  4  Chain stalled, single node stalled/regressed during -observe, or a node lags > -max-lag
   5  Node unreachable, request/total timeout, or invalid/incomplete HTTP/JSON response
 
 Flags:`)
+	fs.SetOutput(w)
 	fs.PrintDefaults()
 }
 
@@ -497,7 +499,7 @@ func runCompareNodes(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("compare-nodes", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	nodesCSV := fs.String("nodes", "", "Comma-separated node base URLs (e.g. http://127.0.0.1:8090,http://127.0.0.1:8091); positional URLs are also accepted")
-	observe := fs.Duration("observe", 15*time.Second, "Observation window to verify height progress and lag recovery (must be > 0)")
+	observe := fs.Duration("observe", 60*time.Second, "Observation window to verify height progress and lag recovery (must be > 0; at least 6x target block interval)")
 	maxLag := fs.Int("max-lag", 2, "Maximum allowed blocks a reachable node may trail the highest node after observation (>= 0)")
 	reqTimeout := fs.Duration("timeout", 3*time.Second, "Per-request HTTP timeout (must be > 0)")
 	maxTotal := fs.Duration("max-total", 0, "Optional total duration cap for the entire command (0 = auto, capped at 10m)")

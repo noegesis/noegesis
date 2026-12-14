@@ -240,6 +240,10 @@ func TestT4_CompareNodes_EarliestDivergenceBinarySearch(t *testing.T) {
 			if code != CompareExitDivergence {
 				t.Fatalf("forkAt=%d: expected exit 3, got %d:\n%s", forkAt, code, FormatCompareReport(rep))
 			}
+			if rep.EarliestDivergenceExact == nil || !*rep.EarliestDivergenceExact || rep.EarliestDivergenceBound != nil {
+				t.Fatalf("forkAt=%d: expected EarliestDivergenceExact=true and Bound=nil, got exact=%v bound=%v",
+					forkAt, rep.EarliestDivergenceExact, rep.EarliestDivergenceBound)
+			}
 			if rep.EarliestDivergenceHeight == nil || *rep.EarliestDivergenceHeight != forkAt {
 				t.Fatalf("forkAt=%d: got earliest_divergence_height=%v, want %d", forkAt, rep.EarliestDivergenceHeight, forkAt)
 			}
@@ -373,34 +377,145 @@ func TestT4_CompareNodes_UnreachableTimeoutInvalidMissingFieldsExit5(t *testing.
 		}
 	})
 
-	t.Run("OversizeResponseAndRedirectCap", func(t *testing.T) {
+	t.Run("OversizeValidJSONAndFiniteRedirectCap", func(t *testing.T) {
+		// Valid JSON strictly exceeding MaxCompareStatusResponseBytes -> MUST exit 5.
 		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
-		nBig := newMockCompareNode(t, gen, 10, hist, 10, 2)
-		nBig.mu.Lock()
-		nBig.rawStatus = strings.Repeat("A", MaxCompareStatusResponseBytes+64)
-		nBig.mu.Unlock()
-		_, codeBig := CompareNodes(context.Background(), CompareNodesConfig{
-			NodeURLs:        []string{n1.srv.URL, nBig.srv.URL},
+		nBigSt := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		bigStatusJSON, err := json.Marshal(map[string]any{
+			"genesis_hash":     gen,
+			"protocol_version": 10,
+			"height":           12,
+			"tip_hash":         hist[12].hash,
+			"state_root":       hist[12].stateRoot,
+			"padding":          strings.Repeat("a", MaxCompareStatusResponseBytes+1024),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bigStatusJSON) <= MaxCompareStatusResponseBytes {
+			t.Fatalf("expected valid status JSON > %d bytes, got %d", MaxCompareStatusResponseBytes, len(bigStatusJSON))
+		}
+		nBigSt.mu.Lock()
+		nBigSt.rawStatus = string(bigStatusJSON)
+		nBigSt.mu.Unlock()
+		repBigSt, codeBigSt := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, nBigSt.srv.URL},
 			ObserveDuration: 20 * time.Millisecond,
 			MaxLag:          2,
 			RequestTimeout:  time.Second,
 		})
-		if codeBig != CompareExitUnreachableOrInvalid {
-			t.Fatalf("oversize response: expected exit 5, got %d", codeBig)
+		if codeBigSt != CompareExitUnreachableOrInvalid {
+			t.Fatalf("oversize valid status JSON: expected exit 5, got %d:\n%s", codeBigSt, FormatCompareReport(repBigSt))
 		}
 
-		nRedir := newMockCompareNode(t, gen, 10, hist, 10, 2)
-		nRedir.mu.Lock()
-		nRedir.redirectMax = 10
-		nRedir.mu.Unlock()
-		_, codeRedir := CompareNodes(context.Background(), CompareNodesConfig{
-			NodeURLs:        []string{n1.srv.URL, nRedir.srv.URL},
+		// Valid JSON strictly exceeding MaxCompareBlockResponseBytes -> MUST exit 5.
+		nBigBlk := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		bigBlockJSON, err := json.Marshal(map[string]any{
+			"height":       12,
+			"hash":         hist[12].hash,
+			"state_root":   hist[12].stateRoot,
+			"genesis_hash": gen,
+			"padding":      strings.Repeat("b", MaxCompareBlockResponseBytes+1024),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bigBlockJSON) <= MaxCompareBlockResponseBytes {
+			t.Fatalf("expected valid block JSON > %d bytes, got %d", MaxCompareBlockResponseBytes, len(bigBlockJSON))
+		}
+		nBigBlk.mu.Lock()
+		nBigBlk.rawBlock = string(bigBlockJSON)
+		nBigBlk.mu.Unlock()
+		repBigBlk, codeBigBlk := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, nBigBlk.srv.URL},
 			ObserveDuration: 20 * time.Millisecond,
 			MaxLag:          2,
 			RequestTimeout:  time.Second,
 		})
-		if codeRedir != CompareExitUnreachableOrInvalid {
-			t.Fatalf("redirect loop: expected exit 5, got %d", codeRedir)
+		if codeBigBlk != CompareExitUnreachableOrInvalid {
+			t.Fatalf("oversize valid block JSON: expected exit 5, got %d:\n%s", codeBigBlk, FormatCompareReport(repBigBlk))
+		}
+
+		// Finite redirects:
+		//   - MaxCompareRedirects hops -> valid 200 on hop+1 MUST be rejected with exit 5
+		//     AND actual requests received MUST be <= MaxCompareRedirects (never reaches final 200).
+		//   - MaxCompareRedirects-1 hops -> valid 200 on hop+1 MUST succeed (exit 0).
+		makeRedirectServer := func(hops int) (*httptest.Server, *atomic.Int64, *atomic.Int64) {
+			var statusReqs atomic.Int64
+			var reachedOK atomic.Int64
+			var statusProbeCount atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/status":
+					statusReqs.Add(1)
+					hop, _ := strconv.Atoi(r.URL.Query().Get("hop"))
+					if hop < hops {
+						http.Redirect(w, r, fmt.Sprintf("/api/status?hop=%d", hop+1), http.StatusFound)
+						return
+					}
+					reachedOK.Add(1)
+					n := statusProbeCount.Add(1)
+					h := uint64(10)
+					if n >= 2 {
+						h = 12
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"genesis_hash":     gen,
+						"protocol_version": 10,
+						"height":           h,
+						"tip_hash":         hist[h].hash,
+						"state_root":       hist[h].stateRoot,
+					})
+				case r.URL.Path == "/api/block":
+					h, _ := strconv.ParseUint(r.URL.Query().Get("height"), 10, 64)
+					_ = json.NewEncoder(w).Encode(BlockCommitmentResponse{
+						Height:      h,
+						Hash:        hist[h].hash,
+						StateRoot:   hist[h].stateRoot,
+						GenesisHash: gen,
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			return srv, &statusReqs, &reachedOK
+		}
+
+		// Exactly MaxCompareRedirects redirects (exceeds cap before final valid 200).
+		overSrv, overReqs, overReached := makeRedirectServer(MaxCompareRedirects)
+		nPeerOver := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		repOver, codeOver := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{nPeerOver.srv.URL, overSrv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if codeOver != CompareExitUnreachableOrInvalid {
+			t.Fatalf("%d redirects: expected exit 5, got %d:\n%s", MaxCompareRedirects, codeOver, FormatCompareReport(repOver))
+		}
+		if overReached.Load() != 0 {
+			t.Fatalf("%d redirects must stop before reaching final 200 response (reached=%d)", MaxCompareRedirects, overReached.Load())
+		}
+		// Two status probes (initial + final), each at most MaxCompareRedirects requests.
+		if got := overReqs.Load(); got > int64(2*MaxCompareRedirects) {
+			t.Fatalf("redirect cap exceeded request budget: got %d requests, want <= %d", got, 2*MaxCompareRedirects)
+		}
+
+		// MaxCompareRedirects-1 redirects -> allowed and reaches valid 200 -> exit 0.
+		okSrv, _, okReached := makeRedirectServer(MaxCompareRedirects - 1)
+		nPeerOK := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		repUnder, codeUnder := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{nPeerOK.srv.URL, okSrv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if codeUnder != CompareExitOK {
+			t.Fatalf("%d redirects: expected exit 0, got %d:\n%s", MaxCompareRedirects-1, codeUnder, FormatCompareReport(repUnder))
+		}
+		if okReached.Load() != 2 {
+			t.Fatalf("expected 2 successful status probes after %d redirects, got %d", MaxCompareRedirects-1, okReached.Load())
 		}
 	})
 }
@@ -511,4 +626,668 @@ func TestT4_CompareNodes_SimultaneousIssuesPriority3Over5Over4(t *testing.T) {
 	if len(rep2.UnreachableOrInvalid) == 0 || !rep2.Stalled {
 		t.Fatalf("expected both unreachable and stalled recorded: %+v", rep2)
 	}
+}
+
+// TestT4_CompareNodes_SingleNodeStallAndHeightRegression guards Item I.1:
+//   - A node whose height stays unchanged while max reachable height advances >= 2
+//     blocks MUST exit 4 and list the node's URL, initial/final heights, and reason
+//     in both text and JSON even when lag <= max-lag.
+//   - When max reachable height advances by only 1 block, an unchanged node is NOT
+//     flagged as stalled (avoids false positives from commit timing jitter).
+//   - A node whose height regresses below its initial height MUST exit 4 and be listed.
+func TestT4_CompareNodes_SingleNodeStallAndHeightRegression(t *testing.T) {
+	gen, hist := makeMockHistory("single-stall", 20)
+
+	t.Run("SingleNodeStalledWhenMaxAdvancesBy2WithinMaxLag", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2) // 10 -> 12
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 0) // 10 -> 10 (lag=2 == maxLag=2!)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitStallOrLag {
+			t.Fatalf("single stalled node (10->10 vs 10->12, maxLag=2) MUST exit 4, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+		if len(rep.StalledNodes) != 1 || rep.StalledNodes[0].URL != n2.srv.URL ||
+			rep.StalledNodes[0].InitialHeight != 10 || rep.StalledNodes[0].FinalHeight != 10 ||
+			rep.StalledNodes[0].Reason == "" {
+			t.Fatalf("unexpected StalledNodes: %+v", rep.StalledNodes)
+		}
+		txt := FormatCompareReport(rep)
+		for _, want := range []string{"STALLED NODES", n2.srv.URL, "initial_height=10", "final_height=10"} {
+			if !strings.Contains(txt, want) {
+				t.Fatalf("text output missing %q:\n%s", want, txt)
+			}
+		}
+		rawJSON, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`"stalled_nodes"`, `"initial_height":10`, `"final_height":10`, `"reason":`} {
+			if !strings.Contains(string(rawJSON), want) {
+				t.Fatalf("JSON output missing %q: %s", want, string(rawJSON))
+			}
+		}
+	})
+
+	t.Run("MaxAdvancesBy1DoesNotFalsePositiveSingleStall", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 1) // 10 -> 11 (delta=1)
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 0) // 10 -> 10 (lag=1 <= maxLag=2)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitOK {
+			t.Fatalf("maxHeightDelta==1 must not false-positive single-node stall; got exit %d:\n%s", code, FormatCompareReport(rep))
+		}
+		if len(rep.StalledNodes) != 0 {
+			t.Fatalf("expected 0 StalledNodes for delta==1, got %+v", rep.StalledNodes)
+		}
+	})
+
+	t.Run("HeightRegressionExits4AndNamesNode", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 1) // 10 -> 11
+		var probes atomic.Int64
+		regSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/status":
+				h := uint64(10)
+				if probes.Add(1) >= 2 {
+					h = 9 // regressed!
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"genesis_hash":     gen,
+					"protocol_version": 10,
+					"height":           h,
+					"tip_hash":         hist[h].hash,
+					"state_root":       hist[h].stateRoot,
+				})
+			case "/api/block":
+				h, _ := strconv.ParseUint(r.URL.Query().Get("height"), 10, 64)
+				_ = json.NewEncoder(w).Encode(BlockCommitmentResponse{
+					Height:      h,
+					Hash:        hist[h].hash,
+					StateRoot:   hist[h].stateRoot,
+					GenesisHash: gen,
+				})
+			}
+		}))
+		defer regSrv.Close()
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, regSrv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitStallOrLag {
+			t.Fatalf("height regression (10->9) MUST exit 4, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+		if len(rep.StalledNodes) != 1 || rep.StalledNodes[0].URL != regSrv.URL ||
+			rep.StalledNodes[0].InitialHeight != 10 || rep.StalledNodes[0].FinalHeight != 9 ||
+			!strings.Contains(rep.StalledNodes[0].Reason, "regressed") {
+			t.Fatalf("unexpected StalledNodes on regression: %+v", rep.StalledNodes)
+		}
+	})
+}
+
+// TestT4_CompareNodes_ObserveVsMaxTotalAnd10MinCap guards Item I.3 & Item II.9:
+//   - ObserveDuration >= effective MaxTotalDuration MUST return exit 2 BEFORE sending any HTTP request.
+//   - MaxTotalDuration > 10m MUST be clamped to MaxCompareTotalDurationCap (10m).
+func TestT4_CompareNodes_ObserveVsMaxTotalAnd10MinCap(t *testing.T) {
+	gen, hist := makeMockHistory("total-cap", 20)
+
+	t.Run("ObserveExceedsExplicitMaxTotalZeroRequestsExit2", func(t *testing.T) {
+		var reqs atomic.Int64
+		srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reqs.Add(1) }))
+		defer srv1.Close()
+		srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reqs.Add(1) }))
+		defer srv2.Close()
+
+		for _, tc := range []struct {
+			name     string
+			observe  time.Duration
+			maxTotal time.Duration
+		}{
+			{"ObserveGreaterThanMaxTotal", 3 * time.Second, 1 * time.Second},
+			{"ObserveEqualToMaxTotal", 3 * time.Second, 3 * time.Second},
+			{"ObserveAt10MinHardCap", 10 * time.Minute, 0},
+			{"ObserveExceeds10MinHardCapEvenWith20mMaxTotal", 11 * time.Minute, 20 * time.Minute},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reqs.Store(0)
+				ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+				defer cancel()
+				rep, code := CompareNodes(ctx, CompareNodesConfig{
+					NodeURLs:         []string{srv1.URL, srv2.URL},
+					ObserveDuration:  tc.observe,
+					MaxLag:           2,
+					RequestTimeout:   100 * time.Millisecond,
+					MaxTotalDuration: tc.maxTotal,
+				})
+				if code != CompareExitUsageOrConfig {
+					t.Fatalf("%s: expected exit 2, got %d:\n%s", tc.name, code, FormatCompareReport(rep))
+				}
+				if reqs.Load() != 0 {
+					t.Fatalf("%s: expected 0 HTTP requests before config validation error, got %d", tc.name, reqs.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("TenMinuteCapClampsLargeMaxTotalAndValidObserveSucceeds", func(t *testing.T) {
+		if got := EffectiveCompareTotalDuration(20*time.Millisecond, 20*time.Minute); got != MaxCompareTotalDurationCap {
+			t.Fatalf("EffectiveCompareTotalDuration(20ms, 20m) = %s, want %s", got, MaxCompareTotalDurationCap)
+		}
+		if got := EffectiveCompareTotalDuration(9*time.Minute+45*time.Second, 0); got != MaxCompareTotalDurationCap {
+			t.Fatalf("EffectiveCompareTotalDuration(9m45s, 0) = %s, want %s", got, MaxCompareTotalDurationCap)
+		}
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:         []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration:  20 * time.Millisecond,
+			MaxLag:           2,
+			RequestTimeout:   time.Second,
+			MaxTotalDuration: 2 * time.Second,
+		})
+		if code != CompareExitOK {
+			t.Fatalf("valid observe < max-total expected exit 0, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+}
+
+// TestT4_CompareNodes_OutputSafetyAndCredentialRedaction guards Item I.4:
+//   - Embedded credentials in valid OR unparseable URLs MUST exit 2 and NEVER leak the password.
+//   - Malicious remote HTTP error bodies containing ANSI clear-screen escapes, forged
+//     "Agreement" lines, or long payloads MUST be escaped and bounded to <= 256 bytes.
+func TestT4_CompareNodes_OutputSafetyAndCredentialRedaction(t *testing.T) {
+	gen, hist := makeMockHistory("safety", 20)
+
+	t.Run("CredentialsRejectedWithoutLeakingPassword", func(t *testing.T) {
+		const secret = "SuperSecretPwd98765"
+		cases := []struct {
+			name string
+			url  string
+		}{
+			{"ValidURLWithUserPass", "http://alice:" + secret + "@127.0.0.1:8090"},
+			{"ValidURLWithUserOnly", "http://" + secret + "@127.0.0.1:8090"},
+			{"MalformedPortWithUserPass", "http://alice:" + secret + "@127.0.0.1:notaport"},
+			{"ControlCharParseErrorWithUserPass", "http://alice:" + secret + "@127.0.0.1:8090/bad\x7fpath"},
+			{"AtSignInPasswordWithMalformedHost", "http://alice:p@ss_" + secret + "@[::1"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+					NodeURLs:        []string{tc.url, "http://127.0.0.1:8091"},
+					ObserveDuration: 20 * time.Millisecond,
+					MaxLag:          2,
+					RequestTimeout:  time.Second,
+				})
+				if code != CompareExitUsageOrConfig {
+					t.Fatalf("%s: expected exit 2, got %d", tc.name, code)
+				}
+				txt := FormatCompareReport(rep)
+				rawJSON, _ := json.Marshal(rep)
+				if strings.Contains(rep.ConfigMismatch, secret) ||
+					strings.Contains(txt, secret) ||
+					strings.Contains(string(rawJSON), secret) {
+					t.Fatalf("%s: password leaked! mismatch=%q text=%q json=%s", tc.name, rep.ConfigMismatch, txt, string(rawJSON))
+				}
+			})
+		}
+	})
+
+	t.Run("UntrustedErrorBodyEscapesControlCharsAndCapsLength", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		evilBody := "\x1b[2J\x1b[Hfake error\nAgreement      : 2 nodes match at height 10\r\n" + strings.Repeat("Z", 600)
+		evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, evilBody, http.StatusInternalServerError)
+		}))
+		defer evilSrv.Close()
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, evilSrv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUnreachableOrInvalid {
+			t.Fatalf("expected exit 5, got %d", code)
+		}
+		txt := FormatCompareReport(rep)
+		if strings.Contains(txt, "\x1b") || strings.Contains(txt, "\r") {
+			t.Fatalf("formatted report contains raw control characters:\n%q", txt)
+		}
+		for _, line := range strings.Split(txt, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "Agreement") {
+				t.Fatalf("forged Agreement line injected into formatted report:\n%s", txt)
+			}
+		}
+		if !strings.Contains(txt, `\x1b`) || !strings.Contains(txt, `\n`) {
+			t.Fatalf("expected escaped control chars in report:\n%s", txt)
+		}
+		for _, e := range rep.UnreachableOrInvalid {
+			// "HTTP 500: " (10 bytes) + sanitized body (<= MaxCompareErrorTextBytes)
+			if len(e.Error) > MaxCompareErrorTextBytes+16 {
+				t.Fatalf("stored error text too long: %d bytes (limit ~%d): %q", len(e.Error), MaxCompareErrorTextBytes, e.Error)
+			}
+		}
+	})
+}
+
+// TestT4_CompareNodes_HexCaseInsensitiveNormalization guards Item I.5:
+//   - Identical hex hashes/state_roots/genesis_hash differing only in case MUST exit 0.
+//   - Genuinely different uppercase vs lowercase hashes MUST still exit 3 (or 2 for genesis).
+func TestT4_CompareNodes_HexCaseInsensitiveNormalization(t *testing.T) {
+	gen, hist := makeMockHistory("hexcase", 20)
+	upperHist := make([]mockChainBlock, len(hist))
+	for i, b := range hist {
+		upperHist[i] = mockChainBlock{
+			hash:      strings.ToUpper(b.hash),
+			stateRoot: strings.ToUpper(b.stateRoot),
+		}
+	}
+
+	t.Run("MatchingUppercaseAndLowercaseExit0", func(t *testing.T) {
+		n1 := newMockCompareNode(t, strings.ToUpper(gen), 10, upperHist, 10, 2)
+		n2 := newMockCompareNode(t, strings.ToLower(gen), 10, hist, 10, 2)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitOK {
+			t.Fatalf("matching hex with different case MUST exit 0, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+
+	t.Run("DifferentHashesWithUppercaseStillExit3", func(t *testing.T) {
+		diffUpper := append([]mockChainBlock(nil), upperHist...)
+		diffUpper[12].stateRoot = strings.ToUpper(ncrypto.DomainHash("evil-upper", []byte("12")).Hex())
+		n1 := newMockCompareNode(t, strings.ToUpper(gen), 10, diffUpper, 10, 2)
+		n2 := newMockCompareNode(t, strings.ToLower(gen), 10, hist, 10, 2)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitDivergence {
+			t.Fatalf("genuinely different uppercase state_root MUST exit 3, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+}
+
+// TestT4_CompareNodes_BlockEndpointValidationGuards guards Items II.1, II.2, II.3:
+//   - II.1: missing/invalid state_root or hash in /api/block (even when BOTH nodes omit it) -> exit 5.
+//   - II.2: /api/block height != requested height, or genesis_hash != status genesis_hash -> exit 5.
+//   - II.3: /api/block returns non-200 HTTP status with a valid JSON body -> exit 5.
+func TestT4_CompareNodes_BlockEndpointValidationGuards(t *testing.T) {
+	gen, hist := makeMockHistory("blk-guards", 20)
+
+	t.Run("BothNodesMissingStateRootExits5Not0", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		bad := fmt.Sprintf(`{"height":12,"hash":%q,"genesis_hash":%q}`, hist[12].hash, gen)
+		n1.mu.Lock()
+		n1.rawBlock = bad
+		n1.mu.Unlock()
+		n2.mu.Lock()
+		n2.rawBlock = bad
+		n2.mu.Unlock()
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUnreachableOrInvalid {
+			t.Fatalf("both nodes missing state_root MUST exit 5, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+
+	t.Run("BothNodesMissingHashExits5Not0", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		bad := fmt.Sprintf(`{"height":12,"state_root":%q,"genesis_hash":%q}`, hist[12].stateRoot, gen)
+		n1.mu.Lock()
+		n1.rawBlock = bad
+		n1.mu.Unlock()
+		n2.mu.Lock()
+		n2.rawBlock = bad
+		n2.mu.Unlock()
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUnreachableOrInvalid {
+			t.Fatalf("both nodes missing hash MUST exit 5, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+
+	t.Run("InvalidStateRootOrHashExits5", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"InvalidStateRoot", fmt.Sprintf(`{"height":12,"hash":%q,"state_root":"not-hex","genesis_hash":%q}`, hist[12].hash, gen)},
+			{"InvalidHash", fmt.Sprintf(`{"height":12,"hash":"zzzz","state_root":%q,"genesis_hash":%q}`, hist[12].stateRoot, gen)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+				n2 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+				n2.mu.Lock()
+				n2.rawBlock = tc.body
+				n2.mu.Unlock()
+				rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+					NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+					ObserveDuration: 20 * time.Millisecond,
+					MaxLag:          2,
+					RequestTimeout:  time.Second,
+				})
+				if code != CompareExitUnreachableOrInvalid {
+					t.Fatalf("%s: expected exit 5, got %d:\n%s", tc.name, code, FormatCompareReport(rep))
+				}
+			})
+		}
+	})
+
+	t.Run("BlockHeightMismatchExits5", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		// Requested height will be 12, return height 11 with matching hashes for height 12.
+		n2.mu.Lock()
+		n2.rawBlock = fmt.Sprintf(`{"height":11,"hash":%q,"state_root":%q,"genesis_hash":%q}`, hist[12].hash, hist[12].stateRoot, gen)
+		n2.mu.Unlock()
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUnreachableOrInvalid {
+			t.Fatalf("block height mismatch MUST exit 5, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+
+	t.Run("BlockGenesisHashMismatchVsStatusExits5", func(t *testing.T) {
+		otherGen := ncrypto.DomainHash("other-gen-block", []byte("x")).Hex()
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		n2.mu.Lock()
+		n2.rawBlock = fmt.Sprintf(`{"height":12,"hash":%q,"state_root":%q,"genesis_hash":%q}`, hist[12].hash, hist[12].stateRoot, otherGen)
+		n2.mu.Unlock()
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUnreachableOrInvalid {
+			t.Fatalf("block genesis_hash != status genesis_hash MUST exit 5, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+
+	t.Run("Non200WithValidJSONBodyExits5", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 10, 2)
+		var probes atomic.Int64
+		non200Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/status":
+				h := uint64(10)
+				if probes.Add(1) >= 2 {
+					h = 12
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"genesis_hash":     gen,
+					"protocol_version": 10,
+					"height":           h,
+					"tip_hash":         hist[h].hash,
+					"state_root":       hist[h].stateRoot,
+				})
+			case "/api/block":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(BlockCommitmentResponse{
+					Height:      12,
+					Hash:        hist[12].hash,
+					StateRoot:   hist[12].stateRoot,
+					GenesisHash: gen,
+				})
+			}
+		}))
+		defer non200Srv.Close()
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, non200Srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUnreachableOrInvalid {
+			t.Fatalf("non-200 /api/block with valid JSON MUST exit 5, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+}
+
+// TestT4_CompareNodes_MidObserveChainSwitchExit2 guards Item II.6:
+//   - Single node switching genesis_hash during observation -> exit 2.
+//   - ALL nodes switching genesis_hash together during observation -> exit 2.
+func TestT4_CompareNodes_MidObserveChainSwitchExit2(t *testing.T) {
+	genA, histA := makeMockHistory("switch-A", 20)
+	genB, histB := makeMockHistory("switch-B", 20)
+
+	makeSwitchingServer := func(switchToGen string, switchHist []mockChainBlock) *httptest.Server {
+		var probes atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/status":
+				if probes.Add(1) == 1 {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"genesis_hash":     genA,
+						"protocol_version": 10,
+						"height":           10,
+						"tip_hash":         histA[10].hash,
+						"state_root":       histA[10].stateRoot,
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"genesis_hash":     switchToGen,
+					"protocol_version": 10,
+					"height":           12,
+					"tip_hash":         switchHist[12].hash,
+					"state_root":       switchHist[12].stateRoot,
+				})
+			case "/api/block":
+				h, _ := strconv.ParseUint(r.URL.Query().Get("height"), 10, 64)
+				_ = json.NewEncoder(w).Encode(BlockCommitmentResponse{
+					Height:      h,
+					Hash:        switchHist[h].hash,
+					StateRoot:   switchHist[h].stateRoot,
+					GenesisHash: switchToGen,
+				})
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("SingleNodeSwitchesChainMidObserve", func(t *testing.T) {
+		n1 := newMockCompareNode(t, genA, 10, histA, 10, 2)
+		n2 := makeSwitchingServer(genB, histB)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUsageOrConfig {
+			t.Fatalf("single node switching chain mid-observe MUST exit 2, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+
+	t.Run("AllNodesSwitchChainTogetherMidObserve", func(t *testing.T) {
+		n1 := makeSwitchingServer(genB, histB)
+		n2 := makeSwitchingServer(genB, histB)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.URL, n2.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitUsageOrConfig {
+			t.Fatalf("all nodes switching chain mid-observe MUST exit 2, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+	})
+}
+
+// TestT4_CompareNodes_MidBisectNodeFailureReportsUndeterminedUpperBound guards Item II.7:
+//   - 3 nodes diverge starting at height 2 (common height 15), with only node 3 diverging.
+//   - When bisection probes mid=7, node 3 fails (HTTP 500) while nodes 1 & 2 agree.
+//   - CompareNodes MUST stop bisecting immediately, NOT claim an exact earliest height,
+//     report EarliestDivergenceExact=false and EarliestDivergenceBound=15 in JSON,
+//     and clearly state in text that earliest divergence height is undetermined (at most 15).
+func TestT4_CompareNodes_MidBisectNodeFailureReportsUndeterminedUpperBound(t *testing.T) {
+	gen, histA := makeMockHistory("mid-bisect", 20)
+	histEvil := append([]mockChainBlock(nil), histA...)
+	for h := uint64(2); h < uint64(len(histEvil)); h++ {
+		histEvil[h].hash = ncrypto.DomainHash("mid-bisect-evil", []byte(fmt.Sprintf("%d", h))).Hex()
+		histEvil[h].stateRoot = ncrypto.DomainHash("mid-bisect-evil-sr", []byte(fmt.Sprintf("%d", h))).Hex()
+	}
+
+	n1 := newMockCompareNode(t, gen, 10, histA, 13, 2) // final 15
+	n2 := newMockCompareNode(t, gen, 10, histA, 13, 2) // final 15
+	var probes atomic.Int64
+	n3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/status":
+			h := uint64(13)
+			if probes.Add(1) >= 2 {
+				h = 15
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"genesis_hash":     gen,
+				"protocol_version": 10,
+				"height":           h,
+				"tip_hash":         histEvil[h].hash,
+				"state_root":       histEvil[h].stateRoot,
+			})
+		case "/api/block":
+			h, _ := strconv.ParseUint(r.URL.Query().Get("height"), 10, 64)
+			if h == 7 {
+				http.Error(w, "transient error during bisect", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(BlockCommitmentResponse{
+				Height:      h,
+				Hash:        histEvil[h].hash,
+				StateRoot:   histEvil[h].stateRoot,
+				GenesisHash: gen,
+			})
+		}
+	}))
+	defer n3.Close()
+
+	rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+		NodeURLs:        []string{n1.srv.URL, n2.srv.URL, n3.URL},
+		ObserveDuration: 20 * time.Millisecond,
+		MaxLag:          2,
+		RequestTimeout:  time.Second,
+	})
+	if code != CompareExitDivergence {
+		t.Fatalf("expected exit 3, got %d:\n%s", code, FormatCompareReport(rep))
+	}
+	if !rep.Diverged {
+		t.Fatal("expected rep.Diverged == true")
+	}
+	if rep.EarliestDivergenceExact == nil || *rep.EarliestDivergenceExact {
+		t.Fatalf("expected EarliestDivergenceExact == false on mid-bisect failure, got %v", rep.EarliestDivergenceExact)
+	}
+	if rep.EarliestDivergenceHeight != nil {
+		t.Fatalf("expected EarliestDivergenceHeight == nil when undetermined, got %d", *rep.EarliestDivergenceHeight)
+	}
+	if rep.EarliestDivergenceBound == nil || *rep.EarliestDivergenceBound != 15 {
+		t.Fatalf("expected EarliestDivergenceBound == 15, got %v", rep.EarliestDivergenceBound)
+	}
+	if len(rep.UnreachableOrInvalid) == 0 {
+		t.Fatal("expected mid-bisect failure recorded in UnreachableOrInvalid")
+	}
+	txt := FormatCompareReport(rep)
+	if !strings.Contains(txt, "undetermined") || !strings.Contains(txt, "at most height 15") {
+		t.Fatalf("text output must report undetermined earliest height with upper bound 15:\n%s", txt)
+	}
+	rawJSON, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"earliest_divergence_exact":false`, `"earliest_divergence_upper_bound":15`} {
+		if !strings.Contains(string(rawJSON), want) {
+			t.Fatalf("JSON output missing %q: %s", want, string(rawJSON))
+		}
+	}
+	if strings.Contains(string(rawJSON), `"earliest_divergence_height"`) {
+		t.Fatalf("JSON output must omit earliest_divergence_height when undetermined: %s", string(rawJSON))
+	}
+}
+
+// TestT4_CompareNodes_MaxLagBoundaryExactVsPlusOne guards Item II.8:
+//   - lag == MaxLag -> exit 0 (both nodes advancing)
+//   - lag == MaxLag + 1 -> exit 4 naming lagging node
+func TestT4_CompareNodes_MaxLagBoundaryExactVsPlusOne(t *testing.T) {
+	gen, hist := makeMockHistory("lag-boundary", 20)
+
+	t.Run("LagExactlyEqualToMaxLagExits0", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 12, 2) // 12 -> 14
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 2) // 10 -> 12 (lag = 2 == maxLag)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitOK {
+			t.Fatalf("lag == MaxLag (2) MUST exit 0, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+		if len(rep.LaggingNodes) != 0 {
+			t.Fatalf("expected 0 LaggingNodes when lag==MaxLag, got %+v", rep.LaggingNodes)
+		}
+	})
+
+	t.Run("LagOneAboveMaxLagExits4", func(t *testing.T) {
+		n1 := newMockCompareNode(t, gen, 10, hist, 13, 2) // 13 -> 15
+		n2 := newMockCompareNode(t, gen, 10, hist, 10, 2) // 10 -> 12 (lag = 3 == maxLag + 1)
+
+		rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
+			ObserveDuration: 20 * time.Millisecond,
+			MaxLag:          2,
+			RequestTimeout:  time.Second,
+		})
+		if code != CompareExitStallOrLag {
+			t.Fatalf("lag == MaxLag+1 (3) MUST exit 4, got %d:\n%s", code, FormatCompareReport(rep))
+		}
+		if len(rep.LaggingNodes) != 1 || rep.LaggingNodes[0].URL != n2.srv.URL || rep.LaggingNodes[0].Lag != 3 {
+			t.Fatalf("expected lagging node %s with lag=3, got %+v", n2.srv.URL, rep.LaggingNodes)
+		}
+	})
 }
