@@ -1,0 +1,49 @@
+[Unit]
+Description=Noegesis Full Node / BFT Validator
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=noegesis
+Group=noegesis
+UMask=0077
+WorkingDirectory=/var/lib/noegesis
+EnvironmentFile=/etc/noegesis/node.env
+
+# Adjust -node-id, -p2p-advertise, -peers, and -bft-interval for your deployment.
+# Validator key path is supplied via NOEGESIS_VALIDATOR_KEY_FILE in /etc/noegesis/node.env (0600).
+# For a non-validator full node, remove NOEGESIS_VALIDATOR_KEY_FILE and -bft-interval.
+ExecStart=/usr/local/bin/noegesis-node run \
+  -genesis-file /etc/noegesis/genesis.json \
+  -node-id validator-1 \
+  -addr 127.0.0.1:8090 \
+  -p2p-addr 0.0.0.0:9090 \
+  -no-default-seeds \
+  -peers PEER1_HOST:9090,PEER2_HOST:9090 \
+  -reality-feeds "arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&max_results=5" \
+  -bft-interval 10s \
+  -data-dir /var/lib/noegesis
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/noegesis
+ReadOnlyPaths=/etc/noegesis
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=noegesis-node
+
+[Install]
+WantedBy=multi-user.target
