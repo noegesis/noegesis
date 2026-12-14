@@ -203,6 +203,7 @@ type nodeSnapshot struct {
 	PolicyHash                 string
 	Height                     uint64
 	TipHash                    string
+	StateRoot                  string
 	ChainVerified              bool
 	Epoch                      uint64
 	Stage                      string
@@ -236,14 +237,18 @@ type nodeSnapshot struct {
 	BaselineChunkHashes []string
 
 	// Validators
-	BFTActive          bool
-	AutoSyncValidators bool
-	TotalPower         uint64
-	QuorumPower        uint64
-	TotalOnChainStake  uint64
-	TotalProposerFees  uint64
-	NextProposer       string
-	ValidatorRows      []valDTO
+	BFTActive                 bool
+	AutoSyncValidators        bool
+	TotalPower                uint64
+	QuorumPower               uint64
+	TotalOnChainStake         uint64
+	TotalProposerFees         uint64
+	NextProposer              string
+	ValidatorRows             []valDTO
+	ValidatorCount            int
+	ValidatorSigning          []ValidatorSigningStatus
+	ValidatorSigningAddrs     []ncrypto.Address
+	ValidatorSigningTruncated bool
 
 	// Bounded recent block views (immutable)
 	RecentBlocks        []BlockDTO
@@ -564,7 +569,22 @@ func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
 	for h := n.txIndexedHeight + 1; h <= curH; h++ {
 		n.recordProvenanceValSetLocked(h)
 		blk, ok := n.Chain.BlockAt(h)
-		if !ok || blk == nil || len(blk.Txs) == 0 {
+		if !ok || blk == nil {
+			continue
+		}
+		// T3 read-only observability: record each validator's latest committed
+		// QC signing height incrementally on block commit and disk replay.
+		if blk.QC != nil {
+			if n.validatorLastSignedHeight == nil {
+				n.validatorLastSignedHeight = make(map[ncrypto.Address]uint64)
+			}
+			for _, v := range blk.QC.Votes {
+				if blk.Header.Height > n.validatorLastSignedHeight[v.ValidatorAddr] {
+					n.validatorLastSignedHeight[v.ValidatorAddr] = blk.Header.Height
+				}
+			}
+		}
+		if len(blk.Txs) == 0 {
 			continue
 		}
 		bHash := blk.Hash()
@@ -866,6 +886,33 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 	var valRows []valDTO
 	var totalPower, quorumPower, totalOnChainStake uint64
 	var nextProposer string
+	var valCount int
+	var valSigning []ValidatorSigningStatus
+	var valSigningAddrs []ncrypto.Address
+	var valSigningTruncated bool
+	if bftActive && activeVS != nil {
+		valCount = len(activeVS.Validators)
+		limit := valCount
+		if limit > MaxStatusValidators {
+			limit = MaxStatusValidators
+			valSigningTruncated = true
+		}
+		valSigning = make([]ValidatorSigningStatus, 0, limit)
+		valSigningAddrs = make([]ncrypto.Address, 0, limit)
+		for i := 0; i < limit; i++ {
+			v := activeVS.Validators[i]
+			var lastSigned *uint64
+			if h, ok := n.validatorLastSignedHeight[v.Address]; ok && h > 0 {
+				hCopy := h
+				lastSigned = &hCopy
+			}
+			valSigning = append(valSigning, ValidatorSigningStatus{
+				Address:          v.Address.String(),
+				LastSignedHeight: lastSigned,
+			})
+			valSigningAddrs = append(valSigningAddrs, v.Address)
+		}
+	}
 	if vs != nil {
 		totalPower = vs.TotalPower
 		quorumPower = vs.QuorumPower()
@@ -919,11 +966,18 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 	}
 
 	pol := n.Chain.Policy()
+	tip := n.Chain.Tip()
+	var tipHashHex, stateRootHex string
+	if tip != nil {
+		tipHashHex = tip.Hash().Hex()
+		stateRootHex = tip.Header.StateRoot.Hex()
+	}
 	snap := &nodeSnapshot{
 		GenesisHash:                n.Chain.GenesisHash().Hex(),
 		PolicyHash:                 pol.PolicyHash().Hex(),
 		Height:                     n.Chain.Height(),
-		TipHash:                    n.Chain.Tip().Hash().Hex(),
+		TipHash:                    tipHashHex,
+		StateRoot:                  stateRootHex,
 		ChainVerified:              n.chainVerified,
 		Epoch:                      ep,
 		Stage:                      n.Chain.ActiveEpochStage().String(),
@@ -959,6 +1013,10 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 		TotalProposerFees:          n.Chain.TotalProposerFees(),
 		NextProposer:               nextProposer,
 		ValidatorRows:              valRows,
+		ValidatorCount:             valCount,
+		ValidatorSigning:           valSigning,
+		ValidatorSigningAddrs:      valSigningAddrs,
+		ValidatorSigningTruncated:  valSigningTruncated,
 		RecentBlocks:               recentBlocks,
 		RecentSynapseBlocks:        recentSynapse,
 		EpochHistory:               n.cachedEpochHistory,
