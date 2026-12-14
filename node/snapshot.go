@@ -247,6 +247,7 @@ type nodeSnapshot struct {
 	ValidatorRows             []valDTO
 	ValidatorCount            int
 	ValidatorSigning          []ValidatorSigningStatus
+	ValidatorSigningAddrs     []ncrypto.Address
 	ValidatorSigningTruncated bool
 
 	// Bounded recent block views (immutable)
@@ -887,6 +888,7 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 	var nextProposer string
 	var valCount int
 	var valSigning []ValidatorSigningStatus
+	var valSigningAddrs []ncrypto.Address
 	var valSigningTruncated bool
 	if bftActive && activeVS != nil {
 		valCount = len(activeVS.Validators)
@@ -896,6 +898,7 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 			valSigningTruncated = true
 		}
 		valSigning = make([]ValidatorSigningStatus, 0, limit)
+		valSigningAddrs = make([]ncrypto.Address, 0, limit)
 		for i := 0; i < limit; i++ {
 			v := activeVS.Validators[i]
 			var lastSigned *uint64
@@ -907,6 +910,7 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 				Address:          v.Address.String(),
 				LastSignedHeight: lastSigned,
 			})
+			valSigningAddrs = append(valSigningAddrs, v.Address)
 		}
 	}
 	if vs != nil {
@@ -1011,6 +1015,7 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 		ValidatorRows:              valRows,
 		ValidatorCount:             valCount,
 		ValidatorSigning:           valSigning,
+		ValidatorSigningAddrs:      valSigningAddrs,
 		ValidatorSigningTruncated:  valSigningTruncated,
 		RecentBlocks:               recentBlocks,
 		RecentSynapseBlocks:        recentSynapse,

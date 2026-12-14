@@ -589,6 +589,10 @@ func TestT3Status_NoConsensusLockHoldAndBoundedResponseSize(t *testing.T) {
 	if len(st.KnownPeers) > MaxStatusKnownPeers {
 		t.Fatalf("len(known_peers) = %d > MaxStatusKnownPeers (%d)", len(st.KnownPeers), MaxStatusKnownPeers)
 	}
+	if !st.KnownPeersTruncated || st.KnownPeersTotal <= MaxStatusKnownPeers {
+		t.Fatalf("expected known_peers_truncated=true total>%d, got truncated=%v total=%d",
+			MaxStatusKnownPeers, st.KnownPeersTruncated, st.KnownPeersTotal)
+	}
 	if len(body) > MaxStatusResponseBytes {
 		t.Fatalf("serialized /api/status size = %d bytes > MaxStatusResponseBytes (%d)", len(body), MaxStatusResponseBytes)
 	}

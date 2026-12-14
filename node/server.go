@@ -82,9 +82,17 @@ const (
 	MaxStatusResponseBytes = 64 * 1024
 )
 
-// ValidatorSigningStatus reports the latest committed block height at which an
-// active BFT validator's QC vote was included on chain. LastSignedHeight is nil
-// (JSON null) when the validator has never signed any committed block.
+// ValidatorSigningStatus reports the highest committed block height at which
+// this node has observed a cryptographically verified commit signature from an
+// active BFT validator, taking the max of persisted block QCs and in-memory
+// verified precommits for committed blocks (including late precommits archived
+// in LastCommit that missed a block's QC).
+//
+// LastSignedHeight is nil (JSON null) when this node has not observed a
+// verified commit signature from the validator — null does NOT mean the
+// validator has never signed. Archived late precommits are in-memory only and
+// are not persisted to disk, so after a node restart LastSignedHeight may
+// temporarily fall back to the highest height present in persisted block QCs.
 type ValidatorSigningStatus struct {
 	Address          string  `json:"address"`
 	LastSignedHeight *uint64 `json:"last_signed_height"`
@@ -147,7 +155,9 @@ type StatusResponse struct {
 	DataDir                   string                   `json:"data_dir,omitempty"`
 	P2PAddr                   string                   `json:"p2p_addr,omitempty"`
 	PeerCount                 int                      `json:"peer_count"`
+	KnownPeersTotal           int                      `json:"known_peers_total,omitempty"`
 	KnownPeers                []string                 `json:"known_peers,omitempty"`
+	KnownPeersTruncated       bool                     `json:"known_peers_truncated,omitempty"`
 	Isolated                  bool                     `json:"isolated"`
 	SyncWarning               string                   `json:"sync_warning,omitempty"`
 	Upgrade                   *p2p.UpgradeStatus       `json:"upgrade,omitempty"`
@@ -368,8 +378,11 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 
 	var upgrade *p2p.UpgradeStatus
 	var knownPeers []string
+	var knownPeersTotal int
+	var knownPeersTruncated bool
 	var curRound *uint32
 	var curStep *uint8
+	valSigning := snap.ValidatorSigning
 	protoVer := p2p.CurrentProtocolVersion
 	clientVer := p2p.CurrentClientVersion
 	if n.Peer != nil {
@@ -378,8 +391,10 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		protoVer = st.LocalProtocol
 		clientVer = st.LocalClient
 		knownPeers = n.Peer.KnownPeers()
-		if len(knownPeers) > MaxStatusKnownPeers {
+		knownPeersTotal = len(knownPeers)
+		if knownPeersTotal > MaxStatusKnownPeers {
 			knownPeers = knownPeers[:MaxStatusKnownPeers]
+			knownPeersTruncated = true
 		}
 		if snap.BFTActive {
 			if bftH, bftR, bftS, ok := n.Peer.BFTRoundState(); ok && bftH == snap.Height+1 {
@@ -387,6 +402,35 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 				s := bftS
 				curRound = &r
 				curStep = &s
+			}
+			// Merge in-memory verified commit precommits (including late
+			// LastCommit votes that missed a block's QC) via monotonic max
+			// without acquiring n.mu or mutating the shared snapshot slice.
+			if len(snap.ValidatorSigning) > 0 && len(snap.ValidatorSigningAddrs) == len(snap.ValidatorSigning) {
+				if observed := n.Peer.ObservedCommitSignedHeights(); len(observed) > 0 {
+					var merged []ValidatorSigningStatus
+					for i, addr := range snap.ValidatorSigningAddrs {
+						obsH := observed[addr]
+						if obsH == 0 || obsH > snap.Height {
+							continue
+						}
+						var curH uint64
+						if snap.ValidatorSigning[i].LastSignedHeight != nil {
+							curH = *snap.ValidatorSigning[i].LastSignedHeight
+						}
+						if obsH > curH {
+							if merged == nil {
+								merged = make([]ValidatorSigningStatus, len(snap.ValidatorSigning))
+								copy(merged, snap.ValidatorSigning)
+							}
+							hCopy := obsH
+							merged[i].LastSignedHeight = &hCopy
+						}
+					}
+					if merged != nil {
+						valSigning = merged
+					}
+				}
 			}
 		}
 	}
@@ -426,7 +470,7 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		CurrentRound:              curRound,
 		CurrentStep:               curStep,
 		ValidatorCount:            snap.ValidatorCount,
-		ValidatorSigning:          snap.ValidatorSigning,
+		ValidatorSigning:          valSigning,
 		ValidatorSigningTruncated: snap.ValidatorSigningTruncated,
 		Epoch:                     snap.Epoch,
 		Stage:                     snap.Stage,
@@ -461,13 +505,15 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			}
 			return ""
 		}(),
-		P2PAddr:       n.P2PAddr(),
-		PeerCount:     peers,
-		KnownPeers:    knownPeers,
-		Isolated:      isolated,
-		SyncWarning:   syncWarn,
-		Upgrade:       upgrade,
-		ChainVerified: snap.ChainVerified,
+		P2PAddr:             n.P2PAddr(),
+		PeerCount:           peers,
+		KnownPeersTotal:     knownPeersTotal,
+		KnownPeers:          knownPeers,
+		KnownPeersTruncated: knownPeersTruncated,
+		Isolated:            isolated,
+		SyncWarning:         syncWarn,
+		Upgrade:             upgrade,
+		ChainVerified:       snap.ChainVerified,
 	})
 }
 
