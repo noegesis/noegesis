@@ -185,10 +185,19 @@ Starting a validator with `-validator-key` when `<data-dir>/priv_validator_state
   NODE_PID=$!
   ```
 
-  Inspect sync progress until `peer_count > 0` and `height` matches the live chain tip, then stop the sync process:
+  Inspect sync progress (repeat this command until sync is complete):
 
   ```bash
-  curl -sS http://127.0.0.1:8090/api/status
+  curl -sS http://127.0.0.1:8090/api/status | python3 -c 'import json,sys; d=json.load(sys.stdin); print("peer_count=", d["peer_count"], "height=", d["height"])'
+  ```
+
+  **Do NOT stop the node until BOTH conditions hold:**
+  - `peer_count > 0`, **and**
+  - `height` matches the live chain height reported by your trusted peer node(s).
+
+  Once synced, stop the temporary full-node process cleanly (`SIGTERM`):
+
+  ```bash
   kill -TERM "${NODE_PID}"
   wait "${NODE_PID}" || true
   ```
@@ -510,7 +519,7 @@ A matching `launchd` plist template is provided at [`docs/examples/com.noegesis.
 plutil -lint docs/examples/com.noegesis.node.plist
 ```
 
-1. Create the data and log directories referenced by the plist (`StandardOutPath` / `StandardErrorPath`), and install the binary, `genesis.json`, and `validator-wallet.json` into the exact paths referenced in the plist:
+1. Create the data and log directories referenced by the plist (`StandardOutPath` / `StandardErrorPath`), ensure `/usr/local/bin` exists, and install the binary, `genesis.json`, and `validator-wallet.json` into the exact paths referenced in the plist:
 
 ```bash
 (
@@ -518,6 +527,7 @@ plutil -lint docs/examples/com.noegesis.node.plist
   umask 077
   mkdir -p "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
   chmod 700 "$HOME/.noegesis" "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
+  sudo install -d -m 0755 /usr/local/bin
   sudo install -m 0755 ./bin/noegesis-node /usr/local/bin/noegesis-node
   install -m 0644 ./genesis.json "$HOME/.noegesis/genesis.json"
   install -m 0600 ./keys/validator-wallet.json "$HOME/.noegesis/validator-wallet.json"
@@ -536,13 +546,49 @@ plutil -lint docs/examples/com.noegesis.node.plist
   -genesis
 ```
 
-3. Copy the plist to `~/Library/LaunchAgents/com.noegesis.node.plist`, replace `REPLACE_USER` and `PEER1_HOST:9090,PEER2_HOST:9090` (and add `-p2p-advertise <PUBLIC_IP:9090>` if behind NAT), verify with `plutil -lint`, then load and manage:
+3. Install and load the `launchd` plist in **three separate steps** so you never bootstrap unedited placeholders and never overwrite your edited plist:
+
+   **3a. Copy the template** (creates `~/Library/LaunchAgents` if needed; refuses to overwrite if the target plist already exists):
 
 ```bash
-cp docs/examples/com.noegesis.node.plist ~/Library/LaunchAgents/com.noegesis.node.plist
-plutil -lint ~/Library/LaunchAgents/com.noegesis.node.plist
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.noegesis.node.plist
-launchctl print "gui/$(id -u)/com.noegesis.node"
+(
+  set -euo pipefail
+  PLIST="$HOME/Library/LaunchAgents/com.noegesis.node.plist"
+  mkdir -p "$HOME/Library/LaunchAgents"
+  if [ -e "$PLIST" ]; then
+    echo "Already exists: $PLIST (skipping copy to preserve your edits)"
+  else
+    cp docs/examples/com.noegesis.node.plist "$PLIST"
+    chmod 644 "$PLIST"
+    echo "Copied template -> $PLIST"
+  fi
+)
+```
+
+   **3b. Edit placeholders** — open `~/Library/LaunchAgents/com.noegesis.node.plist` and replace every occurrence of `REPLACE_USER` (with your macOS username/home path), `PEER1_HOST`, and `PEER2_HOST` (and add `-p2p-advertise <PUBLIC_IP:9090>` if behind NAT):
+
+```bash
+"${EDITOR:-vi}" "$HOME/Library/LaunchAgents/com.noegesis.node.plist"
+```
+
+   **3c. Validate placeholders + XML syntax, then load** (aborts without running `launchctl bootstrap` if any placeholder remains):
+
+```bash
+(
+  set -euo pipefail
+  PLIST="$HOME/Library/LaunchAgents/com.noegesis.node.plist"
+  if [ ! -f "$PLIST" ]; then
+    echo "ERROR: $PLIST does not exist; run step 3a first." >&2
+    exit 1
+  fi
+  if grep -En 'REPLACE_USER|PEER1_HOST|PEER2_HOST' "$PLIST" >&2; then
+    echo "ERROR: unedited placeholders remain in $PLIST; edit the file first (refusing to run launchctl bootstrap)." >&2
+    exit 1
+  fi
+  plutil -lint "$PLIST"
+  launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  launchctl print "gui/$(id -u)/com.noegesis.node"
+)
 ```
 
 To stop and permanently prevent auto-restart on next login/reboot (e.g., before migrating off this host):
