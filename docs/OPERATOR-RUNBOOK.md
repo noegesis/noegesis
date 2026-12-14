@@ -95,7 +95,19 @@ printf '[\n%s\n]\n' "$(cat ./val-pub.json)" > ./bft-committee.json
 
 Back up **only** `validator-wallet.json` (and `genesis.json`) to encrypted offline storage. **Do NOT back up `priv_validator_state.json` to restore later** — restoring an older `priv_validator_state.json` lets the validator re-sign an already-signed height and get slashed!
 
+Always set `umask 077` at the top of the session (especially in a fresh terminal whose default umask is `0022`) so the temporary decrypted verification copy is created with mode `0600`, never `0644`. Read `BACKUP_PASSPHRASE` interactively with echo disabled so the passphrase never enters shell history, and `unset` it immediately after the drill:
+
 ```bash
+umask 077
+
+# Read passphrase without echoing or recording in shell history (works in sh/bash/zsh):
+stty -echo
+printf 'Enter backup passphrase: '
+IFS= read -r BACKUP_PASSPHRASE
+stty echo
+printf '\n'
+export BACKUP_PASSPHRASE
+
 # Encrypt validator key with AES-256-CBC + PBKDF2 (use a strong offline passphrase)
 openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
   -in ./keys/validator-wallet.json \
@@ -103,14 +115,16 @@ openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
   -pass env:BACKUP_PASSPHRASE
 shasum -a 256 ./validator-wallet.json.enc > ./validator-wallet.json.enc.sha256
 
-# Mandatory restore-verification drill (verify decrypted copy matches byte-for-byte, then wipe temp file)
+# Mandatory restore-verification drill (confirm 0600 perms + byte-for-byte match, then wipe temp file)
 shasum -a 256 -c ./validator-wallet.json.enc.sha256
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
   -in ./validator-wallet.json.enc \
   -out ./validator-wallet.verify.json \
   -pass env:BACKUP_PASSPHRASE
+ls -l ./validator-wallet.verify.json
 cmp -s ./keys/validator-wallet.json ./validator-wallet.verify.json && echo "BACKUP VERIFIED OK"
 rm -f ./validator-wallet.verify.json
+unset BACKUP_PASSPHRASE
 ```
 
 *(On Linux where `shasum` may not be installed, use `sha256sum` in place of `shasum -a 256`.)*
@@ -141,16 +155,40 @@ Starting a validator with `-validator-key` when `<data-dir>/priv_validator_state
   -genesis
 ```
 
-- **Joining an already-running chain at tip `H > 0`** (omit `-genesis`; automatically sets `SkipThrough = H + 1` so the validator skips the in-progress height):
+- **Joining an already-running chain with a brand-new, NEVER-USED validator key**:
 
-```bash
-./bin/noegesis-node init-validator-state \
-  -network testnet \
-  -data-dir ./data \
-  -genesis-file ./genesis.json
-```
+  > **CRITICAL**: `init-validator-state` (without `-genesis`) derives `H` strictly from the **local** `-data-dir/blocks.log` tip (`ChainTip`), NOT from the network. Running it against an empty data directory produces `ChainTip=0, SkipThrough=1` and provides almost no double-sign protection.
+  > **If this validator key has EVER signed before on this chain, DO NOT use this flow — follow Host Migration (§5 steps 1–5) or Disaster Recovery (§5 step 6) instead.**
 
-Start the validator (prefer `NOEGESIS_VALIDATOR_KEY_FILE` via a `0600` environment file or `-validator-key <path>`; note that on `testnet`/`mainnet`, validators MUST also configure `-reality-feeds <source=https://...>` for `H_exam` assembly or startup refuses with `ErrRealityFeedsRequired`):
+  1. First sync `./data` as a **non-validator full node** (omit `-validator-key` and `NOEGESIS_VALIDATOR_KEY_FILE`) until local `/api/status` `height` matches the live chain tip reported by trusted peers:
+
+  ```bash
+  ./bin/noegesis-node run \
+    -genesis-file ./genesis.json \
+    -node-id val-1-sync \
+    -addr 127.0.0.1:8090 \
+    -p2p-addr 127.0.0.1:9090 \
+    -no-default-seeds \
+    -peers <TRUSTED_PEER_HOST:9090> \
+    -data-dir ./data >> ./node.log 2>&1 &
+  NODE_PID=$!
+
+  # Wait until local height matches the live chain height reported by peers, then stop cleanly:
+  curl -sS http://127.0.0.1:8090/api/status
+  kill -TERM "${NODE_PID}"
+  wait "${NODE_PID}" || true
+  ```
+
+  2. With the node stopped, initialize `priv_validator_state.json` against the synced `./data` directory and **verify** the printed `ChainTip` matches the live chain tip `H` (so `SkipThrough = H + 1`):
+
+  ```bash
+  ./bin/noegesis-node init-validator-state \
+    -network testnet \
+    -data-dir ./data \
+    -genesis-file ./genesis.json
+  ```
+
+Start the validator (prefer `NOEGESIS_VALIDATOR_KEY_FILE` via a `0600` environment file or `-validator-key <path>`; note that on `testnet`/`mainnet`, validators MUST also configure `-reality-feeds <source=https://...>` for `H_exam` assembly or startup refuses with `ErrRealityFeedsRequired`). Redirect stdout/stderr to `./node.log` so §8 log collection captures live logs:
 
 ```bash
 ./bin/noegesis-node run \
@@ -162,7 +200,7 @@ Start the validator (prefer `NOEGESIS_VALIDATOR_KEY_FILE` via a `0600` environme
   -reality-feeds "arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&max_results=5" \
   -validator-key ./keys/validator-wallet.json \
   -bft-interval 10s \
-  -data-dir ./data
+  -data-dir ./data >> ./node.log 2>&1 &
 ```
 
 Verify liveness and consensus status:
@@ -181,8 +219,18 @@ Follow this exact sequence to move a live validator from **Host A (old)** to **H
 1. **Prepare Host B as a non-validator first**:
    - Install the verified `noegesis-node` binary and verified `genesis.json` on Host B.
    - Create `0700` directories on Host B. **Do NOT copy `validator-wallet.json` onto Host B yet, and do NOT pass `-validator-key` on Host B.**
-2. **Stop Host A completely and disable auto-start**:
-   - Disable autostart on Host A (`sudo systemctl disable --now noegesis-node` on Linux, or `launchctl bootout` on macOS) so Host A cannot reboot into a second signer.
+2. **Stop Host A completely and permanently disable auto-start**:
+   - On Linux (`systemd`): `sudo systemctl disable --now noegesis-node`.
+   - On macOS (`launchd`): `launchctl bootout` alone is **NOT** enough — if `com.noegesis.node.plist` remains in `~/Library/LaunchAgents/`, macOS will reload it at the next login/reboot and double-sign. Always run `bootout`, then `disable`, and move the plist out of `~/Library/LaunchAgents/`:
+
+```bash
+launchctl bootout "gui/$(id -u)/com.noegesis.node"
+launchctl disable "gui/$(id -u)/com.noegesis.node"
+mkdir -p "$HOME/.noegesis-disabled"
+mv ~/Library/LaunchAgents/com.noegesis.node.plist \
+  "$HOME/.noegesis-disabled/com.noegesis.node.plist.disabled"
+```
+
    - Confirm zero `noegesis-node` processes remain on Host A (`pgrep -a noegesis-node` returns empty).
 3. **Record checksums and copy key + WAL (`priv_validator_state.json`) + chain data from Host A to Host B**:
 
@@ -211,7 +259,7 @@ echo "MIGRATION CHECKSUMS MATCH"
 rm -f ./host-a/keys/validator-wallet.json
 ```
 
-5. **Start Host B and verify it replays `blocks.log` and resumes from the carried WAL**:
+5. **Start Host B and verify it replays `blocks.log` and resumes from the carried WAL** (writing logs to `./node.log`):
 
 ```bash
 ./bin/noegesis-node run \
@@ -223,21 +271,38 @@ rm -f ./host-a/keys/validator-wallet.json
   -reality-feeds "arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&max_results=5" \
   -validator-key ./host-b/keys/validator-wallet.json \
   -bft-interval 10s \
-  -data-dir ./host-b/data
+  -data-dir ./host-b/data >> ./node.log 2>&1 &
 ```
 
 6. **Disaster Recovery (Only If Host A Disk Is Irrecoverably Destroyed)**:
    - Confirm Host A is permanently powered off and will never boot again.
-   - Sync Host B as a **non-validator full node** until it reaches current network tip `H`.
-   - Stop Host B, initialize a fresh WAL with an explicit safety skip margin above `H` (for example `H + 10`; **never** use `-genesis` on a live chain):
+   - Sync Host B as a **non-validator full node** until it reaches the live network tip, then stop Host B cleanly.
+   - Query at least **two independent trusted nodes** for the live chain height, take the higher value, and add a safety margin (for example `+10`). **Never hardcode `-skip-height`**: `init-validator-state` does not query the network and will silently accept a value lower than the live chain height without error or warning. The computed `SKIP_HEIGHT` **MUST be strictly greater than the live chain height** (**never** use `-genesis` on a live chain):
 
 ```bash
+NODE1_URL="http://<TRUSTED_NODE_1>:8090/api/status"
+NODE2_URL="http://<TRUSTED_NODE_2>:8090/api/status"
+SAFETY_MARGIN=10
+
+H1=$(curl -fsS "${NODE1_URL}" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["height"]))')
+H2=$(curl -fsS "${NODE2_URL}" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["height"]))')
+LIVE_H=$(( H1 > H2 ? H1 : H2 ))
+SKIP_HEIGHT=$(( LIVE_H + SAFETY_MARGIN ))
+echo "Trusted heights: H1=${H1}, H2=${H2} -> LIVE_H=${LIVE_H}, SKIP_HEIGHT=${SKIP_HEIGHT}"
+
+if [ "${SKIP_HEIGHT}" -le "${LIVE_H}" ]; then
+  echo "ABORT: SKIP_HEIGHT (${SKIP_HEIGHT}) must be strictly greater than LIVE_H (${LIVE_H})" >&2
+  exit 1
+fi
+
 ./bin/noegesis-node init-validator-state \
   -network testnet \
   -data-dir ./host-b/data \
   -genesis-file ./genesis.json \
-  -skip-height 110
+  -skip-height "${SKIP_HEIGHT}"
 ```
+
+   Verify the printed `SkipThrough` equals `${SKIP_HEIGHT}` and is strictly greater than the current chain height before starting Host B with `-validator-key`.
 
 ---
 
@@ -319,6 +384,7 @@ mkdir -p ./data && chmod 700 ./data
 When reporting a stall, fatal consensus stop (`exit 1` with `fatal consensus stop: ...`), or peer issue, collect a **sanitized** diagnostic bundle that **never** includes private keys or WAL contents:
 
 ```bash
+LOG_FILE="${LOG_FILE:-./node.log}"
 BUNDLE_DIR="./diag-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "${BUNDLE_DIR}"
 
@@ -328,8 +394,13 @@ curl -sS http://127.0.0.1:8090/api/status > "${BUNDLE_DIR}/status.json" 2>&1 || 
 curl -sS http://127.0.0.1:8090/api/validators > "${BUNDLE_DIR}/validators.json" 2>&1 || true
 ls -la ./data > "${BUNDLE_DIR}/data-dir-listing.txt" 2>&1 || true
 
-# Copy recent stdout/stderr logs (on Linux systemd, use: journalctl -u noegesis-node -n 500 --no-pager > "${BUNDLE_DIR}/node.log")
-tail -n 500 ./node.log > "${BUNDLE_DIR}/node.log" 2>&1 || true
+# Copy recent stdout/stderr logs — fail loudly if LOG_FILE is missing (never mask with || true).
+# On Linux systemd, capture logs via: journalctl -u noegesis-node -n 500 --no-pager > "${BUNDLE_DIR}/node.log"
+if [ ! -f "${LOG_FILE}" ]; then
+  echo "ERROR: log file not found: ${LOG_FILE} (set LOG_FILE=/path/to/node.log or start node with '>> ./node.log 2>&1')" >&2
+  exit 1
+fi
+tail -n 500 "${LOG_FILE}" > "${BUNDLE_DIR}/node.log"
 
 # Safety check: verify zero private seed material leaked into bundle before archiving
 if grep -R -i -E 'master_seed_hex|last_sign_bytes_hex' "${BUNDLE_DIR}" >/dev/null 2>&1; then
@@ -345,7 +416,9 @@ ls -lh "${BUNDLE_DIR}.tar.gz"
 
 ## 9. Autostart on Boot
 
-### 9.1 Linux `systemd` (Recommended for Servers)
+### 9.1 Linux `systemd` (Recommended for Servers — 未实机验证 / Not Yet Verified on a Live Linux Host)
+
+> **未实机验证 (Not verified on a live Linux host)**: The `systemd` unit file and installation commands below are provided as a reference template based on `noegesis-node` flags and have **not** yet been executed end-to-end on a live Linux `systemd` machine. Validate on a staging Linux host before production use.
 
 A ready-to-use unit template is provided at [`docs/examples/noegesis-node.service`](examples/noegesis-node.service).
 
@@ -391,10 +464,24 @@ A matching `launchd` plist template is provided at [`docs/examples/com.noegesis.
 plutil -lint docs/examples/com.noegesis.node.plist
 ```
 
-Copy it to `~/Library/LaunchAgents/com.noegesis.node.plist`, adjust paths, then manage via:
+Create the data and log directories referenced by `StandardOutPath` / `StandardErrorPath` in the plist **before** loading the agent:
+
+```bash
+umask 077
+mkdir -p "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
+chmod 700 "$HOME/.noegesis" "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
+```
+
+Copy the plist to `~/Library/LaunchAgents/com.noegesis.node.plist`, replace `REPLACE_USER` with your username, then manage via:
 
 ```bash
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.noegesis.node.plist
 launchctl print "gui/$(id -u)/com.noegesis.node"
+
+# To stop and permanently prevent auto-restart on next login/reboot:
 launchctl bootout "gui/$(id -u)/com.noegesis.node"
+launchctl disable "gui/$(id -u)/com.noegesis.node"
+mkdir -p "$HOME/.noegesis-disabled"
+mv ~/Library/LaunchAgents/com.noegesis.node.plist \
+  "$HOME/.noegesis-disabled/com.noegesis.node.plist.disabled"
 ```
