@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"bytes"
+	"encoding/gob"
 	"errors"
 	"net"
 	"runtime"
@@ -728,5 +729,236 @@ func TestP2PAsyncSend_MergeHeightRangeDeduplicatesAndBounds(t *testing.T) {
 	}
 	if b[len(b)-1].end != 60 {
 		t.Fatalf("coalescing mode dropped latest broadcast height 60: %+v", b)
+	}
+}
+
+// TestP2PAsyncSend_MaxPendingChunkRequestsGuard verifies that a single
+// connection rejects additional on-demand DAS chunk requests once its pending
+// chunkPullQ reaches maxPendingChunkRequests (neither growing chunkPullQ nor
+// increasing queuedBytes). Changing `len(w.chunkPullQ) >= maxPendingChunkRequests`
+// to `false` in p2p/peer.go MUST fail this test.
+func TestP2PAsyncSend_MaxPendingChunkRequestsGuard(t *testing.T) {
+	serverSide, clientSide := net.Pipe()
+	defer clientSide.Close()
+	gc := newGatedConn(serverSide)
+
+	w := newAsyncPeerWriter(gc, 5*time.Second, 5*time.Second, 16, 1024*1024, 16, 1024*1024)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		w.runWriteLoop()
+	}()
+	defer func() {
+		w.closeSend()
+		wg.Wait()
+	}()
+
+	// Park frame #0 inside gc.Write so writeLoop cannot drain chunkPullQ.
+	if err := w.enqueue(MsgHello, make([]byte, 16), nil); err != nil {
+		t.Fatalf("enqueue park frame: %v", err)
+	}
+	select {
+	case <-gc.inWriteC:
+	case <-time.After(time.Second):
+		t.Fatal("writeLoop did not park in Write")
+	}
+
+	for i := 0; i < maxPendingChunkRequests; i++ {
+		h := ncrypto.DomainHash("chunk-cap-guard", []byte{byte(i)})
+		if err := w.enqueueChunkHashes([]ncrypto.Hash{h}); err != nil {
+			t.Fatalf("enqueueChunkHashes #%d (below cap %d) failed: %v", i, maxPendingChunkRequests, err)
+		}
+	}
+
+	w.mu.Lock()
+	lenAtCap := len(w.chunkPullQ)
+	w.mu.Unlock()
+	if lenAtCap != maxPendingChunkRequests {
+		t.Fatalf("expected chunkPullQ len=%d at cap, got %d", maxPendingChunkRequests, lenAtCap)
+	}
+	bytesAtCap := w.queuedBytes()
+
+	// Additional requests beyond maxPendingChunkRequests MUST be rejected and
+	// MUST NOT grow chunkPullQ or queuedBytes.
+	for i := 0; i < 4; i++ {
+		h := ncrypto.DomainHash("chunk-cap-overflow", []byte{byte(i)})
+		if err := w.enqueueChunkHashes([]ncrypto.Hash{h}); !errors.Is(err, ErrSendQueueFull) {
+			t.Fatalf("enqueueChunkHashes overflow #%d MUST return ErrSendQueueFull, got %v", i, err)
+		}
+		w.mu.Lock()
+		gotLen := len(w.chunkPullQ)
+		w.mu.Unlock()
+		if gotLen != maxPendingChunkRequests {
+			t.Fatalf("chunkPullQ grew past maxPendingChunkRequests (%d): got %d", maxPendingChunkRequests, gotLen)
+		}
+		if gotBytes := w.queuedBytes(); gotBytes != bytesAtCap {
+			t.Fatalf("queuedBytes grew after hitting maxPendingChunkRequests: got %d, want %d", gotBytes, bytesAtCap)
+		}
+	}
+}
+
+// TestP2PAsyncSend_GapGetBlocksCoalescingGuard verifies outbound gap-triggered
+// MsgGetBlocks coalescing (lastGapGetBlocksH / lastGapGetBlocksAt):
+//  1. Multiple out-of-order future blocks for the same missing height within
+//     500ms trigger exactly ONE MsgGetBlocks.
+//  2. Changing the missing height triggers MsgGetBlocks immediately even within
+//     the 500ms window, while coalescing subsequent duplicates for the new height.
+//  3. After >= 500ms at the same missing height, another MsgGetBlocks is sent
+//     and subsequent bursts are coalesced again.
+//
+// Changing the two 500ms time checks in p2p/peer.go to `true` MUST fail this test.
+func TestP2PAsyncSend_GapGetBlocksCoalescingGuard(t *testing.T) {
+	proposer := p2pSecKey(t, "gap-coalesce-proposer")
+	ch, err := ledger.NewChain(
+		ledger.DefaultTestnetSchedule(),
+		protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()),
+		proposer,
+		map[ncrypto.Address]uint64{proposer.Address: 100_000_000_000},
+		testfixtures.NewBigramBrain(),
+	)
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+
+	node := newListeningPeerNode(t, "gap-coalesce-node", ch, nil)
+	defer node.Close()
+
+	conn, err := net.DialTimeout("tcp", node.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial node: %v", err)
+	}
+	defer conn.Close()
+
+	hello := HelloMsg{
+		ProtocolVersion: CurrentProtocolVersion,
+		MinPeerVersion:  DefaultMinPeerVersion,
+		NetworkID:       node.NetworkID,
+		PeerID:          "gap-coalesce-peer",
+		GenesisHash:     ch.GenesisHash(),
+		PolicyHash:      ch.Policy().PolicyHash(),
+		Height:          0,
+	}
+	if err := writeFrame(conn, MsgHello, hello); err != nil {
+		t.Fatalf("write MsgHello: %v", err)
+	}
+
+	getBlocksCh := make(chan uint64, 64)
+	peersCh := make(chan struct{}, 16)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			msgType, payload, err := readFrame(conn)
+			if err != nil {
+				return
+			}
+			switch msgType {
+			case MsgGetBlocks:
+				var req GetBlocksMsg
+				if decErr := gob.NewDecoder(bytes.NewReader(payload)).Decode(&req); decErr == nil {
+					getBlocksCh <- req.FromHeight
+				}
+			case MsgPeers:
+				select {
+				case peersCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	defer func() {
+		_ = conn.Close()
+		<-readerDone
+	}()
+
+	// Wait until handshake completes and fence readLoop/writeLoop via MsgGetPeers -> MsgPeers.
+	// MsgGetBlocks uses highQ while MsgPeers uses lowQ, so receiving MsgPeers
+	// proves all earlier inbound frames were processed AND all earlier MsgGetBlocks
+	// were already written and received.
+	waitBarrier := func(label string) {
+		t.Helper()
+		if err := writeFrame(conn, MsgGetPeers, GetPeersMsg{MaxCount: 1}); err != nil {
+			t.Fatalf("write MsgGetPeers (%s): %v", label, err)
+		}
+		select {
+		case <-peersCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for MsgPeers barrier (%s)", label)
+		}
+	}
+	drainGetBlocks := func() []uint64 {
+		var out []uint64
+		for {
+			select {
+			case h := <-getBlocksCh:
+				out = append(out, h)
+			default:
+				return out
+			}
+		}
+	}
+
+	waitBarrier("post-handshake")
+	drainGetBlocks()
+
+	sendFutureBlock := func(h uint64) {
+		t.Helper()
+		blk := &ledger.Block{
+			Header: ledger.BlockHeader{
+				Height:        h,
+				TimestampUnix: 1_800_000_000 + int64(h),
+			},
+		}
+		wb, err := toWireBlock(blk)
+		if err != nil {
+			t.Fatalf("toWireBlock(h=%d): %v", h, err)
+		}
+		if err := writeFrame(conn, MsgBlock, *wb); err != nil {
+			t.Fatalf("write future MsgBlock(h=%d): %v", h, err)
+		}
+	}
+
+	// Phase 1: 5 distinct future blocks while local height=0 (needH=1) within 500ms
+	// MUST coalesce into exactly 1 MsgGetBlocks{FromHeight: 1}.
+	for h := uint64(3); h <= 7; h++ {
+		sendFutureBlock(h)
+	}
+	waitBarrier("phase1-same-height-coalesced")
+	got1 := drainGetBlocks()
+	if len(got1) != 1 || got1[0] != 1 {
+		t.Fatalf("phase 1: expected exactly 1 coalesced MsgGetBlocks{FromHeight:1} within 500ms, got %v", got1)
+	}
+
+	// Phase 2: advance local height 0 -> 1 (needH changes 1 -> 2) immediately inside
+	// the 500ms window. Future blocks MUST immediately trigger MsgGetBlocks{FromHeight:2}
+	// exactly once (coalescing the remaining 2 future blocks for height 2).
+	node.chainMu.Lock()
+	ts1 := node.Chain.Tip().Header.TimestampUnix + 10
+	if _, err := node.Chain.ProduceBlock(proposer, ts1); err != nil {
+		node.chainMu.Unlock()
+		t.Fatalf("ProduceBlock(1): %v", err)
+	}
+	node.chainMu.Unlock()
+
+	for h := uint64(8); h <= 10; h++ {
+		sendFutureBlock(h)
+	}
+	waitBarrier("phase2-height-changed")
+	got2 := drainGetBlocks()
+	if len(got2) != 1 || got2[0] != 2 {
+		t.Fatalf("phase 2: expected exactly 1 immediate MsgGetBlocks{FromHeight:2} after height change, got %v", got2)
+	}
+
+	// Phase 3: after >= 500ms at the same missing height (needH=2), a new future-block
+	// burst MUST emit 1 more MsgGetBlocks{FromHeight:2} and coalesce duplicates.
+	time.Sleep(550 * time.Millisecond)
+	for h := uint64(11); h <= 13; h++ {
+		sendFutureBlock(h)
+	}
+	waitBarrier("phase3-after-500ms")
+	got3 := drainGetBlocks()
+	if len(got3) != 1 || got3[0] != 2 {
+		t.Fatalf("phase 3: expected exactly 1 MsgGetBlocks{FromHeight:2} after >=500ms window, got %v", got3)
 	}
 }
