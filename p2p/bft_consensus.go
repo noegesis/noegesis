@@ -127,11 +127,13 @@ type hrKey struct {
 }
 
 type storedProposal struct {
-	Msg       *ProposalMsg
-	Block     *ledger.Block
-	BlockHash ncrypto.Hash
-	Valid     bool
-	Timely    bool
+	Msg           *ProposalMsg
+	Block         *ledger.Block
+	BlockHash     ncrypto.Hash
+	Valid         bool
+	Timely        bool
+	POLVerified   bool
+	POLValSetHash ncrypto.Hash
 }
 
 type outboundBFTMsg struct {
@@ -2175,7 +2177,15 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 				progress = true
 			} else if vr >= 0 && vr < int64(curR) {
 				// Rule 3 (Lines 28-33): POL re-proposal -> PBTS timeliness bypassed!
-				if p.votePowerForHashLocked(vs, p.bft.prevotes, h, uint32(vr), prop.BlockHash) >= quorum {
+				// Accept either a cryptographically verified POL bundled in this
+				// proposal (bound to exact height, ValidRound, BlockHash, and
+				// active ValidatorSet) or >= QuorumPower locally logged prevotes.
+				hasVerifiedPOL := prop.POLVerified &&
+					prop.Msg != nil &&
+					prop.Msg.Height == h &&
+					prop.Msg.ValidRound == vr &&
+					prop.POLValSetHash == vs.Hash()
+				if hasVerifiedPOL || p.votePowerForHashLocked(vs, p.bft.prevotes, h, uint32(vr), prop.BlockHash) >= quorum {
 					voteHash := zeroHash
 					if prop.Valid && (p.bft.lockedRound <= vr || p.bft.lockedBlockHash == prop.BlockHash) {
 						voteHash = prop.BlockHash
@@ -2848,6 +2858,8 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 	//  - POL re-proposal (ValidRound >= 0): must carry valid >= QuorumPower prevotes at (Height, ValidRound, blkHash)
 	//    (either bundled in POLPrevotes or already logged locally) and inner block header round <= ValidRound.
 	var verifiedPOL []ledger.CommitVote
+	var polVerified bool
+	var polValSetHash ncrypto.Hash
 	if pm.ValidRound == -1 {
 		if len(pm.POLPrevotes) > 0 || blk.Header.Round != pm.Round || blk.Header.Proposer != pm.Proposer {
 			p.bftMu.Lock()
@@ -2870,6 +2882,8 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 				return 0
 			}
 			verifiedPOL = pm.POLPrevotes
+			polVerified = true
+			polValSetHash = vs.Hash()
 		} else {
 			p.bftMu.Lock()
 			if recErr := p.resetHeightLocked(pm.Height); recErr != nil {
@@ -3019,11 +3033,13 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		}
 		if !exists {
 			p.bft.proposalsByHR[hr] = &storedProposal{
-				Msg:       pm,
-				Block:     blk,
-				BlockHash: blkHash,
-				Valid:     valid,
-				Timely:    timely,
+				Msg:           pm,
+				Block:         blk,
+				BlockHash:     blkHash,
+				Valid:         valid,
+				Timely:        timely,
+				POLVerified:   polVerified,
+				POLValSetHash: polValSetHash,
 			}
 			p.recordRoundSenderLocked(pm.Height, pm.Round, pm.Proposer)
 			gossipProp = valid && timely
