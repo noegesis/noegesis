@@ -127,11 +127,13 @@ type hrKey struct {
 }
 
 type storedProposal struct {
-	Msg       *ProposalMsg
-	Block     *ledger.Block
-	BlockHash ncrypto.Hash
-	Valid     bool
-	Timely    bool
+	Msg           *ProposalMsg
+	Block         *ledger.Block
+	BlockHash     ncrypto.Hash
+	Valid         bool
+	Timely        bool
+	POLVerified   bool
+	POLValSetHash ncrypto.Hash
 }
 
 type outboundBFTMsg struct {
@@ -235,6 +237,25 @@ type bftState struct {
 	lastCommitVotes          []*BFTVoteMsg
 	lastCommitSeenPrevotes   map[hrKey]map[ncrypto.Address]BFTVoteMsg
 	lastCommitSeenPrecommits map[hrKey]map[ncrypto.Address]BFTVoteMsg
+
+	// Read-only T3 status observability (never enters consensus, never persisted):
+	// highest committed block height at which this node verified a precommit
+	// voting for the committed block (including late precommits archived in
+	// LastCommit that missed the block's QC). Monotonically non-decreasing across
+	// heights; resets on process restart until new signatures arrive.
+	observedCommitSigned map[ncrypto.Address]uint64
+}
+
+func (p *PeerNode) recordObservedCommitSignatureLocked(addr ncrypto.Address, height uint64) {
+	if height == 0 {
+		return
+	}
+	if p.bft.observedCommitSigned == nil {
+		p.bft.observedCommitSigned = make(map[ncrypto.Address]uint64)
+	}
+	if height > p.bft.observedCommitSigned[addr] {
+		p.bft.observedCommitSigned[addr] = height
+	}
 }
 
 type equivocationReportKey struct {
@@ -1914,9 +1935,12 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 					for idx, v := range vsAtH.Validators {
 						if vm, ok := pcMap[v.Address]; ok {
 							cp[v.Address] = vm
-							if r == commitRound && vm.BlockHash == bHash {
-								vmCopy := vm
-								lcVotes[idx] = &vmCopy
+							if vm.BlockHash == bHash && vm.BlockHash != (ncrypto.Hash{}) {
+								p.recordObservedCommitSignatureLocked(v.Address, h)
+								if r == commitRound {
+									vmCopy := vm
+									lcVotes[idx] = &vmCopy
+								}
 							}
 						}
 					}
@@ -1942,9 +1966,12 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 				if _, exists := seenPrecommits[qcHR][cv.ValidatorAddr]; !exists {
 					seenPrecommits[qcHR][cv.ValidatorAddr] = vm
 				}
-				if idx, ok := valIdx[cv.ValidatorAddr]; ok && lcVotes[idx] == nil {
-					vmCopy := vm
-					lcVotes[idx] = &vmCopy
+				if idx, ok := valIdx[cv.ValidatorAddr]; ok {
+					p.recordObservedCommitSignatureLocked(cv.ValidatorAddr, h)
+					if lcVotes[idx] == nil {
+						vmCopy := vm
+						lcVotes[idx] = &vmCopy
+					}
 				}
 			}
 		}
@@ -2211,7 +2238,15 @@ func (p *PeerNode) advanceBFTStateLocked(vs *ledger.ValidatorSet, genesisHash nc
 				progress = true
 			} else if vr >= 0 && vr < int64(curR) {
 				// Rule 3 (Lines 28-33): POL re-proposal -> PBTS timeliness bypassed!
-				if p.votePowerForHashLocked(vs, p.bft.prevotes, h, uint32(vr), prop.BlockHash) >= quorum {
+				// Accept either a cryptographically verified POL bundled in this
+				// proposal (bound to exact height, ValidRound, BlockHash, and
+				// active ValidatorSet) or >= QuorumPower locally logged prevotes.
+				hasVerifiedPOL := prop.POLVerified &&
+					prop.Msg != nil &&
+					prop.Msg.Height == h &&
+					prop.Msg.ValidRound == vr &&
+					prop.POLValSetHash == vs.Hash()
+				if hasVerifiedPOL || p.votePowerForHashLocked(vs, p.bft.prevotes, h, uint32(vr), prop.BlockHash) >= quorum {
 					voteHash := zeroHash
 					if prop.Valid && (p.bft.lockedRound <= vr || p.bft.lockedBlockHash == prop.BlockHash) {
 						voteHash = prop.BlockHash
@@ -2884,6 +2919,8 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 	//  - POL re-proposal (ValidRound >= 0): must carry valid >= QuorumPower prevotes at (Height, ValidRound, blkHash)
 	//    (either bundled in POLPrevotes or already logged locally) and inner block header round <= ValidRound.
 	var verifiedPOL []ledger.CommitVote
+	var polVerified bool
+	var polValSetHash ncrypto.Hash
 	if pm.ValidRound == -1 {
 		if len(pm.POLPrevotes) > 0 || blk.Header.Round != pm.Round || blk.Header.Proposer != pm.Proposer {
 			p.bftMu.Lock()
@@ -2906,6 +2943,8 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 				return 0
 			}
 			verifiedPOL = pm.POLPrevotes
+			polVerified = true
+			polValSetHash = vs.Hash()
 		} else {
 			p.bftMu.Lock()
 			if recErr := p.resetHeightLocked(pm.Height); recErr != nil {
@@ -3055,11 +3094,13 @@ func (p *PeerNode) processProposalMsg(pc *peerConn, pm *ProposalMsg) int {
 		}
 		if !exists {
 			p.bft.proposalsByHR[hr] = &storedProposal{
-				Msg:       pm,
-				Block:     blk,
-				BlockHash: blkHash,
-				Valid:     valid,
-				Timely:    timely,
+				Msg:           pm,
+				Block:         blk,
+				BlockHash:     blkHash,
+				Valid:         valid,
+				Timely:        timely,
+				POLVerified:   polVerified,
+				POLValSetHash: polValSetHash,
 			}
 			p.recordRoundSenderLocked(pm.Height, pm.Round, pm.Proposer)
 			gossipProp = valid && timely
@@ -3274,14 +3315,17 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		} else if existing.BlockHash != vm.BlockHash {
 			lcEquiv = p.recordEquivocationLocked(vsLast, genesisHash, existing, vm)
 		}
-		if vm.VoteType == ledger.VoteTypeCommit && vm.Round == p.bft.lastCommitCommitRound && vm.BlockHash == p.bft.lastCommitBlockHash {
+		if vm.VoteType == ledger.VoteTypeCommit && vm.BlockHash == p.bft.lastCommitBlockHash && vm.BlockHash != (ncrypto.Hash{}) {
 			if idx, ok := p.bft.lastCommitValIdx[vm.Vote.ValidatorAddr]; ok && idx < len(p.bft.lastCommitVotes) {
-				lcValIdx = idx
-				lcNumVals = len(p.bft.lastCommitVotes)
-				if p.bft.lastCommitVotes[idx] == nil {
-					vmCopy := vm
-					p.bft.lastCommitVotes[idx] = &vmCopy
-					lcGossip = true
+				p.recordObservedCommitSignatureLocked(vm.Vote.ValidatorAddr, vm.Height)
+				if vm.Round == p.bft.lastCommitCommitRound {
+					lcValIdx = idx
+					lcNumVals = len(p.bft.lastCommitVotes)
+					if p.bft.lastCommitVotes[idx] == nil {
+						vmCopy := vm
+						p.bft.lastCommitVotes[idx] = &vmCopy
+						lcGossip = true
+					}
 				}
 			}
 		}
@@ -3351,15 +3395,18 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 				}
 				equivocation = p.recordEquivocationLocked(vsRef, genesisHash, existing, vm)
 			}
-			if vm.VoteType == ledger.VoteTypeCommit && vm.Round == p.bft.lastCommitCommitRound && vm.BlockHash == p.bft.lastCommitBlockHash {
+			if vm.VoteType == ledger.VoteTypeCommit && vm.BlockHash == p.bft.lastCommitBlockHash && vm.BlockHash != (ncrypto.Hash{}) {
 				if idx, ok := p.bft.lastCommitValIdx[vm.Vote.ValidatorAddr]; ok && idx < len(p.bft.lastCommitVotes) {
-					lcValIdx = idx
-					lcNumVals = len(p.bft.lastCommitVotes)
-					if p.bft.lastCommitVotes[idx] == nil {
-						vmCopy := vm
-						p.bft.lastCommitVotes[idx] = &vmCopy
-						isNew = true
-						isLastCommit = true
+					p.recordObservedCommitSignatureLocked(vm.Vote.ValidatorAddr, vm.Height)
+					if vm.Round == p.bft.lastCommitCommitRound {
+						lcValIdx = idx
+						lcNumVals = len(p.bft.lastCommitVotes)
+						if p.bft.lastCommitVotes[idx] == nil {
+							vmCopy := vm
+							p.bft.lastCommitVotes[idx] = &vmCopy
+							isNew = true
+							isLastCommit = true
+						}
 					}
 				}
 			}

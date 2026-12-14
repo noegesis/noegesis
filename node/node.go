@@ -199,32 +199,33 @@ type DevnetNode struct {
 	//   - snap: committed chain state, published ONLY on startup, block commit, or exam bundle update.
 	//   - memSnap: independent small mempool + recent tx-status snapshot updated on POST /api/tx/submit,
 	//     P2P OnTxDropped, and block commit (NEVER republishes committed state).
-	snap                  atomic.Pointer[nodeSnapshot]
-	memSnap               atomic.Pointer[mempoolSnapshot]
-	committedPublishSeq   atomic.Uint64
-	chainVerified         bool
-	cachedEpochHistory    []*protocol.EpochSummary
-	cachedDedupSaved      uint64
-	cachedGCBytes         uint64
-	cachedGCChunks        int
-	cachedLineage         []BrainGeneration
-	cachedProvenances     []brainProvenanceStatic
-	cachedRecentBlocks    []BlockDTO
-	cachedRecentSynapse   []synapseBlockView
-	cachedRecentBlockCnt  int
-	examVersion           uint64
-	cachedExamVersion     uint64
-	cachedExams           *nodeExamsSnapshot
-	acctTrie              *ncrypto.Trie32[accountStateEntry]
-	acctIndexedHeight     uint64
-	acctTrieInitialized   bool
-	txIndexTrie           *ncrypto.Trie32[txIndexEntry]
-	txIndexQueue          *counted.FIFOQueue[nodeTxIndexSegment]
-	txLookupLimit         uint64
-	txIndexedHeight       uint64
-	lastSealedFormalEp    uint64
-	lastSealedFormalHExam uint64
-	lastSealedFormalSeed  ncrypto.Hash
+	snap                      atomic.Pointer[nodeSnapshot]
+	memSnap                   atomic.Pointer[mempoolSnapshot]
+	committedPublishSeq       atomic.Uint64
+	chainVerified             bool
+	cachedEpochHistory        []*protocol.EpochSummary
+	cachedDedupSaved          uint64
+	cachedGCBytes             uint64
+	cachedGCChunks            int
+	cachedLineage             []BrainGeneration
+	cachedProvenances         []brainProvenanceStatic
+	cachedRecentBlocks        []BlockDTO
+	cachedRecentSynapse       []synapseBlockView
+	cachedRecentBlockCnt      int
+	examVersion               uint64
+	cachedExamVersion         uint64
+	cachedExams               *nodeExamsSnapshot
+	acctTrie                  *ncrypto.Trie32[accountStateEntry]
+	acctIndexedHeight         uint64
+	acctTrieInitialized       bool
+	txIndexTrie               *ncrypto.Trie32[txIndexEntry]
+	txIndexQueue              *counted.FIFOQueue[nodeTxIndexSegment]
+	txLookupLimit             uint64
+	txIndexedHeight           uint64
+	validatorLastSignedHeight map[ncrypto.Address]uint64
+	lastSealedFormalEp        uint64
+	lastSealedFormalHExam     uint64
+	lastSealedFormalSeed      ncrypto.Hash
 
 	BaseTime int64
 }

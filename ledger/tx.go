@@ -42,7 +42,7 @@ const DefaultBootstrapDifficultyBits uint8 = protocol.DefaultBootstrapDifficulty
 
 // MinValidatorStakeNoets is the minimum bonded NOE (100 NOE) required to enter
 // or remain inside the Fast Layer post-quantum BFT validator committee.
-const MinValidatorStakeNoets uint64 = 100 * protocol.NoetsPerNOE
+const MinValidatorStakeNoets uint64 = protocol.MinValidatorStakeNoets
 
 // FeeBurnBps is the share of Fast Layer transaction fees permanently burned
 // (50% burned for deflation, 50% paid directly to the rotating block proposer).

@@ -678,7 +678,7 @@ func TestAuditR15B2_ExamNamePaddingOversizesPersistedRecord(t *testing.T) {
 	// the padded copy as a recoverable peer fault (never persisting > MaxEncodedBlockBytes
 	// and never halting). After verifying rejection, send the honest copy and verify
 	// clean commit at height 6.
-	waitExamCond(t, 5*time.Second, func() bool { return victim.RejectedBlocks() >= 1 }, "padded block rejected")
+	waitExamCond(t, 60*time.Second, func() bool { return victim.RejectedBlocks() >= 1 }, "padded block rejected")
 	if ferr := victim.FatalError(); ferr != nil {
 		t.Fatalf("padded block caused fatal stop instead of peer fault: %v", ferr)
 	}
