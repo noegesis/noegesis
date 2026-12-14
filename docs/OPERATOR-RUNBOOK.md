@@ -95,36 +95,47 @@ printf '[\n%s\n]\n' "$(cat ./val-pub.json)" > ./bft-committee.json
 
 Back up **only** `validator-wallet.json` (and `genesis.json`) to encrypted offline storage. **Do NOT back up `priv_validator_state.json` to restore later** — restoring an older `priv_validator_state.json` lets the validator re-sign an already-signed height and get slashed!
 
-Always set `umask 077` at the top of the session (especially in a fresh terminal whose default umask is `0022`) so the temporary decrypted verification copy is created with mode `0600`, never `0644`. Read `BACKUP_PASSPHRASE` interactively with echo disabled so the passphrase never enters shell history, and `unset` it immediately after the drill:
+The command below runs inside a subshell `( ... )` so:
+- Pasting the entire block into an interactive `zsh` or macOS `bash 3.2` terminal parses the whole block before prompting, so pasted lines are never mistaken for the passphrase.
+- `umask 077` ensures the temporary decrypted verification copy is created with mode `0600` (never `0644`), even in a fresh terminal whose default umask is `0022`.
+- The passphrase is read twice directly from `/dev/tty` with echo disabled (never enters shell history); empty or mismatched passphrases abort cleanly without closing your terminal or creating an archive, and `BACKUP_PASSPHRASE` never enters the parent shell environment.
 
 ```bash
-umask 077
+(
+  set -euo pipefail
+  umask 077
+  trap 'stty echo </dev/tty 2>/dev/null || true; unset BACKUP_PASSPHRASE P1 P2; rm -f ./validator-wallet.verify.json' EXIT INT TERM
 
-# Read passphrase without echoing or recording in shell history (works in sh/bash/zsh):
-stty -echo
-printf 'Enter backup passphrase: '
-IFS= read -r BACKUP_PASSPHRASE
-stty echo
-printf '\n'
-export BACKUP_PASSPHRASE
+  stty -echo </dev/tty
+  printf 'Enter backup passphrase: ' >/dev/tty
+  IFS= read -r P1 </dev/tty
+  printf '\nConfirm backup passphrase: ' >/dev/tty
+  IFS= read -r P2 </dev/tty
+  stty echo </dev/tty
+  printf '\n' >/dev/tty
 
-# Encrypt validator key with AES-256-CBC + PBKDF2 (use a strong offline passphrase)
-openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
-  -in ./keys/validator-wallet.json \
-  -out ./validator-wallet.json.enc \
-  -pass env:BACKUP_PASSPHRASE
-shasum -a 256 ./validator-wallet.json.enc > ./validator-wallet.json.enc.sha256
+  if [ -z "${P1}" ] || [ "${P1}" != "${P2}" ]; then
+    echo "ERROR: passphrase empty or mismatch; aborting without creating backup" >&2
+    exit 1
+  fi
+  BACKUP_PASSPHRASE="${P1}"
+  export BACKUP_PASSPHRASE
+  unset P1 P2
 
-# Mandatory restore-verification drill (confirm 0600 perms + byte-for-byte match, then wipe temp file)
-shasum -a 256 -c ./validator-wallet.json.enc.sha256
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-  -in ./validator-wallet.json.enc \
-  -out ./validator-wallet.verify.json \
-  -pass env:BACKUP_PASSPHRASE
-ls -l ./validator-wallet.verify.json
-cmp -s ./keys/validator-wallet.json ./validator-wallet.verify.json && echo "BACKUP VERIFIED OK"
-rm -f ./validator-wallet.verify.json
-unset BACKUP_PASSPHRASE
+  openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+    -in ./keys/validator-wallet.json \
+    -out ./validator-wallet.json.enc \
+    -pass env:BACKUP_PASSPHRASE
+  shasum -a 256 ./validator-wallet.json.enc > ./validator-wallet.json.enc.sha256
+
+  shasum -a 256 -c ./validator-wallet.json.enc.sha256
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+    -in ./validator-wallet.json.enc \
+    -out ./validator-wallet.verify.json \
+    -pass env:BACKUP_PASSPHRASE
+  ls -l ./validator-wallet.verify.json
+  cmp -s ./keys/validator-wallet.json ./validator-wallet.verify.json && echo "BACKUP VERIFIED OK"
+)
 ```
 
 *(On Linux where `shasum` may not be installed, use `sha256sum` in place of `shasum -a 256`.)*
@@ -160,20 +171,23 @@ Starting a validator with `-validator-key` when `<data-dir>/priv_validator_state
   > **CRITICAL**: `init-validator-state` (without `-genesis`) derives `H` strictly from the **local** `-data-dir/blocks.log` tip (`ChainTip`), NOT from the network. Running it against an empty data directory produces `ChainTip=0, SkipThrough=1` and provides almost no double-sign protection.
   > **If this validator key has EVER signed before on this chain, DO NOT use this flow — follow Host Migration (§5 steps 1–5) or Disaster Recovery (§5 step 6) instead.**
 
-  1. First sync `./data` as a **non-validator full node** (omit `-validator-key` and `NOEGESIS_VALIDATOR_KEY_FILE`) until local `/api/status` `height` matches the live chain tip reported by trusted peers:
+  1. First sync `./data` as a **non-validator full node** (omit `-validator-key` and `NOEGESIS_VALIDATOR_KEY_FILE`, keep HTTP `-addr 127.0.0.1:8090` local-only, listen on `-p2p-addr 0.0.0.0:9090` or pass `-p2p-advertise <PUBLIC_IP:9090>` behind NAT, and pass `-peers <PEER1_HOST:9090>,<PEER2_HOST:9090>` whenever `-no-default-seeds` is used). Wait until local `/api/status` reports `peer_count > 0` and `height` matches the live chain tip reported by trusted peers, then stop cleanly (`SIGTERM`):
 
   ```bash
   ./bin/noegesis-node run \
     -genesis-file ./genesis.json \
     -node-id val-1-sync \
     -addr 127.0.0.1:8090 \
-    -p2p-addr 127.0.0.1:9090 \
+    -p2p-addr 0.0.0.0:9090 \
     -no-default-seeds \
-    -peers <TRUSTED_PEER_HOST:9090> \
+    -peers <PEER1_HOST:9090>,<PEER2_HOST:9090> \
     -data-dir ./data >> ./node.log 2>&1 &
   NODE_PID=$!
+  ```
 
-  # Wait until local height matches the live chain height reported by peers, then stop cleanly:
+  Inspect sync progress until `peer_count > 0` and `height` matches the live chain tip, then stop the sync process:
+
+  ```bash
   curl -sS http://127.0.0.1:8090/api/status
   kill -TERM "${NODE_PID}"
   wait "${NODE_PID}" || true
@@ -188,26 +202,29 @@ Starting a validator with `-validator-key` when `<data-dir>/priv_validator_state
     -genesis-file ./genesis.json
   ```
 
-Start the validator (prefer `NOEGESIS_VALIDATOR_KEY_FILE` via a `0600` environment file or `-validator-key <path>`; note that on `testnet`/`mainnet`, validators MUST also configure `-reality-feeds <source=https://...>` for `H_exam` assembly or startup refuses with `ErrRealityFeedsRequired`). Redirect stdout/stderr to `./node.log` so §8 log collection captures live logs:
+Start the validator (prefer `NOEGESIS_VALIDATOR_KEY_FILE` via a `0600` environment file or `-validator-key <path>`; note that on `testnet`/`mainnet`, validators MUST also configure `-reality-feeds <source=https://...>` for `H_exam` assembly or startup refuses with `ErrRealityFeedsRequired`). Always keep HTTP `-addr 127.0.0.1:8090` local-only, bind `-p2p-addr 0.0.0.0:9090` so peers can connect (add `-p2p-advertise <PUBLIC_IP:9090>` if behind NAT/0.0.0.0), supply `-peers <PEER1_HOST:9090>,<PEER2_HOST:9090>` whenever `-no-default-seeds` is set, and redirect stdout/stderr to `./node.log` so §8 log collection captures live logs:
 
 ```bash
 ./bin/noegesis-node run \
   -genesis-file ./genesis.json \
   -node-id val-1 \
   -addr 127.0.0.1:8090 \
-  -p2p-addr 127.0.0.1:9090 \
+  -p2p-addr 0.0.0.0:9090 \
   -no-default-seeds \
+  -peers <PEER1_HOST:9090>,<PEER2_HOST:9090> \
   -reality-feeds "arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&max_results=5" \
   -validator-key ./keys/validator-wallet.json \
   -bft-interval 10s \
   -data-dir ./data >> ./node.log 2>&1 &
 ```
 
-Verify liveness and consensus status:
+Verify liveness, peer connectivity, and forward progress (`peer_count > 0` and `height` increases across two readings):
 
 ```bash
 ./bin/noegesis-node healthcheck -url http://127.0.0.1:8090/api/status
-curl -sS http://127.0.0.1:8090/api/status
+curl -sS http://127.0.0.1:8090/api/status | python3 -c 'import json,sys; d=json.load(sys.stdin); print("peer_count=", d["peer_count"], "height=", d["height"])'
+sleep 12
+curl -sS http://127.0.0.1:8090/api/status | python3 -c 'import json,sys; d=json.load(sys.stdin); print("peer_count=", d["peer_count"], "height=", d["height"])'
 ```
 
 ---
@@ -232,24 +249,22 @@ mv ~/Library/LaunchAgents/com.noegesis.node.plist \
 ```
 
    - Confirm zero `noegesis-node` processes remain on Host A (`pgrep -a noegesis-node` returns empty).
-3. **Record checksums and copy key + WAL (`priv_validator_state.json`) + chain data from Host A to Host B**:
+3. **Record checksums and copy key + WAL (`priv_validator_state.json`) + chain data from Host A to Host B** (after Host A is completely stopped; copy with `0600` permissions and verify byte-for-byte match):
 
 ```bash
-# On Host A (after Host A is completely stopped):
-shasum -a 256 ./host-a/keys/validator-wallet.json ./host-a/data/priv_validator_state.json > ./migration.sha256
-
-# Copy key, priv_validator_state.json, and blocks.log to Host B with 0600 permissions:
-umask 077
-mkdir -p ./host-b/keys ./host-b/data
-cp -p ./host-a/keys/validator-wallet.json ./host-b/keys/validator-wallet.json
-cp -p ./host-a/data/priv_validator_state.json ./host-b/data/priv_validator_state.json
-cp -p ./host-a/data/blocks.log ./host-b/data/blocks.log
-chmod 600 ./host-b/keys/validator-wallet.json ./host-b/data/priv_validator_state.json
-
-# Verify byte-for-byte identity of both key and WAL on Host B:
-cmp -s ./host-a/keys/validator-wallet.json ./host-b/keys/validator-wallet.json && \
-cmp -s ./host-a/data/priv_validator_state.json ./host-b/data/priv_validator_state.json && \
-echo "MIGRATION CHECKSUMS MATCH"
+(
+  set -euo pipefail
+  umask 077
+  shasum -a 256 ./host-a/keys/validator-wallet.json ./host-a/data/priv_validator_state.json > ./migration.sha256
+  mkdir -p ./host-b/keys ./host-b/data
+  cp -p ./host-a/keys/validator-wallet.json ./host-b/keys/validator-wallet.json
+  cp -p ./host-a/data/priv_validator_state.json ./host-b/data/priv_validator_state.json
+  cp -p ./host-a/data/blocks.log ./host-b/data/blocks.log
+  chmod 600 ./host-b/keys/validator-wallet.json ./host-b/data/priv_validator_state.json
+  cmp -s ./host-a/keys/validator-wallet.json ./host-b/keys/validator-wallet.json
+  cmp -s ./host-a/data/priv_validator_state.json ./host-b/data/priv_validator_state.json
+  echo "MIGRATION CHECKSUMS MATCH"
+)
 ```
 
 4. **Decommission the key on Host A BEFORE starting Host B**:
@@ -259,50 +274,73 @@ echo "MIGRATION CHECKSUMS MATCH"
 rm -f ./host-a/keys/validator-wallet.json
 ```
 
-5. **Start Host B and verify it replays `blocks.log` and resumes from the carried WAL** (writing logs to `./node.log`):
+5. **Start Host B and verify it replays `blocks.log`, reconnects to peers, and catches up from the carried WAL** (bind `-p2p-addr 0.0.0.0:9090`, add `-p2p-advertise <HOST_B_PUBLIC_IP:9090>` if behind NAT, supply `-peers <PEER1_HOST:9090>,<PEER2_HOST:9090>` whenever `-no-default-seeds` is set, and write logs to `./node.log`):
 
 ```bash
 ./bin/noegesis-node run \
   -genesis-file ./genesis.json \
   -node-id val-1 \
   -addr 127.0.0.1:8090 \
-  -p2p-addr 127.0.0.1:9090 \
+  -p2p-addr 0.0.0.0:9090 \
   -no-default-seeds \
+  -peers <PEER1_HOST:9090>,<PEER2_HOST:9090> \
   -reality-feeds "arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&max_results=5" \
   -validator-key ./host-b/keys/validator-wallet.json \
   -bft-interval 10s \
   -data-dir ./host-b/data >> ./node.log 2>&1 &
 ```
 
+   Confirm Host B has `peer_count > 0` and its `height` advances past the copied `blocks.log` tip to catch up with the live chain:
+
+```bash
+./bin/noegesis-node healthcheck -url http://127.0.0.1:8090/api/status
+curl -sS http://127.0.0.1:8090/api/status | python3 -c 'import json,sys; d=json.load(sys.stdin); print("peer_count=", d["peer_count"], "height=", d["height"])'
+sleep 12
+curl -sS http://127.0.0.1:8090/api/status | python3 -c 'import json,sys; d=json.load(sys.stdin); print("peer_count=", d["peer_count"], "height=", d["height"])'
+```
+
 6. **Disaster Recovery (Only If Host A Disk Is Irrecoverably Destroyed)**:
    - Confirm Host A is permanently powered off and will never boot again.
    - Sync Host B as a **non-validator full node** until it reaches the live network tip, then stop Host B cleanly.
-   - Query at least **two independent trusted nodes** for the live chain height, take the higher value, and add a safety margin (for example `+10`). **Never hardcode `-skip-height`**: `init-validator-state` does not query the network and will silently accept a value lower than the live chain height without error or warning. The computed `SKIP_HEIGHT` **MUST be strictly greater than the live chain height** (**never** use `-genesis` on a live chain):
+   - Obtain the live chain height from at least **two independent trusted nodes**. Because `noegesis-node`'s HTTP API listens on `127.0.0.1:8090` by default (**do NOT expose `-addr` to the public internet**), obtain `H1` and `H2` in one of two safe ways:
+     - **Option A (manual confirmation from two independent peer operators)**: ask each operator to query their own local `http://127.0.0.1:8090/api/status` and report their current `height`, then set `H1=<height1>` and `H2=<height2>` directly; OR
+     - **Option B (private/SSH-tunneled status endpoints)**: forward two trusted nodes' local status ports over SSH/VPN (e.g., `ssh -L 18091:127.0.0.1:8090 ...`) and set `NODE1_URL` and `NODE2_URL`.
+   - **Never hardcode `-skip-height`**: `init-validator-state` does not query the network and will silently accept a value lower than the live chain height without error or warning. The subshell `( ... )` below requires **both** `H1` and `H2` to be positive integers (`> 0`) and aborts without writing `priv_validator_state.json` if either node is unreachable or invalid (and exits only the subshell so your terminal stays open with the error visible; **never** use `-genesis` on a live chain):
 
 ```bash
-NODE1_URL="http://<TRUSTED_NODE_1>:8090/api/status"
-NODE2_URL="http://<TRUSTED_NODE_2>:8090/api/status"
-SAFETY_MARGIN=10
-
-H1=$(curl -fsS "${NODE1_URL}" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["height"]))')
-H2=$(curl -fsS "${NODE2_URL}" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["height"]))')
-LIVE_H=$(( H1 > H2 ? H1 : H2 ))
-SKIP_HEIGHT=$(( LIVE_H + SAFETY_MARGIN ))
-echo "Trusted heights: H1=${H1}, H2=${H2} -> LIVE_H=${LIVE_H}, SKIP_HEIGHT=${SKIP_HEIGHT}"
-
-if [ "${SKIP_HEIGHT}" -le "${LIVE_H}" ]; then
-  echo "ABORT: SKIP_HEIGHT (${SKIP_HEIGHT}) must be strictly greater than LIVE_H (${LIVE_H})" >&2
-  exit 1
-fi
-
-./bin/noegesis-node init-validator-state \
-  -network testnet \
-  -data-dir ./host-b/data \
-  -genesis-file ./genesis.json \
-  -skip-height "${SKIP_HEIGHT}"
+(
+  set -euo pipefail
+  SAFETY_MARGIN="${SAFETY_MARGIN:-10}"
+  fetch_h() {
+    body="$(curl -fsS --max-time 5 "$1")" || return 1
+    printf '%s' "$body" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["height"]))'
+  }
+  is_pos() { printf '%s' "$1" | grep -Eq '^[0-9]+$' && [ "$1" -gt 0 ]; }
+  if [ -z "${H1:-}" ]; then
+    [ -n "${NODE1_URL:-}" ] || { echo "ERROR: set H1 (>0) or NODE1_URL; refusing to init WAL" >&2; exit 1; }
+    H1="$(fetch_h "$NODE1_URL")" || { echo "ERROR: failed to query NODE1_URL; refusing to init WAL" >&2; exit 1; }
+  fi
+  if [ -z "${H2:-}" ]; then
+    [ -n "${NODE2_URL:-}" ] || { echo "ERROR: set H2 (>0) or NODE2_URL; refusing to init WAL" >&2; exit 1; }
+    H2="$(fetch_h "$NODE2_URL")" || { echo "ERROR: failed to query NODE2_URL; refusing to init WAL" >&2; exit 1; }
+  fi
+  if ! is_pos "$H1" || ! is_pos "$H2" || ! is_pos "$SAFETY_MARGIN"; then
+    echo "ERROR: H1='$H1' H2='$H2' SAFETY_MARGIN='$SAFETY_MARGIN' must be integers > 0; refusing to init WAL" >&2
+    exit 1
+  fi
+  LIVE_H=$(( H1 > H2 ? H1 : H2 ))
+  SKIP_HEIGHT=$(( LIVE_H + SAFETY_MARGIN ))
+  echo "Trusted heights: H1=${H1}, H2=${H2} -> LIVE_H=${LIVE_H}, SKIP_HEIGHT=${SKIP_HEIGHT}"
+  ./bin/noegesis-node init-validator-state \
+    -network testnet -data-dir ./host-b/data -genesis-file ./genesis.json -skip-height "$SKIP_HEIGHT"
+)
 ```
 
-   Verify the printed `SkipThrough` equals `${SKIP_HEIGHT}` and is strictly greater than the current chain height before starting Host B with `-validator-key`.
+   Example invocations before pasting the block above:
+   - Option A (manual heights from two peer operators): `export H1=5000 H2=5001` (then `unset H1 H2` afterwards).
+   - Option B (two private/SSH-tunneled endpoints): `export NODE1_URL="http://127.0.0.1:18091/api/status" NODE2_URL="http://127.0.0.1:18092/api/status"`.
+
+   Verify the printed `SkipThrough` equals `${SKIP_HEIGHT}` and is strictly greater than the live chain height before starting Host B with `-validator-key`.
 
 ---
 
@@ -347,32 +385,28 @@ Breaking wire or consensus upgrades **cannot** replay old `blocks.log` directori
 
 ### 7.1 Plain Full-Node Data Reset (Non-Validator Only)
 
-Use when a non-validator node needs to resync `blocks.log` from peers:
+Use when a non-validator node needs to resync `blocks.log` from peers. First confirm `noegesis-node` is stopped, remove chain data while optionally preserving `node-identity.json`, and then restart the full node with `-peers <seed:9090>` to resync from height 0:
 
 ```bash
-# 1. Confirm noegesis-node is stopped first.
-# 2. Remove chain data while optionally preserving node-identity.json:
 rm -rf ./data/blocks.log ./data/brains ./data/exams ./data/peers.dat
-# 3. Restart the full node with -peers <seed:9090> to resync from height 0.
 ```
 
 ### 7.2 New-Network / New-Genesis Reset (Validator or Full Node)
 
-Use **only** when switching to a brand-new `genesis.json` (different `GenesisHash`):
+Use **only** when switching to a brand-new `genesis.json` (different `GenesisHash`). Confirm `noegesis-node` is stopped, archive the old data directory, verify `new-genesis.json`, and (validators only) initialize a fresh WAL bound to the new `GenesisHash`:
 
 ```bash
-# 1. Confirm noegesis-node is stopped.
-# 2. Archive old data directory instead of deleting blindly:
-mv ./data "./data.archive.$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p ./data && chmod 700 ./data
-# 3. Verify the new genesis.json:
-./bin/noegesis-node verify-genesis -file ./new-genesis.json
-# 4. (Validators only) Initialize fresh WAL bound to the new GenesisHash:
-./bin/noegesis-node init-validator-state \
-  -network testnet \
-  -data-dir ./data \
-  -genesis-file ./new-genesis.json \
-  -genesis
+(
+  set -euo pipefail
+  mv ./data "./data.archive.$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p ./data && chmod 700 ./data
+  ./bin/noegesis-node verify-genesis -file ./new-genesis.json
+  ./bin/noegesis-node init-validator-state \
+    -network testnet \
+    -data-dir ./data \
+    -genesis-file ./new-genesis.json \
+    -genesis
+)
 ```
 
 > **NEVER delete `priv_validator_state.json` and run `init-validator-state -genesis` on an already-running chain with the same `GenesisHash` and `validator-wallet.json`.** That erases double-sign protection and risks slashing.
@@ -381,35 +415,36 @@ mkdir -p ./data && chmod 700 ./data
 
 ## 8. Log Collection & Sanitized Incident Bundle
 
-When reporting a stall, fatal consensus stop (`exit 1` with `fatal consensus stop: ...`), or peer issue, collect a **sanitized** diagnostic bundle that **never** includes private keys or WAL contents:
+When reporting a stall, fatal consensus stop (`exit 1` with `fatal consensus stop: ...`), or peer issue, collect a **sanitized** diagnostic bundle that **never** includes private keys or WAL contents. The block runs in a subshell `( ... )` so missing-log or secret-detection errors exit cleanly without closing your interactive terminal (on Linux `systemd`, capture logs with `journalctl -u noegesis-node -n 500 --no-pager > "${BUNDLE_DIR}/node.log"` instead of reading `LOG_FILE`):
 
 ```bash
-LOG_FILE="${LOG_FILE:-./node.log}"
-BUNDLE_DIR="./diag-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "${BUNDLE_DIR}"
+(
+  set -euo pipefail
+  LOG_FILE="${LOG_FILE:-./node.log}"
+  DATA_DIR="${DATA_DIR:-./data}"
+  BUNDLE_DIR="./diag-$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "${BUNDLE_DIR}"
 
-./bin/noegesis-node version > "${BUNDLE_DIR}/version.txt" 2>&1 || true
-./bin/noegesis-node healthcheck -url http://127.0.0.1:8090/api/status > "${BUNDLE_DIR}/healthcheck.txt" 2>&1 || true
-curl -sS http://127.0.0.1:8090/api/status > "${BUNDLE_DIR}/status.json" 2>&1 || true
-curl -sS http://127.0.0.1:8090/api/validators > "${BUNDLE_DIR}/validators.json" 2>&1 || true
-ls -la ./data > "${BUNDLE_DIR}/data-dir-listing.txt" 2>&1 || true
+  ./bin/noegesis-node version > "${BUNDLE_DIR}/version.txt" 2>&1 || true
+  ./bin/noegesis-node healthcheck -url http://127.0.0.1:8090/api/status > "${BUNDLE_DIR}/healthcheck.txt" 2>&1 || true
+  curl -sS http://127.0.0.1:8090/api/status > "${BUNDLE_DIR}/status.json" 2>&1 || true
+  curl -sS http://127.0.0.1:8090/api/validators > "${BUNDLE_DIR}/validators.json" 2>&1 || true
+  ls -la "${DATA_DIR}" > "${BUNDLE_DIR}/data-dir-listing.txt" 2>&1 || true
 
-# Copy recent stdout/stderr logs — fail loudly if LOG_FILE is missing (never mask with || true).
-# On Linux systemd, capture logs via: journalctl -u noegesis-node -n 500 --no-pager > "${BUNDLE_DIR}/node.log"
-if [ ! -f "${LOG_FILE}" ]; then
-  echo "ERROR: log file not found: ${LOG_FILE} (set LOG_FILE=/path/to/node.log or start node with '>> ./node.log 2>&1')" >&2
-  exit 1
-fi
-tail -n 500 "${LOG_FILE}" > "${BUNDLE_DIR}/node.log"
+  if [ ! -f "${LOG_FILE}" ]; then
+    echo "ERROR: log file not found: ${LOG_FILE} (set LOG_FILE=/path/to/node.log or start node with '>> ./node.log 2>&1')" >&2
+    exit 1
+  fi
+  tail -n 500 "${LOG_FILE}" > "${BUNDLE_DIR}/node.log"
 
-# Safety check: verify zero private seed material leaked into bundle before archiving
-if grep -R -i -E 'master_seed_hex|last_sign_bytes_hex' "${BUNDLE_DIR}" >/dev/null 2>&1; then
-  echo "ABORT: secret material detected in ${BUNDLE_DIR}" >&2
-  exit 1
-fi
+  if grep -R -i -E 'master_seed_hex|last_sign_bytes_hex' "${BUNDLE_DIR}" >/dev/null 2>&1; then
+    echo "ABORT: secret material detected in ${BUNDLE_DIR}" >&2
+    exit 1
+  fi
 
-tar -czf "${BUNDLE_DIR}.tar.gz" -C "$(dirname "${BUNDLE_DIR}")" "$(basename "${BUNDLE_DIR}")"
-ls -lh "${BUNDLE_DIR}.tar.gz"
+  tar -czf "${BUNDLE_DIR}.tar.gz" -C "$(dirname "${BUNDLE_DIR}")" "$(basename "${BUNDLE_DIR}")"
+  ls -lh "${BUNDLE_DIR}.tar.gz"
+)
 ```
 
 ---
@@ -427,7 +462,7 @@ Key safety settings in the unit:
 - `EnvironmentFile=/etc/noegesis/node.env` (`0600`) provides `NOEGESIS_VALIDATOR_KEY_FILE=/etc/noegesis/validator-wallet.json` (no secret flags on the command line).
 - `Restart=on-failure`, `RestartSec=5s`, `StartLimitIntervalSec=300`, `StartLimitBurst=3`: limits automatic restarts so a fatal WAL or consensus divergence (`exit 1`) halts loudly instead of restart-looping.
 
-Install and enable on Linux:
+Install binary, config, and unit on Linux:
 
 ```bash
 sudo useradd --system --home-dir /var/lib/noegesis --shell /usr/sbin/nologin noegesis
@@ -441,14 +476,25 @@ NOEGESIS_VALIDATOR_KEY_FILE=/etc/noegesis/validator-wallet.json
 EOF
 sudo chown noegesis:noegesis /etc/noegesis/node.env
 sudo chmod 0600 /etc/noegesis/node.env
+```
 
-# Initialize priv_validator_state.json once as the noegesis user before first start:
+> **CRITICAL (WAL initialization before starting `systemd`)**:
+> - Run `init-validator-state -genesis` below **ONLY** for a brand-new height-0 genesis launch.
+> - If joining an already-running chain, migrating an existing validator, or recovering from disaster, **DO NOT** run `-genesis` — first prepare `/var/lib/noegesis/priv_validator_state.json` (owned by `noegesis:noegesis`, mode `0600`) using **§4** (sync as non-validator full node first) or **§5** (carry WAL from Host A / compute `-skip-height` from two trusted nodes), then install and start the unit.
+
+For a **brand-new height-0 genesis launch ONLY**, initialize `/var/lib/noegesis/priv_validator_state.json` as `noegesis`:
+
+```bash
 sudo -u noegesis /usr/local/bin/noegesis-node init-validator-state \
   -network testnet \
   -data-dir /var/lib/noegesis \
   -genesis-file /etc/noegesis/genesis.json \
   -genesis
+```
 
+Edit `docs/examples/noegesis-node.service` to set your real `-peers` (and optional `-p2p-advertise`), then install and enable the service:
+
+```bash
 sudo install -m 0644 docs/examples/noegesis-node.service /etc/systemd/system/noegesis-node.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now noegesis-node
@@ -464,24 +510,49 @@ A matching `launchd` plist template is provided at [`docs/examples/com.noegesis.
 plutil -lint docs/examples/com.noegesis.node.plist
 ```
 
-Create the data and log directories referenced by `StandardOutPath` / `StandardErrorPath` in the plist **before** loading the agent:
+1. Create the data and log directories referenced by the plist (`StandardOutPath` / `StandardErrorPath`), and install the binary, `genesis.json`, and `validator-wallet.json` into the exact paths referenced in the plist:
 
 ```bash
-umask 077
-mkdir -p "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
-chmod 700 "$HOME/.noegesis" "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
+(
+  set -euo pipefail
+  umask 077
+  mkdir -p "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
+  chmod 700 "$HOME/.noegesis" "$HOME/.noegesis/data" "$HOME/.noegesis/logs"
+  sudo install -m 0755 ./bin/noegesis-node /usr/local/bin/noegesis-node
+  install -m 0644 ./genesis.json "$HOME/.noegesis/genesis.json"
+  install -m 0600 ./keys/validator-wallet.json "$HOME/.noegesis/validator-wallet.json"
+)
 ```
 
-Copy the plist to `~/Library/LaunchAgents/com.noegesis.node.plist`, replace `REPLACE_USER` with your username, then manage via:
+2. Initialize `$HOME/.noegesis/data/priv_validator_state.json` **before** loading the plist:
+   - Run `-genesis` below **ONLY** for a brand-new height-0 genesis launch.
+   - If joining a running chain, migrating, or recovering from disaster, prepare `$HOME/.noegesis/data/priv_validator_state.json` (`0600`) via **§4** or **§5** instead — **never** run `-genesis` on a live chain:
 
 ```bash
+/usr/local/bin/noegesis-node init-validator-state \
+  -network testnet \
+  -data-dir "$HOME/.noegesis/data" \
+  -genesis-file "$HOME/.noegesis/genesis.json" \
+  -genesis
+```
+
+3. Copy the plist to `~/Library/LaunchAgents/com.noegesis.node.plist`, replace `REPLACE_USER` and `PEER1_HOST:9090,PEER2_HOST:9090` (and add `-p2p-advertise <PUBLIC_IP:9090>` if behind NAT), verify with `plutil -lint`, then load and manage:
+
+```bash
+cp docs/examples/com.noegesis.node.plist ~/Library/LaunchAgents/com.noegesis.node.plist
+plutil -lint ~/Library/LaunchAgents/com.noegesis.node.plist
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.noegesis.node.plist
 launchctl print "gui/$(id -u)/com.noegesis.node"
+```
 
-# To stop and permanently prevent auto-restart on next login/reboot:
+To stop and permanently prevent auto-restart on next login/reboot (e.g., before migrating off this host):
+
+```bash
 launchctl bootout "gui/$(id -u)/com.noegesis.node"
 launchctl disable "gui/$(id -u)/com.noegesis.node"
 mkdir -p "$HOME/.noegesis-disabled"
 mv ~/Library/LaunchAgents/com.noegesis.node.plist \
   "$HOME/.noegesis-disabled/com.noegesis.node.plist.disabled"
 ```
+
+> **Re-enabling after `launchctl disable`**: If you previously ran `launchctl disable "gui/$(id -u)/com.noegesis.node"`, `launchctl bootstrap` alone will NOT start the agent again — you MUST first run `launchctl enable "gui/$(id -u)/com.noegesis.node"` (after restoring the plist and verifying WAL safety) before calling `launchctl bootstrap`.

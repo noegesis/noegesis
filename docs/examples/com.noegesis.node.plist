@@ -16,8 +16,11 @@
     <string>-addr</string>
     <string>127.0.0.1:8090</string>
     <string>-p2p-addr</string>
-    <string>127.0.0.1:9090</string>
+    <string>0.0.0.0:9090</string>
+    <!-- If behind NAT/0.0.0.0, add: <string>-p2p-advertise</string><string>PUBLIC_IP:9090</string> -->
     <string>-no-default-seeds</string>
+    <string>-peers</string>
+    <string>PEER1_HOST:9090,PEER2_HOST:9090</string>
     <string>-reality-feeds</string>
     <string>arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&amp;max_results=5</string>
     <string>-bft-interval</string>

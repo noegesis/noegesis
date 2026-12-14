@@ -22,6 +22,7 @@ ExecStart=/usr/local/bin/noegesis-node run \
   -addr 127.0.0.1:8090 \
   -p2p-addr 0.0.0.0:9090 \
   -no-default-seeds \
+  -peers PEER1_HOST:9090,PEER2_HOST:9090 \
   -reality-feeds "arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&max_results=5" \
   -bft-interval 10s \
   -data-dir /var/lib/noegesis
