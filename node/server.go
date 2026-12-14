@@ -384,6 +384,13 @@ func (n *DevnetNode) handleDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	// Read in-memory observed commit signing heights BEFORE loading nodeSnapshot
+	// so a concurrent block commit between the two reads cannot advance observed
+	// past snap.Height and momentarily drop a validator's older height on this response.
+	var observed map[ncrypto.Address]uint64
+	if n.Peer != nil {
+		observed = n.Peer.ObservedCommitSignedHeights()
+	}
 	snap := n.loadSnapshot()
 	ms := n.loadMempoolSnapshot()
 	latestGen := snap.Lineage[len(snap.Lineage)-1]
@@ -419,30 +426,28 @@ func (n *DevnetNode) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			// Merge in-memory verified commit precommits (including late
 			// LastCommit votes that missed a block's QC) via monotonic max
 			// without acquiring n.mu or mutating the shared snapshot slice.
-			if len(snap.ValidatorSigning) > 0 && len(snap.ValidatorSigningAddrs) == len(snap.ValidatorSigning) {
-				if observed := n.Peer.ObservedCommitSignedHeights(); len(observed) > 0 {
-					var merged []ValidatorSigningStatus
-					for i, addr := range snap.ValidatorSigningAddrs {
-						obsH := observed[addr]
-						if obsH == 0 || obsH > snap.Height {
-							continue
-						}
-						var curH uint64
-						if snap.ValidatorSigning[i].LastSignedHeight != nil {
-							curH = *snap.ValidatorSigning[i].LastSignedHeight
-						}
-						if obsH > curH {
-							if merged == nil {
-								merged = make([]ValidatorSigningStatus, len(snap.ValidatorSigning))
-								copy(merged, snap.ValidatorSigning)
-							}
-							hCopy := obsH
-							merged[i].LastSignedHeight = &hCopy
-						}
+			if len(snap.ValidatorSigning) > 0 && len(snap.ValidatorSigningAddrs) == len(snap.ValidatorSigning) && len(observed) > 0 {
+				var merged []ValidatorSigningStatus
+				for i, addr := range snap.ValidatorSigningAddrs {
+					obsH := observed[addr]
+					if obsH == 0 || obsH > snap.Height {
+						continue
 					}
-					if merged != nil {
-						valSigning = merged
+					var curH uint64
+					if snap.ValidatorSigning[i].LastSignedHeight != nil {
+						curH = *snap.ValidatorSigning[i].LastSignedHeight
 					}
+					if obsH > curH {
+						if merged == nil {
+							merged = make([]ValidatorSigningStatus, len(snap.ValidatorSigning))
+							copy(merged, snap.ValidatorSigning)
+						}
+						hCopy := obsH
+						merged[i].LastSignedHeight = &hCopy
+					}
+				}
+				if merged != nil {
+					valSigning = merged
 				}
 			}
 		}
