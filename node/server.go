@@ -15,6 +15,7 @@
 //	GET  /                      Embedded Studio dashboard HTML
 //	GET  /api/status            Node sync, network, epoch, genesis, mempool, and upgrade status
 //	GET  /api/blocks            Recent finalized blocks (up to 15)
+//	GET  /api/block?height=<h>  Single committed block full hash, full state_root, and genesis_hash (O(1) lock-free)
 //	GET  /api/epochs            Historical epoch summaries
 //	GET  /api/accounts          Tracked public account addresses & balances (zero private keys)
 //	GET  /api/balance           Single account liquid/locked balance & nonce
@@ -80,7 +81,18 @@ const (
 	// MaxStatusResponseBytes is the target upper bound on serialized
 	// GET /api/status responses under worst-case bounded fields.
 	MaxStatusResponseBytes = 64 * 1024
+	// MaxBlockCommitmentResponseBytes caps the serialized JSON size of
+	// GET /api/block?height=<h> responses.
+	MaxBlockCommitmentResponseBytes = 4 * 1024
 )
+
+// BlockCommitmentResponse is returned by GET /api/block?height=<h>.
+type BlockCommitmentResponse struct {
+	Height      uint64 `json:"height"`
+	Hash        string `json:"hash"`
+	StateRoot   string `json:"state_root"`
+	GenesisHash string `json:"genesis_hash"`
+}
 
 // ValidatorSigningStatus reports the highest committed block height at which
 // this node has observed a cryptographically verified commit signature from an
@@ -194,6 +206,7 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /", n.handleDashboard)
 	mux.HandleFunc("GET /api/status", n.handleStatus)
 	mux.HandleFunc("GET /api/blocks", n.handleBlocks)
+	mux.HandleFunc("GET /api/block", n.handleBlockByHeight)
 	mux.HandleFunc("GET /api/epochs", n.handleEpochs)
 	mux.HandleFunc("GET /api/accounts", n.handleAccounts)
 	mux.HandleFunc("GET /api/balance", n.handleBalance)
@@ -902,6 +915,48 @@ func (n *DevnetNode) handleExamBundle(w http.ResponseWriter, r *http.Request) {
 func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	snap := n.loadSnapshot()
 	writeJSON(w, http.StatusOK, snap.RecentBlocks)
+}
+
+// handleBlockByHeight serves GET /api/block?height=<h> from the immutable
+// committed snapshot in O(1) time without acquiring n.mu or scanning the chain.
+func (n *DevnetNode) handleBlockByHeight(w http.ResponseWriter, r *http.Request) {
+	vals := r.URL.Query()["height"]
+	if len(vals) != 1 || vals[0] == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("height query parameter must be a single non-negative integer"))
+		return
+	}
+	rawH := vals[0]
+	for i := 0; i < len(rawH); i++ {
+		if rawH[i] < '0' || rawH[i] > '9' {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: expected non-negative decimal integer", rawH))
+			return
+		}
+	}
+	h, err := strconv.ParseUint(rawH, 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: %w", rawH, err))
+		return
+	}
+	snap := n.loadSnapshot()
+	entry, ok := snap.BlockCommitment(h)
+	if !ok {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("block at height %d not found", h))
+		return
+	}
+	resp := BlockCommitmentResponse{
+		Height:      h,
+		Hash:        entry.Hash.Hex(),
+		StateRoot:   entry.StateRoot.Hex(),
+		GenesisHash: snap.GenesisHash,
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil || len(raw) > MaxBlockCommitmentResponseBytes {
+		writeErr(w, http.StatusInternalServerError, errors.New("block commitment response exceeded size cap"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (n *DevnetNode) handleEpochs(w http.ResponseWriter, _ *http.Request) {

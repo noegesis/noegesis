@@ -222,6 +222,8 @@ type DevnetNode struct {
 	txIndexQueue              *counted.FIFOQueue[nodeTxIndexSegment]
 	txLookupLimit             uint64
 	txIndexedHeight           uint64
+	blockCommitPages          []*[blockCommitmentPageSize]blockCommitmentEntry
+	blockCommitCount          uint64
 	validatorLastSignedHeight map[ncrypto.Address]uint64
 	lastSealedFormalEp        uint64
 	lastSealedFormalHExam     uint64
