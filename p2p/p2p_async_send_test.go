@@ -30,54 +30,100 @@ func newListeningPeerNode(t *testing.T, id string, ch *ledger.Chain, configure f
 	return n
 }
 
+type largeHistoryCacheKey struct {
+	numBlocks   int
+	txsPerBlock int
+}
+
+type largeHistoryCacheEntry struct {
+	chain    *ledger.Chain
+	proposer *ncrypto.KeyPair
+	alloc    map[ncrypto.Address]uint64
+	blocks   []*ledger.Block
+}
+
+var (
+	largeHistoryCacheMu sync.Mutex
+	largeHistoryCache   = make(map[largeHistoryCacheKey]*largeHistoryCacheEntry)
+)
+
 // buildLargeValidHistory builds numBlocks real signed blocks each containing
 // txsPerBlock valid signed transfers (~5.4 KiB/tx) distributed across multiple
 // senders (staying within the 64-tx per-sender mempool limit) so full-history
-// replies comfortably exceed OS loopback TCP socket buffers.
+// replies comfortably exceed OS loopback TCP socket buffers. The immutable
+// baseline chain is cached per (numBlocks, txsPerBlock) and isolated per caller
+// via CloneForProposal so -count=5 stress runs do not re-sign thousands of
+// identical ML-DSA-65 transactions.
 func buildLargeValidHistory(t *testing.T, numBlocks, txsPerBlock int) (*ledger.Chain, *ncrypto.KeyPair, map[ncrypto.Address]uint64, []*ledger.Block) {
 	t.Helper()
-	proposer := p2pSecKey(t, "async-send-proposer")
-	recv := p2pSecKey(t, "async-send-recv")
+	key := largeHistoryCacheKey{numBlocks: numBlocks, txsPerBlock: txsPerBlock}
+	largeHistoryCacheMu.Lock()
+	entry := largeHistoryCache[key]
+	if entry == nil {
+		proposer := p2pSecKey(t, "async-send-proposer")
+		recv := p2pSecKey(t, "async-send-recv")
 
-	numSenders := (txsPerBlock + 63) / 64
-	if numSenders < 1 {
-		numSenders = 1
-	}
-	senders := make([]*ncrypto.KeyPair, numSenders)
-	nonces := make([]uint64, numSenders)
-	alloc := make(map[ncrypto.Address]uint64, numSenders)
-	for i := 0; i < numSenders; i++ {
-		kp := p2pSecKey(t, "async-send-sender-"+string(rune('a'+i)))
-		senders[i] = kp
-		alloc[kp.Address] = 100_000_000_000
-	}
-	ch, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, alloc, testfixtures.NewBigramBrain())
-	if err != nil {
-		t.Fatalf("NewChain: %v", err)
-	}
-
-	blocks := make([]*ledger.Block, 0, numBlocks)
-	ts := ch.Tip().Header.TimestampUnix
-	for h := 1; h <= numBlocks; h++ {
-		for i := 0; i < txsPerBlock; i++ {
-			si := i % numSenders
-			tx, err := ledger.NewTransferTx(senders[si], recv.Address, 1, ledger.DefaultMinMempoolFeeNoets, nonces[si])
-			if err != nil {
-				t.Fatalf("NewTransferTx(h=%d,i=%d): %v", h, i, err)
-			}
-			nonces[si]++
-			if err := ch.SubmitTx(tx); err != nil {
-				t.Fatalf("SubmitTx(h=%d,i=%d): %v", h, i, err)
-			}
+		numSenders := (txsPerBlock + 63) / 64
+		if numSenders < 1 {
+			numSenders = 1
 		}
-		ts += 10
-		blk, err := ch.ProduceBlock(proposer, ts)
+		senders := make([]*ncrypto.KeyPair, numSenders)
+		nonces := make([]uint64, numSenders)
+		alloc := make(map[ncrypto.Address]uint64, numSenders)
+		for i := 0; i < numSenders; i++ {
+			kp := p2pSecKey(t, "async-send-sender-"+string(rune('a'+i)))
+			senders[i] = kp
+			alloc[kp.Address] = 100_000_000_000
+		}
+		ch, err := ledger.NewChain(ledger.DefaultTestnetSchedule(), protocol.DefaultEdgePolicy().WithPhaseDurations(protocol.TestnetPhaseDurations()), proposer, alloc, testfixtures.NewBigramBrain())
 		if err != nil {
-			t.Fatalf("ProduceBlock(h=%d): %v", h, err)
+			largeHistoryCacheMu.Unlock()
+			t.Fatalf("NewChain: %v", err)
 		}
-		blocks = append(blocks, blk)
+
+		blocks := make([]*ledger.Block, 0, numBlocks)
+		ts := ch.Tip().Header.TimestampUnix
+		for h := 1; h <= numBlocks; h++ {
+			for i := 0; i < txsPerBlock; i++ {
+				si := i % numSenders
+				tx, err := ledger.NewTransferTx(senders[si], recv.Address, 1, ledger.DefaultMinMempoolFeeNoets, nonces[si])
+				if err != nil {
+					largeHistoryCacheMu.Unlock()
+					t.Fatalf("NewTransferTx(h=%d,i=%d): %v", h, i, err)
+				}
+				nonces[si]++
+				if err := ch.SubmitTx(tx); err != nil {
+					largeHistoryCacheMu.Unlock()
+					t.Fatalf("SubmitTx(h=%d,i=%d): %v", h, i, err)
+				}
+			}
+			ts += 10
+			blk, err := ch.ProduceBlock(proposer, ts)
+			if err != nil {
+				largeHistoryCacheMu.Unlock()
+				t.Fatalf("ProduceBlock(h=%d): %v", h, err)
+			}
+			blocks = append(blocks, blk)
+		}
+		entry = &largeHistoryCacheEntry{
+			chain:    ch,
+			proposer: proposer,
+			alloc:    alloc,
+			blocks:   blocks,
+		}
+		largeHistoryCache[key] = entry
 	}
-	return ch, proposer, alloc, blocks
+	largeHistoryCacheMu.Unlock()
+
+	allocCopy := make(map[ncrypto.Address]uint64, len(entry.alloc))
+	for k, v := range entry.alloc {
+		allocCopy[k] = v
+	}
+	blocksCopy := make([]*ledger.Block, len(entry.blocks))
+	for i, b := range entry.blocks {
+		blocksCopy[i] = b.Clone()
+	}
+	return entry.chain.CloneForProposal(), entry.proposer, allocCopy, blocksCopy
 }
 
 func cloneHistoryChain(t *testing.T, proposer *ncrypto.KeyPair, alloc map[ncrypto.Address]uint64, blocks []*ledger.Block) *ledger.Chain {
@@ -108,8 +154,8 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 		txsPerBlock = 96 // ~520 KiB/block => ~6.2 MiB per full history (~12.4 MiB bidirectional)
 		rounds      = 20
 	)
-	chainA, propKP, alloc, blocks := buildLargeValidHistory(t, numBlocks, txsPerBlock)
-	chainB := cloneHistoryChain(t, propKP, alloc, blocks)
+	chainA, propKP, alloc, _ := buildLargeValidHistory(t, numBlocks, txsPerBlock)
+	chainB := chainA.CloneForProposal()
 
 	recA := make(chan uint64, rounds*numBlocks*2)
 	recB := make(chan uint64, rounds*numBlocks*2)
