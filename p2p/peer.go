@@ -750,6 +750,7 @@ type peerConn struct {
 	remoteIP            string
 	dialedAddr          string // Set ONLY for outbound connections we initiated (never overwritten by remote Hello)
 	helloSeen           bool
+	helloComplete       bool // Set under peersMu after case MsgHello finishes (including missed-block catch-up scheduling)
 	helloSentHeight     uint64
 	remoteID            string
 	remoteNetID         string
@@ -1884,6 +1885,21 @@ func (p *PeerNode) PeerCount() int {
 	n := 0
 	for pc := range p.peers {
 		if pc.helloSeen {
+			n++
+		}
+	}
+	return n
+}
+
+// handshakesCompleteCount returns the number of active connections that have
+// finished the entire case MsgHello handler (including post-Hello missed-block
+// catch-up scheduling).
+func (p *PeerNode) handshakesCompleteCount() int {
+	p.peersMu.RLock()
+	defer p.peersMu.RUnlock()
+	n := 0
+	for pc := range p.peers {
+		if pc.helloComplete {
 			n++
 		}
 	}
@@ -3132,6 +3148,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 				_ = pc.enqueueBlockRange(startH+1, endH, false)
 			}
+			p.peersMu.Lock()
+			pc.helloComplete = true
+			p.peersMu.Unlock()
 
 		case MsgGetBlocks:
 			var req GetBlocksMsg

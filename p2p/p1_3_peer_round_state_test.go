@@ -63,8 +63,8 @@ func TestP1_3_LaggingPeerCatchesUpAndReceivesMissedVotes(t *testing.T) {
 		t.Fatalf("connect 0->3: %v", err)
 	}
 	waitExamCond(t, 2*time.Second, func() bool {
-		return c.nodes[0].PeerCount() == 1 && c.nodes[3].PeerCount() == 1
-	}, "nodes[0] and nodes[3] connected")
+		return c.nodes[0].handshakesCompleteCount() == 1 && c.nodes[3].handshakesCompleteCount() == 1
+	}, "nodes[0] and nodes[3] handshake processing completed")
 
 	// Commit Block #1 locally on nodes[0] ONLY (simulating Block #1 delayed on the
 	// link to lagging peer nodes[3], which stays at committed height 0 / deciding height 1).
@@ -77,6 +77,14 @@ func TestP1_3_LaggingPeerCatchesUpAndReceivesMissedVotes(t *testing.T) {
 	c.nodes[0].chainMu.Unlock()
 	c.nodes[0].markSeen(blk1.Hash())
 	c.nodes[0].onBFTHeightCommitted(blk1)
+	// Keep nodes[3] deterministically lagging at height 1 until the catch-up step
+	// below: without clearing archived LastCommit precommits on nodes[0], the
+	// height-1 QC votes gossiped by GossipCurrentBFTVotes (or the 200ms background
+	// gossip tick) let nodes[3] form a height-1 pending quorum and auto-fetch blk1
+	// from nodes[0] before the test manually applies blk1 to nodes[3].
+	c.nodes[0].bftMu.Lock()
+	c.nodes[0].bft.lastCommitVotes = nil
+	c.nodes[0].bftMu.Unlock()
 
 	// Verify PeerRoundState tracking: nodes[0] knows nodes[3] is at height 1,
 	// while nodes[3] received nodes[0]'s MsgNewRoundStep{Height: 2}.
