@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.noegesis.node</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/noegesis-node</string>
+    <string>run</string>
+    <string>-genesis-file</string>
+    <string>/Users/REPLACE_USER/.noegesis/genesis.json</string>
+    <string>-node-id</string>
+    <string>validator-1</string>
+    <string>-addr</string>
+    <string>127.0.0.1:8090</string>
+    <string>-p2p-addr</string>
+    <string>0.0.0.0:9090</string>
+    <!-- If behind NAT/0.0.0.0, add: <string>-p2p-advertise</string><string>PUBLIC_IP:9090</string> -->
+    <string>-no-default-seeds</string>
+    <string>-peers</string>
+    <string>PEER1_HOST:9090,PEER2_HOST:9090</string>
+    <string>-reality-feeds</string>
+    <string>arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&amp;max_results=5</string>
+    <string>-bft-interval</string>
+    <string>10s</string>
+    <string>-data-dir</string>
+    <string>/Users/REPLACE_USER/.noegesis/data</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NOEGESIS_VALIDATOR_KEY_FILE</key>
+    <string>/Users/REPLACE_USER/.noegesis/validator-wallet.json</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Do not loop indefinitely on fatal WAL/consensus exit (code 1); inspect logs before restarting. -->
+  <key>KeepAlive</key>
+  <false/>
+
+  <key>Umask</key>
+  <integer>63</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/REPLACE_USER/.noegesis/logs/noegesis-node.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/REPLACE_USER/.noegesis/logs/noegesis-node.err.log</string>
+</dict>
+</plist>
