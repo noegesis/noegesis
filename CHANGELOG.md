@@ -384,6 +384,9 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Changed
 
+- **Split `darwin/amd64` non-race scale tests into parallel `darwin/amd64 scale` CI job (`.github/workflows/ci.yml`)**:
+  Moved the `Run single-threaded scale and simulation tests without -race` (`make test-scale GOTESTFLAGS=-v`) step off the `darwin/amd64` job onto a dedicated parallel `darwin/amd64 scale` job on `macos-15-intel` (`timeout-minutes: 25`, zero tests dropped, same manifest coverage guard via `scripts/ci/run_split_tests.sh scale`, all existing job names and other platforms unchanged) to keep `darwin/amd64` safely below the 25-minute job limit without raising the timeout.
+
 - Count node pending transaction and sender indexes, check follower block application work, and extend the encapsulation gate to indirect ledger importers.
 
 - **Independent 5-platform CI replay matrix, tightened AST gate, and O(log N) mempool deterministic work assertions**
