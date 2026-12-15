@@ -347,6 +347,28 @@ jobs:
               print(f"::warning title=Mempool SubmitTx Latency::Full-pool 4096 SubmitTx median {med_ms:.3f} ms/op exceeds 1.000 ms advisory target")
           PY
 
+  fault-test:
+    name: Multi-Process Fault Tests (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Run T5 extended multi-process fault suite (make fault-test)
+        run: make fault-test
+
   nightly-stress-race:
     name: Nightly Concurrency Stress (-race -count=5)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.stress_race)

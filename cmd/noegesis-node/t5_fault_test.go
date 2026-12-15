@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,47 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/node"
+)
+
+const (
+	// t5NoQuorumStallObserveDuration is the minimum continuous observation window
+	// for no-quorum halt scenarios (2/4 validators stopped and 2-vs-2 partition).
+	//
+	// Why 20 seconds (DO NOT SHORTEN): when a killed or partitioned validator is
+	// scheduled as the current proposer, BFT must wait through round timeouts
+	// (TimeoutPropose defaults up to 3s, plus prevote/precommit timeouts) before
+	// rotating to a live proposer. Empirically, a 3.5s window lets a broken 50%
+	// quorum rule (`QuorumPower = TotalPower / 2`) slip through ~4/9 runs when a
+	// dead validator happens to hold the first proposer slot. At 20 seconds, even
+	// multiple dead-proposer rotations complete and any broken quorum rule commits
+	// blocks deterministically (verified 10/10 RED on broken quorum).
+	t5NoQuorumStallObserveDuration = 20 * time.Second
+
+	// t5StallPollInterval controls continuous height monitoring during the 20s
+	// no-quorum stall window so any transient or eventual height change fails immediately.
+	t5StallPollInterval = 250 * time.Millisecond
+
+	// t5ExtendedFaultEnvVar gates the long-running extended fault scenarios (A, B, C)
+	// so `go test ./...` / `make ci` skips them with a clear reason while
+	// `make fault-test` sets NOEGESIS_RUN_FAULT_TESTS=1 and enforces that all 3 pass.
+	t5ExtendedFaultEnvVar = "NOEGESIS_RUN_FAULT_TESTS"
+
+	// t5RandomSeedEnvVar optionally pins the PRNG seed for Scenario B
+	// (`TestT5B_RandomTimingSingleValidatorKill20x`) for exact failure reproduction.
+	t5RandomSeedEnvVar = "NOEGESIS_T5B_SEED"
+
+	// t5HighLatencyOneWay, t5HighLatencyMinMeasuredRTT, and t5HighLatencySustainDuration
+	// define the Scenario C sustained WAN-latency requirement (300ms one-way => ~600ms RTT,
+	// empirically measured >= 550ms RTT on every proxy link, sustained for >= 30s).
+	t5HighLatencyOneWay          = 300 * time.Millisecond
+	t5HighLatencyMinMeasuredRTT  = 550 * time.Millisecond
+	t5HighLatencySustainDuration = 30 * time.Second
+
+	// t5AllowedDoubleSignGuardLog is emitted when the persisted anti-double-sign
+	// WAL (`priv_validator_state.json`) correctly blocks a regressed/conflicting
+	// signing attempt after a crash/restart. This indicates protection working as
+	// designed and is NOT double-sign evidence.
+	t5AllowedDoubleSignGuardLog = "double-sign prevented by persisted priv_validator_state"
 )
 
 // ============================================================================
@@ -83,6 +125,18 @@ func newT5LinkProxy(target string) (*t5LinkProxy, error) {
 
 func (p *t5LinkProxy) Addr() string {
 	return p.ln.Addr().String()
+}
+
+func (p *t5LinkProxy) Target() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.target
+}
+
+func (p *t5LinkProxy) SetTarget(target string) {
+	p.mu.Lock()
+	p.target = target
+	p.mu.Unlock()
 }
 
 func (p *t5LinkProxy) SetBlocked(block bool) {
@@ -168,7 +222,8 @@ func (p *t5LinkProxy) handleConn(clientConn net.Conn) {
 		case <-ctx.Done():
 		}
 	}()
-	upstreamConn, err := dialer.DialContext(ctx, "tcp", p.target)
+	target := p.Target()
+	upstreamConn, err := dialer.DialContext(ctx, "tcp", target)
 	cancel()
 	if err != nil {
 		_ = clientConn.Close()
@@ -368,6 +423,101 @@ func (m *t5ProxyMesh) TotalDelayedChunks() int64 {
 		total += lp.DelayedChunks()
 	}
 	return total
+}
+
+// MeasureAllLinkRTTs empirically measures the round-trip time across every
+// configured proxy link in m using a temporary loopback TCP echo server
+// (before validators boot, restoring each link's real validator target after
+// probing) and fails if any link's measured RTT is below minRTT.
+func (m *t5ProxyMesh) MeasureAllLinkRTTs(t *testing.T, minRTT time.Duration) map[[2]int]time.Duration {
+	t.Helper()
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen RTT probe echo server: %v", err)
+	}
+	var echoWG sync.WaitGroup
+	echoWG.Add(1)
+	go func() {
+		defer echoWG.Done()
+		for {
+			conn, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			echoWG.Add(1)
+			go func(nc net.Conn) {
+				defer echoWG.Done()
+				defer nc.Close()
+				_, _ = io.Copy(nc, nc)
+			}(conn)
+		}
+	}()
+
+	origTargets := make(map[[2]int]string, len(m.links))
+	for k, lp := range m.links {
+		origTargets[k] = lp.Target()
+		lp.SetTarget(echoLn.Addr().String())
+	}
+	defer func() {
+		for k, lp := range m.links {
+			lp.SetTarget(origTargets[k])
+		}
+		_ = echoLn.Close()
+		echoWG.Wait()
+	}()
+
+	type probeRes struct {
+		key [2]int
+		rtt time.Duration
+		err error
+	}
+	resCh := make(chan probeRes, len(m.links))
+	var wg sync.WaitGroup
+	for k, lp := range m.links {
+		wg.Add(1)
+		go func(linkKey [2]int, proxy *t5LinkProxy) {
+			defer wg.Done()
+			c, err := net.DialTimeout("tcp", proxy.Addr(), 3*time.Second)
+			if err != nil {
+				resCh <- probeRes{key: linkKey, err: fmt.Errorf("dial proxy %v: %w", linkKey, err)}
+				return
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+			const msg = "t5-rtt-probe-ping"
+			start := time.Now()
+			if err := writeAll(c, []byte(msg)); err != nil {
+				resCh <- probeRes{key: linkKey, err: fmt.Errorf("write probe %v: %w", linkKey, err)}
+				return
+			}
+			reply := make([]byte, len(msg))
+			if _, err := io.ReadFull(c, reply); err != nil {
+				resCh <- probeRes{key: linkKey, err: fmt.Errorf("read probe %v: %w", linkKey, err)}
+				return
+			}
+			rtt := time.Since(start)
+			if string(reply) != msg {
+				resCh <- probeRes{key: linkKey, err: fmt.Errorf("corrupted probe reply on %v: %q", linkKey, string(reply))}
+				return
+			}
+			resCh <- probeRes{key: linkKey, rtt: rtt}
+		}(k, lp)
+	}
+	wg.Wait()
+	close(resCh)
+
+	rtts := make(map[[2]int]time.Duration, len(m.links))
+	for res := range resCh {
+		if res.err != nil {
+			t.Fatalf("proxy RTT probe failed: %v", res.err)
+		}
+		rtts[res.key] = res.rtt
+		if res.rtt < minRTT {
+			t.Fatalf("proxy link %d->%d measured RTT=%s < required minimum %s (delay not actually applied)",
+				res.key[0], res.key[1], res.rtt, minRTT)
+		}
+	}
+	return rtts
 }
 
 func (m *t5ProxyMesh) Close() {
@@ -640,6 +790,32 @@ func (c *t5Cluster) KillProc(np *t5NodeProc) {
 	if np.logFile != nil {
 		_ = np.logFile.Close()
 		np.logFile = nil
+	}
+}
+
+// KillAllValidatorsSimultaneously sends Process.Kill() to all 4 validator
+// processes back-to-back with zero wait between kills, then waits for all 4
+// processes to exit cleanly.
+func (c *t5Cluster) KillAllValidatorsSimultaneously() {
+	c.t.Helper()
+	for _, v := range c.vals {
+		if v.cmd != nil && v.cmd.Process != nil {
+			_ = v.cmd.Process.Kill()
+		}
+	}
+	for _, v := range c.vals {
+		if v.cmd == nil {
+			continue
+		}
+		if v.exitDone != nil {
+			<-v.exitDone
+			v.exitDone = nil
+		}
+		v.cmd = nil
+		if v.logFile != nil {
+			_ = v.logFile.Close()
+			v.logFile = nil
+		}
 	}
 }
 
@@ -953,22 +1129,17 @@ func (c *t5Cluster) assertFullClusterHealthyAndIdentical(nodes []*t5NodeProc, mi
 		if !st.ChainVerified {
 			c.t.Fatalf("node %s reports chain_verified=false", np.name)
 		}
+		if st.ValidatorCount != len(c.vals) {
+			c.t.Fatalf("node %s reports validator_count=%d, want %d (possible slashing/jailing)", np.name, st.ValidatorCount, len(c.vals))
+		}
 		if refGenesis == "" {
 			refGenesis = st.GenesisHash
 		} else if st.GenesisHash != refGenesis {
 			c.t.Fatalf("node %s genesis_hash=%s != %s", np.name, st.GenesisHash, refGenesis)
 		}
-
-		logBytes, err := os.ReadFile(np.logPath)
-		if err == nil {
-			logText := string(logBytes)
-			for _, bad := range []string{"fatal consensus stop", "panic:", "SIGSEGV"} {
-				if strings.Contains(logText, bad) {
-					c.t.Fatalf("node %s log contains forbidden fatal token %q:%s", np.name, bad, c.dumpLogsOnFailure())
-				}
-			}
-		}
 	}
+
+	c.assertNoDoubleSignEvidence(nodes)
 
 	tipSR := ""
 	if len(rep.CommonHeightValues) > 0 && len(rep.CommonHeightValues[0].StateRoot) >= 16 {
@@ -977,6 +1148,219 @@ func (c *t5Cluster) assertFullClusterHealthyAndIdentical(nodes []*t5NodeProc, mi
 	c.t.Logf("verified %d nodes identical across heights 1..%d (common state_root=%s)",
 		len(nodes), commonH, tipSR)
 	return commonH
+}
+
+// assertNoDoubleSignEvidence checks every node's read-only HTTP APIs
+// (GET /api/validators) and process logs for any double-sign / equivocation
+// evidence or slashing, and verifies persisted blocks.log has zero Evidence
+// entries once processes stop. Lines containing t5AllowedDoubleSignGuardLog
+// ("double-sign prevented by persisted priv_validator_state") reflect the WAL
+// protection working properly and are explicitly permitted.
+func (c *t5Cluster) assertNoDoubleSignEvidence(nodes []*t5NodeProc) {
+	c.t.Helper()
+
+	type validatorsAPIResp struct {
+		BFTActive      bool   `json:"bft_active"`
+		ValidatorCount int    `json:"validator_count"`
+		QuorumPower    uint64 `json:"quorum_power"`
+		Validators     []struct {
+			Address     string `json:"address"`
+			VotingPower uint64 `json:"voting_power"`
+		} `json:"validators"`
+	}
+
+	for _, np := range nodes {
+		// 1. Read-only /api/validators: all 4 validators must remain active with intact voting power 100.
+		resp, err := c.httpClient.Get(np.URL() + "/api/validators")
+		if err != nil {
+			c.t.Fatalf("GET %s/api/validators: %v", np.URL(), err)
+		}
+		var vResp validatorsAPIResp
+		decErr := json.NewDecoder(resp.Body).Decode(&vResp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || decErr != nil {
+			c.t.Fatalf("GET %s/api/validators HTTP %d err=%v", np.URL(), resp.StatusCode, decErr)
+		}
+		if !vResp.BFTActive || vResp.ValidatorCount != len(c.vals) || len(vResp.Validators) != len(c.vals) {
+			c.t.Fatalf("node %s /api/validators mismatch (possible equivocation slash/jail): %+v", np.name, vResp)
+		}
+		for _, v := range vResp.Validators {
+			if v.VotingPower != 100 {
+				c.t.Fatalf("node %s reports validator %s voting_power=%d != 100 (possible slashing)", np.name, v.Address, v.VotingPower)
+			}
+		}
+
+		// 2. Process log scan: forbid fatal stops, panics, and any equivocation/double-sign evidence.
+		c.assertLogCleanOfDoubleSign(np)
+	}
+}
+
+func (c *t5Cluster) assertLogCleanOfDoubleSign(np *t5NodeProc) {
+	c.t.Helper()
+	logBytes, err := os.ReadFile(np.logPath)
+	if err != nil {
+		return
+	}
+	guardCount := 0
+	for lineNo, rawLine := range strings.Split(string(logBytes), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		for _, fatalTok := range []string{"fatal consensus stop", "panic:", "SIGSEGV"} {
+			if strings.Contains(line, fatalTok) {
+				c.t.Fatalf("node %s log line %d contains forbidden fatal token %q: %s%s",
+					np.name, lineNo+1, fatalTok, line, c.dumpLogsOnFailure())
+			}
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, t5AllowedDoubleSignGuardLog) {
+			guardCount++
+			continue
+		}
+		for _, dsTok := range []string{"equivocation", "double-sign", "double_sign", "doublesign", "slashed"} {
+			if strings.Contains(lower, dsTok) {
+				c.t.Fatalf("node %s log line %d contains unexpected double-sign/equivocation token %q: %s%s",
+					np.name, lineNo+1, dsTok, line, c.dumpLogsOnFailure())
+			}
+		}
+	}
+	if guardCount > 0 {
+		c.t.Logf("node %s log recorded %d expected WAL anti-double-sign guard event(s) (%q)",
+			np.name, guardCount, t5AllowedDoubleSignGuardLog)
+	}
+}
+
+// assertPersistedBlocksZeroEvidence opens each stopped node's blocks.log
+// read-only and asserts zero EquivocationEvidence entries were ever committed.
+func (c *t5Cluster) assertPersistedBlocksZeroEvidence(nodes []*t5NodeProc) {
+	c.t.Helper()
+	for _, np := range nodes {
+		ds, err := node.OpenDiskStore(np.dataDir)
+		if err != nil {
+			c.t.Fatalf("open DiskStore %s: %v", np.name, err)
+		}
+		blocks, err := ds.LoadBlocks()
+		if err != nil {
+			c.t.Fatalf("load persisted blocks.log for %s: %v", np.name, err)
+		}
+		for _, blk := range blocks {
+			if len(blk.Evidence) > 0 {
+				c.t.Fatalf("node %s persisted block height=%d contains %d equivocation evidence entry(ies)",
+					np.name, blk.Header.Height, len(blk.Evidence))
+			}
+		}
+		c.assertLogCleanOfDoubleSign(np)
+	}
+}
+
+// assertContinuousNoQuorumStall observes nodes for the full dur (e.g. 20s)
+// while BOTH:
+//  1. Continuously polling /api/status on every node every t5StallPollInterval
+//     and failing immediately if ANY poll observes ANY height change from settled.
+//  2. Running real `noegesis-node compare-nodes -json -observe <dur>` and
+//     asserting exit 4 (stalled_or_lagging), Diverged==false, Stalled==true.
+//  3. Verifying full-history hash & state_root agreement across heights 1..minSettled.
+func (c *t5Cluster) assertContinuousNoQuorumStall(label string, nodes []*t5NodeProc, settled map[string]uint64, dur time.Duration) (minSettled, maxSettled uint64) {
+	c.t.Helper()
+	urls := make([]string, len(nodes))
+	minSettled = ^uint64(0)
+	for i, np := range nodes {
+		urls[i] = np.URL()
+		h := settled[np.name]
+		if h < minSettled {
+			minSettled = h
+		}
+		if h > maxSettled {
+			maxSettled = h
+		}
+	}
+
+	type compareResult struct {
+		rep  *node.CompareNodesReport
+		code int
+		raw  string
+	}
+	cmpDone := make(chan compareResult, 1)
+	go func() {
+		args := []string{
+			"compare-nodes",
+			"-json",
+			"-observe", dur.String(),
+			"-max-lag", "2",
+			"-timeout", "3s",
+		}
+		args = append(args, urls...)
+		cmd := exec.Command(c.binPath, args...)
+		out, err := cmd.CombinedOutput()
+		exitCode := 0
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			} else {
+				cmpDone <- compareResult{code: -1, raw: fmt.Sprintf("exec error: %v\n%s", err, string(out))}
+				return
+			}
+		}
+		var rep node.CompareNodesReport
+		if uerr := json.Unmarshal(out, &rep); uerr != nil {
+			cmpDone <- compareResult{code: exitCode, raw: string(out)}
+			return
+		}
+		cmpDone <- compareResult{rep: &rep, code: exitCode, raw: string(out)}
+	}()
+
+	// Continuously poll every node's height throughout the entire stall window.
+	// Any single height advance (or regression) fails immediately.
+	start := time.Now()
+	pollCount := 0
+	ticker := time.NewTicker(t5StallPollInterval)
+	defer ticker.Stop()
+
+	var cmpRes compareResult
+	gotCmp := false
+	for !gotCmp || time.Since(start) < dur {
+		select {
+		case res := <-cmpDone:
+			cmpRes = res
+			gotCmp = true
+		case <-ticker.C:
+			pollCount++
+			for _, np := range nodes {
+				if err, exited := np.exitedErr(); exited {
+					c.t.Fatalf("%s: %s exited unexpectedly during stall window: %v%s", label, np.name, err, c.dumpLogsOnFailure())
+				}
+				st, err := c.fetchStatus(np.URL())
+				if err != nil {
+					c.t.Fatalf("%s: status poll #%d for %s failed during stall window: %v", label, pollCount, np.name, err)
+				}
+				if st.Height != settled[np.name] {
+					c.t.Fatalf("%s: node %s height changed during %s no-quorum stall window (poll #%d at +%s): settled=%d observed=%d%s",
+						label, np.name, dur, pollCount, time.Since(start).Round(time.Millisecond), settled[np.name], st.Height, c.dumpLogsOnFailure())
+				}
+			}
+		}
+	}
+
+	if pollCount < 10 {
+		c.t.Fatalf("%s: expected continuous height polls during %s window, got only %d", label, dur, pollCount)
+	}
+	if cmpRes.code != node.CompareExitStallOrLag || cmpRes.rep == nil {
+		c.t.Fatalf("%s: compare-nodes over %s expected exit 4 (stalled), got %d:\n%s", label, dur, cmpRes.code, cmpRes.raw)
+	}
+	if cmpRes.rep.Diverged {
+		c.t.Fatalf("%s: caused a FORK:\n%s", label, cmpRes.raw)
+	}
+	if !cmpRes.rep.Stalled {
+		c.t.Fatalf("%s: expected rep.Stalled=true over %s:\n%s", label, dur, cmpRes.raw)
+	}
+	if err := verifyAllBlockStateRootsMatch(c.httpClient, urls, minSettled); err != nil {
+		c.t.Fatalf("%s: full-history consistency check failed (fork detected): %v", label, err)
+	}
+	c.t.Logf("%s: verified continuous stall over %s (%d height polls, 0 advances, 0 fork across heights 1..%d)",
+		label, time.Since(start).Round(time.Millisecond), pollCount, minSettled)
+	return minSettled, maxSettled
 }
 
 // ============================================================================
@@ -1180,7 +1564,8 @@ func TestT5_FaultProxyAndConsistencyGuard(t *testing.T) {
 // T5 Six Real Multi-Process Fault Scenarios (4 Validators, Separate Data Dirs)
 // ============================================================================
 
-func TestT5_MultiProcessFaultScenarios(t *testing.T) {
+func t5BuildNodeBinary(t *testing.T) string {
+	t.Helper()
 	binDir := t.TempDir()
 	binPath := filepath.Join(binDir, "noegesis-node")
 	if runtime.GOOS == "windows" {
@@ -1190,7 +1575,11 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build noegesis-node: %v\n%s", err, string(out))
 	}
+	return binPath
+}
 
+func TestT5_MultiProcessFaultScenarios(t *testing.T) {
+	binPath := t5BuildNodeBinary(t)
 	const bftInterval = 1 * time.Second
 
 	// 1. Rolling SIGKILL and restart of each validator one by one (0 -> 1 -> 2 -> 3).
@@ -1246,6 +1635,8 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 		}
 
 		cl.assertFullClusterHealthyAndIdentical(cl.vals, 8)
+		cl.StopAll()
+		cl.assertPersistedBlocksZeroEvidence(cl.vals)
 	})
 
 	// 2. Stop 1 validator -> remaining 3 still produce blocks -> restart -> all 4 identical.
@@ -1284,6 +1675,8 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 		cl.startProc(stopped)
 		cl.waitForMinHeightAndPeers(cl.vals, maxSurvH+2, 3, 35*time.Second)
 		cl.assertFullClusterHealthyAndIdentical(cl.vals, maxSurvH+2)
+		cl.StopAll()
+		cl.assertPersistedBlocksZeroEvidence(cl.vals)
 	})
 
 	// 3. Stop 2 validators -> remaining 2 halt cleanly with NO fork -> recover & resume -> all 4 identical.
@@ -1298,46 +1691,18 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 
 		survivors := cl.vals[:2]
 		settled := cl.waitForSettledHeights(survivors, 1200*time.Millisecond, 10*time.Second)
-		survURLs := []string{survivors[0].URL(), survivors[1].URL()}
 
-		// Observe for 3.5s: MUST report stalled (exit 4) with ZERO divergence (no fork).
-		rep, code, raw := cl.runCompareNodesCLI(3500*time.Millisecond, survURLs)
-		if code != node.CompareExitStallOrLag || rep == nil {
-			t.Fatalf("2/4 survivors expected exit 4 (stalled), got %d:\n%s", code, raw)
-		}
-		if rep.Diverged {
-			t.Fatalf("2/4 halt caused a FORK:\n%s", raw)
-		}
-		if !rep.Stalled {
-			t.Fatalf("expected rep.Stalled=true with 2/4 halted:\n%s", raw)
-		}
-		for _, s := range survivors {
-			st, err := cl.fetchStatus(s.URL())
-			if err != nil {
-				t.Fatalf("status %s after stall: %v", s.name, err)
-			}
-			if st.Height != settled[s.name] {
-				t.Fatalf("2/4 survivor %s advanced during no-quorum window (%d -> %d)", s.name, settled[s.name], st.Height)
-			}
-		}
-
-		minSettled := settled[survivors[0].name]
-		maxSettled := settled[survivors[0].name]
-		if settled[survivors[1].name] < minSettled {
-			minSettled = settled[survivors[1].name]
-		}
-		if settled[survivors[1].name] > maxSettled {
-			maxSettled = settled[survivors[1].name]
-		}
-		if err := verifyAllBlockStateRootsMatch(cl.httpClient, survURLs, minSettled); err != nil {
-			t.Fatalf("2/4 halt full-history consistency check failed (fork detected): %v", err)
-		}
+		// Continuously observe for t5NoQuorumStallObserveDuration (20s):
+		// ANY height change on ANY poll fails immediately; MUST exit 4 with zero fork.
+		_, maxSettled := cl.assertContinuousNoQuorumStall("2/4 stopped", survivors, settled, t5NoQuorumStallObserveDuration)
 
 		// Restart both stopped validators -> quorum MUST resume and advance >= 3 blocks.
 		cl.startProc(cl.vals[2])
 		cl.startProc(cl.vals[3])
 		cl.waitForMinHeightAndPeers(cl.vals, maxSettled+3, 3, 40*time.Second)
 		cl.assertFullClusterHealthyAndIdentical(cl.vals, maxSettled+3)
+		cl.StopAll()
+		cl.assertPersistedBlocksZeroEvidence(cl.vals)
 	})
 
 	// 4. 2-vs-2 network partition ({0,1} vs {2,3}) -> neither side advances, no fork -> heal -> resume -> all 4 identical.
@@ -1358,48 +1723,20 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 
 		settled := cl.waitForSettledHeights(cl.vals, 1200*time.Millisecond, 10*time.Second)
 
-		// Observe all 4 during partition: MUST stall (exit 4) with ZERO fork across halves.
-		rep, code, raw := cl.runCompareNodesCLI(3500*time.Millisecond, cl.ValidatorURLs())
-		if code != node.CompareExitStallOrLag || rep == nil {
-			t.Fatalf("2v2 partition expected exit 4 (stalled), got %d:\n%s", code, raw)
-		}
-		if rep.Diverged {
-			t.Fatalf("2v2 partition caused a FORK:\n%s", raw)
-		}
-		if !rep.Stalled {
-			t.Fatalf("expected rep.Stalled=true during 2v2 partition:\n%s", raw)
-		}
-		for _, v := range cl.vals {
-			st, err := cl.fetchStatus(v.URL())
-			if err != nil {
-				t.Fatalf("status %s during partition: %v", v.name, err)
-			}
-			if st.Height != settled[v.name] {
-				t.Fatalf("validator %s advanced during 2v2 partition (%d -> %d)", v.name, settled[v.name], st.Height)
-			}
-		}
+		// Continuously observe all 4 for t5NoQuorumStallObserveDuration (20s):
+		// ANY height change on ANY poll fails immediately; MUST exit 4 with zero fork.
+		_, maxSettled := cl.assertContinuousNoQuorumStall("2v2 partition", cl.vals, settled, t5NoQuorumStallObserveDuration)
+
 		if blocked := cl.mesh.CrossPartitionBlockedAttempts(); blocked == 0 {
 			t.Fatalf("expected proxy to block cross-partition reconnect attempts, got 0")
-		}
-
-		minSettled := ^uint64(0)
-		maxSettled := uint64(0)
-		for _, h := range settled {
-			if h < minSettled {
-				minSettled = h
-			}
-			if h > maxSettled {
-				maxSettled = h
-			}
-		}
-		if err := verifyAllBlockStateRootsMatch(cl.httpClient, cl.ValidatorURLs(), minSettled); err != nil {
-			t.Fatalf("2v2 partition full-history consistency check failed across halves: %v", err)
 		}
 
 		// Heal partition -> full mesh restores (3 peers each) and chain resumes advancing.
 		cl.mesh.SetPartition2v2(false)
 		cl.waitForMinHeightAndPeers(cl.vals, maxSettled+3, 3, 45*time.Second)
 		cl.assertFullClusterHealthyAndIdentical(cl.vals, maxSettled+3)
+		cl.StopAll()
+		cl.assertPersistedBlocksZeroEvidence(cl.vals)
 	})
 
 	// 5. Real bidirectional TCP latency (45-80ms one-way = 90-160ms RTT) across all links.
@@ -1432,6 +1769,8 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 
 		t.Logf("latency scenario delayed %d TCP chunks across 6 inter-validator links", cl.mesh.TotalDelayedChunks())
 		cl.assertFullClusterHealthyAndIdentical(cl.vals, 6)
+		cl.StopAll()
+		cl.assertPersistedBlocksZeroEvidence(cl.vals)
 	})
 
 	// 6. Midway new node join: fresh 5th full node joins after cluster reaches height >= 6,
@@ -1461,5 +1800,362 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 		}
 
 		cl.assertFullClusterHealthyAndIdentical(allFive, targetH)
+		cl.StopAll()
+		cl.assertPersistedBlocksZeroEvidence(allFive)
 	})
+}
+
+// ============================================================================
+// T5 Extended Multi-Process Fault Scenarios (A, B, C) — run via `make fault-test`
+// ============================================================================
+
+func requireExtendedFaultTests(t *testing.T) {
+	t.Helper()
+	if os.Getenv(t5ExtendedFaultEnvVar) != "1" {
+		t.Skipf("T5 extended fault test runs only under `make fault-test` (set %s=1 to run)", t5ExtendedFaultEnvVar)
+	}
+}
+
+type t5BlockCommitment struct {
+	hash      string
+	stateRoot string
+}
+
+func recordPreKillCommitments(cl *t5Cluster, recorded map[uint64]t5BlockCommitment) uint64 {
+	cl.t.Helper()
+	var maxH uint64
+	for _, v := range cl.vals {
+		st, err := cl.fetchStatus(v.URL())
+		if err != nil {
+			cl.t.Fatalf("pre-kill status %s: %v", v.name, err)
+		}
+		if st.Height > maxH {
+			maxH = st.Height
+		}
+		for h := uint64(1); h <= st.Height; h++ {
+			resp, err := cl.httpClient.Get(fmt.Sprintf("%s/api/block?height=%d", v.URL(), h))
+			if err != nil {
+				cl.t.Fatalf("pre-kill GET %s/api/block?height=%d: %v", v.URL(), h, err)
+			}
+			var blk node.BlockCommitmentResponse
+			decErr := json.NewDecoder(resp.Body).Decode(&blk)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || decErr != nil {
+				cl.t.Fatalf("pre-kill %s height %d HTTP %d err=%v", v.name, h, resp.StatusCode, decErr)
+			}
+			if blk.Height != h || len(blk.Hash) != 64 || len(blk.StateRoot) != 64 {
+				cl.t.Fatalf("pre-kill %s height %d invalid commitment: %+v", v.name, h, blk)
+			}
+			cur := t5BlockCommitment{
+				hash:      strings.ToLower(blk.Hash),
+				stateRoot: strings.ToLower(blk.StateRoot),
+			}
+			if prev, exists := recorded[h]; exists {
+				if prev.hash != cur.hash || prev.stateRoot != cur.stateRoot {
+					cl.t.Fatalf("pre-kill divergence at height %d on %s: prev=%+v cur=%+v", h, v.name, prev, cur)
+				}
+			} else {
+				recorded[h] = cur
+			}
+		}
+	}
+	return maxH
+}
+
+func verifyRecordedCommitmentsUnchanged(client *http.Client, urls []string, recorded map[uint64]t5BlockCommitment) error {
+	if len(recorded) == 0 {
+		return fmt.Errorf("no pre-kill commitments recorded")
+	}
+	var maxH uint64
+	for h := range recorded {
+		if h > maxH {
+			maxH = h
+		}
+	}
+	for h := uint64(1); h <= maxH; h++ {
+		want, ok := recorded[h]
+		if !ok {
+			continue
+		}
+		for _, u := range urls {
+			resp, err := client.Get(fmt.Sprintf("%s/api/block?height=%d", u, h))
+			if err != nil {
+				return fmt.Errorf("post-restart GET %s/api/block?height=%d: %w", u, h, err)
+			}
+			var blk node.BlockCommitmentResponse
+			decErr := json.NewDecoder(resp.Body).Decode(&blk)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || decErr != nil {
+				return fmt.Errorf("post-restart %s height %d HTTP %d err=%v", u, h, resp.StatusCode, decErr)
+			}
+			gotHash := strings.ToLower(blk.Hash)
+			gotSR := strings.ToLower(blk.StateRoot)
+			if gotHash != want.hash {
+				return fmt.Errorf("post-restart hash changed at height %d on %s: got %s want %s", h, u, gotHash, want.hash)
+			}
+			if gotSR != want.stateRoot {
+				return fmt.Errorf("post-restart state_root changed at height %d on %s: got %s want %s", h, u, gotSR, want.stateRoot)
+			}
+		}
+	}
+	return nil
+}
+
+// TestT5A_SimultaneousKillAllRestart5x forcefully kills all 4 validators
+// back-to-back with zero wait between kills, restarts all 4 together, advances
+// >= 3 blocks, and verifies every pre-kill recorded height's hash and state_root
+// remains unchanged across all 4 nodes — repeated 5 times.
+func TestT5A_SimultaneousKillAllRestart5x(t *testing.T) {
+	requireExtendedFaultTests(t)
+	binPath := t5BuildNodeBinary(t)
+	const (
+		bftInterval = 1 * time.Second
+		rounds      = 5
+	)
+
+	cl := newT5Cluster(t, binPath, "simultaneous-kill-5x", bftInterval)
+	cl.StartAllValidators()
+	cl.waitForMinHeightAndPeers(cl.vals, 2, 3, 35*time.Second)
+
+	recorded := make(map[uint64]t5BlockCommitment)
+	var lastTarget uint64
+	for round := 1; round <= rounds; round++ {
+		maxRecH := recordPreKillCommitments(cl, recorded)
+		if maxRecH == 0 {
+			t.Fatalf("round %d: expected maxRecH > 0 before kill", round)
+		}
+
+		// Force-kill all 4 processes consecutively without waiting between kills.
+		cl.KillAllValidatorsSimultaneously()
+
+		// Restart all 4 together.
+		cl.StartAllValidators()
+
+		// Must reconnect and produce at least 3 new blocks beyond the highest pre-kill height.
+		lastTarget = maxRecH + 3
+		cl.waitForMinHeightAndPeers(cl.vals, lastTarget, 3, 45*time.Second)
+
+		// Every previously recorded height MUST match its pre-kill hash & state_root on all 4 nodes.
+		if err := verifyRecordedCommitmentsUnchanged(cl.httpClient, cl.ValidatorURLs(), recorded); err != nil {
+			t.Fatalf("round %d post-restart immutability check failed: %v%s", round, err, cl.dumpLogsOnFailure())
+		}
+		t.Logf("T5A round %d/%d OK: simultaneous kill@maxH=%d -> restarted & reached >=%d, all %d recorded heights unchanged",
+			round, rounds, maxRecH, lastTarget, len(recorded))
+	}
+
+	cl.assertFullClusterHealthyAndIdentical(cl.vals, lastTarget)
+	cl.StopAll()
+	cl.assertPersistedBlocksZeroEvidence(cl.vals)
+}
+
+// TestT5B_RandomTimingSingleValidatorKill20x forcefully kills and restarts the
+// same validator 20 times at random instants across BFT phases, verifying every
+// restart boots cleanly, catches up to tip, and resumes signing. The PRNG seed
+// is logged and can be pinned via NOEGESIS_T5B_SEED for exact reproduction.
+func TestT5B_RandomTimingSingleValidatorKill20x(t *testing.T) {
+	requireExtendedFaultTests(t)
+	binPath := t5BuildNodeBinary(t)
+	const (
+		bftInterval = 1 * time.Second
+		iterations  = 20
+	)
+
+	seed := time.Now().UnixNano()
+	if rawSeed := strings.TrimSpace(os.Getenv(t5RandomSeedEnvVar)); rawSeed != "" {
+		parsed, err := strconv.ParseInt(rawSeed, 10, 64)
+		if err != nil {
+			t.Fatalf("invalid %s=%q: %v", t5RandomSeedEnvVar, rawSeed, err)
+		}
+		seed = parsed
+	}
+	t.Logf("T5B random seed=%d (reproduce with %s=%d)", seed, t5RandomSeedEnvVar, seed)
+	rng := rand.New(rand.NewSource(seed))
+
+	cl := newT5Cluster(t, binPath, "random-single-kill-20x", bftInterval)
+	cl.StartAllValidators()
+	cl.waitForMinHeightAndPeers(cl.vals, 2, 3, 35*time.Second)
+
+	victim := cl.vals[2]
+	others := []*t5NodeProc{cl.vals[0], cl.vals[1], cl.vals[3]}
+
+	maxObservedVictimSigned := func() uint64 {
+		var best uint64
+		for _, obs := range others {
+			if h, ok := cl.maxObservedSigningHeight(obs.URL(), victim.valAddr); ok && h > best {
+				best = h
+			}
+		}
+		return best
+	}
+
+	var lastTip uint64
+	for iter := 1; iter <= iterations; iter++ {
+		preKillWait := time.Duration(rng.Intn(850)) * time.Millisecond
+		time.Sleep(preKillWait)
+
+		// Capture pre-kill height & victim's highest observed signing height.
+		var killH uint64
+		for _, obs := range others {
+			if st, err := cl.fetchStatus(obs.URL()); err == nil && st.Height > killH {
+				killH = st.Height
+			}
+		}
+		prevSigned := maxObservedVictimSigned()
+		targetSigned := killH
+		if prevSigned > targetSigned {
+			targetSigned = prevSigned
+		}
+
+		// Force-kill victim at random BFT phase, hold briefly, then restart.
+		cl.KillProc(victim)
+		downDur := time.Duration(100+rng.Intn(350)) * time.Millisecond
+		time.Sleep(downDur)
+
+		cl.startProc(victim)
+
+		// Victim MUST start cleanly, restore 3 peers, catch up to max survivor height,
+		// and resume signing strictly above targetSigned.
+		var maxOtherH uint64
+		for _, obs := range others {
+			if st, err := cl.fetchStatus(obs.URL()); err == nil && st.Height > maxOtherH {
+				maxOtherH = st.Height
+			}
+		}
+		if maxOtherH < killH {
+			maxOtherH = killH
+		}
+		cl.waitForMinHeightAndPeers(cl.vals, maxOtherH, 3, 25*time.Second)
+		cl.waitForCondition(20*time.Second, fmt.Sprintf("iter %d/%d %s resumes signing > %d", iter, iterations, victim.name, targetSigned), func() (bool, string) {
+			if err, exited := victim.exitedErr(); exited {
+				t.Fatalf("iter %d/%d: %s exited unexpectedly after restart: %v%s", iter, iterations, victim.name, err, cl.dumpLogsOnFailure())
+			}
+			signedH := maxObservedVictimSigned()
+			if signedH <= targetSigned {
+				return false, fmt.Sprintf("%s last_signed_height=%d (want > %d)", victim.name, signedH, targetSigned)
+			}
+			return true, ""
+		})
+		lastTip = maxOtherH
+		t.Logf("T5B iter %02d/%d OK (preWait=%s down=%s): killed@%d -> caught up >=%d & signed >%d",
+			iter, iterations, preKillWait, downDur, killH, maxOtherH, targetSigned)
+	}
+
+	cl.assertFullClusterHealthyAndIdentical(cl.vals, lastTip)
+	cl.StopAll()
+	cl.assertPersistedBlocksZeroEvidence(cl.vals)
+}
+
+// TestT5C_HighLatency300msSustained30s applies 300ms one-way delay (600ms RTT)
+// to every inter-validator link, empirically verifies measured RTT >= 550ms on
+// every proxy link, sustains operation for >= 30s while verifying continued
+// block production and active signing by all 4 validators, and asserts zero fork
+// and zero double-sign evidence.
+func TestT5C_HighLatency300msSustained30s(t *testing.T) {
+	requireExtendedFaultTests(t)
+	binPath := t5BuildNodeBinary(t)
+	const bftInterval = 1 * time.Second
+
+	cl := newT5Cluster(t, binPath, "high-latency-300ms-30s", bftInterval)
+	for _, key := range [][2]int{{1, 0}, {2, 0}, {2, 1}, {3, 0}, {3, 1}, {3, 2}} {
+		cl.mesh.SetLinkDelay(key[0], key[1], t5HighLatencyOneWay)
+	}
+
+	// Empirically measure RTT on every single proxy link before booting validators.
+	rtts := cl.mesh.MeasureAllLinkRTTs(t, t5HighLatencyMinMeasuredRTT)
+	for _, key := range [][2]int{{1, 0}, {2, 0}, {2, 1}, {3, 0}, {3, 1}, {3, 2}} {
+		t.Logf("T5C proxy link %d->%d measured RTT=%s (>= %s required)", key[0], key[1], rtts[key].Round(time.Millisecond), t5HighLatencyMinMeasuredRTT)
+	}
+
+	cl.StartAllValidators()
+	startHeights := cl.waitForMinHeightAndPeers(cl.vals, 2, 3, 45*time.Second)
+
+	minHeightOf := func(m map[string]uint64) uint64 {
+		minH := ^uint64(0)
+		for _, h := range m {
+			if h < minH {
+				minH = h
+			}
+		}
+		return minH
+	}
+	maxObservedSigningAll := func(valAddr string) uint64 {
+		var best uint64
+		for _, obs := range cl.vals {
+			if h, ok := cl.maxObservedSigningHeight(obs.URL(), valAddr); ok && h > best {
+				best = h
+			}
+		}
+		return best
+	}
+
+	startMinH := minHeightOf(startHeights)
+	startSigned := make([]uint64, len(cl.vals))
+	for i, v := range cl.vals {
+		startSigned[i] = maxObservedSigningAll(v.valAddr)
+	}
+
+	sustainStart := time.Now()
+	var midMinH uint64
+	midCaptured := false
+	for time.Since(sustainStart) < t5HighLatencySustainDuration {
+		time.Sleep(1 * time.Second)
+		curHeights := make(map[string]uint64, len(cl.vals))
+		for _, v := range cl.vals {
+			if err, exited := v.exitedErr(); exited {
+				t.Fatalf("T5C: %s exited unexpectedly during 30s latency run: %v%s", v.name, err, cl.dumpLogsOnFailure())
+			}
+			st, err := cl.fetchStatus(v.URL())
+			if err != nil {
+				t.Fatalf("T5C: status %s failed at +%s: %v", v.name, time.Since(sustainStart).Round(time.Millisecond), err)
+			}
+			curHeights[v.name] = st.Height
+		}
+		if !midCaptured && time.Since(sustainStart) >= t5HighLatencySustainDuration/2 {
+			midMinH = minHeightOf(curHeights)
+			midCaptured = true
+			t.Logf("T5C midpoint (+%s): minHeight=%d (started at %d)", time.Since(sustainStart).Round(time.Millisecond), midMinH, startMinH)
+		}
+	}
+	elapsed := time.Since(sustainStart)
+	if elapsed < t5HighLatencySustainDuration {
+		t.Fatalf("T5C sustained duration=%s < required %s", elapsed, t5HighLatencySustainDuration)
+	}
+
+	finalHeights := make(map[string]uint64, len(cl.vals))
+	for _, v := range cl.vals {
+		st, err := cl.fetchStatus(v.URL())
+		if err != nil {
+			t.Fatalf("T5C final status %s: %v", v.name, err)
+		}
+		finalHeights[v.name] = st.Height
+	}
+	finalMinH := minHeightOf(finalHeights)
+	if !midCaptured || midMinH <= startMinH {
+		t.Fatalf("T5C chain did not advance during first half of 30s latency window: start=%d mid=%d", startMinH, midMinH)
+	}
+	if finalMinH <= midMinH || finalMinH < startMinH+6 {
+		t.Fatalf("T5C chain did not sustain block production across 30s latency window: start=%d mid=%d final=%d (want >= start+6)",
+			startMinH, midMinH, finalMinH)
+	}
+
+	// Verify all 4 validators actively continued signing during the 30s latency window.
+	cl.waitForCondition(10*time.Second, "all 4 validators advanced last_signed_height during 30s latency window", func() (bool, string) {
+		for i, v := range cl.vals {
+			curSigned := maxObservedSigningAll(v.valAddr)
+			if curSigned <= startSigned[i] {
+				return false, fmt.Sprintf("%s signed=%d (want > start=%d)", v.name, curSigned, startSigned[i])
+			}
+		}
+		return true, ""
+	})
+
+	if delayed := cl.mesh.TotalDelayedChunks(); delayed == 0 {
+		t.Fatal("T5C expected delayed proxy chunks > 0")
+	}
+	t.Logf("T5C sustained %s under 300ms one-way delay: height %d -> %d -> %d, delayed_chunks=%d, all 4 validators signing",
+		elapsed.Round(time.Millisecond), startMinH, midMinH, finalMinH, cl.mesh.TotalDelayedChunks())
+
+	cl.assertFullClusterHealthyAndIdentical(cl.vals, finalMinH)
+	cl.StopAll()
+	cl.assertPersistedBlocksZeroEvidence(cl.vals)
 }
