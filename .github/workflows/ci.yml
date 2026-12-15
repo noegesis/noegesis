@@ -36,6 +36,7 @@ jobs:
             slug: linux-amd64
             os: ubuntu-latest
             is_windows: false
+            run_scale: true
             run_e2e: true
             cross_build: true
             docker_e2e: true
@@ -43,6 +44,7 @@ jobs:
             slug: linux-arm64
             os: ubuntu-24.04-arm
             is_windows: false
+            run_scale: true
             run_e2e: true
             cross_build: false
             docker_e2e: true
@@ -50,6 +52,7 @@ jobs:
             slug: darwin-arm64
             os: macos-latest
             is_windows: false
+            run_scale: true
             run_e2e: true
             cross_build: false
             docker_e2e: false
@@ -57,6 +60,7 @@ jobs:
             slug: darwin-amd64
             os: macos-15-intel
             is_windows: false
+            run_scale: false
             run_e2e: true
             cross_build: false
             docker_e2e: false
@@ -64,6 +68,7 @@ jobs:
             slug: windows-amd64
             os: windows-latest
             is_windows: true
+            run_scale: false
             run_e2e: false
             cross_build: false
             docker_e2e: false
@@ -168,7 +173,7 @@ jobs:
         run: make test-race GOTESTFLAGS=-v
 
       - name: Run single-threaded scale and simulation tests without -race (Unix)
-        if: "!matrix.is_windows"
+        if: matrix.run_scale
         run: make test-scale GOTESTFLAGS=-v
 
       - name: Run full Go test suite on windows/amd64
@@ -199,6 +204,28 @@ jobs:
       - name: Verify Docker scratch image and 3-node PEX & Wire v9 BFT Compose clusters (shared scripts/ci/docker_e2e.sh)
         if: matrix.docker_e2e
         run: make docker-e2e
+
+  verify-darwin-amd64-scale:
+    name: darwin/amd64 scale
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Run single-threaded scale and simulation tests without -race (darwin/amd64)
+        run: make test-scale GOTESTFLAGS=-v
 
   replay:
     name: Replay (${{ matrix.name }})
@@ -346,6 +373,28 @@ jobs:
           if med_ns > 1_000_000.0:
               print(f"::warning title=Mempool SubmitTx Latency::Full-pool 4096 SubmitTx median {med_ms:.3f} ms/op exceeds 1.000 ms advisory target")
           PY
+
+  fault-test:
+    name: Multi-Process Fault Tests (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Run T5 extended multi-process fault suite (make fault-test)
+        run: make fault-test
 
   nightly-stress-race:
     name: Nightly Concurrency Stress (-race -count=5)
