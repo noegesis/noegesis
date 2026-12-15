@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,6 +61,224 @@ func TestT4_CompareNodesCLIHelpAndUsageErrors(t *testing.T) {
 	}
 	if strings.Contains(out.String()+errBuf.String(), "TopSecretCLI99") {
 		t.Fatalf("CLI output leaked password: stdout=%s stderr=%s", out.String(), errBuf.String())
+	}
+}
+
+// TestT4_CompareNodesCLI_AtSignAndInvalidURLNeverLeakOrSendRequests verifies the
+// CLI entry point (runCompareNodes) for both text and -json modes:
+//   - Any '@' in -nodes (checked BEFORE comma split) or positional URLs exits 2,
+//     sends 0 HTTP requests, and never echoes any username/password fragment to stdout or stderr.
+//   - Invalid URLs without '@' exit 2, identify the 1-based URL index, never echo the URL,
+//     and send 0 HTTP requests.
+//   - Valid URLs without '@' compare normally, return 0, and appear in the report.
+func TestT4_CompareNodesCLI_AtSignAndInvalidURLNeverLeakOrSendRequests(t *testing.T) {
+	var reqs atomic.Int64
+	liveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		http.Error(w, "should not be contacted", http.StatusInternalServerError)
+	}))
+	defer liveSrv.Close()
+	liveHost := strings.TrimPrefix(liveSrv.URL, "http://")
+
+	const (
+		usrTok  = "usrCLI7k"
+		pwdLeft = "pwL39x"
+		pwdRgt  = "pwR48q"
+	)
+
+	atCases := []struct {
+		name    string
+		args    []string
+		secrets []string
+	}{
+		{
+			name:    "NodesFlagCommaInPassword",
+			args:    []string{"-observe", "1s", "-nodes", "http://" + usrTok + ":" + pwdLeft + "," + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "NodesFlagCommaInPasswordWithSecondValidNode",
+			args:    []string{"-observe", "1s", "-nodes", liveSrv.URL + ",http://" + usrTok + ":" + pwdLeft + "," + pwdRgt + "@127.0.0.1:2"},
+			secrets: []string{usrTok, pwdLeft, pwdRgt, "127.0.0.1:2"},
+		},
+		{
+			name:    "PasswordWithSlash",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + ":" + pwdLeft + "/" + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "PasswordWithHash",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + ":" + pwdLeft + "#" + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "PasswordWithQuery",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + ":" + pwdLeft + "?" + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "PasswordWithSpace",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + ":" + pwdLeft + " " + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "PasswordWithBadPercent",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + ":" + pwdLeft + "%zz" + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "PasswordWithMultipleAt",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + ":" + pwdLeft + "@" + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "OrdinaryUserPass",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + ":" + pwdLeft + pwdRgt + "@" + liveHost},
+			secrets: []string{usrTok, pwdLeft, pwdRgt},
+		},
+		{
+			name:    "UserOnly",
+			args:    []string{"-observe", "1s", liveSrv.URL, "http://" + usrTok + "@" + liveHost},
+			secrets: []string{usrTok},
+		},
+		{
+			name:    "AtSignInPathTargetingLiveServer",
+			args:    []string{"-observe", "1s", liveSrv.URL, liveSrv.URL + "/" + pwdRgt + "@127.0.0.1:2"},
+			secrets: []string{pwdRgt, "127.0.0.1:2"},
+		},
+	}
+
+	for _, tc := range atCases {
+		for _, jsonMode := range []bool{false, true} {
+			modeName := "text"
+			cliArgs := append([]string{"compare-nodes"}, tc.args...)
+			if jsonMode {
+				modeName = "json"
+				cliArgs = append([]string{"compare-nodes", "-json"}, tc.args...)
+			}
+			t.Run(tc.name+"/"+modeName, func(t *testing.T) {
+				reqs.Store(0)
+				var out, errBuf bytes.Buffer
+				code := runCLI(cliArgs, strings.NewReader(""), &out, &errBuf)
+				if code != node.CompareExitUsageOrConfig {
+					t.Fatalf("exit=%d, want 2 (stdout=%q stderr=%q)", code, out.String(), errBuf.String())
+				}
+				if reqs.Load() != 0 {
+					t.Fatalf("expected 0 requests to liveSrv, got %d", reqs.Load())
+				}
+				combined := out.String() + "\n" + errBuf.String()
+				if !strings.Contains(combined, "must not contain '@'") {
+					t.Fatalf("expected '@' rejection reason in %s output:\nstdout=%s\nstderr=%s", modeName, out.String(), errBuf.String())
+				}
+				for _, sec := range tc.secrets {
+					if strings.Contains(combined, sec) {
+						t.Fatalf("leaked fragment %q in %s output:\nstdout=%s\nstderr=%s", sec, modeName, out.String(), errBuf.String())
+					}
+				}
+				if jsonMode {
+					if errBuf.Len() != 0 {
+						t.Fatalf("-json mode wrote unexpected stderr: %q", errBuf.String())
+					}
+					var rep node.CompareNodesReport
+					if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+						t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+					}
+					if rep.ExitCode != node.CompareExitUsageOrConfig || rep.ConfigMismatch == "" {
+						t.Fatalf("unexpected JSON report: %+v", rep)
+					}
+				}
+			})
+		}
+	}
+
+	// Non-'@' invalid URLs via CLI (text + -json): exit 2, identifies #2, zero URL echo, 0 requests.
+	invalidNonAt := []struct {
+		name   string
+		badURL string
+		token  string
+	}{
+		{"MalformedPort", "http://127.0.0.1:badport_cli8", "badport_cli8"},
+		{"WrongScheme", "ftp://internal_cli8.local:8090", "internal_cli8"},
+		{"MissingHost", "http:///hidden_path_cli8", "hidden_path_cli8"},
+		{"QueryParam", "http://127.0.0.1:8090?secret=tok_cli8", "tok_cli8"},
+		{"Fragment", "http://127.0.0.1:8090#frag_cli8", "frag_cli8"},
+	}
+	for _, tc := range invalidNonAt {
+		for _, jsonMode := range []bool{false, true} {
+			modeName := "text"
+			cliArgs := []string{"compare-nodes", "-observe", "1s", liveSrv.URL, tc.badURL}
+			if jsonMode {
+				modeName = "json"
+				cliArgs = []string{"compare-nodes", "-json", "-observe", "1s", liveSrv.URL, tc.badURL}
+			}
+			t.Run("NonAt_"+tc.name+"/"+modeName, func(t *testing.T) {
+				reqs.Store(0)
+				var out, errBuf bytes.Buffer
+				code := runCLI(cliArgs, strings.NewReader(""), &out, &errBuf)
+				if code != node.CompareExitUsageOrConfig {
+					t.Fatalf("exit=%d, want 2 (stdout=%q stderr=%q)", code, out.String(), errBuf.String())
+				}
+				if reqs.Load() != 0 {
+					t.Fatalf("expected 0 requests, got %d", reqs.Load())
+				}
+				combined := out.String() + "\n" + errBuf.String()
+				if !strings.Contains(combined, "node URL #2") {
+					t.Fatalf("expected error to identify node URL #2:\n%s", combined)
+				}
+				if strings.Contains(combined, tc.token) {
+					t.Fatalf("invalid URL fragment %q echoed:\n%s", tc.token, combined)
+				}
+			})
+		}
+	}
+
+	// Valid URLs without '@' still compare cleanly and return 0.
+	const (
+		genHex  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		hashHex = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		rootHex = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	)
+	makeOKNode := func() *httptest.Server {
+		var probes atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/status":
+				h := uint64(4 + probes.Add(1))
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"genesis_hash":     genHex,
+					"protocol_version": 10,
+					"height":           h,
+					"tip_hash":         hashHex,
+					"state_root":       rootHex,
+				})
+			case "/api/block":
+				var reqH uint64
+				_, _ = fmt.Sscanf(r.URL.Query().Get("height"), "%d", &reqH)
+				_ = json.NewEncoder(w).Encode(node.BlockCommitmentResponse{
+					Height:      reqH,
+					Hash:        hashHex,
+					StateRoot:   rootHex,
+					GenesisHash: genHex,
+				})
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	ok1 := makeOKNode()
+	ok2 := makeOKNode()
+	for _, jsonMode := range []bool{false, true} {
+		cliArgs := []string{"compare-nodes", "-observe", "25ms", "-timeout", "1s", ok1.URL, ok2.URL}
+		if jsonMode {
+			cliArgs = []string{"compare-nodes", "-json", "-observe", "25ms", "-timeout", "1s", ok1.URL, ok2.URL}
+		}
+		var out, errBuf bytes.Buffer
+		if code := runCLI(cliArgs, strings.NewReader(""), &out, &errBuf); code != node.CompareExitOK {
+			t.Fatalf("valid URLs (json=%v) expected exit 0, got %d (stdout=%s stderr=%s)", jsonMode, code, out.String(), errBuf.String())
+		}
+		if jsonMode && (!strings.Contains(out.String(), ok1.URL) || !strings.Contains(out.String(), ok2.URL)) {
+			t.Fatalf("valid URLs must appear in JSON report: %s", out.String())
+		}
 	}
 }
 

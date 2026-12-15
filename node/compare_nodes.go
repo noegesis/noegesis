@@ -163,32 +163,6 @@ func sanitizeCompareText(s string, maxBytes int) string {
 	return out[:cut] + "..."
 }
 
-// redactURLForError strips any embedded userinfo (user:pass@) from a raw URL
-// string before formatting it in an error message so credentials are never
-// leaked even when url.Parse fails.
-func redactURLForError(raw string) string {
-	s := strings.TrimSpace(raw)
-	prefix := ""
-	rest := s
-	if idx := strings.Index(s, "://"); idx >= 0 {
-		prefix = s[:idx+3]
-		rest = s[idx+3:]
-	}
-	// Authority ends at the first '/', '?', or '#'.
-	authEnd := len(rest)
-	for _, sep := range []string{"/", "?", "#"} {
-		if i := strings.Index(rest, sep); i >= 0 && i < authEnd {
-			authEnd = i
-		}
-	}
-	auth := rest[:authEnd]
-	tail := rest[authEnd:]
-	if at := strings.LastIndex(auth, "@"); at >= 0 {
-		auth = "<redacted>@" + auth[at+1:]
-	}
-	return sanitizeCompareText(prefix+auth+tail, MaxCompareErrorTextBytes)
-}
-
 // EffectiveCompareTotalDuration computes the effective total timeout cap for a
 // compare-nodes run, clamping to MaxCompareTotalDurationCap (10m).
 func EffectiveCompareTotalDuration(observe, maxTotal time.Duration) time.Duration {
@@ -206,34 +180,31 @@ func EffectiveCompareTotalDuration(observe, maxTotal time.Duration) time.Duratio
 }
 
 // NormalizeCompareNodeURL validates and normalizes a node base URL.
-// Embedded credentials (http://user:pass@host) are rejected without leaking
-// the password in any error message.
+// Rejects any URL containing '@' (embedded credentials are not supported) and
+// never echoes any part of an invalid URL or stdlib parse error text.
 func NormalizeCompareNodeURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("empty node URL")
+		return "", errors.New("empty URL")
 	}
-	safeRaw := redactURLForError(s)
+	if strings.Contains(s, "@") {
+		return "", errors.New("must not contain '@' (embedded credentials are not supported)")
+	}
 	u, err := url.Parse(s)
 	if err != nil {
-		// Unwrap *url.Error so Go's stdlib never re-embeds the raw URL with credentials.
-		var ue *url.Error
-		if errors.As(err, &ue) && ue.Err != nil {
-			return "", fmt.Errorf("invalid URL %q: %s", safeRaw, sanitizeCompareText(ue.Err.Error(), MaxCompareErrorTextBytes))
-		}
-		return "", fmt.Errorf("invalid URL %q: malformed URL", safeRaw)
+		return "", errors.New("malformed URL")
 	}
 	if u.User != nil {
-		return "", fmt.Errorf("invalid URL %q: embedded credentials (userinfo) are not allowed", safeRaw)
+		return "", errors.New("must not contain '@' (embedded credentials are not supported)")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("invalid URL %q: scheme must be http or https", safeRaw)
+		return "", errors.New("scheme must be http or https")
 	}
 	if u.Host == "" {
-		return "", fmt.Errorf("invalid URL %q: missing host", safeRaw)
+		return "", errors.New("missing host")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("invalid URL %q: base node URL must not include query or fragment", safeRaw)
+		return "", errors.New("must not include query or fragment")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	return u.String(), nil
@@ -405,13 +376,13 @@ func CompareNodes(ctx context.Context, cfg CompareNodesConfig) (*CompareNodesRep
 	}
 	urls := make([]string, 0, len(cfg.NodeURLs))
 	seenURLs := make(map[string]struct{}, len(cfg.NodeURLs))
-	for _, raw := range cfg.NodeURLs {
+	for i, raw := range cfg.NodeURLs {
 		norm, err := NormalizeCompareNodeURL(raw)
 		if err != nil {
 			rep := &CompareNodesReport{
 				ExitCode:       CompareExitUsageOrConfig,
 				Status:         "usage_or_config_error",
-				ConfigMismatch: err.Error(),
+				ConfigMismatch: fmt.Sprintf("node URL #%d is invalid: %s", i+1, err.Error()),
 			}
 			return rep, CompareExitUsageOrConfig
 		}

@@ -485,7 +485,7 @@ Recommended -observe duration: at least 6x the target block interval (default 60
 
 Exit Codes (when multiple issues coexist, all are printed; priority 3 > 5 > 4):
   0  Consistent (all nodes reachable, live, within -max-lag, matching hash & state_root)
-  2  Usage or configuration error (bad flags, <2 URLs, invalid/credential URL, -observe >= -max-total, genesis_hash or protocol_version mismatch)
+  2  Usage or configuration error (bad flags, <2 URLs, invalid URL or URL containing '@', -observe >= -max-total, genesis_hash or protocol_version mismatch)
   3  Consensus divergence (block hash or state_root mismatch; earliest height or upper bound reported)
   4  Chain stalled, single node stalled/regressed during -observe, or a node lags > -max-lag
   5  Node unreachable, request/total timeout, or invalid/incomplete HTTP/JSON response
@@ -514,12 +514,38 @@ func runCompareNodes(args []string, stdout, stderr io.Writer) int {
 		return node.CompareExitUsageOrConfig
 	}
 
+	emitUsageConfigErr := func(msg string) int {
+		if *jsonOut {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(&node.CompareNodesReport{
+				ExitCode:       node.CompareExitUsageOrConfig,
+				Status:         "usage_or_config_error",
+				ConfigMismatch: msg,
+			})
+			return node.CompareExitUsageOrConfig
+		}
+		fmt.Fprintf(stderr, "compare-nodes error: %s\n", msg)
+		return node.CompareExitUsageOrConfig
+	}
+
+	// Reject '@' anywhere in the raw -nodes flag BEFORE splitting on commas, and
+	// reject '@' anywhere in positional URLs, without echoing any part of the input.
+	if strings.Contains(*nodesCSV, "@") {
+		return emitUsageConfigErr("-nodes is invalid: must not contain '@' (embedded credentials are not supported)")
+	}
+
 	var urls []string
 	if strings.TrimSpace(*nodesCSV) != "" {
 		for _, part := range strings.Split(*nodesCSV, ",") {
 			if trimmed := strings.TrimSpace(part); trimmed != "" {
 				urls = append(urls, trimmed)
 			}
+		}
+	}
+	for i, pos := range fs.Args() {
+		if strings.Contains(pos, "@") {
+			return emitUsageConfigErr(fmt.Sprintf("node URL #%d is invalid: must not contain '@' (embedded credentials are not supported)", len(urls)+i+1))
 		}
 	}
 	for _, pos := range fs.Args() {
@@ -529,6 +555,9 @@ func runCompareNodes(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if len(urls) < 2 {
+		if *jsonOut {
+			return emitUsageConfigErr("at least 2 node URLs are required")
+		}
 		fmt.Fprintln(stderr, "compare-nodes error: at least 2 node URLs are required")
 		printCompareNodesUsage(stderr, fs)
 		return node.CompareExitUsageOrConfig

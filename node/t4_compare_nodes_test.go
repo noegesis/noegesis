@@ -810,35 +810,111 @@ func TestT4_CompareNodes_ObserveVsMaxTotalAnd10MinCap(t *testing.T) {
 func TestT4_CompareNodes_OutputSafetyAndCredentialRedaction(t *testing.T) {
 	gen, hist := makeMockHistory("safety", 20)
 
-	t.Run("CredentialsRejectedWithoutLeakingPassword", func(t *testing.T) {
-		const secret = "SuperSecretPwd98765"
+	t.Run("AtSignRejectedEverywhereWithoutEchoOrRequests", func(t *testing.T) {
+		var reqs atomic.Int64
+		liveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqs.Add(1)
+			http.Error(w, "should never be called", http.StatusInternalServerError)
+		}))
+		defer liveSrv.Close()
+		liveHost := strings.TrimPrefix(liveSrv.URL, "http://")
+
+		const (
+			usrTok  = "usrXQ97k"
+			pwdPart = "pwA79m"
+			pwdTail = "pwB83z"
+		)
 		cases := []struct {
-			name string
-			url  string
+			name    string
+			badURL  string
+			secrets []string
 		}{
-			{"ValidURLWithUserPass", "http://alice:" + secret + "@127.0.0.1:8090"},
-			{"ValidURLWithUserOnly", "http://" + secret + "@127.0.0.1:8090"},
-			{"MalformedPortWithUserPass", "http://alice:" + secret + "@127.0.0.1:notaport"},
-			{"ControlCharParseErrorWithUserPass", "http://alice:" + secret + "@127.0.0.1:8090/bad\x7fpath"},
-			{"AtSignInPasswordWithMalformedHost", "http://alice:p@ss_" + secret + "@[::1"},
+			{"PasswordWithSlash", "http://" + usrTok + ":" + pwdPart + "/" + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"PasswordWithHash", "http://" + usrTok + ":" + pwdPart + "#" + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"PasswordWithQuery", "http://" + usrTok + ":" + pwdPart + "?" + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"PasswordWithComma", "http://" + usrTok + ":" + pwdPart + "," + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"PasswordWithSpace", "http://" + usrTok + ":" + pwdPart + " " + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"PasswordWithBadPercent", "http://" + usrTok + ":" + pwdPart + "%zz" + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"PasswordWithMultipleAt", "http://" + usrTok + ":" + pwdPart + "@" + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"OrdinaryUserPass", "http://" + usrTok + ":" + pwdPart + pwdTail + "@" + liveHost, []string{usrTok, pwdPart, pwdTail}},
+			{"UserOnly", "http://" + usrTok + "@" + liveHost, []string{usrTok}},
+			{"AtSignInPathTargetingLiveServer", liveSrv.URL + "/" + pwdTail + "@127.0.0.1:2", []string{pwdTail, "127.0.0.1:2"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				reqs.Store(0)
 				rep, code := CompareNodes(context.Background(), CompareNodesConfig{
-					NodeURLs:        []string{tc.url, "http://127.0.0.1:8091"},
+					NodeURLs:        []string{liveSrv.URL, tc.badURL},
 					ObserveDuration: 20 * time.Millisecond,
 					MaxLag:          2,
 					RequestTimeout:  time.Second,
 				})
 				if code != CompareExitUsageOrConfig {
-					t.Fatalf("%s: expected exit 2, got %d", tc.name, code)
+					t.Fatalf("%s: expected exit 2, got %d:\n%s", tc.name, code, FormatCompareReport(rep))
+				}
+				if reqs.Load() != 0 {
+					t.Fatalf("%s: expected 0 HTTP requests, got %d", tc.name, reqs.Load())
+				}
+				if !strings.Contains(rep.ConfigMismatch, "node URL #2") || !strings.Contains(rep.ConfigMismatch, "must not contain '@'") {
+					t.Fatalf("%s: expected error to identify node URL #2 and '@' rejection, got %q", tc.name, rep.ConfigMismatch)
+				}
+				txt := FormatCompareReport(rep)
+				rawJSON, err := json.Marshal(rep)
+				if err != nil {
+					t.Fatal(err)
+				}
+				combined := rep.ConfigMismatch + "\n" + txt + "\n" + string(rawJSON)
+				for _, sec := range tc.secrets {
+					if strings.Contains(combined, sec) {
+						t.Fatalf("%s: leaked fragment %q in output:\n%s", tc.name, sec, combined)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("NonAtInvalidURLsReportIndexWithoutEcho", func(t *testing.T) {
+		var reqs atomic.Int64
+		liveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqs.Add(1)
+		}))
+		defer liveSrv.Close()
+
+		cases := []struct {
+			name   string
+			badURL string
+			token  string
+		}{
+			{"MalformedPort", "http://127.0.0.1:badport_q9x", "badport_q9x"},
+			{"WrongScheme", "ftp://internal_host_q9x.local:8090", "internal_host_q9x"},
+			{"MissingHost", "http:///secret_path_q9x", "secret_path_q9x"},
+			{"HasQuery", "http://127.0.0.1:8090?apikey=tok_q9x", "tok_q9x"},
+			{"HasFragment", "http://127.0.0.1:8090#frag_q9x", "frag_q9x"},
+			{"EmptyURL", "   ", ""},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reqs.Store(0)
+				rep, code := CompareNodes(context.Background(), CompareNodesConfig{
+					NodeURLs:        []string{liveSrv.URL, tc.badURL},
+					ObserveDuration: 20 * time.Millisecond,
+					MaxLag:          2,
+					RequestTimeout:  time.Second,
+				})
+				if code != CompareExitUsageOrConfig {
+					t.Fatalf("%s: expected exit 2, got %d:\n%s", tc.name, code, FormatCompareReport(rep))
+				}
+				if reqs.Load() != 0 {
+					t.Fatalf("%s: expected 0 HTTP requests, got %d", tc.name, reqs.Load())
+				}
+				if !strings.Contains(rep.ConfigMismatch, "node URL #2") {
+					t.Fatalf("%s: expected error to identify node URL #2, got %q", tc.name, rep.ConfigMismatch)
 				}
 				txt := FormatCompareReport(rep)
 				rawJSON, _ := json.Marshal(rep)
-				if strings.Contains(rep.ConfigMismatch, secret) ||
-					strings.Contains(txt, secret) ||
-					strings.Contains(string(rawJSON), secret) {
-					t.Fatalf("%s: password leaked! mismatch=%q text=%q json=%s", tc.name, rep.ConfigMismatch, txt, string(rawJSON))
+				combined := rep.ConfigMismatch + "\n" + txt + "\n" + string(rawJSON)
+				if tc.token != "" && strings.Contains(combined, tc.token) {
+					t.Fatalf("%s: invalid URL fragment %q echoed in output:\n%s", tc.name, tc.token, combined)
 				}
 			})
 		}
