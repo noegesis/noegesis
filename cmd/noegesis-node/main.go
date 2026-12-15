@@ -309,9 +309,9 @@ func runInitValidatorState(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "init-validator-state load chain error: %v\n", err)
 		return 1
 	}
+	defer dn.Close()
 	genHash := dn.Chain.GenesisHash()
 	tipH := dn.Chain.Height()
-	dn.Close()
 
 	skip := *skipHeight
 	if skip == 0 {

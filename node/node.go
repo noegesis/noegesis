@@ -138,6 +138,9 @@ type DevnetNode struct {
 
 	// Optional crash-safe disk WAL (<DataDir>/blocks.log + brains/*.noe) and P2P peer
 	Disk           *DiskStore
+	dirLock        *DataDirLock
+	closeOnce      sync.Once
+	closeErr       error
 	Identity       *ncrypto.P2MRAccount
 	IdentityPath   string
 	Peer           *p2p.PeerNode
@@ -400,6 +403,20 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		}
 	}
 
+	var dirLock *DataDirLock
+	initOK := false
+	if cfg.DataDir != "" {
+		dirLock, err = AcquireDataDirLock(cfg.DataDir)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !initOK && dirLock != nil {
+				_ = dirLock.Close()
+			}
+		}()
+	}
+
 	var ds *DiskStore
 	if cfg.DataDir != "" {
 		ds, err = OpenDiskStore(cfg.DataDir)
@@ -448,6 +465,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		TrainCorpus:   trainCorpus,
 		RealityCorpus: realityCorpus,
 		Disk:          ds,
+		dirLock:       dirLock,
 		Identity:      identity,
 		IdentityPath:  identityPath,
 		CanaryExams:   make(map[uint64]*evalvm.Exam),
@@ -785,16 +803,30 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		node.StartSynapseRelay(cfg.SynapseRelayURL, cfg.SynapseToken, 20*time.Second)
 	}
 
+	initOK = true
 	return node, nil
 }
 
-// Close shuts down the autonomous BFT loop and optional P2P TCP listener cleanly.
+// Close shuts down the autonomous BFT loop, P2P TCP listener, and releases any
+// OS-enforced exclusive data-directory lock after all background writers exit.
 func (n *DevnetNode) Close() error {
-	n.stopBFTLoop()
-	if n.Peer != nil {
-		return n.Peer.Close()
+	if n == nil {
+		return nil
 	}
-	return nil
+	n.closeOnce.Do(func() {
+		n.stopBFTLoop()
+		if n.Peer != nil {
+			if err := n.Peer.Close(); err != nil && n.closeErr == nil {
+				n.closeErr = err
+			}
+		}
+		if n.dirLock != nil {
+			if err := n.dirLock.Close(); err != nil && n.closeErr == nil {
+				n.closeErr = err
+			}
+		}
+	})
+	return n.closeErr
 }
 
 // FatalError returns the unrecoverable consensus error that stopped this node, if any.
