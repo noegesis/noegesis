@@ -375,6 +375,14 @@ func TestT3_StatusClampsObservedHeightAboveSnapshotGuard(t *testing.T) {
 // Mutating snap.ValidatorSigning in place in node/server.go MUST fail this test.
 func TestT3_StatusMergeNeverMutatesSharedSnapshotSliceGuard(t *testing.T) {
 	kps, committee := makeCommitteeKeysAndEntries(t, "t3-nocopy", 4)
+	builder, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		GenesisCommittee: committee,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer builder.Close()
 	n, err := NewDevnetNodeWithConfig(Config{
 		Network:          NetworkDevnet,
 		GenesisCommittee: committee,
@@ -406,25 +414,29 @@ func TestT3_StatusMergeNeverMutatesSharedSnapshotSliceGuard(t *testing.T) {
 	}
 	wait("peer connect", func() bool { return n.PeerCount() >= 1 && helper.PeerCount() >= 1 })
 
+	// Produce block 1 on the non-networked builder so helper stays at height 0
+	// and handshake catch-up cannot race ahead of kps[3]'s height-1 precommit.
 	// Deliver kps[3]'s verified VoteTypeCommit precommit for block 1, then commit
 	// block 1 with ONLY kps[:3] in QC so sharedSnap.ValidatorSigning has nil for
 	// kps[3] while PeerNode.ObservedCommitSignedHeights()[kps[3]] == 1.
-	blk1 := commitSignedBFTBlock(t, helper, kps, kps[:3], 0)
+	blk1 := commitSignedBFTBlock(t, builder, kps, kps[:3], 0)
 	cv, err := ledger.SignBFTVote(kps[3], n.Chain.GenesisHash(), 1, 0, ledger.VoteTypeCommit, blk1.Hash())
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.Peer.EnsureBFTHeight(1)
 	n.Peer.BroadcastNewRoundStep(p2p.NewRoundStepMsg{Height: 1})
-	time.Sleep(150 * time.Millisecond)
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
+	vote1 := p2p.BFTVoteMsg{
 		Height:    1,
 		Round:     0,
 		VoteType:  ledger.VoteTypeCommit,
 		BlockHash: blk1.Hash(),
 		Vote:      cv,
-	}, nil)
-	time.Sleep(250 * time.Millisecond)
+	}
+	wait("kps[3] precommit sent by helper", func() bool {
+		helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, vote1, nil)
+		return helper.Peer.GossipVotesSent() > 0
+	})
 	helper.Peer.BroadcastBlock(blk1, nil)
 	wait("block 1 committed", func() bool { return n.loadSnapshot().Height == 1 })
 	wait("kps[3] observed height 1", func() bool {
