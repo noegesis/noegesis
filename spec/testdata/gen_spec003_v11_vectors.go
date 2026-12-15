@@ -689,21 +689,26 @@ func verifyGenesisGolden(raw []byte, sunset sunsetPolicyParams) error {
 	return nil
 }
 
-func main() {
-	writeGenesis := flag.String("write-genesis", "", "optional output path for canonical genesis.json encoding golden fixture")
-	verifyGenesis := flag.String("verify-genesis", "", "optional path to verify canonical genesis.json golden fixture")
-	flag.Parse()
+type wtxidVectorSet struct {
+	cleanBytes           []byte
+	cleanHash            []byte
+	smuggledBytes        []byte
+	smuggledHash         []byte
+	bootstrapCommitBytes []byte
+	bootstrapCommitHash  []byte
+	revealBytes          []byte
+	revealHash           []byte
+	revealStateRegsBytes []byte
+	revealStateRegsHash  []byte
+	noeFoo               []byte
+	noeBOMFoo            []byte
+}
 
-	if *verifyGenesis != "" {
-		if err := verifyGenesisGoldenFile(*verifyGenesis); err != nil {
-			fmt.Fprintf(os.Stderr, "VERIFY FAILED: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Printf("VERIFY OK: %s passed the Wire v11 genesis fixture checks\n", *verifyGenesis)
-		return
-	}
-
-	// 1. WTxID v1 — TxTransfer clean vs smuggled + witnessed TxBootstrapCommit & TxReveal (SPEC-003 §4.5.8 item 1)
+// computeWTxIDVectors independently constructs the SPEC-003 §4.5.8 item 1
+// canonical transaction byte encodings and WTxID digests directly from the
+// specification wire layout (without calling ledger.CanonicalTxBytes).
+func computeWTxIDVectors() wtxidVectorSet {
+	// 1. WTxID v1 — TxTransfer clean vs smuggled
 	txTransferBytes := func(chEpoch uint64) []byte {
 		return cat(
 			[]byte{0x01},     // Type = TxTransfer
@@ -721,10 +726,8 @@ func main() {
 			be32(0),          // ChallengeTier
 		)
 	}
-	wtxClean := dh("noegesis/v1/wtxid", txTransferBytes(0))
-	wtxSmuggled := dh("noegesis/v1/wtxid", txTransferBytes(99))
-	fmt.Printf("WTxID_v1_clean            = %x\n", wtxClean)
-	fmt.Printf("WTxID_v1_smuggled         = %x\n", wtxSmuggled)
+	cleanBytes := txTransferBytes(0)
+	smuggledBytes := txTransferBytes(99)
 
 	// 1b. Witnessed WTxID v1 — TxBootstrapCommit (non-nil Commitment + non-nil GenesisTicket)
 	optCommit := cat(
@@ -760,53 +763,100 @@ func main() {
 		be64(0),          // ChallengeEpoch
 		be32(0),          // ChallengeTier
 	)
-	wtxBootstrapCommit := dh("noegesis/v1/wtxid", txBootstrapCommit)
-	fmt.Printf("WTxID_v1_bootstrap_commit = %x\n", wtxBootstrapCommit)
 
 	// Minimal valid .noe v2 brain bytes (also used in BOM vector below)
-	prog := cat(be32(4), be32(1), be32(4), be32(0), []byte{0, 0}, be32(1),
-		[]byte{0x03}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, rep(0, 4), rep(0, 4), []byte{0})
-	noe := func(name []byte) []byte {
+	makeProg := func(stateRegs []uint16) []byte {
+		sr := make([]byte, 0, len(stateRegs)*2)
+		for _, r := range stateRegs {
+			sr = binary.BigEndian.AppendUint16(sr, r)
+		}
+		return cat(be32(4), be32(1), be32(4), be32(uint32(len(stateRegs))), sr, []byte{0, 0}, be32(1),
+			[]byte{0x03}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, []byte{0, 0}, rep(0, 4), rep(0, 4), []byte{0})
+	}
+	noe := func(name []byte, stateRegs []uint16) []byte {
+		prog := makeProg(stateRegs)
 		return cat([]byte("NOEBRAIN"), be32(2), lb(name), lb(prog), be32(1), be32(1), be32(4), []byte{1}, be32(4), rep(0, 16))
 	}
-	acc := noe([]byte("foo"))
-	rej := noe([]byte("\xEF\xBB\xBFfoo"))
+	acc := noe([]byte("foo"), nil)
+	rej := noe([]byte("\xEF\xBB\xBFfoo"), nil)
+	accStateRegs := noe([]byte("foo"), []uint16{0})
 
-	// 1c. Witnessed WTxID v1 — TxReveal (non-nil Reveal + non-nil Brain + ClaimedSteps + 32B Nonce)
-	optReveal := cat(
-		[]byte{0x01},        // Reveal != nil
-		rep(0x11, 32),       // MinerAddr
-		lb(rep(0x22, 4)),    // MinerPubKey
-		be32(0),             // Tier = 0
-		be64(1),             // Epoch = 1
-		rep(0x77, 32),       // Nonce [32]byte (crypto.NonceSize = 32)
-		be64(uint64(12345)), // ClaimedCanaryLoss = 12345
-		be64(uint64(67890)), // ClaimedFullLoss = 67890
-		rep(0x88, 32),       // ClaimedTraceRoot
-		be32(2),             // len(ClaimedSteps) = 2
-		rep(0x91, 32),       // ClaimedSteps[0]
-		rep(0x92, 32),       // ClaimedSteps[1]
-		lb(rep(0x99, 4)),    // Reveal.Signature
-		[]byte{0x01},        // Brain != nil
-		lb(acc),             // lenBytes(CanonicalNOEv2Bytes("foo"))
-	)
-	txReveal := cat(
-		[]byte{0x03},     // Type = TxReveal
-		rep(0x11, 32),    // Sender
-		lb(rep(0x22, 4)), // SenderPubKey
-		be64(9),          // Nonce
-		be64(1000),       // Fee
-		lb(rep(0x33, 4)), // Signature
-		rep(0x00, 32),    // To (zero)
-		be64(0),          // Amount (zero)
-		[]byte{0x00},     // Commitment == nil
-		[]byte{0x00},     // GenesisTicket == nil
-		optReveal,        // Reveal != nil (with Brain != nil)
-		be64(0),          // ChallengeEpoch
-		be32(0),          // ChallengeTier
-	)
-	wtxReveal := dh("noegesis/v1/wtxid", txReveal)
-	fmt.Printf("WTxID_v1_reveal_witnessed = %x\n", wtxReveal)
+	buildRevealTx := func(brainNOE []byte) []byte {
+		optReveal := cat(
+			[]byte{0x01},        // Reveal != nil
+			rep(0x11, 32),       // MinerAddr
+			lb(rep(0x22, 4)),    // MinerPubKey
+			be32(0),             // Tier = 0
+			be64(1),             // Epoch = 1
+			rep(0x77, 32),       // Nonce [32]byte (crypto.NonceSize = 32)
+			be64(uint64(12345)), // ClaimedCanaryLoss = 12345
+			be64(uint64(67890)), // ClaimedFullLoss = 67890
+			rep(0x88, 32),       // ClaimedTraceRoot
+			be32(2),             // len(ClaimedSteps) = 2
+			rep(0x91, 32),       // ClaimedSteps[0]
+			rep(0x92, 32),       // ClaimedSteps[1]
+			lb(rep(0x99, 4)),    // Reveal.Signature
+			[]byte{0x01},        // Brain != nil
+			lb(brainNOE),        // lenBytes(CanonicalNOEv2Bytes("foo"))
+		)
+		return cat(
+			[]byte{0x03},     // Type = TxReveal
+			rep(0x11, 32),    // Sender
+			lb(rep(0x22, 4)), // SenderPubKey
+			be64(9),          // Nonce
+			be64(1000),       // Fee
+			lb(rep(0x33, 4)), // Signature
+			rep(0x00, 32),    // To (zero)
+			be64(0),          // Amount (zero)
+			[]byte{0x00},     // Commitment == nil
+			[]byte{0x00},     // GenesisTicket == nil
+			optReveal,        // Reveal != nil (with Brain != nil)
+			be64(0),          // ChallengeEpoch
+			be32(0),          // ChallengeTier
+		)
+	}
+	txReveal := buildRevealTx(acc)
+	txRevealStateRegs := buildRevealTx(accStateRegs)
+
+	return wtxidVectorSet{
+		cleanBytes:           cleanBytes,
+		cleanHash:            dh("noegesis/v1/wtxid", cleanBytes),
+		smuggledBytes:        smuggledBytes,
+		smuggledHash:         dh("noegesis/v1/wtxid", smuggledBytes),
+		bootstrapCommitBytes: txBootstrapCommit,
+		bootstrapCommitHash:  dh("noegesis/v1/wtxid", txBootstrapCommit),
+		revealBytes:          txReveal,
+		revealHash:           dh("noegesis/v1/wtxid", txReveal),
+		revealStateRegsBytes: txRevealStateRegs,
+		revealStateRegsHash:  dh("noegesis/v1/wtxid", txRevealStateRegs),
+		noeFoo:               acc,
+		noeBOMFoo:            rej,
+	}
+}
+
+func main() {
+	writeGenesis := flag.String("write-genesis", "", "optional output path for canonical genesis.json encoding golden fixture")
+	verifyGenesis := flag.String("verify-genesis", "", "optional path to verify canonical genesis.json golden fixture")
+	flag.Parse()
+
+	if *verifyGenesis != "" {
+		if err := verifyGenesisGoldenFile(*verifyGenesis); err != nil {
+			fmt.Fprintf(os.Stderr, "VERIFY FAILED: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("VERIFY OK: %s passed the Wire v11 genesis fixture checks\n", *verifyGenesis)
+		return
+	}
+
+	// 1. WTxID v1 — TxTransfer clean vs smuggled + witnessed TxBootstrapCommit & TxReveal (SPEC-003 §4.5.8 item 1)
+	wtxVecs := computeWTxIDVectors()
+	fmt.Printf("WTxID_v1_clean            = %x (%d B)\n", wtxVecs.cleanHash, len(wtxVecs.cleanBytes))
+	fmt.Printf("WTxID_v1_smuggled         = %x (%d B)\n", wtxVecs.smuggledHash, len(wtxVecs.smuggledBytes))
+	fmt.Printf("WTxID_v1_bootstrap_commit = %x (%d B)\n", wtxVecs.bootstrapCommitHash, len(wtxVecs.bootstrapCommitBytes))
+	fmt.Printf("WTxID_v1_reveal_witnessed = %x (%d B)\n", wtxVecs.revealHash, len(wtxVecs.revealBytes))
+	fmt.Printf("WTxID_v1_reveal_stateregs = %x (%d B)\n", wtxVecs.revealStateRegsHash, len(wtxVecs.revealStateRegsBytes))
+	acc := wtxVecs.noeFoo
+	rej := wtxVecs.noeBOMFoo
 
 	// 2. EvidenceHash v1: ev.Hash() vs Header.EvidenceHash = ComputeMerkleRoot([ev.Hash()]) (SPEC-003 §3.6, §4.5.8)
 	evHash := dhf("noegesis/v1/equivocation-evidence",

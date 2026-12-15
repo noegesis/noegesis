@@ -233,6 +233,14 @@ func TestV11_01_SiteBrainsByteExactRoundTripReadOnly(t *testing.T) {
 			if !bytes.Equal(re, raw) {
 				t.Fatalf("%s round-trip bytes differ (got %dB, want %dB)", path, len(re), len(raw))
 			}
+			// Parity with pure-consensus evalvm.CanonicalNOEv2Bytes (Wire v11 item 02).
+			canon, err := evalvm.CanonicalNOEv2Bytes(b11)
+			if err != nil {
+				t.Fatalf("evalvm.CanonicalNOEv2Bytes(%s) failed: %v", path, err)
+			}
+			if !bytes.Equal(canon, raw) {
+				t.Fatalf("evalvm.CanonicalNOEv2Bytes(%s) differs from miner.EncodeBrainV11 (%dB vs %dB)", path, len(canon), len(raw))
+			}
 		})
 	}
 }
