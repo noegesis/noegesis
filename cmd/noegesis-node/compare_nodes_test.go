@@ -298,13 +298,14 @@ func TestT4_CompareNodes_FourRealProcesses(t *testing.T) {
 	}
 
 	const nVals = 4
+	portRes := reserveTCPPorts(t, 2*nVals)
 	httpAddrs := make([]string, nVals)
 	p2pAddrs := make([]string, nVals)
 	seeds := make([]string, nVals)
 	dataDirs := make([]string, nVals)
 	for i := 0; i < nVals; i++ {
-		httpAddrs[i] = reserveFreeTCPAddr(t)
-		p2pAddrs[i] = reserveFreeTCPAddr(t)
+		httpAddrs[i] = portRes.Addr(2 * i)
+		p2pAddrs[i] = portRes.Addr(2*i + 1)
 		seeds[i] = fmt.Sprintf("t4-proc-val-%d", i)
 		dataDirs[i] = filepath.Join(tmp, fmt.Sprintf("val-%d", i))
 		if err := os.MkdirAll(dataDirs[i], 0o700); err != nil {
@@ -348,6 +349,7 @@ func TestT4_CompareNodes_FourRealProcesses(t *testing.T) {
 			"-bft-interval", "600ms",
 			"-data-dir", dataDirs[i],
 		)
+		portRes.ReleaseRange(2*i, 2*i+2)
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start val-%d: %v", i, err)
 		}

@@ -542,8 +542,9 @@ type t5NodeProc struct {
 	cmd        *exec.Cmd
 	logFile    *os.File
 	exitDone   chan struct{}
-	exitErr    error
-	bftEnabled bool
+	exitErr      error
+	bftEnabled   bool
+	releasePorts func()
 }
 
 func (np *t5NodeProc) URL() string {
@@ -580,6 +581,7 @@ func newT5Cluster(t *testing.T, binPath, scenario string, bftInterval time.Durat
 	rootDir := t.TempDir()
 	const nVals = 4
 
+	portRes := reserveTCPPorts(t, 2*nVals)
 	httpAddrs := make([]string, nVals)
 	p2pAddrs := make([]string, nVals)
 	keyFiles := make([]string, nVals)
@@ -588,8 +590,8 @@ func newT5Cluster(t *testing.T, binPath, scenario string, bftInterval time.Durat
 	committee := make([]node.ValidatorPubEntry, nVals)
 
 	for i := 0; i < nVals; i++ {
-		httpAddrs[i] = reserveFreeTCPAddr(t)
-		p2pAddrs[i] = reserveFreeTCPAddr(t)
+		httpAddrs[i] = portRes.Addr(2 * i)
+		p2pAddrs[i] = portRes.Addr(2*i + 1)
 		dataDirs[i] = filepath.Join(rootDir, fmt.Sprintf("val-%d", i))
 		if err := os.MkdirAll(dataDirs[i], 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", dataDirs[i], err)
@@ -700,16 +702,18 @@ func newT5Cluster(t *testing.T, binPath, scenario string, bftInterval time.Durat
 	}
 
 	for i := 0; i < nVals; i++ {
+		idx := i
 		c.vals[i] = &t5NodeProc{
-			name:       fmt.Sprintf("val-%d", i),
-			httpAddr:   httpAddrs[i],
-			p2pAddr:    p2pAddrs[i],
-			dataDir:    dataDirs[i],
-			keyFile:    keyFiles[i],
-			peers:      mesh.PeersFor(i),
-			logPath:    filepath.Join(rootDir, fmt.Sprintf("val-%d.log", i)),
-			valAddr:    valAddrs[i],
-			bftEnabled: true,
+			name:         fmt.Sprintf("val-%d", i),
+			httpAddr:     httpAddrs[i],
+			p2pAddr:      p2pAddrs[i],
+			dataDir:      dataDirs[i],
+			keyFile:      keyFiles[i],
+			peers:        mesh.PeersFor(i),
+			logPath:      filepath.Join(rootDir, fmt.Sprintf("val-%d.log", i)),
+			valAddr:      valAddrs[i],
+			bftEnabled:   true,
+			releasePorts: func() { portRes.ReleaseRange(2*idx, 2*idx+2) },
 		}
 	}
 
@@ -751,6 +755,10 @@ func (c *t5Cluster) startProc(np *t5NodeProc) {
 	cmd := exec.Command(c.binPath, args...)
 	cmd.Stdout = f
 	cmd.Stderr = f
+	if np.releasePorts != nil {
+		np.releasePorts()
+		np.releasePorts = nil
+	}
 	if err := cmd.Start(); err != nil {
 		_ = f.Close()
 		c.t.Fatalf("start %s: %v", np.name, err)
@@ -838,14 +846,16 @@ func (c *t5Cluster) StartLateFullNode(name string) *t5NodeProc {
 	for i, v := range c.vals {
 		peers[i] = v.p2pAddr
 	}
+	latePorts := reserveTCPPorts(c.t, 2)
 	np := &t5NodeProc{
-		name:       name,
-		httpAddr:   reserveFreeTCPAddr(c.t),
-		p2pAddr:    reserveFreeTCPAddr(c.t),
-		dataDir:    dataDir,
-		peers:      peers,
-		logPath:    filepath.Join(c.rootDir, name+".log"),
-		bftEnabled: false,
+		name:         name,
+		httpAddr:     latePorts.Addr(0),
+		p2pAddr:      latePorts.Addr(1),
+		dataDir:      dataDir,
+		peers:        peers,
+		logPath:      filepath.Join(c.rootDir, name+".log"),
+		bftEnabled:   false,
+		releasePorts: latePorts.Release,
 	}
 	c.extraNodes = append(c.extraNodes, np)
 	c.startProc(np)

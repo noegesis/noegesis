@@ -13,15 +13,104 @@ import (
 	"time"
 )
 
-func reserveFreeTCPAddr(t *testing.T) string {
+// tcpPortReservation holds kernel-bound 127.0.0.1:0 listeners open so neither
+// subsequent reservations in the same test nor in-process helper servers
+// (proxies, mock feeds, echo listeners) can be assigned a duplicate port before
+// child node processes start.
+type tcpPortReservation struct {
+	lns   []net.Listener
+	addrs []string
+}
+
+func reserveTCPPorts(t *testing.T, n int) *tcpPortReservation {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve free port: %v", err)
+	res := &tcpPortReservation{
+		lns:   make([]net.Listener, 0, n),
+		addrs: make([]string, 0, n),
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
+	for i := 0; i < n; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			res.Release()
+			t.Fatalf("reserve free port %d/%d: %v", i+1, n, err)
+		}
+		res.lns = append(res.lns, ln)
+		res.addrs = append(res.addrs, ln.Addr().String())
+	}
+	t.Cleanup(res.Release)
+	return res
+}
+
+func (r *tcpPortReservation) Addr(i int) string {
+	return r.addrs[i]
+}
+
+func (r *tcpPortReservation) ReleaseRange(start, end int) {
+	if r == nil {
+		return
+	}
+	for i := start; i < end && i < len(r.lns); i++ {
+		if r.lns[i] != nil {
+			_ = r.lns[i].Close()
+			r.lns[i] = nil
+		}
+	}
+}
+
+func (r *tcpPortReservation) Release() {
+	if r == nil {
+		return
+	}
+	r.ReleaseRange(0, len(r.lns))
+}
+
+func TestReserveTCPPorts_SimultaneousReservationBlocksCollision(t *testing.T) {
+	const count = 24
+	res := reserveTCPPorts(t, count)
+
+	seen := make(map[string]int, count)
+	for i := 0; i < count; i++ {
+		addr := res.Addr(i)
+		if prev, dup := seen[addr]; dup {
+			t.Fatalf("duplicate reserved port %s at indices %d and %d", addr, prev, i)
+		}
+		seen[addr] = i
+
+		// While held, the kernel MUST reject any concurrent bind on the same address
+		// (e.g. sibling port reservation, proxy listener, or mock HTTP server).
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			_ = ln.Close()
+			t.Fatalf("reserved port %s (index %d) was prematurely released before Release()", addr, i)
+		}
+	}
+
+	// Releasing a single node's pair [0, 2) must free only those two ports while
+	// keeping indices [2, count) kernel-locked.
+	res.ReleaseRange(0, 2)
+	for i := 0; i < 2; i++ {
+		ln, err := net.Listen("tcp", res.Addr(i))
+		if err != nil {
+			t.Fatalf("released port %s (index %d) could not be bound: %v", res.Addr(i), i, err)
+		}
+		_ = ln.Close()
+	}
+	for i := 2; i < count; i++ {
+		if ln, err := net.Listen("tcp", res.Addr(i)); err == nil {
+			_ = ln.Close()
+			t.Fatalf("port %s (index %d) was unexpectedly freed by ReleaseRange(0, 2)", res.Addr(i), i)
+		}
+	}
+
+	// Full Release must free all remaining ports and be idempotent.
+	res.Release()
+	res.Release()
+	for i := 2; i < count; i++ {
+		ln, err := net.Listen("tcp", res.Addr(i))
+		if err != nil {
+			t.Fatalf("port %s (index %d) still bound after Release(): %v", res.Addr(i), i, err)
+		}
+		_ = ln.Close()
+	}
 }
 
 // TestR10_P0_2_BinaryFatalChExitsWithCode1 is a process-level verification for
@@ -63,8 +152,9 @@ func TestR10_P0_2_BinaryFatalChExitsWithCode1(t *testing.T) {
 		t.Fatalf("init-validator-state failed: %v\n%s", err, string(out))
 	}
 
-	httpAddr := reserveFreeTCPAddr(t)
-	p2pAddr := reserveFreeTCPAddr(t)
+	ports := reserveTCPPorts(t, 2)
+	httpAddr := ports.Addr(0)
+	p2pAddr := ports.Addr(1)
 
 	var stdout, stderr bytes.Buffer
 	proc := exec.Command(binPath,
@@ -78,6 +168,7 @@ func TestR10_P0_2_BinaryFatalChExitsWithCode1(t *testing.T) {
 	)
 	proc.Stdout = &stdout
 	proc.Stderr = &stderr
+	ports.Release()
 	if err := proc.Start(); err != nil {
 		t.Fatalf("start noegesis-node binary: %v", err)
 	}
