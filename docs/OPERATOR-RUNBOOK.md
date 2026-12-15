@@ -27,6 +27,7 @@ A node started with `-data-dir <DATA_DIR>` stores the following files:
 
 | Path | Mode | Sensitivity | Purpose |
 | --- | --- | --- | --- |
+| `<DATA_DIR>/LOCK` | `0600` | Non-secret (PID only) | OS-enforced exclusive data-directory lock (`flock` on Linux/macOS; exclusive `CreateFile` on Windows). Contains only `pid=<PID>` for troubleshooting; holds no secrets. |
 | `<DATA_DIR>/priv_validator_state.json` | `0600` | **CRITICAL (Safety)** | BFT double-sign protection WAL (`last_height`, `last_round`, `last_step`, locked/valid block, cached signature). **Never delete on an active chain, never restore an older copy, never run two copies simultaneously.** |
 | `<DATA_DIR>/node-identity.json` | `0600` | **Secret** | Auto-generated node wallet (separate from `-validator-key`). `noegesis-node` refuses to load secret files with group/other permission bits set (`!= 0600`). |
 | `<DATA_DIR>/blocks.log` | `0600`/`0644` | Public chain data | Append-only persisted blocks replayed from genesis on restart. |
@@ -35,6 +36,15 @@ A node started with `-data-dir <DATA_DIR>` stores the following files:
 | `<DATA_DIR>/exams/` | `0700` | Public chain data | Cached Layer-1 exam bundles (when present). |
 
 Keep your validator keyfile (`validator-wallet.json`, mode `0600`) **outside** `<DATA_DIR>` (for example `/etc/noegesis/validator-wallet.json`) so archiving or resetting chain data cannot accidentally leak or delete the key.
+
+### Data Directory Exclusive Lock (`<DATA_DIR>/LOCK`)
+
+- **One process per data directory**: Only one process may use a given `-data-dir` at a time (including `noegesis-node run` and `noegesis-node init-validator-state`). Any second process targeting the same directory immediately fails with `already locked` and exits non-zero.
+- **When you see `already locked`**: First check whether an existing `noegesis-node` process is still running (for example `pgrep -a noegesis-node` or `ps`). **Do NOT delete `<DATA_DIR>/LOCK`.**
+- **Abrupt kill (`SIGKILL`) or power loss**: The OS kernel automatically releases the lock when the holding process exits or the machine loses power. It is **normal** for `<DATA_DIR>/LOCK` to remain in the directory after shutdown or a crash — restart `noegesis-node` directly without deleting `LOCK`.
+- **NEVER delete or replace `LOCK` while a node is running**: Empirically verified that removing `LOCK` while a validator is running allows a second process to create a new `LOCK` file and boot on the same directory, causing same-height double-signing and corrupting `blocks.log`.
+- **Scope boundary**: `LOCK` protects **only the same local directory**. It does **not** prevent running two processes against **copied** validator keys or **copied** data directories (for example in another directory or on another machine).
+- **Upgrading from older binaries**: Binaries built before `LOCK` was introduced do not acquire or check `<DATA_DIR>/LOCK`. Always stop the old `noegesis-node` process completely before starting the new binary on the same `-data-dir`.
 
 ---
 
