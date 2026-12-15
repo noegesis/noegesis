@@ -434,6 +434,8 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+- **Replace fixed 12s window with count-based termination in `TestAuditR14B1_ReconnectingSybilStarvesHonestServer` (`p2p/audit_r14B1_fetch_test.go`)**:
+  Replaced the fixed `12s` sleep (which falsely failed on slower CI runners when the honest observer's turn after the attacker fell past 12s) with a count-based polling loop across both `reconnect=false` and `reconnect=true`: passes as soon as the honest observer is asked after the attacker, fails if the attacker reaches 8 asks without the honest observer getting a turn, and fails with the full request sequence if 90s elapses, preserving all existing logs and assertions with zero production code changes.
 - **Read `ObservedCommitSignedHeights()` before `nodeSnapshot` in `handleStatus` and add `#102` T3 regression guards (`node/server.go`, `p2p/status_test.go`, `node/t3_status_observability_r22_test.go`)**:
   Reordered `handleStatus` to snapshot `PeerNode.ObservedCommitSignedHeights()` before loading `nodeSnapshot` so a concurrent block commit between the two reads cannot briefly drop a validator's older observed signing height; added reverse-verified regression guards covering both `VoteTypeCommit`-only observation sites in `p2p/bft_consensus.go`, `obsH > snap.Height` clamping in `node/server.go`, and copy-on-merge immutability of shared `snap.ValidatorSigning`.
 - **Per-connection bounded async P2P writer, on-demand pull streaming, write-progress stall disconnect & close-on-write-error (`p2p/peer.go`, `p2p/bft_consensus.go`, `p2p/wire.go`)**:

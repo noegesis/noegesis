@@ -76,20 +76,50 @@ func TestAuditR14B1_ReconnectingSybilStarvesHonestServer(t *testing.T) {
 			// one-shot proposal push was missed): a raw peer counting GetBlocks.
 			obs := r13b1Dial(t, e.victim.Addr(), "r14b1-starve-obs", seq)
 			waitExamCond(t, 3*time.Second, func() bool { return e.victim.PeerCount() == 3 }, "observer connected")
-			time.Sleep(12 * time.Second)
-			stop.Store(true)
-			t.Logf("reconnect=%v: attacker GetBlocks=%d, honest-observer GetBlocks=%d in 12s", reconnect, asked.Load(), obs.gets.Load())
-			order := seq.snapshot()
-			obsAfter := 0
-			atkSeen := false
-			for _, id := range order {
-				if id == "atk" {
-					atkSeen = true
-				} else if atkSeen {
-					obsAfter++
+			const (
+				maxAttackerAsks = 8
+				maxWait         = 90 * time.Second
+			)
+			start := time.Now()
+			deadline := start.Add(maxWait)
+			var (
+				order    []string
+				atkAsks  int
+				obsAfter int
+				timedOut bool
+			)
+			for {
+				order = seq.snapshot()
+				atkAsks = 0
+				obsAfter = 0
+				atkSeen := false
+				for _, id := range order {
+					if id == "atk" {
+						atkSeen = true
+						atkAsks++
+					} else if atkSeen {
+						obsAfter++
+					}
 				}
+				if obsAfter > 0 {
+					break
+				}
+				if atkAsks >= maxAttackerAsks {
+					break
+				}
+				if time.Now().After(deadline) {
+					timedOut = true
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
 			}
+			elapsed := time.Since(start)
+			stop.Store(true)
+			t.Logf("reconnect=%v: attacker GetBlocks=%d, honest-observer GetBlocks=%d in %s", reconnect, asked.Load(), obs.gets.Load(), elapsed.Round(time.Millisecond))
 			t.Logf("GetBlocks order (atk=attacker, other=observer): %v; observer asks after attacker first picked = %d", order, obsAfter)
+			if timedOut {
+				t.Errorf("timed out after %s waiting for honest peer after attacker; full GetBlocks order: %v", maxWait, order)
+			}
 			if obsAfter == 0 {
 				t.Errorf("honest peer never asked again after attacker was first picked: one reconnecting attacker slot (self-reported PeerID + new ephemeral port = new key, heightTimeouts/globalTimeouts reset) is re-picked every time")
 			}
