@@ -27,7 +27,7 @@ func TestNodeCLIConventionsAndHelp(t *testing.T) {
 		t.Fatalf("no-args exit code = %d, want 2", code)
 	}
 	usage := errBuf.String()
-	for _, sub := range []string{"run", "check-update", "sign-release", "genesis", "verify-genesis", "validator-pubkey", "healthcheck", "version"} {
+	for _, sub := range []string{"run", "check-update", "sign-release", "genesis", "verify-genesis", "validator-pubkey", "healthcheck", "compare-nodes", "version"} {
 		if !strings.Contains(usage, sub) {
 			t.Fatalf("expected subcommand %q in no-args usage:\n%s", sub, usage)
 		}
@@ -49,7 +49,7 @@ func TestNodeCLIConventionsAndHelp(t *testing.T) {
 	}
 
 	// Subcommand -h must exit 0
-	for _, sub := range []string{"run", "check-update", "sign-release", "genesis", "verify-genesis", "validator-pubkey", "healthcheck"} {
+	for _, sub := range []string{"run", "check-update", "sign-release", "genesis", "verify-genesis", "validator-pubkey", "healthcheck", "compare-nodes"} {
 		out.Reset()
 		errBuf.Reset()
 		code = runCLI([]string{sub, "-h"}, strings.NewReader(""), &out, &errBuf)

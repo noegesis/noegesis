@@ -2,6 +2,7 @@ package node
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -284,5 +285,180 @@ func TestT3_R22_RealSnapshotPublishTruncatesValidatorsAndKnownPeers(t *testing.T
 
 	if len(body) > MaxStatusResponseBytes {
 		t.Fatalf("GET /api/status body = %d bytes > MaxStatusResponseBytes (%d)", len(body), MaxStatusResponseBytes)
+	}
+}
+
+// TestT3_StatusClampsObservedHeightAboveSnapshotGuard verifies that handleStatus
+// never reports a validator's last_signed_height above snap.Height when PeerNode
+// has already recorded an observed commit signature for a newer height than the
+// loaded snapshot. Removing `obsH > snap.Height` in node/server.go MUST fail
+// this test.
+func TestT3_StatusClampsObservedHeightAboveSnapshotGuard(t *testing.T) {
+	kps, committee := makeCommitteeKeysAndEntries(t, "t3-clamp", 4)
+	n, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		GenesisCommittee: committee,
+		P2PAddr:          "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	helper, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		GenesisCommittee: committee,
+		P2PAddr:          "127.0.0.1:0",
+		Peers:            []string{n.P2PAddr()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer helper.Close()
+
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if ok() {
+				return
+			}
+		}
+		t.Fatalf("timeout waiting for %s", what)
+	}
+	wait("peer connect", func() bool { return n.PeerCount() >= 1 && helper.PeerCount() >= 1 })
+
+	// Commit height 1 WITHOUT kps[3] in QC -> capture snap1 (Height=1, kps[3]=nil).
+	blk1 := commitSignedBFTBlock(t, helper, kps, kps[:3], 0)
+	helper.Peer.BroadcastBlock(blk1, nil)
+	wait("height 1 committed", func() bool { return n.loadSnapshot().Height == 1 })
+	snap1 := n.loadSnapshot()
+
+	// Commit height 2 WITH kps[3] in QC -> PeerNode records observed height 2 for kps[3].
+	blk2 := commitSignedBFTBlock(t, helper, kps, kps[:4], 0)
+	helper.Peer.BroadcastBlock(blk2, nil)
+	wait("height 2 committed", func() bool { return n.loadSnapshot().Height == 2 })
+	wait("kps[3] observed height 2", func() bool {
+		return n.Peer.ObservedCommitSignedHeights()[kps[3].Address] == 2
+	})
+
+	// Re-publish the older height-1 snapshot while PeerNode still holds observed height 2.
+	n.snap.Store(snap1)
+
+	_, st, _ := getRawAndTypedStatus(t, n)
+	if st.Height != 1 {
+		t.Fatalf("expected /api/status height=1 from snap1, got %d", st.Height)
+	}
+	byAddr := signingHeightMap(t, st.ValidatorSigning)
+	if got := byAddr[kps[3].Address.String()]; got != nil {
+		t.Fatalf("handleStatus MUST ignore obsH=2 > snap.Height=1 for kps[3], got %d", *got)
+	}
+	for _, entry := range st.ValidatorSigning {
+		if entry.LastSignedHeight != nil && *entry.LastSignedHeight > st.Height {
+			t.Fatalf("validator %s last_signed_height=%d > status height=%d", entry.Address, *entry.LastSignedHeight, st.Height)
+		}
+	}
+}
+
+// TestT3_StatusMergeNeverMutatesSharedSnapshotSliceGuard verifies that merging
+// PeerNode.ObservedCommitSignedHeights() into GET /api/status copies
+// snap.ValidatorSigning before modifying LastSignedHeight, leaving the shared
+// immutable nodeSnapshot untouched (and race-free under concurrent GET /api/status).
+// Mutating snap.ValidatorSigning in place in node/server.go MUST fail this test.
+func TestT3_StatusMergeNeverMutatesSharedSnapshotSliceGuard(t *testing.T) {
+	kps, committee := makeCommitteeKeysAndEntries(t, "t3-nocopy", 4)
+	n, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		GenesisCommittee: committee,
+		P2PAddr:          "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	helper, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		GenesisCommittee: committee,
+		P2PAddr:          "127.0.0.1:0",
+		Peers:            []string{n.P2PAddr()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer helper.Close()
+
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if ok() {
+				return
+			}
+		}
+		t.Fatalf("timeout waiting for %s", what)
+	}
+	wait("peer connect", func() bool { return n.PeerCount() >= 1 && helper.PeerCount() >= 1 })
+
+	// Deliver kps[3]'s verified VoteTypeCommit precommit for block 1, then commit
+	// block 1 with ONLY kps[:3] in QC so sharedSnap.ValidatorSigning has nil for
+	// kps[3] while PeerNode.ObservedCommitSignedHeights()[kps[3]] == 1.
+	blk1 := commitSignedBFTBlock(t, helper, kps, kps[:3], 0)
+	cv, err := ledger.SignBFTVote(kps[3], n.Chain.GenesisHash(), 1, 0, ledger.VoteTypeCommit, blk1.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Peer.EnsureBFTHeight(1)
+	n.Peer.BroadcastNewRoundStep(p2p.NewRoundStepMsg{Height: 1})
+	time.Sleep(150 * time.Millisecond)
+	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
+		Height:    1,
+		Round:     0,
+		VoteType:  ledger.VoteTypeCommit,
+		BlockHash: blk1.Hash(),
+		Vote:      cv,
+	}, nil)
+	time.Sleep(250 * time.Millisecond)
+	helper.Peer.BroadcastBlock(blk1, nil)
+	wait("block 1 committed", func() bool { return n.loadSnapshot().Height == 1 })
+	wait("kps[3] observed height 1", func() bool {
+		return n.Peer.ObservedCommitSignedHeights()[kps[3].Address] == 1
+	})
+
+	sharedSnap := n.loadSnapshot()
+	v3Idx := -1
+	for i, addr := range sharedSnap.ValidatorSigningAddrs {
+		if addr == kps[3].Address {
+			v3Idx = i
+			break
+		}
+	}
+	if v3Idx < 0 {
+		t.Fatal("kps[3] not found in ValidatorSigningAddrs")
+	}
+	if sharedSnap.ValidatorSigning[v3Idx].LastSignedHeight != nil {
+		t.Fatalf("expected sharedSnap.ValidatorSigning[%d].LastSignedHeight == nil before merge", v3Idx)
+	}
+
+	// Issue concurrent GET /api/status requests; every response MUST report 1 for kps[3],
+	// while sharedSnap.ValidatorSigning[v3Idx].LastSignedHeight MUST remain nil.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, st, _ := getRawAndTypedStatus(t, n)
+			got := signingHeightMap(t, st.ValidatorSigning)[kps[3].Address.String()]
+			if got == nil || *got != 1 {
+				errCh <- fmt.Errorf("expected /api/status kps[3] last_signed_height=1, got %v", got)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatal(e)
+	}
+
+	if sharedSnap.ValidatorSigning[v3Idx].LastSignedHeight != nil {
+		t.Fatalf("handleStatus mutated shared nodeSnapshot.ValidatorSigning[%d] in place: got %d, want nil",
+			v3Idx, *sharedSnap.ValidatorSigning[v3Idx].LastSignedHeight)
 	}
 }

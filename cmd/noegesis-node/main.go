@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -471,6 +472,134 @@ func runHealthcheck(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func printCompareNodesUsage(w io.Writer, fs *flag.FlagSet) {
+	fmt.Fprintln(w, `Usage:
+  noegesis-node compare-nodes [flags] <node_url_1> <node_url_2> [<node_url_3> ...]
+  noegesis-node compare-nodes -nodes <url1,url2,...> [flags]
+
+Read-only cross-node consistency & liveness comparator (GET-only, zero keys).
+Checks genesis_hash & protocol_version agreement, observes height progress and
+lag across the observation window, and verifies full block hash and state_root
+agreement at the lowest common height (bisecting to the earliest divergence).
+Recommended -observe duration: at least 6x the target block interval (default 60s).
+
+Exit Codes (when multiple issues coexist, all are printed; priority 3 > 5 > 4):
+  0  Consistent (all nodes reachable, live, within -max-lag, matching hash & state_root)
+  2  Usage or configuration error (bad flags, <2 URLs, invalid URL or URL containing '@', -observe >= -max-total, genesis_hash or protocol_version mismatch)
+  3  Consensus divergence (block hash or state_root mismatch; earliest height or upper bound reported)
+  4  Chain stalled, single node stalled/regressed during -observe, or a node lags > -max-lag
+  5  Node unreachable, request/total timeout, or invalid/incomplete HTTP/JSON response
+
+Flags:`)
+	fs.SetOutput(w)
+	fs.PrintDefaults()
+}
+
+func runCompareNodes(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("compare-nodes", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nodesCSV := fs.String("nodes", "", "Comma-separated node base URLs (e.g. http://127.0.0.1:8090,http://127.0.0.1:8091); positional URLs are also accepted")
+	observe := fs.Duration("observe", 60*time.Second, "Observation window to verify height progress and lag recovery (must be > 0; at least 6x target block interval)")
+	maxLag := fs.Int("max-lag", 2, "Maximum allowed blocks a reachable node may trail the highest node after observation (>= 0)")
+	reqTimeout := fs.Duration("timeout", 3*time.Second, "Per-request HTTP timeout (must be > 0)")
+	maxTotal := fs.Duration("max-total", 0, "Optional total duration cap for the entire command (0 = auto, capped at 10m)")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON report to stdout")
+	fs.Usage = func() {}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printCompareNodesUsage(stdout, fs)
+			return 0
+		}
+		printCompareNodesUsage(stderr, fs)
+		return node.CompareExitUsageOrConfig
+	}
+
+	emitUsageConfigErr := func(msg string) int {
+		if *jsonOut {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(&node.CompareNodesReport{
+				ExitCode:       node.CompareExitUsageOrConfig,
+				Status:         "usage_or_config_error",
+				ConfigMismatch: msg,
+			})
+			return node.CompareExitUsageOrConfig
+		}
+		fmt.Fprintf(stderr, "compare-nodes error: %s\n", msg)
+		return node.CompareExitUsageOrConfig
+	}
+
+	// Reject '@' anywhere in the raw -nodes flag BEFORE splitting on commas, and
+	// reject '@' anywhere in positional URLs, without echoing any part of the input.
+	if strings.Contains(*nodesCSV, "@") {
+		return emitUsageConfigErr("-nodes is invalid: must not contain '@' (embedded credentials are not supported)")
+	}
+
+	var urls []string
+	if strings.TrimSpace(*nodesCSV) != "" {
+		for _, part := range strings.Split(*nodesCSV, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				urls = append(urls, trimmed)
+			}
+		}
+	}
+	for i, pos := range fs.Args() {
+		if strings.Contains(pos, "@") {
+			return emitUsageConfigErr(fmt.Sprintf("node URL #%d is invalid: must not contain '@' (embedded credentials are not supported)", len(urls)+i+1))
+		}
+	}
+	for _, pos := range fs.Args() {
+		if trimmed := strings.TrimSpace(pos); trimmed != "" {
+			urls = append(urls, trimmed)
+		}
+	}
+
+	if len(urls) < 2 {
+		if *jsonOut {
+			return emitUsageConfigErr("at least 2 node URLs are required")
+		}
+		fmt.Fprintln(stderr, "compare-nodes error: at least 2 node URLs are required")
+		printCompareNodesUsage(stderr, fs)
+		return node.CompareExitUsageOrConfig
+	}
+	if *observe <= 0 {
+		fmt.Fprintln(stderr, "compare-nodes error: -observe must be > 0")
+		return node.CompareExitUsageOrConfig
+	}
+	if *maxLag < 0 {
+		fmt.Fprintln(stderr, "compare-nodes error: -max-lag must be >= 0")
+		return node.CompareExitUsageOrConfig
+	}
+	if *reqTimeout <= 0 {
+		fmt.Fprintln(stderr, "compare-nodes error: -timeout must be > 0")
+		return node.CompareExitUsageOrConfig
+	}
+	if *maxTotal < 0 {
+		fmt.Fprintln(stderr, "compare-nodes error: -max-total must be >= 0")
+		return node.CompareExitUsageOrConfig
+	}
+
+	report, code := node.CompareNodes(context.Background(), node.CompareNodesConfig{
+		NodeURLs:         urls,
+		ObserveDuration:  *observe,
+		MaxLag:           uint64(*maxLag),
+		RequestTimeout:   *reqTimeout,
+		MaxTotalDuration: *maxTotal,
+	})
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+		return code
+	}
+	out := stdout
+	if code != node.CompareExitOK {
+		out = stderr
+	}
+	_, _ = io.WriteString(out, node.FormatCompareReport(report))
+	return code
+}
+
 type nodeRuntimeFlags struct {
 	network                *string
 	genesisAnchor          *string
@@ -551,6 +680,7 @@ Subcommands:
   verify-genesis     Verify internal hash consistency of a genesis.json file (offline)
   validator-pubkey   Export a public-only validator descriptor JSON from a wallet/key file
   healthcheck        Probe a running node's /api/status endpoint
+  compare-nodes      Compare multiple nodes for consensus consistency, liveness, and lag (T4)
   version            Print client version, build commit, and P2P protocol version
   help               Show this help message
 
@@ -578,6 +708,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runVersion(stdout)
 	case "healthcheck":
 		return runHealthcheck(args[1:], stdout, stderr)
+	case "compare-nodes":
+		return runCompareNodes(args[1:], stdout, stderr)
 	case "check-update":
 		return runCheckUpdate(args[1:], stdout, stderr)
 	case "sign-release":

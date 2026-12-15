@@ -102,6 +102,18 @@ type accountStateEntry struct {
 	ValidatorStake uint64
 }
 
+// blockCommitmentPageSize is the fixed page width of the lock-free O(1)
+// append-only committed block header summary table published in nodeSnapshot.
+const blockCommitmentPageSize = 256
+
+// blockCommitmentEntry stores the full committed block hash and full state root
+// for a single height so GET /api/block?height=<h> serves O(1) lock-free reads
+// without acquiring n.mu or scanning the chain.
+type blockCommitmentEntry struct {
+	Hash      ncrypto.Hash
+	StateRoot ncrypto.Hash
+}
+
 // txIndexEntry is a compact committed txID -> block metadata record stored
 // inside the persistent radix-16 txIndex trie (strings formatted lazily on read).
 type txIndexEntry struct {
@@ -253,6 +265,12 @@ type nodeSnapshot struct {
 	// Bounded recent block views (immutable)
 	RecentBlocks        []BlockDTO
 	RecentSynapseBlocks []synapseBlockView
+
+	// Lock-free O(1) height-indexed committed block hash & state root pages.
+	// Slots < BlockCommitCount are write-once before atomic snapshot publication,
+	// so concurrent readers observe immutable entries without acquiring n.mu.
+	BlockCommitPages []*[blockCommitmentPageSize]blockCommitmentEntry
+	BlockCommitCount uint64
 
 	// Immutable epoch history & lineage/provenance caches (shared across commits when unchanged)
 	EpochHistory []*protocol.EpochSummary
@@ -557,11 +575,49 @@ func (n *DevnetNode) syncAccountTrieLocked() {
 	n.acctIndexedHeight = curH
 }
 
+// BlockCommitment returns the committed block hash and state root for height h
+// in O(1) time without acquiring any lock or scanning the chain.
+func (s *nodeSnapshot) BlockCommitment(h uint64) (blockCommitmentEntry, bool) {
+	if s == nil || h >= s.BlockCommitCount {
+		return blockCommitmentEntry{}, false
+	}
+	pageIdx := int(h / blockCommitmentPageSize)
+	if pageIdx < 0 || pageIdx >= len(s.BlockCommitPages) || s.BlockCommitPages[pageIdx] == nil {
+		return blockCommitmentEntry{}, false
+	}
+	return s.BlockCommitPages[pageIdx][h%blockCommitmentPageSize], true
+}
+
+func (n *DevnetNode) recordBlockCommitmentLocked(height uint64, hash, stateRoot ncrypto.Hash) {
+	if height != n.blockCommitCount {
+		// Defensive: only append contiguous committed heights; never overwrite an
+		// already-published slot that concurrent snapshot readers may inspect.
+		return
+	}
+	pageIdx := int(height / blockCommitmentPageSize)
+	if pageIdx >= len(n.blockCommitPages) {
+		next := make([]*[blockCommitmentPageSize]blockCommitmentEntry, pageIdx+1)
+		copy(next, n.blockCommitPages)
+		next[pageIdx] = new([blockCommitmentPageSize]blockCommitmentEntry)
+		n.blockCommitPages = next
+	}
+	n.blockCommitPages[pageIdx][height%blockCommitmentPageSize] = blockCommitmentEntry{
+		Hash:      hash,
+		StateRoot: stateRoot,
+	}
+	n.blockCommitCount = height + 1
+}
+
 // indexNewBlocksForSnapshotLocked incrementally indexes newly committed blocks
 // into the persistent structurally-shared txIndexTrie (O(len(blk.Txs) * log16 K);
 // 0 allocations on empty blocks) and enforces height-segmented TxLookupLimit
 // pruning (analogous to go-ethereum --txlookuplimit, Round-8 P0 #3).
 func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
+	if n.blockCommitCount == 0 {
+		if gen, ok := n.Chain.BlockSummaryAt(0); ok {
+			n.recordBlockCommitmentLocked(0, gen.Hash, gen.Header.StateRoot)
+		}
+	}
 	curH := n.Chain.Height()
 	if curH <= n.txIndexedHeight {
 		return
@@ -572,6 +628,8 @@ func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
 		if !ok || blk == nil {
 			continue
 		}
+		bHash := blk.Hash()
+		n.recordBlockCommitmentLocked(blk.Header.Height, bHash, blk.Header.StateRoot)
 		// T3 read-only observability: record each validator's latest committed
 		// QC signing height incrementally on block commit and disk replay.
 		if blk.QC != nil {
@@ -587,7 +645,6 @@ func (n *DevnetNode) indexNewBlocksForSnapshotLocked() {
 		if len(blk.Txs) == 0 {
 			continue
 		}
-		bHash := blk.Hash()
 		ids := make([]ncrypto.Hash, 0, len(blk.Txs))
 		for _, tx := range blk.Txs {
 			if tx == nil {
@@ -1019,6 +1076,8 @@ func (n *DevnetNode) publishCommittedSnapshotLocked() {
 		ValidatorSigningTruncated:  valSigningTruncated,
 		RecentBlocks:               recentBlocks,
 		RecentSynapseBlocks:        recentSynapse,
+		BlockCommitPages:           n.blockCommitPages,
+		BlockCommitCount:           n.blockCommitCount,
 		EpochHistory:               n.cachedEpochHistory,
 		Lineage:                    n.cachedLineage,
 		Provenances:                n.cachedProvenances,
