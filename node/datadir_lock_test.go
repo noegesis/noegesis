@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -388,4 +389,105 @@ func TestT9_DataDirLock_CrossProcessExclusionAndSIGKILLImmediateRestart(t *testi
 	if !strings.Contains(string(outC), "OPENED_OK:1") {
 		t.Fatalf("subprocess C output=%q, want OPENED_OK:1", string(outC))
 	}
+}
+
+// TestT9_DataDirLock_AcquiresLockBeforeTouchingDataDir guards against opening
+// or creating any data-dir files/subdirectories (e.g. OpenDiskStore, brains/,
+// exams/, node-identity.json) before AcquireDataDirLock succeeds.
+func TestT9_DataDirLock_AcquiresLockBeforeTouchingDataDir(t *testing.T) {
+	dir := t.TempDir()
+	lk, err := AcquireDataDirLock(dir)
+	if err != nil {
+		t.Fatalf("AcquireDataDirLock: %v", err)
+	}
+	defer lk.Close()
+
+	if n, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkDevnet,
+		DataDir: dir,
+	}); err == nil {
+		_ = n.Close()
+		t.Fatalf("NewDevnetNodeWithConfig unexpectedly succeeded on locked empty dir")
+	} else if !errors.Is(err, ErrDataDirLocked) {
+		t.Fatalf("NewDevnetNodeWithConfig err=%v, want ErrDataDirLocked", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("os.ReadDir(%s): %v", dir, err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) != 1 || names[0] != dataDirLockFile {
+		t.Fatalf("locked dir was modified before lock check: entries=%v, want only [%s]", names, dataDirLockFile)
+	}
+}
+
+// TestT9_DataDirLock_HeldDuringClosePeersSave guards against releasing dirLock
+// before Peer.Close() finishes persisting peers.dat on shutdown.
+func TestT9_DataDirLock_HeldDuringClosePeersSave(t *testing.T) {
+	dir := t.TempDir()
+	n, err := NewDevnetNodeWithConfig(Config{
+		Network: NetworkDevnet,
+		DataDir: dir,
+		P2PAddr: "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("NewDevnetNodeWithConfig: %v", err)
+	}
+
+	// Replace peers.dat with a non-empty directory so shutdown save fails and
+	// invokes Peer.OnPeersSaveError synchronously inside Peer.Close().
+	peersPath := filepath.Join(dir, "peers.dat")
+	_ = os.Remove(peersPath)
+	blockerDir := filepath.Join(peersPath, "nonempty")
+	if err := os.MkdirAll(blockerDir, 0o755); err != nil {
+		_ = n.Close()
+		t.Fatalf("mkdir blocker %s: %v", blockerDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(blockerDir, "keep"), []byte("x"), 0o600); err != nil {
+		_ = n.Close()
+		t.Fatalf("write blocker file: %v", err)
+	}
+
+	var cbCalled atomic.Int32
+	var cbErrMu sync.Mutex
+	var cbCheckErr error
+	n.Peer.OnPeersSaveError = func(saveErr error) {
+		cbCalled.Add(1)
+		lk, lerr := AcquireDataDirLock(dir)
+		if lerr == nil {
+			_ = lk.Close()
+			cbErrMu.Lock()
+			cbCheckErr = fmt.Errorf("dirLock was already released during Peer.Close() OnPeersSaveError (saveErr=%v)", saveErr)
+			cbErrMu.Unlock()
+			return
+		}
+		if !errors.Is(lerr, ErrDataDirLocked) {
+			cbErrMu.Lock()
+			cbCheckErr = fmt.Errorf("AcquireDataDirLock inside OnPeersSaveError returned %v, want ErrDataDirLocked", lerr)
+			cbErrMu.Unlock()
+		}
+	}
+
+	_ = n.Close()
+
+	if cbCalled.Load() == 0 {
+		t.Fatalf("expected Peer.OnPeersSaveError to be invoked during Close when peers.dat is a non-empty directory")
+	}
+	cbErrMu.Lock()
+	errCheck := cbCheckErr
+	cbErrMu.Unlock()
+	if errCheck != nil {
+		t.Fatal(errCheck)
+	}
+
+	// After Close() returns, the lock MUST be released cleanly.
+	lk, err := AcquireDataDirLock(dir)
+	if err != nil {
+		t.Fatalf("AcquireDataDirLock after Close failed: %v", err)
+	}
+	_ = lk.Close()
 }
