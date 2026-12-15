@@ -20,6 +20,11 @@ import (
 //     last_signed_height == 1 (query-timing independent, monotonic max).
 func TestT3_R22_LateVerifiedPrecommitRetainedAtLaterHeights(t *testing.T) {
 	kps, committee := makeCommitteeKeysAndEntries(t, "r22-retain", 4)
+	builder, err := NewDevnetNodeWithConfig(Config{Network: NetworkDevnet, GenesisCommittee: committee})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer builder.Close()
 	n, err := NewDevnetNodeWithConfig(Config{Network: NetworkDevnet, GenesisCommittee: committee, P2PAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
@@ -42,26 +47,30 @@ func TestT3_R22_LateVerifiedPrecommitRetainedAtLaterHeights(t *testing.T) {
 	}
 	wait("peer connect", func() bool { return n.PeerCount() >= 1 && helper.PeerCount() >= 1 })
 
-	// Commit block 1 with QC containing ONLY validators 0..2.
-	// Send validator 3's verified precommit for block 1 at height 1, then commit
-	// block 1, then advance to heights 2 and 3 WITHOUT validator 3 so
-	// PeerNode.LastCommitPrecommits advances from 1 -> 2 -> 3.
-	blk1 := commitSignedBFTBlock(t, helper, kps, kps[:3], 0)
+	// Produce blocks 1..3 on the non-networked builder so helper stays at height 0
+	// and handshake catch-up cannot race ahead of the height-1 vote.
+	// Send validator 3's verified precommit for block 1 at height 1, confirm
+	// helper actually transmitted it, then broadcast block 1 and advance to
+	// heights 2 and 3 WITHOUT validator 3 so PeerNode.LastCommitPrecommits
+	// advances from 1 -> 2 -> 3.
+	blk1 := commitSignedBFTBlock(t, builder, kps, kps[:3], 0)
 	cv1, err := ledger.SignBFTVote(kps[3], n.Chain.GenesisHash(), 1, 0, ledger.VoteTypeCommit, blk1.Hash())
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.Peer.EnsureBFTHeight(1)
 	n.Peer.BroadcastNewRoundStep(p2p.NewRoundStepMsg{Height: 1})
-	time.Sleep(150 * time.Millisecond)
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
+	vote1 := p2p.BFTVoteMsg{
 		Height:    1,
 		Round:     0,
 		VoteType:  ledger.VoteTypeCommit,
 		BlockHash: blk1.Hash(),
 		Vote:      cv1,
-	}, nil)
-	time.Sleep(250 * time.Millisecond)
+	}
+	wait("validator 3 precommit sent by helper", func() bool {
+		helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, vote1, nil)
+		return helper.Peer.GossipVotesSent() > 0
+	})
 	helper.Peer.BroadcastBlock(blk1, nil)
 	wait("block 1 committed", func() bool { return n.loadSnapshot().Height == 1 })
 	wait("validator 3 precommit archived at height 1", func() bool {
@@ -81,11 +90,11 @@ func TestT3_R22_LateVerifiedPrecommitRetainedAtLaterHeights(t *testing.T) {
 
 	// Commit heights 2 and 3 with ONLY validators 0..2 so LastCommitPrecommits
 	// advances away from height 1.
-	blk2 := commitSignedBFTBlock(t, helper, kps, kps[:3], 0)
+	blk2 := commitSignedBFTBlock(t, builder, kps, kps[:3], 0)
 	helper.Peer.BroadcastBlock(blk2, nil)
 	wait("block 2 committed", func() bool { return n.loadSnapshot().Height == 2 })
 
-	blk3 := commitSignedBFTBlock(t, helper, kps, kps[:3], 0)
+	blk3 := commitSignedBFTBlock(t, builder, kps, kps[:3], 0)
 	helper.Peer.BroadcastBlock(blk3, nil)
 	wait("block 3 committed", func() bool { return n.loadSnapshot().Height == 3 })
 
@@ -113,6 +122,11 @@ func TestT3_R22_LateVerifiedPrecommitRetainedAtLaterHeights(t *testing.T) {
 //     MUST NOT update last_signed_height.
 func TestT3_R22_InvalidOtherBlockAndNilPrecommitsNeverUpdateLastSigned(t *testing.T) {
 	kps, committee := makeCommitteeKeysAndEntries(t, "r22-neg", 4)
+	builder, err := NewDevnetNodeWithConfig(Config{Network: NetworkDevnet, GenesisCommittee: committee})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer builder.Close()
 	n, err := NewDevnetNodeWithConfig(Config{Network: NetworkDevnet, GenesisCommittee: committee, P2PAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
@@ -135,11 +149,13 @@ func TestT3_R22_InvalidOtherBlockAndNilPrecommitsNeverUpdateLastSigned(t *testin
 	}
 	wait("peer connect", func() bool { return n.PeerCount() >= 1 && helper.PeerCount() >= 1 })
 
-	blk1 := commitSignedBFTBlock(t, helper, kps, kps[:3], 0)
+	// Produce block 1 on the non-networked builder so helper stays at height 0
+	// and handshake catch-up cannot advance n before the 3 negative votes arrive.
+	blk1 := commitSignedBFTBlock(t, builder, kps, kps[:3], 0)
 	genHash := n.Chain.GenesisHash()
 
-	// Case 1: valid signature voting for another block hash (sent BEFORE commit
-	// AND again AFTER commit).
+	// Case 1: valid signature voting for another block hash (delivered at height 1
+	// before block 1 commits).
 	otherHash := ncrypto.DomainHash("r22-other-blk", []byte("wrong-block"))
 	cvOther, err := ledger.SignBFTVote(kps[3], genHash, 1, 0, ledger.VoteTypeCommit, otherHash)
 	if err != nil {
@@ -161,59 +177,53 @@ func TestT3_R22_InvalidOtherBlockAndNilPrecommitsNeverUpdateLastSigned(t *testin
 
 	n.Peer.EnsureBFTHeight(1)
 	n.Peer.BroadcastNewRoundStep(p2p.NewRoundStepMsg{Height: 1})
-	time.Sleep(150 * time.Millisecond)
 
-	// Send pre-commit vote for otherHash, nilHash, and bad-sig for blk1.
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
-		Height:    1,
-		Round:     0,
-		VoteType:  ledger.VoteTypeCommit,
-		BlockHash: otherHash,
-		Vote:      cvOther,
-	}, nil)
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
-		Height:    1,
-		Round:     0,
-		VoteType:  ledger.VoteTypeCommit,
-		BlockHash: nilHash,
-		Vote:      cvNil,
-	}, nil)
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
-		Height:    1,
-		Round:     0,
-		VoteType:  ledger.VoteTypeCommit,
-		BlockHash: blk1.Hash(),
-		Vote:      cvBadSig,
-	}, nil)
-	time.Sleep(250 * time.Millisecond)
+	// Send all 3 negative precommits before committing block 1 and verify both
+	// that helper actually transmitted all 3 votes and that n rejected the
+	// invalid-signature vote (sent last over the FIFO TCP stream, ensuring n
+	// processed otherHash and nilHash first as well).
+	// Note: re-broadcasting height-1 votes via BroadcastBFTVote after block 1
+	// commits is intentionally skipped by tryClaimVoteSend (knownVotes dedup
+	// and PeerRoundState height == 2 != 1), so this test covers pre-commit
+	// arrival at height 1 rather than post-commit BroadcastBFTVote re-delivery.
+	negVotes := []p2p.BFTVoteMsg{
+		{
+			Height:    1,
+			Round:     0,
+			VoteType:  ledger.VoteTypeCommit,
+			BlockHash: otherHash,
+			Vote:      cvOther,
+		},
+		{
+			Height:    1,
+			Round:     0,
+			VoteType:  ledger.VoteTypeCommit,
+			BlockHash: nilHash,
+			Vote:      cvNil,
+		},
+		{
+			Height:    1,
+			Round:     0,
+			VoteType:  ledger.VoteTypeCommit,
+			BlockHash: blk1.Hash(),
+			Vote:      cvBadSig,
+		},
+	}
+	beforeSent := helper.Peer.GossipVotesSent()
+	beforeRejected := n.Peer.RejectedVotes()
+	wait("all 3 negative precommits sent by helper", func() bool {
+		for _, vm := range negVotes {
+			helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, vm, nil)
+		}
+		return helper.Peer.GossipVotesSent() >= beforeSent+len(negVotes)
+	})
+	wait("bad-signature precommit rejected by n", func() bool {
+		return n.Peer.RejectedVotes() > beforeRejected
+	})
 
 	// Commit block 1 (QC contains only kps[:3]).
 	helper.Peer.BroadcastBlock(blk1, nil)
 	wait("block 1 committed", func() bool { return n.loadSnapshot().Height == 1 })
-
-	// Also deliver all three negative votes as late LastCommit votes after commit.
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
-		Height:    1,
-		Round:     0,
-		VoteType:  ledger.VoteTypeCommit,
-		BlockHash: otherHash,
-		Vote:      cvOther,
-	}, nil)
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
-		Height:    1,
-		Round:     0,
-		VoteType:  ledger.VoteTypeCommit,
-		BlockHash: nilHash,
-		Vote:      cvNil,
-	}, nil)
-	helper.Peer.BroadcastBFTVote(p2p.MsgPrecommit, p2p.BFTVoteMsg{
-		Height:    1,
-		Round:     0,
-		VoteType:  ledger.VoteTypeCommit,
-		BlockHash: blk1.Hash(),
-		Vote:      cvBadSig,
-	}, nil)
-	time.Sleep(300 * time.Millisecond)
 
 	_, st, _ := getRawAndTypedStatus(t, n)
 	if got := signingHeightMap(t, st.ValidatorSigning)[kps[3].Address.String()]; got != nil {

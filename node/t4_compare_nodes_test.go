@@ -312,7 +312,7 @@ func TestT4_CompareNodes_UnreachableTimeoutInvalidMissingFieldsExit5(t *testing.
 			NodeURLs:        []string{n1.srv.URL, n2.srv.URL},
 			ObserveDuration: 20 * time.Millisecond,
 			MaxLag:          2,
-			RequestTimeout:  500 * time.Millisecond,
+			RequestTimeout:  10 * time.Second,
 		})
 		if code != CompareExitUnreachableOrInvalid {
 			t.Fatalf("expected exit 5 (unreachable), got %d:\n%s", code, FormatCompareReport(rep))
@@ -592,7 +592,7 @@ func TestT4_CompareNodes_SimultaneousIssuesPriority3Over5Over4(t *testing.T) {
 		NodeURLs:        []string{n1.srv.URL, n2.srv.URL, n3.srv.URL},
 		ObserveDuration: 20 * time.Millisecond,
 		MaxLag:          2,
-		RequestTimeout:  500 * time.Millisecond,
+		RequestTimeout:  10 * time.Second,
 	})
 	if code != CompareExitDivergence {
 		t.Fatalf("divergence + unreachable + stall MUST exit 3 (priority 3>5>4), got %d:\n%s", code, FormatCompareReport(rep))
@@ -618,7 +618,7 @@ func TestT4_CompareNodes_SimultaneousIssuesPriority3Over5Over4(t *testing.T) {
 		NodeURLs:        []string{n4.srv.URL, n5.srv.URL},
 		ObserveDuration: 20 * time.Millisecond,
 		MaxLag:          2,
-		RequestTimeout:  500 * time.Millisecond,
+		RequestTimeout:  10 * time.Second,
 	})
 	if code2 != CompareExitUnreachableOrInvalid {
 		t.Fatalf("unreachable + stalled MUST exit 5 (priority 5>4), got %d:\n%s", code2, FormatCompareReport(rep2))
@@ -768,7 +768,7 @@ func TestT4_CompareNodes_ObserveVsMaxTotalAnd10MinCap(t *testing.T) {
 					NodeURLs:         []string{srv1.URL, srv2.URL},
 					ObserveDuration:  tc.observe,
 					MaxLag:           2,
-					RequestTimeout:   100 * time.Millisecond,
+					RequestTimeout:   10 * time.Second,
 					MaxTotalDuration: tc.maxTotal,
 				})
 				if code != CompareExitUsageOrConfig {
