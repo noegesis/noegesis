@@ -531,17 +531,17 @@ func (m *t5ProxyMesh) Close() {
 // ============================================================================
 
 type t5NodeProc struct {
-	name       string
-	httpAddr   string
-	p2pAddr    string
-	dataDir    string
-	keyFile    string // empty for non-validator full node
-	peers      []string
-	logPath    string
-	valAddr    string
-	cmd        *exec.Cmd
-	logFile    *os.File
-	exitDone   chan struct{}
+	name         string
+	httpAddr     string
+	p2pAddr      string
+	dataDir      string
+	keyFile      string // empty for non-validator full node
+	peers        []string
+	logPath      string
+	valAddr      string
+	cmd          *exec.Cmd
+	logFile      *os.File
+	exitDone     chan struct{}
 	exitErr      error
 	bftEnabled   bool
 	releasePorts func()
