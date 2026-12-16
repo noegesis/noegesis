@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -64,36 +65,38 @@ type PendingSubmission struct {
 
 // Config controls network mode, persistent disk storage, and multi-node TCP P2P sync.
 type Config struct {
-	Network                string // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
-	GenesisAnchor          string // Optional public external timestamp/Bitcoin-blockhash anchor for fair-launch Block #0
-	GenesisFile            string // Optional verified genesis.json path (overrides Network & GenesisAnchor)
-	NodeID                 string
-	DataDir                string
-	P2PAddr                string
-	P2PAdvertise           string // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
-	P2PAllowPrivateAddrs   bool   // Optional operator opt-in to admit RFC1918/ULA private IPs into PEX addrman (e.g. Docker/LAN clusters)
-	Peers                  []string
-	DNSSeeds               []string            // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
-	RealityFeeds           map[string]string   // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
-	RealityCutoffHours     int                 // Optional Arrow-of-Time lookback window in hours for RealityFeeds (default 168)
-	ProtocolVersion        uint32              // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
-	MinPeerVersion         uint32              // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
-	ClientVersion          string              // Optional client version string ("" = p2p.CurrentClientVersion)
-	ValidatorKeyFile       string              // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
-	ValidatorSeed          string              // Optional deterministic validator seed label (devnet or testnet AllowInsecureDemoSeeds ONLY)
-	InitValidatorSignState bool                // Explicit operator opt-in to initialize a missing priv_validator_state.json WAL (P0 #2)
-	SkipValidatorHeight    uint64              // Optional explicit height to skip when initializing WAL (defaults to tip+1 when tip>0)
-	GenesisCommittee       []ValidatorPubEntry // Internal/genesis.json BFT committee committed into GenesisHash (SPEC-003 §3.8)
-	BFTCommitteeFile       string              // Devnet-only public-key-only BFT committee JSON path (testnet/mainnet MUST embed in genesis.json)
-	BFTCommitteeSeeds      []string            // Optional deterministic BFT committee seed labels (devnet or testnet AllowInsecureDemoSeeds ONLY)
-	AllowInsecureDemoSeeds bool                // Explicit opt-in for local-only demo label seeds on testnet/mainnet (NEVER use in production)
-	BFTInterval            time.Duration       // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
-	DynamicStakedBFT       bool                // Optional permissionless TxValidatorStake BFT activation
-	SynapseRelayURL        string              // Optional outbound Synapse Pulse relay URL (e.g. https://noegesis.com/synapse/ingest)
-	SynapseToken           string              // Optional Bearer token for Synapse Pulse relay publishing
-	CORSOrigins            []string            // Optional explicit CORS origin allowlist (default empty = cross-origin blocked; '*' is forbidden)
-	AllowedHosts           []string            // Optional extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)
-	TxLookupLimit          uint64              // Optional height window for txID lookup index (0 = ledger.DefaultTxLookupLimit; ledger.TxLookupUnlimited = unbounded)
+	Network                       string // "devnet" (default), "testnet" (zero-premine), or "mainnet" (zero-premine, 7d epoch)
+	GenesisAnchor                 string // Optional public external timestamp/Bitcoin-blockhash anchor for fair-launch Block #0
+	GenesisFile                   string // Optional verified genesis.json path (overrides Network & GenesisAnchor)
+	NodeID                        string
+	DataDir                       string
+	P2PAddr                       string
+	P2PAdvertise                  string // Optional public/service host:port advertised to peers for PEX (e.g. seed1.noegesis.com:9090)
+	P2PAllowPrivateAddrs          bool   // Optional operator opt-in to admit RFC1918/ULA private IPs into PEX addrman (e.g. Docker/LAN clusters)
+	Peers                         []string
+	DNSSeeds                      []string            // Optional DNS seed hostnames (e.g. "seed1.noegesis.com:9090")
+	RealityFeeds                  map[string]string   // Optional Layer 1 public Atom feeds (source -> https://...) fetched at H_exam
+	RealityCutoffHours            int                 // Optional Arrow-of-Time lookback window in hours for RealityFeeds (default 168)
+	ProtocolVersion               uint32              // Optional override for testing/version signaling (0 = p2p.CurrentProtocolVersion)
+	MinPeerVersion                uint32              // Optional minimum accepted peer protocol version (0 = p2p.DefaultMinPeerVersion)
+	ClientVersion                 string              // Optional client version string ("" = p2p.CurrentClientVersion)
+	ValidatorKeyFile              string              // Optional local ML-DSA-65 validator key file (noegesis-wallet JSON or 64-hex seed)
+	ValidatorSeed                 string              // Optional deterministic validator seed label (devnet or testnet AllowInsecureDemoSeeds ONLY)
+	InitValidatorSignState        bool                // Explicit operator opt-in to initialize a missing priv_validator_state.json WAL (P0 #2)
+	SkipValidatorHeight           uint64              // Optional explicit height to skip when initializing WAL (defaults to tip+1 when tip>0)
+	GenesisCommittee              []ValidatorPubEntry // Internal/genesis.json BFT committee committed into GenesisHash (SPEC-003 §3.8)
+	BFTCommitteeFile              string              // Devnet-only public-key-only BFT committee JSON path (testnet/mainnet MUST embed in genesis.json)
+	BFTCommitteeSeeds             []string            // Optional deterministic BFT committee seed labels (devnet or testnet AllowInsecureDemoSeeds ONLY)
+	AllowInsecureDemoSeeds        bool                // Explicit opt-in for local-only demo label seeds on testnet/mainnet (NEVER use in production)
+	BFTInterval                   time.Duration       // Optional autonomous cross-process BFT proposer tick interval (e.g. 2s)
+	DynamicStakedBFT              bool                // Optional permissionless TxValidatorStake BFT activation
+	SynapseRelayURL               string              // Optional outbound Synapse Pulse relay URL (e.g. https://noegesis.com/synapse/ingest)
+	SynapseToken                  string              // Optional Bearer token for Synapse Pulse relay publishing
+	CORSOrigins                   []string            // Optional explicit CORS origin allowlist (default empty = cross-origin blocked; '*' is forbidden)
+	AllowedHosts                  []string            // Optional extra allowed HTTP Host hostnames (loopback localhost/127.0.0.1/::1 always allowed)
+	TxLookupLimit                 uint64              // Optional height window for txID lookup index (0 = ledger.DefaultTxLookupLimit; ledger.TxLookupUnlimited = unbounded)
+	DisallowTornBlocksLogRecovery bool                // If true (e.g. init-validator-state), refuse torn blocks.log without repairing or modifying any file
+	Stderr                        io.Writer           // Optional diagnostic writer for startup recovery/warnings (defaults to os.Stderr)
 }
 
 // TxStatusRecord exposes the operational lifecycle of a transaction seen by
@@ -109,6 +112,12 @@ type TxStatusRecord struct {
 	BlockHash   string `json:"block_hash,omitempty"`
 	Epoch       uint64 `json:"epoch,omitempty"`
 }
+
+const (
+	// Canonical torn-tail recovery stderr templates (verified verbatim against docs/OPERATOR-RUNBOOK.md by unit tests).
+	tornRecoveryLogFmt        = "[NOEGESIS RECOVERY] blocks.log incomplete trailing record recovered: height=%d offset=%d bytes=%d backup=%s\n"
+	tornSignStateAheadWarnFmt = "[NOEGESIS WARNING] priv_validator_state.json last_height=%d > recovered blocks.log torn height=%d: this validator will NOT sign until it catches up past height %d (signing protection is never automatically skipped). If validators holding one-third or more of voting power show this warning, disk lost already-committed data and operators must restore blocks.log from another node.\n"
+)
 
 // DevnetNode runs a local Noegesis full node.
 type DevnetNode struct {
@@ -137,23 +146,24 @@ type DevnetNode struct {
 	store *storage.CASStore
 
 	// Optional crash-safe disk WAL (<DataDir>/blocks.log + brains/*.noe) and P2P peer
-	Disk           *DiskStore
-	dirLock        *DataDirLock
-	shutdownCh     chan struct{}
-	shutdownOnce   sync.Once
-	closeOnce      sync.Once
-	closeErr       error
-	closeStep      atomic.Value // string describing current Close phase for shutdown timeout diagnostics
-	Identity       *ncrypto.P2MRAccount
-	IdentityPath   string
-	Peer           *p2p.PeerNode
-	ValidatorKey   *ncrypto.KeyPair
-	bftMu          sync.Mutex
-	bftStop        chan struct{}
-	synapseStop    chan struct{}
-	synapseCancel  context.CancelFunc
-	bftWG          sync.WaitGroup
-	recordedEpochs int
+	Disk            *DiskStore
+	TornLogRecovery *TornRecoveryReport
+	dirLock         *DataDirLock
+	shutdownCh      chan struct{}
+	shutdownOnce    sync.Once
+	closeOnce       sync.Once
+	closeErr        error
+	closeStep       atomic.Value // string describing current Close phase for shutdown timeout diagnostics
+	Identity        *ncrypto.P2MRAccount
+	IdentityPath    string
+	Peer            *p2p.PeerNode
+	ValidatorKey    *ncrypto.KeyPair
+	bftMu           sync.Mutex
+	bftStop         chan struct{}
+	synapseStop     chan struct{}
+	synapseCancel   context.CancelFunc
+	bftWG           sync.WaitGroup
+	recordedEpochs  int
 
 	// Single authoritative fatal latch shared with PeerNode and SignStateStore
 	// (Round-14 P0 #1: first-error-wins across all layers, zero drift).
@@ -407,6 +417,11 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		}
 	}
 
+	errOut := cfg.Stderr
+	if errOut == nil {
+		errOut = os.Stderr
+	}
+
 	var dirLock *DataDirLock
 	initOK := false
 	if cfg.DataDir != "" {
@@ -421,33 +436,26 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		}()
 	}
 
+	// Defer all directory/file creation (brains/, exams/, node-identity.json,
+	// reality_corpus.bin, gen-*.noe) until AFTER blocks.log is strictly scanned,
+	// replayed, and verified by VerifyHeaders(), so any rejected blocks.log leaves
+	// every existing file in DataDir byte-for-byte untouched.
 	var ds *DiskStore
 	if cfg.DataDir != "" {
-		ds, err = OpenDiskStore(cfg.DataDir)
-		if err != nil {
-			return nil, err
-		}
+		ds = &DiskStore{Dir: cfg.DataDir}
 	}
 
-	identity, identityPath, err := ds.LoadOrCreateNodeIdentity()
-	if err != nil {
-		return nil, err
-	}
-
-	var trainCorpus, realityCorpus []byte
+	var trainCorpus, realityCorpus, initialReality []byte
 	if netSpec.Mode == NetworkDevnet {
 		trainCorpus = loadCorpusOrFallback(
 			[]string{"WHITEPAPER.md", "../WHITEPAPER.md"},
 			fallbackTrainText,
 		)
-		initialReality := loadCorpusOrFallback(
+		initialReality = loadCorpusOrFallback(
 			[]string{"spec/SPEC-001-DETERMINISTIC-VM.md", "../spec/SPEC-001-DETERMINISTIC-VM.md"},
 			fallbackRealityText,
 		)
-		realityCorpus, err = ds.LoadOrSaveRealityCorpus(initialReality)
-		if err != nil {
-			return nil, err
-		}
+		realityCorpus = ds.ReadRealityCorpusReadOnly(initialReality)
 	} else {
 		// P0 #3: Testnet & Mainnet NEVER use a compiled-in static corpus as an
 		// exam source. Live -reality-feeds are required for proposing exams;
@@ -468,11 +476,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		AccOrder:      names,
 		TrainCorpus:   trainCorpus,
 		RealityCorpus: realityCorpus,
-		Disk:          ds,
+		Disk:          nil, // attached after blocks.log verification & torn-tail recovery
 		dirLock:       dirLock,
 		shutdownCh:    make(chan struct{}),
-		Identity:      identity,
-		IdentityPath:  identityPath,
 		CanaryExams:   make(map[uint64]*evalvm.Exam),
 		FullExams:     make(map[uint64]*evalvm.Exam),
 		ExamBundles:   make(map[uint64]*miner.RealityBundle),
@@ -572,16 +578,19 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		return nil, fmt.Errorf("node: BFT validator mode requires a non-empty genesis committee: %w", ledger.ErrEmptyValidatorSet)
 	}
 
-	// Deterministically replay any prior persisted blocks from Genesis
+	// Deterministically scan & replay any prior persisted blocks purely in memory
+	// BEFORE committing any torn-tail backup/truncation or writing any disk files.
+	var tornTail *TornBlocksTail
 	if ds != nil {
-		if _, err := ds.SaveBrainNOE(0, genesisBrain); err != nil {
-			return nil, fmt.Errorf("node: persist genesis brain: %w", err)
-		}
-
-		persisted, err := ds.LoadBlocks()
+		persisted, torn, err := ds.ScanBlocksReadOnly()
 		if err != nil {
 			return nil, err
 		}
+		if torn != nil && cfg.DisallowTornBlocksLogRecovery {
+			return nil, fmt.Errorf("node: blocks.log has incomplete trailing record at height %d (offset %d, %d bytes); start once as a plain full node to complete recovery before running init-validator-state: %w",
+				torn.Height, torn.Offset, len(torn.RawBytes), ErrTornBlocksLog)
+		}
+		tornTail = torn
 		for _, blk := range persisted {
 			if err := node.Chain.ApplyBlock(blk); err != nil {
 				return nil, fmt.Errorf("node: replay persisted block %d: %w", blk.Header.Height, err)
@@ -589,33 +598,80 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			node.recordProvenanceValSetLocked(blk.Header.Height)
 			node.recordBlockExamLocked(blk)
 			if err := node.syncLineageLocked(); err != nil {
-				return nil, fmt.Errorf("node: persist lineage during replay at height %d: %w", blk.Header.Height, err)
+				return nil, fmt.Errorf("node: replay lineage at height %d: %w", blk.Header.Height, err)
+			}
+		}
+	}
+
+	// Verify full header linkage/signatures/conservation ONCE on startup load
+	// BEFORE touching blocks.log (so a corrupt prefix never triggers truncation).
+	if err := node.Chain.VerifyHeaders(); err != nil {
+		return nil, fmt.Errorf("node: startup chain header verification failed: %w", err)
+	}
+	node.chainVerified = true
+
+	// Step 2 & 3 of torn blocks.log recovery (after dirLock, replay, and VerifyHeaders;
+	// strictly BEFORE loading priv_validator_state.json or starting P2P).
+	if ds != nil {
+		if tornTail != nil {
+			rep, err := ds.CommitTornBlocksRecovery(tornTail, node.Chain.Height())
+			if err != nil {
+				return nil, err
+			}
+			node.TornLogRecovery = rep
+			fmt.Fprintf(errOut, tornRecoveryLogFmt,
+				rep.Height, rep.Offset, rep.TornBytes, rep.BackupPath)
+			// Read-only check of priv_validator_state.json (NEVER modify, rebuild, or relax it):
+			// warn clearly if last_height > torn record height.
+			walPath := filepath.Join(cfg.DataDir, "priv_validator_state.json")
+			if st, serr := p2p.OpenSignStateStore(walPath, node.Chain.GenesisHash()); serr == nil {
+				walLastH := st.State().LastHeight
+				if walLastH > rep.Height {
+					fmt.Fprintf(errOut, tornSignStateAheadWarnFmt,
+						walLastH, rep.Height, walLastH)
+				}
+			}
+		} else {
+			ds.MarkLoadedHeight(node.Chain.Height())
+		}
+
+		// Replay, VerifyHeaders, and any torn-tail recovery have all succeeded:
+		// now prepare subdirectories and persist identity, corpus, and brain lineage.
+		if err := ds.EnsureDirs(); err != nil {
+			return nil, err
+		}
+		node.Disk = ds
+		if netSpec.Mode == NetworkDevnet {
+			if _, err := ds.LoadOrSaveRealityCorpus(initialReality); err != nil {
+				return nil, err
+			}
+		}
+		for genIdx, gen := range node.Lineage {
+			if _, err := ds.SaveBrainNOE(genIdx, gen.Brain); err != nil {
+				return nil, fmt.Errorf("node: persist brain gen %d: %w", genIdx, err)
 			}
 		}
 		// Restore optional telemetry provenance bundles for /api/exam/bundle (NOT needed for consensus replay!)
-		if node.Disk != nil {
-			for ep, full := range node.FullExams {
-				if full == nil {
-					continue
-				}
-				_, _, hExam, _, _ := node.Chain.Schedule().Bounds(ep)
-				if b, ok := node.Chain.BlockAt(hExam); ok {
-					if cached, ok := node.Disk.LoadExamBundle(ep, b.Hash()); ok {
-						node.ExamBundles[ep] = cached
-						node.examVersion++
-					}
+		for ep, full := range node.FullExams {
+			if full == nil {
+				continue
+			}
+			_, _, hExam, _, _ := node.Chain.Schedule().Bounds(ep)
+			if b, ok := node.Chain.BlockAt(hExam); ok {
+				if cached, ok := node.Disk.LoadExamBundle(ep, b.Hash()); ok {
+					node.ExamBundles[ep] = cached
+					node.examVersion++
 				}
 			}
 		}
 	}
 
-	// Verify full header linkage/signatures/conservation ONCE on startup load;
-	// subsequent blocks enter exclusively through ApplyBlock/ProduceBlock* which
-	// enforce the exact same invariants incrementally (Round-7 P0 #1).
-	if err := node.Chain.VerifyHeaders(); err != nil {
-		return nil, fmt.Errorf("node: startup chain header verification failed: %w", err)
+	identity, identityPath, err := node.Disk.LoadOrCreateNodeIdentity()
+	if err != nil {
+		return nil, err
 	}
-	node.chainVerified = true
+	node.Identity = identity
+	node.IdentityPath = identityPath
 	// Seed last sealed formal-exam seed once on startup if active epoch hasn't sealed H_exam yet.
 	if ep := node.Chain.ActiveEpochNumber(); node.Chain.ActiveEpochFutureBlockHash().IsZero() && ep > 1 {
 		for prevEp := ep - 1; prevEp >= 1; prevEp-- {

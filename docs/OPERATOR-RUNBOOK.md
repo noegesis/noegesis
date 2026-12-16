@@ -14,7 +14,7 @@ Do not assume features exist unless listed as implemented below:
 | --- | --- | --- |
 | Keys & Wallet | `noegesis-wallet keygen`, `address`, `balance`, `send`, `stake`, `unstake`; `noegesis-node validator-pubkey`; strict `0600` secret-file permission check | Remote signer / HSM / KMS / threshold signer (e.g. Horcrux); on-chain P2MR WOTS+ spend paths (ledger currently authenticates bare ML-DSA-65 only) |
 | Double-Sign Protection | Local `fsync` WAL at `<data-dir>/priv_validator_state.json` (`0600`), fail-closed startup when WAL missing, `init-validator-state` subcommand, fatal stop (`exit 1`) on WAL write failure | External/shared distributed sign-state lock across hosts |
-| Sync & Storage | Append-only `<data-dir>/blocks.log` replayed from genesis on startup; `peers.dat` (`NPX3` binary, `0600`); exported `brains/gen-*.noe` | State-sync / fast-sync snapshots; built-in `reset` or `export` CLI subcommands |
+| Sync & Storage | Append-only `<data-dir>/blocks.log` replayed from genesis on startup (with automatic backup-and-truncate recovery for an incomplete trailing record); `peers.dat` (`NPX3` binary, `0600`); exported `brains/gen-*.noe` | State-sync / fast-sync snapshots; built-in `reset` or `export` CLI subcommands |
 | Upgrades | Read-only ML-DSA-65 manifest + SHA-256 verification via `noegesis-node check-update`; `version` subcommand | Automatic binary download/self-update (intentionally never implemented); in-place migration across breaking Wire versions (e.g. v10 -> v11 requires fresh `-data-dir` and genesis) |
 | Observability & Logs | `GET /api/status`, `GET /api/validators`, `noegesis-node healthcheck`; plain stdout/stderr logging | Built-in Prometheus `/metrics` endpoint; built-in log rotation or JSON log formatting (use `systemd`/`journald` or `logrotate`) |
 | P2P Transport | TCP gossip (`Wire v10`), `GenesisHash` / `PolicyHash` / `NetworkID` handshake checks, PEX `addrman` | Encrypted/authenticated P2P transport (STS + `node_key.json` ships in Wire v11, not active in v10) |
@@ -31,6 +31,7 @@ A node started with `-data-dir <DATA_DIR>` stores the following files:
 | `<DATA_DIR>/priv_validator_state.json` | `0600` | **CRITICAL (Safety)** | BFT double-sign protection WAL (`last_height`, `last_round`, `last_step`, locked/valid block, cached signature). **Never delete on an active chain, never restore an older copy, never run two copies simultaneously.** |
 | `<DATA_DIR>/node-identity.json` | `0600` | **Secret** | Auto-generated node wallet (separate from `-validator-key`). `noegesis-node` refuses to load secret files with group/other permission bits set (`!= 0600`). |
 | `<DATA_DIR>/blocks.log` | `0600`/`0644` | Public chain data | Append-only persisted blocks replayed from genesis on restart. |
+| `<DATA_DIR>/blocks.log.torn-<offset>-<hash8>` | `0600` | Diagnostic backup | Created automatically before truncating an incomplete trailing record in `blocks.log` after a crash or power loss. |
 | `<DATA_DIR>/peers.dat` | `0600` | Operational | Binary PEX peer address book (`NPX3` with SHA256d trailer). |
 | `<DATA_DIR>/brains/gen-*.noe` | `0644` | Public chain data | Exported open-source winning brain binaries. |
 | `<DATA_DIR>/exams/` | `0700` | Public chain data | Cached Layer-1 exam bundles (when present). |
@@ -45,6 +46,43 @@ Keep your validator keyfile (`validator-wallet.json`, mode `0600`) **outside** `
 - **NEVER delete or replace `LOCK` while a node is running**: Empirically verified that removing `LOCK` while a validator is running allows a second process to create a new `LOCK` file and boot on the same directory, causing same-height double-signing and corrupting `blocks.log`.
 - **Scope boundary**: `LOCK` protects **only the same local directory**. It does **not** prevent running two processes against **copied** validator keys or **copied** data directories (for example in another directory or on another machine).
 - **Upgrading from older binaries**: Binaries built before `LOCK` was introduced do not acquire or check `<DATA_DIR>/LOCK`. Always stop the old `noegesis-node` process completely before starting the new binary on the same `-data-dir`.
+
+### Automatic Recovery of Incomplete Trailing `blocks.log` Records
+
+If a node crashes (`SIGKILL`) or loses power mid-write while appending the last block to `<DATA_DIR>/blocks.log`, `noegesis-node run` automatically detects and recovers **only** an incomplete trailing record (after acquiring `<DATA_DIR>/LOCK`, and before loading `priv_validator_state.json` or starting P2P):
+
+- **What qualifies for automatic recovery**:
+  1. `1–3` trailing bytes at EOF (incomplete 4-byte length prefix); OR
+  2. A valid length prefix (`1 <= n <= MaxPersistedBlockRecordBytes`) with fewer than `n` remaining bytes, where decoding those remaining bytes returns `io.EOF` / `io.ErrUnexpectedEOF` (if the remaining bytes actually decode a complete block, the length prefix itself is corrupted and startup refuses).
+- **Recovery sequence & stderr output**:
+  1. All preceding complete records are replayed in memory and must pass `VerifyHeaders` first.
+  2. The incomplete trailing bytes are written to a sibling temporary file `<DATA_DIR>/blocks.log.torn-<offset>-<sha256[:8]>.tmp` (`0600`), `fsync`ed and closed, atomically renamed to `<DATA_DIR>/blocks.log.torn-<offset>-<sha256[:8]>`, and the data directory is `fsync`ed before truncating `blocks.log`. Any stale `.tmp` left by an earlier interrupted recovery is removed and rewritten automatically; if the final backup already exists, it is reused when byte-identical and startup refuses if content differs.
+  3. `blocks.log` is truncated to `<offset>` and `fsync`ed, and the node starts normally to catch up from peers.
+  4. On recovery, stderr logs `[NOEGESIS RECOVERY] blocks.log incomplete trailing record recovered: height=<H> offset=<OFF> bytes=<N> backup=<PATH>`.
+  5. `priv_validator_state.json` is **never** modified, rebuilt, or relaxed during recovery.
+- **Backup file purpose & when safe to delete**:
+  - `blocks.log.torn-<offset>-<hash8>` preserves the exact truncated tail bytes for post-mortem forensics (distinguishing an ordinary crash from storage corruption).
+  - `<backup>.tmp` (`blocks.log.torn-<offset>-<hash8>.tmp`) is a temporary file left behind if recovery is interrupted before the atomic rename; it is cleaned up automatically on the next recovery attempt, and if any `.tmp` file remains after the node has started normally, it can be safely deleted.
+  - The final `blocks.log.torn-<offset>-<hash8>` backup is safe to delete once the node has started cleanly, synced past the recovered height (`height > <H>`), and is operating normally (confirm via `GET /api/status`).
+- **Note on `init-validator-state`**: `noegesis-node init-validator-state` **refuses** to run on a data directory whose `blocks.log` has an incomplete trailing record (without modifying any file). Start the node once as a **plain full node** (without `-validator-key`) to complete automatic recovery first, stop it cleanly, then re-run `init-validator-state`.
+- **Corruptions that STILL refuse startup (zero files modified)**:
+  - Record length `0` or `> MaxPersistedBlockRecordBytes`;
+  - Any complete record (`len(body) == n`) that fails decoding (even if the decoder reports `unexpected EOF`), or contains trailing extra bytes after the decoded block;
+  - Inflated/corrupted length prefix whose remaining bytes decode a complete block;
+  - Non-contiguous block heights, replay failure, or `VerifyHeaders` failure.
+  - **How to handle**: Treat as storage corruption or wrong-network data.
+    - **Plain full node (non-validator)**: Stop the node, archive/inspect the corrupt `blocks.log`, then reset chain data per **§7.1** and resync from peers.
+    - **Validator**: Stop the node. **NEVER delete, edit, or relax `priv_validator_state.json`.** Copy a verified `blocks.log` from a healthy peer on the same `GenesisHash` (or clear only `blocks.log`, `brains/`, `exams/` while keeping `priv_validator_state.json` intact), verify hardware/filesystem health, and restart so the validator resyncs up to and past its WAL height.
+- **Manual recovery if the chain stalls with `priv_validator_state.json last_height > torn height` warnings**:
+  - After truncating a torn tail at height `H`, if `<DATA_DIR>/priv_validator_state.json` already has `last_height > H`, `noegesis-node` logs:
+    `[NOEGESIS WARNING] priv_validator_state.json last_height=<W> > recovered blocks.log torn height=<H>: this validator will NOT sign until it catches up past height <W> (signing protection is never automatically skipped). If validators holding one-third or more of voting power show this warning, disk lost already-committed data and operators must restore blocks.log from another node.`
+  - **Single validator (< 1/3 voting power)**: Normal after a migration or isolated crash — the node starts, catches up from peers, and resumes signing once synced past `<W>`.
+  - **Chain stalled & validators holding one-third or more of voting power show this warning**: Disk/filesystem write caching dropped already-committed block(s) after the validator WAL advanced (safety held: zero fork, but once `>= 1/3` of voting power cannot sign, the remaining `< 2/3` cannot reach quorum until they regain the committed blocks). **Do NOT delete or reset `priv_validator_state.json` and do NOT run `init-validator-state` to bypass it.** Instead:
+    1. Check all remaining validators, sentry/archive nodes, and full nodes (`GET /api/status`) to find a healthy node whose `blocks.log` still contains the committed block(s) at `>= <W>` on the same `GenesisHash`.
+    2. Stop the stalled validator(s) cleanly (`SIGTERM`).
+    3. Back up each stalled validator's existing `blocks.log` (keep `priv_validator_state.json` **untouched**).
+    4. Copy the verified `blocks.log` from the healthy peer onto the stalled validator(s), confirm `cmp -s` / `shasum -a 256` match and permissions, and remove stale `brains/`/`exams/` only if needed (replay rebuilds `brains/`).
+    5. Restart the stalled validator(s). They will replay up to `>= <W>`, match their untouched `priv_validator_state.json`, and resume consensus cleanly without risking double-signing.
 
 ---
 

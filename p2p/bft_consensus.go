@@ -238,6 +238,7 @@ type bftState struct {
 	// using per-peer validator-index bit arrays). lastCommitSeenPrevotes/Precommits retain
 	// rounds <= lastCommitCommitRound strictly for local equivocation detection (never gossiped).
 	lastCommitHeight         uint64
+	lastCommitArchivedHeight uint64
 	lastCommitBlockHash      ncrypto.Hash
 	lastCommitCommitRound    uint32
 	lastCommitValSet         *ledger.ValidatorSet
@@ -245,6 +246,15 @@ type bftState struct {
 	lastCommitVotes          []*BFTVoteMsg
 	lastCommitSeenPrevotes   map[hrKey]map[ncrypto.Address]BFTVoteMsg
 	lastCommitSeenPrecommits map[hrKey]map[ncrypto.Address]BFTVoteMsg
+
+	// Pending unarchived vote tables from a single height h when resetHeightLocked(h+1)
+	// runs before onBFTHeightCommitted(blk_h) (e.g. GossipCurrentBFTVotes observing
+	// Chain.Height()==h in the window after chainMu.Unlock()). Consumed and cleared by
+	// onBFTHeightCommitted or superseded when height advances past h+1 (at most 1 height).
+	pendingArchiveHeight       uint64
+	pendingArchiveMaxRoundSeen uint32
+	pendingArchivePrevotes     map[hrKey]map[ncrypto.Address]BFTVoteMsg
+	pendingArchivePrecommits   map[hrKey]map[ncrypto.Address]BFTVoteMsg
 
 	// Read-only T3 status observability (never enters consensus, never persisted):
 	// highest committed block height at which this node verified a precommit
@@ -1037,9 +1047,28 @@ func decodeBlockFromWAL(raw []byte) (*ledger.Block, error) {
 	return fromWireBlock(&wb)
 }
 
+func (p *PeerNode) clearPendingArchiveLocked() {
+	p.bft.pendingArchiveHeight = 0
+	p.bft.pendingArchiveMaxRoundSeen = 0
+	p.bft.pendingArchivePrevotes = nil
+	p.bft.pendingArchivePrecommits = nil
+}
+
 func (p *PeerNode) resetHeightLocked(nextH uint64) error {
 	if p.bft.height == nextH {
 		return nil
+	}
+	oldH := p.bft.height
+	if oldH > 0 && nextH == oldH+1 && p.bft.lastCommitArchivedHeight < oldH {
+		// Retain at most one unarchived height's vote maps so a concurrent
+		// resetHeightLocked(h+1) between chainMu.Unlock() and
+		// onBFTHeightCommitted(blk_h) does not drop votes or equivocation state.
+		p.bft.pendingArchiveHeight = oldH
+		p.bft.pendingArchiveMaxRoundSeen = p.bft.maxRoundSeen
+		p.bft.pendingArchivePrevotes = p.bft.prevotes
+		p.bft.pendingArchivePrecommits = p.bft.precommits
+	} else if p.bft.pendingArchiveHeight != 0 && (nextH == 0 || p.bft.pendingArchiveHeight < nextH-1 || p.bft.lastCommitArchivedHeight >= p.bft.pendingArchiveHeight) {
+		p.clearPendingArchiveLocked()
 	}
 	p.stopBFTTimersLocked()
 	p.bft.height = nextH
@@ -1929,6 +1958,7 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 	vsAtH := p.Chain.ValidatorSetAtHeight(h)
 	sched := p.Chain.Schedule()
 	activeVS := p.Chain.Validators()
+	genesisHash := p.Chain.GenesisHash()
 	p.chainMu.RUnlock()
 
 	p.bftMu.Lock()
@@ -1949,6 +1979,7 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 		}
 	}
 
+	var equivocations []*ledger.EquivocationEvidence
 	p.bftMu.Lock()
 	// Archive CometBFT LastCommit for height h BEFORE resetHeightLocked(h+1) clears
 	// active height maps:
@@ -1956,6 +1987,11 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 	//     bHash (strictly <= len(Validators) entries, indexed by validator index).
 	//   - lastCommitSeenPrevotes/Precommits retain rounds <= commitRound strictly
 	//     for local equivocation detection (never gossiped).
+	//   - If resetHeightLocked(h+1) already ran before onBFTHeightCommitted(blk),
+	//     consume the single retained pendingArchive snapshot for h and release it.
+	//   - If handleBFTVote already initialized lastCommitHeight == h during the
+	//     post-ApplyBlock gap, merge existing lastCommitSeen* rather than overwriting
+	//     and report any equivocations discovered during merge.
 	if h > 0 && h >= p.bft.lastCommitHeight && vsAtH != nil {
 		commitRound := uint32(0)
 		if blk.QC != nil {
@@ -1968,49 +2004,102 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 		lcVotes := make([]*BFTVoteMsg, len(vsAtH.Validators))
 		seenPrevotes := make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
 		seenPrecommits := make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
+
+		mergeVoteLocked := func(target map[hrKey]map[ncrypto.Address]BFTVoteMsg, vm BFTVoteMsg) {
+			if vm.Height != h || vm.Round > commitRound {
+				return
+			}
+			hr := hrKey{Height: h, Round: vm.Round}
+			if target[hr] == nil {
+				target[hr] = make(map[ncrypto.Address]BFTVoteMsg)
+			}
+			if existing, exists := target[hr][vm.Vote.ValidatorAddr]; !exists {
+				target[hr][vm.Vote.ValidatorAddr] = vm
+			} else if existing.BlockHash != vm.BlockHash {
+				if ev := p.recordEquivocationLocked(vsAtH, genesisHash, existing, vm); ev != nil {
+					equivocations = append(equivocations, ev)
+				}
+			}
+			if vm.VoteType == ledger.VoteTypeCommit && vm.BlockHash == bHash && vm.BlockHash != (ncrypto.Hash{}) {
+				if idx, ok := valIdx[vm.Vote.ValidatorAddr]; ok {
+					p.recordObservedCommitSignatureLocked(vm.Vote.ValidatorAddr, h)
+					if vm.Round == commitRound && lcVotes[idx] == nil {
+						vmCopy := vm
+						lcVotes[idx] = &vmCopy
+					}
+				}
+			}
+		}
+
+		// 1. Merge any votes already recorded into lastCommitSeen* during the
+		//    post-ApplyBlock / pre-archive gap (never overwrite them).
+		if p.bft.lastCommitHeight == h {
+			for r := uint32(0); r <= commitRound; r++ {
+				hr := hrKey{Height: h, Round: r}
+				if pvMap := p.bft.lastCommitSeenPrevotes[hr]; len(pvMap) > 0 {
+					for _, v := range vsAtH.Validators {
+						if vm, ok := pvMap[v.Address]; ok {
+							mergeVoteLocked(seenPrevotes, vm)
+						}
+					}
+				}
+				if pcMap := p.bft.lastCommitSeenPrecommits[hr]; len(pcMap) > 0 {
+					for _, v := range vsAtH.Validators {
+						if vm, ok := pcMap[v.Address]; ok {
+							mergeVoteLocked(seenPrecommits, vm)
+						}
+					}
+				}
+			}
+		}
+
+		// 2. Archive height-h votes from active tables or, if resetHeightLocked(h+1)
+		//    already ran, from the retained pendingArchive tables (released immediately).
+		var srcPrevotes map[hrKey]map[ncrypto.Address]BFTVoteMsg
+		var srcPrecommits map[hrKey]map[ncrypto.Address]BFTVoteMsg
+		var srcMaxRound uint32
+		hasSrc := false
 		if p.bft.height == h {
-			limitR := p.bft.maxRoundSeen
+			srcPrevotes = p.bft.prevotes
+			srcPrecommits = p.bft.precommits
+			srcMaxRound = p.bft.maxRoundSeen
+			hasSrc = true
+		} else if p.bft.pendingArchiveHeight == h {
+			srcPrevotes = p.bft.pendingArchivePrevotes
+			srcPrecommits = p.bft.pendingArchivePrecommits
+			srcMaxRound = p.bft.pendingArchiveMaxRoundSeen
+			hasSrc = true
+		}
+		if p.bft.pendingArchiveHeight <= h {
+			p.clearPendingArchiveLocked()
+		}
+		if hasSrc {
+			limitR := srcMaxRound
 			if commitRound < limitR {
 				limitR = commitRound
 			}
 			for r := uint32(0); r <= limitR; r++ {
 				hr := hrKey{Height: h, Round: r}
-				if pvMap := p.bft.prevotes[hr]; len(pvMap) > 0 {
-					cp := make(map[ncrypto.Address]BFTVoteMsg, len(pvMap))
+				if pvMap := srcPrevotes[hr]; len(pvMap) > 0 {
 					for _, v := range vsAtH.Validators {
 						if vm, ok := pvMap[v.Address]; ok {
-							cp[v.Address] = vm
+							mergeVoteLocked(seenPrevotes, vm)
 						}
-					}
-					if len(cp) > 0 {
-						seenPrevotes[hr] = cp
 					}
 				}
-				if pcMap := p.bft.precommits[hr]; len(pcMap) > 0 {
-					cp := make(map[ncrypto.Address]BFTVoteMsg, len(pcMap))
-					for idx, v := range vsAtH.Validators {
+				if pcMap := srcPrecommits[hr]; len(pcMap) > 0 {
+					for _, v := range vsAtH.Validators {
 						if vm, ok := pcMap[v.Address]; ok {
-							cp[v.Address] = vm
-							if vm.BlockHash == bHash && vm.BlockHash != (ncrypto.Hash{}) {
-								p.recordObservedCommitSignatureLocked(v.Address, h)
-								if r == commitRound {
-									vmCopy := vm
-									lcVotes[idx] = &vmCopy
-								}
-							}
+							mergeVoteLocked(seenPrecommits, vm)
 						}
-					}
-					if len(cp) > 0 {
-						seenPrecommits[hr] = cp
 					}
 				}
 			}
 		}
+
+		// 3. Merge QC votes from blk.QC (detecting any equivocation against votes
+		//    already recorded for the same validator at commitRound).
 		if blk.QC != nil {
-			qcHR := hrKey{Height: h, Round: commitRound}
-			if seenPrecommits[qcHR] == nil {
-				seenPrecommits[qcHR] = make(map[ncrypto.Address]BFTVoteMsg, len(blk.QC.Votes))
-			}
 			for _, cv := range blk.QC.Votes {
 				vm := BFTVoteMsg{
 					Height:    h,
@@ -2019,19 +2108,12 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 					BlockHash: bHash,
 					Vote:      cv,
 				}
-				if _, exists := seenPrecommits[qcHR][cv.ValidatorAddr]; !exists {
-					seenPrecommits[qcHR][cv.ValidatorAddr] = vm
-				}
-				if idx, ok := valIdx[cv.ValidatorAddr]; ok {
-					p.recordObservedCommitSignatureLocked(cv.ValidatorAddr, h)
-					if lcVotes[idx] == nil {
-						vmCopy := vm
-						lcVotes[idx] = &vmCopy
-					}
-				}
+				mergeVoteLocked(seenPrecommits, vm)
 			}
 		}
+
 		p.bft.lastCommitHeight = h
+		p.bft.lastCommitArchivedHeight = h
 		p.bft.lastCommitBlockHash = bHash
 		p.bft.lastCommitCommitRound = commitRound
 		p.bft.lastCommitValSet = vsAtH
@@ -2039,6 +2121,8 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 		p.bft.lastCommitVotes = lcVotes
 		p.bft.lastCommitSeenPrevotes = seenPrevotes
 		p.bft.lastCommitSeenPrecommits = seenPrecommits
+	} else if p.bft.pendingArchiveHeight <= h {
+		p.clearPendingArchiveLocked()
 	}
 	waiters := p.bft.commitWaiters[h]
 	delete(p.bft.commitWaiters, h)
@@ -2048,6 +2132,10 @@ func (p *PeerNode) onBFTHeightCommitted(blk *ledger.Block) {
 	}
 	nrs, nrsChanged := p.popChangedNewRoundStepLocked()
 	p.bftMu.Unlock()
+
+	for _, ev := range equivocations {
+		p.submitAndBroadcastEquivocation(ev)
+	}
 
 	if recErr != nil {
 		p.triggerFatalConsensusStop(recErr)
@@ -3465,6 +3553,33 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 						}
 					}
 				}
+			}
+		} else if p.bft.pendingArchiveHeight == vm.Height {
+			// resetHeightLocked(h+1) ran while this vote was being verified, before
+			// onBFTHeightCommitted(blk_h) archived height h: record into the pending
+			// archive map so onBFTHeightCommitted consumes it instead of dropping it.
+			var paMap map[hrKey]map[ncrypto.Address]BFTVoteMsg
+			if vm.VoteType == ledger.VoteTypePrevote {
+				if p.bft.pendingArchivePrevotes == nil {
+					p.bft.pendingArchivePrevotes = make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
+				}
+				paMap = p.bft.pendingArchivePrevotes
+			} else {
+				if p.bft.pendingArchivePrecommits == nil {
+					p.bft.pendingArchivePrecommits = make(map[hrKey]map[ncrypto.Address]BFTVoteMsg)
+				}
+				paMap = p.bft.pendingArchivePrecommits
+			}
+			if paMap[key] == nil {
+				paMap[key] = make(map[ncrypto.Address]BFTVoteMsg)
+			}
+			if existing, exists := paMap[key][vm.Vote.ValidatorAddr]; !exists {
+				paMap[key][vm.Vote.ValidatorAddr] = vm
+			} else if existing.BlockHash != vm.BlockHash {
+				equivocation = p.recordEquivocationLocked(vs, genesisHash, existing, vm)
+			}
+			if vm.Round > p.bft.pendingArchiveMaxRoundSeen {
+				p.bft.pendingArchiveMaxRoundSeen = vm.Round
 			}
 		}
 		p.bftMu.Unlock()
