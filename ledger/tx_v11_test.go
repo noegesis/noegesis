@@ -3,6 +3,7 @@ package ledger
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -216,11 +217,9 @@ func TestV11_02_NilPointerVsNonNilZeroDistinguishable(t *testing.T) {
 		{
 			name:     "RevealNilVsZeroStruct",
 			mutate:   func(tx *Tx) { tx.Reveal = &protocol.RevealSubmission{} },
-			deltaLen: 136, // R(zero, Brain=nil) = 1+32+4+4+8+32+8+8+32+4+4+1 = 138? wait: check exact below
+			deltaLen: 137, // R(zero, Brain=nil) = 1(tag)+32(MinerAddr)+4(MinerPubKey)+4(Tier)+8(Epoch)+32(Nonce)+8(ClaimedCanaryLoss)+8(ClaimedFullLoss)+32(ClaimedTraceRoot)+4(ClaimedSteps)+4(Signature)+1(Brain=nil) = 138; 138 - 1(Reveal=nil) = 137
 		},
 	}
-	// Exact R(zero, Brain=nil): 1 + 32 + 4 + 4 + 8 + 32 + 8 + 8 + 32 + 4 + 4 + 1 = 138; 138 - 1 = 137.
-	cases[2].deltaLen = 137
 
 	seen := map[ncrypto.Hash]string{baseID: "base"}
 	for _, tc := range cases {
@@ -308,6 +307,18 @@ func TestV11_02_NilPointerVsNonNilZeroDistinguishable(t *testing.T) {
 func TestV11_02_EveryFieldAndWitnessMutationChangesWTxIDAndPreservesV10TxID(t *testing.T) {
 	// Construct a transaction populating ALL optional structs so every field can be mutated independently.
 	full := makeSpec003RevealTx([]uint16{0})
+	// Use a 1x45 tensor (45 = 9*5) so changing Format alone across DENSE_Q16,
+	// Q8_B32 (cols%9==0), and Q4_B32 (cols%5==0) stays alignment-valid.
+	alignedVals := make([]int32, 45)
+	for i := range alignedVals {
+		alignedVals[i] = int32(i + 1)
+	}
+	full.Reveal.Brain.Weights.Tensors[0] = evalvm.WeightTensor{
+		Rows:   1,
+		Cols:   45,
+		Format: evalvm.TensorFormatDenseQ16,
+		Values: alignedVals,
+	}
 	full.Commitment = makeSpec003BootstrapCommitTx().Commitment
 	full.GenesisTicket = makeSpec003BootstrapCommitTx().GenesisTicket
 	full.To = fillAddr(0x44)
@@ -365,6 +376,8 @@ func TestV11_02_EveryFieldAndWitnessMutationChangesWTxIDAndPreservesV10TxID(t *t
 		{"Reveal.Brain.Name", true, func(tx *Tx) { tx.Reveal.Brain.Name = "bar" }},
 		{"Reveal.Brain.Program.StateRegs", false, func(tx *Tx) { tx.Reveal.Brain.Program.StateRegs = []uint16{0, 0} }},
 		{"Reveal.Brain.Weights.TensorValue", false, func(tx *Tx) { tx.Reveal.Brain.Weights.Tensors[0].Values[0] = 42 }},
+		{"Reveal.Brain.Weights.TensorFormat_Q8B32", false, func(tx *Tx) { tx.Reveal.Brain.Weights.Tensors[0].Format = evalvm.TensorFormatQ8B32 }},
+		{"Reveal.Brain.Weights.TensorFormat_Q4B32", false, func(tx *Tx) { tx.Reveal.Brain.Weights.Tensors[0].Format = evalvm.TensorFormatQ4B32 }},
 	}
 
 	seen := map[ncrypto.Hash]string{baseWTxID: "base"}
@@ -476,5 +489,31 @@ func TestV11_02_InjectivityAcrossLenPrefixedBoundaries(t *testing.T) {
 	idB, _ := txB.WTxID()
 	if idA == idB {
 		t.Fatal("WTxID collided across SenderPubKey/Signature split")
+	}
+}
+
+// TestV11_02_StructFieldCountsGuardCanonicalTxEncoding guards against silently
+// omitting a newly added struct field from CanonicalTxBytes / CanonicalNOEv2Bytes.
+func TestV11_02_StructFieldCountsGuardCanonicalTxEncoding(t *testing.T) {
+	checks := []struct {
+		name string
+		typ  reflect.Type
+		want int
+	}{
+		{"Tx", reflect.TypeOf(Tx{}), 13},
+		{"SignedCommitment", reflect.TypeOf(ncrypto.SignedCommitment{}), 7},
+		{"GenesisTicket", reflect.TypeOf(protocol.GenesisTicket{}), 5},
+		{"RevealSubmission", reflect.TypeOf(protocol.RevealSubmission{}), 11},
+		{"Brain", reflect.TypeOf(evalvm.Brain{}), 3},
+		{"Program", reflect.TypeOf(evalvm.Program{}), 5},
+		{"Instruction", reflect.TypeOf(evalvm.Instruction{}), 8},
+		{"Weights", reflect.TypeOf(evalvm.Weights{}), 1},
+		{"WeightTensor", reflect.TypeOf(evalvm.WeightTensor{}), 4},
+	}
+
+	for _, c := range checks {
+		if got := c.typ.NumField(); got != c.want {
+			t.Errorf("struct %s field count = %d, want %d: 新增字段必须同时更新 CanonicalTxBytes、规范和本测试", c.name, got, c.want)
+		}
 	}
 }
