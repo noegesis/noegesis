@@ -65,6 +65,100 @@ func merkleLeaf(x []byte) []byte {
 	return dh("noegesis/v0/merkle-leaf", x)
 }
 
+func merkleNode(left, right []byte) []byte {
+	return dh("noegesis/v0/merkle-node", left, right)
+}
+
+func merkleRoot(leaves [][]byte) []byte {
+	if len(leaves) == 0 {
+		return dh("noegesis/v0/merkle-empty")
+	}
+	level := make([][]byte, len(leaves))
+	for i, l := range leaves {
+		level[i] = merkleLeaf(l)
+	}
+	for len(level) > 1 {
+		next := make([][]byte, (len(level)+1)/2)
+		for i := 0; i < len(level); i += 2 {
+			if i+1 < len(level) {
+				next[i/2] = merkleNode(level[i], level[i+1])
+			} else {
+				next[i/2] = level[i]
+			}
+		}
+		level = next
+	}
+	return level[0]
+}
+
+type evidenceV11Vectors struct {
+	ev0Hash  []byte
+	ev1Hash  []byte
+	ev2Hash  []byte
+	root0    []byte
+	root1    []byte
+	root2AB  []byte
+	root2BA  []byte
+	root3ABC []byte
+	root3ACB []byte
+}
+
+func computeEvidenceV11Vectors() evidenceV11Vectors {
+	ev0 := dhf("noegesis/v1/equivocation-evidence",
+		rep(0x01, 32), // GenesisHash
+		be64(10),      // Height
+		be32(2),       // Round
+		be32(2),       // RoundB
+		[]byte{0x02},  // VoteType = VoteTypeCommit
+		rep(0xaa, 32), // BlockHashA
+		rep(0xbb, 32), // BlockHashB
+		rep(0xcc, 4),  // OffenderPubKey
+		rep(0xdd, 32), // VoteA.ValidatorAddr
+		rep(0xee, 4),  // VoteA.Signature
+		rep(0xdd, 32), // VoteB.ValidatorAddr
+		rep(0xff, 4),  // VoteB.Signature
+	)
+	ev1 := dhf("noegesis/v1/equivocation-evidence",
+		rep(0x01, 32), // GenesisHash
+		be64(11),      // Height
+		be32(1),       // Round
+		be32(1),       // RoundB
+		[]byte{0x01},  // VoteType = VoteTypePrevote
+		rep(0x1a, 32), // BlockHashA
+		rep(0x1b, 32), // BlockHashB
+		rep(0x1c, 4),  // OffenderPubKey
+		rep(0x1d, 32), // VoteA.ValidatorAddr
+		rep(0x1e, 4),  // VoteA.Signature
+		rep(0x1d, 32), // VoteB.ValidatorAddr
+		rep(0x1f, 4),  // VoteB.Signature
+	)
+	ev2 := dhf("noegesis/v1/equivocation-evidence",
+		rep(0x01, 32), // GenesisHash
+		be64(12),      // Height
+		be32(3),       // Round
+		be32(3),       // RoundB
+		[]byte{0x02},  // VoteType = VoteTypeCommit
+		rep(0x2a, 32), // BlockHashA
+		rep(0x2b, 32), // BlockHashB
+		rep(0x2c, 4),  // OffenderPubKey
+		rep(0x2d, 32), // VoteA.ValidatorAddr
+		rep(0x2e, 4),  // VoteA.Signature
+		rep(0x2d, 32), // VoteB.ValidatorAddr
+		rep(0x2f, 4),  // VoteB.Signature
+	)
+	return evidenceV11Vectors{
+		ev0Hash:  ev0,
+		ev1Hash:  ev1,
+		ev2Hash:  ev2,
+		root0:    merkleRoot(nil),
+		root1:    merkleRoot([][]byte{ev0}),
+		root2AB:  merkleRoot([][]byte{ev0, ev1}),
+		root2BA:  merkleRoot([][]byte{ev1, ev0}),
+		root3ABC: merkleRoot([][]byte{ev0, ev1, ev2}),
+		root3ACB: merkleRoot([][]byte{ev0, ev2, ev1}),
+	}
+}
+
 // Canonical genesis.json schema (SPEC-003 §3.8.2, Wire v11, R5 & R10).
 //
 // Uniform uint64 string rule: ALL uint64 fields in canonical genesis.json
@@ -859,21 +953,9 @@ func main() {
 	rej := wtxVecs.noeBOMFoo
 
 	// 2. EvidenceHash v1: ev.Hash() vs Header.EvidenceHash = ComputeMerkleRoot([ev.Hash()]) (SPEC-003 §3.6, §4.5.8)
-	evHash := dhf("noegesis/v1/equivocation-evidence",
-		rep(0x01, 32), // GenesisHash
-		be64(10),      // Height
-		be32(2),       // Round
-		be32(2),       // RoundB
-		[]byte{0x02},  // VoteType = VoteTypeCommit
-		rep(0xaa, 32), // BlockHashA
-		rep(0xbb, 32), // BlockHashB
-		rep(0xcc, 4),  // OffenderPubKey
-		rep(0xdd, 32), // VoteA.ValidatorAddr
-		rep(0xee, 4),  // VoteA.Signature
-		rep(0xdd, 32), // VoteB.ValidatorAddr
-		rep(0xff, 4),  // VoteB.Signature
-	)
-	headerEvidenceHash := merkleLeaf(evHash)
+	evVecs := computeEvidenceV11Vectors()
+	evHash := evVecs.ev0Hash
+	headerEvidenceHash := evVecs.root1
 	fmt.Printf("ev.Hash()_v1              = %x\n", evHash)
 	fmt.Printf("Header.EvidenceHash_v1    = %x\n", headerEvidenceHash)
 
