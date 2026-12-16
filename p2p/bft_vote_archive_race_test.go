@@ -505,3 +505,191 @@ func TestBFTVoteArchiveRace_DeterministicScenarios(t *testing.T) {
 		}
 	})
 }
+
+// TestBFTVoteArchiveRace_Round1AndInFlightVerifyGuards covers three additional
+// deterministic guards for PR #120's vote-archiving logic:
+//
+//	a) Block commits at round 1, validator 3's round-1 precommit arrives
+//	   beforehand, and OnBlockApplied triggers GossipCurrentBFTVotes():
+//	   validator 3's round-1 precommit must remain in LastCommitPrecommits(1),
+//	   and a subsequent round-1 conflicting precommit must yield
+//	   DetectedEquivocations() == 1 (guards pendingArchiveMaxRoundSeen).
+//	b) Block commits at round 1, validator 3's round-0 precommit for the SAME
+//	   block hash must NOT enter LastCommitPrecommits(1) (guards vm.Round ==
+//	   commitRound in mergeVoteLocked).
+//	c) While a height-h vote is being verified in processBFTVote (between
+//	   activeConsensusContext and p.bftMu.Lock), block h commits and height
+//	   advances to h+1 before archiving: the vote must not be lost after
+//	   archiving, and a conflicting vote must detect equivocation (guards the
+//	   pendingArchiveHeight == vm.Height branch in processBFTVote).
+func TestBFTVoteArchiveRace_Round1AndInFlightVerifyGuards(t *testing.T) {
+	t.Run("a_CommitRound1RetainsPendingArchiveMaxRoundSeenAndDetectsEquivocation", func(t *testing.T) {
+		f := newVoteArchiveTestFixture(t, "guard-a-r1")
+		blk1, qc1 := f.buildNextBlockWith3Of4QC(1)
+
+		v3R1 := f.signVote(3, 1, 1, ledger.VoteTypeCommit, blk1.Hash())
+		f.deliverVote(v3R1)
+
+		gapHit := false
+		f.pn.OnBlockApplied = func(b *ledger.Block) {
+			gapHit = true
+			f.pn.GossipCurrentBFTVotes()
+		}
+		if _, err := f.pn.commitWithQC(blk1, qc1); err != nil {
+			t.Fatalf("commitWithQC(round=1): %v", err)
+		}
+		if !gapHit {
+			t.Fatal("OnBlockApplied hook was not invoked")
+		}
+
+		lc := f.pn.LastCommitPrecommits(1)
+		foundR1 := false
+		for _, vm := range lc {
+			if vm.Vote.ValidatorAddr == f.kps[3].Address && vm.BlockHash == blk1.Hash() && vm.Round == 1 {
+				foundR1 = true
+				break
+			}
+		}
+		if !foundR1 {
+			t.Fatalf("validator 3 round-1 precommit missing from LastCommitPrecommits(1) (got %d votes)", len(lc))
+		}
+		if got := f.pn.ObservedCommitSignedHeights()[f.kps[3].Address]; got != 1 {
+			t.Fatalf("validator 3 ObservedCommitSignedHeights=%d, want 1", got)
+		}
+
+		otherHash := ncrypto.DomainHash("guard-a-r1-other", []byte("other"))
+		f.deliverVote(f.signVote(3, 1, 1, ledger.VoteTypeCommit, otherHash))
+		if got := f.pn.DetectedEquivocations(); got != 1 {
+			t.Fatalf("round-1 conflicting precommit after pendingArchive commit: DetectedEquivocations=%d, want 1", got)
+		}
+		if got := f.ch.EvidencePoolCount(); got != 1 {
+			t.Fatalf("round-1 conflicting precommit after pendingArchive commit: EvidencePoolCount=%d, want 1", got)
+		}
+	})
+
+	t.Run("b_LowerRoundSameHashPrecommitExcludedFromLastCommit", func(t *testing.T) {
+		f := newVoteArchiveTestFixture(t, "guard-b-r0-vs-r1")
+		blk1, qc1 := f.buildNextBlockWith3Of4QC(1)
+
+		// Validator 3 precommits the EXACT same block hash, but at round 0 (< commitRound=1).
+		v3R0 := f.signVote(3, 1, 0, ledger.VoteTypeCommit, blk1.Hash())
+		f.deliverVote(v3R0)
+
+		if _, err := f.pn.commitWithQC(blk1, qc1); err != nil {
+			t.Fatalf("commitWithQC(round=1): %v", err)
+		}
+
+		lc := f.pn.LastCommitPrecommits(1)
+		if hasValidatorVote(lc, f.kps[3].Address, blk1.Hash()) {
+			t.Fatalf("validator 3 round-0 precommit leaked into round-1 LastCommitPrecommits(1) (len=%d)", len(lc))
+		}
+		if len(lc) != 3 {
+			t.Fatalf("expected exactly 3 QC commit-round precommits in LastCommitPrecommits(1), got %d", len(lc))
+		}
+		for _, vm := range lc {
+			if vm.Round != 1 {
+				t.Fatalf("unexpected non-commit-round vote (round=%d) in LastCommitPrecommits(1)", vm.Round)
+			}
+		}
+	})
+
+	t.Run("c1_InFlightVoteVerifiedDuringCommitAndHeightResetNotLost", func(t *testing.T) {
+		f := newVoteArchiveTestFixture(t, "guard-c1-inflight")
+		blk1, qc1 := f.buildNextBlockWith3Of4QC(0)
+		blk1WithQC := blk1.Clone()
+		blk1WithQC.QC = qc1
+
+		// Establish active height 1 before validator 3's vote enters processBFTVote.
+		f.deliverVote(f.signVote(0, 1, 0, ledger.VoteTypeCommit, blk1.Hash()))
+
+		v3 := f.signVote(3, 1, 0, ledger.VoteTypeCommit, blk1.Hash())
+		hookHit := false
+		f.pn.onVoteVerifiedForTest = func(vm BFTVoteMsg) {
+			if hookHit || vm.Vote.ValidatorAddr != f.kps[3].Address {
+				return
+			}
+			hookHit = true
+			if err := f.ch.ApplyBlock(blk1WithQC); err != nil {
+				t.Errorf("ApplyBlock(1) in verify window: %v", err)
+				return
+			}
+			f.pn.GossipCurrentBFTVotes()
+			f.pn.bftMu.Lock()
+			gotH := f.pn.bft.height
+			gotPA := f.pn.bft.pendingArchiveHeight
+			gotLCH := f.pn.bft.lastCommitHeight
+			f.pn.bftMu.Unlock()
+			if gotH != 2 || gotPA != 1 || gotLCH != 0 {
+				t.Errorf("unexpected state during verify window: height=%d pendingArchive=%d lastCommitHeight=%d (want 2, 1, 0)",
+					gotH, gotPA, gotLCH)
+			}
+		}
+
+		f.deliverVote(v3)
+		if !hookHit {
+			t.Fatal("onVoteVerifiedForTest hook was not invoked")
+		}
+		f.pn.onBFTHeightCommitted(blk1WithQC)
+
+		lc := f.pn.LastCommitPrecommits(1)
+		if !hasValidatorVote(lc, f.kps[3].Address, blk1.Hash()) {
+			t.Fatalf("in-flight verified precommit LOST from LastCommitPrecommits(1) (got %d votes)", len(lc))
+		}
+		if got := f.pn.ObservedCommitSignedHeights()[f.kps[3].Address]; got != 1 {
+			t.Fatalf("in-flight verified precommit ObservedCommitSignedHeights=%d, want 1", got)
+		}
+	})
+
+	t.Run("c2_InFlightConflictingVoteVerifiedDuringCommitAndHeightResetDetectsEquivocation", func(t *testing.T) {
+		f := newVoteArchiveTestFixture(t, "guard-c2-inflight-equiv")
+		blk1, qc1 := f.buildNextBlockWith3Of4QC(0)
+		blk1WithQC := blk1.Clone()
+		blk1WithQC.QC = qc1
+
+		otherHash := ncrypto.DomainHash("guard-c2-other", []byte("other"))
+		// Validator 3 first votes for otherHash while height 1 is active.
+		f.deliverVote(f.signVote(3, 1, 0, ledger.VoteTypeCommit, otherHash))
+
+		v3 := f.signVote(3, 1, 0, ledger.VoteTypeCommit, blk1.Hash())
+		hookHit := false
+		f.pn.onVoteVerifiedForTest = func(vm BFTVoteMsg) {
+			if hookHit || vm.Vote.ValidatorAddr != f.kps[3].Address || vm.BlockHash != blk1.Hash() {
+				return
+			}
+			hookHit = true
+			if err := f.ch.ApplyBlock(blk1WithQC); err != nil {
+				t.Errorf("ApplyBlock(1) in verify window: %v", err)
+				return
+			}
+			f.pn.GossipCurrentBFTVotes()
+			f.pn.bftMu.Lock()
+			gotH := f.pn.bft.height
+			gotPA := f.pn.bft.pendingArchiveHeight
+			gotLCH := f.pn.bft.lastCommitHeight
+			f.pn.bftMu.Unlock()
+			if gotH != 2 || gotPA != 1 || gotLCH != 0 {
+				t.Errorf("unexpected state during verify window: height=%d pendingArchive=%d lastCommitHeight=%d (want 2, 1, 0)",
+					gotH, gotPA, gotLCH)
+			}
+		}
+
+		f.deliverVote(v3)
+		if !hookHit {
+			t.Fatal("onVoteVerifiedForTest hook was not invoked")
+		}
+		if got := f.pn.DetectedEquivocations(); got != 1 {
+			t.Fatalf("in-flight conflicting precommit during pendingArchive window: DetectedEquivocations=%d, want 1", got)
+		}
+		if got := f.ch.EvidencePoolCount(); got != 1 {
+			t.Fatalf("in-flight conflicting precommit during pendingArchive window: EvidencePoolCount=%d, want 1", got)
+		}
+
+		f.pn.onBFTHeightCommitted(blk1WithQC)
+		if got := f.pn.DetectedEquivocations(); got != 1 {
+			t.Fatalf("post-archive DetectedEquivocations=%d, want 1", got)
+		}
+		if got := f.ch.EvidencePoolCount(); got != 1 {
+			t.Fatalf("post-archive EvidencePoolCount=%d, want 1", got)
+		}
+	})
+}
