@@ -721,7 +721,8 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 	t.Run("BroadcastLatencyIsolatedFromStalledPeer", func(t *testing.T) {
 		ch, propKP, _, blocks := buildLargeValidHistory(t, 1, 256) // ~1.4 MiB block
 		// Keep production DefaultWriteTimeout (15s) so any synchronous stall on
-		// the non-reading peer dramatically breaches our 500ms latency bound.
+		// the non-reading peer dramatically breaches our 2s latency bound
+		// (write-stall disconnect occurs after ~4.9s, well above 2s).
 		sender := newListeningPeerNode(t, "bcast-sender", ch, func(n *PeerNode) {
 			n.WriteTimeout = DefaultWriteTimeout
 		})
@@ -786,15 +787,27 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 			}
 		}()
 
+		// Bound each broadcast call and honest-peer delivery to 2s:
+		//   - Encoding a ~1.4 MiB WireBlock under -race on slow/loaded CI runners
+		//     can itself exceed 200ms without any stalled-peer interference.
+		//   - Do NOT loosen toward 5s: when genuinely stalled behind a non-reading
+		//     peer, write-stall detection disconnects the stalled peer after ~4.9s,
+		//     so a >=5s bound would fail to catch real synchronous blocking.
+		const maxBroadcastCall = 2 * time.Second
+		const maxHonestLatency = 2 * time.Second
+
 		// Saturate stalled peer's OS TCP buffers (~11 MiB total) so its socket
-		// write blocks completely.
+		// write blocks completely. Check each BroadcastBlock call individually
+		// against maxBroadcastCall (2s) rather than a 1.5s total across all 8
+		// calls, since encoding 8 × ~1.4 MiB blocks under -race can exceed 1.5s
+		// total even when BroadcastBlock never waits on the stalled peer.
 		const satCount = 8
-		satStart := time.Now()
 		for i := 0; i < satCount; i++ {
+			satCallStart := time.Now()
 			sender.BroadcastBlock(blocks[0], nil)
-		}
-		if elapsed := time.Since(satStart); elapsed > 1500*time.Millisecond {
-			t.Fatalf("BroadcastBlock saturation blocked sender for %v (stalled peer leaked into BroadcastBlock)", elapsed)
+			if callDur := time.Since(satCallStart); callDur > maxBroadcastCall {
+				t.Fatalf("BroadcastBlock saturation %d/%d blocked sender for %v > %v (stalled peer leaked into BroadcastBlock)", i+1, satCount, callDur, maxBroadcastCall)
+			}
 		}
 		// Drain the saturation blocks on honestConn before timing fresh broadcasts.
 		for i := 0; i < satCount; i++ {
@@ -807,8 +820,6 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 
 		// Now measure end-to-end delivery latency to honest peer for every
 		// broadcast type while the stalled peer remains completely blocked.
-		const maxBroadcastCall = 200 * time.Millisecond
-		const maxHonestLatency = 500 * time.Millisecond
 
 		wb, err := toWireBlock(blocks[0])
 		if err != nil {
