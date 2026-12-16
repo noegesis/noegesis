@@ -149,8 +149,11 @@ type DevnetNode struct {
 	Disk            *DiskStore
 	TornLogRecovery *TornRecoveryReport
 	dirLock         *DataDirLock
+	shutdownCh      chan struct{}
+	shutdownOnce    sync.Once
 	closeOnce       sync.Once
 	closeErr        error
+	closeStep       atomic.Value // string describing current Close phase for shutdown timeout diagnostics
 	Identity        *ncrypto.P2MRAccount
 	IdentityPath    string
 	Peer            *p2p.PeerNode
@@ -158,6 +161,7 @@ type DevnetNode struct {
 	bftMu           sync.Mutex
 	bftStop         chan struct{}
 	synapseStop     chan struct{}
+	synapseCancel   context.CancelFunc
 	bftWG           sync.WaitGroup
 	recordedEpochs  int
 
@@ -474,6 +478,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		RealityCorpus: realityCorpus,
 		Disk:          nil, // attached after blocks.log verification & torn-tail recovery
 		dirLock:       dirLock,
+		shutdownCh:    make(chan struct{}),
 		CanaryExams:   make(map[uint64]*evalvm.Exam),
 		FullExams:     make(map[uint64]*evalvm.Exam),
 		ExamBundles:   make(map[uint64]*miner.RealityBundle),
@@ -863,24 +868,70 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	return node, nil
 }
 
-// Close shuts down the autonomous BFT loop, P2P TCP listener, and releases any
-// OS-enforced exclusive data-directory lock after all background writers exit.
+// BeginShutdown signals long-lived SSE streams, outbound relays, and blocking
+// P2P consensus waits to exit immediately before Close() drains goroutines.
+func (n *DevnetNode) BeginShutdown() {
+	if n == nil {
+		return
+	}
+	n.shutdownOnce.Do(func() {
+		if n.shutdownCh != nil {
+			close(n.shutdownCh)
+		}
+	})
+	n.bftMu.Lock()
+	cancel := n.synapseCancel
+	n.synapseCancel = nil
+	n.bftMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if n.Peer != nil {
+		n.Peer.SignalClose()
+	}
+}
+
+func (n *DevnetNode) setCloseStep(step string) {
+	if n != nil {
+		n.closeStep.Store(step)
+	}
+}
+
+// CloseStep returns the last recorded shutdown phase inside Close(), used to
+// report where shutdown stalled if the graceful timeout expires.
+func (n *DevnetNode) CloseStep() string {
+	if n == nil {
+		return ""
+	}
+	if s, ok := n.closeStep.Load().(string); ok {
+		return s
+	}
+	return ""
+}
+
+// Close shuts down SSE/relay/BFT loops, P2P TCP listener & timer callbacks,
+// saves peers.dat, and releases any OS-enforced exclusive data-directory lock
+// strictly last after all background writers have exited.
 func (n *DevnetNode) Close() error {
 	if n == nil {
 		return nil
 	}
 	n.closeOnce.Do(func() {
+		n.setCloseStep("signaling shutdown")
+		n.BeginShutdown()
+		n.setCloseStep("stopping BFT and relay loops")
 		n.stopBFTLoop()
+		var peerErr, lockErr error
 		if n.Peer != nil {
-			if err := n.Peer.Close(); err != nil && n.closeErr == nil {
-				n.closeErr = err
-			}
+			n.setCloseStep("closing P2P, BFT timers, and saving peers.dat")
+			peerErr = n.Peer.Close()
 		}
 		if n.dirLock != nil {
-			if err := n.dirLock.Close(); err != nil && n.closeErr == nil {
-				n.closeErr = err
-			}
+			n.setCloseStep("releasing data-dir lock")
+			lockErr = n.dirLock.Close()
 		}
+		n.closeErr = errors.Join(peerErr, lockErr)
+		n.setCloseStep("done")
 	})
 	return n.closeErr
 }

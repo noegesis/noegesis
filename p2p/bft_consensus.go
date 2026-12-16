@@ -169,6 +169,14 @@ type bftState struct {
 	prevoteTimer   *time.Timer
 	precommitTimer *time.Timer
 
+	// Timer callback shutdown tracking (guarded strictly by p.bftMu):
+	// PeerNode.Close sets timersClosed=true, stops pending timers, and if
+	// activeTimerCallbacks > 0 waits (without holding bftMu/chainMu) on
+	// timerCallbacksDone until all already-running timer callbacks return.
+	timersClosed         bool
+	activeTimerCallbacks int
+	timerCallbacksDone   chan struct{}
+
 	// Per-height message logs
 	proposalsByHR         map[hrKey]*storedProposal
 	blocksByHash          map[ncrypto.Hash]*ledger.Block
@@ -1231,7 +1239,7 @@ func (p *PeerNode) resetHeightLocked(nextH uint64) error {
 }
 
 func (p *PeerNode) scheduleProposeTimerLocked(height uint64, round uint32) {
-	if p.bft.halted || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
+	if p.bft.halted || p.bft.timersClosed || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
 		return
 	}
 	if p.bft.proposeTimeoutScheduled[round] {
@@ -1243,6 +1251,22 @@ func (p *PeerNode) scheduleProposeTimerLocked(height uint64, round uint32) {
 	}
 	d := p.timeoutProposeDuration(round)
 	p.bft.proposeTimer = time.AfterFunc(d, func() {
+		p.bftMu.Lock()
+		if p.bft.timersClosed {
+			p.bftMu.Unlock()
+			return
+		}
+		p.bft.activeTimerCallbacks++
+		p.bftMu.Unlock()
+		defer func() {
+			p.bftMu.Lock()
+			p.bft.activeTimerCallbacks--
+			if p.bft.timersClosed && p.bft.activeTimerCallbacks == 0 && p.bft.timerCallbacksDone != nil {
+				close(p.bft.timerCallbacksDone)
+				p.bft.timerCallbacksDone = nil
+			}
+			p.bftMu.Unlock()
+		}()
 		select {
 		case <-p.closed:
 			return
@@ -1253,7 +1277,7 @@ func (p *PeerNode) scheduleProposeTimerLocked(height uint64, round uint32) {
 }
 
 func (p *PeerNode) schedulePrevoteTimerLocked(height uint64, round uint32) {
-	if p.bft.halted || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
+	if p.bft.halted || p.bft.timersClosed || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
 		return
 	}
 	if p.bft.prevoteTimer != nil {
@@ -1261,6 +1285,22 @@ func (p *PeerNode) schedulePrevoteTimerLocked(height uint64, round uint32) {
 	}
 	d := p.timeoutPrevoteDuration(round)
 	p.bft.prevoteTimer = time.AfterFunc(d, func() {
+		p.bftMu.Lock()
+		if p.bft.timersClosed {
+			p.bftMu.Unlock()
+			return
+		}
+		p.bft.activeTimerCallbacks++
+		p.bftMu.Unlock()
+		defer func() {
+			p.bftMu.Lock()
+			p.bft.activeTimerCallbacks--
+			if p.bft.timersClosed && p.bft.activeTimerCallbacks == 0 && p.bft.timerCallbacksDone != nil {
+				close(p.bft.timerCallbacksDone)
+				p.bft.timerCallbacksDone = nil
+			}
+			p.bftMu.Unlock()
+		}()
 		select {
 		case <-p.closed:
 			return
@@ -1271,7 +1311,7 @@ func (p *PeerNode) schedulePrevoteTimerLocked(height uint64, round uint32) {
 }
 
 func (p *PeerNode) schedulePrecommitTimerLocked(height uint64, round uint32) {
-	if p.bft.halted || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
+	if p.bft.halted || p.bft.timersClosed || p.DisableAutoTimers || p.bft.validatorKey == nil || p.bft.signState == nil {
 		return
 	}
 	if p.bft.precommitTimer != nil {
@@ -1279,6 +1319,22 @@ func (p *PeerNode) schedulePrecommitTimerLocked(height uint64, round uint32) {
 	}
 	d := p.timeoutPrecommitDuration(round)
 	p.bft.precommitTimer = time.AfterFunc(d, func() {
+		p.bftMu.Lock()
+		if p.bft.timersClosed {
+			p.bftMu.Unlock()
+			return
+		}
+		p.bft.activeTimerCallbacks++
+		p.bftMu.Unlock()
+		defer func() {
+			p.bftMu.Lock()
+			p.bft.activeTimerCallbacks--
+			if p.bft.timersClosed && p.bft.activeTimerCallbacks == 0 && p.bft.timerCallbacksDone != nil {
+				close(p.bft.timerCallbacksDone)
+				p.bft.timerCallbacksDone = nil
+			}
+			p.bftMu.Unlock()
+		}()
 		select {
 		case <-p.closed:
 			return
@@ -2463,7 +2519,7 @@ func (p *PeerNode) OnTimeoutPropose(height uint64, round uint32) {
 
 	var fatalErr error
 	p.bftMu.Lock()
-	if p.bft.halted {
+	if p.bft.halted || p.bft.timersClosed {
 		p.bftMu.Unlock()
 		return
 	}
@@ -2524,7 +2580,7 @@ func (p *PeerNode) OnTimeoutPrevote(height uint64, round uint32) {
 
 	var fatalErr error
 	p.bftMu.Lock()
-	if p.bft.halted {
+	if p.bft.halted || p.bft.timersClosed {
 		p.bftMu.Unlock()
 		return
 	}
@@ -2585,7 +2641,7 @@ func (p *PeerNode) OnTimeoutPrecommit(height uint64, round uint32) {
 
 	var fatalErr error
 	p.bftMu.Lock()
-	if p.bft.halted {
+	if p.bft.halted || p.bft.timersClosed {
 		p.bftMu.Unlock()
 		return
 	}

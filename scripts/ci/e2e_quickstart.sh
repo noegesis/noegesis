@@ -45,6 +45,8 @@ cleanup() {
   fi
   [ -n "${NODE_PID}" ] && kill "${NODE_PID}" 2>/dev/null || true
   [ -n "${TNODE_PID}" ] && kill "${TNODE_PID}" 2>/dev/null || true
+  [ -n "${NODE_PID}" ] && wait "${NODE_PID}" 2>/dev/null || true
+  [ -n "${TNODE_PID}" ] && wait "${TNODE_PID}" 2>/dev/null || true
   rm -rf "${TMP_DIR}"
   exit "${rc}"
 }

@@ -30,7 +30,8 @@ ExecStart=/usr/local/bin/noegesis-node run \
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
-TimeoutStopSec=30s
+# Node internal graceful shutdown timeout is 8s; 10s leaves 2s margin before SIGKILL.
+TimeoutStopSec=10s
 
 # Hardening
 NoNewPrivileges=true

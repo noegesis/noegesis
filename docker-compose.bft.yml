@@ -64,6 +64,7 @@ services:
       - "127.0.0.1:8090:8090"
     volumes:
       - val1-data:/data
+    stop_grace_period: 10s
     restart: unless-stopped
 
   val-2:
@@ -101,6 +102,7 @@ services:
       - "127.0.0.1:8091:8090"
     volumes:
       - val2-data:/data
+    stop_grace_period: 10s
     restart: unless-stopped
 
   val-3:
@@ -139,6 +141,7 @@ services:
       - "127.0.0.1:8092:8090"
     volumes:
       - val3-data:/data
+    stop_grace_period: 10s
     restart: unless-stopped
 
 volumes:
