@@ -450,6 +450,8 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+- **Eliminate `MsgHello` handshake catch-up race and fixed sleeps in `TestAuditR22_LateVerifiedPrecommitCountsAsSigned` (`node/audit_r22_status_test.go`)**:
+  Build block 1 on a non-networked `builder` node so `helper` stays at height 0 and handshake catch-up cannot push block 1 ahead of validator 3's height-1 precommit; replaced the fixed `200ms`/`500ms` sleeps with condition waits confirming `helper` transmitted the precommit (`helper.Peer.GossipVotesSent() > 0`) and `n` received and verified it (`n.Peer.GossipCurrentBFTVotes()` → `n.Peer.GossipVotesSent() > 0` to a height-0 observer) before broadcasting block 1, preserving all original QC-size and `last_signed_height == 1` assertions.
 - **Use 2s per-call and honest-latency bounds in `TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer/BroadcastLatencyIsolatedFromStalledPeer` (`p2p/p2p_async_send_test.go`)**:
   Raised `maxBroadcastCall` (`200ms` → `2s`) and `maxHonestLatency` (`500ms` → `2s`), and changed the 8-block saturation check from a `1.5s` aggregate cap to a `2s` per-call cap (with comments documenting the `2s` rationale: encoding ~1.4 MiB blocks under `-race` on slow runners can exceed `200ms` per call / `1.5s` across 8 calls, while a genuine synchronous stall hits write-stall disconnect after ~4.9s and is still caught well below `2s`).
 - **Eliminate timing flakiness and vacuous pass in CI tests (`node/t3_status_observability_r22_test.go`, `p2p/pbts_test.go`, `node/t4_compare_nodes_test.go`)**:
