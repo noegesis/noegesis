@@ -89,8 +89,9 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 	}
 
 	dataDir := t.TempDir()
-	httpAddr1 := reserveFreeTCPAddr(t)
-	p2pAddr1 := reserveFreeTCPAddr(t)
+	ports1 := reserveTCPPorts(t, 2)
+	httpAddr1 := ports1.Addr(0)
+	p2pAddr1 := ports1.Addr(1)
 
 	// 1. Start Process 1 (real dev-solo-validator with 500ms BFT interval).
 	cmd1 := exec.Command(binPath,
@@ -104,6 +105,7 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 	var out1 syncBuffer
 	cmd1.Stdout = &out1
 	cmd1.Stderr = &out1
+	ports1.Release()
 	if err := cmd1.Start(); err != nil {
 		t.Fatalf("start validator process 1: %v", err)
 	}
@@ -126,8 +128,9 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 	}
 
 	// 2. Launch rival validator Process 2 on the SAME dataDir (distinct ports).
-	httpAddr2 := reserveFreeTCPAddr(t)
-	p2pAddr2 := reserveFreeTCPAddr(t)
+	ports2 := reserveTCPPorts(t, 2)
+	httpAddr2 := ports2.Addr(0)
+	p2pAddr2 := ports2.Addr(1)
 	cmd2 := exec.Command(binPath,
 		"-network", "devnet",
 		"-dev-solo-validator",
@@ -140,6 +143,7 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 	var out2 syncBuffer
 	cmd2.Stdout = &out2
 	cmd2.Stderr = &out2
+	ports2.Release()
 	if err := cmd2.Start(); err != nil {
 		t.Fatalf("start rival process 2: %v", err)
 	}
@@ -159,8 +163,9 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 	}
 
 	// 2b. Launch rival non-validator full node (no validator key) on the SAME dataDir.
-	httpAddrFull := reserveFreeTCPAddr(t)
-	p2pAddrFull := reserveFreeTCPAddr(t)
+	portsFull := reserveTCPPorts(t, 2)
+	httpAddrFull := portsFull.Addr(0)
+	p2pAddrFull := portsFull.Addr(1)
 	cmdFull := exec.Command(binPath,
 		"-network", "devnet",
 		"-data-dir", dataDir,
@@ -171,6 +176,7 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 	var outFull syncBuffer
 	cmdFull.Stdout = &outFull
 	cmdFull.Stderr = &outFull
+	portsFull.Release()
 	if err := cmdFull.Start(); err != nil {
 		t.Fatalf("start rival full node: %v", err)
 	}
@@ -229,8 +235,9 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 
 	// 5. Immediately restart Process 3 on the SAME dataDir -> MUST acquire lock,
 	// replay blocks.log cleanly, and advance at least 1 block past hAfterRivals.
-	httpAddr3 := reserveFreeTCPAddr(t)
-	p2pAddr3 := reserveFreeTCPAddr(t)
+	ports3 := reserveTCPPorts(t, 2)
+	httpAddr3 := ports3.Addr(0)
+	p2pAddr3 := ports3.Addr(1)
 	cmd3 := exec.Command(binPath,
 		"-network", "devnet",
 		"-dev-solo-validator",
@@ -242,6 +249,7 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 	var out3 syncBuffer
 	cmd3.Stdout = &out3
 	cmd3.Stderr = &out3
+	ports3.Release()
 	if err := cmd3.Start(); err != nil {
 		t.Fatalf("start restarted process 3: %v", err)
 	}

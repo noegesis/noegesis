@@ -612,6 +612,8 @@ All compatibility statements below were **empirically tested** between tag
   ([#7](https://github.com/noegesis/noegesis/pull/7), [`cf4b095`](https://github.com/noegesis/noegesis/commit/cf4b095)):
   Replaced `! grep -q` under `set -e` (where bash disables `errexit` on negated
   commands) with explicit `if grep -q ...; then exit 1; fi`.
+- **Hold reserved test TCP ports open simultaneously until child nodes start (`cmd/noegesis-node/fatal_exit_test.go`, `t5_fault_test.go`, `compare_nodes_test.go`, `datadir_lock_cli_test.go`)**:
+  Replaced the single-port close-immediately `reserveFreeTCPAddr` helper with `reserveTCPPorts(t, n)` (`tcpPortReservation`), which keeps all reserved `127.0.0.1:0` listeners kernel-bound until immediately before each child `noegesis-node` process starts (via `ReleaseRange`/`Release` with `t.Cleanup` fallback); prevents Linux ephemeral-port reuse from assigning the same port to two nodes or in-process proxy/feed/echo listeners in the same test (which caused `TestT5_MultiProcessFaultScenarios/5_NetworkLatency` to fail with `bind: address already in use`). Added unit guard `TestReserveTCPPorts_SimultaneousReservationBlocksCollision`.
 
 ### Security
 
