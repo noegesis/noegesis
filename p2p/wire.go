@@ -577,11 +577,30 @@ func checkBlockLimit(blk *ledger.Block, limit int) (int, error) {
 	return len(raw), nil
 }
 
+// ErrTrailingBlockBytes is returned by DecodeBlockStrict when extra unread
+// bytes remain in the record after decoding a single WireBlock.
+var ErrTrailingBlockBytes = errors.New("p2p: trailing bytes after encoded block")
+
 // DecodeBlock deserializes a block encoded by EncodeBlock.
 func DecodeBlock(raw []byte) (*ledger.Block, error) {
 	var wb WireBlock
 	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&wb); err != nil {
 		return nil, err
+	}
+	return fromWireBlock(&wb)
+}
+
+// DecodeBlockStrict deserializes a block encoded by EncodeBlock and rejects
+// any trailing unread bytes after the gob stream (used by persisted blocks.log
+// readers to detect corrupted frame lengths and appended garbage).
+func DecodeBlockStrict(raw []byte) (*ledger.Block, error) {
+	r := bytes.NewReader(raw)
+	var wb WireBlock
+	if err := gob.NewDecoder(r).Decode(&wb); err != nil {
+		return nil, err
+	}
+	if r.Len() != 0 {
+		return nil, fmt.Errorf("%w: %d extra byte(s)", ErrTrailingBlockBytes, r.Len())
 	}
 	return fromWireBlock(&wb)
 }
