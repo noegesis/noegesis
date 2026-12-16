@@ -65,7 +65,18 @@ var (
 	testPersistHooksMu       sync.Mutex
 	testAppendBlockWriteHook func(ds *DiskStore, height uint64, f *os.File, hdr, raw []byte) (bool, error)
 	testAfterTornBackupHook  func(backupPath string) error
+	testTornBackupStageHook  func(stage, tmpPath, backupPath string) error
 )
+
+func runTornBackupStageHook(stage, tmpPath, backupPath string) error {
+	testPersistHooksMu.Lock()
+	hook := testTornBackupStageHook
+	testPersistHooksMu.Unlock()
+	if hook != nil {
+		return hook(stage, tmpPath, backupPath)
+	}
+	return nil
+}
 
 const (
 	blocksLogFile     = "blocks.log"
@@ -261,43 +272,43 @@ func (ds *DiskStore) AppendBlock(blk *ledger.Block) error {
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
 
-	testPersistHooksMu.Lock()
-	writeHook := testAppendBlockWriteHook
-	testPersistHooksMu.Unlock()
-	if writeHook != nil {
-		handled, herr := writeHook(ds, blk.Header.Height, f, hdr[:], raw)
-		if handled {
-			_ = f.Close()
-			if herr != nil {
-				ds.appendFailed = herr
-				return herr
-			}
-			ds.lastHeight = blk.Header.Height
-			return nil
-		}
-	}
-
-	if _, err := f.Write(hdr[:]); err != nil {
-		_ = f.Close()
-		ds.appendFailed = err
-		return err
-	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		ds.appendFailed = err
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		ds.appendFailed = err
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := ds.writeBlockFrameLocked(f, blk.Header.Height, hdr[:], raw); err != nil {
 		ds.appendFailed = err
 		return err
 	}
 	ds.lastHeight = blk.Header.Height
 	return nil
+}
+
+// writeBlockFrameLocked writes a single length-prefixed block frame to f,
+// fsyncs it, and closes f. Both real write/fsync/close failures and test-hook
+// injected failures return through the single ds.appendFailed poisoning site
+// in AppendBlock.
+func (ds *DiskStore) writeBlockFrameLocked(f *os.File, height uint64, hdr, raw []byte) error {
+	testPersistHooksMu.Lock()
+	writeHook := testAppendBlockWriteHook
+	testPersistHooksMu.Unlock()
+	if writeHook != nil {
+		handled, herr := writeHook(ds, height, f, hdr, raw)
+		if handled {
+			_ = f.Close()
+			return herr
+		}
+	}
+
+	if _, err := f.Write(hdr); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // LoadBlocks reads all persisted non-genesis blocks sequentially from blocks.log.
@@ -353,11 +364,13 @@ func (ds *DiskStore) MarkLoadedHeight(tipHeight uint64) {
 	ds.heightInit = true
 }
 
-// CommitTornBlocksRecovery persists the torn trailing bytes to an 0600 backup
-// file created with O_EXCL (reusing an existing identical backup on crash-retry,
-// refusing startup if an existing backup differs), fsyncs the backup and data
-// directory, truncates blocks.log to torn.Offset, fsyncs blocks.log and the
-// data directory, and marks ds initialized at verifiedTipHeight.
+// CommitTornBlocksRecovery persists the torn trailing bytes atomically to an
+// 0600 backup file via a sibling .tmp file (write -> fsync -> close ->
+// os.Rename -> fsync dir; stale .tmp files from prior interrupted recoveries
+// are removed and rewritten; an existing final backup is reused only if
+// byte-identical and otherwise rejected), then truncates blocks.log to
+// torn.Offset, fsyncs blocks.log and the data directory, and marks ds
+// initialized at verifiedTipHeight.
 //
 // Callers MUST have already replayed all preceding complete blocks and verified
 // them with Chain.VerifyHeaders() BEFORE invoking CommitTornBlocksRecovery.
@@ -372,37 +385,65 @@ func (ds *DiskStore) CommitTornBlocksRecovery(torn *TornBlocksTail, verifiedTipH
 	hash8 := hex.EncodeToString(sum[:])[:8]
 	backupName := fmt.Sprintf("%s.torn-%d-%s", blocksLogFile, torn.Offset, hash8)
 	backupPath := filepath.Join(ds.Dir, backupName)
+	tmpPath := backupPath + ".tmp"
 
-	bf, err := os.OpenFile(backupPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			existing, rerr := os.ReadFile(backupPath)
-			if rerr != nil {
-				return nil, fmt.Errorf("node: read existing torn backup %s: %w", backupPath, rerr)
-			}
-			if !bytes.Equal(existing, torn.RawBytes) {
-				return nil, fmt.Errorf("%w: existing torn backup %s content mismatch (refusing overwrite)", ErrCorruptBlocksLog, backupPath)
-			}
-			if serr := ds.syncDir(ds.Dir); serr != nil {
-				return nil, serr
-			}
-		} else {
-			return nil, fmt.Errorf("node: create torn backup %s: %w", backupPath, err)
+	if existing, rerr := os.ReadFile(backupPath); rerr == nil {
+		if !bytes.Equal(existing, torn.RawBytes) {
+			return nil, fmt.Errorf("%w: existing torn backup %s content mismatch (refusing overwrite)", ErrCorruptBlocksLog, backupPath)
 		}
+		if rmErr := os.Remove(tmpPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("node: remove stale torn backup tmp %s: %w", tmpPath, rmErr)
+		}
+		if serr := ds.syncDir(ds.Dir); serr != nil {
+			return nil, serr
+		}
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return nil, fmt.Errorf("node: read existing torn backup %s: %w", backupPath, rerr)
 	} else {
-		if _, werr := bf.Write(torn.RawBytes); werr != nil {
+		// Remove any stale .tmp left over from a prior interrupted recovery.
+		if rmErr := os.Remove(tmpPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("node: remove stale torn backup tmp %s: %w", tmpPath, rmErr)
+		}
+		bf, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("node: create torn backup tmp %s: %w", tmpPath, err)
+		}
+		if herr := runTornBackupStageHook("after_tmp_create", tmpPath, backupPath); herr != nil {
 			_ = bf.Close()
-			_ = os.Remove(backupPath)
-			return nil, fmt.Errorf("node: write torn backup %s: %w", backupPath, werr)
+			return nil, herr
+		}
+		mid := len(torn.RawBytes) / 2
+		if mid > 0 {
+			if _, werr := bf.Write(torn.RawBytes[:mid]); werr != nil {
+				_ = bf.Close()
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("node: write torn backup tmp %s: %w", tmpPath, werr)
+			}
+			if herr := runTornBackupStageHook("after_tmp_partial", tmpPath, backupPath); herr != nil {
+				_ = bf.Close()
+				return nil, herr
+			}
+		}
+		if _, werr := bf.Write(torn.RawBytes[mid:]); werr != nil {
+			_ = bf.Close()
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("node: write torn backup tmp %s: %w", tmpPath, werr)
 		}
 		if serr := bf.Sync(); serr != nil {
 			_ = bf.Close()
-			_ = os.Remove(backupPath)
-			return nil, fmt.Errorf("node: fsync torn backup %s: %w", backupPath, serr)
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("node: fsync torn backup tmp %s: %w", tmpPath, serr)
 		}
 		if cerr := bf.Close(); cerr != nil {
-			_ = os.Remove(backupPath)
-			return nil, fmt.Errorf("node: close torn backup %s: %w", backupPath, cerr)
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("node: close torn backup tmp %s: %w", tmpPath, cerr)
+		}
+		if herr := runTornBackupStageHook("after_tmp_sync", tmpPath, backupPath); herr != nil {
+			return nil, herr
+		}
+		if rerr := os.Rename(tmpPath, backupPath); rerr != nil {
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("node: rename torn backup %s -> %s: %w", tmpPath, backupPath, rerr)
 		}
 		if serr := ds.syncDir(ds.Dir); serr != nil {
 			return nil, serr
@@ -436,6 +477,9 @@ func (ds *DiskStore) CommitTornBlocksRecovery(torn *TornBlocksTail, verifiedTipH
 	}
 	if err := ds.syncDir(ds.Dir); err != nil {
 		return nil, err
+	}
+	if herr := runTornBackupStageHook("after_truncate", tmpPath, backupPath); herr != nil {
+		return nil, herr
 	}
 
 	ds.lastHeight = verifiedTipHeight

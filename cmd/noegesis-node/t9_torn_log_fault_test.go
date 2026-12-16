@@ -83,6 +83,183 @@ func TestT9_InitValidatorStateRefusesTornBlocksLogUnchanged(t *testing.T) {
 	}
 }
 
+// TestT9_RealProcess_KillDuringTornRecoveryAlwaysRecovers runs in the standard
+// test suite (not gated by NOEGESIS_RUN_FAULT_TESTS) and repeatedly kills a
+// real `noegesis-node` OS process the instant a torn backup file appears in
+// <data-dir>, verifying that atomic .tmp -> fsync -> rename prevents permanent
+// content-mismatch lockouts across 25 consecutive kill-during-recovery cycles.
+func TestT9_RealProcess_KillDuringTornRecoveryAlwaysRecovers(t *testing.T) {
+	binPath := t5BuildNodeBinary(t)
+
+	// Build a real 2-block devnet blocks.log fixture (~20 KiB per record) and
+	// truncate record #2 mid-body so every iteration starts from an authentic torn log.
+	fixtureDir := t.TempDir()
+	fn, err := node.NewDevnetNodeWithConfig(node.Config{
+		Network:                node.NetworkDevnet,
+		DataDir:                fixtureDir,
+		BFTCommitteeSeeds:      []string{defaultDevSoloValidatorSeed},
+		ValidatorSeed:          defaultDevSoloValidatorSeed,
+		InitValidatorSignState: true,
+	})
+	if err != nil {
+		t.Fatalf("init fixture node: %v", err)
+	}
+	if _, err := fn.ProduceBlocks(2); err != nil {
+		fn.Close()
+		t.Fatalf("ProduceBlocks(2): %v", err)
+	}
+	if err := fn.Close(); err != nil {
+		t.Fatalf("close fixture node: %v", err)
+	}
+
+	fixtureLogPath := filepath.Join(fixtureDir, "blocks.log")
+	offset, tornLen := truncateLastRecordMidBody(t, fixtureLogPath)
+	tornLogBytes, err := os.ReadFile(fixtureLogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedTail := append([]byte(nil), tornLogBytes[offset:]...)
+	if len(expectedTail) != tornLen {
+		t.Fatalf("unexpected torn tail length: got %d want %d", len(expectedTail), tornLen)
+	}
+
+	const iterations = 25
+	tmpObserved := 0
+	finalObserved := 0
+
+	for iter := 0; iter < iterations; iter++ {
+		iterDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(iterDir, "blocks.log"), tornLogBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Launch real noegesis-node and kill immediately upon observing ANY
+		// blocks.log.torn-* entry (either .tmp or final backup).
+		var killOut bytes.Buffer
+		cmd1 := exec.Command(binPath,
+			"run",
+			"-network", "devnet",
+			"-bft-committee-seeds", defaultDevSoloValidatorSeed,
+			"-addr", "127.0.0.1:0",
+			"-data-dir", iterDir,
+		)
+		cmd1.Stdout = &killOut
+		cmd1.Stderr = &killOut
+		if err := cmd1.Start(); err != nil {
+			t.Fatalf("iter %d: start kill-target node: %v", iter, err)
+		}
+
+		exitCh := make(chan error, 1)
+		go func() {
+			exitCh <- cmd1.Wait()
+		}()
+
+		watchDeadline := time.Now().Add(5 * time.Second)
+		killed := false
+		for !killed && time.Now().Before(watchDeadline) {
+			entries, _ := os.ReadDir(iterDir)
+			for _, e := range entries {
+				name := e.Name()
+				if strings.HasPrefix(name, "blocks.log.torn-") {
+					_ = cmd1.Process.Kill()
+					killed = true
+					if strings.HasSuffix(name, ".tmp") {
+						tmpObserved++
+					} else {
+						finalObserved++
+					}
+					break
+				}
+			}
+			if !killed {
+				select {
+				case werr := <-exitCh:
+					t.Fatalf("iter %d: node exited unexpectedly before recovery file appeared: err=%v\noutput:\n%s",
+						iter, werr, killOut.String())
+				default:
+				}
+				time.Sleep(100 * time.Microsecond)
+			}
+		}
+		if !killed {
+			_ = cmd1.Process.Kill()
+		}
+		<-exitCh
+
+		// Restart cleanly with real noegesis-node on the exact same directory:
+		// MUST NEVER fail with "existing torn backup ... content mismatch".
+		portRes := reserveTCPPorts(t, 1)
+		httpAddr := portRes.Addr(0)
+		portRes.ReleaseRange(0, 1)
+
+		var bootOut bytes.Buffer
+		cmd2 := exec.Command(binPath,
+			"run",
+			"-network", "devnet",
+			"-bft-committee-seeds", defaultDevSoloValidatorSeed,
+			"-addr", httpAddr,
+			"-data-dir", iterDir,
+		)
+		cmd2.Stdout = &bootOut
+		cmd2.Stderr = &bootOut
+		if err := cmd2.Start(); err != nil {
+			t.Fatalf("iter %d: start recovery node: %v", iter, err)
+		}
+		exit2Ch := make(chan error, 1)
+		go func() {
+			exit2Ch <- cmd2.Wait()
+		}()
+
+		httpClient := &http.Client{Timeout: 500 * time.Millisecond}
+		ready := false
+		bootDeadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(bootDeadline) {
+			select {
+			case werr := <-exit2Ch:
+				t.Fatalf("iter %d: node failed to start after mid-recovery kill: err=%v\noutput:\n%s",
+					iter, werr, bootOut.String())
+			default:
+			}
+			resp, rerr := httpClient.Get("http://" + httpAddr + "/api/status")
+			if rerr == nil {
+				var st node.StatusResponse
+				derr := json.NewDecoder(resp.Body).Decode(&st)
+				_ = resp.Body.Close()
+				if derr == nil && st.Height == 1 {
+					ready = true
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		_ = cmd2.Process.Kill()
+		<-exit2Ch
+		if !ready {
+			t.Fatalf("iter %d: restarted node never became ready at height 1\noutput:\n%s", iter, bootOut.String())
+		}
+
+		// Verify exact final backup exists and zero .tmp files remain.
+		tmps, _ := filepath.Glob(filepath.Join(iterDir, "blocks.log.torn-*.tmp"))
+		if len(tmps) != 0 {
+			t.Fatalf("iter %d: leftover .tmp files after clean recovery: %v", iter, tmps)
+		}
+		backups, _ := filepath.Glob(filepath.Join(iterDir, "blocks.log.torn-*"))
+		if len(backups) != 1 {
+			t.Fatalf("iter %d: expected exactly 1 final torn backup, got %v", iter, backups)
+		}
+		gotBackup, err := os.ReadFile(backups[0])
+		if err != nil {
+			t.Fatalf("iter %d: read backup %s: %v", iter, backups[0], err)
+		}
+		if !bytes.Equal(gotBackup, expectedTail) {
+			t.Fatalf("iter %d: final backup bytes mismatch (got %d, want %d)", iter, len(gotBackup), len(expectedTail))
+		}
+	}
+
+	t.Logf("Real-process kill-during-recovery %d/%d PASS (observed .tmp=%d, final=%d)",
+		iterations, iterations, tmpObserved, finalObserved)
+}
+
 // truncateLastRecordMidBody truncates the final length-prefixed record of
 // blocks.log halfway through its payload and returns the truncated byte length.
 func truncateLastRecordMidBody(t *testing.T, logPath string) (offset int64, tornLen int) {

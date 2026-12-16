@@ -676,3 +676,391 @@ func TestT9_TornBlocksLog_InitDisallowAndAppendBlockLazyAndPoisoned(t *testing.T
 	})
 	_ = raw2
 }
+
+// TestT9_TornBlocksLog_AtomicBackupInterruptAtEveryStage verifies that crashing
+// or losing power at every intermediate step of atomic backup creation
+// (.tmp created 0 bytes, .tmp half-written, .tmp fully written before rename,
+// renamed before truncate, and after truncate) never leaves the node permanently
+// unbootable: the next startup always recovers cleanly with exact backup bytes
+// and zero .tmp residue.
+func TestT9_TornBlocksLog_AtomicBackupInterruptAtEveryStage(t *testing.T) {
+	dir, blocks, committee, _, _ := buildPersistedBFTBlocksDir(t, "t9-atomic-stages", 2)
+	raw1, err := p2p.EncodeBlock(blocks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec1Len := 4 + len(raw1)
+	fullLog, err := os.ReadFile(filepath.Join(dir, blocksLogFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tornLog := append([]byte(nil), fullLog[:rec1Len+128]...)
+	expectedTail := append([]byte(nil), tornLog[rec1Len:]...)
+	tailSum := sha256.Sum256(expectedTail)
+	expectedBackupName := fmt.Sprintf("blocks.log.torn-%d-%s", rec1Len, hex.EncodeToString(tailSum[:])[:8])
+
+	stages := []struct {
+		name             string
+		hookStage        string
+		useAfterBackup   bool
+		expectTmpOnCrash bool
+		expectFinOnCrash bool
+		expectTruncated  bool
+	}{
+		{name: "TmpCreated0Bytes", hookStage: "after_tmp_create", expectTmpOnCrash: true, expectFinOnCrash: false, expectTruncated: false},
+		{name: "TmpHalfWritten", hookStage: "after_tmp_partial", expectTmpOnCrash: true, expectFinOnCrash: false, expectTruncated: false},
+		{name: "TmpFullUnrenamed", hookStage: "after_tmp_sync", expectTmpOnCrash: true, expectFinOnCrash: false, expectTruncated: false},
+		{name: "RenamedBeforeTruncate", useAfterBackup: true, expectTmpOnCrash: false, expectFinOnCrash: true, expectTruncated: false},
+		{name: "AfterTruncate", hookStage: "after_truncate", expectTmpOnCrash: false, expectFinOnCrash: true, expectTruncated: true},
+	}
+
+	for _, sc := range stages {
+		t.Run(sc.name, func(t *testing.T) {
+			caseDir := t.TempDir()
+			logPath := filepath.Join(caseDir, blocksLogFile)
+			if err := os.WriteFile(logPath, tornLog, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			crashErr := errors.New("simulated crash at " + sc.name)
+			testPersistHooksMu.Lock()
+			testTornBackupStageHook = nil
+			testAfterTornBackupHook = nil
+			if sc.useAfterBackup {
+				testAfterTornBackupHook = func(backupPath string) error {
+					return crashErr
+				}
+			} else {
+				targetStage := sc.hookStage
+				testTornBackupStageHook = func(stage, tmpPath, backupPath string) error {
+					if stage == targetStage {
+						return crashErr
+					}
+					return nil
+				}
+			}
+			testPersistHooksMu.Unlock()
+			t.Cleanup(func() {
+				testPersistHooksMu.Lock()
+				testTornBackupStageHook = nil
+				testAfterTornBackupHook = nil
+				testPersistHooksMu.Unlock()
+			})
+
+			n1, err := NewDevnetNodeWithConfig(Config{
+				Network:          NetworkDevnet,
+				DataDir:          caseDir,
+				GenesisCommittee: committee,
+			})
+			if !errors.Is(err, crashErr) {
+				if n1 != nil {
+					n1.Close()
+				}
+				t.Fatalf("stage %s: expected injected crash error, got %v", sc.name, err)
+			}
+
+			// Verify intermediate on-disk state matches the exact crash point.
+			backupPath := filepath.Join(caseDir, expectedBackupName)
+			tmpPath := backupPath + ".tmp"
+
+			_, tmpStatErr := os.Stat(tmpPath)
+			if sc.expectTmpOnCrash && tmpStatErr != nil {
+				t.Fatalf("stage %s: expected .tmp file %s on crash, got stat err=%v", sc.name, tmpPath, tmpStatErr)
+			}
+			if !sc.expectTmpOnCrash && !errors.Is(tmpStatErr, os.ErrNotExist) {
+				t.Fatalf("stage %s: expected no .tmp file on crash, got err=%v", sc.name, tmpStatErr)
+			}
+			_, finStatErr := os.Stat(backupPath)
+			if sc.expectFinOnCrash && finStatErr != nil {
+				t.Fatalf("stage %s: expected final backup %s on crash, got stat err=%v", sc.name, backupPath, finStatErr)
+			}
+			if !sc.expectFinOnCrash && !errors.Is(finStatErr, os.ErrNotExist) {
+				t.Fatalf("stage %s: final backup must not exist before atomic rename, got stat err=%v", sc.name, finStatErr)
+			}
+
+			curLog, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sc.expectTruncated {
+				if len(curLog) != rec1Len {
+					t.Fatalf("stage %s: expected blocks.log truncated to %d, got %d", sc.name, rec1Len, len(curLog))
+				}
+			} else if !bytes.Equal(curLog, tornLog) {
+				t.Fatalf("stage %s: blocks.log mutated before truncate (len=%d, want %d)", sc.name, len(curLog), len(tornLog))
+			}
+
+			// Clear hooks and restart: recovery MUST succeed cleanly at every stage.
+			testPersistHooksMu.Lock()
+			testTornBackupStageHook = nil
+			testAfterTornBackupHook = nil
+			testPersistHooksMu.Unlock()
+
+			n2, err := NewDevnetNodeWithConfig(Config{
+				Network:          NetworkDevnet,
+				DataDir:          caseDir,
+				GenesisCommittee: committee,
+			})
+			if err != nil {
+				t.Fatalf("stage %s: restart after crash failed: %v", sc.name, err)
+			}
+			defer n2.Close()
+
+			if n2.Chain.Height() != 1 {
+				t.Fatalf("stage %s: recovered height=%d, want 1", sc.name, n2.Chain.Height())
+			}
+			gotBackup, err := os.ReadFile(backupPath)
+			if err != nil {
+				t.Fatalf("stage %s: read final backup: %v", sc.name, err)
+			}
+			if !bytes.Equal(gotBackup, expectedTail) {
+				t.Fatalf("stage %s: final backup bytes mismatch (got %d, want %d)", sc.name, len(gotBackup), len(expectedTail))
+			}
+			if runtime.GOOS != "windows" {
+				if fi, err := os.Stat(backupPath); err != nil || fi.Mode().Perm() != 0o600 {
+					t.Fatalf("stage %s: backup perms=%o err=%v, want 0600", sc.name, fi.Mode().Perm(), err)
+				}
+			}
+			tmps, _ := filepath.Glob(filepath.Join(caseDir, "*.tmp"))
+			if len(tmps) != 0 {
+				t.Fatalf("stage %s: unexpected leftover .tmp files after recovery: %v", sc.name, tmps)
+			}
+			finalLog, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(finalLog, fullLog[:rec1Len]) {
+				t.Fatalf("stage %s: final blocks.log mismatch (got %d, want %d)", sc.name, len(finalLog), rec1Len)
+			}
+		})
+	}
+
+	// Stale .tmp with arbitrary garbage content must be cleaned and rewritten, never rejecting startup.
+	t.Run("StaleCorruptTmpFileIsReplacedAndCleaned", func(t *testing.T) {
+		caseDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(caseDir, blocksLogFile), tornLog, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tmpPath := filepath.Join(caseDir, expectedBackupName+".tmp")
+		if err := os.WriteFile(tmpPath, []byte("corrupt-leftover-tmp-garbage"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n, err := NewDevnetNodeWithConfig(Config{
+			Network:          NetworkDevnet,
+			DataDir:          caseDir,
+			GenesisCommittee: committee,
+		})
+		if err != nil {
+			t.Fatalf("expected recovery to replace stale .tmp, got err=%v", err)
+		}
+		defer n.Close()
+		if _, err := os.Stat(tmpPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale .tmp file still exists after recovery: err=%v", err)
+		}
+		gotBackup, err := os.ReadFile(filepath.Join(caseDir, expectedBackupName))
+		if err != nil || !bytes.Equal(gotBackup, expectedTail) {
+			t.Fatalf("final backup mismatch after replacing stale .tmp: err=%v len=%d", err, len(gotBackup))
+		}
+	})
+}
+
+// TestT9_TornBlocksLog_CaseBNonEOFDecodeErrorRejectedUnchanged guards the rule
+// that in Case (b) (declared length > remaining bytes), if p2p.DecodeBlock
+// returns a non-EOF corruption error, startup MUST fail closed with
+// ErrCorruptBlocksLog and leave every file in the directory unchanged.
+func TestT9_TornBlocksLog_CaseBNonEOFDecodeErrorRejectedUnchanged(t *testing.T) {
+	dir, blocks, committee, _, _ := buildPersistedBFTBlocksDir(t, "t9-caseb-noneof", 1)
+	raw1, err := p2p.EncodeBlock(blocks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec1Len := 4 + len(raw1)
+	fullLog, err := os.ReadFile(filepath.Join(dir, blocksLogFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Construct corrupt gob bytes that deterministically trigger a non-EOF error
+	// from gob.Decoder (invalid negative message length / type definition error).
+	corruptBody := []byte{0x04, 0xff, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00}
+	if _, decErr := p2p.DecodeBlock(corruptBody); decErr == nil || errors.Is(decErr, io.EOF) || errors.Is(decErr, io.ErrUnexpectedEOF) {
+		t.Fatalf("test fixture bug: expected non-EOF DecodeBlock error, got %v", decErr)
+	}
+
+	caseDir := t.TempDir()
+	var buf bytes.Buffer
+	buf.Write(fullLog[:rec1Len])
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(corruptBody)+500)) // declares length > remaining bytes
+	buf.Write(hdr[:])
+	buf.Write(corruptBody)
+	if err := os.WriteFile(filepath.Join(caseDir, blocksLogFile), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	before := snapshotDirFiles(t, caseDir)
+	n, err := NewDevnetNodeWithConfig(Config{
+		Network:          NetworkDevnet,
+		DataDir:          caseDir,
+		GenesisCommittee: committee,
+	})
+	if !errors.Is(err, ErrCorruptBlocksLog) {
+		if n != nil {
+			n.Close()
+		}
+		t.Fatalf("expected ErrCorruptBlocksLog for Case (b) non-EOF decode error, got err=%v", err)
+	}
+	assertDirFilesUnchanged(t, caseDir, before, "case-b-non-eof-decode")
+}
+
+// TestT9_TornBlocksLog_BackupDirFsyncStrictlyBeforeTruncate verifies via
+// DiskStore.dirSyncer that the directory fsync persisting the atomically renamed
+// backup occurs strictly BEFORE blocks.log is truncated, and that a failure of
+// that directory fsync aborts recovery leaving blocks.log unchanged.
+func TestT9_TornBlocksLog_BackupDirFsyncStrictlyBeforeTruncate(t *testing.T) {
+	dir, blocks, _, _, _ := buildPersistedBFTBlocksDir(t, "t9-dirsync-order", 2)
+	raw1, err := p2p.EncodeBlock(blocks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec1Len := 4 + len(raw1)
+	fullLog, err := os.ReadFile(filepath.Join(dir, blocksLogFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tornLog := append([]byte(nil), fullLog[:rec1Len+128]...)
+	expectedTail := append([]byte(nil), tornLog[rec1Len:]...)
+	tailSum := sha256.Sum256(expectedTail)
+	expectedBackupName := fmt.Sprintf("blocks.log.torn-%d-%s", rec1Len, hex.EncodeToString(tailSum[:])[:8])
+
+	t.Run("BackupDirFsyncOccursBeforeTruncate", func(t *testing.T) {
+		caseDir := t.TempDir()
+		logPath := filepath.Join(caseDir, blocksLogFile)
+		if err := os.WriteFile(logPath, tornLog, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		backupPath := filepath.Join(caseDir, expectedBackupName)
+		tmpPath := backupPath + ".tmp"
+
+		type syncEvent struct {
+			logSize    int64
+			backupOK   bool
+			tmpMissing bool
+		}
+		var events []syncEvent
+		ds := &DiskStore{
+			Dir: caseDir,
+			dirSyncer: func(syncPath string) error {
+				fi, serr := os.Stat(logPath)
+				if serr != nil {
+					return serr
+				}
+				gotB, berr := os.ReadFile(backupPath)
+				_, tmpErr := os.Stat(tmpPath)
+				events = append(events, syncEvent{
+					logSize:    fi.Size(),
+					backupOK:   berr == nil && bytes.Equal(gotB, expectedTail),
+					tmpMissing: errors.Is(tmpErr, os.ErrNotExist),
+				})
+				return nil
+			},
+		}
+
+		persisted, torn, err := ds.ScanBlocksReadOnly()
+		if err != nil || torn == nil || len(persisted) != 1 {
+			t.Fatalf("ScanBlocksReadOnly: len=%d torn=%v err=%v", len(persisted), torn, err)
+		}
+		if _, err := ds.CommitTornBlocksRecovery(torn, 1); err != nil {
+			t.Fatalf("CommitTornBlocksRecovery: %v", err)
+		}
+		if len(events) != 2 {
+			t.Fatalf("expected exactly 2 dirSyncer calls (after backup rename, then after truncate), got %d: %+v", len(events), events)
+		}
+		if !events[0].backupOK || !events[0].tmpMissing || events[0].logSize != int64(len(tornLog)) {
+			t.Fatalf("1st dirSyncer MUST see complete renamed backup, no .tmp, and pre-truncate blocks.log (%d B); got %+v", len(tornLog), events[0])
+		}
+		if events[1].logSize != int64(rec1Len) {
+			t.Fatalf("2nd dirSyncer MUST see truncated blocks.log (%d B); got %+v", rec1Len, events[1])
+		}
+	})
+
+	t.Run("BackupDirFsyncFailureAbortsWithoutTruncating", func(t *testing.T) {
+		caseDir := t.TempDir()
+		logPath := filepath.Join(caseDir, blocksLogFile)
+		if err := os.WriteFile(logPath, tornLog, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		syncErr := errors.New("simulated backup dir fsync failure")
+		ds := &DiskStore{
+			Dir: caseDir,
+			dirSyncer: func(syncPath string) error {
+				return syncErr
+			},
+		}
+		_, torn, err := ds.ScanBlocksReadOnly()
+		if err != nil || torn == nil {
+			t.Fatalf("ScanBlocksReadOnly: torn=%v err=%v", torn, err)
+		}
+		if _, err := ds.CommitTornBlocksRecovery(torn, 1); !errors.Is(err, syncErr) {
+			t.Fatalf("expected backup dir fsync error, got %v", err)
+		}
+		afterLog, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(afterLog, tornLog) {
+			t.Fatalf("blocks.log was modified despite backup dir fsync failure (got %d B, want %d B)", len(afterLog), len(tornLog))
+		}
+	})
+}
+
+// TestT9_TornBlocksLog_RunbookLogStringsMatchCode verifies that the exact fixed
+// recovery and WAL-ahead warning strings documented in docs/OPERATOR-RUNBOOK.md
+// match the format templates emitted by node/node.go verbatim, and that the
+// warning uses the accurate >= 1/3 voting-power threshold (never "majority").
+func TestT9_TornBlocksLog_RunbookLogStringsMatchCode(t *testing.T) {
+	runbookRaw, err := os.ReadFile(filepath.Join("..", "docs", "OPERATOR-RUNBOOK.md"))
+	if err != nil {
+		t.Fatalf("read docs/OPERATOR-RUNBOOK.md: %v", err)
+	}
+	runbook := string(runbookRaw)
+
+	// Derive the exact expected runbook placeholder lines directly from the code's
+	// format constants so any drift between code and docs fails immediately.
+	expectedRecoveryLine := strings.TrimSuffix(
+		strings.NewReplacer(
+			"height=%d", "height=<H>",
+			"offset=%d", "offset=<OFF>",
+			"bytes=%d", "bytes=<N>",
+			"backup=%s", "backup=<PATH>",
+		).Replace(tornRecoveryLogFmt),
+		"\n",
+	)
+	expectedWarningLine := strings.TrimSuffix(
+		strings.NewReplacer(
+			"last_height=%d", "last_height=<W>",
+			"torn height=%d", "torn height=<H>",
+			"past height %d", "past height <W>",
+		).Replace(tornSignStateAheadWarnFmt),
+		"\n",
+	)
+
+	if !strings.Contains(runbook, expectedRecoveryLine) {
+		t.Fatalf("docs/OPERATOR-RUNBOOK.md missing verbatim recovery log string:\nwant: %s", expectedRecoveryLine)
+	}
+	if !strings.Contains(runbook, expectedWarningLine) {
+		t.Fatalf("docs/OPERATOR-RUNBOOK.md missing verbatim WAL-ahead warning string:\nwant: %s", expectedWarningLine)
+	}
+	if strings.Contains(tornSignStateAheadWarnFmt, "majority of validators") {
+		t.Fatalf("tornSignStateAheadWarnFmt must state >= 1/3 voting power, not majority: %s", tornSignStateAheadWarnFmt)
+	}
+	if !strings.Contains(tornSignStateAheadWarnFmt, "one-third or more of voting power") {
+		t.Fatalf("tornSignStateAheadWarnFmt missing 'one-third or more of voting power': %s", tornSignStateAheadWarnFmt)
+	}
+	if strings.Contains(runbook, "majority of validators") {
+		t.Fatal("docs/OPERATOR-RUNBOOK.md still mentions 'majority of validators' instead of one-third or more of voting power")
+	}
+	if !strings.Contains(runbook, ".tmp") {
+		t.Fatal("docs/OPERATOR-RUNBOOK.md must document <backup>.tmp cleanup behavior")
+	}
+}

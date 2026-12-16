@@ -113,6 +113,12 @@ type TxStatusRecord struct {
 	Epoch       uint64 `json:"epoch,omitempty"`
 }
 
+const (
+	// Canonical torn-tail recovery stderr templates (verified verbatim against docs/OPERATOR-RUNBOOK.md by unit tests).
+	tornRecoveryLogFmt        = "[NOEGESIS RECOVERY] blocks.log incomplete trailing record recovered: height=%d offset=%d bytes=%d backup=%s\n"
+	tornSignStateAheadWarnFmt = "[NOEGESIS WARNING] priv_validator_state.json last_height=%d > recovered blocks.log torn height=%d: this validator will NOT sign until it catches up past height %d (signing protection is never automatically skipped). If validators holding one-third or more of voting power show this warning, disk lost already-committed data and operators must restore blocks.log from another node.\n"
+)
+
 // DevnetNode runs a local Noegesis full node.
 type DevnetNode struct {
 	mu            sync.RWMutex
@@ -608,7 +614,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 				return nil, err
 			}
 			node.TornLogRecovery = rep
-			fmt.Fprintf(errOut, "[NOEGESIS RECOVERY] blocks.log incomplete trailing record recovered: height=%d offset=%d bytes=%d backup=%s\n",
+			fmt.Fprintf(errOut, tornRecoveryLogFmt,
 				rep.Height, rep.Offset, rep.TornBytes, rep.BackupPath)
 			// Read-only check of priv_validator_state.json (NEVER modify, rebuild, or relax it):
 			// warn clearly if last_height > torn record height.
@@ -616,7 +622,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 			if st, serr := p2p.OpenSignStateStore(walPath, node.Chain.GenesisHash()); serr == nil {
 				walLastH := st.State().LastHeight
 				if walLastH > rep.Height {
-					fmt.Fprintf(errOut, "[NOEGESIS WARNING] priv_validator_state.json last_height=%d > recovered blocks.log torn height=%d: this validator will NOT sign until it catches up past height %d (signing protection is never automatically skipped). If a majority of validators show this warning, disk lost already-committed data and operators must restore blocks.log from another node.\n",
+					fmt.Fprintf(errOut, tornSignStateAheadWarnFmt,
 						walLastH, rep.Height, walLastH)
 				}
 			}
