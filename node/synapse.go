@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -378,6 +379,8 @@ func (n *DevnetNode) handleSynapseStream(w http.ResponseWriter, r *http.Request)
 		select {
 		case <-r.Context().Done():
 			return
+		case <-n.shutdownCh:
+			return
 		case <-ticker.C:
 			cur := n.BuildSynapsePulse()
 			sig := fmt.Sprintf("%d:%s:%d", cur.Status.Height, cur.Status.TipHash, cur.ActiveNeurons)
@@ -417,7 +420,9 @@ func (n *DevnetNode) StartSynapseRelay(relayURL, bearerToken string, interval ti
 		return
 	}
 	stopCh := make(chan struct{})
+	relayCtx, relayCancel := context.WithCancel(context.Background())
 	n.synapseStop = stopCh
+	n.synapseCancel = relayCancel
 	n.bftWG.Add(1)
 	n.bftMu.Unlock()
 
@@ -428,7 +433,7 @@ func (n *DevnetNode) StartSynapseRelay(relayURL, bearerToken string, interval ti
 		if err != nil {
 			return
 		}
-		req, err := http.NewRequest(http.MethodPost, relayURL, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(relayCtx, http.MethodPost, relayURL, bytes.NewReader(body))
 		if err != nil {
 			return
 		}
@@ -444,6 +449,7 @@ func (n *DevnetNode) StartSynapseRelay(relayURL, bearerToken string, interval ti
 
 	go func() {
 		defer n.bftWG.Done()
+		defer relayCancel()
 		push()
 		lastH := n.ChainHeight()
 		lastPush := time.Now()

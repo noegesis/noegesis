@@ -8,10 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -734,7 +737,23 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 }
 
+const defaultGracefulShutdownTimeout = 8 * time.Second
+
+// nodeServerRunOptions carries optional in-process test overrides for
+// runNodeServerWithOptions. Production runNodeServer always passes nil;
+// zero CLI flags or environment variables expose any field here.
+type nodeServerRunOptions struct {
+	sigCh           <-chan os.Signal
+	shutdownTimeout time.Duration
+	onReady         func(dn *node.DevnetNode, httpAddr string)
+	closeHook       func(dn *node.DevnetNode) error
+}
+
 func runNodeServer(args []string, stdout, stderr io.Writer) int {
+	return runNodeServerWithOptions(args, stdout, stderr, nil)
+}
+
+func runNodeServerWithOptions(args []string, stdout, stderr io.Writer, opts *nodeServerRunOptions) int {
 	fs, nf := newNodeFlagSet(stderr)
 	fs.Usage = func() {
 		printNodeUsage(stderr)
@@ -843,7 +862,41 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "noegesis-node init error: %v\n", err)
 		return 1
 	}
-	defer dn.Close()
+
+	closeFn := func() error {
+		if opts != nil && opts.closeHook != nil {
+			return opts.closeHook(dn)
+		}
+		return dn.Close()
+	}
+
+	// Register OS signal handling strictly AFTER NewDevnetNodeWithConfig returns
+	// so signals received during startup blocks.log replay use default OS
+	// termination (protected by automatic torn-tail recovery on next boot).
+	var sigCh <-chan os.Signal
+	if opts != nil && opts.sigCh != nil {
+		sigCh = opts.sigCh
+	} else {
+		osSigCh := make(chan os.Signal, 2)
+		signal.Notify(osSigCh, shutdownSignals...)
+		defer signal.Stop(osSigCh)
+		sigCh = osSigCh
+	}
+
+	shutdownTimeout := defaultGracefulShutdownTimeout
+	if opts != nil && opts.shutdownTimeout > 0 {
+		shutdownTimeout = opts.shutdownTimeout
+	}
+
+	ln, err := net.Listen("tcp", *nf.addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "server error: %v\n", err)
+		if cerr := closeFn(); cerr != nil {
+			fmt.Fprintf(stderr, "close error: %v\n", cerr)
+		}
+		return 1
+	}
+	boundAddr := ln.Addr().String()
 
 	if dn.Network.Mode == node.NetworkDevnet && dn.IdentityPath == "" {
 		fmt.Fprintln(stderr, "=========================================================================")
@@ -853,7 +906,7 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "=========================================================================")
 	}
 
-	fmt.Fprintf(stdout, "Noegesis node HTTP API & dashboard listening on http://%s\n", *nf.addr)
+	fmt.Fprintf(stdout, "Noegesis node HTTP API & dashboard listening on http://%s\n", boundAddr)
 	fmt.Fprintf(stdout, "Network   : %s (%s) | zero_premine=%v | genesis=%s | proto=v%d (%s, commit=%s)\n",
 		dn.Network.Mode, dn.Network.NetworkID, dn.Network.ZeroPremine,
 		dn.Chain.GenesisHash().Hex()[:16], p2p.CurrentProtocolVersion, p2p.CurrentClientVersion, p2p.ShortCommit())
@@ -916,9 +969,17 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Startup isolated-node watchdog on testnet/mainnet: warn clearly if 0 peers connect within 10s.
+	watchdogStop := make(chan struct{})
+	defer close(watchdogStop)
 	if dn.Network.Mode != node.NetworkDevnet {
 		go func() {
-			time.Sleep(10 * time.Second)
+			timer := time.NewTimer(10 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-watchdogStop:
+				return
+			case <-timer.C:
+			}
 			if dn.PeerCount() == 0 {
 				fmt.Fprintf(stderr, "\n[WARNING] 0 peers connected after 10s on %s — you are running an ISOLATED local chain.\n", dn.Network.Mode)
 				fmt.Fprintf(stderr, "          Height will remain at #%d by design (a non-validator node only syncs blocks from peers and never self-produces blocks).\n", dn.ChainHeight())
@@ -929,25 +990,172 @@ func runNodeServer(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 
-	srv := newNodeHTTPServer(*nf.addr, dn.Handler())
-	fatalCh := dn.FatalCh()
+	httpCtx, httpCancel := context.WithCancel(context.Background())
+	defer httpCancel()
+
+	srv := newNodeHTTPServer(boundAddr, dn.Handler())
+	srv.BaseContext = func(net.Listener) context.Context { return httpCtx }
+
+	serveErrCh := make(chan error, 1)
 	go func() {
-		<-fatalCh
-		_ = srv.Close()
+		serveErrCh <- srv.Serve(ln)
 	}()
-	if err := srv.ListenAndServe(); err != nil {
+
+	if opts != nil && opts.onReady != nil {
+		opts.onReady(dn, boundAddr)
+	}
+
+	fatalCh := dn.FatalCh()
+	select {
+	case sig := <-sigCh:
+		return gracefulShutdown(dn, srv, httpCancel, serveErrCh, sigCh, sig, shutdownTimeout, closeFn, stderr)
+	case <-fatalCh:
+		httpCancel()
+		_ = srv.Close()
+		<-serveErrCh
+		if cerr := closeWithTimeout(closeFn, dn, shutdownTimeout, stderr); cerr != nil {
+			fmt.Fprintf(stderr, "close error after fatal stop: %v\n", cerr)
+		}
+		if ferr := dn.FatalError(); ferr != nil {
+			fmt.Fprintf(stderr, "fatal consensus stop: %v\n", ferr)
+		} else {
+			fmt.Fprintln(stderr, "fatal consensus stop")
+		}
+		return 1
+	case serveErr := <-serveErrCh:
+		httpCancel()
+		closeErr := closeFn()
 		if ferr := dn.FatalError(); ferr != nil {
 			fmt.Fprintf(stderr, "fatal consensus stop: %v\n", ferr)
 			return 1
 		}
-		fmt.Fprintf(stderr, "server error: %v\n", err)
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "server error: %v\n", serveErr)
+			if closeErr != nil {
+				fmt.Fprintf(stderr, "close error: %v\n", closeErr)
+			}
+			return 1
+		}
+		if closeErr != nil {
+			fmt.Fprintf(stderr, "close error: %v\n", closeErr)
+			return 1
+		}
+		return 0
+	}
+}
+
+func describeShutdownStep(step *atomic.Value, dn *node.DevnetNode) string {
+	s, _ := step.Load().(string)
+	if dn != nil {
+		if ds := dn.CloseStep(); ds != "" && ds != "done" {
+			if s != "" {
+				return fmt.Sprintf("%s (%s)", s, ds)
+			}
+			return ds
+		}
+	}
+	if s == "" {
+		return "unknown step"
+	}
+	return s
+}
+
+func closeWithTimeout(closeFn func() error, dn *node.DevnetNode, timeout time.Duration, stderr io.Writer) error {
+	done := make(chan error, 1)
+	go func() {
+		done <- closeFn()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		stalled := dn.CloseStep()
+		if stalled == "" {
+			stalled = "closing node"
+		}
+		fmt.Fprintf(stderr, "[NOEGESIS SHUTDOWN] close timed out after %s while %s\n", timeout, stalled)
+		return fmt.Errorf("close timed out after %s while %s", timeout, stalled)
+	}
+}
+
+func gracefulShutdown(
+	dn *node.DevnetNode,
+	srv *http.Server,
+	httpCancel context.CancelFunc,
+	serveErrCh <-chan error,
+	sigCh <-chan os.Signal,
+	firstSig os.Signal,
+	timeout time.Duration,
+	closeFn func() error,
+	stderr io.Writer,
+) int {
+	if timeout <= 0 {
+		timeout = defaultGracefulShutdownTimeout
+	}
+	fmt.Fprintf(stderr, "[NOEGESIS SHUTDOWN] received %v; starting graceful shutdown (timeout=%s)\n", firstSig, timeout)
+
+	var step atomic.Value
+	step.Store("stopping HTTP server and canceling SSE streams")
+
+	doneCh := make(chan error, 1)
+	go func() {
+		// Cancel HTTP BaseContext and signal node shutdown first so open SSE
+		// streams (/synapse/stream) and blocking BFT proposal waits exit
+		// immediately instead of holding up shutdown.
+		httpCancel()
+		dn.BeginShutdown()
+
+		httpBudget := timeout / 2
+		if httpBudget > 2*time.Second {
+			httpBudget = 2 * time.Second
+		}
+		if httpBudget < 200*time.Millisecond {
+			httpBudget = timeout
+		}
+		hCtx, hCancel := context.WithTimeout(context.Background(), httpBudget)
+		sErr := srv.Shutdown(hCtx)
+		hCancel()
+		if sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+			_ = srv.Close()
+		}
+
+		step.Store("closing node (BFT/P2P, disk writes, peers.dat, data-dir lock)")
+		closeErr := closeFn()
+
+		step.Store("waiting for HTTP server loop exit")
+		serveErr := <-serveErrCh
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			closeErr = errors.Join(closeErr, serveErr)
+		}
+		doneCh <- closeErr
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case closeErr := <-doneCh:
+		if ferr := dn.FatalError(); ferr != nil {
+			fmt.Fprintf(stderr, "fatal consensus stop: %v\n", ferr)
+			return 1
+		}
+		if closeErr != nil {
+			fmt.Fprintf(stderr, "[NOEGESIS SHUTDOWN] graceful shutdown failed during close: %v\n", closeErr)
+			return 1
+		}
+		fmt.Fprintln(stderr, "[NOEGESIS SHUTDOWN] graceful shutdown complete")
+		return 0
+	case sig2 := <-sigCh:
+		stalled := describeShutdownStep(&step, dn)
+		fmt.Fprintf(stderr, "[NOEGESIS SHUTDOWN] received second signal (%v) during shutdown while %s; exiting immediately\n", sig2, stalled)
+		return 1
+	case <-timer.C:
+		stalled := describeShutdownStep(&step, dn)
+		fmt.Fprintf(stderr, "[NOEGESIS SHUTDOWN] graceful shutdown timed out after %s while %s; forcing exit\n", timeout, stalled)
 		return 1
 	}
-	if ferr := dn.FatalError(); ferr != nil {
-		fmt.Fprintf(stderr, "fatal consensus stop: %v\n", ferr)
-		return 1
-	}
-	return 0
 }
 
 // newNodeHTTPServer constructs the node HTTP server with explicit header, body

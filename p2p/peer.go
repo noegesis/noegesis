@@ -2370,15 +2370,31 @@ func (p *PeerNode) reportPeersSaveError(err error) {
 	}
 }
 
+// SignalClose immediately closes p.closed so blocking consensus/P2P waits
+// (such as ProposeBFTBlockOverP2PForRound) wake up immediately when node
+// shutdown begins.
+func (p *PeerNode) SignalClose() {
+	if p == nil {
+		return
+	}
+	p.stopOnce.Do(func() {
+		close(p.closed)
+	})
+}
+
 func (p *PeerNode) Close() error {
 	var saveErr error
 	var saveErrCB func(error)
 	p.closeOnce.Do(func() {
-		p.stopOnce.Do(func() {
-			close(p.closed)
-		})
+		p.SignalClose()
 		p.bftMu.Lock()
+		p.bft.timersClosed = true
 		p.stopBFTTimersLocked()
+		var timerDone chan struct{}
+		if p.bft.activeTimerCallbacks > 0 {
+			timerDone = make(chan struct{})
+			p.bft.timerCallbacksDone = timerDone
+		}
 		p.bftMu.Unlock()
 		var err error
 		if p.ln != nil {
@@ -2394,6 +2410,11 @@ func (p *PeerNode) Close() error {
 		p.peersMu.Unlock()
 		for _, pc := range toClose {
 			pc.closeSend()
+		}
+		// Wait for any already-running time.AfterFunc BFT timer callbacks WITHOUT
+		// holding bftMu or chainMu (and without racing WaitGroup Add vs Wait).
+		if timerDone != nil {
+			<-timerDone
 		}
 		p.wg.Wait()
 		p.peersMu.Lock()

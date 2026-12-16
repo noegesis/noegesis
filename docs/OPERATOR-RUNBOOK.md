@@ -363,9 +363,37 @@ curl -sS http://127.0.0.1:8090/api/status | python3 -c 'import json,sys; d=json.
 
 ---
 
-## 6. Node Upgrade Procedure
+## 6. Graceful Stop, Exit Codes & Node Upgrade Procedure
 
 `noegesis-node` never auto-downloads or auto-executes remote binaries.
+
+### 6.0 Graceful Stop (`SIGTERM` / `SIGINT`), Exit Codes & Supervisor Stop Timeouts
+
+Send `SIGTERM` (Unix) or `SIGINT` (`Ctrl-C` / `os.Interrupt`) to stop a running node cleanly:
+
+```bash
+# Direct foreground/background process:
+kill -TERM <PID>
+# Linux systemd:
+sudo systemctl stop noegesis-node
+# macOS launchd:
+launchctl bootout "gui/$(id -u)/com.noegesis.node"
+# Docker / Docker Compose:
+docker stop <container>   # or: docker compose down
+```
+
+- **Graceful shutdown sequence**: Upon receiving the first `SIGTERM`/`SIGINT` (after startup initialization completes), `noegesis-node` logs `[NOEGESIS SHUTDOWN] received <sig>; starting graceful shutdown (timeout=8s)` to stderr, cancels active SSE/HTTP streams (`/synapse/stream`) and stops the HTTP server, stops BFT/P2P loops and waits for any already-running BFT timer callbacks and in-flight disk writes (`blocks.log`, `priv_validator_state.json`, `brains/`, `exams/`) to finish, flushes `peers.dat`, releases `<DATA_DIR>/LOCK` **strictly last**, logs `[NOEGESIS SHUTDOWN] graceful shutdown complete`, and exits with code **`0`**. Normal shutdown is never recorded as a fatal consensus error.
+- **Signals during startup `blocks.log` replay**: Signal handling is registered **after** `NewDevnetNodeWithConfig` finishes startup replay and initialization. Receiving `SIGTERM`/`SIGINT` during startup replay terminates via OS default signal behavior; because startup replay is read-only until verified, `blocks.log` and `priv_validator_state.json` remain safe (and any incomplete trailing record from an earlier crash is recovered automatically on the next boot).
+- **8-second timeout & second signal**: Graceful shutdown has a **total budget of 8 seconds** (chosen to finish with a 2-second cushion inside Docker's default 10-second `docker stop` grace period before `SIGKILL`). If shutdown exceeds 8 seconds, stderr prints the exact step where it stalled and the process exits with code **`1`**. Sending a **second** `SIGTERM`/`SIGINT` while shutdown is already in progress exits immediately with non-zero code **`1`**.
+- **Process exit codes**:
+  - `0`: Clean graceful shutdown (`SIGTERM`/`SIGINT` completed within 8 seconds with no prior fatal consensus error and `Close()` returned no error), or successful CLI subcommand.
+  - `1`: Startup/config/bind error, fatal consensus stop (`fatal consensus stop: ...`), `Close()` failure (e.g., `peers.dat` or lock error), 8-second graceful shutdown timeout, or immediate exit on a second signal during shutdown.
+  - `2`: CLI usage error or invalid flags.
+- **Supervisor stop timeouts (aligned with 8s graceful budget)**:
+  - Linux `systemd` (`docs/examples/noegesis-node.service`): `KillSignal=SIGTERM`, `TimeoutStopSec=10s`.
+  - macOS `launchd` (`docs/examples/com.noegesis.node.plist`): `ExitTimeOut` = `10` seconds.
+  - Docker Compose (`docker-compose.yml`, `docker-compose.bft.yml`): `stop_grace_period: 10s` (matching `docker stop` default 10s).
+  All three give `noegesis-node` a 2-second margin past its 8-second internal timeout to flush diagnostic output before `SIGKILL`.
 
 ### 6.1 Verify New Release Manifest & Binary (Read-Only)
 
@@ -479,7 +507,7 @@ A ready-to-use unit template is provided at [`docs/examples/noegesis-node.servic
 Key safety settings in the unit:
 - Dedicated unprivileged user (`noegesis`), `UMask=0077`, `ProtectSystem=strict`, `ReadWritePaths=/var/lib/noegesis`.
 - `EnvironmentFile=/etc/noegesis/node.env` (`0600`) provides `NOEGESIS_VALIDATOR_KEY_FILE=/etc/noegesis/validator-wallet.json` (no secret flags on the command line).
-- `Restart=on-failure`, `RestartSec=5s`, `StartLimitIntervalSec=300`, `StartLimitBurst=3`: limits automatic restarts so a fatal WAL or consensus divergence (`exit 1`) halts loudly instead of restart-looping.
+- `Restart=on-failure`, `RestartSec=5s`, `KillSignal=SIGTERM`, `TimeoutStopSec=10s` (matches the node's 8-second internal graceful shutdown timeout with a 2-second margin before `SIGKILL`), `StartLimitIntervalSec=300`, `StartLimitBurst=3`: limits automatic restarts so a fatal WAL or consensus divergence (`exit 1`) halts loudly instead of restart-looping.
 
 Install binary, config, and unit on Linux:
 

@@ -381,7 +381,12 @@ func (n *DevnetNode) stopBFTLoop() {
 	n.bftStop = nil
 	synCh := n.synapseStop
 	n.synapseStop = nil
+	synCancel := n.synapseCancel
+	n.synapseCancel = nil
 	n.bftMu.Unlock()
+	if synCancel != nil {
+		synCancel()
+	}
 	if stopCh != nil {
 		close(stopCh)
 	}

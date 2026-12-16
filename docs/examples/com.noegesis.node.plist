@@ -42,6 +42,10 @@
   <key>KeepAlive</key>
   <false/>
 
+  <!-- Node internal graceful shutdown timeout is 8s; 10s leaves 2s margin before SIGKILL. -->
+  <key>ExitTimeOut</key>
+  <integer>10</integer>
+
   <key>Umask</key>
   <integer>63</integer>
 
