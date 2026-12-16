@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/gob"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -163,7 +164,7 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 	// Keep production DefaultWriteTimeout (15s) so fresh node C is not
 	// prematurely dropped while CPU-bound verifying 12 blocks under -race on
 	// 2-vCPU CI runners; any synchronous mutual-write deadlock still fails on
-	// round 1 at maxRoundDuration (1.5s) and Close() unblocks immediately.
+	// round 1 at maxBlockProgressGap (3s) and Close() unblocks immediately.
 	nodeA := newListeningPeerNode(t, "mutual-A", chainA, func(n *PeerNode) {
 		n.onBlockDecodedForTest = func(h uint64) { recA <- h }
 	})
@@ -193,7 +194,22 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 	origConnIDA := pcAtoB.connID
 	origConnIDB := pcBtoA.connID
 
-	const maxRoundDuration = 1500 * time.Millisecond
+	// Progress-based stall detection plus a per-round total cap:
+	//   - maxBlockProgressGap (3s): fail fast if either side receives zero new
+	//     block heights for 3s. Decoding a single ~520 KiB WireBlock under -race
+	//     on 2-vCPU darwin/amd64 takes ~100-250ms, so 3s gives >12x headroom for
+	//     per-block GC/scheduler jitter while staying strictly below
+	//     DefaultSendStallTimeout (5s) and DefaultWriteTimeout (15s). A
+	//     synchronous mutual-write deadlock in readLoop stops reading completely
+	//     (0 blocks decoded) and fails here at 3s.
+	//   - maxRoundTotal (10s): upper bound for a full 12-block bidirectional
+	//     round (~12.4 MiB encoded/transferred/decoded). Gives >6x headroom over
+	//     observed slow -race CI rounds (~1.6-2.1s) while staying below
+	//     DefaultWriteTimeout (15s) and keeping 20 rounds within CI budgets.
+	const (
+		maxBlockProgressGap = 3 * time.Second
+		maxRoundTotal       = 10 * time.Second
+	)
 	var lastReqAt time.Time
 
 	for r := 1; r <= rounds; r++ {
@@ -225,40 +241,64 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 			t.Fatalf("round %d: MsgGetBlocks send failed (A=%v, B=%v)", r, errA, errB)
 		}
 
-		collectAll := func(side string, ch <-chan uint64) {
+		collectAll := func(side string, ch <-chan uint64) error {
 			seen := make(map[uint64]bool, numBlocks)
-			timer := time.NewTimer(maxRoundDuration)
-			defer timer.Stop()
+			lastProgress := roundStart
+			stallTimer := time.NewTimer(maxBlockProgressGap)
+			defer stallTimer.Stop()
+			roundTimer := time.NewTimer(maxRoundTotal)
+			defer roundTimer.Stop()
 			for len(seen) < numBlocks {
 				select {
 				case h := <-ch:
-					seen[h] = true
-				case <-timer.C:
-					t.Fatalf("round %d: side %s stalled/incomplete after %v (received %d/%d blocks, peersA=%d peersB=%d)",
-						r, side, time.Since(roundStart), len(seen), numBlocks, nodeA.PeerCount(), nodeB.PeerCount())
+					if !seen[h] {
+						seen[h] = true
+						lastProgress = time.Now()
+						if !stallTimer.Stop() {
+							select {
+							case <-stallTimer.C:
+							default:
+							}
+						}
+						stallTimer.Reset(maxBlockProgressGap)
+					}
+				case <-stallTimer.C:
+					return fmt.Errorf("round %d: side %s stalled with zero new blocks for %v (elapsed=%v, received %d/%d blocks, peersA=%d peersB=%d, queuedA=%d queuedB=%d)",
+						r, side, time.Since(lastProgress), time.Since(roundStart), len(seen), numBlocks, nodeA.PeerCount(), nodeB.PeerCount(), pcAtoB.queuedBytes(), pcBtoA.queuedBytes())
+				case <-roundTimer.C:
+					return fmt.Errorf("round %d: side %s exceeded max round total %v (elapsed=%v, sinceLastBlock=%v, received %d/%d blocks, peersA=%d peersB=%d, queuedA=%d queuedB=%d)",
+						r, side, maxRoundTotal, time.Since(roundStart), time.Since(lastProgress), len(seen), numBlocks, nodeA.PeerCount(), nodeB.PeerCount(), pcAtoB.queuedBytes(), pcBtoA.queuedBytes())
 				}
 			}
 			for h := uint64(1); h <= numBlocks; h++ {
 				if !seen[h] {
-					t.Fatalf("round %d: side %s missing block height %d", r, side, h)
+					return fmt.Errorf("round %d: side %s missing block height %d", r, side, h)
 				}
 			}
+			return nil
 		}
 
 		var cwg sync.WaitGroup
+		var collectErrA, collectErrB error
 		cwg.Add(2)
 		go func() {
 			defer cwg.Done()
-			collectAll("A", recA)
+			collectErrA = collectAll("A", recA)
 		}()
 		go func() {
 			defer cwg.Done()
-			collectAll("B", recB)
+			collectErrB = collectAll("B", recB)
 		}()
 		cwg.Wait()
+		if collectErrA != nil {
+			t.Fatal(collectErrA)
+		}
+		if collectErrB != nil {
+			t.Fatal(collectErrB)
+		}
 
-		if elapsed := time.Since(roundStart); elapsed > maxRoundDuration {
-			t.Fatalf("round %d exceeded max round duration: %v > %v", r, elapsed, maxRoundDuration)
+		if elapsed := time.Since(roundStart); elapsed > maxRoundTotal {
+			t.Fatalf("round %d exceeded max round total: %v > %v", r, elapsed, maxRoundTotal)
 		}
 		// Verify the exact same TCP connection stayed alive with zero penalties/bans.
 		pcsA := nodeA.connectedPeers(nil)
