@@ -297,15 +297,22 @@ func runInitValidatorState(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	dn, err := node.NewDevnetNodeWithConfig(node.Config{
-		Network:                *network,
-		DataDir:                *dataDir,
-		GenesisFile:            *genesisFile,
-		GenesisAnchor:          *genesisAnchor,
-		BFTCommitteeFile:       *bftCommitteeFile,
-		BFTCommitteeSeeds:      committeeSeeds,
-		AllowInsecureDemoSeeds: *allowInsecureDemoSeeds,
+		Network:                       *network,
+		DataDir:                       *dataDir,
+		GenesisFile:                   *genesisFile,
+		GenesisAnchor:                 *genesisAnchor,
+		BFTCommitteeFile:              *bftCommitteeFile,
+		BFTCommitteeSeeds:             committeeSeeds,
+		AllowInsecureDemoSeeds:        *allowInsecureDemoSeeds,
+		DisallowTornBlocksLogRecovery: true,
+		Stderr:                        stderr,
 	})
 	if err != nil {
+		if errors.Is(err, node.ErrTornBlocksLog) {
+			fmt.Fprintf(stderr, "init-validator-state error: %v\n", err)
+			fmt.Fprintln(stderr, "hint: start the node once as a plain full node (without -validator-key) on this -data-dir to complete automatic torn blocks.log recovery, stop it, and re-run init-validator-state.")
+			return 1
+		}
 		fmt.Fprintf(stderr, "init-validator-state load chain error: %v\n", err)
 		return 1
 	}

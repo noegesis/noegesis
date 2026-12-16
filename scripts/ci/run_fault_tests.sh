@@ -9,6 +9,8 @@ REQUIRED_TESTS=(
   "TestT5A_SimultaneousKillAllRestart5x"
   "TestT5B_RandomTimingSingleValidatorKill20x"
   "TestT5C_HighLatency300msSustained30s"
+  "TestT9A_SingleValidatorTornLogRecoversAndCatchesUp"
+  "TestT9B_AllFourValidatorsMidWriteCrashSameHeightRecoversLockedHash"
 )
 
 python3 - "${REQUIRED_TESTS[@]}" <<'PY'
