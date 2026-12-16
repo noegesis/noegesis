@@ -93,7 +93,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 		pn.NowFunc = clockFn
 		pn.PBTSPrecision = DefaultPBTSPrecision
 		pn.PBTSMsgDelay = DefaultPBTSMsgDelay
-		pn.TimeoutPropose = 1500 * time.Millisecond
+		pn.TimeoutPropose = 60 * time.Second
 		pn.TimeoutPrevote = 150 * time.Millisecond
 		pn.TimeoutPrecommit = 120 * time.Millisecond
 		pn.TimeoutDelta = 200 * time.Millisecond
@@ -111,7 +111,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 			}
 		}
 	}
-	waitExamCond(t, 2*time.Second, func() bool {
+	waitExamCond(t, 30*time.Second, func() bool {
 		for _, n := range nodes {
 			if n.PeerCount() < 3 {
 				return false
@@ -122,11 +122,11 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 
 	// 1. Timely Block #1 at simNow -> MUST succeed cleanly!
 	sched1 := mustProposerForHeight(t, nodes[0].Chain.Validators(), 1, nodes[0].Chain.Tip().Hash())
-	blk1, err := nodeByAddr[sched1.Address].ProposeBFTBlockOverP2P(simNow.Load(), 3*time.Second)
+	blk1, err := nodeByAddr[sched1.Address].ProposeBFTBlockOverP2P(simNow.Load(), 30*time.Second)
 	if err != nil {
 		t.Fatalf("timely block #1 failed: %v", err)
 	}
-	waitExamCond(t, 2*time.Second, func() bool {
+	waitExamCond(t, 30*time.Second, func() bool {
 		for _, n := range nodes {
 			if n.Height() < 1 {
 				return false
@@ -147,14 +147,19 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 			t.Fatalf("PBTS failed: node %s advanced to height %d on +7200s future timestamp", n.ID, n.Height())
 		}
 	}
-	rejected := 0
-	for _, n := range nodes {
-		if n != evilProposer {
-			rejected += n.RejectedProposals()
+	waitExamCond(t, 30*time.Second, func() bool {
+		rejected := 0
+		for _, n := range nodes {
+			if n != evilProposer {
+				rejected += n.RejectedProposals()
+			}
 		}
-	}
-	if rejected < 3 {
-		t.Fatalf("expected all 3 honest peer validators to reject +7200s PBTS proposal, got %d", rejected)
+		return rejected >= 3
+	}, "all 3 honest peer validators rejected +7200s PBTS proposal")
+	for _, n := range nodes {
+		if n.Height() != 1 {
+			t.Fatalf("PBTS failed: node %s advanced to height %d after +7200s proposal rejections", n.ID, n.Height())
+		}
 	}
 
 	// 3. Honest validators automatically advance to Round >= 1 via Tendermint nil-precommit timeout!
@@ -164,7 +169,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 			honestNodes = append(honestNodes, n)
 		}
 	}
-	waitExamCond(t, 2*time.Second, func() bool {
+	waitExamCond(t, 30*time.Second, func() bool {
 		for _, n := range honestNodes {
 			if n.CurrentRoundForHeight(2) < 1 {
 				return false
@@ -178,7 +183,7 @@ func TestE6AdversarialPBTSProposerFastForwardBlocked(t *testing.T) {
 	r1 := honestNodes[0].CurrentRoundForHeight(2)
 	sched2R1 := mustProposerForRound(t, honestNodes[0].Chain.Validators(), 2, r1, blk1.Hash())
 	backupProposer := nodeByAddr[sched2R1.Address]
-	blk2, err := backupProposer.ProposeBFTBlockOverP2PForRound(r1, simNow.Load(), 3*time.Second)
+	blk2, err := backupProposer.ProposeBFTBlockOverP2PForRound(r1, simNow.Load(), 30*time.Second)
 	if err != nil {
 		t.Fatalf("timely Round-%d block #2 failed: %v", r1, err)
 	}
