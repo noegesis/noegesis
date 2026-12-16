@@ -1314,8 +1314,9 @@ type PeerNode struct {
 	BanThreshold     int
 	BanDuration      time.Duration
 
-	// Package-private test hook invoked on valid MsgBlock decode in readLoop.
+	// Package-private test hooks (zero overhead when nil; never exposed via CLI/env).
 	onBlockDecodedForTest func(height uint64)
+	onVoteVerifiedForTest func(vm BFTVoteMsg)
 
 	// CometBFT PBTS validator-side proposal timestamp bounds (strictly in p2p/
 	// voting decisions on fresh ValidRound == -1 proposals, never inside ledger.applyBlock).

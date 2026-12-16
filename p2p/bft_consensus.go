@@ -3443,6 +3443,9 @@ func (p *PeerNode) processBFTVote(pc *peerConn, msgType byte, vm BFTVoteMsg) boo
 		p.bftMu.Unlock()
 		return true
 	}
+	if cb := p.onVoteVerifiedForTest; cb != nil {
+		cb(vm)
+	}
 	if pc != nil {
 		pc.markPeerHasVote(vm)
 	}
