@@ -163,6 +163,25 @@ func LoadEvidencePoolV11WithLogger(dataDir string, chain *ledger.Chain, logW io.
 	if doc.Entries == nil {
 		return nil, report, fmt.Errorf("%w: missing entries field in %s", ErrEvidencePoolCorrupt, path)
 	}
+	// Require byte-for-byte equality with the canonical encoder shared with
+	// SaveEvidencePoolV11 so case-variant keys, duplicate keys (e.g. two
+	// "source" keys), and non-canonical whitespace/indentation are rejected.
+	canonical, cerr := ledger.EncodePersistedEvidencePoolV11(doc)
+	if cerr != nil {
+		return nil, report, fmt.Errorf("%w: re-encode %s: %v", ErrEvidencePoolCorrupt, path, cerr)
+	}
+	if !bytes.Equal(raw, canonical) {
+		return nil, report, fmt.Errorf("%w: non-canonical JSON encoding in %s", ErrEvidencePoolCorrupt, path)
+	}
+	// Require entries to be strictly ascending by (height, vote_a_validator_addr).
+	for i := 1; i < len(doc.Entries); i++ {
+		prev := doc.Entries[i-1]
+		cur := doc.Entries[i]
+		if cur.Height < prev.Height || (cur.Height == prev.Height && cur.VoteAValidator <= prev.VoteAValidator) {
+			return nil, report, fmt.Errorf("%w: entries[%d] (%d, %s) not strictly ascending after entries[%d] (%d, %s) in %s",
+				ErrEvidencePoolCorrupt, i, cur.Height, cur.VoteAValidator, i-1, prev.Height, prev.VoteAValidator, path)
+		}
+	}
 
 	pool := ledger.NewEvidencePoolV11()
 	report.TotalInFile = len(doc.Entries)

@@ -404,6 +404,22 @@ func (p *EvidencePoolV11) PendingEvidence() []*EquivocationEvidence {
 	return out
 }
 
+// EncodePersistedEvidencePoolV11 serializes doc into the canonical UTF-8 JSON
+// byte representation (2-space indented with trailing newline) shared by both
+// SaveEvidencePoolV11 (via EvidencePoolV11.EncodeJSON) and strict canonical
+// verification in LoadEvidencePoolV11WithLogger.
+func EncodePersistedEvidencePoolV11(doc PersistedEvidencePoolV11) ([]byte, error) {
+	if doc.Entries == nil {
+		doc.Entries = []PersistedEvidenceEntryV11{}
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("ledger: marshal evidence pool v11 json: %w", err)
+	}
+	raw = append(raw, '\n')
+	return raw, nil
+}
+
 // EncodeJSON serializes the pool into deterministic UTF-8 JSON with
 // schema_version, lowercase hex for all hashes and byte slices, and entries
 // ordered by (Height asc, Offender asc).
@@ -435,12 +451,7 @@ func (p *EvidencePoolV11) EncodeJSON() ([]byte, error) {
 		SchemaVersion: EvidencePoolV11SchemaVersion,
 		Entries:       persisted,
 	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("ledger: marshal evidence pool v11 json: %w", err)
-	}
-	raw = append(raw, '\n')
-	return raw, nil
+	return EncodePersistedEvidencePoolV11(doc)
 }
 
 func decodeStrictLowerHexV11(field, s string) ([]byte, error) {

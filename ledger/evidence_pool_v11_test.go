@@ -3,6 +3,8 @@ package ledger
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -958,6 +960,149 @@ func TestV11_05b_HandoverTipPlusOneUsesCurrentNotNextValidators(t *testing.T) {
 	admitted, err := pool.Submit(ch, evJoin, EvidenceSourceRemote)
 	if !errors.Is(err, ErrUnknownValidator) || admitted {
 		t.Fatalf("joining validator only in V_{tip+2} at Height=%d: admitted=%v err=%v, want ErrUnknownValidator", tipPlus1, admitted, err)
+	}
+}
+
+// TestV11_05b_EncodeJSONSortsByHeightThenOffender verifies that EncodeJSON
+// outputs entries strictly ordered by (Height asc, Offender byte order asc),
+// including both distinct heights and equal-height tie-breaking by Offender.
+func TestV11_05b_EncodeJSONSortsByHeightThenOffender(t *testing.T) {
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]Validator, 4)
+	alloc := make(map[ncrypto.Address]uint64, 4)
+	keyMap := make(map[ncrypto.Address]*ncrypto.KeyPair, 4)
+	for i := 0; i < 4; i++ {
+		kp := v11PoolKey(t, fmt.Sprintf("sort-v%d", i))
+		kps[i] = kp
+		vals[i] = Validator{Address: kp.Address, PubKey: kp.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE}
+		alloc[kp.Address] = 500 * protocol.NoetsPerNOE
+		keyMap[kp.Address] = kp
+	}
+	vs, err := NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+	ch, err := NewChainWithCommittee(sched, policy, kps[0], alloc, testfixtures.NewBigramBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v11PoolAdvanceBlocks(t, ch, keyMap, 4, ch.Tip().Header.TimestampUnix)
+	gen := ch.GenesisHash()
+
+	// Order kps[2] and kps[3] by address bytes so we explicitly insert the larger
+	// address first at the shared height 3.
+	tieSmall, tieLarge := kps[2], kps[3]
+	if bytes.Compare(tieSmall.Address[:], tieLarge.Address[:]) > 0 {
+		tieSmall, tieLarge = tieLarge, tieSmall
+	}
+
+	pool := NewEvidencePoolV11()
+	// Insert out of order: h=4, h=3 (larger addr), h=2, h=3 (smaller addr).
+	evH4 := v11PoolMakeEvidence(t, gen, kps[0], 4, 0, VoteTypeCommit, "s4a", "s4b")
+	evH3Large := v11PoolMakeEvidence(t, gen, tieLarge, 3, 0, VoteTypeCommit, "s3la", "s3lb")
+	evH2 := v11PoolMakeEvidence(t, gen, kps[1], 2, 0, VoteTypeCommit, "s2a", "s2b")
+	evH3Small := v11PoolMakeEvidence(t, gen, tieSmall, 3, 0, VoteTypeCommit, "s3sa", "s3sb")
+
+	for _, item := range []struct {
+		ev  *EquivocationEvidence
+		src EvidenceSourceV11
+	}{
+		{evH4, EvidenceSourceRemote},
+		{evH3Large, EvidenceSourceLocal},
+		{evH2, EvidenceSourceRemote},
+		{evH3Small, EvidenceSourceLocal},
+	} {
+		if admitted, err := pool.Submit(ch, item.ev, item.src); err != nil || !admitted {
+			t.Fatalf("Submit h=%d: admitted=%v err=%v", item.ev.Height, admitted, err)
+		}
+	}
+
+	raw, err := pool.EncodeJSON()
+	if err != nil {
+		t.Fatalf("EncodeJSON: %v", err)
+	}
+	var doc PersistedEvidencePoolV11
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if len(doc.Entries) != 4 {
+		t.Fatalf("got %d entries, want 4", len(doc.Entries))
+	}
+
+	wantOrder := []struct {
+		height uint64
+		addr   string
+	}{
+		{2, hex.EncodeToString(kps[1].Address[:])},
+		{3, hex.EncodeToString(tieSmall.Address[:])},
+		{3, hex.EncodeToString(tieLarge.Address[:])},
+		{4, hex.EncodeToString(kps[0].Address[:])},
+	}
+	for i, want := range wantOrder {
+		got := doc.Entries[i]
+		if got.Height != want.height || got.VoteAValidator != want.addr {
+			t.Fatalf("entries[%d] = (h=%d, addr=%s), want (h=%d, addr=%s)",
+				i, got.Height, got.VoteAValidator, want.height, want.addr)
+		}
+	}
+}
+
+// TestV11_05b_SubmitRejectsUnknownSource verifies that EvidenceSourceUnknown (0)
+// and out-of-range EvidenceSourceV11(3) are rejected with ErrInvalidEvidence
+// without mutating the pool.
+func TestV11_05b_SubmitRejectsUnknownSource(t *testing.T) {
+	kps := make([]*ncrypto.KeyPair, 4)
+	vals := make([]Validator, 4)
+	alloc := make(map[ncrypto.Address]uint64, 4)
+	keyMap := make(map[ncrypto.Address]*ncrypto.KeyPair, 4)
+	for i := 0; i < 4; i++ {
+		kp := v11PoolKey(t, fmt.Sprintf("src-v%d", i))
+		kps[i] = kp
+		vals[i] = Validator{Address: kp.Address, PubKey: kp.PublicKeyBytes(), VotingPower: 100 * protocol.NoetsPerNOE}
+		alloc[kp.Address] = 500 * protocol.NoetsPerNOE
+		keyMap[kp.Address] = kp
+	}
+	vs, err := NewValidatorSet(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+	ch, err := NewChainWithCommittee(sched, policy, kps[0], alloc, testfixtures.NewBigramBrain(), vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v11PoolAdvanceBlocks(t, ch, keyMap, 4, ch.Tip().Header.TimestampUnix)
+	gen := ch.GenesisHash()
+
+	pool := NewEvidencePoolV11()
+	evSeed := v11PoolMakeEvidence(t, gen, kps[1], 3, 0, VoteTypeCommit, "seedA", "seedB")
+	if admitted, err := pool.Submit(ch, evSeed, EvidenceSourceLocal); err != nil || !admitted {
+		t.Fatalf("seed Submit: admitted=%v err=%v", admitted, err)
+	}
+	beforeJSON, err := pool.EncodeJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evCand := v11PoolMakeEvidence(t, gen, kps[2], 4, 0, VoteTypeCommit, "candA", "candB")
+	for _, badSrc := range []EvidenceSourceV11{EvidenceSourceUnknown, EvidenceSourceV11(3)} {
+		admitted, err := pool.Submit(ch, evCand, badSrc)
+		if !errors.Is(err, ErrInvalidEvidence) || admitted {
+			t.Fatalf("Submit(source=%d): admitted=%v err=%v, want (false, ErrInvalidEvidence)", uint8(badSrc), admitted, err)
+		}
+		if pool.Len() != 1 {
+			t.Fatalf("pool len mutated after rejected source=%d: got %d, want 1", uint8(badSrc), pool.Len())
+		}
+		afterJSON, err := pool.EncodeJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(beforeJSON, afterJSON) {
+			t.Fatalf("pool JSON mutated after rejected source=%d", uint8(badSrc))
+		}
 	}
 }
 

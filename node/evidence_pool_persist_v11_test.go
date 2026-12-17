@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -285,8 +287,9 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 		}
 
 		cases := []struct {
-			name   string
-			mutate func([]byte) []byte
+			name       string
+			wantErrSub string
+			mutate     func([]byte) []byte
 		}{
 			{
 				name: "tampered_signature",
@@ -296,8 +299,8 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 						t.Fatal(err)
 					}
 					doc.Entries[0].VoteASigHex = flipHexChar(doc.Entries[0].VoteASigHex)
-					out, _ := json.MarshalIndent(doc, "", "  ")
-					return append(out, '\n')
+					out, _ := ledger.EncodePersistedEvidencePoolV11(doc)
+					return out
 				},
 			},
 			{
@@ -308,8 +311,8 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 						t.Fatal(err)
 					}
 					doc.Entries[0].GenesisHash = flipHexChar(doc.Entries[0].GenesisHash)
-					out, _ := json.MarshalIndent(doc, "", "  ")
-					return append(out, '\n')
+					out, _ := ledger.EncodePersistedEvidencePoolV11(doc)
+					return out
 				},
 			},
 			{
@@ -331,6 +334,78 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 				},
 			},
 			{
+				name:       "trailing_data",
+				wantErrSub: "trailing data",
+				mutate: func(raw []byte) []byte {
+					out := append([]byte(nil), raw...)
+					return append(out, []byte("{}\n")...)
+				},
+			},
+			{
+				name:       "case_variant_top_level_key",
+				wantErrSub: "non-canonical",
+				mutate: func(raw []byte) []byte {
+					return bytes.Replace(raw, []byte(`"schema_version": 1,`), []byte(`"Schema_Version": 1,`), 1)
+				},
+			},
+			{
+				name:       "case_variant_entry_key",
+				wantErrSub: "non-canonical",
+				mutate: func(raw []byte) []byte {
+					return bytes.Replace(raw, []byte(`"source": "local",`), []byte(`"SOURCE": "local",`), 1)
+				},
+			},
+			{
+				name:       "duplicate_source_remote_then_local",
+				wantErrSub: "non-canonical",
+				mutate: func(raw []byte) []byte {
+					return bytes.Replace(raw, []byte(`"source": "local",`), []byte("\"source\": \"remote\",\n      \"source\": \"local\","), 1)
+				},
+			},
+			{
+				name:       "non_canonical_whitespace_and_indent",
+				wantErrSub: "non-canonical",
+				mutate: func(raw []byte) []byte {
+					var doc ledger.PersistedEvidencePoolV11
+					if err := json.Unmarshal(raw, &doc); err != nil {
+						t.Fatal(err)
+					}
+					out, _ := json.MarshalIndent(doc, "", "    ")
+					return append(out, '\n')
+				},
+			},
+			{
+				name:       "reversed_entries_order",
+				wantErrSub: "not strictly ascending",
+				mutate: func(_ []byte) []byte {
+					pTwo := ledger.NewEvidencePoolV11()
+					evA := v11PersistMakeEvidence(t, gen, kps[1], 3, 0, "rev-a")
+					evB := v11PersistMakeEvidence(t, gen, kps[2], 4, 0, "rev-b")
+					if admitted, err := pTwo.Submit(ch, evA, ledger.EvidenceSourceLocal); err != nil || !admitted {
+						t.Fatalf("seed rev-a: admitted=%v err=%v", admitted, err)
+					}
+					if admitted, err := pTwo.Submit(ch, evB, ledger.EvidenceSourceRemote); err != nil || !admitted {
+						t.Fatalf("seed rev-b: admitted=%v err=%v", admitted, err)
+					}
+					twoRaw, err := pTwo.EncodeJSON()
+					if err != nil {
+						t.Fatal(err)
+					}
+					var doc ledger.PersistedEvidencePoolV11
+					if err := json.Unmarshal(twoRaw, &doc); err != nil {
+						t.Fatal(err)
+					}
+					// Reverse the two entries (h=4 before h=3) and re-encode canonically
+					// so bytes.Equal passes and ONLY the strict ascending order check rejects it.
+					doc.Entries[0], doc.Entries[1] = doc.Entries[1], doc.Entries[0]
+					out, err := ledger.EncodePersistedEvidencePoolV11(doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out
+				},
+			},
+			{
 				name: "future_height",
 				mutate: func(raw []byte) []byte {
 					var doc ledger.PersistedEvidencePoolV11
@@ -338,8 +413,8 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 						t.Fatal(err)
 					}
 					doc.Entries[0].Height = ch.Height() + 99
-					out, _ := json.MarshalIndent(doc, "", "  ")
-					return append(out, '\n')
+					out, _ := ledger.EncodePersistedEvidencePoolV11(doc)
+					return out
 				},
 			},
 			{
@@ -367,8 +442,8 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 							},
 						},
 					}
-					out, _ := json.MarshalIndent(doc, "", "  ")
-					return append(out, '\n')
+					out, _ := ledger.EncodePersistedEvidencePoolV11(doc)
+					return out
 				},
 			},
 			{
@@ -379,8 +454,8 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 						t.Fatal(err)
 					}
 					doc.Entries[0].GenesisHash = strings.ToUpper(doc.Entries[0].GenesisHash)
-					out, _ := json.MarshalIndent(doc, "", "  ")
-					return append(out, '\n')
+					out, _ := ledger.EncodePersistedEvidencePoolV11(doc)
+					return out
 				},
 			},
 		}
@@ -397,6 +472,9 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 				if !errors.Is(err, ErrEvidencePoolCorrupt) {
 					t.Fatalf("case %s: got err=%v, want ErrEvidencePoolCorrupt", tc.name, err)
 				}
+				if tc.wantErrSub != "" && !strings.Contains(err.Error(), tc.wantErrSub) {
+					t.Fatalf("case %s: err=%q does not contain %q", tc.name, err.Error(), tc.wantErrSub)
+				}
 				if loaded != nil {
 					t.Fatalf("case %s: expected nil pool on corruption", tc.name)
 				}
@@ -411,25 +489,27 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 		}
 	})
 
-	// 4. Rules 2 & 3 applied on load (same-offender duplicate in JSON file keeps local over remote).
+	// 4. Rules 2 & 3 applied on load (same-offender entries in canonical ascending height order keep local over higher-height remote).
 	t.Run("LoadAppliesRule2Deduplication", func(t *testing.T) {
 		dir := t.TempDir()
-		evRemoteH4 := v11PersistMakeEvidence(t, gen, kps[1], 4, 0, "load-r4")
 		evLocalH3 := v11PersistMakeEvidence(t, gen, kps[1], 3, 0, "load-l3")
-		// Build a JSON file containing BOTH entries for kps[1].
+		evRemoteH4 := v11PersistMakeEvidence(t, gen, kps[1], 4, 0, "load-r4")
+		// Build a canonical strictly-ascending JSON file containing BOTH entries for kps[1] (h=3 local, then h=4 remote).
 		p1 := ledger.NewEvidencePoolV11()
-		_, _ = p1.Submit(ch, evRemoteH4, ledger.EvidenceSourceRemote)
+		_, _ = p1.Submit(ch, evLocalH3, ledger.EvidenceSourceLocal)
 		raw1, _ := p1.EncodeJSON()
 		p2 := ledger.NewEvidencePoolV11()
-		_, _ = p2.Submit(ch, evLocalH3, ledger.EvidenceSourceLocal)
+		_, _ = p2.Submit(ch, evRemoteH4, ledger.EvidenceSourceRemote)
 		raw2, _ := p2.EncodeJSON()
 
 		var doc1, doc2 ledger.PersistedEvidencePoolV11
 		_ = json.Unmarshal(raw1, &doc1)
 		_ = json.Unmarshal(raw2, &doc2)
 		doc1.Entries = append(doc1.Entries, doc2.Entries...)
-		combined, _ := json.MarshalIndent(doc1, "", "  ")
-		combined = append(combined, '\n')
+		combined, err := ledger.EncodePersistedEvidencePoolV11(doc1)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(EvidencePoolPathV11(dir), combined, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -538,16 +618,22 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 			}(i)
 		}
 		r3SignWG.Wait()
+		sort.Slice(r3Entries, func(i, j int) bool {
+			if r3Entries[i].Height != r3Entries[j].Height {
+				return r3Entries[i].Height < r3Entries[j].Height
+			}
+			return r3Entries[i].VoteAValidator < r3Entries[j].VoteAValidator
+		})
 		doc := ledger.PersistedEvidencePoolV11{
 			SchemaVersion: ledger.EvidencePoolV11SchemaVersion,
 			Entries:       r3Entries,
 		}
-		raw, err := json.MarshalIndent(doc, "", "  ")
+		raw, err := ledger.EncodePersistedEvidencePoolV11(doc)
 		if err != nil {
 			t.Fatal(err)
 		}
 		dir := t.TempDir()
-		if err := os.WriteFile(EvidencePoolPathV11(dir), append(raw, '\n'), 0o600); err != nil {
+		if err := os.WriteFile(EvidencePoolPathV11(dir), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 
@@ -732,4 +818,120 @@ func TestV11_05b_DryRunIsolationRealPoolAndDiskUnchanged(t *testing.T) {
 	if !ok || got.Source != ledger.EvidenceSourceRemote || got.Evidence.HashV11() != ev1.HashV11() {
 		t.Fatalf("realStore entry altered by dry-run: ok=%v src=%s", ok, got.Source)
 	}
+}
+
+// TestV11_05b_PersistFailureRollsBackInMemoryPool verifies that when dataDir
+// cannot be written (e.g. a regular file path instead of a directory), Submit,
+// Remove, and PruneAfterBlock on PersistentEvidencePoolV11 each return an error
+// and roll back the in-memory pool to an exact deep copy of its pre-call state.
+func TestV11_05b_PersistFailureRollsBackInMemoryPool(t *testing.T) {
+	ch, kps, keyMap, ts := v11PersistSetupDynamicChain(t, "rollback")
+	gen := ch.GenesisHash()
+
+	// Create a regular file and pass its path as dataDir so os.MkdirAll/SaveEvidencePoolV11
+	// fails deterministically across Linux, macOS, and Windows (even as root).
+	makeUnwritableDataDir := func(t *testing.T) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(p, []byte("blocking-file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// 1. Submit rollback on persist failure.
+	t.Run("Submit", func(t *testing.T) {
+		seed := ledger.NewEvidencePoolV11()
+		ev1 := v11PersistMakeEvidence(t, gen, kps[1], 3, 0, "rb-sub-1")
+		if admitted, err := seed.Submit(ch, ev1, ledger.EvidenceSourceRemote); err != nil || !admitted {
+			t.Fatalf("seed: admitted=%v err=%v", admitted, err)
+		}
+		store := NewPersistentEvidencePoolV11(makeUnwritableDataDir(t), seed)
+		before := store.Pool()
+		beforeJSON, err := before.EncodeJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ev2 := v11PersistMakeEvidence(t, gen, kps[2], 4, 0, "rb-sub-2")
+		admitted, err := store.Submit(ch, ev2, ledger.EvidenceSourceLocal)
+		if err == nil || admitted {
+			t.Fatalf("Submit on unwritable dataDir: admitted=%v err=%v, want (false, non-nil error)", admitted, err)
+		}
+		afterJSON, err := store.Pool().EncodeJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store.Len() != before.Len() || !bytes.Equal(beforeJSON, afterJSON) {
+			t.Fatalf("Submit did not roll back in-memory pool on persist failure: len=%d (want %d)", store.Len(), before.Len())
+		}
+		if _, ok := store.Get(kps[2].Address); ok {
+			t.Fatalf("Submit left rejected kps[2] entry in memory after persist failure")
+		}
+	})
+
+	// 2. Remove rollback on persist failure.
+	t.Run("Remove", func(t *testing.T) {
+		seed := ledger.NewEvidencePoolV11()
+		ev1 := v11PersistMakeEvidence(t, gen, kps[1], 3, 0, "rb-rem-1")
+		if admitted, err := seed.Submit(ch, ev1, ledger.EvidenceSourceLocal); err != nil || !admitted {
+			t.Fatalf("seed: admitted=%v err=%v", admitted, err)
+		}
+		store := NewPersistentEvidencePoolV11(makeUnwritableDataDir(t), seed)
+		before := store.Pool()
+		beforeJSON, err := before.EncodeJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		removed, err := store.Remove(kps[1].Address)
+		if err == nil || removed {
+			t.Fatalf("Remove on unwritable dataDir: removed=%v err=%v, want (false, non-nil error)", removed, err)
+		}
+		afterJSON, err := store.Pool().EncodeJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store.Len() != before.Len() || !bytes.Equal(beforeJSON, afterJSON) {
+			t.Fatalf("Remove did not roll back in-memory pool on persist failure: len=%d (want %d)", store.Len(), before.Len())
+		}
+		if _, ok := store.Get(kps[1].Address); !ok {
+			t.Fatalf("Remove lost kps[1] entry in memory after persist failure")
+		}
+	})
+
+	// 3. PruneAfterBlock rollback on persist failure.
+	t.Run("PruneAfterBlock", func(t *testing.T) {
+		seed := ledger.NewEvidencePoolV11()
+		ev1 := v11PersistMakeEvidence(t, gen, kps[1], 3, 0, "rb-prune-1")
+		if admitted, err := seed.Submit(ch, ev1, ledger.EvidenceSourceLocal); err != nil || !admitted {
+			t.Fatalf("seed: admitted=%v err=%v", admitted, err)
+		}
+		// Advance chain past expiry so PruneAfterBlock mutates the pool and attempts persistence.
+		for ch.Height() < 13 {
+			ts += 10
+			v11PersistProduceBlock(t, ch, keyMap, ts)
+		}
+		store := NewPersistentEvidencePoolV11(makeUnwritableDataDir(t), seed)
+		before := store.Pool()
+		beforeJSON, err := before.EncodeJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := store.PruneAfterBlock(ch)
+		if err == nil {
+			t.Fatalf("PruneAfterBlock on unwritable dataDir: got err=<nil> (rep=%+v), want non-nil error", rep)
+		}
+		afterJSON, err := store.Pool().EncodeJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store.Len() != before.Len() || !bytes.Equal(beforeJSON, afterJSON) {
+			t.Fatalf("PruneAfterBlock did not roll back in-memory pool on persist failure: len=%d (want %d)", store.Len(), before.Len())
+		}
+		if _, ok := store.Get(kps[1].Address); !ok {
+			t.Fatalf("PruneAfterBlock lost kps[1] entry in memory after persist failure")
+		}
+	})
 }
