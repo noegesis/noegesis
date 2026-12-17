@@ -205,3 +205,112 @@ func TestV11_02_WTxIDVectorsIndependentParity(t *testing.T) {
 		})
 	}
 }
+
+// TestV11_05_EvidenceVectorsIndependentParity verifies that the independent
+// SPEC-003 §3.6 / §4.5.8 serializer and RFC 6962 Merkle root in
+// gen_spec003_v11_vectors.go match ledger.EquivocationEvidence.HashV11() and
+// ledger.ComputeEvidenceRootV11(...) across the normative single-entry goldens
+// as well as 0, 2, and 3 evidence entries (including order swaps).
+func TestV11_05_EvidenceVectorsIndependentParity(t *testing.T) {
+	const (
+		wantSingleLeafHex = "3423723361f636b4135296cfc4d4ae15461287d30763b332328c9b88cf9fd43e"
+		wantSingleRootHex = "98f0cf0b81d10faf831d3ef0b647697f83ca1b9b1d3ee2256e75ecfd8aca91de"
+	)
+
+	vecs := computeEvidenceV11Vectors()
+	if got := hex.EncodeToString(vecs.ev0Hash); got != wantSingleLeafHex {
+		t.Fatalf("generator ev.Hash()_v1=%s, want %s", got, wantSingleLeafHex)
+	}
+	if got := hex.EncodeToString(vecs.root1); got != wantSingleRootHex {
+		t.Fatalf("generator Header.EvidenceHash_v1=%s, want %s", got, wantSingleRootHex)
+	}
+
+	fillA := func(b byte) ncrypto.Address {
+		var a ncrypto.Address
+		for i := range a {
+			a[i] = b
+		}
+		return a
+	}
+	fillH := func(b byte) ncrypto.Hash {
+		var h ncrypto.Hash
+		for i := range h {
+			h[i] = b
+		}
+		return h
+	}
+
+	ev0 := &ledger.EquivocationEvidence{
+		GenesisHash:    fillH(0x01),
+		Height:         10,
+		Round:          2,
+		RoundB:         2,
+		VoteType:       ledger.VoteTypeCommit,
+		BlockHashA:     fillH(0xaa),
+		BlockHashB:     fillH(0xbb),
+		OffenderPubKey: []byte{0xcc, 0xcc, 0xcc, 0xcc},
+		VoteA:          ledger.CommitVote{ValidatorAddr: fillA(0xdd), Signature: []byte{0xee, 0xee, 0xee, 0xee}},
+		VoteB:          ledger.CommitVote{ValidatorAddr: fillA(0xdd), Signature: []byte{0xff, 0xff, 0xff, 0xff}},
+	}
+	ev1 := &ledger.EquivocationEvidence{
+		GenesisHash:    fillH(0x01),
+		Height:         11,
+		Round:          1,
+		RoundB:         1,
+		VoteType:       ledger.VoteTypePrevote,
+		BlockHashA:     fillH(0x1a),
+		BlockHashB:     fillH(0x1b),
+		OffenderPubKey: []byte{0x1c, 0x1c, 0x1c, 0x1c},
+		VoteA:          ledger.CommitVote{ValidatorAddr: fillA(0x1d), Signature: []byte{0x1e, 0x1e, 0x1e, 0x1e}},
+		VoteB:          ledger.CommitVote{ValidatorAddr: fillA(0x1d), Signature: []byte{0x1f, 0x1f, 0x1f, 0x1f}},
+	}
+	ev2 := &ledger.EquivocationEvidence{
+		GenesisHash:    fillH(0x01),
+		Height:         12,
+		Round:          3,
+		RoundB:         3,
+		VoteType:       ledger.VoteTypeCommit,
+		BlockHashA:     fillH(0x2a),
+		BlockHashB:     fillH(0x2b),
+		OffenderPubKey: []byte{0x2c, 0x2c, 0x2c, 0x2c},
+		VoteA:          ledger.CommitVote{ValidatorAddr: fillA(0x2d), Signature: []byte{0x2e, 0x2e, 0x2e, 0x2e}},
+		VoteB:          ledger.CommitVote{ValidatorAddr: fillA(0x2d), Signature: []byte{0x2f, 0x2f, 0x2f, 0x2f}},
+	}
+
+	if got := ev0.HashV11(); got.Hex() != wantSingleLeafHex {
+		t.Fatalf("ev0.HashV11()=%s, want %s", got.Hex(), wantSingleLeafHex)
+	}
+	if got := ev1.HashV11(); !bytes.Equal(got[:], vecs.ev1Hash) {
+		t.Fatalf("ev1.HashV11()=%s, want %x", got.Hex(), vecs.ev1Hash)
+	}
+	if got := ev2.HashV11(); !bytes.Equal(got[:], vecs.ev2Hash) {
+		t.Fatalf("ev2.HashV11()=%s, want %x", got.Hex(), vecs.ev2Hash)
+	}
+
+	rootChecks := []struct {
+		name string
+		evs  []*ledger.EquivocationEvidence
+		want []byte
+	}{
+		{"empty_0", nil, vecs.root0},
+		{"single_1", []*ledger.EquivocationEvidence{ev0}, vecs.root1},
+		{"pair_AB", []*ledger.EquivocationEvidence{ev0, ev1}, vecs.root2AB},
+		{"pair_BA", []*ledger.EquivocationEvidence{ev1, ev0}, vecs.root2BA},
+		{"triple_ABC", []*ledger.EquivocationEvidence{ev0, ev1, ev2}, vecs.root3ABC},
+		{"triple_ACB", []*ledger.EquivocationEvidence{ev0, ev2, ev1}, vecs.root3ACB},
+	}
+	for _, rc := range rootChecks {
+		got := ledger.ComputeEvidenceRootV11(rc.evs)
+		if !bytes.Equal(got[:], rc.want) {
+			t.Fatalf("ComputeEvidenceRootV11(%s)=%s, want %x", rc.name, got.Hex(), rc.want)
+		}
+	}
+	if ledger.ComputeEvidenceRootV11([]*ledger.EquivocationEvidence{ev0, ev1}) ==
+		ledger.ComputeEvidenceRootV11([]*ledger.EquivocationEvidence{ev1, ev0}) {
+		t.Fatal("swapping 2 evidence entries must change ComputeEvidenceRootV11")
+	}
+	if ledger.ComputeEvidenceRootV11([]*ledger.EquivocationEvidence{ev0, ev1, ev2}) ==
+		ledger.ComputeEvidenceRootV11([]*ledger.EquivocationEvidence{ev0, ev2, ev1}) {
+		t.Fatal("swapping 3 evidence entries must change ComputeEvidenceRootV11")
+	}
+}
