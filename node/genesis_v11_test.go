@@ -1133,12 +1133,14 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 	}
 
 	genesisV11Rel := filepath.Join("node", "genesis_v11.go")
+	committeeV11Rel := filepath.Join("ledger", "committee_v11.go")
 	policyV3Rel := filepath.Join("protocol", "policy_v3.go")
 	bftRel := filepath.Join("ledger", "bft.go")
 	allowedFiles := map[string]bool{
-		genesisV11Rel: true,
-		policyV3Rel:   true,
-		bftRel:        true,
+		genesisV11Rel:   true,
+		committeeV11Rel: true, // Wire v11 Plan item 10 (test-only until item 22) shares protocol.MaxActiveValidators
+		policyV3Rel:     true,
+		bftRel:          true,
 	}
 
 	fset := token.NewFileSet()

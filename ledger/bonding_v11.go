@@ -293,11 +293,14 @@ func (s *BondingStateV11) ActivePower(addr ncrypto.Address) (uint64, error) {
 }
 
 // ApplyValidatorStake executes a Wire v11 TxValidatorStake against s:
+//   - Defensive pubkey check: pubKey must be non-empty and match sender (ErrInvalidTxPayload).
 //   - Tombstone check runs STRICTLY BEFORE balance checks (ErrValidatorTombstoned).
 //   - Deducts amount + fee; locks amount into Ledger LockedBonds and adds to
 //     ValidatorStakes[sender].
 //   - Post-stake ValidatorStakes[sender] MUST be >= MinValidatorStakeNoets
 //     (NOE portion only; bootstrap weight does NOT count toward the NOE stake floor).
+//   - Post-stake sum of ActivePower across ALL non-tombstoned addresses MUST be
+//     <= protocol.MaxTotalVotingPower (ErrTotalVotingPowerExceeded, SPEC-003 §3.8.2).
 //   - Never modifies any bootstrap weight field.
 func (s *BondingStateV11) ApplyValidatorStake(sender ncrypto.Address, pubKey []byte, amount, fee uint64, proposer ncrypto.Address) error {
 	if s == nil || s.Ledger == nil {
@@ -305,6 +308,11 @@ func (s *BondingStateV11) ApplyValidatorStake(sender ncrypto.Address, pubKey []b
 	}
 	if amount == 0 {
 		return fmt.Errorf("%w: validator stake amount must be > 0", ErrInvalidTxPayload)
+	}
+	// Architect ruling (item 10): defensive pubkey check guarantees SelectActiveValidatorsV11
+	// never encounters a bonded candidate with a missing or mismatched pubkey.
+	if len(pubKey) == 0 || ncrypto.AddressFromPublicKey(pubKey) != sender {
+		return fmt.Errorf("%w: validator stake pubkey missing or does not match sender %s", ErrInvalidTxPayload, sender.Short())
 	}
 	// Architect ruling: permanent tombstone check runs BEFORE balance check.
 	if s.TombstonedValidators[sender] {
@@ -322,6 +330,11 @@ func (s *BondingStateV11) ApplyValidatorStake(sender ncrypto.Address, pubKey []b
 	if _, carry := bits.Add64(s.BootstrapValidatorStakes[sender], newNOEStake, 0); carry != 0 {
 		return fmt.Errorf("%w: ActivePower overflow for %s", ErrBootstrapWeightOverflow, sender.Short())
 	}
+	// SPEC-003 §3.8.2 Combined Voting Power Overflow Guard: single pass over all
+	// non-tombstoned bonded addresses on the proposed post-stake state (no cached sum).
+	if err := checkTotalCandidateActivePowerV11(s, &sender, amount); err != nil {
+		return err
+	}
 	if err := s.Ledger.LockBond(sender, amount); err != nil {
 		return err
 	}
@@ -332,9 +345,7 @@ func (s *BondingStateV11) ApplyValidatorStake(sender ncrypto.Address, pubKey []b
 		}
 	}
 	s.ValidatorStakes[sender] = newNOEStake
-	if len(pubKey) > 0 {
-		s.ValidatorPubKeys[sender] = append([]byte(nil), pubKey...)
-	}
+	s.ValidatorPubKeys[sender] = append([]byte(nil), pubKey...)
 	return nil
 }
 
