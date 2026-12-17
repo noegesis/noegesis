@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/protocol"
 )
 
@@ -21,11 +22,11 @@ func TestFairLaunchGenesisCeremonyAndAntiPreMineIsolation(t *testing.T) {
 		t.Fatalf("expected ErrGenesisRequires0 for devnet, got %v", err)
 	}
 	anchor := "btc:00000000000000000002a7c4c1e48d76c5a37902165a270156b7a8d72728a054 | Noegesis Fair Launch"
-	if _, err := BuildFairLaunchGenesis(NetworkTestnet, anchor, 1796706000); !errors.Is(err, ErrCommitteeRequired) {
-		t.Fatalf("expected ErrCommitteeRequired for committeeless testnet, got %v", err)
+	if _, err := BuildFairLaunchGenesis(NetworkTestnet, anchor, 1796706000); !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+		t.Fatalf("expected ledger.ErrEmptyValidatorSet for committeeless testnet, got %v", err)
 	}
-	if _, err := BuildFairLaunchGenesis(NetworkMainnet, anchor, 1796706000); !errors.Is(err, ErrCommitteeRequired) {
-		t.Fatalf("expected ErrCommitteeRequired for committeeless mainnet, got %v", err)
+	if _, err := BuildFairLaunchGenesis(NetworkMainnet, anchor, 1796706000); !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+		t.Fatalf("expected ledger.ErrEmptyValidatorSet for committeeless mainnet, got %v", err)
 	}
 
 	comm, _, _ := testPublicGenesisCommittee(t, "ceremony-isolation")

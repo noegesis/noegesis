@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/protocol"
 )
 
@@ -17,7 +18,6 @@ const DomainFairLaunchGenesis = "noegesis/v0/fair-launch-genesis"
 var (
 	ErrEmptyGenesisAnchor  = errors.New("node: fair-launch genesis requires a non-empty public external anchor (e.g. Bitcoin block hash + headline)")
 	ErrGenesisRequires0    = errors.New("node: fair-launch genesis ceremony is only valid for zero-premine networks (testnet or mainnet)")
-	ErrCommitteeRequired   = errors.New("node: testnet and mainnet require a non-empty genesis_committee (single-proposer mode is restricted to devnet)")
 	ErrGenesisFileMismatch = errors.New("node: genesis.json verification failed (recomputed GenesisHash or roots disagree)")
 )
 
@@ -59,7 +59,7 @@ func deriveFairLaunchProposer(networkID, externalAnchor string) (*ncrypto.KeyPai
 
 // BuildFairLaunchGenesis attempts to construct a zero-premine GenesisFileSpec
 // without a genesis BFT committee. On testnet and mainnet this is rejected with
-// ErrCommitteeRequired because single-proposer mode is restricted to devnet.
+// ledger.ErrEmptyValidatorSet because single-proposer mode is restricted to devnet.
 func BuildFairLaunchGenesis(mode, externalAnchor string, genesisUnix int64) (*GenesisFileSpec, error) {
 	return BuildFairLaunchGenesisWithCommittee(mode, externalAnchor, genesisUnix, nil)
 }
@@ -81,7 +81,7 @@ func BuildFairLaunchGenesisWithCommittee(mode, externalAnchor string, genesisUni
 		return nil, ErrGenesisRequires0
 	}
 	if len(committee) == 0 {
-		return nil, fmt.Errorf("%w: network=%s", ErrCommitteeRequired, netSpec.Mode)
+		return nil, fmt.Errorf("%w: network=%s", ledger.ErrEmptyValidatorSet, netSpec.Mode)
 	}
 
 	var canonicalEntries []ValidatorPubEntry
@@ -149,7 +149,7 @@ func VerifyGenesisFile(spec *GenesisFileSpec) error {
 		return ErrGenesisRequires0
 	}
 	if len(spec.GenesisCommittee) == 0 {
-		return fmt.Errorf("%w: genesis.json has empty genesis_committee", ErrCommitteeRequired)
+		return fmt.Errorf("%w: genesis.json has empty genesis_committee", ledger.ErrEmptyValidatorSet)
 	}
 	recomputed, err := BuildFairLaunchGenesisWithCommittee(spec.Network, spec.ExternalAnchor, spec.GenesisUnix, spec.GenesisCommittee)
 	if err != nil {

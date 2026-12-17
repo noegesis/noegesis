@@ -31,6 +31,10 @@ const (
 	// Shared by Wire v11 Plan items 08 and 09.
 	MaxBootstrapVotingPower uint64 = 10_000_000_000_000
 
+	// MaxActiveValidators is the Cosmos-style top-N active BFT committee cap
+	// (SPEC-003 §3.8.2 & §4.5.8). Shared by Wire v11 Plan items 08 and 10.
+	MaxActiveValidators = 256
+
 	// Normative SPEC-003 §3.8.1 / SPEC-005 §5.2 bounds for Wire v11 bootstrap
 	// sunset and Cosmos-style signed-blocks liveness window parameters.
 	MinSunsetEpoch             uint64 = 1

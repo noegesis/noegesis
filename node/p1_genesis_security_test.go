@@ -33,7 +33,7 @@ func testPublicGenesisCommittee(t *testing.T, label string) ([]ValidatorPubEntry
 
 // TestP1_CommitteelessTestnetGenesisPublicProposerCannotForge verifies the
 // P1 security fix: committeeless testnet/mainnet genesis and startup MUST be
-// refused with ErrCommitteeRequired so that no attacker can derive the public
+// refused with ledger.ErrEmptyValidatorSet so that no attacker can derive the public
 // fair-launch proposer private key and forge height-1 blocks.
 // Reverse-verification: removing the len(committee)==0 / bootstrapVS==nil checks
 // causes BuildFairLaunchGenesis and NewDevnetNodeWithConfig to succeed and the
@@ -43,7 +43,7 @@ func TestP1_CommitteelessTestnetGenesisPublicProposerCannotForge(t *testing.T) {
 
 	spec, err := BuildFairLaunchGenesis(NetworkTestnet, anchor, 1700000000)
 	if err != nil {
-		if !errors.Is(err, ErrCommitteeRequired) {
+		if !errors.Is(err, ledger.ErrEmptyValidatorSet) {
 			t.Fatalf("BuildFairLaunchGenesis(testnet) failed with unexpected non-committee error: %v", err)
 		}
 	} else {
@@ -76,9 +76,9 @@ func TestP1_CommitteelessTestnetGenesisPublicProposerCannotForge(t *testing.T) {
 		t.Fatalf("BuildFairLaunchGenesis(testnet) succeeded without a committee (genesis=%s)", spec.GenesisHash)
 	}
 
-	// Mainnet must also reject committeeless genesis & startup with ErrCommitteeRequired.
-	if _, err := BuildFairLaunchGenesis(NetworkMainnet, anchor, 1700000000); !errors.Is(err, ErrCommitteeRequired) {
-		t.Fatalf("BuildFairLaunchGenesis(mainnet) err=%v, want ErrCommitteeRequired", err)
+	// Mainnet must also reject committeeless genesis & startup with ledger.ErrEmptyValidatorSet.
+	if _, err := BuildFairLaunchGenesis(NetworkMainnet, anchor, 1700000000); !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+		t.Fatalf("BuildFairLaunchGenesis(mainnet) err=%v, want ledger.ErrEmptyValidatorSet", err)
 	}
 	for _, mode := range []string{NetworkTestnet, NetworkMainnet} {
 		for name, cfg := range map[string]Config{
@@ -91,8 +91,8 @@ func TestP1_CommitteelessTestnetGenesisPublicProposerCannotForge(t *testing.T) {
 			if n != nil {
 				n.Close()
 			}
-			if !errors.Is(err, ErrCommitteeRequired) {
-				t.Fatalf("%s / %s: err=%v, want ErrCommitteeRequired", mode, name, err)
+			if !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+				t.Fatalf("%s / %s: err=%v, want ledger.ErrEmptyValidatorSet", mode, name, err)
 			}
 		}
 	}
@@ -312,12 +312,12 @@ func TestP1_NetworkLabelVariantsAndCommitteeGenesisCompatibility(t *testing.T) {
 		t.Fatalf("loaded genesis mismatch: %+v", loaded)
 	}
 
-	// Verify empty committee in genesis.json is rejected with ErrCommitteeRequired.
+	// Verify empty committee in genesis.json is rejected with ledger.ErrEmptyValidatorSet.
 	noComm := *spec
 	noComm.GenesisCommittee = nil
 	noComm.GenesisCommitteeHash = ""
-	if err := VerifyGenesisFile(&noComm); !errors.Is(err, ErrCommitteeRequired) {
-		t.Fatalf("empty genesis_committee err=%v, want ErrCommitteeRequired", err)
+	if err := VerifyGenesisFile(&noComm); !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+		t.Fatalf("empty genesis_committee err=%v, want ledger.ErrEmptyValidatorSet", err)
 	}
 
 	// Verify non-canonical network / network_id fields in genesis.json are rejected.

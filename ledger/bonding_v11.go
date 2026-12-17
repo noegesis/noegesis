@@ -95,6 +95,39 @@ type BondingStateV11 struct {
 	SlashedEquivocations map[string]bool
 }
 
+// ValidateBootstrapGenesisWeightsV11 validates per-validator minimum voting
+// power (>= MinValidatorStakeNoets), overflow-checked cumulative sum, and
+// normative bounds MinValidatorStakeNoets <= sum <= min(MaxBootstrapVotingPower,
+// sunset.SunsetHandoverStakeNoets) (SPEC-003 §3.8.2 item 1, SPEC-005 §5.2).
+// Shared by NewBondingStateV11 (item 09) and node.VerifyGenesisFileV11 (item 08).
+func ValidateBootstrapGenesisWeightsV11(powers []uint64, sunset protocol.SunsetPolicyParams) (uint64, error) {
+	if len(powers) == 0 {
+		return 0, ErrEmptyValidatorSet
+	}
+	var totalBoot uint64
+	for i, power := range powers {
+		if power < MinValidatorStakeNoets {
+			return 0, fmt.Errorf("%w: genesis validator %d voting_power %d < MinValidatorStakeNoets %d",
+				ErrBootstrapWeightBounds, i, power, MinValidatorStakeNoets)
+		}
+		nextTotal, carry := bits.Add64(totalBoot, power, 0)
+		if carry != 0 {
+			return 0, fmt.Errorf("%w: genesis bootstrap voting power sum overflows uint64", ErrBootstrapWeightOverflow)
+		}
+		totalBoot = nextTotal
+	}
+	upperBound := protocol.MaxBootstrapVotingPower
+	if sunset.SunsetHandoverStakeNoets < upperBound {
+		upperBound = sunset.SunsetHandoverStakeNoets
+	}
+	if totalBoot < MinValidatorStakeNoets || totalBoot > upperBound {
+		return 0, fmt.Errorf("%w: InitialBootstrapWeight %d out of [%d, %d] (MaxBootstrapVotingPower=%d, S_handover=%d)",
+			ErrBootstrapWeightBounds, totalBoot, MinValidatorStakeNoets, upperBound,
+			protocol.MaxBootstrapVotingPower, sunset.SunsetHandoverStakeNoets)
+	}
+	return totalBoot, nil
+}
+
 // NewBondingStateV11 initializes a Wire v11 genesis BondingStateV11 enforcing:
 //   - strict zero premine (TotalGenesis == 0) on testnet and mainnet;
 //   - per-validator VotingPower >= MinValidatorStakeNoets, unique addresses,
@@ -143,7 +176,7 @@ func NewBondingStateV11(
 	bootInitial := make(map[ncrypto.Address]uint64, len(genesisCommittee))
 	bootActive := make(map[ncrypto.Address]uint64, len(genesisCommittee))
 	valPubs := make(map[ncrypto.Address][]byte, len(genesisCommittee))
-	var totalBoot uint64
+	powers := make([]uint64, 0, len(genesisCommittee))
 
 	for i, gv := range genesisCommittee {
 		if len(gv.PubKey) == 0 || ncrypto.AddressFromPublicKey(gv.PubKey) != gv.Address {
@@ -152,28 +185,15 @@ func NewBondingStateV11(
 		if _, dup := bootInitial[gv.Address]; dup {
 			return nil, fmt.Errorf("%w: duplicate genesis validator %s", ErrDuplicateValidator, gv.Address.Short())
 		}
-		if gv.VotingPower < MinValidatorStakeNoets {
-			return nil, fmt.Errorf("%w: genesis validator %s voting_power %d < MinValidatorStakeNoets %d",
-				ErrBootstrapWeightBounds, gv.Address.Short(), gv.VotingPower, MinValidatorStakeNoets)
-		}
-		nextTotal, carry := bits.Add64(totalBoot, gv.VotingPower, 0)
-		if carry != 0 {
-			return nil, fmt.Errorf("%w: genesis bootstrap voting power sum overflows uint64", ErrBootstrapWeightOverflow)
-		}
-		totalBoot = nextTotal
+		powers = append(powers, gv.VotingPower)
 		bootInitial[gv.Address] = gv.VotingPower
 		bootActive[gv.Address] = gv.VotingPower
 		valPubs[gv.Address] = append([]byte(nil), gv.PubKey...)
 	}
 
-	upperBound := protocol.MaxBootstrapVotingPower
-	if sunset.SunsetHandoverStakeNoets < upperBound {
-		upperBound = sunset.SunsetHandoverStakeNoets
-	}
-	if totalBoot < MinValidatorStakeNoets || totalBoot > upperBound {
-		return nil, fmt.Errorf("%w: InitialBootstrapWeight %d out of [%d, %d] (MaxBootstrapVotingPower=%d, S_handover=%d)",
-			ErrBootstrapWeightBounds, totalBoot, MinValidatorStakeNoets, upperBound,
-			protocol.MaxBootstrapVotingPower, sunset.SunsetHandoverStakeNoets)
+	totalBoot, err := ValidateBootstrapGenesisWeightsV11(powers, sunset)
+	if err != nil {
+		return nil, err
 	}
 
 	s := &BondingStateV11{
