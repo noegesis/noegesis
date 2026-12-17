@@ -656,6 +656,9 @@ func VerifyGenesisFileV11(raw []byte, local protocol.NichePolicy, sunset protoco
 		if err != nil {
 			return nil, fmt.Errorf("%w: genesis_committee[%d].address: %v", ErrGenesisInvalidFieldV11, i, err)
 		}
+		if gv.Address != addr.String() {
+			return nil, fmt.Errorf("%w: genesis_committee[%d].address %q is not canonical lowercase bech32m (want %s)", ErrGenesisInvalidFieldV11, i, gv.Address, addr.String())
+		}
 		pk, err := hex.DecodeString(gv.PubKeyHex)
 		if err != nil || len(pk) != ncrypto.PublicKeySize {
 			return nil, fmt.Errorf("%w: genesis_committee[%d].pubkey_hex invalid length %d", ErrGenesisInvalidFieldV11, i, len(pk))

@@ -458,6 +458,89 @@ func TestV11_08_FieldValidationAndEscaping(t *testing.T) {
 		}
 	})
 
+	// 1b. Non-canonical address forms (uppercase bech32m, leading space, trailing space)
+	// must be rejected with ErrGenesisInvalidFieldV11 even though ncrypto.ParseAddress
+	// accepts them and gentx signs raw 32-byte address bytes.
+	t.Run("NonCanonicalAddressRejected", func(t *testing.T) {
+		origAddr := baseSpec.GenesisCommittee[0].Address
+		cases := []struct {
+			name string
+			addr string
+		}{
+			{"uppercase", strings.ToUpper(origAddr)},
+			{"leading_space", " " + origAddr},
+			{"trailing_space", origAddr + " "},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				s := *baseSpec
+				s.GenesisCommittee = append([]GenesisValidatorTx(nil), baseSpec.GenesisCommittee...)
+				s.GenesisCommittee[0].Address = tc.addr
+				raw := v11RecomputeDocHashAndEncode(t, &s)
+				_, err := VerifyGenesisFileV11(raw, baseParams.policy, baseParams.sunset)
+				if !errors.Is(err, ErrGenesisInvalidFieldV11) {
+					t.Fatalf("non-canonical address (%s): got %v, want ErrGenesisInvalidFieldV11", tc.name, err)
+				}
+				if !strings.Contains(err.Error(), "genesis_committee[0].address") {
+					t.Fatalf("non-canonical address (%s) error %q should identify entry index", tc.name, err.Error())
+				}
+			})
+		}
+	})
+
+	// 1c. spec_version must equal "noegesis-genesis/v11" (reject "noegesis-genesis/v10").
+	t.Run("SpecVersionValidation", func(t *testing.T) {
+		s := *baseSpec
+		s.SpecVersion = "noegesis-genesis/v10"
+		raw := v11RecomputeDocHashAndEncode(t, &s)
+		if _, err := VerifyGenesisFileV11(raw, baseParams.policy, baseParams.sunset); !errors.Is(err, ErrGenesisInvalidFieldV11) {
+			t.Fatalf("spec_version=noegesis-genesis/v10: got %v, want ErrGenesisInvalidFieldV11", err)
+		}
+	})
+
+	// 1d. zero_premine=false rejected on testnet and mainnet, accepted on devnet.
+	t.Run("ZeroPremineValidation", func(t *testing.T) {
+		// Testnet zero_premine=false -> rejected.
+		pTest := baseParams
+		pTest.zeroPremine = false
+		_, rawTest := v11BuildTestGenesis(t, pTest)
+		if _, err := VerifyGenesisFileV11(rawTest, pTest.policy, pTest.sunset); !errors.Is(err, ErrGenesisInvalidFieldV11) {
+			t.Fatalf("testnet zero_premine=false: got %v, want ErrGenesisInvalidFieldV11", err)
+		}
+
+		// Mainnet zero_premine=true -> accepted (control), zero_premine=false -> rejected.
+		pMainOK := v11TestGenesisParams{
+			network:         NetworkMainnet,
+			networkID:       "noegesis-mainnet-1",
+			externalAnchor:  v11TestStructuredAnchor,
+			genesisTimeUnix: 1770000000,
+			zeroPremine:     true,
+			policy:          protocol.DefaultEdgePolicy(),
+			sunset:          protocol.MainnetSunsetPolicyParams(),
+			keys:            keys,
+			powers:          []uint64{250 * protocol.NoetsPerNOE, 100 * protocol.NoetsPerNOE},
+		}
+		_, rawMainOK := v11BuildTestGenesis(t, pMainOK)
+		if _, err := VerifyGenesisFileV11(rawMainOK, pMainOK.policy, pMainOK.sunset); err != nil {
+			t.Fatalf("mainnet zero_premine=true control must pass, got %v", err)
+		}
+		pMainBad := pMainOK
+		pMainBad.zeroPremine = false
+		_, rawMainBad := v11BuildTestGenesis(t, pMainBad)
+		if _, err := VerifyGenesisFileV11(rawMainBad, pMainBad.policy, pMainBad.sunset); !errors.Is(err, ErrGenesisInvalidFieldV11) {
+			t.Fatalf("mainnet zero_premine=false: got %v, want ErrGenesisInvalidFieldV11", err)
+		}
+
+		// Devnet zero_premine=false -> accepted.
+		pDev := baseParams
+		pDev.network = NetworkDevnet
+		pDev.zeroPremine = false
+		_, rawDev := v11BuildTestGenesis(t, pDev)
+		if _, err := VerifyGenesisFileV11(rawDev, pDev.policy, pDev.sunset); err != nil {
+			t.Fatalf("devnet zero_premine=false must be accepted, got %v", err)
+		}
+	})
+
 	// 2. network_id boundaries: 48 chars accepted, 49 chars rejected, leading '.' rejected.
 	t.Run("NetworkIDBounds", func(t *testing.T) {
 		p48 := baseParams
@@ -498,6 +581,15 @@ func TestV11_08_FieldValidationAndEscaping(t *testing.T) {
 		_, rawDev0 := v11BuildTestGenesis(t, pDev0)
 		if _, err := VerifyGenesisFileV11(rawDev0, pDev0.policy, pDev0.sunset); err != nil {
 			t.Fatalf("devnet genesis_time_unix=0 must be accepted, got %v", err)
+		}
+
+		pDevNeg := baseParams
+		pDevNeg.network = NetworkDevnet
+		pDevNeg.genesisTimeUnix = -1
+		pDevNeg.zeroPremine = false
+		_, rawDevNeg := v11BuildTestGenesis(t, pDevNeg)
+		if _, err := VerifyGenesisFileV11(rawDevNeg, pDevNeg.policy, pDevNeg.sunset); !errors.Is(err, ErrGenesisInvalidFieldV11) {
+			t.Fatalf("devnet genesis_time_unix=-1: got %v, want ErrGenesisInvalidFieldV11", err)
 		}
 
 		pMax := baseParams
@@ -615,12 +707,25 @@ func TestV11_08_GentxValidationAndWeightBounds(t *testing.T) {
 		}
 	})
 
-	// 4. Single validator Min-1 rejected.
+	// 4. Single validator Min-1 rejected, and per-validator Min-1 with valid total sum rejected.
 	t.Run("SingleValidatorBelowMin", func(t *testing.T) {
 		p := v11DefaultTestnetParams(t, keys[:1], []uint64{protocol.MinValidatorStakeNoets - 1})
 		_, raw := v11BuildTestGenesis(t, p)
 		if _, err := VerifyGenesisFileV11(raw, p.policy, p.sunset); !errors.Is(err, ledger.ErrBootstrapWeightBounds) {
 			t.Fatalf("single validator Min-1: got %v, want ErrBootstrapWeightBounds", err)
+		}
+	})
+
+	t.Run("PerValidatorMinWithValidTotalSumRejected", func(t *testing.T) {
+		// Two validators with Min-1 and Min+5: combined sum 2*Min+4 is within
+		// [MinValidatorStakeNoets, S_handover], so ONLY the per-validator floor rejects it.
+		p := v11DefaultTestnetParams(t, keys[:2], []uint64{
+			protocol.MinValidatorStakeNoets - 1,
+			protocol.MinValidatorStakeNoets + 5,
+		})
+		_, raw := v11BuildTestGenesis(t, p)
+		if _, err := VerifyGenesisFileV11(raw, p.policy, p.sunset); !errors.Is(err, ledger.ErrBootstrapWeightBounds) {
+			t.Fatalf("per-validator Min-1 with valid total sum: got %v, want ErrBootstrapWeightBounds", err)
 		}
 	})
 
