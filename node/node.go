@@ -379,7 +379,7 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	// genesis BFT committee; single-proposer mode is restricted to devnet so no
 	// publicly-derivable genesis proposer key can ever authorize blocks on public chains.
 	if netSpec.ZeroPremine && bootstrapVS == nil {
-		return nil, fmt.Errorf("%w: network=%s", ErrCommitteeRequired, netSpec.Mode)
+		return nil, fmt.Errorf("%w: network=%s", ledger.ErrEmptyValidatorSet, netSpec.Mode)
 	}
 
 	var genesisProposer *ncrypto.KeyPair
@@ -1185,7 +1185,7 @@ func (n *DevnetNode) ProduceBlocks(count int) ([]*ledger.Block, error) {
 		if n.Chain.Validators() != nil {
 			blk, prepared, err = n.prepareBFTBlockLocked(ts, examPayload)
 		} else if n.Proposer == nil {
-			err = ErrCommitteeRequired
+			err = ledger.ErrEmptyValidatorSet
 		} else {
 			blk, prepared, err = n.Chain.PrepareProducedBlockWithExam(n.Proposer, 0, ts, examPayload)
 		}

@@ -24,6 +24,7 @@ const (
 
 const (
 	ErrEmptyValidatorSet  = ncrypto.SentinelError("ledger: validator set must be non-empty with positive power")
+	ErrCommitteeTooLarge  = ncrypto.SentinelError("ledger: validator committee exceeds MaxActiveValidators")
 	ErrDuplicateValidator = ncrypto.SentinelError("ledger: duplicate validator address")
 	ErrMissingQC          = ncrypto.SentinelError("ledger: BFT quorum certificate missing")
 	ErrUnexpectedProposer = ncrypto.SentinelError("ledger: block proposer does not match scheduled BFT proposer")
