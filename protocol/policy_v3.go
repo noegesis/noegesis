@@ -25,6 +25,12 @@ const (
 	// (SPEC-003 §3.8.1, §3.8.2; SPEC-005 §5.2).
 	MaxTotalVotingPower uint64 = (1<<63 - 1) / 8
 
+	// MaxBootstrapVotingPower is the independent cap on cumulative initial
+	// non-spendable genesis bootstrap voting power (100,000 NOE-equivalent,
+	// < 0.48% of MaxSupplyNoets; SPEC-003 §3.8.2 & SPEC-005 §5.2).
+	// Shared by Wire v11 Plan items 08 and 09.
+	MaxBootstrapVotingPower uint64 = 10_000_000_000_000
+
 	// Normative SPEC-003 §3.8.1 / SPEC-005 §5.2 bounds for Wire v11 bootstrap
 	// sunset and Cosmos-style signed-blocks liveness window parameters.
 	MinSunsetEpoch             uint64 = 1
