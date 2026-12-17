@@ -188,6 +188,35 @@ func TestV11_09_ZeroPremineAndBootstrapBounds(t *testing.T) {
 	if _, err := ov.ActivePower(v0.Address); !errors.Is(err, ErrBootstrapWeightOverflow) {
 		t.Fatalf("ActivePower overflow: got %v, want ErrBootstrapWeightOverflow", err)
 	}
+
+	// 7. Per-validator floor: Min-1 and Min+5 have a valid combined sum
+	// (2*Min+4 <= testnet S_handover), so ONLY the per-validator floor rejects it.
+	if _, err := NewBondingStateV11("testnet", tSched, tPol, tSunset, []BootstrapGenesisValidatorV11{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: MinValidatorStakeNoets - 1},
+		{Address: v1.Address, PubKey: v1.PublicKeyBytes(), VotingPower: MinValidatorStakeNoets + 5},
+	}, nil); !errors.Is(err, ErrBootstrapWeightBounds) {
+		t.Fatalf("per-validator Min-1 with valid total sum: got %v, want ErrBootstrapWeightBounds", err)
+	}
+
+	// 8. Address / PubKey mismatch must be rejected with ErrAddressMismatch.
+	if _, err := NewBondingStateV11("testnet", tSched, tPol, tSunset, []BootstrapGenesisValidatorV11{
+		{Address: v0.Address, PubKey: v1.PublicKeyBytes(), VotingPower: MinValidatorStakeNoets},
+	}, nil); !errors.Is(err, ncrypto.ErrAddressMismatch) {
+		t.Fatalf("address/pubkey mismatch: got %v, want ErrAddressMismatch", err)
+	}
+	if _, err := NewBondingStateV11("testnet", tSched, tPol, tSunset, []BootstrapGenesisValidatorV11{
+		{Address: v0.Address, PubKey: nil, VotingPower: MinValidatorStakeNoets},
+	}, nil); !errors.Is(err, ncrypto.ErrAddressMismatch) {
+		t.Fatalf("empty pubkey: got %v, want ErrAddressMismatch", err)
+	}
+
+	// 9. Duplicate genesis validator address must be rejected with ErrDuplicateValidator.
+	if _, err := NewBondingStateV11("testnet", tSched, tPol, tSunset, []BootstrapGenesisValidatorV11{
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: MinValidatorStakeNoets},
+		{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: MinValidatorStakeNoets},
+	}, nil); !errors.Is(err, ErrDuplicateValidator) {
+		t.Fatalf("duplicate genesis validator address: got %v, want ErrDuplicateValidator", err)
+	}
 }
 
 // TestV11_09_MixedUnstakeOrderAndRemainingFloor covers requirement (b):
@@ -1036,6 +1065,413 @@ func TestV11_09_CloneDeepCopyIsolation(t *testing.T) {
 	if bytes.Equal(orig.ValidatorPubKeys[v0.Address], cp2.ValidatorPubKeys[v0.Address]) {
 		t.Fatalf("expected pubkey byte slices to diverge after mutating original")
 	}
+}
+
+// assertBondingStateV11Equal compares every observable field of got against want,
+// including Ledger balances, locked bonds, TotalGenesis, TotalMinted, TotalBurned,
+// both unbonding queues, both active stake maps, BootstrapInitialStakes,
+// ValidatorPubKeys, TombstonedValidators, SlashedEquivocations, and bootstrap counters.
+func assertBondingStateV11Equal(t *testing.T, got, want *BondingStateV11) {
+	t.Helper()
+	if got.Network != want.Network {
+		t.Fatalf("Network mismatch: got %q, want %q", got.Network, want.Network)
+	}
+	if got.Ledger.TotalGenesis() != want.Ledger.TotalGenesis() {
+		t.Fatalf("Ledger.TotalGenesis mismatch: got %d, want %d", got.Ledger.TotalGenesis(), want.Ledger.TotalGenesis())
+	}
+	if got.Ledger.TotalMinted() != want.Ledger.TotalMinted() {
+		t.Fatalf("Ledger.TotalMinted mismatch: got %d, want %d", got.Ledger.TotalMinted(), want.Ledger.TotalMinted())
+	}
+	if got.Ledger.TotalBurned() != want.Ledger.TotalBurned() {
+		t.Fatalf("Ledger.TotalBurned mismatch: got %d, want %d", got.Ledger.TotalBurned(), want.Ledger.TotalBurned())
+	}
+	assertAddrUint64MapEqual(t, "Ledger.Balances", got.Ledger.BalancesSnapshot(), want.Ledger.BalancesSnapshot())
+	assertAddrUint64MapEqual(t, "Ledger.LockedBonds", got.Ledger.LockedBondsSnapshot(), want.Ledger.LockedBondsSnapshot())
+	assertAddrUint64MapEqual(t, "ValidatorStakes", got.ValidatorStakes, want.ValidatorStakes)
+	assertAddrUint64MapEqual(t, "BootstrapValidatorStakes", got.BootstrapValidatorStakes, want.BootstrapValidatorStakes)
+	assertAddrUint64MapEqual(t, "BootstrapInitialStakes", got.BootstrapInitialStakes, want.BootstrapInitialStakes)
+
+	if len(got.UnbondingQueue) != len(want.UnbondingQueue) {
+		t.Fatalf("UnbondingQueue len mismatch: got %d (%+v), want %d (%+v)",
+			len(got.UnbondingQueue), got.UnbondingQueue, len(want.UnbondingQueue), want.UnbondingQueue)
+	}
+	for i := range want.UnbondingQueue {
+		if got.UnbondingQueue[i] != want.UnbondingQueue[i] {
+			t.Fatalf("UnbondingQueue[%d] mismatch: got %+v, want %+v", i, got.UnbondingQueue[i], want.UnbondingQueue[i])
+		}
+	}
+
+	if len(got.BootstrapUnbondingQueue) != len(want.BootstrapUnbondingQueue) {
+		t.Fatalf("BootstrapUnbondingQueue len mismatch: got %d (%+v), want %d (%+v)",
+			len(got.BootstrapUnbondingQueue), got.BootstrapUnbondingQueue, len(want.BootstrapUnbondingQueue), want.BootstrapUnbondingQueue)
+	}
+	for i := range want.BootstrapUnbondingQueue {
+		if got.BootstrapUnbondingQueue[i] != want.BootstrapUnbondingQueue[i] {
+			t.Fatalf("BootstrapUnbondingQueue[%d] mismatch: got %+v, want %+v", i, got.BootstrapUnbondingQueue[i], want.BootstrapUnbondingQueue[i])
+		}
+	}
+
+	if len(got.ValidatorPubKeys) != len(want.ValidatorPubKeys) {
+		t.Fatalf("ValidatorPubKeys len mismatch: got %d, want %d", len(got.ValidatorPubKeys), len(want.ValidatorPubKeys))
+	}
+	for _, addr := range ncrypto.SortedAddressKeys(want.ValidatorPubKeys) {
+		if !bytes.Equal(got.ValidatorPubKeys[addr], want.ValidatorPubKeys[addr]) {
+			t.Fatalf("ValidatorPubKeys[%s] mismatch", addr.Short())
+		}
+	}
+
+	if len(got.TombstonedValidators) != len(want.TombstonedValidators) {
+		t.Fatalf("TombstonedValidators len mismatch: got %d, want %d", len(got.TombstonedValidators), len(want.TombstonedValidators))
+	}
+	for _, addr := range ncrypto.SortedAddressKeys(want.TombstonedValidators) {
+		if got.TombstonedValidators[addr] != want.TombstonedValidators[addr] {
+			t.Fatalf("TombstonedValidators[%s] mismatch: got %v, want %v", addr.Short(), got.TombstonedValidators[addr], want.TombstonedValidators[addr])
+		}
+	}
+
+	if len(got.SlashedEquivocations) != len(want.SlashedEquivocations) {
+		t.Fatalf("SlashedEquivocations len mismatch: got %d, want %d", len(got.SlashedEquivocations), len(want.SlashedEquivocations))
+	}
+	for _, k := range ncrypto.SortedKeys(want.SlashedEquivocations) {
+		if got.SlashedEquivocations[k] != want.SlashedEquivocations[k] {
+			t.Fatalf("SlashedEquivocations[%q] mismatch: got %v, want %v", k, got.SlashedEquivocations[k], want.SlashedEquivocations[k])
+		}
+	}
+
+	if got.InitialBootstrapWeight != want.InitialBootstrapWeight {
+		t.Fatalf("InitialBootstrapWeight mismatch: got %d, want %d", got.InitialBootstrapWeight, want.InitialBootstrapWeight)
+	}
+	if got.TotalBootstrapBurned != want.TotalBootstrapBurned {
+		t.Fatalf("TotalBootstrapBurned mismatch: got %d, want %d", got.TotalBootstrapBurned, want.TotalBootstrapBurned)
+	}
+	if got.BootstrapDecayStep != want.BootstrapDecayStep {
+		t.Fatalf("BootstrapDecayStep mismatch: got %d, want %d", got.BootstrapDecayStep, want.BootstrapDecayStep)
+	}
+}
+
+func assertAddrUint64MapEqual(t *testing.T, name string, got, want map[ncrypto.Address]uint64) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s len mismatch: got %d (%v), want %d (%v)", name, len(got), got, len(want), want)
+	}
+	for _, addr := range ncrypto.SortedAddressKeys(want) {
+		gv, ok := got[addr]
+		if !ok || gv != want[addr] {
+			t.Fatalf("%s[%s] mismatch: got %d (present=%v), want %d", name, addr.Short(), gv, ok, want[addr])
+		}
+	}
+}
+
+// TestV11_09_DualConservationDetectsEachViolation verifies that each of the 6
+// independent sub-checks in CheckDualConservation rejects a targeted single-fault
+// state with ErrBondingConservation and a diagnostic message identifying the exact
+// violated invariant.
+func TestV11_09_DualConservationDetectsEachViolation(t *testing.T) {
+	v0 := v11BondKey(t, "cons-v0")
+	v1 := v11BondKey(t, "cons-v1")
+	v2 := v11BondKey(t, "cons-v2")
+	tSched, tPol, tSunset := v11BondTestnetPolicies()
+	mSched, mPol, mSunset := v11BondMainnetPolicies()
+
+	// Build a clean baseline testnet state where:
+	//   - v0 & v1 hold bootstrap stakes (200 NOE each, total 400 NOE <= 1,000 NOE S_handover);
+	//   - v0 & v1 each hold 200 NOE active real NOE stake;
+	//   - v2 holds 200 NOE active real NOE stake (0 bootstrap) and 50 NOE in UnbondingQueue.
+	makeBaseline := func(t *testing.T, network string, sched EpochSchedule, pol protocol.NichePolicy, sunset protocol.SunsetPolicyParams) *BondingStateV11 {
+		t.Helper()
+		st, err := NewBondingStateV11(network, sched, pol, sunset, []BootstrapGenesisValidatorV11{
+			{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 200 * protocol.NoetsPerNOE},
+			{Address: v1.Address, PubKey: v1.PublicKeyBytes(), VotingPower: 200 * protocol.NoetsPerNOE},
+		}, nil)
+		if err != nil {
+			t.Fatalf("NewBondingStateV11(%s): %v", network, err)
+		}
+		st.Ledger.Mint(v0.Address, 200*protocol.NoetsPerNOE)
+		st.Ledger.Mint(v1.Address, 200*protocol.NoetsPerNOE)
+		st.Ledger.Mint(v2.Address, 250*protocol.NoetsPerNOE)
+		if err := st.ApplyValidatorStake(v0.Address, v0.PublicKeyBytes(), 200*protocol.NoetsPerNOE, 0, v0.Address); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ApplyValidatorStake(v1.Address, v1.PublicKeyBytes(), 200*protocol.NoetsPerNOE, 0, v0.Address); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ApplyValidatorStake(v2.Address, v2.PublicKeyBytes(), 250*protocol.NoetsPerNOE, 0, v0.Address); err != nil {
+			t.Fatal(err)
+		}
+		// Unstake 50 NOE from v2 so UnbondingQueue has a valid entry (leaving 200 NOE active).
+		if err := st.ApplyValidatorUnstake(v2.Address, 50*protocol.NoetsPerNOE, 0, v0.Address, 2); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.CheckDualConservation(); err != nil {
+			t.Fatalf("baseline state must pass CheckDualConservation: %v", err)
+		}
+		return st
+	}
+
+	// (a) Tombstoned validator retains active ValidatorStakes OR BootstrapValidatorStakes.
+	t.Run("a_TombstonedRetainsValidatorStakes", func(t *testing.T) {
+		st := makeBaseline(t, "testnet", tSched, tPol, tSunset)
+		// v2 has active NOE ValidatorStakes (200 NOE) and 0 bootstrap weight; all other checks remain valid.
+		st.TombstonedValidators[v2.Address] = true
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "tombstoned validator") || !strings.Contains(err.Error(), "retains active stake") {
+			t.Fatalf("error %q does not identify tombstoned active stake violation", err.Error())
+		}
+	})
+
+	t.Run("a_TombstonedRetainsBootstrapValidatorStakes", func(t *testing.T) {
+		st, err := NewBondingStateV11("testnet", tSched, tPol, tSunset, []BootstrapGenesisValidatorV11{
+			{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 200 * protocol.NoetsPerNOE},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// v0 has active BootstrapValidatorStakes (200 NOE) and 0 NOE stake; all other checks remain valid.
+		st.TombstonedValidators[v0.Address] = true
+		err = st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "tombstoned validator") || !strings.Contains(err.Error(), "retains active stake") {
+			t.Fatalf("error %q does not identify tombstoned active stake violation", err.Error())
+		}
+	})
+
+	// (b) TotalBootstrapBurned incremented by 1 breaks the bootstrap weight conservation equation.
+	t.Run("b_BootstrapEquationBrokenByBurnedPlusOne", func(t *testing.T) {
+		st := makeBaseline(t, "testnet", tSched, tPol, tSunset)
+		st.TotalBootstrapBurned++
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "!= InitialBootstrapWeight(") {
+			t.Fatalf("error %q does not identify bootstrap conservation equation violation", err.Error())
+		}
+	})
+
+	// (c) Moving 1 noet of LockedBond from v0 to v1 preserves sum(LockedBonds) and
+	// Ledger.CheckConservationFull(), so ONLY the per-account check catches it.
+	t.Run("c_PerAccountLockedBondMovedPreservingTotal", func(t *testing.T) {
+		st := makeBaseline(t, "testnet", tSched, tPol, tSunset)
+		if err := st.Ledger.UnlockBond(v0.Address, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Ledger.Transfer(v0.Address, v1.Address, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Ledger.LockBond(v1.Address, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Ledger.CheckConservationFull(); err != nil {
+			t.Fatalf("prerequisite failed: Ledger.CheckConservationFull should still hold, got %v", err)
+		}
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "expected NOE bond=") {
+			t.Fatalf("error %q does not identify per-account LockedBond mismatch", err.Error())
+		}
+	})
+
+	// (d) Incrementing an UnbondingQueue entry's Amount by 1 breaks the sum(LockedBonds)
+	// == sum(ValidatorStakes)+sum(UnbondingQueue) total equation.
+	t.Run("d_UnbondingQueueAmountPlusOneBreaksTotalLocked", func(t *testing.T) {
+		st := makeBaseline(t, "testnet", tSched, tPol, tSunset)
+		st.UnbondingQueue[0].Amount++
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "sum(LockedBonds)=") {
+			t.Fatalf("error %q does not identify total LockedBonds equation violation", err.Error())
+		}
+	})
+
+	// (e) Non-zero TotalGenesis on testnet and mainnet (while Ledger.CheckConservationFull
+	// still passes because CreditGenesis credits both Balance and TotalGenesis).
+	t.Run("e_TestnetNonZeroTotalGenesis", func(t *testing.T) {
+		st := makeBaseline(t, "testnet", tSched, tPol, tSunset)
+		st.Ledger.CreditGenesis(v0.Address, 1)
+		if err := st.Ledger.CheckConservationFull(); err != nil {
+			t.Fatalf("prerequisite failed: Ledger.CheckConservationFull should still hold, got %v", err)
+		}
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "testnet TotalGenesis=") {
+			t.Fatalf("error %q does not identify testnet TotalGenesis violation", err.Error())
+		}
+	})
+
+	t.Run("e_MainnetNonZeroTotalGenesis", func(t *testing.T) {
+		st := makeBaseline(t, "mainnet", mSched, mPol, mSunset)
+		st.Ledger.CreditGenesis(v0.Address, 1)
+		if err := st.Ledger.CheckConservationFull(); err != nil {
+			t.Fatalf("prerequisite failed: Ledger.CheckConservationFull should still hold, got %v", err)
+		}
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "mainnet TotalGenesis=") {
+			t.Fatalf("error %q does not identify mainnet TotalGenesis violation", err.Error())
+		}
+	})
+
+	// (f) InitialBootstrapWeight exceeds min(MaxBootstrapVotingPower, S_handover) while
+	// keeping active + unbonding + burned == InitialBootstrapWeight intact, so ONLY the
+	// upper-bound check rejects it (tested for both S_handover cap and MaxBootstrapVotingPower cap).
+	t.Run("f_InitialBootstrapWeightExceedsSHandoverCap", func(t *testing.T) {
+		st := makeBaseline(t, "testnet", tSched, tPol, tSunset)
+		target := tSunset.SunsetHandoverStakeNoets + 1
+		delta := target - st.InitialBootstrapWeight
+		st.InitialBootstrapWeight += delta
+		st.BootstrapValidatorStakes[v0.Address] += delta
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "> min(MaxBootstrapVotingPower=") {
+			t.Fatalf("error %q does not identify InitialBootstrapWeight upper-bound violation", err.Error())
+		}
+	})
+
+	t.Run("f_InitialBootstrapWeightExceedsMaxBootstrapVotingPowerCap", func(t *testing.T) {
+		customSunset := mSunset
+		customSunset.SunsetHandoverStakeNoets = 2 * protocol.MaxBootstrapVotingPower
+		st := makeBaseline(t, "mainnet", mSched, mPol, customSunset)
+		target := protocol.MaxBootstrapVotingPower + 1
+		delta := target - st.InitialBootstrapWeight
+		st.InitialBootstrapWeight += delta
+		st.BootstrapValidatorStakes[v0.Address] += delta
+		err := st.CheckDualConservation()
+		if !errors.Is(err, ErrBondingConservation) {
+			t.Fatalf("got %v, want ErrBondingConservation", err)
+		}
+		if !strings.Contains(err.Error(), "> min(MaxBootstrapVotingPower=") {
+			t.Fatalf("error %q does not identify InitialBootstrapWeight upper-bound violation", err.Error())
+		}
+	})
+}
+
+// TestV11_09_ExecuteBlockAtomicOnFailure verifies that ExecuteBlock leaves s
+// completely unmodified (field-for-field equal to a pre-execution Clone) when any
+// step inside the block fails:
+//   - (a) 1st evidence succeeds, 2nd evidence duplicates (Offender, Height);
+//   - (b) evidence succeeds, 1st tx succeeds, 2nd tx fails (over-unstake);
+//   - (c) evidence and txs succeed, maturity fails (synthetically constructed because
+//     normal conserved states cannot trigger UnlockBond underflow or uint64 overflow).
+func TestV11_09_ExecuteBlockAtomicOnFailure(t *testing.T) {
+	v0 := v11BondKey(t, "atom-v0")
+	v1 := v11BondKey(t, "atom-v1")
+	v2 := v11BondKey(t, "atom-v2")
+	sched, pol, sunset := v11BondTestnetPolicies()
+	gen := sha256.Sum256([]byte("atom-gen"))
+
+	// Build a rich valid state with balances, locked bonds, active NOE & bootstrap
+	// stakes, and pending entries in BOTH unbonding queues.
+	makeRichState := func(t *testing.T) *BondingStateV11 {
+		t.Helper()
+		st, err := NewBondingStateV11("testnet", sched, pol, sunset, []BootstrapGenesisValidatorV11{
+			{Address: v0.Address, PubKey: v0.PublicKeyBytes(), VotingPower: 300 * protocol.NoetsPerNOE},
+			{Address: v1.Address, PubKey: v1.PublicKeyBytes(), VotingPower: 300 * protocol.NoetsPerNOE},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Ledger.Mint(v1.Address, 250*protocol.NoetsPerNOE)
+		st.Ledger.Mint(v2.Address, 300*protocol.NoetsPerNOE)
+		if err := st.ApplyValidatorStake(v1.Address, v1.PublicKeyBytes(), 200*protocol.NoetsPerNOE, 0, v0.Address); err != nil {
+			t.Fatal(err)
+		}
+		// Mixed unstake on v1 at height 2 -> populates BOTH BootstrapUnbondingQueue (300 NOE)
+		// and UnbondingQueue (50 NOE), leaving 150 NOE active NOE stake on v1.
+		if err := st.ApplyValidatorUnstake(v1.Address, 350*protocol.NoetsPerNOE, 0, v0.Address, 2); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.CheckDualConservation(); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	// (a) Evidence 1 succeeds (mutating balances, locked bonds, burned, both queues,
+	// stakes, tombstones, slashed map, TotalBootstrapBurned); Evidence 2 duplicates (v1, h=3).
+	t.Run("a_DuplicateSecondEvidenceRollsBackFirst", func(t *testing.T) {
+		st := makeRichState(t)
+		before := st.Clone()
+
+		ev1 := v11BondMakePrevalidatedEvidence(gen, v1, 3, 0)
+		ev2 := v11BondMakePrevalidatedEvidence(gen, v1, 3, 1) // same (Offender, Height)
+
+		_, err := st.ExecuteBlock(5, v0.Address, []*EquivocationEvidence{ev1, ev2}, nil)
+		if !errors.Is(err, ErrDuplicateEvidence) {
+			t.Fatalf("got %v, want ErrDuplicateEvidence", err)
+		}
+		assertBondingStateV11Equal(t, st, before)
+	})
+
+	// (b) Valid evidence + valid stake tx (with fee) + failing over-unstake tx.
+	t.Run("b_ValidEvidenceAndTx1RolledBackWhenTx2Fails", func(t *testing.T) {
+		st := makeRichState(t)
+		before := st.Clone()
+
+		ev1 := v11BondMakePrevalidatedEvidence(gen, v1, 3, 0)
+		stakeTx, err := NewValidatorStakeTx(v2, 150*protocol.NoetsPerNOE, 1_000, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// v2 has 150 NOE active after stakeTx; unstaking 150 NOE + 1 fails with ErrInsufficientStakedAmount.
+		badUnstakeTx, err := NewValidatorUnstakeTx(v2, 150*protocol.NoetsPerNOE+1, 0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = st.ExecuteBlock(5, v0.Address, []*EquivocationEvidence{ev1}, []*Tx{stakeTx, badUnstakeTx})
+		if !errors.Is(err, ErrInsufficientStakedAmount) {
+			t.Fatalf("got %v, want ErrInsufficientStakedAmount", err)
+		}
+		assertBondingStateV11Equal(t, st, before)
+	})
+
+	// (c) Valid tx succeeds, then ReleaseMaturedUnbondings fails.
+	// Note: From any conserved normal path, ReleaseMaturedUnbondings cannot fail because:
+	//   1. CheckDualConservation maintains LockedBondOf(v) == ValidatorStakes[v] + sum(UnbondingQueue[v]),
+	//      so Ledger.UnlockBond cannot underflow; and
+	//   2. TotalBootstrapBurned + sum(BootstrapUnbondingQueue) <= InitialBootstrapWeight
+	//      <= min(MaxBootstrapVotingPower, S_handover) <= 10^13 << math.MaxUint64, so uint64
+	//      addition in TotalBootstrapBurned cannot overflow.
+	// To still exercise ExecuteBlock rollback when Step 3 fails after Step 2 succeeds, we
+	// construct a synthetic pre-state with TotalBootstrapBurned = math.MaxUint64 and a
+	// maturing bootstrap unbonding entry at UnlockHeight == blockH.
+	t.Run("c_ValidTxRolledBackWhenMaturityFails_SyntheticPreState", func(t *testing.T) {
+		st := makeRichState(t)
+		// Force TotalBootstrapBurned overflow on the maturing entry at UnlockHeight = 2 + EpochDuration = 12.
+		st.TotalBootstrapBurned = math.MaxUint64
+		before := st.Clone()
+
+		stakeTx, err := NewValidatorStakeTx(v2, 150*protocol.NoetsPerNOE, 1_000, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transferTx, err := NewTransferTx(v2, v0.Address, 10*protocol.NoetsPerNOE, 500, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		matureH := uint64(2) + sched.EpochDuration() // 12
+		_, err = st.ExecuteBlock(matureH, v0.Address, nil, []*Tx{stakeTx, transferTx})
+		if !errors.Is(err, ErrBootstrapWeightOverflow) {
+			t.Fatalf("got %v, want ErrBootstrapWeightOverflow", err)
+		}
+		assertBondingStateV11Equal(t, st, before)
+	})
 }
 
 // TestV11_09_ProductionCodeDoesNotReferenceV11BondingSymbols covers
