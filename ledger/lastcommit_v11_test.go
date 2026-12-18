@@ -348,7 +348,7 @@ func TestV11_11_UsesPreviousHeightCommittee(t *testing.T) {
 	}
 
 	// Block 1 (empty) -> V_1 = V_2 = V_3 = {A, B, C}.
-	if _, err := ExecuteBlockV11(bond, com, 1, C.Address, nil, nil); err != nil {
+	if _, err := ExecuteBlockV11(bond, com, 1, C.Address, nil, nil, nil); err != nil {
 		t.Fatalf("ExecuteBlockV11(1): %v", err)
 	}
 
@@ -361,13 +361,13 @@ func TestV11_11_UsesPreviousHeightCommittee(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewValidatorUnstakeTx(B): %v", err)
 	}
-	if _, err := ExecuteBlockV11(bond, com, 2, C.Address, nil, []*Tx{txStakeD, txUnstakeB}); err != nil {
+	if _, err := ExecuteBlockV11(bond, com, 2, C.Address, v11EmptyLastCommitForHeight(2), nil, []*Tx{txStakeD, txUnstakeB}); err != nil {
 		t.Fatalf("ExecuteBlockV11(2): %v", err)
 	}
 
 	// Block 3 (empty): after Block 3 commits, History[3] = V_3 = {A, B, C} and
 	// Validators = V_4 = {A, C, D}.
-	if _, err := ExecuteBlockV11(bond, com, 3, B.Address, nil, nil); err != nil {
+	if _, err := ExecuteBlockV11(bond, com, 3, B.Address, v11EmptyLastCommitForHeight(3), nil, nil); err != nil {
 		t.Fatalf("ExecuteBlockV11(3): %v", err)
 	}
 
@@ -833,8 +833,12 @@ func TestV11_11_ProductionCodeDoesNotReferenceV11LastCommitSymbols(t *testing.T)
 		t.Fatal(err)
 	}
 	targetRel := filepath.Join("ledger", "lastcommit_v11.go")
+	committeeRel := filepath.Join("ledger", "committee_v11.go")
+	signingRel := filepath.Join("ledger", "signing_window_v11.go")
 	allowedFiles := map[string]bool{
-		targetRel: true,
+		targetRel:    true,
+		committeeRel: true, // Wire v11 Plan item 12 (test-only until item 22) returns ErrInvalidLastCommit on missing V_{H-1}
+		signingRel:   true, // Wire v11 Plan item 12 (test-only until item 22) wraps ErrInvalidLastCommit on Step 1 precondition failure
 	}
 
 	fset := token.NewFileSet()

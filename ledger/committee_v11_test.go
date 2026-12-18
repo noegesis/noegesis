@@ -519,7 +519,7 @@ func TestV11_10_HPlus2ActivationDelay(t *testing.T) {
 		}
 
 		// Execute block h=1 with stakeTx.
-		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*Tx{stakeTx}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil, []*Tx{stakeTx}); err != nil {
 			t.Fatalf("ExecuteBlockV11(1): %v", err)
 		}
 		v2, ok := com.ValidatorSetAtHeight(2)
@@ -530,7 +530,7 @@ func TestV11_10_HPlus2ActivationDelay(t *testing.T) {
 			t.Fatalf("newly staked k[2] must NOT be in V_{h+1}=V_2")
 		}
 		// Advance block h=2 (empty) so V_3 becomes ValidatorSetAtHeight(3).
-		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, v11EmptyLastCommitForHeight(2), nil, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(2): %v", err)
 		}
 		v3, ok := com.ValidatorSetAtHeight(3)
@@ -550,14 +550,14 @@ func TestV11_10_HPlus2ActivationDelay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*Tx{unstakeTx}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil, []*Tx{unstakeTx}); err != nil {
 			t.Fatalf("ExecuteBlockV11(1): %v", err)
 		}
 		v2, ok := com.ValidatorSetAtHeight(2)
 		if !ok || !v2.HasValidator(k[1].Address) {
 			t.Fatalf("fully unstaked k[1] MUST still be in V_{h+1}=V_2")
 		}
-		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, v11EmptyLastCommitForHeight(2), nil, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(2): %v", err)
 		}
 		v3, ok := com.ValidatorSetAtHeight(3)
@@ -571,14 +571,14 @@ func TestV11_10_HPlus2ActivationDelay(t *testing.T) {
 		k := allKeys[:2]
 		bond, com := newGenesis(t, k)
 		ev := v11BondMakePrevalidatedEvidence(gen, k[1], 1, 0)
-		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, []*EquivocationEvidence{ev}, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*EquivocationEvidence{ev}, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(1): %v", err)
 		}
 		v2, ok := com.ValidatorSetAtHeight(2)
 		if !ok || !v2.HasValidator(k[1].Address) {
 			t.Fatalf("slashed k[1] MUST still be in V_{h+1}=V_2")
 		}
-		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, v11EmptyLastCommitForHeight(2), nil, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(2): %v", err)
 		}
 		v3, ok := com.ValidatorSetAtHeight(3)
@@ -613,7 +613,7 @@ func TestV11_10_HPlus2ActivationDelay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ExecuteBlockV11(bond, com, 1, ks[2].Address, nil, []*Tx{stakeTx}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, ks[2].Address, nil, nil, []*Tx{stakeTx}); err != nil {
 			t.Fatalf("ExecuteBlockV11(1): %v", err)
 		}
 		// At h+1 = 2: old membership still governs!
@@ -625,7 +625,7 @@ func TestV11_10_HPlus2ActivationDelay(t *testing.T) {
 			t.Fatalf("V_2 must keep old membership (ks[0] out, ks[1] in)")
 		}
 		// Advance block h=2 -> V_3 activates!
-		if _, err := ExecuteBlockV11(bond, com, 2, ks[2].Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 2, ks[2].Address, v11EmptyLastCommitForHeight(2), nil, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(2): %v", err)
 		}
 		v3, ok := com.ValidatorSetAtHeight(3)
@@ -722,7 +722,7 @@ func TestV11_10_ProposerPriorityInheritanceHandWorkedAndReEntry(t *testing.T) {
 		}
 
 		// Block #1 (empty) -> V_3 has non-zero priorities [+10e9, +20e9, -30e9].
-		if _, err := ExecuteBlockV11(bond, com, 1, C.Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, C.Address, nil, nil, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(1): %v", err)
 		}
 		wantV3 := map[ncrypto.Address]int64{
@@ -745,7 +745,7 @@ func TestV11_10_ProposerPriorityInheritanceHandWorkedAndReEntry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ExecuteBlockV11(bond, com, 2, C.Address, nil, []*Tx{txStakeD, txUnstakeB}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 2, C.Address, v11EmptyLastCommitForHeight(2), nil, []*Tx{txStakeD, txUnstakeB}); err != nil {
 			t.Fatalf("ExecuteBlockV11(2): %v", err)
 		}
 		// Advance Block #3 (empty) so V_4 becomes ValidatorSetAtHeight(4).
@@ -768,7 +768,7 @@ func TestV11_10_ProposerPriorityInheritanceHandWorkedAndReEntry(t *testing.T) {
 			}
 		}
 
-		if _, err := ExecuteBlockV11(bond, com, 3, B.Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 3, B.Address, v11EmptyLastCommitForHeight(3), nil, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(3): %v", err)
 		}
 		v4, ok := com.ValidatorSetAtHeight(4)
@@ -815,7 +815,7 @@ func TestV11_10_ProposerPriorityInheritanceHandWorkedAndReEntry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ExecuteBlockV11(bond, com, 1, ks[1].Address, nil, []*Tx{txPushOut}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, ks[1].Address, nil, nil, []*Tx{txPushOut}); err != nil {
 			t.Fatalf("ExecuteBlockV11(1): %v", err)
 		}
 		if com.NextValidators.HasValidator(ks[0].Address) {
@@ -830,7 +830,7 @@ func TestV11_10_ProposerPriorityInheritanceHandWorkedAndReEntry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ExecuteBlockV11(bond, com, 2, ks[1].Address, nil, []*Tx{txReEnter}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 2, ks[1].Address, v11EmptyLastCommitForHeight(2), nil, []*Tx{txReEnter}); err != nil {
 			t.Fatalf("ExecuteBlockV11(2): %v", err)
 		}
 		if !com.NextValidators.HasValidator(ks[0].Address) {
@@ -915,7 +915,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		beforeBond, beforeCom := bond.Clone(), com.Clone()
 
 		evLast := v11BondMakePrevalidatedEvidence(gen, k[0], 1, 0)
-		_, err := ExecuteBlockV11(bond, com, 1, k[0].Address, []*EquivocationEvidence{evLast}, nil)
+		_, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*EquivocationEvidence{evLast}, nil)
 		if !errors.Is(err, ErrEmptyValidatorSet) {
 			t.Fatalf("slashing last validator: got %v, want ErrEmptyValidatorSet", err)
 		}
@@ -923,7 +923,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		assertCommitteeStateV11Equal(t, com, beforeCom)
 
 		// Without that evidence, the same block executes cleanly.
-		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil, nil); err != nil {
 			t.Fatalf("same block without emptying evidence should succeed, got %v", err)
 		}
 	})
@@ -937,14 +937,14 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*Tx{txExit})
+		_, err = ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil, []*Tx{txExit})
 		if !errors.Is(err, ErrEmptyValidatorSet) {
 			t.Fatalf("last validator full unstake: got %v, want ErrEmptyValidatorSet", err)
 		}
 		assertBondingStateV11Equal(t, bond, beforeBond)
 		assertCommitteeStateV11Equal(t, com, beforeCom)
 
-		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil, nil); err != nil {
 			t.Fatalf("same block without emptying unstake should succeed, got %v", err)
 		}
 	})
@@ -961,15 +961,15 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		}
 
 		// Verify each alone succeeds on clones.
-		if _, err := ExecuteBlockV11(bond.Clone(), com.Clone(), 1, k[0].Address, []*EquivocationEvidence{evK0}, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond.Clone(), com.Clone(), 1, k[0].Address, nil, []*EquivocationEvidence{evK0}, nil); err != nil {
 			t.Fatalf("evK0 alone should succeed: %v", err)
 		}
-		if _, err := ExecuteBlockV11(bond.Clone(), com.Clone(), 1, k[0].Address, nil, []*Tx{txExitK1}); err != nil {
+		if _, err := ExecuteBlockV11(bond.Clone(), com.Clone(), 1, k[0].Address, nil, nil, []*Tx{txExitK1}); err != nil {
 			t.Fatalf("txExitK1 alone should succeed: %v", err)
 		}
 
 		// Together they empty the committee -> whole block rejected!
-		_, err = ExecuteBlockV11(bond, com, 1, k[0].Address, []*EquivocationEvidence{evK0}, []*Tx{txExitK1})
+		_, err = ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*EquivocationEvidence{evK0}, []*Tx{txExitK1})
 		if !errors.Is(err, ErrEmptyValidatorSet) {
 			t.Fatalf("combined evidence+unstake emptying committee: got %v, want ErrEmptyValidatorSet", err)
 		}
@@ -982,16 +982,16 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		bond, com := makeTwoVal(t)
 		bond.Ledger.Mint(k[1].Address, 150*protocol.NoetsPerNOE)
 		txStake, _ := NewValidatorStakeTx(k[1], 150*protocol.NoetsPerNOE, 0, 0)
-		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*Tx{txStake}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, nil, []*Tx{txStake}); err != nil {
 			t.Fatal(err)
 		}
 		// Block 2: k[1] unstakes 250 NOE (200 boot + 50 NOE) -> matures at 2 + EpochDuration = 12, leaving 100 NOE active.
 		txUnstake, _ := NewValidatorUnstakeTx(k[1], 250*protocol.NoetsPerNOE, 0, 1)
-		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, nil, []*Tx{txUnstake}); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, v11EmptyLastCommitForHeight(2), nil, []*Tx{txUnstake}); err != nil {
 			t.Fatal(err)
 		}
 		for h := uint64(3); h < 12; h++ {
-			if _, err := ExecuteBlockV11(bond, com, h, k[0].Address, nil, nil); err != nil {
+			if _, err := ExecuteBlockV11(bond, com, h, k[0].Address, v11EmptyLastCommitForHeight(h), nil, nil); err != nil {
 				t.Fatalf("ExecuteBlockV11(%d): %v", h, err)
 			}
 		}
@@ -1003,7 +1003,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Block 12 matures BOTH queues.
-		if _, err := ExecuteBlockV11(bond, com, 12, k[0].Address, nil, nil); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 12, k[0].Address, v11EmptyLastCommitForHeight(12), nil, nil); err != nil {
 			t.Fatalf("ExecuteBlockV11(12 maturity): %v", err)
 		}
 		if len(bond.UnbondingQueue) != 0 || len(bond.BootstrapUnbondingQueue) != 0 {
@@ -1030,7 +1030,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		txTransfer, _ := NewTransferTx(k[2], k[3].Address, 10*protocol.NoetsPerNOE, 100, 1)
 
 		evs, txs, deferred := AssembleBlockV11(
-			bond, com, 1, k[0].Address,
+			bond, com, 1, k[0].Address, nil,
 			[]*EquivocationEvidence{evK0, evK0Dup, evK1Last},
 			[]*Tx{txStakeK2, txBadUnstake, txTransfer},
 		)
@@ -1048,7 +1048,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 			t.Fatalf("assembled txs = %d, want [txStakeK2, txTransfer]", len(txs))
 		}
 		// Assembled block MUST succeed under ExecuteBlockV11.
-		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, evs, txs); err != nil {
+		if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, evs, txs); err != nil {
 			t.Fatalf("ExecuteBlockV11 on assembled block failed: %v", err)
 		}
 	})
@@ -1059,7 +1059,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		{
 			bond, com := makeTwoVal(t)
 			beforeBond, beforeCom := bond.Clone(), com.Clone()
-			if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, nil, nil); !errors.Is(err, ErrChainLinkBroken) {
+			if _, err := ExecuteBlockV11(bond, com, 2, k[0].Address, v11EmptyLastCommitForHeight(2), nil, nil); !errors.Is(err, ErrChainLinkBroken) {
 				t.Fatalf("height jump: got %v, want ErrChainLinkBroken", err)
 			}
 			assertBondingStateV11Equal(t, bond, beforeBond)
@@ -1071,7 +1071,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 			beforeBond, beforeCom := bond.Clone(), com.Clone()
 			ev1 := v11BondMakePrevalidatedEvidence(gen, k[0], 1, 0)
 			ev2 := v11BondMakePrevalidatedEvidence(gen, k[0], 1, 1)
-			if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, []*EquivocationEvidence{ev1, ev2}, nil); !errors.Is(err, ErrDuplicateEvidence) {
+			if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*EquivocationEvidence{ev1, ev2}, nil); !errors.Is(err, ErrDuplicateEvidence) {
 				t.Fatalf("duplicate evidence: got %v, want ErrDuplicateEvidence", err)
 			}
 			assertBondingStateV11Equal(t, bond, beforeBond)
@@ -1085,7 +1085,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 			ev1 := v11BondMakePrevalidatedEvidence(gen, k[0], 1, 0)
 			txOK, _ := NewValidatorStakeTx(k[2], 150*protocol.NoetsPerNOE, 100, 0)
 			txBad, _ := NewValidatorUnstakeTx(k[2], 999*protocol.NoetsPerNOE, 0, 1)
-			if _, err := ExecuteBlockV11(bond, com, 1, k[1].Address, []*EquivocationEvidence{ev1}, []*Tx{txOK, txBad}); !errors.Is(err, ErrInsufficientStakedAmount) {
+			if _, err := ExecuteBlockV11(bond, com, 1, k[1].Address, nil, []*EquivocationEvidence{ev1}, []*Tx{txOK, txBad}); !errors.Is(err, ErrInsufficientStakedAmount) {
 				t.Fatalf("invalid tx2: got %v, want ErrInsufficientStakedAmount", err)
 			}
 			assertBondingStateV11Equal(t, bond, beforeBond)
@@ -1096,7 +1096,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 			bond, com := makeSingleVal(t)
 			beforeBond, beforeCom := bond.Clone(), com.Clone()
 			ev := v11BondMakePrevalidatedEvidence(gen, k[0], 1, 0)
-			if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, []*EquivocationEvidence{ev}, nil); !errors.Is(err, ErrEmptyValidatorSet) {
+			if _, err := ExecuteBlockV11(bond, com, 1, k[0].Address, nil, []*EquivocationEvidence{ev}, nil); !errors.Is(err, ErrEmptyValidatorSet) {
 				t.Fatalf("empty committee: got %v, want ErrEmptyValidatorSet", err)
 			}
 			assertBondingStateV11Equal(t, bond, beforeBond)
@@ -1112,7 +1112,7 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 
 			evK0 := v11BondMakePrevalidatedEvidence(gen, k[0], 1, 0)
 			txOver, _ := NewValidatorStakeTx(k[2], MinValidatorStakeNoets+1, 0, 0)
-			if _, err := ExecuteBlockV11(bond, com, 1, k[1].Address, []*EquivocationEvidence{evK0}, []*Tx{txOver}); !errors.Is(err, ErrTotalVotingPowerExceeded) {
+			if _, err := ExecuteBlockV11(bond, com, 1, k[1].Address, nil, []*EquivocationEvidence{evK0}, []*Tx{txOver}); !errors.Is(err, ErrTotalVotingPowerExceeded) {
 				t.Fatalf("total power exceeded: got %v, want ErrTotalVotingPowerExceeded", err)
 			}
 			assertBondingStateV11Equal(t, bond, beforeBond)
@@ -1195,7 +1195,7 @@ func TestV11_10_HistoryRetentionWindowAndReplayDeterminism(t *testing.T) {
 			governedBy[bi.height] = gov
 			distinctCommitteeHashes[gov.Hash()] = true
 
-			if _, err := ExecuteBlockV11(bond, com, bi.height, bi.proposer, bi.evidence, bi.txs); err != nil {
+			if _, err := ExecuteBlockV11(bond, com, bi.height, bi.proposer, v11EmptyLastCommitForHeight(bi.height), bi.evidence, bi.txs); err != nil {
 				t.Fatalf("ExecuteBlockV11(h=%d): %v", bi.height, err)
 			}
 			tip := com.Tip
@@ -1270,10 +1270,10 @@ func TestV11_10_CloneDeepCopyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExecuteBlockV11(bond, orig, 1, k[0].Address, nil, nil); err != nil {
+	if _, err := ExecuteBlockV11(bond, orig, 1, k[0].Address, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExecuteBlockV11(bond, orig, 2, k[0].Address, nil, nil); err != nil {
+	if _, err := ExecuteBlockV11(bond, orig, 2, k[0].Address, v11EmptyLastCommitForHeight(2), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 

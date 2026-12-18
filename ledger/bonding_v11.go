@@ -93,6 +93,10 @@ type BondingStateV11 struct {
 	// Permanent tombstones and (Offender, Height) evidence deduplication.
 	TombstonedValidators map[ncrypto.Address]bool
 	SlashedEquivocations map[string]bool
+
+	// Deterministic signing-window state updated as Step 1 of ApplyBlock from
+	// header-committed Block.LastCommit (SPEC-005 §5.2, Wire v11 Plan item 12).
+	ValidatorSigningInfo map[ncrypto.Address]SigningInfoV11
 }
 
 // ValidateBootstrapGenesisWeightsV11 validates per-validator minimum voting
@@ -213,6 +217,7 @@ func NewBondingStateV11(
 		BootstrapDecayStep:       0,
 		TombstonedValidators:     make(map[ncrypto.Address]bool),
 		SlashedEquivocations:     make(map[string]bool),
+		ValidatorSigningInfo:     make(map[ncrypto.Address]SigningInfoV11),
 	}
 	return s, nil
 }
@@ -257,6 +262,10 @@ func (s *BondingStateV11) Clone() *BondingStateV11 {
 	for _, k := range ncrypto.SortedKeys(s.SlashedEquivocations) {
 		slashed[k] = s.SlashedEquivocations[k]
 	}
+	signingInfo := make(map[ncrypto.Address]SigningInfoV11, len(s.ValidatorSigningInfo))
+	for _, addr := range ncrypto.SortedAddressKeys(s.ValidatorSigningInfo) {
+		signingInfo[addr] = s.ValidatorSigningInfo[addr].Clone()
+	}
 	return &BondingStateV11{
 		Network:                  s.Network,
 		Schedule:                 s.Schedule,
@@ -274,6 +283,7 @@ func (s *BondingStateV11) Clone() *BondingStateV11 {
 		BootstrapDecayStep:       s.BootstrapDecayStep,
 		TombstonedValidators:     tombstoned,
 		SlashedEquivocations:     slashed,
+		ValidatorSigningInfo:     signingInfo,
 	}
 }
 
@@ -613,10 +623,16 @@ func (s *BondingStateV11) ApplyEvidence(ev *EquivocationEvidence, proposer ncryp
 	}, nil
 }
 
-// ExecuteBlock executes one block's evidence, transactions, and unbonding
-// maturity in the normative intra-block order (SPEC-003 §3.8.2 item 3):
+// ExecuteBlock executes the bonding sub-steps for one block (evidence,
+// transactions, and unbonding maturity) in the normative intra-block order
+// (SPEC-003 §3.8.2 item 3):
 //
 //	Evidence -> Transactions -> Maturity (ReleaseMaturedUnbondings)
+//
+// NOTE: This is NOT the complete Wire v11 block execution entry point; it does
+// NOT run Step 1 signing-window updates (ApplySigningWindowStepV11) or active
+// committee selection. The complete block execution entry point is
+// ExecuteBlockV11 in committee_v11.go.
 //
 // Execution is atomic: if any step fails, s is left unmodified.
 func (s *BondingStateV11) ExecuteBlock(blockHeight uint64, proposer ncrypto.Address, evidence []*EquivocationEvidence, txs []*Tx) (BlockBondingReportV11, error) {

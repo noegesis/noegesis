@@ -240,22 +240,27 @@ func (c *CommitteeStateV11) Clone() *CommitteeStateV11 {
 }
 
 // ExecuteBlockV11 atomically executes blockHeight == com.Tip+1 across bond and
-// com in normative order (SPEC-003 §3.8.2 items 3–4, §4.5.1 #3–#4):
-//  1. Run bond.ExecuteBlock (Evidence -> Transactions -> Maturity) on a clone;
-//  2. Select the post-block top-256 active set via SelectActiveValidatorsV11
+// com in normative order (SPEC-003 §3.8.2 items 3–4, §4.5.1 #3–#4, §4.5.8 #2;
+// SPEC-005 §5.2):
+//  1. Step 1 (Cosmos BeginBlock order): update ValidatorSigningInfo on dryBond
+//     strictly from header-committed lastCommit against V_{H-1} (fetched from
+//     com.ValidatorSetAtHeight(blockHeight-1)); NEVER reads Block.QC.
+//  2. Run dryBond.ExecuteBlock (Evidence -> Transactions -> Maturity);
+//  3. Select the post-block top-256 active set via SelectActiveValidatorsV11
 //     (single whole-block Non-Empty Committee Invariant returning ErrEmptyValidatorSet);
-//  3. Record History[blockHeight] = old Validators, prune History entries with
+//  4. Record History[blockHeight] = old Validators, prune History entries with
 //     height <= blockHeight-EpochDuration, promote Validators = old NextValidators,
 //     compute NextValidators = selected.WithPrioritiesFrom(old NextValidators).CopyIncrementProposerPriority(1),
 //     and set Tip = blockHeight.
 //
-// On any error, both bond and com remain completely unmodified.
-// Test-only until Wire v11 cutover (item 22).
+// On any error, both bond (including ValidatorSigningInfo) and com remain
+// completely unmodified. Test-only until Wire v11 cutover (item 22).
 func ExecuteBlockV11(
 	bond *BondingStateV11,
 	com *CommitteeStateV11,
 	blockHeight uint64,
 	proposer ncrypto.Address,
+	lastCommit *QuorumCertificate,
 	evidence []*EquivocationEvidence,
 	txs []*Tx,
 ) (BlockBondingReportV11, error) {
@@ -271,6 +276,21 @@ func ExecuteBlockV11(
 
 	dryBond := bond.Clone()
 	dryCom := com.Clone()
+
+	// Step 1 (Cosmos BeginBlock order): deterministic signing-window update from
+	// header-committed Block.LastCommit against V_{H-1} (never V_H, never Block.QC).
+	var vPrev *ValidatorSet
+	if blockHeight >= 2 {
+		var ok bool
+		vPrev, ok = dryCom.ValidatorSetAtHeight(blockHeight - 1)
+		if !ok || vPrev == nil || len(vPrev.Validators) == 0 {
+			return BlockBondingReportV11{}, fmt.Errorf("%w: %w: missing previous validator set V_%d",
+				ErrInvalidLastCommit, ErrInvalidBlock, blockHeight-1)
+		}
+	}
+	if err := dryBond.ApplySigningWindowStepV11(blockHeight, vPrev, lastCommit); err != nil {
+		return BlockBondingReportV11{}, err
+	}
 
 	rep, err := dryBond.ExecuteBlock(blockHeight, proposer, evidence, txs)
 	if err != nil {
@@ -312,6 +332,8 @@ func ExecuteBlockV11(
 //   - Evidence rejected for any other reason and any rejected transactions are
 //     dropped;
 //   - Neither bond nor com is mutated;
+//   - lastCommit is forwarded verbatim to each trial ExecuteBlockV11 call
+//     (never reads Block.QC);
 //   - The returned (evidence, txs) is guaranteed to pass ExecuteBlockV11 when
 //     the base state itself is executable at blockHeight.
 //
@@ -321,6 +343,7 @@ func AssembleBlockV11(
 	com *CommitteeStateV11,
 	blockHeight uint64,
 	proposer ncrypto.Address,
+	lastCommit *QuorumCertificate,
 	evidenceCandidates []*EquivocationEvidence,
 	txCandidates []*Tx,
 ) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
@@ -334,7 +357,7 @@ func AssembleBlockV11(
 		trialEv[len(evidence)] = ev
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
-		if _, err := ExecuteBlockV11(trialBond, trialCom, blockHeight, proposer, trialEv, nil); err != nil {
+		if _, err := ExecuteBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, trialEv, nil); err != nil {
 			if errors.Is(err, ErrEmptyValidatorSet) {
 				deferredEvidence = append(deferredEvidence, ev)
 			}
@@ -349,7 +372,7 @@ func AssembleBlockV11(
 		trialTxs[len(txs)] = tx
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
-		if _, err := ExecuteBlockV11(trialBond, trialCom, blockHeight, proposer, evidence, trialTxs); err != nil {
+		if _, err := ExecuteBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, evidence, trialTxs); err != nil {
 			continue
 		}
 		txs = trialTxs
