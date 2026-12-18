@@ -376,6 +376,31 @@ paid from the same `FullVerifyCost` pool. Any remainder is not minted.
         used **EXCLUSIVELY** to decide which validators count as proven online (`Q_online`,
         `N_min`, `B_next_online`), and **NEVER** to exempt any validator from the `<= 1/3`
         concentration check below (B-3).
+     6. **Architect Rulings for Signing-Window Execution (Wire `v11` Plan item 12)**:
+        - (a) `ValidatorSigningInfo` is part of the bonding state: a map from address to
+          `{ObservedBlocks, SignedCount, WindowBitmap}` entries held by value. Block #0 holds an
+          empty map, and every copy of the state deep-copies each `WindowBitmap`.
+        - (b) Block execution takes `B_H.LastCommit` as an explicit input and runs Step 1 on the
+          same speculative copy as evidence, transactions and unbonding maturity, before them;
+          if any later step fails, the signing window is unchanged as well. `V_{H-1}` is read
+          from the retained committee history (`SPEC-003 §3.8.2`) by block execution itself,
+          never supplied by the caller.
+        - (c) Step 1 does not re-verify signatures, quorum, round or `BlockHash`; LastCommit
+          validation (`SPEC-003 §4.5.8`) runs before block execution. Step 1 fails closed only
+          on its own structural preconditions: at `H == 0` and `H == 1` the LastCommit MUST be
+          `nil` and nothing is added or deleted; at `H >= 2` it MUST be non-nil, with
+          `Height == H - 1` and every vote address in `V_{H-1}`. A failure wraps both
+          `ErrInvalidLastCommit` and `ErrUnknownValidator` (vote outside `V_{H-1}`) or
+          `ErrInvalidBlock` (any other failure). Votes outside `V_{H-1}` are never silently
+          ignored. A LastCommit with zero votes records every member of `V_{H-1}` as absent.
+        - (d) If an entry about to be updated has `len(WindowBitmap) != (W + 7) / 8`, the block
+          is rejected with `ErrInvalidSigningInfo` and the state is unchanged. A separate
+          invariant check covers every entry: bitmap length, zero padding bits in the final
+          byte, `SignedCount == popcount(WindowBitmap)`, and
+          `SignedCount <= min(ObservedBlocks, W)`. It is used by audits and tests and is
+          independent of the dual conservation check.
+        - (e) `WindowQualified(v)` below is provided by the bonding state for the sunset
+          evaluation. No part of Step 1 takes or reads `Block_H.QC`.
 
    Let `WindowQualified(v)` hold iff `ValidatorSigningInfo[v]` exists with
    `ObservedBlocks >= SignedBlocksWindow` AND
