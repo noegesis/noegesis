@@ -1485,11 +1485,13 @@ func TestV11_09_ProductionCodeDoesNotReferenceV11BondingSymbols(t *testing.T) {
 	}
 	bondingRel := filepath.Join("ledger", "bonding_v11.go")
 	committeeRel := filepath.Join("ledger", "committee_v11.go")
+	signingRel := filepath.Join("ledger", "signing_window_v11.go")
 	policyV3Rel := filepath.Join("protocol", "policy_v3.go")
 	genesisV11Rel := filepath.Join("node", "genesis_v11.go")
 	allowedFiles := map[string]bool{
 		bondingRel:    true,
 		committeeRel:  true, // Wire v11 Plan item 10 (test-only until item 22) pairs CommitteeStateV11 with BondingStateV11
+		signingRel:    true, // Wire v11 Plan item 12 (test-only until item 22) extends BondingStateV11 with Step 1 signing window
 		policyV3Rel:   true,
 		genesisV11Rel: true, // Wire v11 Plan item 08 (test-only until item 22) shares ValidateBootstrapGenesisWeightsV11
 	}
