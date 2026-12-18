@@ -140,6 +140,7 @@ v0.9 过渡考卷仅 1,536 B（`InterimDevnetDesktopPolicy`），64 B 批短于�
 ### 技术测试网（Phase A 之后、Phase D 之前）
 - 项目负责人 2026-12-13 决定。只检验联网、出块、换届、重启、同步和升级，不检验考卷公平和经济模型；准备工作、开放条件和停止条件见 [`TECH-TESTNET-PLAN.md`](TECH-TESTNET-PLAN.md)。
 - 前置是 Wire v11 切换，不等 Phase B，也不解除 Phase B、Phase C 的冻结。代币无价值，不承诺任何奖励，运行时间不计入主网门槛第 6 条。
+- T1 规范已定：网络 `noegesis-techtest-1`，只开 Edge 档，纪元约 1 小时，参数和 PolicyHash v3 golden 见 SPEC-003 §3.1、§3.8.1 和 SPEC-005 §3。考卷沿用 1,536 B 的过渡规模，所以这个网络不能用来说明考卷或模型的任何结论。
 
 ### Phase D — 只开 Edge 档的公开测试网
 - 仅开放 Tier 0（Edge 档），跑真实多纪元并设红队赏金。前置：Phase B、模型分块分发和 E5-a 全部验收。

@@ -115,9 +115,33 @@ AccountAddress = ComputeMerkleRoot([Leaf[index=0], Leaf[index=1], Leaf[index=2]]
 | `devnet` | `noegesis-devnet-1` | `5,000 NOE` (demo) | `3 / 2 / 3 / 2` (`10` blocks) | `<data-dir>/reality_corpus.bin` snapshot |
 | `testnet` | `noegesis-testnet-1` | **`0 NOE`** *(bootstrap validator weight tracked separately, §3.8.2)* | `3 / 2 / 3 / 2` (`10` blocks) | `-reality-feeds` live feeds; offline fallback `CanonicalRealityCorpus()` (**devnet/test fixture ONLY**) |
 | `mainnet` | `noegesis-mainnet-1` | **`0 NOE`** *(bootstrap validator weight tracked separately, §3.8.2)* | `5760 / 1440 / 1440 / 1440` (`10,080` blocks ≈ 7 days) | **MUST NOT use `CanonicalRealityCorpus()`** — Phase B `SPEC-004` `TxExamData` only (`0 NOE` minted if pool `< MinL1Bytes`) |
+| `techtest` | `noegesis-techtest-1` | **`0 NOE`** *(Wire `v11` only; genesis `network = "testnet"`; bootstrap validator weight tracked separately, §3.8.2)* | `144 / 72 / 72 / 72` (`360` blocks ≈ 1 hour at the 10 s target interval) | `-reality-feeds` live feeds **required** (no corpus fallback); `1,536 B` full / `192 B` canary |
 
 > **WARNING — `CanonicalRealityCorpus()` Is NOT Valid for Minting (`node/network.go:76`)**:
 > `CanonicalRealityCorpus()` repeats a fixed `~1.5 KiB` compiled string to `8 KiB` for deterministic offline startup. Because it is trivially memorizable, **mainnet MUST NEVER mint NOE on `CanonicalRealityCorpus()`**. Under `SPEC-004 §5.4`, if post-commit Layer 1 `TxExamData` falls below `MinL1Bytes` (`128 KiB`) or `MinDistinctSenders` (`16`), the epoch is marked `L1-insufficient` and mints strictly `0 NOE`.
+
+**Technical Testnet (`noegesis-techtest-1`, Wire `v11` only, `docs/TECH-TESTNET-PLAN.md` T1)**:
+1. **Scope.** An invited, zero-value network for testing networking, block production, committee changes,
+   restarts, sync and upgrades. Its tokens have no value, the chain MAY be reset with a new genesis at any
+   time, and its runtime does NOT count toward the mainnet 12-epoch gate. It MUST NOT be cited as evidence of
+   exam fairness, model progress or economic soundness.
+2. **Identity.** It exists only under Wire `v11` (fresh genesis; no `v <= 10` registry entry). `network_id` is
+   `noegesis-techtest-1`. `GenesisDocV11.network` is `"testnet"`, so `zero_premine = true` and
+   `genesis_time_unix > 0` apply (§3.8.2); the `network` enum is NOT extended. The node mode name `techtest`
+   selects this network. Nodes of other networks are rejected at `MsgHello` by the existing `NetworkID`,
+   `PolicyHash` and `GenesisHash` checks (§4.2).
+3. **Policy.** `PolicyForNetwork("noegesis-techtest-1")` MUST return `TechTestnetEdgePolicy()` together with
+   `TechTestnetSunsetPolicyParams()` (both defined in `SPEC-005 §3`). Only the Edge tier exists on this network.
+   The PolicyHash v3 golden is in §3.8.1.
+4. **Exam substrate.** Proposers MUST use live `-reality-feeds`; there is no corpus fallback. The full exam is
+   `1,536 B` and the canary `192 B` (Phase A2 block-embedded payload). Because the minimum Future Reality window
+   is only `360 s`, operators SHOULD configure at least two high-frequency sources from
+   `miner.DefaultAllowedSources()` (for example `wikipedia`, `github-commits`, `hackernews`). An epoch without
+   enough post-cutoff material is stagnant: `0 NOE` minted and bonds refunded.
+5. **Where NOE comes from.** With zero premine, NOE exists only after an epoch mints. A new validator therefore
+   cannot stake `>= MinValidatorStakeNoets` before at least one epoch has minted; the bootstrap sunset needs
+   `S_handover` of bonded NOE (`SPEC-005 §3`). Operators MAY move minted NOE between addresses; the `<= 1/3`
+   concentration check is per address and does not identify operators.
 
 **Canonical `v0.9` Monetary Constants (Single Source of Truth: `protocol/monetary.go:14-57`, `node/node.go:262-272`)**:
 - `MaxSupplyNOE = 21,000,000` (`1 NOE = 10^8 noets`), `DefaultAlphaDenom = 256` ($\alpha = 1/256$), `SlashBurnBps = 5000` (`50%`).
@@ -164,6 +188,7 @@ Consensus MUST NOT read wall-clock `time.Now()`. Instead, `BlockHeader.Timestamp
   - At `H_exam`: `ts[H_exam] - ts[H_commit] >= MinExamDurationSec` (mainnet default: `43,200 s` = 12 hours for 1-day post-cutoff window; testnet default: `2 s`).
   - At `H_reveal`: `ts[H_reveal] - ts[H_exam] >= MinRevealDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `3 s`).
   - At `H_final`: `ts[H_final] - ts[H_reveal] >= MinChallengeDurationSec` (mainnet default: `43,200 s` = 12 hours; testnet default: `2 s`).
+  - Technical testnet (`noegesis-techtest-1`): `720 / 360 / 360 / 360 s`, i.e. `5 s` per block = half of the `10 s` target interval, the same ratio as mainnet (`30 s` floor for a `60 s` target); `MinUnbondingDurationSec = 1,800 s`.
 - **Schedule Feasibility (`EpochSchedule.Validate`)**: Consensus requires every phase block count `> 0`, every `Min*DurationSec >= 0`, and when `MinCommitDurationSec > 0`, `CommitBlocks >= 2` (so `H_commit > H_start` has at least one timestamp step).
 - **Validator-Side Timeliness — CometBFT PBTS (`p2p/bft_consensus.go`, Wire `v8`)**: Following [CometBFT Proposer-Based Timestamps (PBTS)](https://github.com/cometbft/cometbft/blob/main/spec/consensus/proposer-based-timestamp/README.md), honest validators enforce local clock timeliness strictly **inside the `p2p/` prevote decision** (NEVER inside `ledger.applyBlock`, preserving zero-wall-clock replay determinism) and **ONLY on fresh proposals (`ValidRound == -1`)**:
   $$\text{localNow} - \text{PRECISION} - \text{MSGDELAY} \le \text{proposal.TimestampUnix} \le \text{localNow} + \text{PRECISION}$$
@@ -323,6 +348,7 @@ To prevent silent network splits caused by operators passing mismatched out-of-b
      - Wire `v11` (`PolicyVersion=3` with R9 / Round-14 B-1 / Round-15 `W <= EpochDuration` defaults, reproducible via `go run ./spec/testdata/gen_spec003_v11_vectors.go`):
        - `DefaultEdgePolicy` v3 (`K_sunset=26, S_handover=10_000_000_000_000, N_min=4, D=13, SignedBlocksWindow=1000, MinSignedPerWindowBps=5000`): `a9df811dadb5c1537eec6c6e17715aaf2a264a247bcf12169fca03da44cc36dc`
        - `InterimDevnetDesktopPolicy` v3 (`K_sunset=26, S_handover=100_000_000_000, N_min=4, D=4, SignedBlocksWindow=10, MinSignedPerWindowBps=5000`): `29d0613689dc686877a08bfe546dda296afedfa9009f503027430b994c69cd58`
+       - `TechTestnetEdgePolicy` v3 (`noegesis-techtest-1`, `SPEC-005 §3`; `K_sunset=24, S_handover=100_000_000_000, N_min=4, D=12, SignedBlocksWindow=180, MinSignedPerWindowBps=5000`; its `ExamParamSetHash = 09db5b6a97136e042a195eaa7b35adf135561e6941eb0e62948a91c60da8e275`): `662359961253eea214f30c53cacd078efaf96d186cbf81071a2998cd2d294e64`. Independently recomputed from the serialization text in §3.7.2 and above by a reference outside the Go code (the same reference reproduces the `DefaultEdgePolicy` v3 and `DefaultExamOracleParams` goldens).
 2. **Canonical Genesis Spec, Full `GenesisDocHash` Commitment, Cosmos `gentx` Self-Signed Committee & Non-Spendable Bootstrap Weight (`genesis.json`, Wire `v11`, Round-8 P0 #2 / Round-12 R3, R3b, R5 / Round-13 R9, R10)**:
    - Wire `v11` requires a **fresh genesis** (chain data from Wire `v <= 10` is NOT replayed across the `v11` cutover, and legacy uncommitted `genesis_unix` is replaced by consensus-committed `genesis_time_unix`).
    - **Single Source of Truth (R10)**: Duplicate parameters already committed inside `policy_hash` (`epoch_duration_blocks`, `free_slots_per_epoch`) are **deleted** from `genesis.json` (and rejected by `DisallowUnknownFields`) so `policy_hash` is the sole authoritative source for all epoch/slot/policy parameters.
@@ -1125,6 +1151,7 @@ MMRRoot(count, bagged)  = DomainHash("noegesis/v1/mmr-root", be64(count) || bagg
        ```
        - **Mainnet (`MainnetPhaseDurations`)**: `MinUnbondingDurationSec = 172,800 + 43,200 + 43,200 + 43,200 = 302,400 s` (`3.5` days); upper bound `2/3 × 302,400 = 201,600 s` (`56` hours); **mainnet default = `172,800 s` (`48` hours / 2 days)**, strictly `< 201,600 s`.
        - **Testnet (`TestnetPhaseDurations`)**: `MinUnbondingDurationSec = 2 + 2 + 3 + 2 = 9 s`; upper bound `2/3 × 9 = 6 s`; **default 10-block testnet default = `5 s`**, strictly `< 6 s` (operators deploying longer-lived public testnets MUST configure larger `Min*DurationSec` in `PolicyHash` accordingly).
+       - **Technical testnet (`noegesis-techtest-1`)**: `MinUnbondingDurationSec = 720 + 360 + 360 + 360 = 1,800 s`; upper bound `2/3 × 1,800 = 1,200 s`; **default `900 s` (15 minutes)**, strictly `< 1,200 s`.
      - **`MaxClockSkewSec = 600`** (`10` minutes): Noegesis offline-verifier upper bound on tolerated forward clock drift between `Header_ckpt.TimestampUnix` and the verifier's local clock (note: this is a Noegesis verifier parameter chosen for offline CLI usability, distinct from CometBFT's `10 s` default `MaxClockDrift`).
    - **Step A — Checkpoint Identity, Freshness & QC Verification**:
      1. Decode `checkpoint_header_hex`, assert `Header_ckpt.Height == H_ckpt` and `Header_ckpt.Hash() == Hash_ckpt`.

@@ -206,8 +206,64 @@ A provisional winner mints only if **all** of these hold:
    |---|---|---|---|---|---|
    | `noegesis-mainnet-1` | `DefaultEdgePolicy()` | `Edge` / `25%` | `4096 B × 32` | `128 KiB` | Normative Phase D / mainnet target |
    | `noegesis-testnet-1`, `noegesis-devnet-1` | `InterimDevnetDesktopPolicy()` | `Desktop` / `35%` | `64 B × 16` | `1,024 B` (1,536 B exam → 24 batches) | **Engineering transition only** (before Phase B `SPEC-004`) |
+   | `noegesis-techtest-1` | `TechTestnetEdgePolicy()` | `Edge` / `25%` | `64 B × 16` | `1,024 B` (1,536 B exam → 24 batches) | **Technical testnet only** (Wire `v11`, zero value; see the profile below) |
 
    *Statistical-power warning on the interim `64 B × 16` profile:* natural-language and code bytes exhibit strong autocorrelation across sentence/function spans far longer than 64 bytes. Treating 64-byte chunks as near-independent batches **underestimates the true standard error `SE`**, inflating the false-positive rate above the nominal `Z = 3` (`0.135%`) normal tail, while a `1,536 B` total exam retains large cross-document variance (`0.149 nat/B` empirical window SD; `WHITEPAPER.md §5.3`). Consequently, `InterimDevnetDesktopPolicy()` is strictly for end-to-end engineering tests on zero-value devnet/testnet and MUST NOT be used for mainnet issuance.
+
+   **Technical Testnet Parameter Profile (`noegesis-techtest-1`, `docs/TECH-TESTNET-PLAN.md` T1)**:
+   This network tests networking, block production, committee changes, restarts, sync and upgrades. It does
+   not test exams or economics, and nothing on it has value (`SPEC-003 §3.1`).
+
+   - `TechTestnetEdgePolicy()` is `DefaultEdgePolicy()` with exactly these fields changed; every other field
+     (Tier `Edge` limits, `WeightBps = 2500`, `LambdaQ48`, `RMinQ16`, `RUnitQ16`, `Z = 3`, bonds, penalties,
+     free-slot cap and PoW difficulty) is identical:
+
+     | Field | Value | Reason |
+     |---|---|---|
+     | `SignificanceBatchBytes` × `SignificanceMinBatches` | `64 B × 16` | See *Exam size* below. |
+     | `CanarySpamMarginMicroNats` | `150,000` | Same as the interim profile: a `192 B` canary is noisy, and the mainnet `50,000` would slash honest miners as spam. |
+     | `PhaseDurations` (`TechTestnetPhaseDurations()`) | blocks `144 / 72 / 72 / 72` (`EpochDuration = 360`); minimum seconds `720 / 360 / 360 / 360` | About 1 hour per epoch at a `10 s` target interval, so the bootstrap sunset can complete within two days. The floors are `5 s` per block, half the target, the same ratio as mainnet. |
+     | `ExamOracleParams` | `InterimExamOracleParams()` with `DataWindowBlocks = 60`, `DataWindowMinSeconds = 300`, `BeaconRevealBlocks = 12`, `BeaconRevealMinSeconds = 60` | Sub-windows must sum to `FutureDelayBlocks = 72` (`SPEC-003 §3.8.1`); the seconds use the same `5 s` per block floor. These are Phase B parameters and have no effect before `SPEC-004`. |
+     | `ExamParamSetHash` | `09db5b6a97136e042a195eaa7b35adf135561e6941eb0e62948a91c60da8e275` | Recomputed from the `ExamOracleParams` above. |
+
+   - `TechTestnetSunsetPolicyParams()`:
+
+     | Parameter | Value | Reason |
+     |---|---|---|
+     | `SunsetMinEpoch` (`K_sunset`) | `24` | About one day at the target interval (at least 12 hours at the timestamp floors). |
+     | `SunsetHandoverStakeNoets` (`S_handover`) | `100_000_000_000` (1,000 NOE) | Same as `noegesis-testnet-1`: `10 × MinValidatorStakeNoets`, reachable by `>= 4` validators, ten times a lone `100 NOE` stake. It also caps total genesis bootstrap weight at 1,000 NOE-equivalent (four operators at 250 each). |
+     | `SunsetMinValidators` (`N_min`) | `4` | The consensus floor, matching the `>= 4` independent operators required to open the network. |
+     | `SunsetDecayEpochs` (`D`) | `12` | About 12 hours of decay; with `K_sunset = 24` the earliest completion is epoch `K_sunset + D - 1 = 35` (about 35 hours, at least 17.5 hours). |
+     | `SignedBlocksWindow` (`W`) | `180` | Half an epoch (30 minutes at the target). A restart of a few minutes misses far fewer than the `90` blocks allowed, and a validator that joins mid-epoch can qualify before the next `H_final`. `W <= EpochDuration` holds. |
+     | `MinSignedPerWindowBps` | `5000` | Same as mainnet and the Cosmos default. |
+
+   - **Unbonding and evidence age.** Both are one epoch in Wire `v11` (`SPEC-003 §3.6`): `360` blocks, at least
+     `1,800 s`. The light-client trusting period default is `900 s` (`SPEC-003 §5.3`).
+
+   - **Exam size and re-verification cost.**
+     - *Why not `4096 B × 32`:* before Phase B the exam travels inside the `H_exam + 1` block as uint32 tokens, capped at
+       `MaxBlockExamBytes = 256 KiB` (`65,536` tokens for canary plus full). The mainnet Edge exam (`128 KiB` full plus
+       `16 KiB` canary = `147,456` tokens = `576 KiB`) cannot fit. The technical testnet therefore keeps the `1,536 B` /
+       `192 B` exam and the `64 B × 16` significance profile. The statistical-power warning above applies unchanged; this is
+       acceptable only because the network does not test exams and its tokens have no value.
+     - *Measured worst case (2026-12-18, Apple M5 Max, Go 1.27.2, one goroutine; load average 84–99 on 18 cores from other
+       processes, so treat the figures as noisy upper references):* brains passing `Validate(TierEdge())` at `98.4%–100%` of
+       `MaxGasPerToken = 16,384`. Among metered operators the slowest per gas is attention with `headDim = 1`
+       (`10–13 ns/gas`), the fastest dense `MATVEC` (`~1.3 ns/gas`). The overall worst case is a brain that spends the 64 KiB
+       memory limit on a `16,128`-token vocabulary declared as a state register: per-step cross-entropy over the vocabulary and
+       per-step hashing of state registers are **not metered by gas**, and add about `197 µs` per step. Its full exam
+       (`1,535` steps) took median `489–742 ms`, maximum `878 ms`; its canary (`191` steps) median `58–60 ms`, maximum `162 ms`.
+     - *Budget at the minimum validator:* the reference minimum validator is 2 vCPU and 4 GiB RAM. Assuming it is `10×` slower
+       than the maximum figures above, one candidate costs at most `1.6 s` (canary) plus `8.8 s` (full). An epoch with `N`
+       revealed candidates costs at most `(N + 1) × 10.4 s` (the baseline included), so about `340` candidates fit in one
+       nominal epoch (`3,600 s`). Candidates per epoch are `8` free slots plus bonded commitments (`>= 100 NOE` each); the
+       protocol has no other cap.
+     - *Not settled by this measurement:* (1) the `10×` factor is an assumption; T7 MUST measure on the actual minimum
+       hardware. (2) This work runs inside the application of the stage-boundary blocks, so it delays those blocks; T2 MUST
+       set BFT timeouts with this in mind and T7 MUST record boundary-block application time. (3) A per-epoch cap on
+       candidates and bytes is planned in `docs/BRAIN-DISTRIBUTION-PLAN.md`, not specified here.
+
+   - **PolicyHash v3 golden**: `662359961253eea214f30c53cacd078efaf96d186cbf81071a2998cd2d294e64` (`SPEC-003 §3.8.1`).
 
 4. **Data availability.** The DA audit passed (SPEC-003 / Phase C). Until network DAS
    exists, this condition is **reported but not enforced**, and the status table must
