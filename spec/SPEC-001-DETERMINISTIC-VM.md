@@ -105,6 +105,43 @@ Before execution begins, `Brain.Validate` enforces:
 
 Any violation aborts deterministically with a consensus error code.
 
+### Per-Step Overhead Gas (Wire `v11`, `docs/WIRE-V11-PLAN.md` item 01b)
+
+Every token step also does work that no instruction pays for: the cross-entropy loss over the whole output
+vector (§5) and the step checkpoint over the persistent state (§6). Before Wire `v11`, `GasPerToken` counted
+instructions only, so a brain could spend its memory on a large vocabulary declared as a state register and add
+work that `MaxGasPerToken` never bounds. Measured on 2026-12-18 (Apple M5 Max, Go 1.27.2, one goroutine; load
+average 84–99 on 18 cores from other processes): an Edge brain with `VocabSize = 16,128` whose output register is
+a state register spends about `197 µs` per step on unmetered work, close to the slowest metered step at the full
+`16,384`-gas budget (about `213 µs`).
+
+Starting with Wire `v11`, `Brain.Validate` computes:
+
+```text
+GasPerToken     = sum over instructions of OpGas(instr) + StepOverheadGas
+StepOverheadGas = 2 * VocabSize + StateElems
+StateElems      = sum over r in StateRegs of RegisterDims[r]
+```
+
+- `2 * VocabSize`: one `ExpQ16` per logit plus the max scan and the sum, priced like `SILU_LUT` (`2` gas per element,
+  `SPEC-002 §3`). The single `LnQ16` per step is a constant and is not charged separately.
+- `StateElems`: `1` gas per `int32` committed each step. When `StateBytes_t <= 65,536 B`
+  (`StateMerkleThresholdBytes`) the step hashes all of `StateBytes_t`. Above the threshold the step updates the
+  state Merkle tree (`SPEC-002 §7`); that work is at most rehashing every leaf plus the internal nodes, so
+  `StateElems` is an upper bound. Only Desktop and Flagship brains can exceed the threshold, and both tiers stay
+  closed until Phase C; a price based on the leaves actually written MAY replace this bound then.
+- Not charged: zeroing the transient registers before each step (a memory clear of at most `TotalRegisterBytes`)
+  and the constant per-step cost. Both are bounded by the tier memory cap. The implementing PR MUST measure their
+  share of the slowest metered step and report it.
+- All sums use checked `uint64` arithmetic; overflow makes the program invalid. `GasPerToken > Tier.MaxGasPerToken`
+  is rejected as before, and `EvalResult.GasPerToken` / `TotalGas` report the Wire `v11` value.
+- Effect on existing brains: every brain in the repository stays valid in its current tier (test fixtures and
+  `site/brains/gen0..2.noe`; the largest change is `gen2.noe`, `9,088 -> 9,632` gas against the Desktop cap of
+  `131,072`). Golden vectors (§7): `uniform-baseline-v0` `gas_per_token` `4 -> 12`, `recurrent-gated-golden-v1`
+  `72 -> 84` (`VocabSize = 4`, `StateElems = 0` and `4`); `loss_int64`, `arch_hash`, `weight_root` and `trace_root`
+  are unchanged, because gas enters neither the loss nor the checkpoints.
+- Until the Wire `v11` cutover (item 22), Wire `v10` keeps instruction-only gas; the Wire `v11` rule runs only in tests.
+
 ---
 
 ## 5. Pure-Integer Cross-Entropy Loss (`Loss_int64`, `evalvm/fixedpoint.go`)
@@ -188,7 +225,7 @@ h_{-1}   = DomainHash("noegesis/v0/init", arch_hash || weight_root || ExamHash)
 h_t      = DomainHash("noegesis/v0/step", h_{t-1} || be64(t) || be64(RunningMicroNats_t) || StateBytes_t)
 ```
 
-where `StateBytes_t` is the concatenation of all registers listed in `Program.StateRegs` (in list order), with each `int32` encoded as **4-byte little-endian (`le32`)**. (When `SPEC-002` ring buffers are present, `StateBytes_t` is replaced by the 32-byte `StateMerkleRoot_t` per `SPEC-002 §7`.)
+where `StateBytes_t` is the concatenation of all registers listed in `Program.StateRegs` (in list order), with each `int32` encoded as **4-byte little-endian (`le32`)**. (When `StateBytes_t` is longer than `StateMerkleThresholdBytes = 65,536 B`, it is replaced by the 32-byte `StateMerkleRoot_t` per `SPEC-002 §7`; at or below the threshold the bytes are hashed directly, whether or not ring buffers are present. This matches `evalvm.useStateMerkle`; the previous wording tied the switch to ring buffers.)
 
 The final checkpoint $h_{T-1}$ is `TraceRoot`. *(Status note: single-step capture and replay `CaptureStepSnapshot` / `VerifySingleStep` are implemented and tested in `evalvm/`, while multi-round on-chain `TxBisect` arbitration is scheduled for Phase C.)*
 
