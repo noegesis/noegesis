@@ -928,6 +928,29 @@ func computeWTxIDVectors() wtxidVectorSet {
 	}
 }
 
+type lastCommitV11VectorSet struct {
+	emptyHash  []byte
+	sampleHash []byte
+}
+
+func computeLastCommitV11Vectors() lastCommitV11VectorSet {
+	emptyLastCommit := dh(lastCommitEmptyDomain)
+	sampleLastCommit := dh(lastCommitDomain, cat(
+		be64(1),          // Height = 1
+		be32(0),          // Round = 0
+		rep(0xab, 32),    // BlockHash = 0xab*32
+		be32(2),          // len(Votes) = 2 (strictly ascending by ValidatorAddr)
+		rep(0x11, 32),    // Votes[0].ValidatorAddr
+		lb(rep(0x21, 4)), // Votes[0].Signature
+		rep(0x22, 32),    // Votes[1].ValidatorAddr
+		lb(rep(0x22, 4)), // Votes[1].Signature
+	))
+	return lastCommitV11VectorSet{
+		emptyHash:  emptyLastCommit,
+		sampleHash: sampleLastCommit,
+	}
+}
+
 func main() {
 	writeGenesis := flag.String("write-genesis", "", "optional output path for canonical genesis.json encoding golden fixture")
 	verifyGenesis := flag.String("verify-genesis", "", "optional path to verify canonical genesis.json golden fixture")
@@ -960,17 +983,9 @@ func main() {
 	fmt.Printf("Header.EvidenceHash_v1    = %x\n", headerEvidenceHash)
 
 	// 2b. LastCommitHash v1 (EmptyLastCommitHash + sample non-empty LastCommit, SPEC-003 §4.5.8 / §5.3, Round-14 B-1)
-	emptyLastCommit := dh(lastCommitEmptyDomain)
-	sampleLastCommit := dh(lastCommitDomain, cat(
-		be64(1),          // Height = 1
-		be32(0),          // Round = 0
-		rep(0xab, 32),    // BlockHash = 0xab*32
-		be32(2),          // len(Votes) = 2 (strictly ascending by ValidatorAddr)
-		rep(0x11, 32),    // Votes[0].ValidatorAddr
-		lb(rep(0x21, 4)), // Votes[0].Signature
-		rep(0x22, 32),    // Votes[1].ValidatorAddr
-		lb(rep(0x22, 4)), // Votes[1].Signature
-	))
+	lcVecs := computeLastCommitV11Vectors()
+	emptyLastCommit := lcVecs.emptyHash
+	sampleLastCommit := lcVecs.sampleHash
 	fmt.Printf("EmptyLastCommitHash_v1    = %x\n", emptyLastCommit)
 	fmt.Printf("LastCommitHash_v1_sample  = %x\n", sampleLastCommit)
 

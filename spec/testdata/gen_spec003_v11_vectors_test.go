@@ -314,3 +314,58 @@ func TestV11_05_EvidenceVectorsIndependentParity(t *testing.T) {
 		t.Fatal("swapping 3 evidence entries must change ComputeEvidenceRootV11")
 	}
 }
+
+// TestV11_11_LastCommitVectorsIndependentParity verifies that the independent
+// SPEC-003 §4.5.8 #2 LastCommitHash v1 digests in gen_spec003_v11_vectors.go
+// match ledger.EmptyLastCommitHashV11 and ledger.ComputeLastCommitHashV11
+// directly without duplicating encoding logic in the test.
+func TestV11_11_LastCommitVectorsIndependentParity(t *testing.T) {
+	const (
+		wantEmptyHex  = "e338a9190598890fe842d8ebe6c7030476605a87c4fe37d9b3694234a76e49e7"
+		wantSampleHex = "b76ee7b1e86b78a846c910589ad04e2715776076285964cb00e3be8100900002"
+	)
+
+	// Independent generator reference computation from gen_spec003_v11_vectors.go.
+	vecs := computeLastCommitV11Vectors()
+	if got := hex.EncodeToString(vecs.emptyHash); got != wantEmptyHex {
+		t.Fatalf("generator EmptyLastCommitHash_v1=%s, want %s", got, wantEmptyHex)
+	}
+	if got := hex.EncodeToString(vecs.sampleHash); got != wantSampleHex {
+		t.Fatalf("generator LastCommitHash_v1_sample=%s, want %s", got, wantSampleHex)
+	}
+
+	fillA := func(b byte) ncrypto.Address {
+		var a ncrypto.Address
+		for i := range a {
+			a[i] = b
+		}
+		return a
+	}
+	fillH := func(b byte) ncrypto.Hash {
+		var h ncrypto.Hash
+		for i := range h {
+			h[i] = b
+		}
+		return h
+	}
+
+	if got := ledger.ComputeLastCommitHashV11(nil); got.Hex() != wantEmptyHex || !bytes.Equal(got[:], vecs.emptyHash) {
+		t.Fatalf("ledger.ComputeLastCommitHashV11(nil)=%s, want %s", got.Hex(), wantEmptyHex)
+	}
+	if got := ledger.EmptyLastCommitHashV11(); got.Hex() != wantEmptyHex {
+		t.Fatalf("ledger.EmptyLastCommitHashV11()=%s, want %s", got.Hex(), wantEmptyHex)
+	}
+
+	sample := &ledger.QuorumCertificate{
+		Height:    1,
+		Round:     0,
+		BlockHash: fillH(0xab),
+		Votes: []ledger.CommitVote{
+			{ValidatorAddr: fillA(0x11), Signature: []byte{0x21, 0x21, 0x21, 0x21}},
+			{ValidatorAddr: fillA(0x22), Signature: []byte{0x22, 0x22, 0x22, 0x22}},
+		},
+	}
+	if got := ledger.ComputeLastCommitHashV11(sample); got.Hex() != wantSampleHex || !bytes.Equal(got[:], vecs.sampleHash) {
+		t.Fatalf("ledger.ComputeLastCommitHashV11(sample)=%s, want %s", got.Hex(), wantSampleHex)
+	}
+}
