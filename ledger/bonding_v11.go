@@ -650,8 +650,13 @@ func (s *BondingStateV11) ExecuteBlock(blockHeight uint64, proposer ncrypto.Addr
 		}
 		rep.Slashes = append(rep.Slashes, res)
 	}
-	// Step 2: Transactions.
+	// Step 2: Transactions (Wire v11 stateless VerifyTxV11 runs strictly before
+	// stateful ApplyTx, rejecting non-zero unused fields, unencodable payloads,
+	// and invalid signatures before any state mutation; SPEC-003 §4.5.8 R4).
 	for _, tx := range txs {
+		if err := VerifyTxV11(tx); err != nil {
+			return BlockBondingReportV11{}, err
+		}
 		if err := dry.ApplyTx(tx, proposer, blockHeight); err != nil {
 			return BlockBondingReportV11{}, err
 		}
