@@ -352,6 +352,8 @@ TxReveal (optimistic tiers) = {
 }
 ```
 
+The manifest format, the off-chain tensor table and weight nodes, and the messages are defined in §6.4 and shared by all tiers; this subsection keeps only the optimistic-tier claim fields.
+
 The weights are served over p2p chunk sync. The existing `MsgGetManifest` /
 `MsgChunks` path is generalized from "baseline only" to "any revealed brain". This
 removes the 16 MiB frame limit as a cap on brain size: the frame limit now applies per
@@ -372,6 +374,198 @@ Beacon-seeded **mandatory DA sampling** applies to every top-K candidate. The pr
 issues `DASampleCount` (*calibrate*) chunk requests on its own, with no fee, at
 `H_reveal + 1`. Withholding even a few percent of chunks is then detected with high
 probability, before anyone has to spend money on a DA challenge.
+
+### 6.4 Edge-Tier Chunked Distribution and Availability Attestation (Wire `v12`, `docs/BRAIN-DISTRIBUTION-PLAN.md` D1)
+
+> **Status: design only.** The consensus parts activate with the Wire `v12` fresh genesis (§6.4.11). Until then, Wire `v11` keeps the inline `Reveal.Brain` and the 64 KiB Edge cap.
+
+In the Edge tier every validator re-executes every candidate (`FullReexecution`), so every validator must hold the complete weights before evaluation. This section replaces inline weights with an on-chain manifest, defines how weights move between nodes, and decides availability from on-chain attestations only. §6.2 and §6.3 stay the rules for the optimistic tiers and reuse the manifest and messages defined here.
+
+#### 6.4.1 On chain: `BrainManifestV1`
+
+```text
+ManifestBytes =
+    ASCII "NOEMANIF"                 8 bytes
+ || be32(Version)                    = 1; any other value rejected
+ || be32(TierID)
+ || be32(NameLen) || Name            NameLen <= 1024; valid UTF-8; no leading BOM (same rule as §6.1.1)
+ || be32(ProgLen) || Program         1 <= ProgLen <= MaxManifestProgramBytes = 262,144;
+                                     canonical SPEC-001 §3 bytecode (evalvm.Program.Encode), no trailing bytes
+ || be32(NumTensors)                 1 <= NumTensors <= MaxBrainTensors = 65,536
+ || be64(TotalPayloadBytes)          sum of byte_len over all tensors
+ || be64(TotalChunks)                sum of ceil(byte_len / 4096) over all tensors
+ || WeightRoot[32]                   WeightRootV2 (§6.1)
+    exact end of input; trailing bytes rejected
+
+ManifestHash = DomainHash("noegesis/v1/brain-manifest", ManifestBytes)
+ArchHash     = DomainHash("noegesis/v0/arch", Program)      // unchanged (evalvm.Program.ArchHash)
+```
+
+A Wire `v12` reveal carries `ManifestBytes` instead of the `.noe` container (SPEC-003 §3.9.2). The reveal is invalid unless all of the following hold. None of them needs the weights:
+
+1. `ManifestBytes` decodes canonically under the bounds above.
+2. `TierID` equals the reveal's `Tier` and the network policy tier.
+3. `TotalPayloadBytes % 4 == 0`, `4·NumTensors <= TotalPayloadBytes <= Tier.MaxWeightBytes`, and `NumTensors <= TotalChunks <= TotalPayloadBytes / 4`.
+4. Program checks that need no tensor shape: instruction count `<= Tier.MaxProgramOps`, register bytes `<= Tier.MaxRegisterBytes`, and every instruction that reads a weight has `WeightID < NumTensors`.
+5. `ComputeCommitment(miner, tier, epoch, ArchHash, WeightRoot, nonce)` equals the miner's commitment for this epoch.
+6. The epoch budgets of §6.4.6 are not exceeded.
+
+Checks that need tensor shapes (dimension compatibility, gas per token, opcode–format matching, storage alignment) cannot run on chain. They are part of what an availability attestation asserts (§6.4.4). An eligible candidate that still fails `Brain.Validate` at evaluation falls under the existing canary rule.
+
+The largest manifest is 263,244 bytes, inside the 8 MiB block budget. A 0.5B Edge transformer needs a few hundred instructions (18 bytes each), under 10 KiB of program.
+
+#### 6.4.2 Off chain: tensor table and weight nodes
+
+```text
+TensorEntry(i) = be32(i) || be32(rows) || be32(cols) || uint8(format) || be64(byte_len) || ChunkRoot(i)   // 53 bytes
+TensorLeaf(i)  = DomainHash("noegesis/v1/tensor", TensorEntry(i))                                       // same as §6.1
+```
+
+The tensor table is the list `TensorEntry(0..NumTensors-1)`; `WeightRoot` is the Merkle root of its `TensorLeaf` list (§6.1). The weights are each tensor's 4 KiB chunks (§6.1).
+
+**Nodes.** For a list `X` of `n` leaf digests and a level `s` with `0 <= s <= MaxNodeLevel = 10`, node `(s, j)` covers `X[j·2^s : min((j+1)·2^s, n)]` and exists iff `j·2^s < n`. Its value is `ComputeMerkleRoot` of that slice (SPEC-003 §1.2). Because the tree pairs left to right and promotes the odd last node, this value is exactly the internal node of the full tree at that position. At level 0 it is `HashMerkleLeaf(X[j])`.
+
+**`VerifyNodeProof(root, value, s, j, n, proof)`.** Let `m = ceil(n / 2^s)` and require `0 <= j < m`. Run the SPEC-003 §1.2 audit-path loop with `fn = j`, `sn = m - 1` and `cur = value` (no leaf wrapping). Every sibling must be consumed and the result must equal `root`. The verifier takes `n` from data it has already verified, never from the response.
+
+Every response is verified before anything is written to disk:
+
+- **Table node `(s, j)`**, verified against `WeightRoot` with `n = NumTensors` from the manifest. The receiver checks that each entry's index field equals its position, hashes the entries into `TensorLeaf` values, recomputes the node value and verifies the proof.
+- **Weight node `(i, s, j)`**, verified against `ChunkRoot(i)` with `n = ceil(byte_len_i / 4096)` from the verified `TensorEntry(i)`. Every chunk must have its exact length (4096 bytes, except a shorter final chunk). The receiver computes `ChunkLeaf(c) = DomainHash("noegesis/v1/wchunk", be64(c) || Chunk_c)` with the global chunk index `c`, recomputes the node value and verifies the proof.
+
+One node carries at most 1,024 entries (54,272 bytes) or 1,024 chunks (4 MiB). A tensor has fewer than `2^22` chunks (`ValLen` is a `be32` word count, so `byte_len < 2^34`), so a weight-node proof has at most 22 siblings at level 0 and 12 at level 10. A table-node proof has at most 16. One bad chunk fails its whole node; the requester discards the node, scores the peer (SPEC-003 §4.7) and SHOULD request smaller levels from peers that have failed before.
+
+The download is layered and on demand: the manifest (on chain) commits to `WeightRoot`; table nodes give shapes and `ChunkRoot` values; weight nodes give chunks. No node ever needs the flat list of all chunk hashes.
+
+#### 6.4.3 Who decides availability: on-chain attestations
+
+- **Schedule.** Wire `v12` adds two epoch boundaries after `H_reveal`: `H_avail` and `H_canary` (SPEC-003 §3.9.3). The availability phase is the blocks `H_reveal < h < H_avail`.
+- **Snapshot.** `V_A` is the validator set at height `H_reveal`, with its voting powers.
+- **Attesting.** A validator in `V_A` attests with `TxAvailabilityAttest` (SPEC-003 §3.9.1), which lists candidate keys:
+  ```text
+  CandidateKey = DomainHash("noegesis/v1/avail-candidate", be64(Epoch) || MinerAddr[32] || ManifestHash[32])
+  ```
+- **Eligibility.** At the start of block `H_avail`, before its transactions, a candidate is eligible iff the `V_A` power of its distinct attesters is at least `QuorumPower(V_A) = floor(2·TotalPower/3) + 1` (`ledger.ValidatorSet.QuorumPower`, i.e. strictly more than two thirds).
+- Only eligible candidates enter canary screening, ranking and Stage 7. The decision reads on-chain attestations only, so a node's local download progress never changes block validity or the state root.
+
+#### 6.4.4 What an attestation asserts
+
+An honest validator MUST NOT attest a candidate unless it holds and has verified locally:
+
+1. the full tensor table, whose `TensorLeaf` root equals `WeightRoot`, with exactly `NumTensors` entries, `sum(byte_len) == TotalPayloadBytes` and `sum(ceil(byte_len/4096)) == TotalChunks`;
+2. every chunk of every tensor, with each tensor's chunk root equal to its `ChunkRoot`;
+3. the assembled brain passes `Brain.Validate(Tier)` and the §6.1.1 shape, format and alignment rules, the same checks an inline Wire `v11` reveal must pass.
+
+After attesting it MUST keep serving those chunks until §6.4.8 allows deletion. Sampling never satisfies this obligation (§6.4.9).
+
+#### 6.4.5 Lying, absent and invalid attestations
+
+| Behaviour | Provable on chain? | Rule |
+| --- | --- | --- |
+| Attests, but does not hold or serve the data | No. Not serving looks the same as a network fault | No penalty. Safety rests on the BFT bound: with Byzantine power below one third, the attesters of an eligible candidate include honest power above one third, and that power holds the data and serves it. With Byzantine power of one third or more, a withheld candidate can become eligible. Honest nodes then wait at the consuming block (§6.4.7). That is a liveness failure, never a wrong state, and BFT has the same bound |
+| Does not attest | No | No penalty. Power of one third or more that refuses to attest can exclude any candidate. That is the same censorship power it already has over block inclusion |
+| Attests an invalid brain | No, not without the data | No penalty for the attester. The candidate fails `Brain.Validate` at canary screening and its bond is slashed under the existing canary rule |
+| Attests twice for one candidate, is not in `V_A`, names a wrong epoch or an unknown key, or attests outside the phase | Yes | The transaction is invalid (SPEC-003 §3.9.1) |
+
+A later Phase C DA challenge (§6.3) may add penalties against attesters. This section adds none and claims none.
+
+#### 6.4.6 Budgets and the cost of ineligibility
+
+Per-epoch policy fields (SPEC-002 §6.2):
+
+- `MaxCandidatesPerEpoch`: admitted reveals are counted in inclusion order, free-entry reveals included. A reveal that would exceed the count is invalid.
+- `MaxEpochWeightBytes`: the sum of `TotalPayloadBytes` over the epoch's admitted reveals. A reveal that would exceed it is invalid.
+- `AvailabilityFeeNoetsPerMiB`: a reveal pays `ceil(TotalPayloadBytes / 2^20) · AvailabilityFeeNoetsPerMiB`, 100% burned at inclusion, on top of the transaction fee. Free-entry reveals pay it too: free entry waives the bond, not the bandwidth. It is never refunded.
+
+**An ineligible candidate** is treated exactly like a candidate that did not reveal, because the chain cannot tell withholding from a network fault. A bonded candidate loses `NonRevealPenaltyBps` of its bond and gets the rest back. A free-entry candidate falls under the existing free-slot non-reveal rule. It is not evaluated, cannot become provisional winner, and is never slashed as fraud. The per-byte fee is what makes withholding cost something in proportion to the bandwidth it wastes.
+
+Known limit: the budgets are first come, first served within the reveal phase, so a funded spammer can fill them at the cost of the non-reveal penalty plus the per-byte fee. Pricing is calibrated with the Phase B tokenomics.
+
+**Feasibility.** Every policy MUST satisfy the following, and D8 asserts it in tests:
+
+```text
+F1  MinAvailabilityDurationSec >= 2 · MaxEpochWeightBytes / RefDownloadBytesPerSec
+F2  MinCanaryDurationSec       >= 2 · MaxCandidatesPerEpoch · T_canary(ref)
+F3  MinChallengeDurationSec    >= 2 · T_full(ref)
+F4  (RetentionEpochs + 2) · MaxEpochWeightBytes + Tier.MaxWeightBytes <= RefDiskBytes / 2
+```
+
+`RefDownloadBytesPerSec = 6 MiB/s`, about 50 Mbit/s sustained. `T_canary(ref)`, `T_full(ref)` and `RefDiskBytes` come from the D2 measurement on the reference minimum machine. Example: `MaxEpochWeightBytes = 8 GiB` needs `MinAvailabilityDurationSec >= 2,731 s`, and the mainnet default is 21,600 s.
+
+#### 6.4.7 Evaluation timing and lagging nodes
+
+Re-executing a 0.5B model over the full exam takes hours (SPEC-002 §6), so it cannot run inside one block's state transition as Wire `v11` does at `H_reveal` (canary and ranking) and `H_final` (Stage 7).
+
+1. **No consensus state transition may need an evaluation whose inputs became fixed in the same block.**
+   - Canary inputs (eligible set, canary exam) are fixed at `H_avail`, and the results are applied at `H_canary`.
+   - Ranking is applied at `H_canary`, which fixes the Stage 7 inputs. Stage 7 applies at `H_final`.
+   - Nodes start each evaluation in the background as soon as its inputs are fixed. They SHOULD evaluate further-ranked candidates ahead of time in case the leader fails.
+2. **A node that is missing something when it must apply the consuming block** (verified weights, or the result of an evaluation that block needs):
+   - MUST NOT apply the block, and MUST NOT prevote or precommit for any non-nil proposal at that height;
+   - keeps fetching from any peer (the attesters are known from the chain) and keeps computing;
+   - reports the wait in `/api/status` with what it is waiting for (weights or evaluation) and the `WeightRoot`.
+
+   No timeout lets it skip. It MUST NOT use other validators' votes, the claimed losses or the proposed state root in place of its own computation.
+3. **Liveness** holds once more than two thirds of the power has finished. F1–F3 make that the normal case for validators at or above the reference machine. A validator that waits loses signing-window credit like any absent validator. This cost is accepted.
+
+#### 6.4.8 Retention and late joiners
+
+A node MUST retain the following. Storage is content addressed, so a chunk shared between brains counts once.
+
+1. the current baseline's weights;
+2. every admitted candidate of the epoch in progress, from its reveal until that epoch's `H_final`;
+3. every eligible candidate of the last `RetentionEpochs = 2` finalized epochs.
+
+It MAY delete anything else, and MUST NOT delete a chunk that a retained brain references.
+
+A late joiner cannot replay from genesis, because pruned weights are gone. It takes state from a checkpoint (SPEC-003 §5.3, Wire `v11` item 21) no older than `RetentionEpochs` epochs and verifies the header chain and committee signatures up to it. It then fetches the baseline and retained weights and verifies every later block by re-execution. **For history before the checkpoint it trusts committee signatures (more than two thirds of the power) and the checkpoint, and does not recompute.** If no state-sync mechanism exists when D7 is implemented, D7 specifies one.
+
+#### 6.4.9 Sampling
+
+Edge eligibility requires the full download of §6.4.4. Sampling `k` random chunks detects a withheld fraction `f` with probability `1 - (1-f)^k`, only 47% for `k = 64` and `f = 1%`, so it never replaces full download. The DA sampling of §6.3 remains an optimistic-tier mechanism. A node MAY sample to decide which candidate to download first. Sampling has no consensus effect.
+
+#### 6.4.10 Capacity for larger tiers
+
+The manifest, tensor table, node proofs and messages work unchanged up to the Flagship envelope. Moving to a larger tier changes parameters, not the protocol. Desktop and Flagship still need Phase C for verification, not for distribution.
+
+| Item | Format limit | Edge, 2 GiB | Flagship, 256 GiB | Assessment |
+| --- | --- | ---: | ---: | --- |
+| Tensors per brain | `MaxBrainTensors` 65,536; instruction `WeightID` is `uint16` | Qwen2.5-0.5B ≈ 300 | MoE with 61 layers × 256 experts × 3 matrices ≈ 47,000 | Enough for both. A model with more tensors stacks experts into one tensor by rows and needs a row-indexed opcode (an ISA change). Manifest and messages already use `be32` tensor indices and stay unchanged |
+| Bytes per tensor | `ValLen` is `be32` words, under 16 GiB | — | largest matrix ≈ 2.5 GiB (256k × 16k, Q4) | Enough. `byte_len` is `be64` and the chunk index in `ChunkLeaf` is `be64` |
+| Chunks | `TotalChunks` is `be64` | 524,288 | 67,108,864 | — |
+| Tensor table | 53 bytes per entry | ≈ 16 KiB | at most 3.3 MiB (64 nodes at level 10) | Fetched in nodes, not on chain |
+| Proof overhead for 4 MiB nodes | at most 12 siblings, 384 bytes per node | ≈ 0.2 MiB | ≈ 24 MiB (0.009%) | A flat list of chunk hashes would be 16 MiB and 2 GiB, and is never needed |
+| On-chain manifest | at most 263,244 bytes | ≈ 10 KiB | ≈ 30 KiB | Inside the 8 MiB block budget |
+| Largest message | 1,024 chunks, 4 MiB | — | — | Inside the 16 MiB frame |
+| Download per validator per epoch | `MaxEpochWeightBytes` | 8 GiB in ≈ 23 min at 6 MiB/s | about 4 × 256 GiB, ≈ 2.5 h at 1 Gbit/s | F1 picks the window, so Flagship works with parameters alone |
+
+#### 6.4.11 Activation
+
+Wire `v12`, with a fresh genesis like Wire `v11`. The cutover is shared with Phase B: both add transaction types and need a new genesis, and Phase D needs both, so a single cutover costs no time. Before the cutover, the implementations (plan items D3–D10) are reachable only from tests, following the Wire `v11` pattern.
+
+#### 6.4.12 Golden vectors
+
+The input is the existing `golden-v2` brain of `evalvm/testdata/weight_root_v2_golden_vectors.json`: three tensors, `WeightRootV2 = dbc7dc4f…6f1af8`, program of the uniform baseline (40 bytes, `ArchHash = 5bedee47…209dc0`). The values below come from an independent implementation written from this section's text. It reproduces every chunk leaf, chunk root, tensor leaf and `WeightRootV2` in that file, and the repository's `crypto.ComputeMerkleRoot` / `VerifyMerkleProofAt` agree on every node below.
+
+- **G1 `ManifestBytes`** (`Name = "golden-v2"`, `TierID = 0`, `NumTensors = 3`, `TotalPayloadBytes = 18,496`, `TotalChunks = 6`; 125 bytes):
+  `4e4f454d414e4946000000010000000000000009676f6c64656e2d763200000028000000040000000100000004000000000000000000010300000000000000000000000000000000000000000300000000000048400000000000000006dbc7dc4fa4ab1dcdf4400454caf923514c3de9605e047038dc4c2e16dc6f1af8`
+  `ManifestHash = 7e2f521c8920bc9c021bdcb07bae4d88f164e0c12a39fffd19cceda50315bcaf`
+- **G2 `TensorEntry(1)`** (Q8_B32, 25 × 90, 9,000 bytes):
+  `00000001000000190000005a020000000000002328fa4890c66c1d6f1b6e69de8d707cf4b2ac9ff8c4367f4bd2bf44ed1fe11c3524`. Its `TensorLeaf` is `6514b55d…87c04c`, as in the existing file.
+- **G3 table nodes** (`n = 3`, root `WeightRoot`):
+  - `(s=1, j=0)`: value `a2f1fc4d3ca7f669e058417163323b995010ecb03afe4370369db81b53555910`, proof `[d4161e13e3230fdfed97f98bc2043bdc22e0c5be602d6ccb457b1d66f62f2e8a]`.
+  - `(s=1, j=1)` and `(s=0, j=2)`: both cover only entry 2 and have value `d4161e13…2f2e8a`, proof `[a2f1fc4d…555910]`. This shows odd-node promotion.
+- **G4 weight nodes of tensor 1** (`n = 3` chunks, root `ChunkRoot(1) = fa4890c6…1c3524`):
+  - `(s=1, j=0)`: value `efd570fd63ef9ac848f008d4e385a40ad8d8ccd0650470b9b7ac5bab22cce331`, proof `[7a33995c82a4946d44aca99c3ae9c6d3ae5f600f0f24c1530f5a28afa2ed6133]`.
+  - `(s=1, j=1)` and `(s=0, j=2)`: value `7a33995c…ed6133`, proof `[efd570fd…cce331]`.
+  - Negative cases: the same value and proof MUST fail with `j = 0`, with `j = 2` at `s = 1` (out of range), with `s = 0, j = 1`, and with an extra sibling appended.
+- **G5 `CandidateKey`** (`Epoch = 7`, `ManifestHash` of G1):
+  - `MinerAddr = 0x11 × 32` → `5d09f53f185d3ff751a5ccae0f770aaf9ff2fdd6e9ad2f150caed8b36744ef07`.
+  - `MinerAddr = 0x22 × 32` → `9406f9f75ca5726e6d333d8b66a7178bd347d59b13108c02553d9d0de508416b`.
+- **G6 `optAttest`** (SPEC-003 §3.9.1) for `Epoch = 7` and the two keys of G5 in ascending order (77 bytes):
+  `010000000000000007000000025d09f53f185d3ff751a5ccae0f770aaf9ff2fdd6e9ad2f150caed8b36744ef079406f9f75ca5726e6d333d8b66a7178bd347d59b13108c02553d9d0de508416b`
+  `payloadHash = 98e298fe35c7db0dcd200bc3d5f1334601528f29a0655adb5e59636ed8e312fe`
+
+Go, Python and JavaScript implementations (D5, D6) MUST reproduce G1–G6. The implementing PR moves them into a `testdata` JSON file.
 
 ---
 

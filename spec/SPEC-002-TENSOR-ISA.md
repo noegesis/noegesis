@@ -167,10 +167,47 @@ Within each **currently active niche's** $(S_{\max}, G_{\max}, W_{\max})$ budget
 
 | `TierID` | Go Symbol / CLI Preset | Consensus Valid? | `v0.9` Code Cap (`evalvm/brain.go`) | `v0.9` Max Gas/Tok / Max Ops | Reward Weight (`protocol.tierLambdaQ48`) | Status in `v0.9` |
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| **`0`** | `evalvm.TierEdge` | **Yes** | `64 KiB` | `16,384` / `64` | `25%` (`2500 bps`) | Mainnet target (`DefaultEdgePolicy`); expands to `≤ 2 GiB` after Phase C chunked reveal (`SPEC-006`). |
+| **`0`** | `evalvm.TierEdge` | **Yes** | `64 KiB` | `16,384` / `64` | `25%` (`2500 bps`) | Mainnet target (`DefaultEdgePolicy`); expands to `≤ 2 GiB` with the Wire `v12` chunked distribution (`SPEC-006 §6.4`, limits in §6.2). |
 | **`1`** | `evalvm.TierDesktop` | **Yes** | `512 KiB` | `131,072` / `256` | `35%` (`3500 bps`) | Active on `v0.9` devnet/testnet (`InterimDevnetDesktopPolicy`); **locked** on mainnet until Phase C `SPEC-006`. |
 | **`2`** | `evalvm.TierFlagship` | **Yes** | `4 MiB` | `1,048,576` / `1,024` | `40%` (`4000 bps`) | Defined in protocol; **locked** until Phase C `SPEC-006`. |
 | **`10`** | `SPEC002-Flagship` (`cmd/noegesis-eval -tier spec002`) | **No (offline CLI only)** | `2 GiB` | `4,294,967,296` (`1<<32`) / `8,192` | **`0%` (`0 NOE`, unrecognized)** | Local research benchmarking only; never accepted by consensus or `TxReveal` (`16 MiB` `MaxFrameBytes`). |
+
+### 6.2 Wire `v12` Limits for Chunked Edge Brains (`docs/BRAIN-DISTRIBUTION-PLAN.md` D1)
+
+> **Status: design only.** The fields below are defined now. Their first values come from the D2 measurement and are set in D8. Wire `v11` keeps the §6.1 code caps.
+
+With chunked distribution (SPEC-006 §6.4), weights no longer travel inside a transaction, so the single `MaxMemoryBytes` is split:
+
+| Field | Meaning | Edge ceiling in Wire `v12` | Notes |
+| --- | --- | ---: | --- |
+| `MaxWeightBytes` | `sum(byte_len)` over all tensors; checked on the manifest at reveal | 2 GiB | First value must hold the 0.5B model that D2 selects |
+| `MaxRegisterBytes` | `4 · sum(RegisterDims)` | 64 MiB | |
+| `MaxGasPerToken` | SPEC-001 §4, including the Wire `v11` per-step overhead | 2·10⁹ | |
+| `MaxProgramOps` | instruction count | 4,096 | |
+| `MaxManifestProgramBytes` | program bytes in the manifest; protocol constant | 262,144 | Not a policy field |
+
+- All four policy limits are checked before execution, in `Brain.Validate`, and all enter the Wire `v12` `PolicyHash`.
+- `MaxWeightBytes`, `MaxRegisterBytes` and `MaxProgramOps` are also checked on the manifest at reveal (SPEC-006 §6.4.1).
+
+Per-epoch availability fields (SPEC-006 §6.4.6):
+
+| Field | Edge initial value |
+| --- | --- |
+| `MaxCandidatesPerEpoch` | 16, free-entry reveals included |
+| `MaxEpochWeightBytes` | 8 GiB |
+| `AvailabilityFeeNoetsPerMiB` | *calibrate* with the Phase B tokenomics |
+| `RetentionEpochs` | 2 |
+| `AvailabilityBlocks` / `MinAvailabilityDurationSec`, `CanaryBlocks` / `MinCanaryDurationSec` | SPEC-003 §3.9.3 |
+
+These values MUST satisfy SPEC-006 §6.4.6 F1–F4.
+
+**Check against Qwen2.5-0.5B** (494M parameters, 24 layers, 2 KV heads × 64, vocabulary 151,936):
+
+- **Weights:** about 0.29 GiB in `Q4_B32` (0.625 bytes per parameter) and 0.52 GiB in `Q8_B32` (1.125 bytes per parameter).
+- **Registers:** logits take 0.6 MiB. A KV cache costs 24 KiB per context token, so 48 MiB at 2,048 tokens.
+- **Gas:** about 5·10⁸ multiply-adds per token, plus the per-step overhead (`2 · 151,936` plus the state elements, at most 1.7·10⁷).
+
+All of this fits under the ceilings. D2 measures the real values on the reference minimum machine.
 
 ---
 

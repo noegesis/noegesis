@@ -457,6 +457,96 @@ To prevent silent network splits caused by operators passing mismatched out-of-b
 4. **Handshake Enforcement (`MsgHello` + `MsgHelloAuth`, §4.2)**: `HelloMsg` carries `PolicyHash`, `GenesisHash`, `NodePubKey`, a 32-byte CSPRNG challenge `Nonce`, and ephemeral hybrid key-exchange keys (`EphXPub`, `EphKEMPub`), bound into the STS transcript signed by `MsgHelloAuth` before switching to AES-256-GCM AEAD transport. Two nodes booted with different policies or genesis committees fail `MsgHello` immediately before any proposals, votes, or blocks are exchanged.
 5. **CLI Isolation**: On `testnet` and `mainnet`, nodes MUST load the genesis committee from `-genesis-file genesis.json` (generated via `noegesis-node genesis -committee <file> -out genesis.json`); the standalone `-bft-committee` flag is restricted to `-network devnet` only.
 
+### 3.9 Brain Availability Transactions, Manifest Reveals & Schedule (Wire `v12`, `docs/BRAIN-DISTRIBUTION-PLAN.md` D1)
+
+> **Status: design only.** Activates with the Wire `v12` fresh genesis (SPEC-006 §6.4.11). Wire `v11` rules are unchanged until then. Rationale and the meaning of availability are in SPEC-006 §6.4.
+
+#### 3.9.1 `TxAvailabilityAttest = 0x08`
+
+```text
+Tx.Attest *AvailabilityAttest
+AvailabilityAttest = { Epoch uint64, Candidates []Hash }     // Hash = CandidateKey (SPEC-006 §6.4.3)
+
+payloadHash(TxAvailabilityAttest) =
+    DomainHash("noegesis/v1/tx-avail-attest", be64(Epoch) || be32(n) || Candidates[0] || ... || Candidates[n-1])
+```
+
+Stateless validity, in addition to the common envelope rules:
+
+- `Attest != nil` and `1 <= n <= MaxCandidatesPerEpoch`;
+- `Candidates` strictly ascending as 32-byte big-endian strings, so duplicates are impossible;
+- `To`, `Amount`, `Commitment`, `GenesisTicket`, `Reveal`, `ChallengeEpoch` and `ChallengeTier` are zero or `nil` (§4.5.8 R4 rule). For every other `TxType`, `Attest` is an unused field and MUST be `nil`.
+
+Stateful validity:
+
+- the block height `h` satisfies `H_reveal < h < H_avail` of epoch `Attest.Epoch`, and `Attest.Epoch` is the current epoch;
+- `Sender` is in `V_A`, the validator set at `H_reveal`;
+- every listed key belongs to a reveal admitted in this epoch;
+- no listed `(Sender, key)` pair is already recorded;
+- nonce, fee and balance follow the rules for every other transaction, including the 50/50 fee split.
+
+Effect: record `Sender` as an attester of each listed candidate. Eligibility is evaluated at the start of `H_avail` (SPEC-006 §6.4.3).
+
+**Encoding.** Wire `v12` `CanonicalTxBytes` appends one presence-tagged field after `be32(tx.ChallengeTier)` and replaces the reveal's brain with a manifest:
+
+```text
+optAttest(a)   = 0x00 if a == nil;
+                 else 0x01 || be64(a.Epoch) || be32(len(a.Candidates)) || concat(a.Candidates)
+optReveal(r)   = ... || lenBytes(r.Signature) || optManifest(r.Manifest)      // replaces optBrain(r.Brain)
+optManifest(m) = 0x00 if m == nil; else 0x01 || lenBytes(ManifestBytes(m))    // SPEC-006 §6.4.1
+```
+
+**Byte accounting** (`EstimateTxBytes`):
+
+```text
+T(tx)  = (Wire v11 terms) + A(Attest)
+A(nil) = 1                      A(a) = 1 + 8 + 4 + 32·len(a.Candidates)
+R(r)   = (Wire v11 terms with B(r.Brain) replaced by M(r.Manifest))
+M(nil) = 1                      M(m) = 1 + 4 + len(ManifestBytes(m))
+```
+
+**Unused-field table** (§4.5.8 R4): every existing row gains `Attest` in its unused column, and a new row is added:
+
+| `TxType` | Name | Type-Specific Used Fields | Unused Fields (MUST be zero / `nil`) |
+| :---: | :--- | :--- | :--- |
+| `0x08` | `TxAvailabilityAttest` | `Attest` | `To`, `Amount`, `Commitment`, `GenesisTicket`, `Reveal`, `ChallengeEpoch`, `ChallengeTier` |
+
+Golden: SPEC-006 §6.4.12 G5 and G6.
+
+#### 3.9.2 Manifest reveals
+
+- A Wire `v12` `TxReveal` carries `Reveal.Manifest` (SPEC-006 §6.4.1) and MUST have `Reveal.Brain == nil`. The admission checks are SPEC-006 §6.4.1 items 1–6. The availability fee is charged at inclusion (SPEC-006 §6.4.6).
+- `ArchHash` and `WeightRoot` in the reveal signature and in the commitment check come from the manifest (`DomainHash("noegesis/v0/arch", Program)` and `WeightRoot`).
+- The reveal signature preimage (§4.5.9) gains `ManifestHash[32]` right after `WeightRoot`, under the new domains `"noegesis/v1/reveal-tx-manifest"` and `"noegesis/v1/sig/reveal-manifest"`.
+- `payloadHash(TxReveal)` becomes `DomainHash("noegesis/v1/tx-reveal-manifest", ArchHash || WeightRoot || ManifestHash || ClaimedTraceRoot || meta[28])`, where `meta` is the Wire `v11` 28-byte field.
+- Relays therefore cannot change a manifest's name, totals or program without breaking both signatures.
+
+#### 3.9.3 Schedule: `H_avail` and `H_canary`
+
+Wire `v12` epoch boundaries are `H_start < H_commit <= H_exam <= H_reveal < H_avail < H_canary < H_final`, with two new phases:
+
+| Phase | Blocks | Minimum duration (checked at the closing boundary, `ErrPhaseDurationTooShort`) | Mainnet default | Testnet default |
+| --- | --- | --- | --- | --- |
+| Availability | `H_reveal < h < H_avail` | `ts[H_avail] - ts[H_reveal] >= MinAvailabilityDurationSec` | 720 blocks, 21,600 s | 2 blocks, 2 s |
+| Canary | `H_avail <= h < H_canary` | `ts[H_canary] - ts[H_avail] >= MinCanaryDurationSec` | 720 blocks, 21,600 s | 2 blocks, 2 s |
+| Challenge | `H_canary <= h < H_final` | `ts[H_final] - ts[H_canary] >= MinChallengeDurationSec` (was measured from `H_reveal`) | 1,440 blocks, 43,200 s | unchanged |
+
+- Mainnet `CommitBlocks` becomes 4,320 so that an epoch stays 10,080 blocks. `MinCommitDurationSec` stays 172,800 s.
+- Eligibility is decided at the start of `H_avail`. Canary screening and deterministic ranking move from `H_reveal` to `H_canary`. Stage 7 stays at `H_final`.
+- The evaluation-timing and lagging-node rules are in SPEC-006 §6.4.7.
+- The new durations and the policy fields of SPEC-002 §6.2 enter the Wire `v12` `PolicyHash`. Its golden is produced with D8, once the D2 measurement fixes the values.
+
+#### 3.9.4 State
+
+The Wire `v12` state root commits, per epoch:
+
+- the admitted reveals in inclusion order, each with `CandidateKey`, `ManifestHash` and `TotalPayloadBytes`;
+- the running count and byte totals;
+- for each candidate, its attester addresses in ascending order;
+- after `H_avail`, the eligibility result.
+
+The exact layout is defined with D6. Records of an epoch are removed at its `H_final`, after settlement.
+
 ---
 
 ## 4. P2P Wire Protocol (`v11`), Authenticated Handshake, PEX & BFT Consensus (`p2p/wire.go`)
@@ -990,6 +1080,33 @@ In Wire `v10`, neither `RevealSubmission.signBytes()` (`"noegesis/v0/reveal-tx"`
 - **Mandatory STS + AEAD Gate**: A peer connection MUST complete both `MsgHello` (`NetworkID`, `MinPeerVersion`, `PolicyHash`, `GenesisHash`, `NodePubKey`, `Nonce`, `EphXPub`, `EphKEMPub`) and `MsgHelloAuth` (hybrid `X25519 + ML-KEM-768` STS session-bound ML-DSA-65 mutual authentication + `HKDF-SHA256` directional key derivation) within `DefaultHandshakeTimeout` (`10 s`) before ANY other message type is accepted or any `PeerID`-based deduplication occurs. Any out-of-order frame or duplicate `MsgHello` immediately disconnects and penalizes the peer. All post-handshake frames are encrypted and authenticated with **AES-256-GCM** using independent directional 96-bit counter nonces (disconnecting before counter wrap).
 - **Anti-Amplification & Resource Caps**: `MsgGetBlocks` returns at most `MaxBlocksPerResponse = 128` blocks per request under a per-peer token bucket; inbound connections are bounded by `DefaultMaxInboundPeers = 64` and `DefaultMaxConnsPerIP = 8` (IPv6 aggregated per `/64`); frame streaming enforces `DefaultFrameReadTimeout = 15 s` with incremental `64 KiB` initial buffer allocation (no upfront `16 MiB` allocation on truncated/stalled headers); `seen` (`16,384`) and `seenTx` (`65,536`) caches are bounded FIFO ring-buffered sets; repeated invalid blocks/txs/frames or AEAD authentication failures accumulate misbehavior score (`DefaultBanThreshold = 100`) triggering disconnect + temporary IP ban (`DefaultBanDuration = 10 m`).
 - **Cryptographic Layering**: Every TCP peer link provides session-bound confidentiality, integrity, and forward-secret hybrid post-quantum key exchange (`X25519 + ML-KEM-768 + ML-DSA-65 + AES-256-GCM`), while every block, transaction, and BFT vote remains independently end-to-end authenticated via FIPS 204 ML-DSA-65 signatures.
+
+### 4.7 Brain Distribution Messages (Wire `v12`, `docs/BRAIN-DISTRIBUTION-PLAN.md` D1)
+
+> **Status: design only.** Activates with Wire `v12`. Codes `0x04`–`0x07` are redefined; the Wire `v11` baseline-only `MsgGetManifest` / `MsgManifest` / `MsgGetChunks` / `MsgChunks` are removed. Baseline sync uses these messages with the baseline's `WeightRoot`.
+
+| Code | Message | Fields, in order | Bounds |
+| --- | --- | --- | --- |
+| `0x04` | `MsgGetTableNode` | `WeightRoot[32]`, `Level uint8`, `Index uint32` | `Level <= 10` |
+| `0x05` | `MsgTableNode` | the three request fields, `Found bool`, `Entries [][53]byte`, `Proof []Hash` | at most 1,024 entries, at most 16 proof hashes |
+| `0x06` | `MsgGetWeightNode` | `WeightRoot[32]`, `TensorIndex uint32`, `Level uint8`, `Index uint32` | `Level <= 10` |
+| `0x07` | `MsgWeightNode` | the four request fields, `Found bool`, `Chunks [][]byte`, `Proof []Hash` | at most 1,024 chunks of at most 4,096 bytes each, at most 22 proof hashes |
+| `0x14` | `MsgBrainHave` | `Roots []Hash` | at most 64 roots; only brains the sender holds completely |
+
+Rules:
+
+1. **Verify first.** The requester verifies a response by SPEC-006 §6.4.2 before writing anything to disk. The `n` used for verification comes from the manifest or from an already verified `TensorEntry`, never from the response.
+2. **Responses.**
+   - A response echoes its request fields exactly.
+   - `Found = false` with empty `Entries` / `Chunks` and empty `Proof` means the responder does not hold that node. This is not a fault.
+   - A response that fails verification, has the wrong count or chunk length, or does not match an outstanding request is a peer fault. The requester discards it, raises the peer's fault score and disconnects at the threshold of §4.6.
+3. **What a node serves.** A node MAY serve any node it holds completely. It MUST serve the current baseline and every brain it is required to retain (SPEC-006 §6.4.8).
+4. **Flow control.**
+   - A requester keeps at most 16 outstanding requests per connection. A responder MAY disconnect a peer that exceeds this.
+   - `MsgBrainHave` is sent after the handshake and whenever a brain completes, at most once every 10 seconds per connection.
+   - Requesters spread requests across peers. They prefer attesters of the candidate (known from the chain) and peers that announced the root.
+   - A peer that answers slowly or with `Found = false` is replaced. Multi-source scheduling, resumption and per-peer limits beyond these are D4 implementation details.
+5. **Transport and encoding.** Messages travel inside the Wire `v11` authenticated session (§4.2) and use the §4.1 framing. Each response fits in `MaxFrameBytes`: 4 MiB of chunks plus at most 22 hashes.
 
 ---
 
