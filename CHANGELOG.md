@@ -97,6 +97,7 @@ All compatibility statements below were **empirically tested** between tag
    - **Migration**: Any existing committeeless `testnet`/`mainnet` `genesis.json` is rejected and its `-data-dir` **must be wiped** before re-booting with a committee-bound `-genesis-file genesis.json`. Existing `genesis.json` files that already embed `genesis_committee` keep the **exact same `GenesisHash`** and JSON format and load without changes.
 
 ### Added
+- **Wire v11 block header (item 15a, test-only until item 22)**: Added the 380-byte header codec, ordered WTxID root, separate body and chain commitment checks, and a previous-header entry point for LastCommit validation. Wire v10 is unchanged.
 - **Wire v11 stateless unused-field rejection and `VerifyTxV11` (Plan item 04, test-only until item 22 cutover)**:
   - Added `VerifyTxV11(tx *Tx) error` and internal `checkUnusedTxFieldsV11(tx *Tx) error` in `ledger/verify_tx_v11.go` per `SPEC-003 §4.1 #4` and `§4.5.8 #1` (R4), checking in strict order: nil check (`ErrNilTx`) -> unknown type / non-zero or non-nil unused fields across all 7 transaction types (`ErrInvalidTxPayload`) -> `CanonicalTxBytes(tx)` encode check (`ErrInvalidTxPayload`) -> v10 `VerifyTx(tx)`.
   - Wired `VerifyTxV11` into `BondingStateV11.ExecuteBlock` strictly before `dry.ApplyTx` so invalid unused fields, unencodable payloads, and invalid signatures atomically reject the whole block without mutating ledger, bonding, committee, or signing-window state.
