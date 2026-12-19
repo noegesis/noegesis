@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"encoding/binary"
-	"math"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
@@ -18,7 +17,7 @@ const (
 )
 
 func checkClaimedStepsCountV1(n uint64) error {
-	if n > math.MaxUint32 {
+	if n > 1<<32-1 {
 		return ErrTooManyClaimedSteps
 	}
 	return nil
