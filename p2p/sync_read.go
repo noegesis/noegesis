@@ -1,0 +1,91 @@
+package p2p
+
+import (
+	"net"
+	"sync/atomic"
+	"time"
+)
+
+// The budget is shared across the whole node, not multiplied by peer count.
+// Charge backing capacity (including the message tag), not just payload length.
+// This is a limit on queued data, separate from the frame currently executing.
+const syncReadLimit = 128 << 20
+
+type syncReadBudget struct{ used atomic.Int64 }
+
+func (b *syncReadBudget) reserve(n int64) bool {
+	for {
+		used := b.used.Load()
+		if n > syncReadLimit-used {
+			return false
+		}
+		if b.used.CompareAndSwap(used, used+n) {
+			return true
+		}
+	}
+}
+
+type syncFrame struct {
+	typ     byte
+	payload []byte
+	err     error
+	// A nonzero size hands a validated header back to the consumer without
+	// buffering its body. Only the last entry in a batch can do this.
+	size int
+}
+
+func (f syncFrame) charge() int64 {
+	if f.payload == nil {
+		return 0
+	}
+	return int64(cap(f.payload)) + 1
+}
+
+// readSyncBatch temporarily owns the socket's read side. Control frames can
+// interleave with blocks, including after the last advertised block. Preserve
+// their exact position and leave all decoding and state changes to readLoop.
+// Each read has a channel slot, so cancellation never waits on the consumer.
+func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, stop <-chan struct{}) <-chan syncFrame {
+	frames := make(chan syncFrame, MaxBlocksPerResponse)
+	go func() {
+		defer close(frames)
+		for i := 0; i < cap(frames); i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			n, err := readFrameHeader(conn, idle)
+			if err != nil {
+				frames <- syncFrame{err: err}
+				return
+			}
+			// No credit is held waiting for a header. Allow spare capacity for
+			// incremental growth, then refund the difference on completion.
+			reserve := 2 * int64(n)
+			if !b.reserve(reserve) {
+				// The payload clock starts on header receipt even when the
+				// consumer must finish this frame itself.
+				if body > 0 {
+					_ = conn.SetReadDeadline(time.Now().Add(body))
+				}
+				frames <- syncFrame{size: n}
+				return
+			}
+			typ, payload, err := readFramePayload(conn, n, body)
+			f := syncFrame{typ: typ, payload: payload, err: err}
+			// Slice growth is implementation-defined. Keep the queue bound
+			// even if append allocated more than twice the declared size.
+			if f.charge() > reserve {
+				f.payload = make([]byte, len(payload))
+				copy(f.payload, payload)
+			}
+			b.used.Add(f.charge() - reserve)
+			frames <- f
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return frames
+}

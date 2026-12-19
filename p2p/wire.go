@@ -687,6 +687,14 @@ func readFrame(r io.Reader) (byte, []byte, error) {
 // 4-byte frame length header vs streaming the declared payload body, stopping
 // slowloris attacks where an attacker sends a 16 MiB header and stalls.
 func readFrameWithTimeout(conn net.Conn, headerTimeout, payloadTimeout time.Duration) (byte, []byte, error) {
+	n, err := readFrameHeader(conn, headerTimeout)
+	if err != nil {
+		return 0, nil, err
+	}
+	return readFramePayload(conn, n, payloadTimeout)
+}
+
+func readFrameHeader(conn net.Conn, headerTimeout time.Duration) (int, error) {
 	if headerTimeout > 0 {
 		_ = conn.SetReadDeadline(time.Now().Add(headerTimeout))
 	} else {
@@ -694,16 +702,20 @@ func readFrameWithTimeout(conn net.Conn, headerTimeout, payloadTimeout time.Dura
 	}
 	var lenBuf [4]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	n := binary.BigEndian.Uint32(lenBuf[:])
 	if n == 0 || n > MaxFrameBytes {
-		return 0, nil, ErrFrameTooLarge
+		return 0, ErrFrameTooLarge
 	}
+	return int(n), nil
+}
+
+func readFramePayload(conn net.Conn, n int, payloadTimeout time.Duration) (byte, []byte, error) {
 	if payloadTimeout > 0 {
 		_ = conn.SetReadDeadline(time.Now().Add(payloadTimeout))
 	}
-	return readBoundedFrameBody(conn, int(n))
+	return readBoundedFrameBody(conn, n)
 }
 
 // readBoundedFrameBody streams exactly n bytes without upfront MaxFrameBytes

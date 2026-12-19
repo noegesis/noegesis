@@ -23,7 +23,7 @@ type r22Link struct {
 
 // r22Proxy preserves the production TCP framing. In the resume case the
 // first connection ends immediately after exactly cutAfter complete blocks.
-func r22Proxy(t *testing.T, dst string, bps, cutAfter int, halfApplied <-chan struct{}) *r22Link {
+func r22Proxy(t *testing.T, dst string, bps, cutAfter int, halfApplied, pageScheduled <-chan struct{}) *r22Link {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +70,25 @@ func r22Proxy(t *testing.T, dst string, bps, cutAfter int, halfApplied <-chan st
 			go func() {
 				defer s.Close()
 				defer c.Close()
+				if pageScheduled != nil {
+					// Backpressure must be applied here, before the client's read-ahead
+					// buffer. Otherwise it can drain an eager best-effort response.
+					r := io.TeeReader(s, c)
+					for {
+						typ, _, err := readFrame(r)
+						if err != nil {
+							return
+						}
+						if typ == MsgBlock {
+							break
+						}
+					}
+					select {
+					case <-pageScheduled:
+					case <-t.Context().Done():
+						return
+					}
+				}
 				if cutAfter > 0 && id == 1 {
 					r := io.TeeReader(s, c)
 					for n := 0; n < cutAfter; {
@@ -193,7 +212,7 @@ func r22FreshSync(t *testing.T, nb, ntx, bps, cutAfter int) {
 	}
 	applied := make(chan progress, nb+1)
 	halfApplied := make(chan struct{})
-	// Echo the first applied block on the same connection. The server
+	// Echo the first decoded block on the same connection. The server
 	// cannot decode it until its read loop has finished servicing GetBlocks.
 	// This prevents a fast reader from draining an oversized eager response
 	// as it is enqueued, without a bandwidth cap or a scheduling sleep.
@@ -206,16 +225,14 @@ func r22FreshSync(t *testing.T, nb, ntx, bps, cutAfter int) {
 				once.Do(func() { close(pageScheduled) })
 			}
 		}
+		client.onBlockDecodedForTest = func(height uint64) {
+			if height == 1 {
+				client.BroadcastBlock(blocks[0], nil)
+			}
+		}
 	}
 	client.OnBlockApplied = func(b *ledger.Block) {
 		applied <- progress{b.Header.Height, time.Now()}
-		if pageScheduled != nil && b.Header.Height == 1 {
-			client.BroadcastBlock(b, nil)
-			select {
-			case <-pageScheduled:
-			case <-client.closed:
-			}
-		}
 		if b.Header.Height == uint64(cutAfter) {
 			close(halfApplied)
 		}
@@ -227,7 +244,7 @@ func r22FreshSync(t *testing.T, nb, ntx, bps, cutAfter int) {
 		}
 		defer p.Close()
 	}
-	link := r22Proxy(t, server.Addr(), bps, cutAfter, halfApplied)
+	link := r22Proxy(t, server.Addr(), bps, cutAfter, halfApplied, pageScheduled)
 	if cutAfter > 0 {
 		client.AddPersistentPeers([]string{link.addr})
 	}

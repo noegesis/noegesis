@@ -486,6 +486,7 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+- Keep reading during block sync with a bounded, ordered P2P receive queue. Test progress, slow links and recovery from a dropped connection without changing socket deadlines.
 - **Eliminate BFT vote-archiving race between `chainMu.Unlock()` and `onBFTHeightCommitted()` (`p2p/bft_consensus.go`)**:
   - When `resetHeightLocked(h+1)` transitions away from an unarchived height `h` (`lastCommitArchivedHeight < h`, e.g., when `GossipCurrentBFTVotes()` observes `Chain.Height() == h` in the window after `chainMu.Unlock()` and before `onBFTHeightCommitted(blk)` runs), retain at most one height's vote tables and `maxRoundSeen` (`pendingArchive*`), route concurrent in-flight votes arriving during that gap into `pendingArchive*`, and release them immediately once `onBFTHeightCommitted` consumes or supersedes height `h`.
   - When `onBFTHeightCommitted(blk)` archives height `h` and `lastCommitHeight == h` was already initialized by a late vote arriving during the post-commit gap, merge existing `lastCommitSeenPrevotes`/`lastCommitSeenPrecommits` instead of overwriting them, preserving strict `round <= commitRound` and committed-block-only `LastCommit` filtering and reporting any equivocations discovered during the merge via `recordEquivocationLocked`/`submitAndBroadcastEquivocation`.
