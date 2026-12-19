@@ -193,8 +193,29 @@ func r22FreshSync(t *testing.T, nb, ntx, bps, cutAfter int) {
 	}
 	applied := make(chan progress, nb+1)
 	halfApplied := make(chan struct{})
+	// Echo the first applied block on the same connection. The server
+	// cannot decode it until its read loop has finished servicing GetBlocks.
+	// This prevents a fast reader from draining an oversized eager response
+	// as it is enqueued, without a bandwidth cap or a scheduling sleep.
+	var pageScheduled chan struct{}
+	if nb > MaxBlocksPerResponse {
+		pageScheduled = make(chan struct{})
+		var once sync.Once
+		server.onBlockDecodedForTest = func(height uint64) {
+			if height == 1 {
+				once.Do(func() { close(pageScheduled) })
+			}
+		}
+	}
 	client.OnBlockApplied = func(b *ledger.Block) {
 		applied <- progress{b.Header.Height, time.Now()}
+		if pageScheduled != nil && b.Header.Height == 1 {
+			client.BroadcastBlock(b, nil)
+			select {
+			case <-pageScheduled:
+			case <-client.closed:
+			}
+		}
 		if b.Header.Height == uint64(cutAfter) {
 			close(halfApplied)
 		}
