@@ -10,11 +10,11 @@ import (
 
 const maxUint32U64 = uint64(^uint32(0))
 
-// isValidUTF8 enforces strict RFC 3629 UTF-8 validity without importing
-// unicode/utf8 (keeping evalvm strictly within the consensus import allowlist).
+// IsValidUTF8 enforces strict RFC 3629 UTF-8 validity without importing
+// unicode/utf8 (keeping consensus packages strictly within the import allowlist).
 // Rejects overlong encodings, UTF-16 surrogates (U+D800..U+DFFF), code points
 // above U+10FFFF, stray continuation bytes, and truncated sequences.
-func isValidUTF8(b []byte) bool {
+func IsValidUTF8(b []byte) bool {
 	for i := 0; i < len(b); {
 		c := b[i]
 		if c < 0x80 {
@@ -163,7 +163,7 @@ func CanonicalNOEv2Bytes(b *Brain) ([]byte, error) {
 	if len(nameBytes) > MaxBrainNameBytesV11 {
 		return nil, fmt.Errorf("%w: brain name length %d exceeds max %d", ErrInvalidProgram, len(nameBytes), MaxBrainNameBytesV11)
 	}
-	if !isValidUTF8(nameBytes) {
+	if !IsValidUTF8(nameBytes) {
 		return nil, fmt.Errorf("%w: invalid UTF-8 brain name", ErrInvalidProgram)
 	}
 

@@ -61,10 +61,10 @@ func TestV11_02_IsValidUTF8MatchesStdlib(t *testing.T) {
 	}
 
 	for i, s := range samples {
-		got := isValidUTF8(s)
+		got := IsValidUTF8(s)
 		want := utf8.Valid(s)
 		if got != want {
-			t.Fatalf("sample %d (%x): isValidUTF8=%v != utf8.Valid=%v", i, s, got, want)
+			t.Fatalf("sample %d (%x): IsValidUTF8=%v != utf8.Valid=%v", i, s, got, want)
 		}
 	}
 }

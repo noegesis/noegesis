@@ -721,9 +721,11 @@ func ComputeCanonicalExamRoot(epoch uint64, futureBlockHash, canaryHash, fullHas
 	return ncrypto.DomainHash("noegesis/v0/canonical-exam-root", epBuf[:], futureBlockHash[:], fullHash[:], canaryHash[:])
 }
 
-// Stage 2: FinalizeFutureReality transitions Commit -> FutureReality -> Reveal by
-// locking the post-cutoff public reality exam and canary slice seeded by a future block hash.
-func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canaryExam, fullExam *evalvm.Exam) error {
+func (e *EpochEngine) finalizeFutureReality(
+	futureBlockHash ncrypto.Hash,
+	canaryExam, fullExam *evalvm.Exam,
+	computeRoot func(epoch uint64, futureBlockHash ncrypto.Hash, canary, full *evalvm.Exam) (ncrypto.Hash, error),
+) error {
 	if e.stage != StageCommit {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageCommit)
 	}
@@ -732,13 +734,25 @@ func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canary
 	}
 	canaryCopy := canaryExam.Clone()
 	fullCopy := fullExam.Clone()
+	root, err := computeRoot(e.epoch, futureBlockHash, canaryCopy, fullCopy)
+	if err != nil {
+		return err
+	}
 	e.stage = StageFutureReality
 	e.futureBlockHash = futureBlockHash
 	e.canaryExam = canaryCopy
 	e.fullExam = fullCopy
-	e.examRoot = ComputeCanonicalExamRoot(e.epoch, futureBlockHash, canaryCopy.Hash(), fullCopy.Hash())
+	e.examRoot = root
 	e.stage = StageReveal
 	return nil
+}
+
+// Stage 2: FinalizeFutureReality transitions Commit -> FutureReality -> Reveal by
+// locking the post-cutoff public reality exam and canary slice seeded by a future block hash.
+func (e *EpochEngine) FinalizeFutureReality(futureBlockHash ncrypto.Hash, canaryExam, fullExam *evalvm.Exam) error {
+	return e.finalizeFutureReality(futureBlockHash, canaryExam, fullExam, func(epoch uint64, fbHash ncrypto.Hash, canary, full *evalvm.Exam) (ncrypto.Hash, error) {
+		return ComputeCanonicalExamRoot(epoch, fbHash, canary.Hash(), full.Hash()), nil
+	})
 }
 
 // MarkStagnantNoExam transitions StageCommit -> StageReveal in fail-safe
