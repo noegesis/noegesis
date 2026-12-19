@@ -120,6 +120,19 @@ func TestV11_04_AllSevenValidTxTypesPass(t *testing.T) {
 			if err := VerifyTx(tx); err != nil {
 				t.Fatalf("v10 VerifyTx(%s): unexpected error %v", tt, err)
 			}
+			// Item 02b separates reveal signature domains. Keep the v10 control above.
+			if tt == TxReveal {
+				sender := v11LCGetSortedKeys(t, 2)[0]
+				r := tx.Reveal
+				rev, err := protocol.SignRevealV11(sender, r.Tier, r.Epoch, r.Brain, r.Nonce, r.ClaimedCanaryLoss, r.ClaimedFullLoss, r.ClaimedTraceRoot, r.ClaimedSteps)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tx, err = NewRevealTx(sender, rev, tx.Fee, tx.Nonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := VerifyTxV11(tx); err != nil {
 				t.Fatalf("v11 VerifyTxV11(%s): unexpected error %v", tt, err)
 			}

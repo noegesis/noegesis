@@ -780,6 +780,10 @@ func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
 // (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
 // Any attempt to copy/front-run another miner's revealed brain fails cryptographically.
 func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
+	return e.submitReveal(sub, VerifyRevealSignature)
+}
+
+func (e *EpochEngine) submitReveal(sub *RevealSubmission, verify func(*RevealSubmission) error) error {
 	sub = sub.Clone()
 	if e.noExamStagnant {
 		return ErrNoExamInEpoch
@@ -787,7 +791,7 @@ func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
 	if e.stage != StageReveal {
 		return fmt.Errorf("%w: got %s, want %s", ErrWrongStage, e.stage, StageReveal)
 	}
-	if err := VerifyRevealSignature(sub); err != nil {
+	if err := verify(sub); err != nil {
 		return err
 	}
 	if sub.Epoch != e.epoch {
