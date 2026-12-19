@@ -1266,6 +1266,7 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 // PeerNode wraps a local ledger.Chain with a zero-dependency TCP gossip and
 // block/brain synchronization server.
 type PeerNode struct {
+	syncReads               syncReadBudget
 	ID                      string
 	NetworkID               string
 	ProtocolVersion         uint32
@@ -2962,18 +2963,42 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 		p.wg.Add(1)
 		go p.relayCommittedBlocks()
 	})
+	var page <-chan syncFrame
+	stopReads := make(chan struct{})
 	defer func() {
+		close(stopReads)
 		p.peersMu.Lock()
 		delete(p.peers, pc)
 		p.peersMu.Unlock()
 		pc.closeSend()
+		if page != nil {
+			for f := range page {
+				p.syncReads.used.Add(-f.charge())
+			}
+		}
 	}()
 
 	for {
 		var msgType byte
 		var payload []byte
 		var err error
-		if !pc.helloSeen {
+		if page != nil {
+			f, ok := <-page
+			if !ok {
+				page = nil
+				continue
+			}
+			p.syncReads.used.Add(-f.charge())
+			select {
+			case <-p.closed:
+				return
+			default:
+			}
+			msgType, payload, err = f.typ, f.payload, f.err
+			if f.size != 0 {
+				msgType, payload, err = readBoundedFrameBody(pc.conn, f.size)
+			}
+		} else if !pc.helloSeen {
 			// Enforce strict handshake deadline before any protocol messages are allowed.
 			ht := p.handshakeTimeout()
 			msgType, payload, err = readFrameWithTimeout(pc.conn, ht, ht)
@@ -3252,6 +3277,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 					return
 				}
 				continue
+			}
+			if page == nil && pc.remoteHeight > blk.Header.Height {
+				page = p.syncReads.readSyncBatch(pc.conn, p.idleReadTimeout(), p.frameReadTimeout(), stopReads)
 			}
 			if cb := p.onBlockDecodedForTest; cb != nil {
 				cb(blk.Header.Height)
