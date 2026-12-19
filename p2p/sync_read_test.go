@@ -185,3 +185,84 @@ func TestSyncReadShutdown(t *testing.T) {
 		t.Fatalf("leaked %d bytes on shutdown", n)
 	}
 }
+
+// The three small blocks each fit in a single writer chunk. Split off the
+// header of block 2. A net.Pipe write returns only once the peer has read it.
+type r22HandoffWriter struct {
+	net.Conn
+	blocks       int
+	secondHeader chan struct{}
+}
+
+func (w *r22HandoffWriter) Write(p []byte) (int, error) {
+	if len(p) > 4 && p[4] == MsgBlock {
+		w.blocks++
+		if w.blocks == 2 {
+			n, err := w.Conn.Write(p[:4])
+			if err != nil {
+				return n, err
+			}
+			close(w.secondHeader)
+			m, err := w.Conn.Write(p[4:])
+			return n + m, err
+		}
+	}
+	return w.Conn.Write(p)
+}
+
+func TestAuditR22_SyncReadHandoffThroughReadLoop(t *testing.T) {
+	src, prop, alloc, _ := buildLargeValidHistory(t, 3, 1)
+	server := NewPeerNode("handoff-server", src)
+	client := NewPeerNode("handoff-client", cloneHistoryChain(t, prop, alloc, nil))
+	defer server.Close()
+	const held = syncReadLimit - 1
+	if !client.syncReads.reserve(held) {
+		t.Fatal("reserve sync read budget")
+	}
+	defer func() {
+		client.Close()
+		if n := client.syncReads.used.Load(); n != held {
+			t.Errorf("after close: used=%d want=%d", n, held)
+		}
+		client.syncReads.used.Add(-held)
+	}()
+	for _, p := range []*PeerNode{server, client} {
+		p.DisableAutoTimers, p.DisablePBTSClock = true, true
+	}
+
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	writer := &r22HandoffWriter{Conn: a, secondHeader: make(chan struct{})}
+	// Hold readLoop inside block 1 until the batch reader takes header 2.
+	// Only one byte is free, so it cannot reserve the body. Applying blocks
+	// 2 and 3 in order requires readLoop to finish the handed-off frame.
+	client.onBlockDecodedForTest = func(h uint64) {
+		if h == 1 {
+			select {
+			case <-writer.secondHeader:
+			case <-client.closed:
+			}
+		}
+	}
+	applied := make(chan uint64, 3)
+	client.OnBlockApplied = func(b *ledger.Block) { applied <- b.Header.Height }
+	if !server.attachConn(writer, "", true) || !client.attachConn(b, "", false) {
+		t.Fatal("attach pipe")
+	}
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	for want := uint64(1); want <= 3; want++ {
+		select {
+		case h := <-applied:
+			if h != want {
+				t.Fatalf("applied height=%d want=%d", h, want)
+			}
+		case <-timer.C:
+			t.Fatalf("waiting for height %d, peers=%d/%d bans=%d/%d", want, server.PeerCount(), client.PeerCount(), server.BannedCount(), client.BannedCount())
+		}
+	}
+	if server.PeerCount() != 1 || client.PeerCount() != 1 || server.BannedCount() != 0 || client.BannedCount() != 0 {
+		t.Fatalf("peers=%d/%d bans=%d/%d", server.PeerCount(), client.PeerCount(), server.BannedCount(), client.BannedCount())
+	}
+}
