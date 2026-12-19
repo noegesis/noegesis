@@ -264,6 +264,19 @@ func ExecuteBlockV11(
 	evidence []*EquivocationEvidence,
 	txs []*Tx,
 ) (BlockBondingReportV11, error) {
+	return executeBlockV11(bond, com, blockHeight, proposer, lastCommit, evidence, txs, MaxBlockTxBytes)
+}
+
+func executeBlockV11(
+	bond *BondingStateV11,
+	com *CommitteeStateV11,
+	blockHeight uint64,
+	proposer ncrypto.Address,
+	lastCommit *QuorumCertificate,
+	evidence []*EquivocationEvidence,
+	txs []*Tx,
+	txByteBudget uint64,
+) (BlockBondingReportV11, error) {
 	if bond == nil || com == nil {
 		return BlockBondingReportV11{}, fmt.Errorf("%w: nil BondingStateV11 or CommitteeStateV11", ErrInvalidTxPayload)
 	}
@@ -272,6 +285,11 @@ func ExecuteBlockV11(
 	}
 	if com.Validators == nil || com.NextValidators == nil {
 		return BlockBondingReportV11{}, ErrEmptyValidatorSet
+	}
+
+	// Reject oversized blocks before signing-window work or signature checks.
+	if _, err := checkBlockTxBytesV11(txs, txByteBudget); err != nil {
+		return BlockBondingReportV11{}, err
 	}
 
 	dryBond := bond.Clone()
@@ -347,6 +365,19 @@ func AssembleBlockV11(
 	evidenceCandidates []*EquivocationEvidence,
 	txCandidates []*Tx,
 ) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
+	return assembleBlockV11(bond, com, blockHeight, proposer, lastCommit, evidenceCandidates, txCandidates, MaxBlockTxBytes)
+}
+
+func assembleBlockV11(
+	bond *BondingStateV11,
+	com *CommitteeStateV11,
+	blockHeight uint64,
+	proposer ncrypto.Address,
+	lastCommit *QuorumCertificate,
+	evidenceCandidates []*EquivocationEvidence,
+	txCandidates []*Tx,
+	txByteBudget uint64,
+) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
 	if bond == nil || com == nil {
 		return nil, nil, nil
 	}
@@ -357,7 +388,7 @@ func AssembleBlockV11(
 		trialEv[len(evidence)] = ev
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
-		if _, err := ExecuteBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, trialEv, nil); err != nil {
+		if _, err := executeBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, trialEv, nil, txByteBudget); err != nil {
 			if errors.Is(err, ErrEmptyValidatorSet) {
 				deferredEvidence = append(deferredEvidence, ev)
 			}
@@ -372,7 +403,7 @@ func AssembleBlockV11(
 		trialTxs[len(txs)] = tx
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
-		if _, err := ExecuteBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, evidence, trialTxs); err != nil {
+		if _, err := executeBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, evidence, trialTxs, txByteBudget); err != nil {
 			continue
 		}
 		txs = trialTxs
