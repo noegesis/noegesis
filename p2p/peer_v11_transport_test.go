@@ -149,9 +149,11 @@ func TestV11_19_Scoring(t *testing.T) {
 			case "protocol":
 				_ = writeFrame(c, MsgGetPeers, GetPeersMsg{})
 			case "rejected":
-				cfg := config19(p, p2pKey(t, "bad-policy"))
-				cfg.PolicyHash[0] ^= 1
-				_, _ = HandshakeInitiatorV11(c, cfg)
+				// Change only the Hello delivered to the responder. If both
+				// ends reject, the initiator may close before sending its Hello
+				// and the responder correctly reports a framing EOF instead.
+				relay := &v11Relay{Conn: c, editHello: func(h *HelloMsgV11) { h.PolicyHash[0] ^= 1 }}
+				_, _ = HandshakeInitiatorV11(relay, config19(p, p2pKey(t, "bad-policy")))
 			case "timeout":
 			default:
 				s := session19(t, p, c)
