@@ -8,11 +8,13 @@ import (
 	"runtime"
 )
 
-// Set only by serial tests, after closing the staged file and before linking it.
-var beforeSecretPublishForTest func() error
+// Set only by serial tests to fail a publication step before its filesystem call.
+var secretPublishHookForTest func(stage string) error
 
 // createSecretFileNoReplace publishes a fully synced secret without replacing
 // an existing identity. Never inspect or clean up another creator's staging file.
+// Once linked, another creator may have loaded the identity. Keep the target
+// and report created=true even if cleanup or directory sync fails.
 func createSecretFileNoReplace(dir, name string, data []byte) (created bool, err error) {
 	f, err := os.CreateTemp(dir, "."+name+".tmp-")
 	if err != nil {
@@ -20,7 +22,6 @@ func createSecretFileNoReplace(dir, name string, data []byte) (created bool, err
 	}
 	tmp := f.Name()
 	dst := filepath.Join(dir, name)
-	linked := false
 	defer func() {
 		if f != nil {
 			_ = f.Close()
@@ -29,9 +30,6 @@ func createSecretFileNoReplace(dir, name string, data []byte) (created bool, err
 			if e := os.Remove(tmp); e != nil {
 				err = errors.Join(err, e)
 			}
-		}
-		if linked && err != nil {
-			err = errors.Join(err, os.Remove(dst))
 		}
 	}()
 	if runtime.GOOS != "windows" {
@@ -57,24 +55,23 @@ func createSecretFileNoReplace(dir, name string, data []byte) (created bool, err
 	if err != nil {
 		return false, err
 	}
-	if hook := beforeSecretPublishForTest; hook != nil {
-		if err := hook(); err != nil {
-			return false, err
+	run := func(stage string, op func() error) error {
+		if hook := secretPublishHookForTest; hook != nil {
+			if err := hook(stage); err != nil {
+				return err
+			}
 		}
+		return op()
 	}
-	if err := os.Link(tmp, dst); err != nil {
+	if err := run("link", func() error { return os.Link(tmp, dst) }); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return false, nil
 		}
 		return false, err
 	}
-	linked = true
-	if err := os.Remove(tmp); err != nil {
-		return false, err
+	if err := run("unlink", func() error { return os.Remove(tmp) }); err != nil {
+		return true, err
 	}
 	tmp = ""
-	if err := syncPersistDir(dir); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, run("sync", func() error { return syncPersistDir(dir) })
 }
