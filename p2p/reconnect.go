@@ -34,6 +34,9 @@ func (p *PeerNode) AddPersistentPeers(addrs []string) {
 // outbound connection it initiated to addr. Unauthenticated inbound connections
 // claiming addr in HelloMsg.ListenAddr NEVER satisfy this check (Round-8 P0 #4).
 func (p *PeerNode) isOutboundConnectedToLocked(addr string) bool {
+	if p.transport.dialPending(addr) {
+		return true
+	}
 	for pc := range p.peers {
 		if !pc.inbound && pc.dialedAddr == addr {
 			return true
@@ -156,7 +159,7 @@ func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 			var candidates []string
 			seen := make(map[string]bool)
 			for addr := range p.persistentPeers {
-				if addr == selfAddr {
+				if addr == selfAddr || p.transport.isSelf(addr) {
 					continue
 				}
 				if _, bad := p.incompatiblePeers[addr]; bad {
@@ -184,6 +187,7 @@ func (p *PeerNode) StartReconnectLoop(baseInterval, maxBackoff time.Duration) {
 				if selfAddr != "" {
 					exclude[selfAddr] = true
 				}
+				p.transport.excludeDials(exclude)
 				for a := range connected {
 					exclude[a] = true
 				}
@@ -292,6 +296,11 @@ func (p *PeerNode) probePeerHandshake(addr string, timeout time.Duration) bool {
 	defer conn.Close()
 
 	p.peersMu.RLock()
+	if p.transport != nil {
+		p.peersMu.RUnlock()
+		_, err := p.shortSession(conn, timeout)
+		return err == nil
+	}
 	netID := p.NetworkID
 	protoVer := p.ProtocolVersion
 	minVer := p.MinPeerVersion
@@ -361,7 +370,7 @@ func (p *PeerNode) resolveOneTriedCollision(baseInterval time.Duration) {
 		p.peersMu.Unlock()
 		return
 	}
-	alreadyConnected := p.isConnectedToLocked(occ)
+	alreadyConnected := p.isConnectedToLocked(occ) || p.transport.isSelf(occ)
 	p.peersMu.Unlock()
 
 	alive := alreadyConnected
