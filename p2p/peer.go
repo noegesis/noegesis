@@ -295,6 +295,7 @@ func isConsensusPriorityMsg(msgType byte) bool {
 }
 
 type asyncPeerWriter struct {
+	session      *peerSession
 	conn         net.Conn
 	writeTimeout time.Duration
 	stallTimeout time.Duration
@@ -721,7 +722,13 @@ func (w *asyncPeerWriter) runWriteLoop() {
 			}
 			return
 		}
-		if err := writeFullChunked(conn, frame.raw, idleTimeout); err != nil {
+		var err error
+		if w.session == nil {
+			err = writeFullChunked(conn, frame.raw, idleTimeout)
+		} else {
+			err = w.session.writeQueued(conn, frame.raw)
+		}
+		if err != nil {
 			// Any write error (including zero-progress stall timeout or
 			// partial-frame timeout) closes the connection immediately and
 			// stops writing so no subsequent frame can ever follow a truncated
@@ -740,6 +747,7 @@ func (w *asyncPeerWriter) runWriteLoop() {
 }
 
 type peerConn struct {
+	session             *peerSession
 	conn                net.Conn
 	connID              uint64 // Locally assigned monotonic connection ID (never peer-controlled)
 	wmu                 sync.Mutex
@@ -1256,7 +1264,7 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 		wt = DefaultWriteTimeout
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(wt))
-	if err := writeFull(conn, raw); err != nil {
+	if err := pc.session.writeQueued(conn, raw); err != nil {
 		pc.closeSend()
 		return err
 	}
@@ -1266,6 +1274,8 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 // PeerNode wraps a local ledger.Chain with a zero-dependency TCP gossip and
 // block/brain synchronization server.
 type PeerNode struct {
+	transport               *peerTransport
+	networkStarted          bool
 	syncReads               syncReadBudget
 	ID                      string
 	NetworkID               string
@@ -1834,6 +1844,9 @@ func (p *PeerNode) computeUpgradeStatusLocked() UpgradeStatus {
 
 // Start binds a TCP listener on listenAddr (e.g. "127.0.0.1:0") and accepts peers.
 func (p *PeerNode) Start(listenAddr string) error {
+	p.peersMu.Lock()
+	p.networkStarted = true
+	p.peersMu.Unlock()
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return fmt.Errorf("p2p: listen %s: %w", listenAddr, err)
@@ -2115,7 +2128,7 @@ func (p *PeerNode) FetchExamBundleByRootFromPeers(epoch uint64, expectedFutureBH
 	p.peersMu.RUnlock()
 
 	for _, addr := range addrs {
-		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
+		b, err := p.fetchExamBundle(addr, epoch, expectedFutureBH)
 		if err != nil || b == nil {
 			continue
 		}
@@ -2260,7 +2273,7 @@ func (p *PeerNode) FetchExamBundleFromPeers(epoch uint64, expectedFutureBH ncryp
 	p.peersMu.RUnlock()
 
 	for _, addr := range addrs {
-		b, err := FetchExamBundle(addr, epoch, expectedFutureBH)
+		b, err := p.fetchExamBundle(addr, epoch, expectedFutureBH)
 		if err != nil || b == nil {
 			continue
 		}
@@ -2277,25 +2290,28 @@ func (p *PeerNode) FetchExamBundleFromPeers(epoch uint64, expectedFutureBH ncryp
 // verifies the returned Layer 1 RealityBundle against expectedFutureBH and
 // canonical ExamRoot, and returns it.
 func FetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.Hash) (*miner.RealityBundle, error) {
+	return (*PeerNode)(nil).fetchExamBundle(remoteAddr, epoch, expectedFutureBH)
+}
+
+func (p *PeerNode) fetchExamBundle(remoteAddr string, epoch uint64, expectedFutureBH ncrypto.Hash) (*miner.RealityBundle, error) {
 	conn, err := net.DialTimeout("tcp", remoteAddr, 2*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("p2p: fetch exam bundle dial %s: %w", remoteAddr, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-
-	if err := completeClientHello(conn, "exam-fetcher"); err != nil {
+	session, err := p.clientHello(conn, "exam-fetcher", 3*time.Second)
+	if err != nil {
 		return nil, err
 	}
-	if err := writeFrame(conn, MsgGetExamBundle, GetExamBundleMsg{Epoch: epoch}); err != nil {
+	if err := session.clientWrite(conn, MsgGetExamBundle, GetExamBundleMsg{Epoch: epoch}); err != nil {
 		return nil, err
 	}
 	for {
-		msgType, payload, err := readFrame(conn)
+		msgType, payload, err := session.clientRead(conn)
 		if err != nil {
 			return nil, err
 		}
-		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle || msgType == MsgNewRoundStep {
+		if msgType == MsgHello || msgType == MsgGetPeers || msgType == MsgGetExamBundle || msgType == MsgNewRoundStep || (session != nil && msgType == MsgGetBlocks) {
 			continue
 		}
 		if msgType != MsgExamBundle {
@@ -2405,11 +2421,15 @@ func (p *PeerNode) Close() error {
 			}
 		}
 		p.peersMu.Lock()
+		pending := p.transport.pendingSockets()
 		toClose := make([]*peerConn, 0, len(p.peers))
 		for pc := range p.peers {
 			toClose = append(toClose, pc)
 		}
 		p.peersMu.Unlock()
+		for _, conn := range pending {
+			_ = conn.Close()
+		}
 		for _, pc := range toClose {
 			pc.closeSend()
 		}
@@ -2457,7 +2477,8 @@ func (p *PeerNode) Connect(remoteAddr string) error {
 	}
 	selfAddr := p.advertiseAddr()
 	p.peersMu.Lock()
-	if norm != "" && norm == selfAddr {
+	p.networkStarted = true
+	if norm != "" && (norm == selfAddr || p.transport.isSelf(norm)) {
 		p.peersMu.Unlock()
 		return fmt.Errorf("p2p: refusing self-dial to %s", remoteAddr)
 	}
@@ -2816,6 +2837,7 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		return false, false
 	default:
 	}
+	p.networkStarted = true
 	if inbound {
 		if until, banned := p.bannedIPs[ip]; banned {
 			if now.Before(until) {
@@ -2833,8 +2855,7 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		if maxPerIP <= 0 {
 			maxPerIP = DefaultMaxConnsPerIP
 		}
-		inCount := 0
-		ipCount := 0
+		inCount, ipCount := p.transport.inboundCounts(ip)
 		for existing := range p.peers {
 			if existing.inbound {
 				inCount++
@@ -2853,17 +2874,12 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		p.peersMu.Unlock()
 		return false, true
 	}
-	writer := newAsyncPeerWriter(
-		conn,
-		p.WriteTimeout,
-		p.SendStallTimeout,
-		p.SendHighMaxCount,
-		p.SendHighMaxBytes,
-		p.SendLowMaxCount,
-		p.SendLowMaxBytes,
-	)
-	writer.pull = p.newPeerPullSources()
-	pc.writer = writer
+	if p.transport != nil {
+		p.beginHandshakeLocked(pc, dialedAddr, helloPolicyHash, helloGenesisHash, helloHeight)
+		p.peersMu.Unlock()
+		return true, false
+	}
+	writer := p.initWriter(pc)
 	pc.helloSentHeight = helloHeight
 	hello := HelloMsg{
 		PeerID:          p.ID,
@@ -2880,6 +2896,31 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 	// broadcast can ever race ahead of the mandatory handshake frame.
 	_ = pc.send(MsgHello, hello)
 
+	p.registerLocked(pc)
+	p.peersMu.Unlock()
+
+	go p.writeLoop(writer)
+	go p.readLoop(pc)
+	return true, false
+}
+
+func (p *PeerNode) initWriter(pc *peerConn) *asyncPeerWriter {
+	writer := newAsyncPeerWriter(
+		pc.conn,
+		p.WriteTimeout,
+		p.SendStallTimeout,
+		p.SendHighMaxCount,
+		p.SendHighMaxBytes,
+		p.SendLowMaxCount,
+		p.SendLowMaxBytes,
+	)
+	writer.pull = p.newPeerPullSources()
+	writer.session = pc.session
+	pc.writer = writer
+	return writer
+}
+
+func (p *PeerNode) registerLocked(pc *peerConn) {
 	p.nextConnID++
 	pc.connID = p.nextConnID
 	p.peers[pc] = struct{}{}
@@ -2890,11 +2931,6 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 	if pc.remoteListen != "" && p.isPEXAddrRoutable(pc.remoteListen) {
 		p.addrBook.Add(pc.remoteListen, pexNetGroup(pc.remoteListen))
 	}
-	p.peersMu.Unlock()
-
-	go p.writeLoop(writer)
-	go p.readLoop(pc)
-	return true, false
 }
 
 func (p *PeerNode) newPeerPullSources() peerPullSources {
@@ -2957,6 +2993,106 @@ func (p *PeerNode) writeLoop(w *asyncPeerWriter) {
 	w.runWriteLoop()
 }
 
+// finishHelloLocked publishes the peer metadata, releases peersMu, then
+// schedules exactly the same initial requests on both transports.
+func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) {
+	// Record peer version metadata and evaluate decentralized upgrade signaling.
+	// Round-8 P0 #4: Prior to cryptographic mutual peer authentication
+	// (Wire v11 MsgHelloAuth, SPEC-003 §4.2), NEVER disconnect, evict, or
+	// reject any peer connection based on an unauthenticated self-reported
+	// HelloMsg.PeerID (defeating the PEX impersonation eclipse primitive).
+	var trigger *UpgradeStatus
+	selfAddr := p.advertiseAddr()
+	// Seed PeerRoundState consensus height from Hello before publishing helloSeen=true
+	// so BroadcastBFTVote immediately knows the peer's active consensus height.
+	pc.initPeerRoundState(h.Height + 1)
+	pc.helloSeen = true
+	pc.remoteID = h.PeerID
+	pc.remoteNetID = h.NetworkID
+	pc.remoteProto = h.ProtocolVersion
+	pc.remoteMin = h.MinPeerVersion
+	pc.remoteClient = h.ClientVersion
+	pc.remoteHeight = h.Height
+	if !pc.inbound && pc.remoteListen != "" && pc.remoteListen != selfAddr && p.isPEXAddrRoutable(pc.remoteListen) {
+		// Verified outbound connection completed MsgHello handshake:
+		// promote to the eclipse-resistant `tried` table (Bitcoin addrman MarkGood).
+		p.addrBook.MarkGood(pc.remoteListen)
+	}
+	// Resolve advertised ListenAddr strictly to a routable IP literal: if the
+	// peer advertised a hostname (e.g. Docker service name), bind its
+	// advertised port to the observed TCP remote IP so hostnames never
+	// enter PEX/addrman, and enforce IsRoutable filtering.
+	advertisedIPAddr, advertisedOK := ValidatePeerAddr(h.ListenAddr)
+	if !advertisedOK && h.ListenAddr != "" {
+		if _, port, err := net.SplitHostPort(strings.TrimSpace(h.ListenAddr)); err == nil && pc.remoteIP != "" {
+			advertisedIPAddr, advertisedOK = ValidatePeerAddr(net.JoinHostPort(pc.remoteIP, port))
+		}
+	}
+	if advertisedOK && advertisedIPAddr != selfAddr && p.isPEXAddrRoutable(advertisedIPAddr) {
+		if !pc.inbound && advertisedIPAddr == pc.remoteListen {
+			// Already promoted to `tried` above.
+		} else {
+			pc.remoteListen = advertisedIPAddr
+			srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
+			p.addrBook.Add(advertisedIPAddr, srcGroup)
+		}
+	}
+	st := p.computeUpgradeStatusLocked()
+	if (st.UpgradeRecommended || st.UpgradeRequired) && st.HighestPeerProtocol > p.lastAlertProto {
+		p.lastAlertProto = st.HighestPeerProtocol
+		cp := st
+		trigger = &cp
+	}
+	p.peersMu.Unlock()
+	if trigger != nil && p.OnUpgradeSignal != nil {
+		p.OnUpgradeSignal(*trigger)
+	}
+
+	// Ask handshaked peer for its known peer table (PEX) and announce our
+	// current CometBFT PeerRoundState (Height, Round, Step) in BFT mode.
+	// On the legacy transport PeerID is self-reported;
+	// cryptographic authenticity is enforced on blocks/txs/votes via ML-DSA-65.
+	_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
+	p.chainMu.RLock()
+	bftEnabled := p.Chain.HasValidators()
+	p.chainMu.RUnlock()
+	if bftEnabled {
+		if nrs := p.currentNewRoundStep(); nrs.Height > 0 {
+			_ = pc.send(MsgNewRoundStep, nrs)
+		}
+		p.gossipActiveVotesToPeer(pc, h.Height+1)
+	}
+
+	if h.Height > myHeight {
+		_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: myHeight + 1})
+	} else {
+		// Proactively sync any cached Layer 1 exam bundles from equal-height peers
+		_ = pc.send(MsgGetExamBundle, GetExamBundleMsg{Epoch: 0})
+	}
+	// Close the handshake-vs-BroadcastBlock race window: if local blocks were
+	// committed AFTER we sent our initial Hello(helloSentHeight) and BEFORE we
+	// set pc.helloSeen=true (so BroadcastBlock skipped pc while handshake was
+	// still in flight), schedule those missed heights on the on-demand block
+	// pull path so readLoop never blocks or buffers full block bodies.
+	p.chainMu.RLock()
+	curHeight := p.Chain.Height()
+	p.chainMu.RUnlock()
+	startH := pc.helloSentHeight
+	if h.Height > startH {
+		startH = h.Height
+	}
+	if curHeight > startH {
+		endH := curHeight
+		if maxEnd := startH + MaxBlocksPerResponse; endH > maxEnd {
+			endH = maxEnd
+		}
+		_ = pc.enqueueBlockRange(startH+1, endH, false)
+	}
+	p.peersMu.Lock()
+	pc.helloComplete = true
+	p.peersMu.Unlock()
+}
+
 func (p *PeerNode) readLoop(pc *peerConn) {
 	defer p.wg.Done()
 	p.relayOnce.Do(func() {
@@ -2996,16 +3132,19 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			msgType, payload, err = f.typ, f.payload, f.err
 			if f.size != 0 {
-				msgType, payload, err = readBoundedFrameBody(pc.conn, f.size)
+				msgType, payload, err = pc.session.body(pc.conn, f.size, 0)
 			}
 		} else if !pc.helloSeen {
 			// Enforce strict handshake deadline before any protocol messages are allowed.
 			ht := p.handshakeTimeout()
 			msgType, payload, err = readFrameWithTimeout(pc.conn, ht, ht)
 		} else {
-			msgType, payload, err = readFrameWithTimeout(pc.conn, p.idleReadTimeout(), p.frameReadTimeout())
+			msgType, payload, err = pc.session.read(pc.conn, p.idleReadTimeout(), p.frameReadTimeout())
 		}
 		if err != nil {
+			if pc.session != nil {
+				p.handleTransportError(pc, err)
+			}
 			return
 		}
 		// P0 handshake gate: BEFORE MsgHello succeeds, NO other message type is permitted.
@@ -3102,102 +3241,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				return // incompatible chain
 			}
 
-			// Record peer version metadata and evaluate decentralized upgrade signaling.
-			// Round-8 P0 #4: Prior to cryptographic mutual peer authentication
-			// (Wire v11 MsgHelloAuth, SPEC-003 §4.2), NEVER disconnect, evict, or
-			// reject any peer connection based on an unauthenticated self-reported
-			// HelloMsg.PeerID (defeating the PEX impersonation eclipse primitive).
-			var trigger *UpgradeStatus
-			selfAddr := p.advertiseAddr()
 			p.peersMu.Lock()
-			// Seed PeerRoundState consensus height from Hello before publishing helloSeen=true
-			// so BroadcastBFTVote immediately knows the peer's active consensus height.
-			pc.initPeerRoundState(h.Height + 1)
-			pc.helloSeen = true
-			pc.remoteID = h.PeerID
-			pc.remoteNetID = h.NetworkID
-			pc.remoteProto = h.ProtocolVersion
-			pc.remoteMin = h.MinPeerVersion
-			pc.remoteClient = h.ClientVersion
-			pc.remoteHeight = h.Height
-			if !pc.inbound && pc.remoteListen != "" && pc.remoteListen != selfAddr && p.isPEXAddrRoutable(pc.remoteListen) {
-				// Verified outbound connection completed MsgHello handshake:
-				// promote to the eclipse-resistant `tried` table (Bitcoin addrman MarkGood).
-				p.addrBook.MarkGood(pc.remoteListen)
-			}
-			// Resolve advertised ListenAddr strictly to a routable IP literal: if the
-			// peer advertised a hostname (e.g. Docker service name), bind its
-			// advertised port to the observed TCP remote IP so hostnames never
-			// enter PEX/addrman, and enforce IsRoutable filtering.
-			advertisedIPAddr, advertisedOK := ValidatePeerAddr(h.ListenAddr)
-			if !advertisedOK && h.ListenAddr != "" {
-				if _, port, err := net.SplitHostPort(strings.TrimSpace(h.ListenAddr)); err == nil && pc.remoteIP != "" {
-					advertisedIPAddr, advertisedOK = ValidatePeerAddr(net.JoinHostPort(pc.remoteIP, port))
-				}
-			}
-			if advertisedOK && advertisedIPAddr != selfAddr && p.isPEXAddrRoutable(advertisedIPAddr) {
-				if !pc.inbound && advertisedIPAddr == pc.remoteListen {
-					// Already promoted to `tried` above.
-				} else {
-					pc.remoteListen = advertisedIPAddr
-					srcGroup := pexNetGroup(pc.conn.RemoteAddr().String())
-					p.addrBook.Add(advertisedIPAddr, srcGroup)
-				}
-			}
-			st := p.computeUpgradeStatusLocked()
-			if (st.UpgradeRecommended || st.UpgradeRequired) && st.HighestPeerProtocol > p.lastAlertProto {
-				p.lastAlertProto = st.HighestPeerProtocol
-				cp := st
-				trigger = &cp
-			}
-			p.peersMu.Unlock()
-			if trigger != nil && p.OnUpgradeSignal != nil {
-				p.OnUpgradeSignal(*trigger)
-			}
-
-			// Ask handshaked peer for its known peer table (PEX) and announce our
-			// current CometBFT PeerRoundState (Height, Round, Step) in BFT mode.
-			// Note: TCP transport is unencrypted and PeerID is self-reported;
-			// cryptographic authenticity is enforced on blocks/txs/votes via ML-DSA-65.
-			_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
-			p.chainMu.RLock()
-			bftEnabled := p.Chain.HasValidators()
-			p.chainMu.RUnlock()
-			if bftEnabled {
-				if nrs := p.currentNewRoundStep(); nrs.Height > 0 {
-					_ = pc.send(MsgNewRoundStep, nrs)
-				}
-				p.gossipActiveVotesToPeer(pc, h.Height+1)
-			}
-
-			if h.Height > myHeight {
-				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: myHeight + 1})
-			} else {
-				// Proactively sync any cached Layer 1 exam bundles from equal-height peers
-				_ = pc.send(MsgGetExamBundle, GetExamBundleMsg{Epoch: 0})
-			}
-			// Close the handshake-vs-BroadcastBlock race window: if local blocks were
-			// committed AFTER we sent our initial Hello(helloSentHeight) and BEFORE we
-			// set pc.helloSeen=true (so BroadcastBlock skipped pc while handshake was
-			// still in flight), schedule those missed heights on the on-demand block
-			// pull path so readLoop never blocks or buffers full block bodies.
-			p.chainMu.RLock()
-			curHeight := p.Chain.Height()
-			p.chainMu.RUnlock()
-			startH := pc.helloSentHeight
-			if h.Height > startH {
-				startH = h.Height
-			}
-			if curHeight > startH {
-				endH := curHeight
-				if maxEnd := startH + MaxBlocksPerResponse; endH > maxEnd {
-					endH = maxEnd
-				}
-				_ = pc.enqueueBlockRange(startH+1, endH, false)
-			}
-			p.peersMu.Lock()
-			pc.helloComplete = true
-			p.peersMu.Unlock()
+			p.finishHelloLocked(pc, h, myHeight)
 
 		case MsgGetBlocks:
 			var req GetBlocksMsg
@@ -3279,7 +3324,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				continue
 			}
 			if page == nil && pc.remoteHeight > blk.Header.Height {
-				page = p.syncReads.readSyncBatch(pc.conn, p.idleReadTimeout(), p.frameReadTimeout(), stopReads)
+				page = p.syncReads.readSyncBatch(pc.conn, p.idleReadTimeout(), p.frameReadTimeout(), stopReads, pc.session)
 			}
 			if cb := p.onBlockDecodedForTest; cb != nil {
 				cb(blk.Header.Height)
@@ -3790,6 +3835,15 @@ func SyncBaselineDelta(
 	expectedArchHash ncrypto.Hash,
 	expectedWeightRoot ncrypto.Hash,
 ) (*evalvm.Brain, DeltaSyncStats, error) {
+	return (*PeerNode)(nil).syncBaselineDelta(remoteAddr, localStore, expectedArchHash, expectedWeightRoot)
+}
+
+func (p *PeerNode) syncBaselineDelta(
+	remoteAddr string,
+	localStore *storage.CASStore,
+	expectedArchHash ncrypto.Hash,
+	expectedWeightRoot ncrypto.Hash,
+) (*evalvm.Brain, DeltaSyncStats, error) {
 	if localStore == nil {
 		return nil, DeltaSyncStats{}, errors.New("p2p: nil local CASStore")
 	}
@@ -3798,18 +3852,17 @@ func SyncBaselineDelta(
 		return nil, DeltaSyncStats{}, fmt.Errorf("p2p: delta sync dial %s: %w", remoteAddr, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-
-	if err := completeClientHello(conn, "delta-sync"); err != nil {
+	session, err := p.clientHello(conn, "delta-sync", 10*time.Second)
+	if err != nil {
 		return nil, DeltaSyncStats{}, err
 	}
-	if err := writeFrame(conn, MsgGetManifest, GetManifestMsg{}); err != nil {
+	if err := session.clientWrite(conn, MsgGetManifest, GetManifestMsg{}); err != nil {
 		return nil, DeltaSyncStats{}, err
 	}
 
 	var manifest *storage.BrainManifest
 	for {
-		msgType, payload, err := readFrame(conn)
+		msgType, payload, err := session.clientRead(conn)
 		if err != nil {
 			return nil, DeltaSyncStats{}, err
 		}
@@ -3847,11 +3900,11 @@ func SyncBaselineDelta(
 	}
 
 	if len(missing) > 0 {
-		if err := writeFrame(conn, MsgGetChunks, GetChunksMsg{Hashes: missing}); err != nil {
+		if err := session.clientWrite(conn, MsgGetChunks, GetChunksMsg{Hashes: missing}); err != nil {
 			return nil, DeltaSyncStats{}, err
 		}
 		for {
-			msgType, payload, err := readFrame(conn)
+			msgType, payload, err := session.clientRead(conn)
 			if err != nil {
 				return nil, DeltaSyncStats{}, err
 			}

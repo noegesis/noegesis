@@ -45,7 +45,11 @@ func (f syncFrame) charge() int64 {
 // interleave with blocks, including after the last advertised block. Preserve
 // their exact position and leave all decoding and state changes to readLoop.
 // Each read has a channel slot, so cancellation never waits on the consumer.
-func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, stop <-chan struct{}) <-chan syncFrame {
+func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, stop <-chan struct{}, sessions ...*peerSession) <-chan syncFrame {
+	var session *peerSession
+	if len(sessions) > 0 {
+		session = sessions[0]
+	}
 	frames := make(chan syncFrame, MaxBlocksPerResponse)
 	go func() {
 		defer close(frames)
@@ -55,7 +59,7 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 				return
 			default:
 			}
-			n, err := readFrameHeader(conn, idle)
+			n, err := session.header(conn, idle)
 			if err != nil {
 				frames <- syncFrame{err: err}
 				return
@@ -63,6 +67,10 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 			// No credit is held waiting for a header. Allow spare capacity for
 			// incremental growth, then refund the difference on completion.
 			reserve := 2 * int64(n)
+			if session != nil {
+				// AEAD opens in place in an exactly sized ciphertext buffer.
+				reserve = int64(n)
+			}
 			if !b.reserve(reserve) {
 				// The payload clock starts on header receipt even when the
 				// consumer must finish this frame itself.
@@ -72,7 +80,7 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 				frames <- syncFrame{size: n}
 				return
 			}
-			typ, payload, err := readFramePayload(conn, n, body)
+			typ, payload, err := session.body(conn, n, body)
 			f := syncFrame{typ: typ, payload: payload, err: err}
 			// Slice growth is implementation-defined. Keep the queue bound
 			// even if append allocated more than twice the declared size.

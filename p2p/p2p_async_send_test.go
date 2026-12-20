@@ -150,6 +150,10 @@ func cloneHistoryChain(t *testing.T, proposer *ncrypto.KeyPair, alloc map[ncrypt
 // times never deadlock in readLoop, keep their TCP connection alive with zero
 // penalties/bans, and deliver every block completely on both sides.
 func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
+	runP2PAsyncSend_MutualHistorySync20x(t, false)
+}
+
+func runP2PAsyncSend_MutualHistorySync20x(t *testing.T, v11 bool) {
 	const (
 		numBlocks   = 12
 		txsPerBlock = 96 // ~520 KiB/block => ~6.2 MiB per full history (~12.4 MiB bidirectional)
@@ -165,11 +169,11 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 	// prematurely dropped while CPU-bound verifying 12 blocks under -race on
 	// 2-vCPU CI runners; any synchronous mutual-write deadlock still fails on
 	// round 1 at maxBlockProgressGap (3s) and Close() unblocks immediately.
-	nodeA := newListeningPeerNode(t, "mutual-A", chainA, func(n *PeerNode) {
+	nodeA := listenMode19(t, v11, "mutual-A", chainA, func(n *PeerNode) {
 		n.onBlockDecodedForTest = func(h uint64) { recA <- h }
 	})
 	defer nodeA.Close()
-	nodeB := newListeningPeerNode(t, "mutual-B", chainB, func(n *PeerNode) {
+	nodeB := listenMode19(t, v11, "mutual-B", chainB, func(n *PeerNode) {
 		n.onBlockDecodedForTest = func(h uint64) { recB <- h }
 	})
 	defer nodeB.Close()
@@ -316,7 +320,7 @@ func TestP2PAsyncSend_MutualHistorySync20x(t *testing.T) {
 
 	// Also verify a fresh zero-height node catches up to full height 12 cleanly.
 	chainC := cloneHistoryChain(t, propKP, alloc, nil)
-	nodeC := newListeningPeerNode(t, "mutual-C", chainC, nil)
+	nodeC := listenMode19(t, v11, "mutual-C", chainC, nil)
 	defer nodeC.Close()
 	if err := nodeC.Connect(nodeA.Addr()); err != nil {
 		t.Fatalf("C.Connect(A): %v", err)
@@ -417,9 +421,13 @@ func (c *halfFrameTimeoutConn) stats() (closed bool, writesAfter int, bytesAfter
 // immediately, zero subsequent frames/bytes are written to it, and the peer is
 // neither penalized nor banned.
 func TestP2PAsyncSend_HalfFrameWriteTimeoutClosesConnAndStopsWrites(t *testing.T) {
+	runP2PAsyncSend_HalfFrameWriteTimeoutClosesConnAndStopsWrites(t, false)
+}
+
+func runP2PAsyncSend_HalfFrameWriteTimeoutClosesConnAndStopsWrites(t *testing.T, v11 bool) {
 	t.Run("AsyncWriteLoop", func(t *testing.T) {
 		ch, _, _, blocks := buildLargeValidHistory(t, 1, 8)
-		node := newListeningPeerNode(t, "half-to-server", ch, func(n *PeerNode) {
+		node := listenMode19(t, v11, "half-to-server", ch, func(n *PeerNode) {
 			n.WriteTimeout = 200 * time.Millisecond
 		})
 		defer node.Close()
@@ -432,40 +440,54 @@ func TestP2PAsyncSend_HalfFrameWriteTimeoutClosesConnAndStopsWrites(t *testing.T
 		// and reply with valid MsgHello.
 		handshakeDone := make(chan error, 1)
 		postHelloDrained := make(chan struct{})
+		var cfg HandshakeConfigV11
+		if v11 {
+			cfg = config19(node, p2pKey(t, "honest-peer"))
+		}
 		go func() {
-			msgType, payload, err := readFrame(clientSide)
-			if err != nil {
-				handshakeDone <- err
-				return
-			}
-			if msgType != MsgHello {
-				handshakeDone <- errors.New("expected MsgHello")
-				return
-			}
-			var srvHello HelloMsg
-			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&srvHello); err != nil {
-				handshakeDone <- err
-				return
-			}
-			cliHello := HelloMsg{
-				PeerID:          "honest-peer",
-				NetworkID:       srvHello.NetworkID,
-				ProtocolVersion: CurrentProtocolVersion,
-				MinPeerVersion:  DefaultMinPeerVersion,
-				ClientVersion:   CurrentClientVersion,
-				PolicyHash:      srvHello.PolicyHash,
-				GenesisHash:     srvHello.GenesisHash,
-				Height:          srvHello.Height,
-			}
-			if err := writeFrame(clientSide, MsgHello, cliHello); err != nil {
-				handshakeDone <- err
-				return
+			var session *peerSession
+			if v11 {
+				s, err := HandshakeInitiatorV11(clientSide, cfg)
+				if err != nil {
+					handshakeDone <- err
+					return
+				}
+				session = &peerSession{s}
+			} else {
+				msgType, payload, err := readFrame(clientSide)
+				if err != nil {
+					handshakeDone <- err
+					return
+				}
+				if msgType != MsgHello {
+					handshakeDone <- errors.New("expected MsgHello")
+					return
+				}
+				var srvHello HelloMsg
+				if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&srvHello); err != nil {
+					handshakeDone <- err
+					return
+				}
+				cliHello := HelloMsg{
+					PeerID:          "honest-peer",
+					NetworkID:       srvHello.NetworkID,
+					ProtocolVersion: CurrentProtocolVersion,
+					MinPeerVersion:  DefaultMinPeerVersion,
+					ClientVersion:   CurrentClientVersion,
+					PolicyHash:      srvHello.PolicyHash,
+					GenesisHash:     srvHello.GenesisHash,
+					Height:          srvHello.Height,
+				}
+				if err := writeFrame(clientSide, MsgHello, cliHello); err != nil {
+					handshakeDone <- err
+					return
+				}
 			}
 			handshakeDone <- nil
 			// Drain server's immediate MsgGetPeers and MsgGetExamBundle so the
 			// next write is our test MsgBlock.
 			for i := 0; i < 2; i++ {
-				if _, _, err := readFrame(clientSide); err != nil {
+				if _, _, err := session.clientRead(clientSide); err != nil {
 					break
 				}
 			}
@@ -566,6 +588,9 @@ func TestP2PAsyncSend_HalfFrameWriteTimeoutClosesConnAndStopsWrites(t *testing.T
 		pc := &peerConn{
 			conn:         halfConn,
 			writeTimeout: 200 * time.Millisecond,
+		}
+		if v11 {
+			pc.session = fixtureSession19(t, halfConn, true)
 		}
 		if err := pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: 1}); !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("expected os.ErrDeadlineExceeded on first write, got %v", err)
@@ -758,25 +783,29 @@ func dialRawHandshakedPeer(t *testing.T, addr string, peerID string, sendNRS boo
 //     low-priority lane is full and are transmitted ahead of queued bulk blocks.
 //  3. A persistently stalled send queue disconnects without penalizing/banning.
 func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
+	runP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t, false)
+}
+
+func runP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T, v11 bool) {
 	t.Run("BroadcastLatencyIsolatedFromStalledPeer", func(t *testing.T) {
 		ch, propKP, _, blocks := buildLargeValidHistory(t, 1, 256) // ~1.4 MiB block
 		// Keep production DefaultWriteTimeout (15s) so any synchronous stall on
 		// the non-reading peer dramatically breaches our 2s latency bound
 		// (write-stall disconnect occurs after ~4.9s, well above 2s).
-		sender := newListeningPeerNode(t, "bcast-sender", ch, func(n *PeerNode) {
+		sender := listenMode19(t, v11, "bcast-sender", ch, func(n *PeerNode) {
 			n.WriteTimeout = DefaultWriteTimeout
 		})
 		defer sender.Close()
 
 		// Connect stalled peer first, complete handshake + NRS, then NEVER read.
-		stalledConn := dialRawHandshakedPeer(t, sender.Addr(), "stalled-peer", true)
+		stalledConn, _ := dialMode19(t, v11, sender, "stalled-peer")
 		defer stalledConn.Close()
 		if tc, ok := stalledConn.(*net.TCPConn); ok {
 			_ = tc.SetReadBuffer(32 * 1024)
 		}
 
 		// Connect honest peer and continuously drain its inbound frames.
-		honestConn := dialRawHandshakedPeer(t, sender.Addr(), "honest-peer", true)
+		honestConn, session := dialMode19(t, v11, sender, "honest-peer")
 		defer honestConn.Close()
 
 		// Wait until sender has both handshaked peers with prsHeight == 2.
@@ -807,7 +836,7 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 		go func() {
 			defer close(readerDone)
 			for {
-				mt, _, err := readFrame(honestConn)
+				mt, _, err := session.clientRead(honestConn)
 				if err != nil {
 					return
 				}
@@ -922,6 +951,9 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 		gc := newGatedConn(serverSide)
 
 		w := newAsyncPeerWriter(gc, 2*time.Second, 5*time.Second, 16, 1024*1024, 3, 64*1024)
+		if v11 {
+			w.session = fixtureSession19(t, gc, true)
+		}
 		var wg sync.WaitGroup
 		wg.Add(1)
 		go func() {
@@ -975,7 +1007,7 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 		deadline := time.Now().Add(2 * time.Second)
 		var types []byte
 		for time.Now().Before(deadline) {
-			types = gc.decodedMsgTypes(t)
+			types = decodedTypes19(t, v11, gc)
 			if len(types) == 8 {
 				break
 			}
@@ -998,7 +1030,7 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 
 	t.Run("PersistentlyStalledQueueDisconnectsWithoutPenalty", func(t *testing.T) {
 		ch, _, _, _ := buildLargeValidHistory(t, 0, 0)
-		node := newListeningPeerNode(t, "stall-disc", ch, func(n *PeerNode) {
+		node := listenMode19(t, v11, "stall-disc", ch, func(n *PeerNode) {
 			n.WriteTimeout = 5 * time.Second
 			n.SendStallTimeout = 120 * time.Millisecond
 			n.SendLowMaxCount = 2
@@ -1010,7 +1042,7 @@ func TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T) {
 		defer clientSide.Close()
 		gc := newGatedConn(serverSide)
 
-		if !node.attachConn(gc, "", true) {
+		if !attachGate19(t, v11, node, gc, clientSide) {
 			t.Fatal("attachConn returned false")
 		}
 		// MsgHello is parked in gc.Write; wait until writeLoop enters Write.
@@ -1241,8 +1273,12 @@ func TestP2PAsyncSend_VoteClaimRolledBackOnQueuedDropOrWriteError(t *testing.T) 
 // PeerNode.Close() unblocks blocked writer goroutines immediately and waits
 // until every writeLoop exits before returning, leaking zero goroutines.
 func TestP2PAsyncSend_CloseWaitsForWriterGoroutines(t *testing.T) {
+	runP2PAsyncSend_CloseWaitsForWriterGoroutines(t, false)
+}
+
+func runP2PAsyncSend_CloseWaitsForWriterGoroutines(t *testing.T, v11 bool) {
 	ch, _, _, _ := buildLargeValidHistory(t, 0, 0)
-	node := newListeningPeerNode(t, "close-wait", ch, func(n *PeerNode) {
+	node := listenMode19(t, v11, "close-wait", ch, func(n *PeerNode) {
 		n.WriteTimeout = 15 * time.Second
 	})
 
@@ -1253,7 +1289,7 @@ func TestP2PAsyncSend_CloseWaitsForWriterGoroutines(t *testing.T) {
 		defer clientSide.Close()
 		gc := newGatedConn(serverSide)
 		gates = append(gates, gc)
-		if !node.attachConn(gc, "", true) {
+		if !attachGate19(t, v11, node, gc, clientSide) {
 			t.Fatalf("attachConn #%d returned false", i)
 		}
 		select {

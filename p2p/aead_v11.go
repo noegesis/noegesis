@@ -137,46 +137,42 @@ func (s *SessionV11) WriteMsg(msgType byte, payload []byte) error {
 	return nil
 }
 
-// readCiphertextV11 grows only after the peer has filled the current buffer.
-// The first read exposes at most 64 KiB even for a maximum-length declaration.
-func readCiphertextV11(r io.Reader) ([]byte, error) {
+// The single reader alternates readLength and readBody. A validated length
+// may pass to the sync consumer without advancing the receive sequence.
+func (s *SessionV11) readLength() (int, error) {
+	if s.closed.Load() {
+		return 0, ErrSessionClosed
+	}
+	if s.recv.seq == math.MaxUint64 {
+		return 0, s.fail(ErrNonceExhausted)
+	}
 	var prefix [4]byte
-	if _, err := io.ReadFull(r, prefix[:]); err != nil {
-		return nil, err
+	if _, err := io.ReadFull(s.conn, prefix[:]); err != nil {
+		return 0, s.fail(err)
 	}
 	n := binary.BigEndian.Uint32(prefix[:])
 	if n < 1+frameTagBytes || n > MaxFrameBytes+frameTagBytes {
-		return nil, fmt.Errorf("%w: %w: cipherLen=%d", ErrSessionProtocol, ErrFrameTooLarge, n)
+		return 0, s.fail(fmt.Errorf("%w: %w: cipherLen=%d", ErrSessionProtocol, ErrFrameTooLarge, n))
 	}
-	buf := make([]byte, min(int(n), 64*1024))
+	return int(n), nil
+}
+
+// Grow only as data arrives. Leave room for the tag at power-of-two boundaries.
+func (s *SessionV11) readBody(n int) (byte, []byte, error) {
+	buf := make([]byte, min(n, 64*1024))
 	for offset := 0; ; {
-		if _, err := io.ReadFull(r, buf[offset:]); err != nil {
-			return nil, err
+		if _, err := io.ReadFull(s.conn, buf[offset:]); err != nil {
+			return 0, nil, s.fail(err)
 		}
-		if len(buf) == int(n) {
-			return buf, nil
+		if len(buf) == n {
+			break
 		}
 		offset = len(buf)
-		// Include room for the tag at a power-of-two plaintext boundary.
-		next := make([]byte, min(int(n), 2*offset+frameTagBytes))
+		next := make([]byte, min(n, 2*offset+frameTagBytes))
 		copy(next, buf)
 		buf = next
 	}
-}
-
-// ReadMsg authenticates one frame before exposing its message type or payload.
-func (s *SessionV11) ReadMsg() (byte, []byte, error) {
-	if s.closed.Load() {
-		return 0, nil, ErrSessionClosed
-	}
 	d := &s.recv
-	if d.seq == math.MaxUint64 {
-		return 0, nil, s.fail(ErrNonceExhausted)
-	}
-	buf, err := readCiphertextV11(s.conn)
-	if err != nil {
-		return 0, nil, s.fail(err)
-	}
 	nonce := frameNonceV11(d.seq)
 	plain, err := d.aead.Open(buf[:0], nonce[:], buf, frameAADV11(d.dir, d.seq))
 	if err != nil {
@@ -187,4 +183,13 @@ func (s *SessionV11) ReadMsg() (byte, []byte, error) {
 		return 0, nil, s.fail(ErrSessionProtocol)
 	}
 	return plain[0], plain[1:], nil
+}
+
+// ReadMsg authenticates one frame before exposing its message type or payload.
+func (s *SessionV11) ReadMsg() (byte, []byte, error) {
+	n, err := s.readLength()
+	if err != nil {
+		return 0, nil, err
+	}
+	return s.readBody(n)
 }
