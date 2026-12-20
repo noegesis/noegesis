@@ -2,6 +2,8 @@ package node
 
 import (
 	"bytes"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -47,21 +49,139 @@ func TestV11_19_NodeKeyRestart(t *testing.T) {
 }
 
 func TestV11_19_NodeKeyAtomicPublish(t *testing.T) {
+	testSecretPublish(t, NodeKeyFileV11, func(dir string) (string, error) {
+		k, err := LoadOrCreateNodeKeyV11(dir)
+		if err != nil {
+			return "", err
+		}
+		return k.Address.String(), nil
+	})
+}
+
+func TestNodeIdentityAtomicPublish(t *testing.T) {
+	testSecretPublish(t, nodeIdentityFile, func(dir string) (string, error) {
+		acc, _, err := (&DiskStore{Dir: dir}).LoadOrCreateNodeIdentity()
+		if err != nil {
+			return "", err
+		}
+		return acc.Address.String(), nil
+	})
 	dir := t.TempDir()
-	path := filepath.Join(dir, NodeKeyFileV11)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte("in progress"), 0600); err != nil {
+	acc, path, err := (&DiskStore{Dir: dir}).LoadOrCreateNodeIdentity()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreateNodeKeyV11(dir); !errors.Is(err, os.ErrExist) {
-		t.Fatalf("concurrent creation: %v", err)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("published prematurely: %v", err)
+	var wf NodeIdentityFile
+	if err := json.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(tmp); err != nil || string(raw) != "in progress" {
-		t.Fatalf("staging file changed: %v", err)
+	seed, err := hex.DecodeString(wf.MasterSeedHex)
+	if err != nil || len(seed) != 32 {
+		t.Fatal("invalid master seed")
 	}
+	want := NodeIdentityFile{Version: 1, MasterSeedHex: wf.MasterSeedHex, HashTreeHeight: 4, HashNextIndex: 0,
+		P2MRAddress: acc.Address.String(), P2MRAddressHex: acc.Address.Hex(),
+		MLDSAAddress: acc.LatticeKey.Address.String(), MLDSAAddressHex: acc.LatticeKey.Address.Hex()}
+	formatted, err := json.MarshalIndent(want, "", "  ")
+	if err != nil || wf != want || !bytes.Equal(raw, append(formatted, '\n')) {
+		t.Fatal("unexpected identity fields or formatting")
+	}
+}
+
+func testSecretPublish(t *testing.T, name string, load func(string) (string, error)) {
+	t.Helper()
+	t.Run("residue", func(t *testing.T) {
+		dir := t.TempDir()
+		stale := []string{name + ".tmp", "." + name + ".tmp-123", "." + name + ".tmp-456"}
+		for _, s := range stale {
+			if err := os.WriteFile(filepath.Join(dir, s), []byte(s), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := load(dir); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range stale {
+			if b, err := os.ReadFile(filepath.Join(dir, s)); err != nil || string(b) != s {
+				t.Fatalf("residue %s changed: %v", s, err)
+			}
+		}
+	})
+	t.Run("concurrent", func(t *testing.T) {
+		dir := t.TempDir()
+		const n = 16
+		// All creators must finish staging before any can publish. Otherwise a
+		// fast first writer could turn the other 15 calls into ordinary loads.
+		ready, release := make(chan struct{}, n), make(chan struct{})
+		beforeSecretPublishForTest = func() error { ready <- struct{}{}; <-release; return nil }
+		defer func() { beforeSecretPublishForTest = nil }()
+		type result struct {
+			addr string
+			err  error
+		}
+		done := make(chan result, n)
+		for range n {
+			go func() { a, e := load(dir); done <- result{a, e} }()
+		}
+		results := make([]result, 0, n)
+		for range n {
+			select {
+			case <-ready:
+			case r := <-done:
+				results = append(results, r)
+			}
+		}
+		close(release)
+		early := len(results)
+		for len(results) < n {
+			results = append(results, <-done)
+		}
+		if early != 0 {
+			t.Fatalf("%d creators bypassed staging: %v", early, results[0].err)
+		}
+		for _, r := range results {
+			if r.err != nil || r.addr == "" || r.addr != results[0].addr {
+				t.Fatalf("creators did not converge: %v", r.err)
+			}
+		}
+		if a, err := load(dir); err != nil || a != results[0].addr {
+			t.Fatalf("restart diverged: %v", err)
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != 1 || files[0].Name() != name {
+			t.Fatalf("expected only %s: %v %v", name, files, err)
+		}
+		st, err := files[0].Info()
+		if err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0600 {
+			t.Fatalf("unexpected mode: %v %v", st, err)
+		}
+	})
+	t.Run("before_publish", func(t *testing.T) {
+		dir := t.TempDir()
+		injected := errors.New("stop before link")
+		beforeSecretPublishForTest = func() error {
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name(), "."+name+".tmp-") {
+				t.Fatalf("unexpected staging: %v %v", files, err)
+			}
+			st, err := files[0].Info()
+			if err != nil || st.Size() == 0 || runtime.GOOS != "windows" && st.Mode().Perm() != 0600 {
+				t.Fatalf("invalid staging file: %v %v", st, err)
+			}
+			return injected
+		}
+		defer func() { beforeSecretPublishForTest = nil }()
+		if _, err := load(dir); !errors.Is(err, injected) {
+			t.Fatalf("got %v, want injected error", err)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatalf("failed publish left %v: %v", files, err)
+		}
+	})
 }
 
 func TestV11_19_NodeKeyStrict(t *testing.T) {

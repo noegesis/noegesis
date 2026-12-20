@@ -32,43 +32,21 @@ func LoadOrCreateNodeKeyV11(dataDir string) (*ncrypto.KeyPair, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
-	// Exclusive staging serializes first creation even across processes.
-	// Never remove another creator's file or replace a key it just published.
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("node: stage identity: %w", err)
-	}
-	published := false
-	defer func() {
-		if !published {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-		}
-	}()
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return loadNodeKey(path)
-	}
 	k, err := ncrypto.GenerateKeyPair()
 	if err != nil {
 		return nil, err
 	}
 	seed := k.Seed()
-	if err := json.NewEncoder(f).Encode(map[string]string{"type": nodeKeyType, "seed": hex.EncodeToString(seed[:])}); err != nil {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(map[string]string{"type": nodeKeyType, "seed": hex.EncodeToString(seed[:])}); err != nil {
 		return nil, err
 	}
-	if err := f.Sync(); err != nil {
+	created, err := createSecretFileNoReplace(dataDir, NodeKeyFileV11, buf.Bytes())
+	if err != nil {
 		return nil, err
 	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return nil, err
-	}
-	published = true
-	if err := syncPersistDir(dataDir); err != nil {
-		return nil, err
+	if !created {
+		return loadNodeKey(path)
 	}
 	return k, nil
 }

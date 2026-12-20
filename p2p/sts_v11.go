@@ -28,11 +28,21 @@ const (
 
 var (
 	ErrHandshakeV11         = errors.New("p2p: v11 handshake failed")
-	ErrHandshakeRejected    = errors.New("p2p: hello rejected")
+	ErrHandshakeRejected    = fmt.Errorf("%w: p2p: hello rejected", ErrHandshakeV11)
 	ErrPeerIdentityMismatch = errors.New("p2p: unexpected peer identity")
 	ErrHandshakeAuth        = errors.New("p2p: handshake authentication failed")
 	ErrHandshakeProtocol    = errors.New("p2p: invalid handshake frame")
 	ErrHandshakeTimeout     = errors.New("p2p: handshake timeout")
+	ErrHandshakeClosed      = fmt.Errorf("%w: peer closed during handshake", ErrHandshakeV11)
+
+	// Each field error retains the common Hello rejection category.
+	ErrRejectNetworkID       = fmt.Errorf("%w: NetworkID", ErrHandshakeRejected)
+	ErrRejectProtocolVersion = fmt.Errorf("%w: ProtocolVersion", ErrHandshakeRejected)
+	ErrRejectPolicyHash      = fmt.Errorf("%w: PolicyHash", ErrHandshakeRejected)
+	ErrRejectGenesisHash     = fmt.Errorf("%w: GenesisHash", ErrHandshakeRejected)
+	ErrRejectNodePubKey      = fmt.Errorf("%w: NodePubKey", ErrHandshakeRejected)
+	ErrRejectEphKEMPub       = fmt.Errorf("%w: EphKEMPub", ErrHandshakeRejected)
+	ErrRejectEphXPub         = fmt.Errorf("%w: EphXPub", ErrHandshakeRejected)
 )
 
 // HelloMsgV11 carries both the negotiation parameters and ephemeral keys.
@@ -150,7 +160,8 @@ func readHandshakeV11(r io.Reader, want byte, msg any) error {
 	}
 	b := bytes.NewReader(raw)
 	if err := gob.NewDecoder(b).Decode(msg); err != nil {
-		return err
+		// The declared frame is complete. EOF here is from gob, not the socket.
+		return fmt.Errorf("%w: decode: %w", ErrHandshakeProtocol, err)
 	}
 	if b.Len() != 0 {
 		return errors.New("trailing handshake bytes")
@@ -161,34 +172,34 @@ func readHandshakeV11(r io.Reader, want byte, msg any) error {
 func validateHelloV11(cfg HandshakeConfigV11, h HelloMsgV11, initiator bool) (*ecdh.PublicKey, *mlkem.EncapsulationKey768, error) {
 	switch {
 	case h.NetworkID != cfg.NetworkID:
-		return nil, nil, fmt.Errorf("%w: NetworkID", ErrHandshakeRejected)
+		return nil, nil, ErrRejectNetworkID
 	case h.ProtocolVersion < cfg.MinPeerVersion:
-		return nil, nil, fmt.Errorf("%w: ProtocolVersion", ErrHandshakeRejected)
+		return nil, nil, ErrRejectProtocolVersion
 	case h.PolicyHash != cfg.PolicyHash:
-		return nil, nil, fmt.Errorf("%w: PolicyHash", ErrHandshakeRejected)
+		return nil, nil, ErrRejectPolicyHash
 	case h.GenesisHash != cfg.GenesisHash:
-		return nil, nil, fmt.Errorf("%w: GenesisHash", ErrHandshakeRejected)
+		return nil, nil, ErrRejectGenesisHash
 	case len(h.NodePubKey) != ncrypto.PublicKeySize:
-		return nil, nil, fmt.Errorf("%w: NodePubKey", ErrHandshakeRejected)
+		return nil, nil, ErrRejectNodePubKey
 	}
 	var ek *mlkem.EncapsulationKey768
 	if initiator {
 		if len(h.EphKEMPub) != 0 {
-			return nil, nil, fmt.Errorf("%w: responder EphKEMPub", ErrHandshakeRejected)
+			return nil, nil, fmt.Errorf("%w: unexpected responder key", ErrRejectEphKEMPub)
 		}
 	} else {
 		if len(h.EphKEMPub) != mlkem.EncapsulationKeySize768 {
-			return nil, nil, fmt.Errorf("%w: initiator EphKEMPub length", ErrHandshakeRejected)
+			return nil, nil, fmt.Errorf("%w length: %d", ErrRejectEphKEMPub, len(h.EphKEMPub))
 		}
 		var err error
 		ek, err = mlkem.NewEncapsulationKey768(h.EphKEMPub)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: EphKEMPub: %w", ErrHandshakeRejected, err)
+			return nil, nil, fmt.Errorf("%w: %w", ErrRejectEphKEMPub, err)
 		}
 	}
 	pub, err := ecdh.X25519().NewPublicKey(h.EphXPub[:])
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: EphXPub: %w", ErrHandshakeRejected, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrRejectEphXPub, err)
 	}
 	if initiator && cfg.ExpectedPeerID != nil && ncrypto.AddressFromPublicKey(h.NodePubKey) != *cfg.ExpectedPeerID {
 		return nil, nil, ErrPeerIdentityMismatch
@@ -207,7 +218,7 @@ func HandshakeResponderV11(conn net.Conn, cfg HandshakeConfigV11) (*SessionV11, 
 }
 
 // handshakeV11 owns the deadline, failure classification and connection lifetime.
-// Framing and transport failures default to protocol errors unless they timed out.
+// A transport close is distinct from a violation in an already received frame.
 func handshakeV11(conn net.Conn, cfg HandshakeConfigV11, initiator bool) (session *SessionV11, err error) {
 	defer func() {
 		if err == nil {
@@ -220,11 +231,15 @@ func handshakeV11(conn net.Conn, cfg HandshakeConfigV11, initiator bool) (sessio
 		switch {
 		case errors.As(err, &ne) && ne.Timeout():
 			err = fmt.Errorf("%w: %w", ErrHandshakeTimeout, err)
-		case errors.Is(err, ErrHandshakeRejected), errors.Is(err, ErrPeerIdentityMismatch), errors.Is(err, ErrHandshakeAuth):
+		case errors.Is(err, ErrHandshakeRejected), errors.Is(err, ErrPeerIdentityMismatch), errors.Is(err, ErrHandshakeAuth), errors.Is(err, ErrHandshakeProtocol):
+		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), isHandshakeReset(err):
+			err = fmt.Errorf("%w: %w", ErrHandshakeClosed, err)
 		default:
 			err = fmt.Errorf("%w: %w", ErrHandshakeProtocol, err)
 		}
-		err = fmt.Errorf("%w: %w", ErrHandshakeV11, err)
+		if !errors.Is(err, ErrHandshakeV11) {
+			err = fmt.Errorf("%w: %w", ErrHandshakeV11, err)
+		}
 	}()
 	if conn == nil || cfg.Identity == nil || cfg.Identity.PrivateKey == nil || cfg.Identity.PublicKey == nil || (!initiator && cfg.ExpectedPeerID != nil) {
 		return nil, fmt.Errorf("%w: invalid configuration", ErrHandshakeRejected)
@@ -281,7 +296,9 @@ func handshakeV11(conn net.Conn, cfg HandshakeConfigV11, initiator bool) (sessio
 	writeErr := <-sent
 	if readErr != nil {
 		var ne net.Error
-		if errors.As(writeErr, &ne) && ne.Timeout() {
+		// A failed writer closes the socket to wake the reader. Keep the
+		// original write error when that local close is all the reader saw.
+		if (errors.As(writeErr, &ne) && ne.Timeout()) || (writeErr != nil && errors.Is(readErr, net.ErrClosed)) {
 			return nil, writeErr
 		}
 		return nil, readErr

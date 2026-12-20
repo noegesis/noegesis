@@ -123,7 +123,7 @@ func v11RequireHandshakeError(t *testing.T, got v11Result, category error) {
 	if got.s != nil || !errors.Is(got.err, ErrHandshakeV11) || !errors.Is(got.err, category) {
 		t.Fatalf("got %v, want %v", got.err, category)
 	}
-	for _, other := range []error{ErrHandshakeRejected, ErrPeerIdentityMismatch, ErrHandshakeAuth, ErrHandshakeProtocol, ErrHandshakeTimeout} {
+	for _, other := range []error{ErrHandshakeRejected, ErrPeerIdentityMismatch, ErrHandshakeAuth, ErrHandshakeProtocol, ErrHandshakeTimeout, ErrHandshakeClosed} {
 		if other != category && errors.Is(got.err, other) {
 			t.Fatalf("mixed categories: %v", got.err)
 		}
@@ -323,25 +323,27 @@ func TestV11_18_HelloValidation(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
+		want error
 		edit func(*HelloMsgV11)
 	}{
-		{"network", func(h *HelloMsgV11) { h.NetworkID += "x" }},
-		{"version", func(h *HelloMsgV11) { h.ProtocolVersion = 10 }},
-		{"policy", func(h *HelloMsgV11) { h.PolicyHash[0] ^= 1 }},
-		{"genesis", func(h *HelloMsgV11) { h.GenesisHash[0] ^= 1 }},
-		{"empty node key", func(h *HelloMsgV11) { h.NodePubKey = nil }},
-		{"short node key", func(h *HelloMsgV11) { h.NodePubKey = h.NodePubKey[:ncrypto.PublicKeySize-1] }},
-		{"long node key", func(h *HelloMsgV11) { h.NodePubKey = append(h.NodePubKey, 0) }},
-		{"empty KEM", func(h *HelloMsgV11) { h.EphKEMPub = nil }},
-		{"short KEM", func(h *HelloMsgV11) { h.EphKEMPub = h.EphKEMPub[:1183] }},
-		{"long KEM", func(h *HelloMsgV11) { h.EphKEMPub = append(h.EphKEMPub, 0) }},
-		{"invalid KEM", func(h *HelloMsgV11) { h.EphKEMPub = bytes.Repeat([]byte{0xff}, 1184) }},
+		{"network", ErrRejectNetworkID, func(h *HelloMsgV11) { h.NetworkID += "x" }},
+		{"version", ErrRejectProtocolVersion, func(h *HelloMsgV11) { h.ProtocolVersion = 10 }},
+		{"policy", ErrRejectPolicyHash, func(h *HelloMsgV11) { h.PolicyHash[0] ^= 1 }},
+		{"genesis", ErrRejectGenesisHash, func(h *HelloMsgV11) { h.GenesisHash[0] ^= 1 }},
+		{"empty node key", ErrRejectNodePubKey, func(h *HelloMsgV11) { h.NodePubKey = nil }},
+		{"short node key", ErrRejectNodePubKey, func(h *HelloMsgV11) { h.NodePubKey = h.NodePubKey[:ncrypto.PublicKeySize-1] }},
+		{"long node key", ErrRejectNodePubKey, func(h *HelloMsgV11) { h.NodePubKey = append(h.NodePubKey, 0) }},
+		{"empty KEM", ErrRejectEphKEMPub, func(h *HelloMsgV11) { h.EphKEMPub = nil }},
+		{"short KEM", ErrRejectEphKEMPub, func(h *HelloMsgV11) { h.EphKEMPub = h.EphKEMPub[:1183] }},
+		{"long KEM", ErrRejectEphKEMPub, func(h *HelloMsgV11) { h.EphKEMPub = append(h.EphKEMPub, 0) }},
+		{"invalid KEM", ErrRejectEphKEMPub, func(h *HelloMsgV11) { h.EphKEMPub = bytes.Repeat([]byte{0xff}, 1184) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := v11Pipe()
 			a.editHello = tc.edit
 			x, y := v11HandshakePair(t, a, b, i, r)
 			v11RequireHandshakeError(t, y, ErrHandshakeRejected)
+			requireRejectReason(t, y.err, tc.want)
 			// Reject a malformed size before asking ML-KEM to parse the key.
 			switch tc.name {
 			case "empty KEM", "short KEM", "long KEM":
@@ -358,6 +360,7 @@ func TestV11_18_HelloValidation(t *testing.T) {
 	b.editHello = func(h *HelloMsgV11) { h.EphKEMPub = []byte{1} }
 	x, y := v11HandshakePair(t, a, b, i, r)
 	v11RequireHandshakeError(t, x, ErrHandshakeRejected)
+	requireRejectReason(t, x.err, ErrRejectEphKEMPub)
 	if y.err == nil || !a.closed.Load() || !b.closed.Load() {
 		t.Fatal("responder KEM failure did not close both endpoints")
 	}
@@ -620,6 +623,7 @@ func TestV11_18_ConfigRejectedBeforeIO(t *testing.T) {
 			got.s, got.err = HandshakeResponderV11(c, r)
 		}
 		v11RequireHandshakeError(t, got, ErrHandshakeRejected)
+		requireRejectReason(t, got.err, nil)
 		if c.reads != 0 || c.buf.Len() != 0 || !c.closed {
 			t.Fatal("configuration rejection performed I/O or failed to close")
 		}
@@ -747,5 +751,160 @@ func TestV11_18_V10HelloControl(t *testing.T) {
 	}
 	if _, ok := reflect.TypeOf(HelloMsgV11{}).FieldByName("PeerID"); ok {
 		t.Fatal("v11 must derive the authenticated peer ID")
+	}
+}
+
+func requireRejectReason(t *testing.T, err, want error) {
+	t.Helper()
+	for _, reason := range []error{ErrRejectNetworkID, ErrRejectProtocolVersion, ErrRejectPolicyHash, ErrRejectGenesisHash, ErrRejectNodePubKey, ErrRejectEphKEMPub, ErrRejectEphXPub} {
+		if errors.Is(err, reason) != (reason == want) {
+			t.Fatalf("got %v, want only %v", err, want)
+		}
+	}
+}
+
+func TestV11_18_EphXPubValidation(t *testing.T) {
+	i, r := v11Configs(t)
+	// NewPublicKey only checks the length for X25519. Even all zeroes
+	// pass the fixed [32]byte field here and fail later at ECDH.
+	h := HelloMsgV11{NetworkID: r.NetworkID, ProtocolVersion: r.ProtocolVersion, PolicyHash: r.PolicyHash, GenesisHash: r.GenesisHash, NodePubKey: r.Identity.PublicKeyBytes()}
+	pub, _, err := validateHelloV11(i, h, true)
+	if err != nil || pub == nil {
+		t.Fatalf("unexpected key rejection: %v", err)
+	}
+	if !errors.Is(ErrRejectEphXPub, ErrHandshakeRejected) || !errors.Is(ErrRejectEphXPub, ErrHandshakeV11) {
+		t.Fatal("missing rejection parent")
+	}
+	requireRejectReason(t, ErrRejectEphXPub, ErrRejectEphXPub)
+}
+
+func TestV11_18_HandshakeClosedTCP(t *testing.T) {
+	for _, initiator := range []bool{true, false} {
+		for _, stage := range []string{"before_hello", "partial_hello", "after_hello", "partial_auth"} {
+			for _, reset := range []bool{false, true} {
+				t.Run(fmt.Sprintf("initiator=%t/%s/reset=%t", initiator, stage, reset), func(t *testing.T) {
+					ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer ln.Close()
+					local, err := net.DialTCP("tcp4", nil, ln.Addr().(*net.TCPAddr))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer local.Close()
+					peer, err := ln.AcceptTCP()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer peer.Close()
+					if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					i, r := v11Configs(t)
+					done := make(chan v11Result, 1)
+					go func() {
+						var res v11Result
+						if initiator {
+							res.s, res.err = HandshakeInitiatorV11(local, i)
+						} else {
+							res.s, res.err = HandshakeResponderV11(local, r)
+						}
+						done <- res
+					}()
+					// Consume the local Hello even when sending no bytes, so a graceful
+					// close is not turned into a reset by unread data on the scripted side.
+					var h HelloMsgV11
+					if err := readHandshakeV11(peer, MsgHello, &h); err != nil {
+						t.Fatal(err)
+					}
+					half := func(typ byte, v any) {
+						t.Helper()
+						frame, err := encodeWireFrame(typ, v)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := writeFull(peer, frame[:len(frame)/2]); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if stage != "before_hello" {
+						h.EphKEMPub = nil
+						if !initiator {
+							dk, err := mlkem.GenerateKey768()
+							if err != nil {
+								t.Fatal(err)
+							}
+							h.EphKEMPub = dk.EncapsulationKey().Bytes()
+						}
+						if stage == "partial_hello" {
+							half(MsgHello, h)
+						} else {
+							if err := writeHandshakeV11(peer, MsgHello, h); err != nil {
+								t.Fatal(err)
+							}
+							if !initiator {
+								if err := readHandshakeV11(peer, MsgHelloAuthV11, new(HelloAuthMsgV11)); err != nil {
+									t.Fatal(err)
+								}
+							}
+							if stage == "partial_auth" {
+								half(MsgHelloAuthV11, HelloAuthMsgV11{Signature: make([]byte, 256)})
+							}
+						}
+					}
+					if reset {
+						if err := peer.SetLinger(0); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := peer.Close(); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case got := <-done:
+						v11RequireHandshakeError(t, got, ErrHandshakeClosed)
+					case <-time.After(5 * time.Second):
+						t.Fatal("handshake did not exit on close")
+					}
+				})
+			}
+		}
+	}
+}
+
+// Model a blocked read that wakes only because the Hello writer closed
+// the socket. TCP alone cannot force this particular scheduling order.
+type failedHelloWriter struct{ net.Conn }
+
+func (c failedHelloWriter) Write([]byte) (int, error) {
+	return 0, &net.OpError{Op: "write", Net: "tcp", Err: handshakeReset}
+}
+func (c failedHelloWriter) Read(b []byte) (int, error) {
+	_, _ = c.Conn.Read(b)
+	return 0, net.ErrClosed
+}
+
+func TestV11_18_HelloWriterReset(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	i, _ := v11Configs(t)
+	s, err := HandshakeInitiatorV11(failedHelloWriter{a}, i)
+	v11RequireHandshakeError(t, v11Result{s, err}, ErrHandshakeClosed)
+	if !errors.Is(err, handshakeReset) {
+		t.Fatal("original write failure lost")
+	}
+}
+
+func TestV11_18_ProtocolBeforeClose(t *testing.T) {
+	// A complete frame with empty gob payload returns io.EOF from the
+	// decoder. It must not be mistaken for a transport closure.
+	for _, typ := range []byte{MsgHello, MsgHelloAuthV11} {
+		v11ScriptedPeer(t, false, 5*time.Second, func(c net.Conn) {
+			if err := writeFull(c, []byte{0, 0, 0, 1, typ}); err != nil {
+				t.Fatal(err)
+			}
+			_ = c.Close()
+		}, ErrHandshakeProtocol)
 	}
 }

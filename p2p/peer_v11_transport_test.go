@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/internal/testfixtures"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/protocol"
 	"github.com/noegesis/noegesis/storage"
 )
 
@@ -112,7 +116,8 @@ func TestV11_19_Scoring(t *testing.T) {
 		want   error
 		points int
 	}{
-		{"protocol", ErrHandshakeProtocol, 50}, {"rejected", ErrHandshakeRejected, 0}, {"timeout", ErrHandshakeTimeout, 0},
+		{"protocol", ErrHandshakeProtocol, 50}, {"policy", ErrRejectPolicyHash, 0}, {"network", ErrRejectNetworkID, 0},
+		{"closed", ErrHandshakeClosed, 0}, {"timeout", ErrHandshakeTimeout, 0},
 		{"hello", ErrSessionProtocol, 50}, {"auth", ErrSessionProtocol, 50}, {"tag", ErrFrameAuthFailed, 0}, {"nonce", ErrNonceExhausted, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,6 +127,25 @@ func TestV11_19_Scoring(t *testing.T) {
 			events := observe19(p)
 			if tc.name == "timeout" {
 				p.HandshakeTimeout = 100 * time.Millisecond
+			}
+			if tc.name == "closed" {
+				a, b := net.Pipe()
+				defer b.Close()
+				const addr = "127.0.0.1:12345"
+				if !p.attachConn(a, addr, false) {
+					t.Fatal("outbound attach failed")
+				}
+				if err := readHandshakeV11(b, MsgHello, new(HelloMsgV11)); err != nil {
+					t.Fatal(err)
+				}
+				b.Close()
+				checkError19(t, p, events, tc.want, tc.points)
+				p.peersMu.RLock()
+				defer p.peersMu.RUnlock()
+				if _, bad := p.incompatiblePeers[addr]; bad || p.rejectedPeers != 0 || p.policyMismatches != 0 {
+					t.Fatal("closed address counted as incompatible")
+				}
+				return
 			}
 			if tc.name == "nonce" {
 				// Install an exhausted receive direction before starting the sole reader.
@@ -148,12 +172,17 @@ func TestV11_19_Scoring(t *testing.T) {
 			switch tc.name {
 			case "protocol":
 				_ = writeFrame(c, MsgGetPeers, GetPeersMsg{})
-			case "rejected":
-				// Change only the Hello delivered to the responder. If both
-				// ends reject, the initiator may close before sending its Hello
-				// and the responder correctly reports a framing EOF instead.
-				relay := &v11Relay{Conn: c, editHello: func(h *HelloMsgV11) { h.PolicyHash[0] ^= 1 }}
-				_, _ = HandshakeInitiatorV11(relay, config19(p, p2pKey(t, "bad-policy")))
+			case "policy", "network":
+				// Change one direction only so this endpoint always receives a
+				// complete rejection reason. The two-sided TCP race is tested separately.
+				relay := &v11Relay{Conn: c, editHello: func(h *HelloMsgV11) {
+					if tc.name == "policy" {
+						h.PolicyHash[0] ^= 1
+					} else {
+						h.NetworkID += "x"
+					}
+				}}
+				_, _ = HandshakeInitiatorV11(relay, config19(p, p2pKey(t, "bad-hello")))
 			case "timeout":
 			default:
 				s := session19(t, p, c)
@@ -167,7 +196,7 @@ func TestV11_19_Scoring(t *testing.T) {
 				}
 			}
 			checkError19(t, p, events, tc.want, tc.points)
-			if tc.name == "rejected" && (p.RejectedPeers() != 1 || p.PolicyMismatchCount() != 1) {
+			if (tc.name == "policy" && (p.RejectedPeers() != 1 || p.PolicyMismatchCount() != 1)) || (tc.name == "network" && (p.RejectedPeers() != 1 || p.PolicyMismatchCount() != 0)) {
 				t.Fatal("missing compatibility counters")
 			}
 			if _, err := c.Read(make([]byte, 1)); err == nil {
@@ -175,6 +204,20 @@ func TestV11_19_Scoring(t *testing.T) {
 			}
 		})
 	}
+	t.Run("wrapped_reasons", func(t *testing.T) {
+		p := NewPeerNode("server", newUpgradeTestChain(t))
+		enable19(t, p)
+		defer p.Close()
+		pc := &peerConn{inbound: true}
+		p.handleTransportError(pc, fmt.Errorf("%w: PolicyHash", ErrRejectNetworkID))
+		if p.PolicyMismatchCount() != 0 {
+			t.Fatal("counted misleading text")
+		}
+		p.handleTransportError(pc, fmt.Errorf("%w: nested", ErrRejectPolicyHash))
+		if p.PolicyMismatchCount() != 1 || p.RejectedPeers() != 2 {
+			t.Fatal("lost wrapped reason")
+		}
+	})
 }
 
 // Hold the responder at the successful end of STS. Otherwise its correct
@@ -452,4 +495,203 @@ func TestV11_19_ShortClients(t *testing.T) {
 		t.Fatal("probe")
 	}
 	check()
+}
+
+func TestV11_19_MutualPolicyMismatch(t *testing.T) {
+	proposer := p2pKey(t, "policy-proposer")
+	schedule := ledger.DefaultTestnetSchedule()
+	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(schedule.ToPhaseDurations())
+	newNode := func(id string) (*PeerNode, <-chan observed19) {
+		ch, err := ledger.NewChain(schedule, policy, proposer, nil, testfixtures.NewGenesisUniformBrain())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := NewPeerNode(id, ch)
+		enable19(t, p)
+		events := observe19(p)
+		start19(t, p)
+		return p, events
+	}
+	a, ea := newNode("a")
+	policy.RUnitQ16++
+	b, eb := newNode("b")
+	start := make(chan struct{})
+	dialed := make(chan error, 2)
+	go func() { <-start; dialed <- a.Connect(b.Addr()) }()
+	go func() { <-start; dialed <- b.Connect(a.Addr()) }()
+	close(start)
+	for range 2 {
+		if err := <-dialed; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A peer may close before sending its own Hello. For each stream at
+	// least one side must have observed the actual policy rejection.
+	rejected := 0
+	for _, side := range []struct {
+		p      *PeerNode
+		events <-chan observed19
+	}{{a, ea}, {b, eb}} {
+		for range 2 {
+			select {
+			case ev := <-side.events:
+				if errors.Is(ev.err, ErrRejectPolicyHash) {
+					rejected++
+				} else if !errors.Is(ev.err, ErrHandshakeClosed) {
+					t.Fatalf("unexpected failure: %v", ev.err)
+				}
+				if ev.pc.score != 0 {
+					t.Fatalf("%s scored %d: %v", side.p.Addr(), ev.pc.score, ev.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing mutual dial result")
+			}
+		}
+		wait19(t, "no pending handshakes", func() bool { return pending19(side.p) == 0 })
+		if side.p.PeerCount() != 0 || side.p.BannedCount() != 0 {
+			t.Fatal("incompatible peers registered or banned")
+		}
+	}
+	if rejected < 2 {
+		t.Fatalf("only %d policy rejections across two streams", rejected)
+	}
+}
+
+func TestV10OrdinaryReadDeadline(t *testing.T)     { ordinaryReadDeadline19(t, false) }
+func TestV11_19_OrdinaryReadDeadline(t *testing.T) { ordinaryReadDeadline19(t, true) }
+
+func ordinaryReadDeadline19(t *testing.T, v11 bool) {
+	const frame = 200 * time.Millisecond
+	for _, mode := range []string{"prefix_only", "idle_then_complete"} {
+		t.Run(mode, func(t *testing.T) {
+			p := listenMode19(t, v11, "server", newUpgradeTestChain(t), func(p *PeerNode) {
+				p.IdleReadTimeout = 3 * time.Second
+				p.FrameReadTimeout = frame
+			})
+			defer p.Close()
+			c, s := dialMode19(t, v11, p, "deadline-client")
+			defer c.Close()
+			query := func() {
+				t.Helper()
+				if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.clientWrite(c, MsgGetPeers, GetPeersMsg{MaxCount: 1}); err != nil {
+					t.Fatal(err)
+				}
+				for {
+					typ, _, err := s.clientRead(c)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if typ == MsgPeers {
+						break
+					}
+				}
+				if p.PeerCount() != 1 {
+					t.Fatal("connection lost")
+				}
+			}
+			// Complete one round trip to ensure readLoop is processing ordinary
+			// frames. Both endpoints are at the same height, so no sync batch runs.
+			query()
+			if mode == "idle_then_complete" {
+				time.Sleep(600 * time.Millisecond)
+				query()
+				return
+			}
+			length := uint32(1)
+			if v11 {
+				length += frameTagBytes
+			}
+			start := time.Now()
+			if err := c.SetReadDeadline(start.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeFull(c, binary.BigEndian.AppendUint32(nil, length)); err != nil {
+				t.Fatal(err)
+			}
+			// Drain any outstanding startup notifications, waiting for the TCP close.
+			_, err := io.Copy(io.Discard, c)
+			elapsed := time.Since(start)
+			if err != nil || elapsed < frame || elapsed >= time.Second {
+				t.Fatalf("prefix only: elapsed=%v peers=%d err=%v", elapsed, p.PeerCount(), err)
+			}
+			// The encrypted reader can close the socket just before readLoop unregisters it.
+			wait19(t, "timed-out peer removed", func() bool { return p.PeerCount() == 0 })
+		})
+	}
+}
+
+func TestV11_19_CloseInterruptsHandshake(t *testing.T) {
+	for _, mode := range []string{"inbound", "outbound", "delta"} {
+		t.Run(mode, func(t *testing.T) {
+			before := runtime.NumGoroutine()
+			p := NewPeerNode("local", newUpgradeTestChain(t))
+			enable19(t, p)
+			p.HandshakeTimeout = 30 * time.Second
+			defer p.Close()
+			var delta chan error
+			if mode == "inbound" {
+				start19(t, p)
+				c, err := net.DialTimeout("tcp", p.Addr(), 2*time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+			} else {
+				ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ln.Close()
+				if err := ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				addr := ln.Addr().String()
+				if mode == "outbound" {
+					if err := p.Connect(addr); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					delta = make(chan error, 1)
+					go func() {
+						_, _, err := p.syncBaselineDelta(addr, storage.NewCASStore(), ncrypto.Hash{}, ncrypto.Hash{})
+						delta <- err
+					}()
+				}
+				c, err := ln.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+			}
+			wait19(t, "pending handshake", func() bool { return pending19(p) == 1 })
+			closed := make(chan error, 1)
+			deadline := time.After(2 * time.Second)
+			go func() { closed <- p.Close() }()
+			select {
+			case err := <-closed:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-deadline:
+				t.Fatal("Close did not interrupt handshake in 2s")
+			}
+			if pending19(p) != 0 || p.PeerCount() != 0 || p.nextConnID != 0 {
+				t.Fatal("pending or registered connection after Close")
+			}
+			if delta != nil {
+				select {
+				case err := <-delta:
+					if err == nil {
+						t.Fatal("delta sync unexpectedly succeeded")
+					}
+				case <-deadline:
+					t.Fatal("delta sync did not return after Close")
+				}
+			}
+			waitExamCond(t, 2*time.Second, func() bool { return runtime.NumGoroutine() <= before }, fmt.Sprintf("handshake goroutines to exit (baseline %d)", before))
+		})
+	}
 }
