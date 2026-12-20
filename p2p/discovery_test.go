@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,52 +27,44 @@ func TestPEXThreeNodeAutoMeshDiscovery(t *testing.T) {
 		}
 		defer n.Close()
 	}
-	// Round-11 P1 #6: MsgPeers never dials directly; PEX dials happen exclusively
-	// through addrman.Select in the reconnect loop.
-	nodeB.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
-	nodeC.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
 
-	// B dials ONLY Seed A
+	// B and C use A as their only seed.
 	if err := nodeB.Connect(seedA.Addr()); err != nil {
 		t.Fatalf("B connect A: %v", err)
 	}
-	// Wait until Seed A learns B's ListenAddr via Hello
+	// A must be able to include B in its reply to C's first PEX request.
+	bAddr := nodeB.Addr()
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		found := false
-		for _, a := range seedA.KnownPeers() {
-			if a == nodeB.Addr() {
-				found = true
-				break
-			}
-		}
-		if found {
-			break
+	for !slices.Contains(seedA.KnownPeers(), bAddr) {
+		if time.Now().After(deadline) {
+			t.Fatalf("seed did not learn B (%s): known=%v", bAddr, seedA.KnownPeers())
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// C dials ONLY Seed A -> PEX must deliver B's address so C auto-dials B!
 	if err := nodeC.Connect(seedA.Addr()); err != nil {
 		t.Fatalf("C connect A: %v", err)
 	}
 
+	// Let C discover and dial B through addrman first. With both loops
+	// running, B could dial C first or both could select each other before
+	// either Hello arrives. PeerCount explicitly permits mutual dials in v10.
+	nodeC.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		cKnown := nodeC.KnownPeers()
-		hasB := false
-		for _, a := range cKnown {
-			if a == nodeB.Addr() {
-				hasB = true
-				break
-			}
-		}
-		if hasB && nodeC.PeerCount() == 2 && nodeB.PeerCount() == 2 && seedA.PeerCount() == 2 {
-			// Hold briefly to verify no lingering duplicate connection appears after PEX settles.
+		if slices.Contains(nodeC.KnownPeers(), bAddr) && nodeC.PeerCount() == 2 && nodeB.PeerCount() == 2 && seedA.PeerCount() == 2 {
+			// B has processed C's Hello. Its PEX sweeps must now exclude C.
+			nodeB.StartReconnectLoop(50*time.Millisecond, 200*time.Millisecond)
 			time.Sleep(150 * time.Millisecond)
 			if nodeC.PeerCount() != 2 || nodeB.PeerCount() != 2 || seedA.PeerCount() != 2 {
 				t.Fatalf("duplicate peer connection after PEX mesh: A=%d B=%d C=%d (want 2 each)",
 					seedA.PeerCount(), nodeB.PeerCount(), nodeC.PeerCount())
+			}
+			nodeC.peersMu.RLock()
+			dialedB := nodeC.isOutboundConnectedToLocked(bAddr)
+			nodeC.peersMu.RUnlock()
+			if !dialedB {
+				t.Fatalf("C has no outbound connection to discovered B (%s)", bAddr)
 			}
 			t.Logf("PEX AUTO-MESH VERIFIED: C learned B (%s) via Seed A (%s) and auto-connected (A=%d, B=%d, C=%d)",
 				nodeB.Addr(), seedA.Addr(), seedA.PeerCount(), nodeB.PeerCount(), nodeC.PeerCount())
