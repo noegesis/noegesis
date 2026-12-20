@@ -722,7 +722,13 @@ func (w *asyncPeerWriter) runWriteLoop() {
 			}
 			return
 		}
-		if err := w.session.writeQueued(conn, frame.raw, idleTimeout); err != nil {
+		var err error
+		if w.session == nil {
+			err = writeFullChunked(conn, frame.raw, idleTimeout)
+		} else {
+			err = w.session.writeQueued(conn, frame.raw)
+		}
+		if err != nil {
 			// Any write error (including zero-progress stall timeout or
 			// partial-frame timeout) closes the connection immediately and
 			// stops writing so no subsequent frame can ever follow a truncated
@@ -1258,7 +1264,7 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 		wt = DefaultWriteTimeout
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(wt))
-	if err := pc.session.writeQueued(conn, raw, 0); err != nil {
+	if err := pc.session.writeQueued(conn, raw); err != nil {
 		pc.closeSend()
 		return err
 	}
@@ -3085,7 +3091,6 @@ func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) 
 	p.peersMu.Lock()
 	pc.helloComplete = true
 	p.peersMu.Unlock()
-
 }
 
 func (p *PeerNode) readLoop(pc *peerConn) {

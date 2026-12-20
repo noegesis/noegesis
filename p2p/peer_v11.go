@@ -250,12 +250,9 @@ func (c progressSocket) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (s *peerSession) writeQueued(c net.Conn, raw []byte, idle time.Duration) error {
+func (s *peerSession) writeQueued(c net.Conn, raw []byte) error {
 	if s == nil {
-		if idle == 0 {
-			return writeFull(c, raw)
-		}
-		return writeFullChunked(c, raw, idle)
+		return writeFull(c, raw)
 	}
 	if len(raw) < 5 {
 		return fmt.Errorf("p2p: truncated queued frame")
@@ -366,5 +363,5 @@ func (s *peerSession) clientWrite(c net.Conn, typ byte, value any) error {
 	if err != nil {
 		return err
 	}
-	return s.writeQueued(c, raw, 0)
+	return s.writeQueued(c, raw)
 }
