@@ -216,6 +216,7 @@ All of this fits under the ceilings. D2 measures the real values on the referenc
 When persistent KV/state rings reach megabytes:
 - `StateBytes_t` in `SPEC-001 §6` is replaced by `StateMerkleRoot_t`: the binary SHA-256 Merkle root over all persistent state registers and ring-buffer slots (updated incrementally in $O(\log(\text{capacity}))$ per `RING_WRITE`).
 - On the single isolated disputed step $t^*$, the claimant supplies only the Merkle openings of the state slots read by step $t^*$, keeping on-chain arbitration sublinear.
+- Gas: from Wire `v11`, every step is charged `StateElems` gas for the state commitment, whether it is hashed directly or through this tree (`SPEC-001 §4`, Per-Step Overhead Gas). For the tree this is an upper bound.
 
 ---
 
