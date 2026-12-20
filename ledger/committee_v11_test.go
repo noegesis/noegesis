@@ -1360,6 +1360,7 @@ func TestV11_10_ProductionCodeDoesNotReferenceV11CommitteeSymbols(t *testing.T) 
 		committeeRel: true,
 		bondingRel:   true, // Wire v11 Plan item 09 (test-only until item 22) shares ErrTotalVotingPowerExceeded/check helper
 	}
+	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true // Item 15a, test-only until item 22.
 
 	fset := token.NewFileSet()
 	declaredSymbols := make(map[string]string)
