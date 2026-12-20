@@ -3830,6 +3830,15 @@ func SyncBaselineDelta(
 	expectedArchHash ncrypto.Hash,
 	expectedWeightRoot ncrypto.Hash,
 ) (*evalvm.Brain, DeltaSyncStats, error) {
+	return (*PeerNode)(nil).syncBaselineDelta(remoteAddr, localStore, expectedArchHash, expectedWeightRoot)
+}
+
+func (p *PeerNode) syncBaselineDelta(
+	remoteAddr string,
+	localStore *storage.CASStore,
+	expectedArchHash ncrypto.Hash,
+	expectedWeightRoot ncrypto.Hash,
+) (*evalvm.Brain, DeltaSyncStats, error) {
 	if localStore == nil {
 		return nil, DeltaSyncStats{}, errors.New("p2p: nil local CASStore")
 	}
@@ -3838,18 +3847,17 @@ func SyncBaselineDelta(
 		return nil, DeltaSyncStats{}, fmt.Errorf("p2p: delta sync dial %s: %w", remoteAddr, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-
-	if err := completeClientHello(conn, "delta-sync"); err != nil {
+	session, err := p.clientHello(conn, "delta-sync", 10*time.Second)
+	if err != nil {
 		return nil, DeltaSyncStats{}, err
 	}
-	if err := writeFrame(conn, MsgGetManifest, GetManifestMsg{}); err != nil {
+	if err := session.clientWrite(conn, MsgGetManifest, GetManifestMsg{}); err != nil {
 		return nil, DeltaSyncStats{}, err
 	}
 
 	var manifest *storage.BrainManifest
 	for {
-		msgType, payload, err := readFrame(conn)
+		msgType, payload, err := session.clientRead(conn)
 		if err != nil {
 			return nil, DeltaSyncStats{}, err
 		}
@@ -3887,11 +3895,11 @@ func SyncBaselineDelta(
 	}
 
 	if len(missing) > 0 {
-		if err := writeFrame(conn, MsgGetChunks, GetChunksMsg{Hashes: missing}); err != nil {
+		if err := session.clientWrite(conn, MsgGetChunks, GetChunksMsg{Hashes: missing}); err != nil {
 			return nil, DeltaSyncStats{}, err
 		}
 		for {
-			msgType, payload, err := readFrame(conn)
+			msgType, payload, err := session.clientRead(conn)
 			if err != nil {
 				return nil, DeltaSyncStats{}, err
 			}

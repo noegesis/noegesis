@@ -190,12 +190,13 @@ func TestSyncReadShutdown(t *testing.T) {
 // header of block 2. A net.Pipe write returns only once the peer has read it.
 type r22HandoffWriter struct {
 	net.Conn
-	blocks       int
-	secondHeader chan struct{}
+	cipherLengths map[int]bool
+	blocks        int
+	secondHeader  chan struct{}
 }
 
 func (w *r22HandoffWriter) Write(p []byte) (int, error) {
-	if len(p) > 4 && p[4] == MsgBlock {
+	if (w.cipherLengths == nil && len(p) > 4 && p[4] == MsgBlock) || w.cipherLengths[len(p)] {
 		w.blocks++
 		if w.blocks == 2 {
 			n, err := w.Conn.Write(p[:4])
@@ -211,7 +212,11 @@ func (w *r22HandoffWriter) Write(p []byte) (int, error) {
 }
 
 func TestAuditR22_SyncReadHandoffThroughReadLoop(t *testing.T) {
-	src, prop, alloc, _ := buildLargeValidHistory(t, 3, 1)
+	runAuditR22_SyncReadHandoffThroughReadLoop(t, false)
+}
+
+func runAuditR22_SyncReadHandoffThroughReadLoop(t *testing.T, v11 bool) {
+	src, prop, alloc, blocks := buildLargeValidHistory(t, 3, 1)
 	server := NewPeerNode("handoff-server", src)
 	client := NewPeerNode("handoff-client", cloneHistoryChain(t, prop, alloc, nil))
 	defer server.Close()
@@ -228,12 +233,18 @@ func TestAuditR22_SyncReadHandoffThroughReadLoop(t *testing.T) {
 	}()
 	for _, p := range []*PeerNode{server, client} {
 		p.DisableAutoTimers, p.DisablePBTSClock = true, true
+		if v11 {
+			enable19(t, p)
+		}
 	}
 
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
 	writer := &r22HandoffWriter{Conn: a, secondHeader: make(chan struct{})}
+	if v11 {
+		writer.cipherLengths = blockFrameSizes19(t, blocks)
+	}
 	// Hold readLoop inside block 1 until the batch reader takes header 2.
 	// Only one byte is free, so it cannot reserve the body. Applying blocks
 	// 2 and 3 in order requires readLoop to finish the handed-off frame.

@@ -14,6 +14,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/storage"
 )
 
 func config19(p *PeerNode, k *ncrypto.KeyPair) HandshakeConfigV11 {
@@ -358,6 +359,10 @@ func TestV11_19_EncryptedBlockAndVote(t *testing.T) {
 func TestV11_19_ShortClients(t *testing.T) {
 	server := NewPeerNode("server", newUpgradeTestChain(t))
 	client := NewPeerNode("client", newUpgradeTestChain(t))
+	if err := server.Chain.EnableDAS(storage.NewCASStore(), 4); err != nil {
+		t.Fatal(err)
+	}
+	brain := server.Chain.ActiveEpochBaseline()
 	enable19(t, server)
 	long := enable19(t, client)
 	events := observe19(server)
@@ -401,6 +406,11 @@ func TestV11_19_ShortClients(t *testing.T) {
 	}
 	if got, ok := client.FetchExamBundleFromPeers(1, hash); !ok || got.ExamRoot != bundle.ExamRoot {
 		t.Fatal("exam fetch")
+	}
+	check()
+	got, stats, err := client.syncBaselineDelta(server.Addr(), storage.NewCASStore(), brain.ArchHash(), brain.WeightRoot())
+	if err != nil || stats.FetchedChunks == 0 || got.WeightRoot() != brain.WeightRoot() {
+		t.Fatalf("delta sync: %+v, %v", stats, err)
 	}
 	check()
 	if !client.probePeerHandshake(server.Addr(), 3*time.Second) {

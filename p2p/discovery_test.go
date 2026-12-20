@@ -11,6 +11,10 @@ import (
 )
 
 func TestPEXThreeNodeAutoMeshDiscovery(t *testing.T) {
+	runPEXThreeNodeAutoMeshDiscovery(t, false)
+}
+
+func runPEXThreeNodeAutoMeshDiscovery(t *testing.T, v11 bool) {
 	chainA := newUpgradeTestChain(t)
 	chainB := newUpgradeTestChain(t)
 	chainC := newUpgradeTestChain(t)
@@ -21,6 +25,9 @@ func TestPEXThreeNodeAutoMeshDiscovery(t *testing.T) {
 	for _, n := range []*PeerNode{seedA, nodeB, nodeC} {
 		n.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
 		n.allowLoopbackPEXForTest = true // Local loopback PEX mesh unit test opt-in
+		if v11 {
+			enable19(t, n)
+		}
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatalf("start %s: %v", n.ID, err)
 		}
@@ -219,12 +226,19 @@ func TestAdvertiseAddrOverrideForWildcardAndNAT(t *testing.T) {
 // (MsgHelloAuth, SPEC-003 §4.2) lands so unauthenticated self-reported PeerID
 // can never be abused to evict or block honest connections.
 func TestP1_11_ConcurrentOutboundDialDedupAndSelfDialRejection(t *testing.T) {
+	runP1_11_ConcurrentOutboundDialDedupAndSelfDialRejection(t, false)
+}
+
+func runP1_11_ConcurrentOutboundDialDedupAndSelfDialRejection(t *testing.T, v11 bool) {
 	cA := newUpgradeTestChain(t)
 	cB := newUpgradeTestChain(t)
 	nA := NewPeerNode("peer-A", cA)
 	nB := NewPeerNode("peer-B", cB)
 	for _, n := range []*PeerNode{nA, nB} {
 		n.SetProtocolIdentity("noegesis-testnet-1", CurrentProtocolVersion, 1, CurrentClientVersion)
+		if v11 {
+			enable19(t, n)
+		}
 		if err := n.Start("127.0.0.1:0"); err != nil {
 			t.Fatalf("start %s: %v", n.ID, err)
 		}
