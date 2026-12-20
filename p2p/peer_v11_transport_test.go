@@ -175,18 +175,51 @@ func TestV11_19_Scoring(t *testing.T) {
 	}
 }
 
+// Hold the responder at the successful end of STS. Otherwise its correct
+// post-shutdown rejection can close net.Pipe before the initiator clears
+// its own handshake deadline, making that unrelated SetDeadline fail.
+type registrationGate19 struct {
+	net.Conn
+	ready  chan struct{}
+	resume chan struct{}
+}
+
+func (g registrationGate19) SetDeadline(d time.Time) error {
+	if err := g.Conn.SetDeadline(d); err != nil {
+		return err
+	}
+	if d.IsZero() {
+		close(g.ready)
+		<-g.resume
+	}
+	return nil
+}
+
 func TestV11_19_PreRegistrationClose(t *testing.T) {
 	p := NewPeerNode("closing", newUpgradeTestChain(t))
 	enable19(t, p)
-	c := pipe19(t, p)
+	defer p.Close()
+	a, c := net.Pipe()
+	defer c.Close()
+	g := registrationGate19{a, make(chan struct{}), make(chan struct{})}
+	release := sync.OnceFunc(func() { close(g.resume) })
+	defer release()
+	if !p.attachConn(g, "", true) {
+		t.Fatal("pipe rejected")
+	}
 	if pending19(p) != 1 || p.activeConnCount() != 0 {
 		t.Fatal("registered before handshake")
 	}
-	p.SignalClose()
-	// Finish a real handshake after the close signal but before socket cleanup.
 	if _, err := HandshakeInitiatorV11(c, config19(p, p2pKey(t, "late"))); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-g.ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("responder did not finish authentication")
+	}
+	p.SignalClose()
+	release()
 	wait19(t, "close gate", func() bool { return pending19(p) == 0 })
 	p.Close()
 	if p.nextConnID != 0 {
