@@ -97,6 +97,7 @@ All compatibility statements below were **empirically tested** between tag
    - **Migration**: Any existing committeeless `testnet`/`mainnet` `genesis.json` is rejected and its `-data-dir` **must be wiped** before re-booting with a committee-bound `-genesis-file genesis.json`. Existing `genesis.json` files that already embed `genesis_committee` keep the **exact same `GenesisHash`** and JSON format and load without changes.
 
 ### Added
+- Create v10 `node-identity.json` and test-only v11 `node_key.json` via synced, unique temporary files and a no-replace hard link. Test-only Wire v11 now distinguishes typed Hello rejections from unpenalized peer disconnects during the handshake.
 - **Wire v11 authenticated connections (item 19, tests only)**: Only tests enable persistent node identity, authenticated peer registration and encrypted transport. Production remains on Wire v10.
 - **Wire v11 block header (item 15a, test-only until item 22)**: Added the 380-byte header codec, ordered WTxID root, separate body and chain commitment checks, and a previous-header entry point for LastCommit validation. Wire v10 is unchanged.
 - **Wire v11 stateless unused-field rejection and `VerifyTxV11` (Plan item 04, test-only until item 22 cutover)**:

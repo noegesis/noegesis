@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -224,7 +223,7 @@ func (p *PeerNode) handleTransportError(pc *peerConn, err error) {
 	case errors.Is(err, ErrHandshakeRejected):
 		p.peersMu.Lock()
 		p.rejectedPeers++
-		if strings.HasSuffix(err.Error(), ": PolicyHash") {
+		if errors.Is(err, ErrRejectPolicyHash) {
 			p.policyMismatches++
 		}
 		if !pc.inbound && pc.dialedAddr != "" {
