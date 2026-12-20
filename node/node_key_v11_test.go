@@ -117,8 +117,14 @@ func testSecretPublish(t *testing.T, name string, load func(string) (string, err
 		// All creators must finish staging before any can publish. Otherwise a
 		// fast first writer could turn the other 15 calls into ordinary loads.
 		ready, release := make(chan struct{}, n), make(chan struct{})
-		beforeSecretPublishForTest = func() error { ready <- struct{}{}; <-release; return nil }
-		defer func() { beforeSecretPublishForTest = nil }()
+		secretPublishHookForTest = func(stage string) error {
+			if stage == "link" {
+				ready <- struct{}{}
+				<-release
+			}
+			return nil
+		}
+		defer func() { secretPublishHookForTest = nil }()
 		type result struct {
 			addr string
 			err  error
@@ -163,7 +169,10 @@ func testSecretPublish(t *testing.T, name string, load func(string) (string, err
 	t.Run("before_publish", func(t *testing.T) {
 		dir := t.TempDir()
 		injected := errors.New("stop before link")
-		beforeSecretPublishForTest = func() error {
+		secretPublishHookForTest = func(stage string) error {
+			if stage != "link" {
+				return nil
+			}
 			files, err := os.ReadDir(dir)
 			if err != nil || len(files) != 1 || !strings.HasPrefix(files[0].Name(), "."+name+".tmp-") {
 				t.Fatalf("unexpected staging: %v %v", files, err)
@@ -174,7 +183,7 @@ func testSecretPublish(t *testing.T, name string, load func(string) (string, err
 			}
 			return injected
 		}
-		defer func() { beforeSecretPublishForTest = nil }()
+		defer func() { secretPublishHookForTest = nil }()
 		if _, err := load(dir); !errors.Is(err, injected) {
 			t.Fatalf("got %v, want injected error", err)
 		}
@@ -182,6 +191,67 @@ func testSecretPublish(t *testing.T, name string, load func(string) (string, err
 			t.Fatalf("failed publish left %v: %v", files, err)
 		}
 	})
+	t.Run("after_publish", func(t *testing.T) {
+		for _, stage := range []string{"unlink", "sync"} {
+			t.Run(stage, func(t *testing.T) {
+				dir := t.TempDir()
+				injected := errors.New("failed " + stage)
+				var observed string
+				secretPublishHookForTest = func(step string) error {
+					if step != stage {
+						return nil
+					}
+					// Another creator can load the target as soon as the link exists.
+					if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+						t.Fatal(err)
+					}
+					addr, err := load(dir)
+					if err != nil || addr == "" {
+						t.Fatalf("concurrent load: %v", err)
+					}
+					observed = addr
+					return injected
+				}
+				defer func() { secretPublishHookForTest = nil }()
+				if _, err := load(dir); !errors.Is(err, injected) {
+					t.Fatalf("got %v, want injected error", err)
+				}
+				secretPublishHookForTest = nil
+				files, err := os.ReadDir(dir)
+				if err != nil || len(files) != 1 || files[0].Name() != name {
+					t.Fatalf("expected only %s: %v %v", name, files, err)
+				}
+				st, err := files[0].Info()
+				if err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0600 {
+					t.Fatalf("unexpected mode: %v %v", st, err)
+				}
+				if addr, err := load(dir); err != nil || addr != observed {
+					t.Fatalf("restart got %q, want %q: %v", addr, observed, err)
+				}
+			})
+		}
+	})
+}
+
+// The loaders propagate errors before inspecting created, so check both
+// return values directly at the publication boundary.
+func TestNodeIdentityAtomicPublishResult(t *testing.T) {
+	for _, stage := range []string{"link", "unlink", "sync"} {
+		t.Run(stage, func(t *testing.T) {
+			injected := errors.New("failed " + stage)
+			secretPublishHookForTest = func(step string) error {
+				if step == stage {
+					return injected
+				}
+				return nil
+			}
+			defer func() { secretPublishHookForTest = nil }()
+			created, err := createSecretFileNoReplace(t.TempDir(), "identity", []byte("test"))
+			if created != (stage != "link") || !errors.Is(err, injected) {
+				t.Fatalf("created=%t err=%v on %s failure", created, err, stage)
+			}
+		})
+	}
 }
 
 func TestV11_19_NodeKeyStrict(t *testing.T) {
