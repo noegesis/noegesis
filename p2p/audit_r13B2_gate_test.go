@@ -38,7 +38,7 @@ func auditR13B2BaseBlock(t *testing.T) (*ledger.Block, *ncrypto.KeyPair, *ledger
 // to decide ClaimantDishonest => slashing => balances/StateRoot. A relay that
 // swaps it keeps TxRoot/Block.Hash and passes the shared gate.
 func TestAuditR13B2_RevealClaimedStepsMalleableThroughGate(t *testing.T) {
-	t.Skip("known Wire v10 format gap: Reveal.ClaimedSteps is uncommitted in Tx.ID(); fixed in Wire v11 by SPEC #35 S3-1 (TxRoot commits WTxID)")
+	t.Skip("known Wire v10 gap: Reveal.ClaimedSteps is not covered by the v10 reveal signature, so a relay can alter it before inclusion; fixed in Wire v11 by SPEC-003 §4.5.9 (v1 reveal signature covers ClaimedSteps, plan item 02b). WTxID only freezes the transaction after inclusion.")
 	cand, propKP, _ := auditR13B2BaseBlock(t)
 	miner, _ := ncrypto.KeyPairFromSeed(ncrypto.DomainHash("r13b2", []byte("miner")))
 	brain := testfixtures.NewGenesisUniformBrain()

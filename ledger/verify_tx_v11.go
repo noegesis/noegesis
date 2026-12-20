@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 // checkUnusedTxFieldsV11 enforces the normative Wire v11 stateless unused-field
@@ -80,7 +81,7 @@ func checkUnusedTxFieldsV11(tx *Tx) error {
 //  1. tx == nil -> ErrNilTx;
 //  2. checkUnusedTxFieldsV11(tx) -> unknown type or non-zero/non-nil unused field -> ErrInvalidTxPayload;
 //  3. CanonicalTxBytes(tx) -> unencodable payload (e.g., invalid UTF-8 / BOM in Reveal.Brain) -> ErrInvalidTxPayload;
-//  4. VerifyTx(tx) -> reuses Wire v10 sender/signature and used-field checks verbatim.
+//  4. Shared sender and used-field checks, with Wire v11 reveal verification (§4.5.9).
 //
 // Test-only (plus BondingStateV11.ExecuteBlock) until Wire v11 cutover (item 22);
 // Wire v10 VerifyTx, Tx.ID(), mempool, chain.go, and goldens remain unchanged.
@@ -94,5 +95,5 @@ func VerifyTxV11(tx *Tx) error {
 	if _, err := CanonicalTxBytes(tx); err != nil {
 		return err
 	}
-	return VerifyTx(tx)
+	return verifyTx(tx, protocol.VerifyRevealSignatureV11)
 }

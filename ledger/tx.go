@@ -352,6 +352,10 @@ func NewValidatorUnstakeTx(kp *ncrypto.KeyPair, amount, fee, nonce uint64) (*Tx,
 
 // VerifyTx validates the outer ML-DSA-65 transaction signature and inner payload integrity.
 func VerifyTx(tx *Tx) error {
+	return verifyTx(tx, protocol.VerifyRevealSignature)
+}
+
+func verifyTx(tx *Tx, verifyReveal func(*protocol.RevealSubmission) error) error {
 	if tx == nil {
 		return ErrNilTx
 	}
@@ -385,7 +389,7 @@ func VerifyTx(tx *Tx) error {
 		if tx.Reveal == nil || tx.Reveal.MinerAddr != tx.Sender {
 			return fmt.Errorf("%w: reveal sender mismatch or nil", ErrInvalidTxPayload)
 		}
-		if err := protocol.VerifyRevealSignature(tx.Reveal); err != nil {
+		if err := verifyReveal(tx.Reveal); err != nil {
 			return err
 		}
 	case TxChallenge:
