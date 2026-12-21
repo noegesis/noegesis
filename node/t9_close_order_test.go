@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -213,5 +214,120 @@ func TestT9_DevnetNodeCloseCancelsActiveSSEStreamImmediately(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("open SSE stream did not exit when DevnetNode.Close() was called")
+	}
+}
+
+func closeT9Within(t *testing.T, dn *DevnetNode, limit time.Duration) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- dn.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(limit):
+		t.Fatalf("Close exceeded %s at %s", limit, dn.CloseStep())
+	}
+}
+
+func TestT9_CloseInterruptsProposalWait(t *testing.T) {
+	// An isolated proposer can prevote, but cannot reach quorum by itself.
+	cfg := Config{Network: NetworkDevnet, BFTCommitteeSeeds: []string{"t9-a", "t9-b"}}
+	probe, err := NewDevnetNodeWithConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader := mustProposerForRound(t, probe.Chain.Validators(), 1, 0, probe.Chain.TipHash())
+	if err := probe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, seed := range cfg.BFTCommitteeSeeds {
+		kp, err := ValidatorKeyFromSeed(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kp.Address == leader.Address {
+			cfg.ValidatorSeed = seed
+			break
+		}
+	}
+	cfg.DataDir, cfg.P2PAddr, cfg.InitValidatorSignState = t.TempDir(), "127.0.0.1:0", true
+	dn, err := NewDevnetNodeWithConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+	defer dn.Peer.SignalClose() // Release the waiter even if the shutdown assertion fails.
+	// Run one real proposal under the same shutdown barrier as StartBFTLoop,
+	// without waiting for a ticker or requiring another peer to be connected.
+	dn.bftStop = make(chan struct{})
+	dn.bftWG.Add(1)
+	result := make(chan error, 1)
+	go func() {
+		defer dn.bftWG.Done()
+		_, err := dn.Peer.ProposeBFTBlockOverP2PForRound(0, dn.BaseTime+10, 10*time.Second)
+		result <- err
+	}()
+	// The proposer registers its commit waiter before advancing to prevote.
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for dn.Peer.CurrentStepForHeight(1) != 1 {
+		select {
+		case err := <-result:
+			t.Fatalf("proposal exited before shutdown: %v", err)
+		case <-deadline.C:
+			t.Fatal("proposal did not reach prevote")
+		case <-tick.C:
+		}
+	}
+	closeT9Within(t, dn, time.Second)
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "node closed while awaiting BFT quorum") {
+			t.Fatalf("expected shutdown to interrupt proposal, got %v", err)
+		}
+	default:
+		t.Fatal("Close returned before proposal finished")
+	}
+}
+
+func TestT9_CloseCancelsRelayRequest(t *testing.T) {
+	dn, err := NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+	arrived, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Drain the body so the server can observe the client disconnect.
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("read relay body: %v", err)
+			return
+		}
+		close(arrived)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-release:
+		case <-time.After(10 * time.Second):
+			t.Error("relay request never canceled")
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	dn.StartSynapseRelay(srv.URL, "", time.Hour)
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("relay request did not arrive")
+	}
+	closeT9Within(t, dn, 2*time.Second)
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay handler did not observe cancellation")
 	}
 }

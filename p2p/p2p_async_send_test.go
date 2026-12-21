@@ -325,18 +325,36 @@ func runP2PAsyncSend_MutualHistorySync20x(t *testing.T, v11 bool) {
 	if err := nodeC.Connect(nodeA.Addr()); err != nil {
 		t.Fatalf("C.Connect(A): %v", err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	// Fresh sync also verifies and applies each block. Bound stalls separately
+	// from the total so a slow, steadily advancing node can finish.
+	nodeA.chainMu.RLock()
+	wantTip := nodeA.Chain.TipHash()
+	nodeA.chainMu.RUnlock()
+	start := time.Now()
+	lastProgress := start
+	var lastHeight uint64
+	for {
 		nodeC.chainMu.RLock()
-		h := nodeC.Chain.Height()
-		tip := nodeC.Chain.TipHash()
+		h, tip := nodeC.Chain.Height(), nodeC.Chain.TipHash()
 		nodeC.chainMu.RUnlock()
-		if h == numBlocks && tip == chainA.TipHash() {
+		now := time.Now()
+		if elapsed := now.Sub(start); elapsed >= 60*time.Second {
+			t.Fatalf("fresh node C exceeded total limit at height %d/%d, elapsed %s, last progress %s ago", h, numBlocks, elapsed, now.Sub(lastProgress))
+		}
+		if h == numBlocks {
+			if tip != wantTip {
+				t.Fatalf("fresh node C at height %d: tip=%v, want %v", h, tip, wantTip)
+			}
 			return
+		}
+		if h > lastHeight {
+			lastHeight, lastProgress = h, now
+		}
+		if gap := now.Sub(lastProgress); gap >= 10*time.Second {
+			t.Fatalf("fresh node C stalled at height %d/%d, no progress for %s, elapsed %s", h, numBlocks, gap, now.Sub(start))
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("fresh node C failed to catch up to height %d (got %d)", numBlocks, nodeC.Chain.Height())
 }
 
 // halfFrameTimeoutConn wraps an in-memory net.Conn. Once armed via armNextWrite

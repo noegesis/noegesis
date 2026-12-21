@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -130,6 +131,55 @@ func v11LCSampleNormativeLC() *QuorumCertificate {
 			{ValidatorAddr: v11LCFillAddr(0x11), Signature: []byte{0x21, 0x21, 0x21, 0x21}},
 			{ValidatorAddr: v11LCFillAddr(0x22), Signature: []byte{0x22, 0x22, 0x22, 0x22}},
 		},
+	}
+}
+
+func TestV11_11_LastCommitPrecedenceAndBoundaries(t *testing.T) {
+	keys := v11LCGetSortedKeys(t, 4)
+	// Total power 6, quorum 5. The last key is outside V_prev.
+	vs := v11LCBuildValSet(t, keys[:3], []uint64{4, 1, 1})
+	gen, hash := sha256.Sum256([]byte("lc-genesis")), sha256.Sum256([]byte("lc-block"))
+	sign := func(keys []*ncrypto.KeyPair, round uint32) *QuorumCertificate {
+		return v11LCSignLastCommit(t, keys, gen, 7, round, hash)
+	}
+	exact := sign(keys[:2], 2)
+	wrongHeight := v11LCSignLastCommit(t, keys[:2], gen, 8, 2, hash)
+	wrongHeight.Votes = append(wrongHeight.Votes, wrongHeight.Votes[1])
+	outsider := sign(keys[3:], 2)
+	duplicate := exact.Clone()
+	duplicate.Votes = append(duplicate.Votes, outsider.Votes[0], outsider.Votes[0])
+	reversed := exact.Clone()
+	reversed.Votes = append([]CommitVote{outsider.Votes[0]}, reversed.Votes...)
+	for _, tc := range []struct {
+		name        string
+		lc          *QuorumCertificate
+		want, later error
+	}{
+		{"HeightBeforeDuplicate", wrongHeight, ErrInvalidBlock, ErrDuplicateVote},
+		{"DuplicateBeforeMembership", duplicate, ErrDuplicateVote, ErrUnknownValidator},
+		{"OrderBeforeMembership", reversed, ErrInvalidBlock, ErrUnknownValidator},
+		{"MembershipBeforeQuorum", outsider, ErrUnknownValidator, ErrInsufficientQuorum},
+		{"BelowPreviousRound", sign(keys[:2], 1), ErrInvalidBlock, nil},
+		{"OneShortOfQuorum", sign(keys[:1], 2), ErrInsufficientQuorum, nil},
+		{"ExactQuorum", exact, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := tc.lc.Clone()
+			err := ValidateLastCommitV11(8, hash, 2, gen, vs, tc.lc)
+			if !reflect.DeepEqual(tc.lc, before) {
+				t.Fatal("validation modified LastCommit")
+			}
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("exact quorum rejected: %v", err)
+				}
+				return
+			}
+			v11LCAssertErrSentinels(t, tc.name, err, tc.want)
+			if tc.later != nil && errors.Is(err, tc.later) {
+				t.Fatalf("later check %v leaked into error: %v", tc.later, err)
+			}
+		})
 	}
 }
 
