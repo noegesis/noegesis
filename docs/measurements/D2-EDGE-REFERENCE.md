@@ -1,6 +1,6 @@
 # D2 · Edge 模型资源实测
 
-开发机矩阵采样中。M1 12/12，M2 24/24，M3 2/2，M4–M5 1/57。x86-64 Linux 参考机未测。
+开发机矩阵采样中。M1 12/12，M2 24/24，M3 2/2，M4–M5 36/57。x86-64 Linux 参考机未测。
 
 ## 机器
 
@@ -103,18 +103,18 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 
 | 量化 / KV | 考卷 | GOMAXPROCS / worker | 次数 | 秒数中位 / 最大 | RSS 最大 MiB | 4 GiB 余量 MiB | LossPerByte µnat/B | 原始数据 | 参考机 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Q8 / 512 | canary | 1 / 1 | 1 / 3 | 1,820.155 / 1,820.155 | 1,245.05 | 2,850.95 | 1,244,332.379150 | [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json) | 未测 |
-| Q8 / 512 | canary | 2 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q8 / 512 | canary | 2 / 2 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q8 / 2048 | canary | 1 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q8 / 2048 | canary | 2 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q8 / 2048 | canary | 2 / 2 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 512 | canary | 1 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 512 | canary | 2 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 512 | canary | 2 / 2 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 2048 | canary | 1 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 2048 | canary | 2 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 2048 | canary | 2 / 2 | 0 / 3 | — | — | — | — | — | 未测 |
+| Q8 / 512 | canary | 1 / 1 | 3 / 3 | 2,042.733 / 2,064.095 | 1,260.06 | 2,835.94 | 1,244,332.379150 | [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p1-w1-r3.json) | 未测 |
+| Q8 / 512 | canary | 2 / 1 | 3 / 3 | 1,734.009 / 1,781.255 | 1,617.33 | 2,478.67 | 1,244,332.379150 | [1](d2/developer-m5-q8-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w1-r3.json) | 未测 |
+| Q8 / 512 | canary | 2 / 2 | 3 / 3 | 530.750 / 610.438 | 1,890.58 | 2,205.42 | 1,244,332.379150 | [1](d2/developer-m5-q8-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w2-r3.json) | 未测 |
+| Q8 / 2048 | canary | 1 / 1 | 3 / 3 | 799.446 / 914.554 | 2,120.19 | 1,975.81 | 879,754.258423 | [1](d2/developer-m5-q8-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p1-w1-r3.json) | 未测 |
+| Q8 / 2048 | canary | 2 / 1 | 3 / 3 | 776.051 / 821.253 | 2,112.27 | 1,983.73 | 879,754.258423 | [1](d2/developer-m5-q8-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w1-r3.json) | 未测 |
+| Q8 / 2048 | canary | 2 / 2 | 3 / 3 | 745.290 / 746.965 | 2,126.81 | 1,969.19 | 879,754.258423 | [1](d2/developer-m5-q8-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w2-r3.json) | 未测 |
+| Q4 / 512 | canary | 1 / 1 | 3 / 3 | 668.468 / 669.130 | 1,386.38 | 2,709.62 | 1,335,441.241394 | [1](d2/developer-m5-q4-512-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-512-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-512-canary-p1-w1-r3.json) | 未测 |
+| Q4 / 512 | canary | 2 / 1 | 3 / 3 | 668.137 / 669.863 | 1,387.16 | 2,708.84 | 1,335,441.241394 | [1](d2/developer-m5-q4-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-512-canary-p2-w1-r3.json) | 未测 |
+| Q4 / 512 | canary | 2 / 2 | 3 / 3 | 668.837 / 669.587 | 1,386.78 | 2,709.22 | 1,335,441.241394 | [1](d2/developer-m5-q4-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-512-canary-p2-w2-r3.json) | 未测 |
+| Q4 / 2048 | canary | 1 / 1 | 3 / 3 | 930.443 / 931.792 | 1,655.16 | 2,440.84 | 985,112.631409 | [1](d2/developer-m5-q4-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p1-w1-r3.json) | 未测 |
+| Q4 / 2048 | canary | 2 / 1 | 3 / 3 | 932.422 / 934.014 | 1,655.62 | 2,440.38 | 985,112.631409 | [1](d2/developer-m5-q4-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w1-r3.json) | 未测 |
+| Q4 / 2048 | canary | 2 / 2 | 3 / 3 | 931.780 / 931.805 | 1,655.53 | 2,440.47 | 985,112.631409 | [1](d2/developer-m5-q4-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w2-r3.json) | 未测 |
 | Q8 / 2048 | full-128 | 1 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
 | Q8 / 2048 | full-128 | 2 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
 | Q8 / 2048 | full-128 | 2 / 2 | 0 / 3 | — | — | — | — | — | 未测 |
@@ -127,7 +127,18 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 
 | 量化 / KV | 模式 | 单次 canary 最慢秒数 | 16 次顺序复算秒数 | 原始数据 |
 | --- | --- | --- | --- | --- |
-| Q8 / 512 | 1 / 1 | 1,820.155 | 29,122.480 | [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json) |
+| Q4 / 2048 | 1 / 1 | 931.792 | 14,908.677 | [1](d2/developer-m5-q4-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p1-w1-r3.json) |
+| Q4 / 2048 | 2 / 1 | 934.014 | 14,944.224 | [1](d2/developer-m5-q4-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w1-r3.json) |
+| Q4 / 2048 | 2 / 2 | 931.805 | 14,908.878 | [1](d2/developer-m5-q4-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w2-r3.json) |
+| Q4 / 512 | 1 / 1 | 669.130 | 10,706.074 | [1](d2/developer-m5-q4-512-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-512-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-512-canary-p1-w1-r3.json) |
+| Q4 / 512 | 2 / 1 | 669.863 | 10,717.809 | [1](d2/developer-m5-q4-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-512-canary-p2-w1-r3.json) |
+| Q4 / 512 | 2 / 2 | 669.587 | 10,713.390 | [1](d2/developer-m5-q4-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-512-canary-p2-w2-r3.json) |
+| Q8 / 2048 | 1 / 1 | 914.554 | 14,632.861 | [1](d2/developer-m5-q8-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p1-w1-r3.json) |
+| Q8 / 2048 | 2 / 1 | 821.253 | 13,140.044 | [1](d2/developer-m5-q8-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w1-r3.json) |
+| Q8 / 2048 | 2 / 2 | 746.965 | 11,951.435 | [1](d2/developer-m5-q8-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w2-r3.json) |
+| Q8 / 512 | 1 / 1 | 2,064.095 | 33,025.527 | [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p1-w1-r3.json) |
+| Q8 / 512 | 2 / 1 | 1,781.255 | 28,500.077 | [1](d2/developer-m5-q8-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w1-r3.json) |
+| Q8 / 512 | 2 / 2 | 610.438 | 9,767.005 | [1](d2/developer-m5-q8-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w2-r3.json) |
 
 ## M6 · 确定性
 
@@ -135,7 +146,10 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 
 | 量化 / KV | 考卷 | LossInt64 | TraceRoot | 跨 GOMAXPROCS 1/2 | 参考机对照 | 原始数据 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Q8 / 512 | canary | 1244332 | `f91aee2e5c839f896196bf2d53122677c59c15739bab033f7c9bbf90ee5a55c7` | 未完成 | 未测 | [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json) |
+| Q4 / 512 | canary | 1335441 | `0e78b9165846580051aadf1e71b91df13b1513a61e9d82e363e6548f3a97f1c4` | 逐位相同 | 未测 | [1](d2/developer-m5-q4-512-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-512-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-512-canary-p1-w1-r3.json) [1](d2/developer-m5-q4-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-512-canary-p2-w1-r3.json) [1](d2/developer-m5-q4-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-512-canary-p2-w2-r3.json) |
+| Q4 / 2048 | canary | 985112 | `4a36db304a61af73e10ccc6f9fcf9508364c500e8ed530b8b6bcc4427604d6ae` | 逐位相同 | 未测 | [1](d2/developer-m5-q4-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p1-w1-r3.json) [1](d2/developer-m5-q4-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w1-r3.json) [1](d2/developer-m5-q4-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w2-r3.json) |
+| Q8 / 512 | canary | 1244332 | `f91aee2e5c839f896196bf2d53122677c59c15739bab033f7c9bbf90ee5a55c7` | 逐位相同 | 未测 | [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p1-w1-r3.json) [1](d2/developer-m5-q8-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w1-r3.json) [1](d2/developer-m5-q8-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w2-r3.json) |
+| Q8 / 2048 | canary | 879754 | `8aa6cddc1c111e85e5cca74270c08ec638cdea27fbb3026f862af53cac93c756` | 逐位相同 | 未测 | [1](d2/developer-m5-q8-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p1-w1-r3.json) [1](d2/developer-m5-q8-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w1-r3.json) [1](d2/developer-m5-q8-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w2-r3.json) |
 
 开发机的 M1 与 M2 根逐组校验，两台机器之间的模型组成、损失与 trace 尚待实机对照。
 
@@ -195,7 +209,7 @@ D2_ROLE=reference D2_PROVIDER='<提供商>' D2_INSTANCE='<实例型号>' \
   scripts/d2/run.sh /path/to/pinned-model /tmp/d2-ref
 ```
 
-从 `2026-12-21T13:32:34Z` 到 `2026-12-21T14:36:28Z` 经过 3,834 s，已归档 39 个开发机样本（其中 1 个复算），采样进程累计 2,491.61 s。开发机 1 分钟背景负载最小、中位与最大分别为 91.21、135.45 和 170.81。
+从 `2026-12-21T13:32:34Z` 到 `2026-12-21T23:23:17Z` 经过 35,443 s，已归档 74 个开发机样本（其中 36 个复算），采样进程累计 34,091.29 s。开发机 1 分钟背景负载最小、中位与最大分别为 5.28、100.70 和 222.23。
 
 完整复算计划执行 1,893,324 个计分步（含 full-544 逐文档独立计时）。按首个 Q8/KV-512 canary 的 2.72 token/s 作量级估算，约 193.1 小时。长文、量化、并行模式和背景负载会改变时长。样本 [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json)。
 
