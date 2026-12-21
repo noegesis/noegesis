@@ -375,6 +375,21 @@ func TestV11_05b_PersistenceRoundTripDeterminismLoadAndCorruption(t *testing.T) 
 				},
 			},
 			{
+				name: "duplicate_height_and_offender",
+				mutate: func(raw []byte) []byte {
+					var doc ledger.PersistedEvidencePoolV11
+					if err := json.Unmarshal(raw, &doc); err != nil {
+						t.Fatal(err)
+					}
+					doc.Entries = append(doc.Entries, doc.Entries[0])
+					out, err := ledger.EncodePersistedEvidencePoolV11(doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out
+				},
+			},
+			{
 				name:       "reversed_entries_order",
 				wantErrSub: "not strictly ascending",
 				mutate: func(_ []byte) []byte {

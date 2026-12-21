@@ -923,12 +923,26 @@ func TestV11_12_CorruptedWindowRejectionAndInvariants(t *testing.T) {
 	t.Run("NonZeroPaddingBitDetected", func(t *testing.T) {
 		corruptBond := bond.Clone()
 		entry := corruptBond.ValidatorSigningInfo[keys[0].Address]
+		entry.ObservedBlocks = 10     // Full window: SignedCount=2 is within the limit.
 		entry.WindowBitmap[1] |= 0x04 // bit 10 is padding for W=10
 		entry.SignedCount++           // keep popcount matching so ONLY padding check fires
 		corruptBond.ValidatorSigningInfo[keys[0].Address] = entry
 
 		if err := corruptBond.CheckSigningInfoInvariantsV11(); !errors.Is(err, ErrInvalidSigningInfo) {
 			t.Fatalf("CheckSigningInfoInvariantsV11(non-zero padding): got %v, want ErrInvalidSigningInfo", err)
+		}
+	})
+
+	t.Run("SignedCountExceedsObservedBlocks", func(t *testing.T) {
+		corruptBond := bond.Clone()
+		entry := corruptBond.ValidatorSigningInfo[keys[0].Address]
+		// Slot 1 is in the window but not yet observed. Popcount still
+		// matches SignedCount and every padding bit remains zero.
+		entry.WindowBitmap[0] |= 0x02
+		entry.SignedCount++
+		corruptBond.ValidatorSigningInfo[keys[0].Address] = entry
+		if err := corruptBond.CheckSigningInfoInvariantsV11(); !errors.Is(err, ErrInvalidSigningInfo) {
+			t.Fatalf("SignedCount > ObservedBlocks: got %v, want ErrInvalidSigningInfo", err)
 		}
 	})
 

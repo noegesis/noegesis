@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -458,4 +460,81 @@ func TestT9_GracefulShutdown_PortInUseStillClosesNodeAndReleasesLock(t *testing.
 		t.Fatalf("data-dir LOCK was leaked on HTTP port-in-use exit path: %v", err)
 	}
 	_ = lk.Close()
+}
+
+func TestT9_GracefulShutdown_FatalDuringCloseExits1(t *testing.T) {
+	testT9FatalShutdown(t, true)
+}
+
+func TestT9_GracefulShutdown_FatalWithoutSignalClosesNode(t *testing.T) {
+	testT9FatalShutdown(t, false)
+}
+
+func testT9FatalShutdown(t *testing.T, duringClose bool) {
+	t.Helper()
+	dir := t.TempDir()
+	sigCh := make(chan os.Signal, 1)
+	ready := make(chan *node.DevnetNode, 1)
+	done := make(chan int, 1)
+	var calls atomic.Int32
+	var stdout, stderr syncBuffer
+	go func() {
+		done <- runNodeServerWithOptions(
+			[]string{"-network", "devnet", "-addr", "127.0.0.1:0", "-p2p-addr", "127.0.0.1:0", "-data-dir", dir},
+			&stdout, &stderr, &nodeServerRunOptions{
+				sigCh:   sigCh,
+				onReady: func(dn *node.DevnetNode, _ string) { ready <- dn },
+				closeHook: func(dn *node.DevnetNode) error {
+					calls.Add(1)
+					if duringClose {
+						dn.Peer.LatchFatalStop(errors.New("fatal during close"))
+					}
+					return dn.Close()
+				},
+			})
+	}()
+	select {
+	case dn := <-ready:
+		defer dn.Close() // Cleanup only after the lock and restart assertions.
+		if duringClose {
+			sigCh <- syscall.SIGTERM
+		} else {
+			// Keep sigCh empty so only the fatal branch can terminate the server.
+			dn.Peer.LatchFatalStop(errors.New("fatal without signal"))
+		}
+	case code := <-done:
+		t.Fatalf("exit before ready: %d, stderr=%s", code, stderr.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("server never became ready")
+	}
+	select {
+	case code := <-done:
+		if code != 1 || !strings.Contains(stderr.String(), "fatal consensus stop") {
+			t.Fatalf("want fatal consensus stop and exit 1, got exit %d, stderr=%s", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not exit")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("closeHook calls=%d, want 1", got)
+	}
+	if duringClose {
+		return
+	}
+	lock, err := node.AcquireDataDirLock(dir)
+	if err != nil {
+		t.Fatalf("directory still locked: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := node.NewDevnetNodeWithConfig(node.Config{
+		Network: node.NetworkDevnet, DataDir: dir, P2PAddr: "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("restart after fatal stop: %v", err)
+	}
+	if err := restarted.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

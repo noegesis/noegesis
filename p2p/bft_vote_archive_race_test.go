@@ -162,6 +162,43 @@ func hasValidatorVote(votes []BFTVoteMsg, addr ncrypto.Address, wantHash ncrypto
 //  4. Strict round <= commitRound filtering, cross-height isolation, and
 //     release of retained pendingArchive tables after consecutive commits.
 func TestBFTVoteArchiveRace_DeterministicScenarios(t *testing.T) {
+	t.Run("HigherRoundArrivesDuringPendingArchive", func(t *testing.T) {
+		f := newVoteArchiveTestFixture(t, "pending-higher-round")
+		blk, qc := f.buildNextBlockWith3Of4QC(1)
+		blk.QC = qc
+		f.deliverVote(f.signVote(0, 1, 0, ledger.VoteTypePrevote, blk.Hash()))
+
+		// Switch heights after verification, before the vote is inserted.
+		// Validator 3 is absent from the QC, so only the pending archive can
+		// supply its round-1 precommit to LastCommit.
+		f.pn.onVoteVerifiedForTest = func(vm BFTVoteMsg) {
+			if err := f.ch.ApplyBlock(blk); err != nil {
+				t.Fatal(err)
+			}
+			f.pn.GossipCurrentBFTVotes()
+			f.pn.bftMu.Lock()
+			defer f.pn.bftMu.Unlock()
+			b := &f.pn.bft
+			if b.height != 2 || b.pendingArchiveHeight != 1 || b.lastCommitHeight != 0 || b.pendingArchiveMaxRoundSeen >= vm.Round {
+				t.Fatalf("wrong archive gap: active=%d pending=%d last=%d maxRound=%d", b.height, b.pendingArchiveHeight, b.lastCommitHeight, b.pendingArchiveMaxRoundSeen)
+			}
+		}
+		f.deliverVote(f.signVote(3, 1, 1, ledger.VoteTypeCommit, blk.Hash()))
+		f.pn.bftMu.Lock()
+		maxRound := f.pn.bft.pendingArchiveMaxRoundSeen
+		f.pn.bftMu.Unlock()
+		if maxRound != 1 {
+			t.Errorf("pending archive max round=%d, want 1", maxRound)
+		}
+		f.pn.onBFTHeightCommitted(blk)
+		for _, vote := range f.pn.LastCommitPrecommits(1) {
+			if vote.Round == 1 && vote.Vote.ValidatorAddr == f.kps[3].Address && vote.BlockHash == blk.Hash() {
+				return
+			}
+		}
+		t.Fatal("missing round-1 precommit from validator 3 in LastCommit")
+	})
+
 	t.Run("1_PreCommitVotePreservedWhenGossipResetsHeightBeforeArchive_DirectApply", func(t *testing.T) {
 		f := newVoteArchiveTestFixture(t, "race-s1-direct")
 		blk1, qc1 := f.buildNextBlockWith3Of4QC(0)

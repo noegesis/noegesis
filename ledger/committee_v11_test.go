@@ -1053,6 +1053,33 @@ func TestV11_10_WholeBlockNonEmptyCheckAssembleAndAtomicity(t *testing.T) {
 		}
 	})
 
+	t.Run("AssembleUnstakeAfterSlashing", func(t *testing.T) {
+		bond, com := makeTwoVal(t)
+		proposer := k[0].Address
+		ev := v11BondMakePrevalidatedEvidence(gen, k[1], 1, 0)
+		exit, err := NewValidatorUnstakeTx(k[1], 200*protocol.NoetsPerNOE, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evidence := []*EquivocationEvidence{ev}
+		candidates := []*Tx{exit}
+
+		// The same full unstake is valid only before the evidence is applied.
+		if _, err := ExecuteBlockV11(bond.Clone(), com.Clone(), 1, proposer, nil, nil, candidates); err != nil {
+			t.Fatalf("unstake before slash: %v", err)
+		}
+		if _, err := ExecuteBlockV11(bond.Clone(), com.Clone(), 1, proposer, nil, evidence, candidates); !errors.Is(err, ErrInsufficientStakedAmount) {
+			t.Fatalf("unstake after slash: got %v, want ErrInsufficientStakedAmount", err)
+		}
+		evs, txs, deferred := AssembleBlockV11(bond, com, 1, proposer, nil, evidence, candidates)
+		if len(evs) != 1 || evs[0] != ev || len(deferred) != 0 || len(txs) != 0 {
+			t.Fatalf("want only the slash, got evidence=%d deferred=%d txs=%d", len(evs), len(deferred), len(txs))
+		}
+		if _, err := ExecuteBlockV11(bond, com, 1, proposer, nil, evs, txs); err != nil {
+			t.Fatalf("execute assembled block: %v", err)
+		}
+	})
+
 	// 6. Atomic rollback across all 5 failure modes.
 	t.Run("ExecuteBlockV11AtomicRollbackAllFailureModes", func(t *testing.T) {
 		// (a) Non-contiguous height.

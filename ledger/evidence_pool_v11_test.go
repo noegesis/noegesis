@@ -1215,3 +1215,66 @@ func TestV11_05b_ProductionCodeDoesNotReferenceV11EvidencePoolSymbols(t *testing
 		t.Fatalf("production code references Wire v11 item 05b symbols before item 22 cutover:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+// Use short, distinct hex fields to test the persisted encoding independently
+// of signature validation and the loader's canonical re-encoding.
+func TestV11_05b_PersistedEvidencePoolGolden(t *testing.T) {
+	doc := PersistedEvidencePoolV11{
+		SchemaVersion: EvidencePoolV11SchemaVersion,
+		Entries: []PersistedEvidenceEntryV11{
+			{
+				Source: "local", GenesisHash: "ab", Height: 7, Round: 1, RoundB: 2, VoteType: 1,
+				BlockHashA: "aa", BlockHashB: "bb", OffenderPubKeyHex: "10",
+				VoteAValidator: "01", VoteASigHex: "a1", VoteBValidator: "01", VoteBSigHex: "b1",
+			},
+			{
+				Source: "remote", GenesisHash: "ab", Height: 7, Round: 3, RoundB: 4, VoteType: 2,
+				BlockHashA: "cc", BlockHashB: "dd", OffenderPubKeyHex: "20",
+				VoteAValidator: "02", VoteASigHex: "a2", VoteBValidator: "02", VoteBSigHex: "b2",
+			},
+		},
+	}
+	const want = `{
+  "schema_version": 1,
+  "entries": [
+    {
+      "source": "local",
+      "genesis_hash": "ab",
+      "height": 7,
+      "round": 1,
+      "round_b": 2,
+      "vote_type": 1,
+      "block_hash_a": "aa",
+      "block_hash_b": "bb",
+      "offender_pubkey_hex": "10",
+      "vote_a_validator_addr": "01",
+      "vote_a_signature_hex": "a1",
+      "vote_b_validator_addr": "01",
+      "vote_b_signature_hex": "b1"
+    },
+    {
+      "source": "remote",
+      "genesis_hash": "ab",
+      "height": 7,
+      "round": 3,
+      "round_b": 4,
+      "vote_type": 2,
+      "block_hash_a": "cc",
+      "block_hash_b": "dd",
+      "offender_pubkey_hex": "20",
+      "vote_a_validator_addr": "02",
+      "vote_a_signature_hex": "a2",
+      "vote_b_validator_addr": "02",
+      "vote_b_signature_hex": "b2"
+    }
+  ]
+}
+`
+	got, err := EncodePersistedEvidencePoolV11(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("persisted bytes changed: got %q, want %q", got, want)
+	}
+}
