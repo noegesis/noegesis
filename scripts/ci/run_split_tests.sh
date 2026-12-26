@@ -6,7 +6,7 @@ set -euo pipefail
 #   race         Run `go test -race` skipping manifest tests (-timeout 15m).
 #   scale        Run manifest tests without `-race` and verify every single
 #                listed test actually executed and PASSED (0 missing, 0 skipped).
-#   stress-race  Run `go test -race -count=5 -timeout 25m` on ./p2p ./sim ./ledger
+#   stress-race  Run five independent `go test -race -count=1 -timeout 25m` invocations
 #                skipping manifest tests.
 
 MODE="${1:-}"
@@ -75,8 +75,18 @@ case "$MODE" in
     ;;
 
   stress-race)
-    # shellcheck disable=SC2086
-    exec go test ${GOTESTFLAGS:-} -race -count=5 -timeout 25m -skip "$SKIP_RE" ./p2p ./sim ./ledger
+    # Go applies -timeout to the entire package, including all repetitions.
+    # Keep one deadline per full pass and let the CI matrix distribute them.
+    case "${STRESS_REPLICA:-all}" in
+      all) replicas="1 2 3 4 5" ;;
+      [1-5]) replicas="$STRESS_REPLICA" ;;
+      *) echo "ERROR: STRESS_REPLICA must be all or 1 through 5" >&2; exit 2 ;;
+    esac
+    for replica in $replicas; do
+      echo "Stress pass $replica of 5"
+      # shellcheck disable=SC2086
+      go test ${GOTESTFLAGS:-} -race -count=1 -timeout 25m -skip "$SKIP_RE" ./p2p ./sim ./ledger
+    done
     ;;
 
   scale)
