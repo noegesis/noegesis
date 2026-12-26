@@ -644,6 +644,8 @@ func TestV11_15a_ProductionCodeDoesNotReferenceV11HeaderSymbols(t *testing.T) {
 			path == filepath.Join("..", "cmd", "noegesis-verify-proof", "provenance_v11.go") ||
 			path == filepath.Join("..", "p2p", "commit_v11.go") ||
 			path == filepath.Join("..", "p2p", "sync_runtime_v11.go") ||
+			path == filepath.Join("..", "p2p", "wal_v11.go") ||
+			path == filepath.Join("..", "p2p", "validator_v11.go") ||
 			path == target || path == filepath.Join("..", "p2p", "packing_v11.go") || path == filepath.Join("..", "node", "genesis_block_v11.go") || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}

@@ -22,7 +22,7 @@ func proposalStateV11(t *testing.T) (*ledger.ExecutionStateV11, *ncrypto.KeyPair
 		vals = append(vals, ledger.BootstrapGenesisValidatorV11{Address: v.Address, PubKey: v.PubKey, VotingPower: 200 * protocol.NoetsPerNOE})
 	}
 	sched := ledger.DefaultTestnetSchedule()
-	policy := protocol.DefaultEdgePolicy().WithPhaseDurations(sched.ToPhaseDurations())
+	policy := protocol.InterimDevnetDesktopPolicy()
 	bond, err := ledger.NewBondingStateV11("testnet", sched, policy, protocol.TestnetSunsetPolicyParams(), vals, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -1946,7 +1946,7 @@ func (p *PeerNode) Start(listenAddr string) error {
 		return fmt.Errorf("p2p: listen %s: %w", listenAddr, err)
 	}
 	p.ln = ln
-	if p.syncRuntimeV11() == nil {
+	if p.syncRuntimeV11() == nil || p.syncRuntimeV11().voting {
 		p.startBFTVoteGossipLoop()
 	}
 	p.wg.Add(1)
@@ -1988,8 +1988,8 @@ func (p *PeerNode) RejectedBlocks() int {
 // Pre-handshake TCP sockets that have not yet completed MsgHello validation
 // (NetworkID, GenesisHash, MinPeerVersion) are excluded so callers and
 // Broadcast* paths share the exact same connectedness definition. Note that
-// until Wire v11 STS authenticated deduplication lands, simultaneous mutual
-// dials with the same peer may keep both connections open.
+// legacy simultaneous mutual dials can keep both connections open. V11
+// admits only one connection per authenticated identity.
 func (p *PeerNode) PeerCount() int {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
@@ -3168,7 +3168,7 @@ func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) 
 	// cryptographic authenticity is enforced on blocks/txs/votes via ML-DSA-65.
 	_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
 	p.chainMu.RLock()
-	bftEnabled := p.Chain != nil && p.Chain.HasValidators()
+	bftEnabled := p.Chain != nil && p.Chain.HasValidators() || p.syncRuntimeV11() != nil && p.syncRuntimeV11().voting
 	p.chainMu.RUnlock()
 	if bftEnabled {
 		if nrs := p.currentNewRoundStep(); nrs.Height > 0 {
@@ -3289,6 +3289,10 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// a legacy transaction, vote or exam message to a legacy handler.
 			switch msgType {
 			case MsgGetPeers, MsgPeers, MsgGetBlocks, MsgBlocksEnd, MsgBlock, MsgEvidence:
+			case MsgProposal, MsgPrevote, MsgPrecommit, MsgNewRoundStep, MsgVoteSetMaj23, MsgVoteSetBits:
+				if !p.syncRuntimeV11().voting {
+					continue
+				}
 			default:
 				continue
 			}
@@ -3409,7 +3413,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				// tipH+1 without having received the candidate block body yet,
 				// re-send any cached ProposalMsg(s) we hold for height tipH+1 so
 				// it can verify and finalize via commitWithQC.
-				if req.FromHeight == tipH+1 && p.syncRuntimeV11() == nil {
+				if req.FromHeight == tipH+1 && p.syncRuntimeV11() != nil {
+					p.sendProposalsV11(pc, req.FromHeight)
+				} else if req.FromHeight == tipH+1 {
 					for _, pm := range p.cachedProposalsForHeight(req.FromHeight) {
 						_ = pc.send(MsgProposal, *pm)
 					}

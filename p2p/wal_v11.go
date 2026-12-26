@@ -48,6 +48,15 @@ func (b *walProposal) encode() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func decodePendingBlockV11(raw []byte) (*wireBlockV11, error) {
+	r := bytes.NewReader(raw)
+	var b wireBlockV11
+	if err := gob.NewDecoder(r).Decode(&b); err != nil || r.Len() != 0 || b.QC != nil {
+		return nil, ErrSignStateCorrupt
+	}
+	return &b, nil
+}
+
 func decodeWALProposal(v11 bool, field, blockHex string, height uint64, hash ncrypto.Hash) (*walProposal, error) {
 	if !v11 {
 		blk, err := decodeAndVerifyWALBlock(field, blockHex, height, hash)
@@ -61,9 +70,8 @@ func decodeWALProposal(v11 bool, field, blockHex string, height uint64, hash ncr
 	if err != nil {
 		return nil, invalid
 	}
-	r := bytes.NewReader(raw)
-	var b wireBlockV11
-	if err := gob.NewDecoder(r).Decode(&b); err != nil || r.Len() != 0 || b.QC != nil {
+	b, err := decodePendingBlockV11(raw)
+	if err != nil {
 		return nil, invalid
 	}
 	h, err := ledger.DecodeBlockHeaderV11(b.Header)
@@ -76,10 +84,10 @@ func decodeWALProposal(v11 bool, field, blockHex string, height uint64, hash ncr
 	if b.ExamPayload != nil {
 		view.examSlot = &ledger.ExamSlotV11{Epoch: h.Epoch, FutureBlockHash: h.PrevHash}
 	}
-	if _, err := view.verifyBody(h, &b); err != nil {
+	if _, err := view.verifyBody(h, b); err != nil {
 		return nil, invalid
 	}
-	return &walProposal{v11: &b, header: h}, nil
+	return &walProposal{v11: b, header: h}, nil
 }
 
 // OpenSignStateStoreV11 checks the pending height against certified history

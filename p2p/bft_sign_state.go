@@ -998,6 +998,15 @@ func (s *SignStateStore) signAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 		return nil, nil, ferr
 	}
 	s.state = next
+	if blk.v11 != nil {
+		// The network and the vote log must own the same immutable bytes
+		// persisted in the WAL, even if the producer reuses its input buffers.
+		owned, err := decodePendingBlockV11(blkWire)
+		if err != nil {
+			return nil, nil, s.latchCorruptLocked(err)
+		}
+		blk = &walProposal{v11: owned, header: blk.header}
+	}
 	return blk, sig, nil
 }
 

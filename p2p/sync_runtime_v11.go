@@ -20,6 +20,7 @@ type CertifiedHistoryV11 interface {
 }
 
 type syncRuntimeV11 struct {
+	voting bool
 	// The peer's chainMu serializes state publication and evidence changes.
 	state    *ledger.ExecutionStateV11
 	history  CertifiedHistoryV11
@@ -54,6 +55,12 @@ func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.Execution
 	rt := &syncRuntimeV11{state: state, history: history, evidence: evidence}
 	p.transport.blocks = &blockReceiverV11{
 		node: p, runtime: rt,
+		applied: func(b *wireBlockV11) {
+			rt.regossip(p, b.QC.Height)
+			if rt.voting {
+				p.onCertifiedV11(b)
+			}
+		},
 		view: func() blockViewV11 { return executionViewV11(rt.state) },
 		persist: func(b *wireBlockV11) error {
 			h, err := ledger.DecodeBlockHeaderV11(b.Header)
@@ -155,26 +162,15 @@ func ReplayCertifiedRecordV11(state *ledger.ExecutionStateV11, frame []byte) (*C
 	if state == nil {
 		return nil, ledger.ErrInvalidBlock
 	}
-	r := bytes.NewReader(frame)
-	typ, payload, err := readFrame(r)
-	if err != nil || typ != MsgBlock || r.Len() != 0 {
-		return nil, ledger.ErrInvalidBlock
-	}
-	var b wireBlockV11
-	// bytes.Reader implements io.ByteReader, so gob does not buffer
-	// past the end of the decoded record into a second message.
-	record := bytes.NewReader(payload)
-	if err := gob.NewDecoder(record).Decode(&b); err != nil {
+	b, err := decodeCertifiedFrameV11(frame)
+	if err != nil {
 		return nil, err
-	}
-	if record.Len() != 0 {
-		return nil, ledger.ErrInvalidBlock
 	}
 	h, err := ledger.DecodeBlockHeaderV11(b.Header)
 	if err != nil {
 		return nil, err
 	}
-	body, err := executionViewV11(state).verifyBody(h, &b)
+	body, err := executionViewV11(state).verifyBody(h, b)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +179,25 @@ func ReplayCertifiedRecordV11(state *ledger.ExecutionStateV11, frame []byte) (*C
 		return nil, err
 	}
 	return &CertifiedRecordV11{State: next, Body: body, QC: b.QC}, nil
+}
+
+func decodeCertifiedFrameV11(frame []byte) (*wireBlockV11, error) {
+	r := bytes.NewReader(frame)
+	typ, payload, err := readFrame(r)
+	if err != nil || typ != MsgBlock || r.Len() != 0 {
+		return nil, ledger.ErrInvalidBlock
+	}
+	// bytes.Reader implements io.ByteReader, so gob does not buffer
+	// past the end of the decoded record into a second message.
+	record := bytes.NewReader(payload)
+	var b wireBlockV11
+	if err := gob.NewDecoder(record).Decode(&b); err != nil {
+		return nil, err
+	}
+	if record.Len() != 0 {
+		return nil, ledger.ErrInvalidBlock
+	}
+	return &b, nil
 }
 
 func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {

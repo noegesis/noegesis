@@ -293,9 +293,6 @@ func (r *blockReceiverV11) commit(v blockViewV11, h ledger.BlockHeaderV11, body 
 		return true
 	}
 	p.chainMu.Unlock()
-	if r.runtime != nil {
-		r.runtime.regossip(p, h.Height)
-	}
 	if r.applied != nil {
 		r.applied(b)
 	}
