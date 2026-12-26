@@ -34,7 +34,12 @@ func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.Execution
 		return nil, errors.New("p2p: incomplete v11 sync state")
 	}
 	policy, ok := protocol.PolicyForNetwork(networkID)
-	if !ok || policy.PolicyHash() != state.State.Bonding.Policy.PolicyHash() ||
+	sunset := protocol.TestnetSunsetPolicyParams()
+	if networkID == "noegesis-mainnet-1" {
+		sunset = protocol.MainnetSunsetPolicyParams()
+	}
+	bond := state.State.Bonding
+	if !ok || protocol.PolicyHashV3(policy, sunset) != protocol.PolicyHashV3(bond.Policy, bond.SunsetParams) ||
 		networkID != "noegesis-"+state.State.Bonding.Network+"-1" {
 		return nil, errors.New("p2p: mismatched v11 network")
 	}
@@ -85,7 +90,8 @@ func (p *PeerNode) heightLocked() uint64 {
 
 func (p *PeerNode) helloChainLocked() (ncrypto.Hash, ncrypto.Hash, uint64) {
 	if rt := p.syncRuntimeV11(); rt != nil {
-		return rt.state.State.Bonding.Policy.PolicyHash(), rt.state.GenesisHash(), rt.state.Height()
+		bond := rt.state.State.Bonding
+		return protocol.PolicyHashV3(bond.Policy, bond.SunsetParams), rt.state.GenesisHash(), rt.state.Height()
 	}
 	return p.Chain.Policy().PolicyHash(), p.Chain.GenesisHash(), p.Chain.Height()
 }
@@ -127,9 +133,25 @@ func EncodeCertifiedV11(h ledger.BlockHeaderV11, body ledger.BlockBodyV11, pub, 
 	return encodeWireFrame(MsgBlock, b)
 }
 
-// ReplayCertifiedV11 accepts exactly one framed block. Local disk data has
-// the same trust boundary as a remote peer, including QC and state checks.
+// CertifiedRecordV11 exposes the authenticated body and certificate to
+// offline consumers without decoding or trusting a second copy of the frame.
+type CertifiedRecordV11 struct {
+	State *ledger.ExecutionStateV11
+	Body  ledger.BlockBodyV11
+	QC    *ledger.QuorumCertificate
+}
+
 func ReplayCertifiedV11(state *ledger.ExecutionStateV11, frame []byte) (*ledger.ExecutionStateV11, error) {
+	record, err := ReplayCertifiedRecordV11(state, frame)
+	if err != nil {
+		return nil, err
+	}
+	return record.State, nil
+}
+
+// ReplayCertifiedRecordV11 accepts exactly one framed block. Local disk data
+// has the same trust boundary as a remote peer, including QC and state checks.
+func ReplayCertifiedRecordV11(state *ledger.ExecutionStateV11, frame []byte) (*CertifiedRecordV11, error) {
 	if state == nil {
 		return nil, ledger.ErrInvalidBlock
 	}
@@ -156,7 +178,11 @@ func ReplayCertifiedV11(state *ledger.ExecutionStateV11, frame []byte) (*ledger.
 	if err != nil {
 		return nil, err
 	}
-	return state.ApplyCertifiedBlockV11(h, body, b.ProposerPubKey, b.ProposerSig, b.QC)
+	next, err := state.ApplyCertifiedBlockV11(h, body, b.ProposerPubKey, b.ProposerSig, b.QC)
+	if err != nil {
+		return nil, err
+	}
+	return &CertifiedRecordV11{State: next, Body: body, QC: b.QC}, nil
 }
 
 func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {

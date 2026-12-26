@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/internal/testfixtures"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
@@ -407,4 +409,167 @@ func TestV11_21_OfflineFiles(t *testing.T) {
 	f.now += 6
 	run("", append(anchor, checkpoint...)...)
 	run("unverified_long_range", anchor...)
+}
+
+// This fixture signs real blocks and replays them through the node. Unlike
+// the compact proof vectors, neither the winning index nor the post-state
+// root is supplied by the test.
+func TestV11_22_OfflineProofFromCertifiedHistory(t *testing.T) {
+	const network = "noegesis-testnet-1"
+	const anchor = "btc:950000:0000000000000000000000000000000000000000000000000000000000000000 | proof replay"
+	const ts = int64(1770000100)
+	const power = 200 * protocol.NoetsPerNOE
+	policy := protocol.InterimDevnetDesktopPolicy()
+	policyHash := protocol.PolicyHashV3(policy, protocol.TestnetSunsetPolicyParams())
+	keys := make(map[ncrypto.Address]*ncrypto.KeyPair)
+	var entries []node.GenesisValidatorTx
+	for i := byte(1); i <= 4; i++ {
+		key := fixtureKey21(t, i)
+		keys[key.Address] = key
+		sig, err := node.SignGentxV11(key, network, anchor, ts, policyHash, power)
+		entries = append(entries, node.GenesisValidatorTx{
+			Address: key.Address.String(), PubKeyHex: hex.EncodeToString(key.PublicKeyBytes()),
+			VotingPower: power, GentxSigHex: hex.EncodeToString(must21(t, sig, err)),
+		})
+	}
+	raw, err := node.BuildNetworkGenesisV11("testnet", anchor, ts, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	syncNode, err := node.OpenSyncNodeV11(dir, network, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syncNode.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, state, err := node.LoadNetworkGenesisV11(raw, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minerKey := fixtureKey21(t, 5)
+	keys[minerKey.Address] = minerKey
+	brain := miner.TrainByteUnigram("replay-winner", bytes.Repeat([]byte{0}, 4096), 0.5)
+	nonce := [ncrypto.NonceSize]byte{7}
+	tier := policy.Tier.TierID
+	commitment := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr: minerKey.Address, Tier: tier, Epoch: 1, Nonce: nonce,
+		ArchHash: brain.ArchHash(), WeightRoot: brain.WeightRoot(),
+	})
+	signed, err := ncrypto.SignCommitment(minerKey, tier, 1, 0, commitment)
+	ticket := protocol.MineGenesisTicket(minerKey.Address, 1, tier, commitment, policy.BootstrapDifficultyBits)
+	commit, err := ledger.NewBootstrapCommitTx(minerKey, must21(t, signed, err), &ticket, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exam := &ledger.BlockExamPayload{Name: "replay", CanaryTokens: make([]uint32, 32), FullTokens: make([]uint32, 1536)}
+	canary, err := evalvm.EvaluateV11(brain, exam.CanaryExam(), policy.Tier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := evalvm.EvaluateV11(brain, exam.FullExam(), policy.Tier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reveal, err := protocol.SignRevealV11(minerKey, tier, 1, brain, nonce, canary.LossInt64, full.LossInt64, full.TraceRoot, full.StepCheckpoints)
+	revealTx, err := ledger.NewRevealTx(minerKey, must21(t, reveal, err), 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, examHeight, _, final := state.Schedule().Bounds(1)
+	var qc *ledger.QuorumCertificate
+	for height := uint64(1); height <= final+3; height++ {
+		body := ledger.BlockBodyV11{LastCommit: qc}
+		switch height {
+		case 1:
+			body.Txs = []*ledger.Tx{commit}
+		case examHeight + 1:
+			body.ExamPayload = exam
+			body.Txs = []*ledger.Tx{revealTx}
+		case final + 1:
+			stake, err := ledger.NewValidatorStakeTx(minerKey, ledger.MinValidatorStakeNoets, 0, 2)
+			body.Txs = []*ledger.Tx{must21(t, stake, err)}
+		}
+		set := state.State.Committee.Validators
+		proposer, err := set.ProposerForRound(height, 0, state.TipHeader().Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := state.BuildProposalHeaderV11(proposer.Address, 0, ts+int64(height), body)
+		if err != nil {
+			t.Fatalf("prepare %d: %v", height, err)
+		}
+		key := keys[proposer.Address]
+		sig, err := key.SignDeterministic(ledger.ContextBlock, h.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var votes []ledger.CommitVote
+		for _, v := range set.Validators {
+			vote, err := ledger.SignPrecommit(keys[v.Address], state.GenesisHash(), height, 0, h.Hash())
+			votes = append(votes, must21(t, vote, err))
+		}
+		qc, err = ledger.NewLastCommitV11(height, 0, h.Hash(), votes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := p2p.EncodeCertifiedV11(h, body, key.PublicKeyBytes(), sig, qc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err = p2p.ReplayCertifiedV11(state, frame)
+		if err != nil {
+			t.Fatalf("replay %d: %v", height, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "blocks-v11", fmt.Sprintf("%020d.block", height)), frame, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := node.LoadProvenanceSnapshotV11(dir, network, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Generations) != 2 || snapshot.Generations[1].Winner != minerKey.Address.String() ||
+		snapshot.Generations[1].FinalizedHeight != final || snapshot.Generations[1].LossMicroNats != full.LossInt64 ||
+		len(snapshot.Blocks[final].Committee.Validators) != 4 || len(snapshot.Blocks[final+3].Committee.Validators) != 5 {
+		t.Fatal("replay did not recover the winner and subsequent committee change")
+	}
+	model, err := snapshot.EncodeGenerationV11(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := miner.EncodeBrainV11(brain)
+	if err != nil || !bytes.Equal(model, expected) {
+		t.Fatal("exported model differs from the winning reveal")
+	}
+	proof := httptest.NewRecorder()
+	snapshot.ServeHTTP(proof, httptest.NewRequest(http.MethodGet, "/api/brain/provenance?gen=1", nil))
+	if proof.Code != http.StatusOK {
+		t.Fatal(proof.Body.String())
+	}
+	write := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("model.noe", model)
+	args := []string{"-proof", write("proof.json", proof.Body.Bytes()), "-genesis-file", write("genesis.json", raw)}
+	tip := state.TipHeader()
+	check := func(args []string, want int, status string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		code := runV11WithClock(args, &out, &stderr, func() int64 { return tip.TimestampUnix })
+		if code != want || strings.TrimSpace(out.String()) != status {
+			t.Fatalf("offline verification: %d %q %s", code, out.String(), stderr.String())
+		}
+	}
+	check(args, 0, "unverified_long_range")
+	trusted := append(args, "-trusted-checkpoint-height", strconv.FormatUint(tip.Height, 10), "-trusted-checkpoint-hash", tip.Hash().Hex())
+	check(trusted, 0, "verified")
+	write("model.noe", append(model, 0))
+	check(trusted, 1, "")
 }

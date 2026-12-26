@@ -17,6 +17,7 @@ type ExecutionStateV11 struct {
 	genesis      ncrypto.Hash
 	history      *ncrypto.HistoryMMR
 	phaseStarted int64
+	winner       *protocol.EpochSummary
 }
 
 // NewExecutionStateV11 anchors replay in the verified genesis header.
@@ -37,6 +38,12 @@ func NewExecutionStateV11(header BlockHeaderV11, state StateRootInputV11, epoch 
 func (s *ExecutionStateV11) TipHeader() BlockHeaderV11    { return s.tip }
 func (s *ExecutionStateV11) GenesisHash() ncrypto.Hash    { return s.genesis }
 func (s *ExecutionStateV11) History() *ncrypto.HistoryMMR { return s.history.Clone() }
+
+// FinalizedWinner returns only the ratchet result of this block. It is a
+// replay-derived receipt, not an input to the next block's execution.
+func (s *ExecutionStateV11) FinalizedWinner() *protocol.EpochSummary {
+	return s.winner.Clone()
+}
 
 // NextExamSlot derives the only admissible slot from the verified predecessor.
 func (s *ExecutionStateV11) NextExamSlot() *ExamSlotV11 {
@@ -103,6 +110,51 @@ func (s *ExecutionStateV11) ApplyCertifiedBlockV11(h BlockHeaderV11, body BlockB
 	return next, nil
 }
 
+// BuildProposalHeaderV11 derives all commitments from the predecessor and
+// body. A failed dry run returns no header for the signer to authorize.
+func (s *ExecutionStateV11) BuildProposalHeaderV11(proposer ncrypto.Address, round uint32, timestamp int64, body BlockBodyV11) (BlockHeaderV11, error) {
+	var empty BlockHeaderV11
+	if s == nil || s.history == nil || s.Epoch == nil || s.State.Committee == nil ||
+		s.State.Committee.Validators == nil || s.State.Committee.NextValidators == nil {
+		return empty, ErrEmptyValidatorSet
+	}
+	if len(body.Txs) > MaxBlockTxs || len(body.Evidence) > MaxBlockEvidenceCount {
+		return empty, ErrBlockTooLarge
+	}
+	for _, ev := range body.Evidence {
+		if ev == nil {
+			return empty, ErrInvalidEvidence
+		}
+	}
+	root, err := ComputeTxRootV11(body.Txs)
+	if err != nil {
+		return empty, err
+	}
+	com := s.State.Committee
+	h := BlockHeaderV11{
+		Height: s.tip.Height + 1, Epoch: s.Epoch.Epoch(), PrevHash: s.tip.Hash(),
+		Proposer: proposer, Round: round, TimestampUnix: timestamp,
+		HistoryRoot: s.history.Root(), ValidatorsHash: com.Validators.Hash(),
+		NextValidatorsHash: com.NextValidators.Hash(), TxRoot: root, TxCount: uint32(len(body.Txs)),
+		EvidenceHash: ComputeEvidenceRootV11(body.Evidence), LastCommitHash: ComputeLastCommitHashV11(body.LastCommit),
+		ExamRoot: s.Epoch.ExamRoot(),
+	}
+	if body.ExamPayload != nil {
+		h.ExamRoot, err = body.ExamPayload.CanonicalExamRootV11(h.Epoch, h.PrevHash)
+		if err != nil {
+			return empty, err
+		}
+	}
+	next, err := s.PrepareBlockV11(h, body)
+	if err != nil {
+		return empty, err
+	}
+	h.StateRoot = ComputeStateRootV11(next.State)
+	h.BaselineArchHash = next.State.BaselineArchHash
+	h.BaselineWeightRoot = next.State.BaselineWeightRoot
+	return h, nil
+}
+
 // PrepareBlockV11 validates the predecessor and runs an unpublished
 // transition. The proposer can compute the post-state before signing.
 func (s *ExecutionStateV11) PrepareBlockV11(h BlockHeaderV11, body BlockBodyV11) (*ExecutionStateV11, error) {
@@ -160,6 +212,7 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 		return nil, err
 	}
 	dry := *s
+	dry.winner = nil
 	var minimum int64
 	switch h.Height {
 	case start:
@@ -269,6 +322,9 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 		summary, err := dry.Epoch.FinalizeRatchetAndMint()
 		if err != nil {
 			return nil, err
+		}
+		if summary.Ratcheted {
+			dry.winner = summary
 		}
 		for _, addr := range summary.SlashedFreeSlotMiners {
 			until := h.Epoch + bond.Policy.FreeSlotFraudCooldownEpochs

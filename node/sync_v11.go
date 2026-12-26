@@ -75,7 +75,8 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 }
 
 type certifiedHistoryV11 struct {
-	dir string
+	dir      string
+	snapshot *ProvenanceSnapshotV11
 	// Only the commit path writes tip. Serving peers read immutable files.
 	tip uint64
 }
@@ -90,8 +91,10 @@ func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.
 		}
 		return nil, errors.New("node: existing v10 history in v11 data directory")
 	}
-	if err := os.Mkdir(s.dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
+	if s.snapshot == nil {
+		if err := os.Mkdir(s.dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
 	}
 	info, err := os.Lstat(s.dir)
 	if err != nil {
@@ -106,6 +109,9 @@ func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.
 	}
 	genesis := state.GenesisHash()
 	if len(entries) == 0 {
+		if s.snapshot != nil {
+			return nil, ErrCorruptBlocksLog
+		}
 		if err := syncPersistDir(parent); err != nil {
 			return nil, err
 		}
@@ -155,10 +161,16 @@ func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.
 		if err != nil {
 			return nil, err
 		}
-		state, err = p2p.ReplayCertifiedV11(state, frame)
+		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
 		if err != nil {
 			return nil, fmt.Errorf("%w: v11 height %d: %w", ErrCorruptBlocksLog, height, err)
 		}
+		if s.snapshot != nil {
+			if err := s.snapshot.appendCertified(state, record); err != nil {
+				return nil, fmt.Errorf("%w: v11 height %d: %w", ErrCorruptBlocksLog, height, err)
+			}
+		}
+		state = record.State
 	}
 	s.tip = state.Height()
 	return state, nil

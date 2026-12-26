@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
 )
 
 // ProvenanceSnapshotV11 is an immutable view for isolated v11 construction.
@@ -19,6 +22,90 @@ type ProvenanceSnapshotV11 struct {
 	Network, NetworkID, PolicyHash string
 	Blocks                         []ProvenanceBlockV11
 	Generations                    []ProvenanceGenerationV11
+}
+
+// LoadProvenanceSnapshotV11 builds an offline export from a stopped node's
+// verified history. Ordinary sync does not retain historical block bodies.
+func LoadProvenanceSnapshotV11(dataDir, networkID string, genesis []byte) (*ProvenanceSnapshotV11, error) {
+	block, state, err := LoadNetworkGenesisV11(genesis, networkID)
+	if err != nil {
+		return nil, err
+	}
+	if state.State.Committee.Validators == nil {
+		return nil, ledger.ErrEmptyValidatorSet
+	}
+	lock, err := AcquireDataDirLock(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	bond := state.State.Bonding
+	baseline := state.Epoch.Baseline()
+	s := &ProvenanceSnapshotV11{
+		Network: state.State.Bonding.Network, NetworkID: networkID,
+		PolicyHash: protocol.PolicyHashV3(bond.Policy, bond.SunsetParams).Hex(),
+		Blocks:     []ProvenanceBlockV11{{Header: block.Header}},
+		Generations: []ProvenanceGenerationV11{{BrainGeneration: BrainGeneration{
+			Brain: baseline, Name: baseline.Name,
+			ArchHash: block.Header.BaselineArchHash.Hex(), WeightRoot: block.Header.BaselineWeightRoot.Hex(),
+		}}},
+	}
+	store := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11"), snapshot: s}
+	if _, err := store.restore(state); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *ProvenanceSnapshotV11) appendCertified(before *ledger.ExecutionStateV11, record *p2p.CertifiedRecordV11) error {
+	h := record.State.TipHeader()
+	s.Blocks = append(s.Blocks, ProvenanceBlockV11{
+		Header: h, Txs: record.Body.Txs, Committee: before.State.Committee.Validators, QC: record.QC,
+	})
+	winner := record.State.FinalizedWinner()
+	if winner == nil {
+		return nil
+	}
+	if winner.WinnerAddr == nil || winner.Epoch != h.Epoch {
+		return fmt.Errorf("inconsistent finalized winner")
+	}
+	brain := record.State.Epoch.Baseline()
+	g := ProvenanceGenerationV11{
+		BrainGeneration: BrainGeneration{
+			Generation: len(s.Generations), Epoch: winner.Epoch, Winner: winner.WinnerAddr.String(),
+			Brain: brain, Name: brain.Name, ArchHash: h.BaselineArchHash.Hex(), WeightRoot: h.BaselineWeightRoot.Hex(),
+			IncumbentLossMicroNats: winner.BaselineFullLoss, LossMicroNats: winner.WinnerFullLoss,
+			DeltaLMicroNats: winner.DeltaLMicroNats,
+		},
+		FinalizedHeight: h.Height,
+	}
+	start, _, _, _, _ := before.Schedule().Bounds(h.Epoch)
+	for height := start; height <= h.Height; height++ {
+		for i, tx := range s.Blocks[height].Txs {
+			if tx.Sender != *winner.WinnerAddr {
+				continue
+			}
+			switch tx.Type {
+			case ledger.TxCommit, ledger.TxBootstrapCommit:
+				g.CommitHeight, g.CommitIndex = height, i
+			case ledger.TxReveal:
+				g.RevealHeight, g.RevealIndex = height, i
+			}
+		}
+	}
+	if g.CommitHeight == 0 || g.CommitHeight >= g.RevealHeight {
+		return fmt.Errorf("missing winning submission")
+	}
+	s.Generations = append(s.Generations, g)
+	return nil
+}
+
+// EncodeGenerationV11 exports the same model authenticated by the proof.
+func (s *ProvenanceSnapshotV11) EncodeGenerationV11(index int) ([]byte, error) {
+	if index < 0 || index >= len(s.Generations) || s.Generations[index].Generation != index {
+		return nil, fmt.Errorf("unknown generation")
+	}
+	return miner.EncodeBrainV11(s.Generations[index].Brain)
 }
 
 type ProvenanceBlockV11 struct {

@@ -40,29 +40,14 @@ func certifiedHistoryFixtureV11(t *testing.T, dir string, state *ledger.Executio
 	var qc *ledger.QuorumCertificate
 	for height := uint64(1); height <= count; height++ {
 		prev := state.TipHeader()
-		com := state.State.Committee
 		body := ledger.BlockBodyV11{LastCommit: qc}
-		h := ledger.BlockHeaderV11{
-			Height: height, Epoch: state.Epoch.Epoch(), TimestampUnix: prev.TimestampUnix + 1,
-			PrevHash: prev.Hash(), HistoryRoot: state.History().Root(), Proposer: key.Address,
-			TxRoot: ncrypto.ComputeMerkleRoot(nil), EvidenceHash: ledger.ComputeEvidenceRootV11(nil),
-			LastCommitHash: ledger.ComputeLastCommitHashV11(qc),
-			ValidatorsHash: com.Validators.Hash(), NextValidatorsHash: com.NextValidators.Hash(),
-			BaselineArchHash: prev.BaselineArchHash, BaselineWeightRoot: prev.BaselineWeightRoot,
-			ExamRoot: state.Epoch.ExamRoot(),
-		}
 		if state.NextExamSlot() != nil {
 			body.ExamPayload = &ledger.BlockExamPayload{Name: "sync", CanaryTokens: []uint32{1, 2}, FullTokens: []uint32{1, 2, 3, 4}}
-			h.ExamRoot, err = body.ExamPayload.CanonicalExamRootV11(h.Epoch, h.PrevHash)
-			if err != nil {
-				t.Fatal(err)
-			}
 		}
-		next, err := state.PrepareBlockV11(h, body)
+		h, err := state.BuildProposalHeaderV11(key.Address, 0, prev.TimestampUnix+1, body)
 		if err != nil {
 			t.Fatalf("prepare height %d: %v", height, err)
 		}
-		h.StateRoot = ledger.ComputeStateRootV11(next.State)
 		sig, err := key.SignDeterministic(ledger.ContextBlock, h.Encode())
 		if err != nil {
 			t.Fatal(err)

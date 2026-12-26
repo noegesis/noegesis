@@ -146,6 +146,20 @@ func TestV11_22_CertifiedEpochReplay(t *testing.T) {
 			t.Fatalf("prepare %d: %v", height, err)
 		}
 		h.StateRoot = ComputeStateRootV11(dry.State)
+		built, err := live.BuildProposalHeaderV11(key.Address, 0, int64(height), body)
+		if err != nil || built != h {
+			t.Fatalf("builder disagrees with independently assembled header at %d: %v", height, err)
+		}
+		if height == 1 {
+			for _, bad := range []BlockBodyV11{
+				{Txs: []*Tx{nil}}, {Evidence: []*EquivocationEvidence{nil}},
+				{ExamPayload: &BlockExamPayload{Name: "early", CanaryTokens: []uint32{1, 2}, FullTokens: []uint32{1, 2}}},
+			} {
+				if got, err := live.BuildProposalHeaderV11(key.Address, 0, int64(height), bad); err == nil || got != (BlockHeaderV11{}) {
+					t.Fatal("invalid body produced a signable header")
+				}
+			}
+		}
 		certify := func(header BlockHeaderV11) ([]byte, *QuorumCertificate) {
 			sig, err := key.SignDeterministic(ContextBlock, header.Encode())
 			if err != nil {
