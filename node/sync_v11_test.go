@@ -292,6 +292,11 @@ func TestV11_22_ValidatorProductionAndRestart(t *testing.T) {
 			}
 		}
 	}
+	want, err := miner.EncodeBrainV11(brain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLiveExportV11(t, n, want, state.TipHeader())
 	if err := n.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -315,8 +320,7 @@ func TestV11_22_ValidatorProductionAndRestart(t *testing.T) {
 			t.Fatalf("exported non-winning generation %d", index)
 		}
 	}
-	want, err := miner.EncodeBrainV11(brain)
-	if err != nil || !bytes.Equal(model, want) {
+	if !bytes.Equal(model, want) {
 		t.Fatal("exported model does not match the reveal")
 	}
 }
