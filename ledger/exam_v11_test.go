@@ -343,6 +343,7 @@ func TestV11_06_ProductionCodeDoesNotReferenceV11ExamRootSymbols(t *testing.T) {
 	protoRel := filepath.Join("protocol", "exam_root_v11.go")
 	ledgerRel := filepath.Join("ledger", "exam_v11.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("ledger", "execution_v11.go"): true, // Item 22: isolated block execution.
 		protoRel:  true,
 		ledgerRel: true,
 	}

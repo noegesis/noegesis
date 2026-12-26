@@ -293,11 +293,12 @@ func TestV11_22_LoadNetworkGenesis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, epoch, err := LoadNetworkGenesisV11(raw, networkID)
+	block, execution, err := LoadNetworkGenesisV11(raw, networkID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := block.State
+	state := execution.State
+	epoch := execution.Epoch
 	if epoch.Epoch() != 1 || epoch.Stage() != protocol.StageCommit ||
 		epoch.Baseline().ArchHash() != state.BaselineArchHash || epoch.Baseline().WeightRoot() != state.BaselineWeightRoot ||
 		ledger.ComputeStateRootV11(state) != block.Header.StateRoot {

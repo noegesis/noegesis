@@ -29,7 +29,7 @@ func AssembleGenesisBlockV11(raw []byte, local protocol.NichePolicy, sunset prot
 // LoadNetworkGenesisV11 binds the first epoch to the same ledger as the
 // verified bonding state. A self-consistent document cannot substitute a
 // different incumbent for the executable baseline shipped with the node.
-func LoadNetworkGenesisV11(raw []byte, networkID string) (*GenesisBlockV11, *protocol.EpochEngine, error) {
+func LoadNetworkGenesisV11(raw []byte, networkID string) (*GenesisBlockV11, *ledger.ExecutionStateV11, error) {
 	verified, err := verifyNetworkGenesisV11(raw, networkID)
 	if err != nil {
 		return nil, nil, err
@@ -44,7 +44,11 @@ func LoadNetworkGenesisV11(raw []byte, networkID string) (*GenesisBlockV11, *pro
 	if err != nil {
 		return nil, nil, err
 	}
-	return block, epoch, nil
+	execution, err := ledger.NewExecutionStateV11(block.Header, block.State, epoch)
+	if err != nil {
+		return nil, nil, err
+	}
+	return block, execution, nil
 }
 
 // buildGenesisBlockV11 uses only validated inputs. The policy commits the

@@ -792,6 +792,17 @@ func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
 	return nil
 }
 
+// CheckExamVocabularyV11 checks both streams against the incumbent before
+// accepting a block that would otherwise fail at the later ranking boundary.
+func (e *EpochEngine) CheckExamVocabularyV11(canary, full *evalvm.Exam) error {
+	for _, exam := range []*evalvm.Exam{canary, full} {
+		if err := exam.ValidateVocabulary(e.baseline.Program.VocabSize); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *EpochEngine) evaluate(brain *evalvm.Brain, exam *evalvm.Exam) (*evalvm.EvalResult, error) {
 	if e.wireV11 {
 		return evalvm.EvaluateV11(brain, exam, e.policy.Tier)

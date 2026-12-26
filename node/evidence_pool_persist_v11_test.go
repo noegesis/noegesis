@@ -950,3 +950,48 @@ func TestV11_05b_PersistFailureRollsBackInMemoryPool(t *testing.T) {
 		}
 	})
 }
+
+func TestV11_22_RestoreEvidenceAgainstVerifiedGenesis(t *testing.T) {
+	key := v11PersistTestKey(t, "v11-restart")
+	params := v11DefaultTestnetParams(t, []*ncrypto.KeyPair{key}, []uint64{200 * protocol.NoetsPerNOE})
+	fixture, _ := v11BuildTestGenesis(t, params)
+	raw, err := BuildNetworkGenesisV11(params.network, params.externalAnchor, params.genesisTimeUnix, fixture.GenesisCommittee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, state, err := LoadNetworkGenesisV11(raw, params.networkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	store := NewPersistentEvidencePoolV11(dir, ledger.NewEvidencePoolV11())
+	ev := v11PersistMakeEvidence(t, block.Header.Hash(), key, 1, 0, "committed-genesis")
+	if added, err := store.Submit(state, ev, ledger.EvidenceSourceLocal); err != nil || !added {
+		t.Fatalf("persist evidence: %v", err)
+	}
+	_, restarted, err := LoadNetworkGenesisV11(raw, params.networkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, report, err := LoadEvidencePoolV11(dir, restarted)
+	if err != nil || pool.Len() != 1 || report.TotalInFile != 1 {
+		t.Fatalf("restore evidence: %+v %v", report, err)
+	}
+	entry, ok := pool.Get(key.Address)
+	if !ok || entry.Source != ledger.EvidenceSourceLocal || entry.Evidence.HashV11() != ev.HashV11() {
+		t.Fatal("restored evidence changed")
+	}
+	params.genesisTimeUnix++
+	otherFixture, _ := v11BuildTestGenesis(t, params)
+	other, err := BuildNetworkGenesisV11(params.network, params.externalAnchor, params.genesisTimeUnix, otherFixture.GenesisCommittee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, foreign, err := LoadNetworkGenesisV11(other, params.networkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pool, _, err := LoadEvidencePoolV11(dir, foreign); pool != nil || !errors.Is(err, ErrEvidencePoolCorrupt) {
+		t.Fatalf("accepted a pool from another genesis: %v", err)
+	}
+}
