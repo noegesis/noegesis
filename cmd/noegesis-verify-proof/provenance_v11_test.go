@@ -358,6 +358,38 @@ func TestV11_21_Freshness(t *testing.T) {
 	}
 }
 
+func TestV11_22_ExplicitVerifierSelection(t *testing.T) {
+	f := newFixture21(t)
+	proof := f.export(t, "", http.StatusOK)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "noegesis_proof.json")
+	raw, err := json.Marshal(proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model.noe"), f.model, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{path, "-genesis-file", f.genesisPath}
+	var out, stderr bytes.Buffer
+	if code := run(append([]string{"--wire-v11"}, args...), &out, &stderr); code != 0 || out.String() != "unverified_long_range\n" {
+		t.Fatalf("explicit v11 verification: exit %d, stdout %q, stderr %q", code, out.String(), stderr.String())
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := run(args, &out, &stderr); code == 0 {
+		t.Fatal("legacy verifier accepted a v11 proof")
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := run([]string{"--wire-v11", path, "-allow-no-qc"}, &out, &stderr); code != 2 || out.Len() != 0 {
+		t.Fatalf("v11 accepted a legacy trust override: exit %d, stdout %q", code, out.String())
+	}
+}
+
 func TestV11_21_OfflineFiles(t *testing.T) {
 	f := newFixture21(t)
 	p := f.export(t, "", http.StatusOK)

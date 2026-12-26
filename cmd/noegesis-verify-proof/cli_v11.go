@@ -15,13 +15,13 @@ import (
 	"github.com/noegesis/noegesis/node"
 )
 
-// runV11 is the isolated offline entry point. Item 22 switches main to it.
+// runV11 verifies only the v11 proof format and its local trust anchors.
 func runV11(args []string, stdout, stderr io.Writer) int {
 	return runV11WithClock(args, stdout, stderr, func() int64 { return time.Now().Unix() })
 }
 
 func runV11WithClock(args []string, stdout, stderr io.Writer, now func() int64) int {
-	fs := flag.NewFlagSet("noegesis-verify-proof", flag.ContinueOnError)
+	fs := flag.NewFlagSet("noegesis-verify-proof --wire-v11", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	proofPath := fs.String("proof", "", "Path to noegesis_proof.json")
 	modelPath := fs.String("brain", "", "Path to model.noe (defaults to the proof directory)")
