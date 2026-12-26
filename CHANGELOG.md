@@ -98,6 +98,26 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- The opt-in v11 rehearsal node can run a trusted single-proposer devnet
+  with a genesis-bound key, a durable signed-block journal and replay by
+  observers. BFT proofs are unavailable in this mode. The default is v10.
+
+- The Wire v11 rehearsal node reports the certified state root, active round
+  and observed validator signing heights. Missing observations stay null.
+  The existing compare-nodes tool can query verified block commitments.
+- Wire v11 rehearsal exports can be checked offline with
+  `noegesis-verify-proof --wire-v11`. The verifier requires a local genesis
+  anchor and reports `verified` only with a fresh trusted checkpoint.
+
+- The separate Wire v11 rehearsal command can serve loopback status, signed transaction submission, model download and certified provenance. Model export replays a fixed verified tip. The default node remains on v10.
+
+- Empty proposal candidate selection no longer initializes the transaction index under a shared lock.
+
+- Wire v11 item 22 rehearsal includes a separately built operator command for signed genesis, fresh validator initialization, authenticated sync, production and offline winner export. The default binaries remain on v10.
+
+- The opt-in v11 node accepts signed transactions over encrypted peers, bounds both nonce queues by canonical bytes and can produce blocks automatically from certified state and configured exam feeds. The live node remains on v10.
+- Wire v11 preparation binds empty devnet committees to a single genesis-authorized block signer and checks signed execution and replay without a QC. This is an isolated execution path. The default node remains on v10.
+
 - Wire v11 cutover preparation builds canonical genesis files from signed validator entries, binds offline verification to the local network ID, mode and policy, and recomputes both genesis commitments for single-proposer devnet. The first epoch uses that verified ledger, checks the local baseline and applies v11 gas and reveal signatures. Certified replay checks signatures, history, phase timing, exam vocabulary and post-state before publication. A separate non-voting v11 sync node verifies and persists certified blocks, restores the evidence pool, and serves late joiners over authenticated connections. The v11 proposal builder derives the signed header from the verified predecessor and executed body. Offline export replays stored certificates to recover winning models and their proofs across committee changes. An opt-in v11 validator restores authenticated proposals, locks and votes from its signing WAL and commits through the shared Tendermint state machine. The live node remains on v10.
 
 - Wire v11 item 21 adds isolated provenance export and offline checkpoint verification. The live node and default verifier remain on v10 until cutover.
@@ -507,6 +527,11 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+
+- The opt-in Wire v11 node now offers a bounded batch of pending signed transactions to its first authenticated peer after isolation. The default remains v10.
+
+- An offline Wire v11 devnet validator now pins its local exam corpus and
+  can propose the first exam after restart. Testnet still requires live feeds.
 - Reject invalid or ambiguous generation selectors with HTTP 400 on both model download and provenance. Omitting `gen` still selects the latest model.
 - Keep the published v10 node identity and test-only v11 node key if temporary file removal or directory sync fails. The creator still returns the error.
 - Keep reading during block sync with a bounded, ordered P2P receive queue. Test progress, slow links and recovery from a dropped connection without changing socket deadlines.

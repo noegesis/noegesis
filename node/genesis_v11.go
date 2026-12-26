@@ -221,6 +221,33 @@ func SignGentxV11(
 	return kp.SignDeterministic(ContextGenesisGentxV11, dig[:])
 }
 
+// MakeGenesisValidatorTxV11 signs one entry with the locally selected policy.
+// The complete committee is checked again when assembling the document.
+func MakeGenesisValidatorTxV11(mode, anchor string, timestamp int64, power uint64, key *ncrypto.KeyPair) (GenesisValidatorTx, error) {
+	network, err := ResolveNetwork(mode)
+	if err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	if timestamp <= 0 || timestamp > MaxSafeJSONIntV11 {
+		return GenesisValidatorTx{}, ErrGenesisInvalidFieldV11
+	}
+	if err := validateExternalAnchorV11(network.Mode, anchor); err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	sunset := networkSunsetV11(network.NetworkID)
+	if _, err := ledger.ValidateBootstrapGenesisWeightsV11([]uint64{power}, sunset); err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	sig, err := SignGentxV11(key, network.NetworkID, anchor, timestamp, protocol.PolicyHashV3(network.Policy, sunset), power)
+	if err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	return GenesisValidatorTx{
+		Address: key.Address.String(), PubKeyHex: hex.EncodeToString(key.PublicKeyBytes()),
+		VotingPower: power, GentxSigHex: hex.EncodeToString(sig),
+	}, nil
+}
+
 // GenesisDocHashV11 computes DomainHash("noegesis/v1/genesis-doc", CanonicalJSONV11(doc))
 // committing every byte of all 11 pre-hash GenesisDocV11 fields (SPEC-003 §3.8.2).
 func GenesisDocHashV11(doc GenesisDocV11) (ncrypto.Hash, error) {
@@ -667,6 +694,29 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 
 // Both ceremony and verification must validate the same signed inputs. Compute
 // all four commitments from those inputs, never from file-supplied hashes.
+const soloAnchorPrefixV11 = "devnet:solo:"
+
+// The address is derived from the canonical document, never from peer input
+// or a local configuration override. Only an empty devnet may use this prefix.
+func soloProposerV11(spec *GenesisFileSpecV11) (ncrypto.Address, error) {
+	var zero ncrypto.Address
+	suffix, reserved := strings.CutPrefix(spec.ExternalAnchor, soloAnchorPrefixV11)
+	if len(spec.GenesisCommittee) != 0 || spec.Network != NetworkDevnet {
+		if reserved {
+			return zero, fmt.Errorf("%w: reserved solo anchor", ErrGenesisInvalidFieldV11)
+		}
+		return zero, nil
+	}
+	if spec.NetworkID != "noegesis-devnet-1" || !reserved || !genesisLowerHex64ReV11.MatchString(suffix) {
+		return zero, fmt.Errorf("%w: single-proposer devnet requires a bound address", ErrGenesisInvalidFieldV11)
+	}
+	hash, err := decodeHash32(suffix)
+	if err != nil || ncrypto.Address(hash) == zero {
+		return zero, fmt.Errorf("%w: invalid single-proposer address", ErrGenesisInvalidFieldV11)
+	}
+	return ncrypto.Address(hash), nil
+}
+
 func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams, expectedID *string) (*verifiedGenesisV11, error) {
 	if spec.GenesisCommittee == nil {
 		spec.GenesisCommittee = []GenesisValidatorTx{}
@@ -741,6 +791,11 @@ func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunse
 	}
 	if (spec.Network == NetworkTestnet || spec.Network == NetworkMainnet) && len(spec.GenesisCommittee) == 0 {
 		return nil, fmt.Errorf("%w: network=%s", ledger.ErrEmptyValidatorSet, spec.Network)
+	}
+
+	proposer, err := soloProposerV11(&spec)
+	if err != nil {
+		return nil, err
 	}
 
 	// g. Validate local policy v3 and require exact policy_hash match.
@@ -849,7 +904,7 @@ func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunse
 	spec.GenesisDocHash = wantDocHash.Hex()
 
 	// k. Neither declared hash is an input to the state or the header.
-	block, err := buildGenesisBlockV11(&spec, wantDocHash, vals, local, sunset)
+	block, err := buildGenesisBlockV11(&spec, wantDocHash, vals, proposer, local, sunset)
 	if err != nil {
 		return nil, err
 	}

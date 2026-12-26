@@ -241,6 +241,15 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /synapse/pulse", n.handleSynapsePulse)
 	mux.HandleFunc("GET /synapse/stream", n.handleSynapseStream)
 
+	return httpPolicy{n.AllowedHosts, n.CORSOrigins, n.bodyReadTimeout}.guard(mux)
+}
+
+type httpPolicy struct {
+	allowedHosts, corsOrigins []string
+	bodyReadTimeout           time.Duration
+}
+
+func (n httpPolicy) guard(mux *http.ServeMux) http.Handler {
 	// HTTP security middleware (AGENTS.md §2.8):
 	// 1. Validate Host header against loopback / configured allowlist (stops DNS rebinding).
 	// 2. Disable wildcard CORS (*) by default; reject disallowed cross-origin OPTIONS/POST.
@@ -321,7 +330,7 @@ func extractHostName(hostport string) string {
 	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
-func (n *DevnetNode) isAllowedHost(reqHost string) bool {
+func (n httpPolicy) isAllowedHost(reqHost string) bool {
 	h := extractHostName(reqHost)
 	if h == "" {
 		return false
@@ -330,7 +339,7 @@ func (n *DevnetNode) isAllowedHost(reqHost string) bool {
 	case "localhost", "127.0.0.1", "::1":
 		return true
 	}
-	for _, entry := range n.AllowedHosts {
+	for _, entry := range n.allowedHosts {
 		if ah := extractHostName(entry); ah != "" && ah != "0.0.0.0" && ah != "::" && h == ah {
 			return true
 		}
@@ -346,8 +355,8 @@ func isSameOrigin(origin, reqHost string) bool {
 	return strings.EqualFold(u.Host, reqHost)
 }
 
-func (n *DevnetNode) isAllowedCORSOrigin(origin string) bool {
-	for _, allowed := range n.CORSOrigins {
+func (n httpPolicy) isAllowedCORSOrigin(origin string) bool {
+	for _, allowed := range n.corsOrigins {
 		a := strings.TrimRight(strings.TrimSpace(allowed), "/")
 		// AGENTS.md §2.8: wildcard CORS is strictly forbidden.
 		if a == "" || a == "*" {
@@ -938,24 +947,32 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, snap.RecentBlocks)
 }
 
-// handleBlockByHeight serves GET /api/block?height=<h> from the immutable
-// committed snapshot in O(1) time without acquiring n.mu or scanning the chain.
-func (n *DevnetNode) handleBlockByHeight(w http.ResponseWriter, r *http.Request) {
+func blockHeightQuery(w http.ResponseWriter, r *http.Request) (uint64, bool) {
 	vals := r.URL.Query()["height"]
 	if len(vals) != 1 || vals[0] == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("height query parameter must be a single non-negative integer"))
-		return
+		return 0, false
 	}
 	rawH := vals[0]
 	for i := 0; i < len(rawH); i++ {
 		if rawH[i] < '0' || rawH[i] > '9' {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: expected non-negative decimal integer", rawH))
-			return
+			return 0, false
 		}
 	}
 	h, err := strconv.ParseUint(rawH, 10, 64)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: %w", rawH, err))
+		return 0, false
+	}
+	return h, true
+}
+
+// handleBlockByHeight serves GET /api/block?height=<h> from the immutable
+// committed snapshot in O(1) time without acquiring n.mu or scanning the chain.
+func (n *DevnetNode) handleBlockByHeight(w http.ResponseWriter, r *http.Request) {
+	h, ok := blockHeightQuery(w, r)
+	if !ok {
 		return
 	}
 	snap := n.loadSnapshot()

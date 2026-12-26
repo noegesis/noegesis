@@ -27,7 +27,7 @@ type ProvenanceSnapshotV11 struct {
 // LoadProvenanceSnapshotV11 builds an offline export from a stopped node's
 // verified history. Ordinary sync does not retain historical block bodies.
 func LoadProvenanceSnapshotV11(dataDir, networkID string, genesis []byte) (*ProvenanceSnapshotV11, error) {
-	block, state, err := LoadNetworkGenesisV11(genesis, networkID)
+	_, state, err := LoadNetworkGenesisV11(genesis, networkID)
 	if err != nil {
 		return nil, err
 	}
@@ -39,22 +39,27 @@ func LoadProvenanceSnapshotV11(dataDir, networkID string, genesis []byte) (*Prov
 		return nil, err
 	}
 	defer lock.Close()
-	bond := state.State.Bonding
-	baseline := state.Epoch.Baseline()
-	s := &ProvenanceSnapshotV11{
-		Network: state.State.Bonding.Network, NetworkID: networkID,
-		PolicyHash: protocol.PolicyHashV3(bond.Policy, bond.SunsetParams).Hex(),
-		Blocks:     []ProvenanceBlockV11{{Header: block.Header}},
-		Generations: []ProvenanceGenerationV11{{BrainGeneration: BrainGeneration{
-			Brain: baseline, Name: baseline.Name,
-			ArchHash: block.Header.BaselineArchHash.Hex(), WeightRoot: block.Header.BaselineWeightRoot.Hex(),
-		}}},
-	}
+	s := newProvenanceSnapshotV11(networkID, state)
 	store := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11"), snapshot: s}
 	if _, err := store.restore(state); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+func newProvenanceSnapshotV11(networkID string, state *ledger.ExecutionStateV11) *ProvenanceSnapshotV11 {
+	header := state.TipHeader()
+	bond := state.State.Bonding
+	baseline := state.Epoch.Baseline()
+	return &ProvenanceSnapshotV11{
+		Network: state.State.Bonding.Network, NetworkID: networkID,
+		PolicyHash: protocol.PolicyHashV3(bond.Policy, bond.SunsetParams).Hex(),
+		Blocks:     []ProvenanceBlockV11{{Header: header}},
+		Generations: []ProvenanceGenerationV11{{BrainGeneration: BrainGeneration{
+			Brain: baseline, Name: baseline.Name,
+			ArchHash: header.BaselineArchHash.Hex(), WeightRoot: header.BaselineWeightRoot.Hex(),
+		}}},
+	}
 }
 
 func (s *ProvenanceSnapshotV11) appendCertified(before *ledger.ExecutionStateV11, record *p2p.CertifiedRecordV11) error {
@@ -106,6 +111,22 @@ func (s *ProvenanceSnapshotV11) EncodeGenerationV11(index int) ([]byte, error) {
 		return nil, fmt.Errorf("unknown generation")
 	}
 	return miner.EncodeBrainV11(s.Generations[index].Brain)
+}
+
+// ExportWinnerV11 pairs a finalized model with its proof at the certified tip.
+func (s *ProvenanceSnapshotV11) ExportWinnerV11(index int) ([]byte, *ProvenanceV11, error) {
+	if index <= 0 || index >= len(s.Generations) || len(s.Blocks) == 0 {
+		return nil, nil, fmt.Errorf("unknown winning generation")
+	}
+	model, err := s.EncodeGenerationV11(index)
+	if err != nil {
+		return nil, nil, err
+	}
+	proof, err := s.proof(s.Generations[index], uint64(len(s.Blocks)-1))
+	if err != nil {
+		return nil, nil, err
+	}
+	return model, proof, nil
 }
 
 type ProvenanceBlockV11 struct {

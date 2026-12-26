@@ -25,6 +25,7 @@ import (
 )
 
 const (
+	testSoloAnchorV11           = "devnet:solo:ecc084db86d868484b0c546b338e6e45b3af1ad98663b0da66f7a41cc9727ece"
 	v11TestPlaceholderStateRoot = "1111111111111111111111111111111111111111111111111111111111111111"
 	v11TestPlaceholderGenHash   = "2222222222222222222222222222222222222222222222222222222222222222"
 	v11TestPlaceholderArchHash  = "3333333333333333333333333333333333333333333333333333333333333333"
@@ -173,7 +174,8 @@ func v11BuildTestGenesis(t *testing.T, p v11TestGenesisParams) (*GenesisFileSpec
 	}
 	spec.GenesisDocHash = docHash.Hex()
 	if len(vals) > 0 || p.network == NetworkDevnet {
-		block, err := buildGenesisBlockV11(spec, docHash, vals, p.policy, p.sunset)
+		proposer, _ := soloProposerV11(spec)
+		block, err := buildGenesisBlockV11(spec, docHash, vals, proposer, p.policy, p.sunset)
 		if err == nil {
 			spec.GenesisStateRoot = block.Header.StateRoot.Hex()
 			spec.GenesisHash = block.Header.Hash().Hex()
@@ -278,7 +280,7 @@ func TestV11_22_BuildNetworkGenesis(t *testing.T) {
 	if _, err := BuildNetworkGenesisV11(params.network, params.externalAnchor, params.genesisTimeUnix+1, entries); !errors.Is(err, ErrGenesisGentxSigInvalidV11) {
 		t.Fatalf("accepted gentx from another launch time: %v", err)
 	}
-	solo, err := BuildNetworkGenesisV11(NetworkDevnet, "devnet:local", 0, nil)
+	solo, err := BuildNetworkGenesisV11(NetworkDevnet, testSoloAnchorV11, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +291,7 @@ func TestV11_22_BuildNetworkGenesis(t *testing.T) {
 
 func TestV11_22_LoadNetworkGenesis(t *testing.T) {
 	const networkID = "noegesis-devnet-1"
-	raw, err := BuildNetworkGenesisV11(NetworkDevnet, "devnet:local", 0, nil)
+	raw, err := BuildNetworkGenesisV11(NetworkDevnet, testSoloAnchorV11, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1045,7 +1047,7 @@ func TestV11_08_CommitteeBoundsAndOrderingBeforeSigVerify(t *testing.T) {
 	pDev0 := v11TestGenesisParams{
 		network:         NetworkDevnet,
 		networkID:       "noegesis-devnet-1",
-		externalAnchor:  "devnet:solo-mode",
+		externalAnchor:  testSoloAnchorV11,
 		genesisTimeUnix: 0,
 		zeroPremine:     false,
 		policy:          pol,
@@ -1300,6 +1302,7 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 	policyV3Rel := filepath.Join("protocol", "policy_v3.go")
 	bftRel := filepath.Join("ledger", "bft.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("cmd", "noegesis-node-v11", "main.go"):               true, // Item 22, isolated operator rehearsal.
 		filepath.Join("cmd", "noegesis-verify-proof", "cli_v11.go"):        true, // Item 21, isolated offline verification.
 		filepath.Join("cmd", "noegesis-verify-proof", "provenance_v11.go"): true, // Item 21, isolated offline verification.
 		genesisV11Rel: true,

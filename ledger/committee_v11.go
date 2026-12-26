@@ -162,6 +162,9 @@ func SelectActiveValidatorsV11(s *BondingStateV11) (*ValidatorSet, error) {
 //
 // Test-only until Wire v11 cutover (item 22); not wired into Chain.
 type CommitteeStateV11 struct {
+	// SoloProposer is derived from the verified devnet genesis document.
+	// GenesisDocHash already commits it. It is zero for every BFT committee.
+	SoloProposer   ncrypto.Address
 	Tip            uint64
 	Validators     *ValidatorSet            // V_{Tip+1}
 	NextValidators *ValidatorSet            // V_{Tip+2}
@@ -231,6 +234,7 @@ func (c *CommitteeStateV11) Clone() *CommitteeStateV11 {
 		hist[h] = c.History[h].Clone()
 	}
 	return &CommitteeStateV11{
+		SoloProposer:   c.SoloProposer,
 		Tip:            c.Tip,
 		Validators:     c.Validators.Clone(),
 		NextValidators: c.NextValidators.Clone(),
