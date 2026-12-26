@@ -1606,6 +1606,9 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 // TryNewPeerNodeWithLock initializes a P2P node sharing an external RWMutex and
 // returns an explicit error if OS CSPRNG fails (Round-15 P0 #3).
 func TryNewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) (*PeerNode, error) {
+	if chain == nil {
+		return nil, errors.New("p2p: missing chain")
+	}
 	return newPeerNodeWithRand(id, chain, mu, rand.Reader)
 }
 
@@ -1618,8 +1621,11 @@ func newPeerNodeWithRand(id string, chain *ledger.Chain, mu *sync.RWMutex, entro
 		return nil, err
 	}
 	seen := newBoundedHashSet(DefaultMaxSeenBlocks)
-	chain.InstallPackingPolicy(WirePackingPolicy{})
-	if cnt := chain.BlockCount(); cnt > 0 {
+	if chain != nil {
+		chain.InstallPackingPolicy(WirePackingPolicy{})
+	}
+	if chain != nil && chain.BlockCount() > 0 {
+		cnt := chain.BlockCount()
 		from := uint64(0)
 		if cnt > DefaultMaxSeenBlocks {
 			from = uint64(cnt - DefaultMaxSeenBlocks)
@@ -1940,7 +1946,9 @@ func (p *PeerNode) Start(listenAddr string) error {
 		return fmt.Errorf("p2p: listen %s: %w", listenAddr, err)
 	}
 	p.ln = ln
-	p.startBFTVoteGossipLoop()
+	if p.syncRuntimeV11() == nil || p.syncRuntimeV11().voting {
+		p.startBFTVoteGossipLoop()
+	}
 	p.wg.Add(1)
 	go p.acceptLoop()
 	return nil
@@ -1966,7 +1974,7 @@ func (p *PeerNode) advertiseAddr() string {
 func (p *PeerNode) Height() uint64 {
 	p.chainMu.RLock()
 	defer p.chainMu.RUnlock()
-	return p.Chain.Height()
+	return p.heightLocked()
 }
 
 // RejectedBlocks returns the count of invalid/Byzantine blocks rejected over P2P.
@@ -1980,8 +1988,8 @@ func (p *PeerNode) RejectedBlocks() int {
 // Pre-handshake TCP sockets that have not yet completed MsgHello validation
 // (NetworkID, GenesisHash, MinPeerVersion) are excluded so callers and
 // Broadcast* paths share the exact same connectedness definition. Note that
-// until Wire v11 STS authenticated deduplication lands, simultaneous mutual
-// dials with the same peer may keep both connections open.
+// legacy simultaneous mutual dials can keep both connections open. V11
+// admits only one connection per authenticated identity.
 func (p *PeerNode) PeerCount() int {
 	p.peersMu.RLock()
 	defer p.peersMu.RUnlock()
@@ -2068,7 +2076,7 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 		}
 	}
 	p.peersMu.RUnlock()
-	if len(targets) > 0 {
+	if len(targets) > 0 && p.syncRuntimeV11() == nil {
 		txID := tx.ID()
 		p.seenTxMu.Lock()
 		p.seenTx.Add(txID)
@@ -2085,7 +2093,11 @@ func (p *PeerNode) BroadcastEvidence(ev *ledger.EquivocationEvidence, exclude *p
 	if ev == nil {
 		return
 	}
-	p.markSeenEvidence(ev.Hash())
+	if p.syncRuntimeV11() != nil {
+		p.markSeenEvidence(ev.HashV11())
+	} else {
+		p.markSeenEvidence(ev.Hash())
+	}
 	targets := p.connectedPeers(exclude)
 	msg := EvidenceMsg{Evidence: ev.Clone()}
 	raw, err := encodeWireFrame(MsgEvidence, msg)
@@ -2912,9 +2924,7 @@ func (p *PeerNode) attachConnStatus(conn net.Conn, dialedAddr string, inbound bo
 		}
 	}
 	p.chainMu.RLock()
-	helloPolicyHash := p.Chain.Policy().PolicyHash()
-	helloGenesisHash := p.Chain.GenesisHash()
-	helloHeight := p.Chain.Height()
+	helloPolicyHash, helloGenesisHash, helloHeight := p.helloChainLocked()
 	p.chainMu.RUnlock()
 
 	now := time.Now()
@@ -3025,6 +3035,9 @@ func (p *PeerNode) registerLocked(pc *peerConn) {
 }
 
 func (p *PeerNode) newPeerPullSources() peerPullSources {
+	if rt := p.syncRuntimeV11(); rt != nil {
+		return rt.pullSources(p)
+	}
 	return peerPullSources{
 		tip: p.Height,
 		blockEpoch: func(h uint64) (uint64, bool) {
@@ -3155,7 +3168,7 @@ func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) 
 	// cryptographic authenticity is enforced on blocks/txs/votes via ML-DSA-65.
 	_ = pc.send(MsgGetPeers, GetPeersMsg{MaxCount: MaxPEXShare})
 	p.chainMu.RLock()
-	bftEnabled := p.Chain.HasValidators()
+	bftEnabled := p.Chain != nil && p.Chain.HasValidators() || p.syncRuntimeV11() != nil && p.syncRuntimeV11().voting
 	p.chainMu.RUnlock()
 	if bftEnabled {
 		if nrs := p.currentNewRoundStep(); nrs.Height > 0 {
@@ -3170,7 +3183,7 @@ func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) 
 
 	if h.Height > myHeight {
 		_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: myHeight + 1})
-	} else {
+	} else if p.syncRuntimeV11() == nil {
 		// Proactively sync any cached Layer 1 exam bundles from equal-height peers
 		_ = pc.send(MsgGetExamBundle, GetExamBundleMsg{Epoch: 0})
 	}
@@ -3180,7 +3193,7 @@ func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) 
 	// still in flight), schedule those missed heights on the on-demand block
 	// pull path so readLoop never blocks or buffers full block bodies.
 	p.chainMu.RLock()
-	curHeight := p.Chain.Height()
+	curHeight := p.heightLocked()
 	p.chainMu.RUnlock()
 	startH := pc.helloSentHeight
 	if h.Height > startH {
@@ -3270,6 +3283,19 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.peersMu.Unlock()
 			_ = p.penalizePeer(pc, 50)
 			return
+		}
+		if p.syncRuntimeV11() != nil {
+			// V11 peers share framing, but own no v10 chain. Only validators
+			// dispatch consensus messages, and both roles admit signed transactions.
+			switch msgType {
+			case MsgGetPeers, MsgPeers, MsgGetBlocks, MsgBlocksEnd, MsgBlock, MsgEvidence, MsgTx:
+			case MsgProposal, MsgPrevote, MsgPrecommit, MsgNewRoundStep, MsgVoteSetMaj23, MsgVoteSetBits:
+				if !p.syncRuntimeV11().voting {
+					continue
+				}
+			default:
+				continue
+			}
 		}
 		switch msgType {
 		case MsgHello:
@@ -3380,14 +3406,16 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// one frame at a time so readLoop never blocks and unsent blocks occupy
 			// zero queue memory and are never dropped.
 			p.chainMu.RLock()
-			tipH := p.Chain.Height()
+			tipH := p.heightLocked()
 			if req.FromHeight == 0 || req.FromHeight > tipH {
 				p.chainMu.RUnlock()
 				// Round-10 P0 #2: If a peer observed a +2/3 precommit quorum for
 				// tipH+1 without having received the candidate block body yet,
 				// re-send any cached ProposalMsg(s) we hold for height tipH+1 so
 				// it can verify and finalize via commitWithQC.
-				if req.FromHeight == tipH+1 {
+				if req.FromHeight == tipH+1 && p.syncRuntimeV11() != nil {
+					p.sendProposalsV11(pc, req.FromHeight)
+				} else if req.FromHeight == tipH+1 {
 					for _, pm := range p.cachedProposalsForHeight(req.FromHeight) {
 						_ = pc.send(MsgProposal, *pm)
 					}
@@ -3834,6 +3862,13 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// the exact canonical evidence hash (NEVER by (offender, height)) so a
 			// forged proof cannot poison the real proof, while re-gossiped identical
 			// evidence skips ML-DSA-65 verification with zero penalty.
+			if rt := p.syncRuntimeV11(); rt != nil {
+				stop, invalid := rt.receiveEvidence(p, pc, em.Evidence)
+				if stop || (invalid && p.penalizePeer(pc, 25)) {
+					return
+				}
+				continue
+			}
 			evHash := em.Evidence.Hash()
 			p.seenEvMu.Lock()
 			alreadySeen := p.seenEvidence != nil && p.seenEvidence.Has(evHash)
@@ -3875,7 +3910,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// punish honest relayers.
 			wtxid := wireTxHash(payload)
 			p.chainMu.RLock()
-			curHCheck := p.Chain.Height()
+			curHCheck := p.heightLocked()
 			p.chainMu.RUnlock()
 			p.seenTxMu.Lock()
 			wasRej := false
@@ -3907,6 +3942,21 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.seenTxMu.Unlock()
 				if p.penalizePeer(pc, 20) {
 					return
+				}
+				continue
+			}
+			if p.syncRuntimeV11() != nil {
+				_, err := p.submitTxV11(tx, pc)
+				if err != nil {
+					objective := isObjectiveInvalidTxError(err)
+					p.seenTxMu.Lock()
+					if p.rejectedTx != nil {
+						p.rejectedTx.Add(wtxid, curHCheck, objective)
+					}
+					p.seenTxMu.Unlock()
+					if objective && p.penalizePeer(pc, 20) {
+						return
+					}
 				}
 				continue
 			}

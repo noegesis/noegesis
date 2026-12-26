@@ -1,0 +1,278 @@
+package p2p
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/gob"
+	"errors"
+	"fmt"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/protocol"
+)
+
+// CertifiedHistoryV11 stores a complete, bounded MsgBlock frame per height.
+// Save must be durable before returning. Read is also used for serving peers.
+type CertifiedHistoryV11 interface {
+	SaveCertifiedV11(height uint64, frame []byte) error
+	ReadCertifiedV11(height uint64) ([]byte, error)
+}
+
+type syncRuntimeV11 struct {
+	voting bool
+	// The peer's chainMu serializes state publication and evidence changes.
+	state    *ledger.ExecutionStateV11
+	history  CertifiedHistoryV11
+	evidence EvidenceStoreV11
+	mempool  *ledger.MempoolV11
+}
+
+// NewSyncPeerV11 constructs a non-voting peer around a verified and replayed
+// v11 chain. It has no legacy chain, validator key or fallback wire version.
+func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.ExecutionStateV11, history CertifiedHistoryV11, evidence EvidenceStoreV11) (*PeerNode, error) {
+	if cfg.Identity == nil || state == nil || state.State.Bonding == nil || state.State.Committee == nil || state.State.Committee.Validators == nil ||
+		history == nil || evidence == nil {
+		return nil, errors.New("p2p: incomplete v11 sync state")
+	}
+	policy, ok := protocol.PolicyForNetwork(networkID)
+	sunset := protocol.TestnetSunsetPolicyParams()
+	if networkID == "noegesis-mainnet-1" {
+		sunset = protocol.MainnetSunsetPolicyParams()
+	}
+	bond := state.State.Bonding
+	if !ok || protocol.PolicyHashV3(policy, sunset) != protocol.PolicyHashV3(bond.Policy, bond.SunsetParams) ||
+		networkID != "noegesis-"+state.State.Bonding.Network+"-1" {
+		return nil, errors.New("p2p: mismatched v11 network")
+	}
+	p, err := newPeerNodeWithRand(cfg.Identity.Address.String(), nil, nil, rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	p.NetworkID = networkID
+	if err := p.EnableWireV11(cfg); err != nil {
+		return nil, err
+	}
+	rt := &syncRuntimeV11{state: state, history: history, evidence: evidence, mempool: ledger.NewMempoolV11(state)}
+	p.transport.blocks = &blockReceiverV11{
+		node: p, runtime: rt,
+		applied: func(b *wireBlockV11) {
+			rt.regossip(p, b.QC.Height)
+			if rt.voting {
+				p.onCertifiedV11(b)
+			}
+		},
+		view: func() blockViewV11 { return executionViewV11(rt.state) },
+		persist: func(b *wireBlockV11) error {
+			h, err := ledger.DecodeBlockHeaderV11(b.Header)
+			if err != nil {
+				return err
+			}
+			frame, err := encodeWireFrame(MsgBlock, b)
+			if err != nil {
+				return err
+			}
+			return history.SaveCertifiedV11(h.Height, frame)
+		},
+		committed: func(*wireBlockV11) error {
+			_, err := evidence.PruneAfterBlock(rt.state)
+			return err
+		},
+	}
+	return p, nil
+}
+
+func (p *PeerNode) syncRuntimeV11() *syncRuntimeV11 {
+	if p.transport == nil || p.transport.blocks == nil {
+		return nil
+	}
+	return p.transport.blocks.runtime
+}
+
+func (p *PeerNode) heightLocked() uint64 {
+	if rt := p.syncRuntimeV11(); rt != nil {
+		return rt.state.Height()
+	}
+	return p.Chain.Height()
+}
+
+func (p *PeerNode) helloChainLocked() (ncrypto.Hash, ncrypto.Hash, uint64) {
+	if rt := p.syncRuntimeV11(); rt != nil {
+		bond := rt.state.State.Bonding
+		return protocol.PolicyHashV3(bond.Policy, bond.SunsetParams), rt.state.GenesisHash(), rt.state.Height()
+	}
+	return p.Chain.Policy().PolicyHash(), p.Chain.GenesisHash(), p.Chain.Height()
+}
+
+func executionViewV11(s *ledger.ExecutionStateV11) blockViewV11 {
+	return blockViewV11{tip: s.TipHeader(), genesis: s.GenesisHash(), history: s.History(),
+		committee: s.State.Committee, examSlot: s.NextExamSlot()}
+}
+
+func (rt *syncRuntimeV11) prepare(h ledger.BlockHeaderV11, body ledger.BlockBodyV11, b *wireBlockV11) (func(), error) {
+	if b.QC == nil {
+		next, err := rt.state.PrepareBlockV11(h, body)
+		if err != nil {
+			return nil, err
+		}
+		if ledger.ComputeStateRootV11(next.State) != h.StateRoot ||
+			next.State.BaselineArchHash != h.BaselineArchHash || next.State.BaselineWeightRoot != h.BaselineWeightRoot {
+			return nil, ledger.ErrStateRootMismatch
+		}
+		return nil, nil
+	}
+	next, err := rt.state.ApplyCertifiedBlockV11(h, body, b.ProposerPubKey, b.ProposerSig, b.QC)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		rt.state = next
+		rt.mempool.Advance(next)
+	}, nil
+}
+
+// EncodeCertifiedV11 uses the same record for durable storage and catch-up.
+func EncodeCertifiedV11(h ledger.BlockHeaderV11, body ledger.BlockBodyV11, pub, signature []byte, qc *ledger.QuorumCertificate) ([]byte, error) {
+	if qc == nil || h.Height == 0 {
+		return nil, ledger.ErrInvalidBlock
+	}
+	b, err := makeWireBlockV11(h, body, pub, signature)
+	if err != nil {
+		return nil, err
+	}
+	b.QC = qc
+	return encodeWireFrame(MsgBlock, b)
+}
+
+// CertifiedRecordV11 exposes the authenticated body and certificate to
+// offline consumers without decoding or trusting a second copy of the frame.
+type CertifiedRecordV11 struct {
+	State *ledger.ExecutionStateV11
+	Body  ledger.BlockBodyV11
+	QC    *ledger.QuorumCertificate
+}
+
+func ReplayCertifiedV11(state *ledger.ExecutionStateV11, frame []byte) (*ledger.ExecutionStateV11, error) {
+	record, err := ReplayCertifiedRecordV11(state, frame)
+	if err != nil {
+		return nil, err
+	}
+	return record.State, nil
+}
+
+// ReplayCertifiedRecordV11 accepts exactly one framed block. Local disk data
+// has the same trust boundary as a remote peer, including QC and state checks.
+func ReplayCertifiedRecordV11(state *ledger.ExecutionStateV11, frame []byte) (*CertifiedRecordV11, error) {
+	if state == nil {
+		return nil, ledger.ErrInvalidBlock
+	}
+	b, err := decodeCertifiedFrameV11(frame)
+	if err != nil {
+		return nil, err
+	}
+	h, err := ledger.DecodeBlockHeaderV11(b.Header)
+	if err != nil {
+		return nil, err
+	}
+	body, err := executionViewV11(state).verifyBody(h, b)
+	if err != nil {
+		return nil, err
+	}
+	next, err := state.ApplyCertifiedBlockV11(h, body, b.ProposerPubKey, b.ProposerSig, b.QC)
+	if err != nil {
+		return nil, err
+	}
+	return &CertifiedRecordV11{State: next, Body: body, QC: b.QC}, nil
+}
+
+func decodeCertifiedFrameV11(frame []byte) (*wireBlockV11, error) {
+	r := bytes.NewReader(frame)
+	typ, payload, err := readFrame(r)
+	if err != nil || typ != MsgBlock || r.Len() != 0 {
+		return nil, ledger.ErrInvalidBlock
+	}
+	// bytes.Reader implements io.ByteReader, so gob does not buffer
+	// past the end of the decoded record into a second message.
+	record := bytes.NewReader(payload)
+	var b wireBlockV11
+	if err := gob.NewDecoder(record).Decode(&b); err != nil {
+		return nil, err
+	}
+	if record.Len() != 0 {
+		return nil, ledger.ErrInvalidBlock
+	}
+	return &b, nil
+}
+
+func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {
+	return peerPullSources{
+		tip: p.Height,
+		blockEpoch: func(height uint64) (uint64, bool) {
+			p.chainMu.RLock()
+			defer p.chainMu.RUnlock()
+			if height == 0 || height > rt.state.Height() {
+				return 0, false
+			}
+			return (height-1)/rt.state.Schedule().EpochDuration() + 1, true
+		},
+		fetchBlock: func(height uint64) ([]byte, bool) {
+			frame, err := rt.history.ReadCertifiedV11(height)
+			if err != nil {
+				p.TriggerFatalConsensusStop(fmt.Errorf("p2p: read certified v11 block %d: %w", height, err))
+				return nil, false
+			}
+			return frame, true
+		},
+		// Each v11 block carries the exam payload at its committed slot.
+		fetchExamBundle: func(uint64, bool) ([]byte, bool) { return nil, false },
+	}
+}
+
+// CertifiedTipV11 captures a single verified tip for read-only exports.
+func (p *PeerNode) CertifiedTipV11() (ledger.BlockHeaderV11, error) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return ledger.BlockHeaderV11{}, ledger.ErrInvalidBlock
+	}
+	return rt.state.TipHeader(), nil
+}
+
+// PendingTxCountV11 reports executable transactions, excluding nonce gaps.
+func (p *PeerNode) PendingTxCountV11() int {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	if rt := p.syncRuntimeV11(); rt != nil {
+		return rt.mempool.PendingCount()
+	}
+	return 0
+}
+
+// SubmitTxV11 admits only a fully verified witness. A peer never suppresses
+// another witness based on the legacy transaction ID or a failed admission.
+func (p *PeerNode) SubmitTxV11(tx *ledger.Tx) (ncrypto.Hash, error) {
+	return p.submitTxV11(tx, nil)
+}
+
+func (p *PeerNode) submitTxV11(tx *ledger.Tx, source *peerConn) (ncrypto.Hash, error) {
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return ncrypto.Hash{}, ledger.ErrInvalidBlock
+	}
+	if err := p.FatalError(); err != nil {
+		return ncrypto.Hash{}, err
+	}
+	select {
+	case <-p.closed:
+		return ncrypto.Hash{}, errors.New("p2p: node closed")
+	default:
+	}
+	p.chainMu.Lock()
+	id, added, err := rt.mempool.Submit(tx)
+	p.chainMu.Unlock()
+	if added {
+		p.BroadcastTx(tx, source)
+	}
+	return id, err
+}

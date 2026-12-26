@@ -1,0 +1,403 @@
+package node
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/p2p"
+)
+
+// SyncNodeV11 owns the data directory lock until all network workers stop.
+// It can serve and verify certified history without access to a validator key.
+type SyncNodeV11 struct {
+	peer           *p2p.PeerNode
+	genesis        *ledger.ExecutionStateV11
+	history        *certifiedHistoryV11
+	exportSlot     chan struct{}
+	lock           *DataDirLock
+	walPath        string
+	mode           string
+	lifecycle      sync.Mutex
+	validator      bool
+	closed         bool
+	cancelProducer context.CancelFunc
+	producerDone   chan struct{}
+}
+
+// EnableValidator attaches an existing signing WAL under the same directory
+// lock as certified history. A missing WAL must be initialized explicitly.
+func (n *SyncNodeV11) EnableValidator(key *ncrypto.KeyPair) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return os.ErrClosed
+	}
+	if err := n.peer.EnableValidatorV11(n.walPath, key); err != nil {
+		return err
+	}
+	n.validator = true
+	return nil
+}
+
+func (n *SyncNodeV11) Propose(timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) error {
+	return n.peer.ProposeNextV11(timestamp, exam, candidates)
+}
+
+func (n *SyncNodeV11) Start(addr string) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return os.ErrClosed
+	}
+	if n.peer.Addr() != "" {
+		return errors.New("node: listener already started")
+	}
+	return n.peer.Start(addr)
+}
+
+func (n *SyncNodeV11) SubmitSignedTx(tx *ledger.Tx) (ncrypto.Hash, error) {
+	return n.peer.SubmitTxV11(tx)
+}
+
+// StartProducer runs outside consensus. The validator cannot start on a
+// public network without configured feeds, even when the next block is empty.
+func (n *SyncNodeV11) StartProducer(interval time.Duration, feeds map[string]string) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return os.ErrClosed
+	}
+	if !n.validator {
+		return p2p.ErrSignStateRequired
+	}
+	if interval <= 0 || n.peer.Addr() == "" || n.cancelProducer != nil {
+		return errors.New("node: invalid producer interval, missing listener or producer already running")
+	}
+	sources := make(map[string]string, len(feeds))
+	for name, url := range feeds {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(url) == "" {
+			return ErrRealityFeedsRequired
+		}
+		sources[name] = url
+	}
+	if n.mode != NetworkDevnet && len(sources) == 0 {
+		return ErrRealityFeedsRequired
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	n.cancelProducer = cancel
+	n.producerDone = make(chan struct{})
+	go n.runProducer(ctx, interval, sources)
+	return nil
+}
+
+func (n *SyncNodeV11) runProducer(ctx context.Context, interval time.Duration, feeds map[string]string) {
+	defer close(n.producerDone)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	fetch := func(slot ledger.ExamSlotV11, cutoff int64) (*ledger.BlockExamPayload, error) {
+		payload, _, err := assembleExamPayload(ctx, n.mode, feeds, nil, slot.Epoch, cutoff, slot.FutureBlockHash)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return payload, err
+	}
+	var lastFailure string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n.peer.FatalError() != nil {
+				return
+			}
+			err := n.peer.TryProposeV11(func() int64 { return time.Now().Unix() }, fetch)
+			if err == nil {
+				lastFailure = ""
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err.Error() != lastFailure {
+				lastFailure = err.Error()
+				fmt.Fprintf(os.Stderr, "[BFT v11] proposal failed at height %d: %v\n", n.Height()+1, err)
+			}
+		}
+	}
+}
+func (n *SyncNodeV11) Addr() string              { return n.peer.Addr() }
+func (n *SyncNodeV11) Connect(addr string) error { return n.peer.Connect(addr) }
+func (n *SyncNodeV11) Height() uint64            { return n.peer.Height() }
+func (n *SyncNodeV11) Close() error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return nil
+	}
+	n.closed = true
+	if n.cancelProducer != nil {
+		n.cancelProducer()
+		<-n.producerDone
+	}
+	return errors.Join(n.peer.Close(), n.lock.Close())
+}
+
+// InitValidatorStateV11 is exclusively for a fresh validator directory. A
+// missing WAL after even one uncommitted vote must never be recreated.
+func InitValidatorStateV11(dataDir, networkID string, genesis []byte) (err error) {
+	_, state, err := LoadNetworkGenesisV11(genesis, networkID)
+	if err != nil {
+		return err
+	}
+	if state.State.Committee.Validators == nil {
+		return ledger.ErrEmptyValidatorSet
+	}
+	lock, err := AcquireDataDirLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != dataDirLockFile {
+			return errors.New("node: v11 validator initialization requires a fresh data directory")
+		}
+	}
+	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
+	if _, err := history.restore(state); err != nil {
+		return err
+	}
+	_, err = p2p.InitSignStateStore(filepath.Join(dataDir, "priv_validator_state.json"), state.GenesisHash(), 0)
+	return err
+}
+
+// StartReconnect registers persistent peers after binding the listener.
+func (n *SyncNodeV11) StartReconnect(peers []string) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed || n.peer.Addr() == "" {
+		return errors.New("node: reconnect requires an active listener")
+	}
+	for _, peer := range peers {
+		addr, ok := p2p.ValidateDialAddr(peer)
+		if !ok || addr == n.peer.Addr() {
+			return fmt.Errorf("node: invalid persistent peer %q", peer)
+		}
+	}
+	n.peer.AddPersistentPeers(peers)
+	n.peer.StartReconnectLoop(time.Second, 30*time.Second)
+	return nil
+}
+
+func (n *SyncNodeV11) FatalError() error { return n.peer.FatalError() }
+
+// OpenSyncNodeV11 verifies the local network and every persisted block before
+// opening a transport. The evidence pool is validated against the replayed tip.
+func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, error) {
+	_, state, err := LoadNetworkGenesisV11(genesis, networkID)
+	if err != nil {
+		return nil, err
+	}
+	if state.State.Committee.Validators == nil {
+		return nil, ledger.ErrEmptyValidatorSet
+	}
+	lock, err := AcquireDataDirLock(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	node := &SyncNodeV11{
+		mode: state.State.Bonding.Network, lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json"),
+		genesis: state, exportSlot: make(chan struct{}, 1),
+	}
+	defer func() {
+		if node.peer == nil {
+			_ = lock.Close()
+		}
+	}()
+	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
+	node.history = history
+	state, err = history.restore(state)
+	if err != nil {
+		return nil, err
+	}
+	pool, report, err := LoadEvidencePoolV11(dataDir, state)
+	if err != nil {
+		return nil, err
+	}
+	if report.TotalInFile != pool.Len() {
+		if err := SaveEvidencePoolV11(dataDir, pool); err != nil {
+			return nil, err
+		}
+	}
+	identity, err := LoadOrCreateNodeKeyV11(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	node.peer, err = p2p.NewSyncPeerV11(networkID, p2p.PeerConfigV11{Identity: identity, ClientVersion: p2p.CurrentClientVersion},
+		state, history, NewPersistentEvidencePoolV11(dataDir, pool))
+	if err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+type certifiedHistoryV11 struct {
+	dir      string
+	snapshot *ProvenanceSnapshotV11
+	// Only the commit path writes tip. Serving peers read immutable files.
+	tip uint64
+}
+
+func blockNameV11(height uint64) string { return fmt.Sprintf("%020d.block", height) }
+
+func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.ExecutionStateV11, error) {
+	parent := filepath.Dir(s.dir)
+	if _, err := os.Lstat(filepath.Join(parent, blocksLogFile)); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("node: existing v10 history in v11 data directory")
+	}
+	if s.snapshot == nil {
+		if err := os.Mkdir(s.dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	info, err := os.Lstat(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, ErrCorruptBlocksLog
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	genesis := state.GenesisHash()
+	if len(entries) == 0 {
+		if s.snapshot != nil {
+			return nil, ErrCorruptBlocksLog
+		}
+		if err := syncPersistDir(parent); err != nil {
+			return nil, err
+		}
+		if err := s.publish("genesis", genesis[:]); err != nil {
+			return nil, err
+		}
+		return state, nil
+	}
+	// Check the network binding before replaying any signatures. The marker
+	// sorts after the numbered records, so it must be checked separately.
+	marker := filepath.Join(s.dir, "genesis")
+	info, err = os.Lstat(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: missing v11 genesis binding", ErrCorruptBlocksLog)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != int64(len(genesis)) {
+		return nil, ErrCorruptBlocksLog
+	}
+	raw, err := os.ReadFile(marker)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(raw, genesis[:]) {
+		return nil, ErrGenesisFileMismatch
+	}
+	// ReadDir is sorted. Fixed-width names make any gap or unexpected
+	// record observable. An interrupted, unpublished staging file is inert.
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") && strings.Contains(name, ".tmp-") {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return nil, ErrCorruptBlocksLog
+		}
+		if name == "genesis" {
+			continue
+		}
+		height := state.Height() + 1
+		if name != blockNameV11(height) {
+			return nil, fmt.Errorf("%w: expected v11 height %d, found %q", ErrCorruptBlocksLog, height, name)
+		}
+		frame, err := s.ReadCertifiedV11(height)
+		if err != nil {
+			return nil, err
+		}
+		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
+		if err != nil {
+			return nil, fmt.Errorf("%w: v11 height %d: %w", ErrCorruptBlocksLog, height, err)
+		}
+		if s.snapshot != nil {
+			if err := s.snapshot.appendCertified(state, record); err != nil {
+				return nil, fmt.Errorf("%w: v11 height %d: %w", ErrCorruptBlocksLog, height, err)
+			}
+		}
+		state = record.State
+	}
+	s.tip = state.Height()
+	return state, nil
+}
+
+func (s *certifiedHistoryV11) publish(name string, raw []byte) error {
+	created, err := publishFileNoReplace(s.dir, name, raw)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return fmt.Errorf("node: refusing to replace v11 record %s", name)
+	}
+	return nil
+}
+
+func (s *certifiedHistoryV11) SaveCertifiedV11(height uint64, frame []byte) error {
+	if height != s.tip+1 || height == 0 || len(frame) > p2p.MaxFrameBytes+4 || len(frame) < 5 {
+		return ErrCorruptBlocksLog
+	}
+	if err := s.publish(blockNameV11(height), frame); err != nil {
+		return err
+	}
+	s.tip = height
+	return nil
+}
+
+func (s *certifiedHistoryV11) ReadCertifiedV11(height uint64) ([]byte, error) {
+	path := filepath.Join(s.dir, blockNameV11(height))
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() < 5 || info.Size() > p2p.MaxFrameBytes+4 {
+		return nil, ErrCorruptBlocksLog
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	frame, err := io.ReadAll(io.LimitReader(f, p2p.MaxFrameBytes+5))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(frame)) != info.Size() {
+		return nil, ErrCorruptBlocksLog
+	}
+	return frame, nil
+}

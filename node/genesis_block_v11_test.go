@@ -111,17 +111,80 @@ func TestV11_15c_RejectForgedGenesis(t *testing.T) {
 	}
 }
 
-func TestV11_15c_EmptyDevnetIsDocumentOnly(t *testing.T) {
-	p := v11TestGenesisParams{
-		network: NetworkDevnet, networkID: "noegesis-devnet-1", externalAnchor: "devnet:solo-mode",
-		policy: protocol.InterimDevnetDesktopPolicy(), sunset: protocol.TestnetSunsetPolicyParams(),
-	}
-	_, raw := v11BuildTestGenesis(t, p)
-	if _, err := VerifyGenesisFileV11(raw, p.policy, p.sunset); err != nil {
-		t.Fatal(err)
-	}
-	if g, err := AssembleGenesisBlockV11(raw, p.policy, p.sunset); g != nil || !errors.Is(err, ledger.ErrEmptyValidatorSet) {
-		t.Fatalf("empty BFT committee: got %v, %v", g, err)
+func TestV11_22_EmptyDevnetGenesis(t *testing.T) {
+	for _, zeroPremine := range []bool{false, true} {
+		t.Run(fmt.Sprintf("zero_premine_%t", zeroPremine), func(t *testing.T) {
+			p := v11TestGenesisParams{
+				network: NetworkDevnet, networkID: "noegesis-devnet-1", externalAnchor: "devnet:solo-mode",
+				policy: protocol.InterimDevnetDesktopPolicy(), sunset: protocol.TestnetSunsetPolicyParams(),
+				zeroPremine: zeroPremine,
+			}
+			spec, raw := v11BuildTestGenesis(t, p)
+			if _, err := VerifyNetworkGenesisV11(raw, p.networkID); err != nil {
+				t.Fatal(err)
+			}
+			g, err := AssembleGenesisBlockV11(raw, p.policy, p.sunset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := g.Header
+			if h.ValidatorsHash != (ncrypto.Hash{}) || h.NextValidatorsHash != (ncrypto.Hash{}) ||
+				h.HistoryRoot != ncrypto.MMREmptyRoot() || h.LastCommitHash != ledger.EmptyLastCommitHashV11() ||
+				g.State.Committee.Validators != nil || g.State.Committee.NextValidators != nil {
+				t.Fatal("unexpected non-BFT genesis commitments")
+			}
+			bond := g.State.Bonding
+			// Independent Python SHA-256 vectors over the canonical document,
+			// sorted account records, empty staking sections and 380-byte header.
+			wantSupply := uint64(5000 * protocol.NoetsPerNOE)
+			wantRoot := "15ce5076ee8e226eb9b20e1492f9c32371f63f80adb09951cdcc11fa8e0923d8"
+			wantHash := "4fae176e29be85f72f0a33b2842a0bae47a1d20558a5d99284773342d6e331a9"
+			if zeroPremine {
+				wantSupply = 0
+				wantRoot = "74240ff89be5d55578d16ce751983ae9c150c577c0937a7ad2c9c0b017a8c303"
+				wantHash = "7a82586b10a96fdd4fca0982e9f86a6e14416078496f5441cb192cddf11c6490"
+			}
+			if h.StateRoot.Hex() != wantRoot || h.Hash().Hex() != wantHash {
+				t.Fatalf("unexpected solo genesis: state=%s hash=%s", h.StateRoot.Hex(), h.Hash().Hex())
+			}
+			if bond.Ledger.TotalGenesis() != wantSupply || bond.InitialBootstrapWeight != 0 {
+				t.Fatal("unexpected genesis supply or bootstrap weight")
+			}
+			if err := bond.CheckDualConservation(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ledger.NewCommitteeStateV11(bond); !errors.Is(err, ledger.ErrEmptyValidatorSet) {
+				t.Fatalf("empty committee admitted to BFT: %v", err)
+			}
+			if err := g.VerifyCandidate(h, ledger.BlockBodyV11{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, mutate := range []func(*ledger.BlockHeaderV11){
+				func(h *ledger.BlockHeaderV11) { h.ValidatorsHash = h.StateRoot },
+				func(h *ledger.BlockHeaderV11) { h.NextValidatorsHash = h.StateRoot },
+				func(h *ledger.BlockHeaderV11) { h.HistoryRoot = h.StateRoot },
+			} {
+				forged := h
+				mutate(&forged)
+				if err := g.VerifyCandidate(forged, ledger.BlockBodyV11{}); !errors.Is(err, ledger.ErrChainCommitmentMismatch) {
+					t.Fatalf("accepted forged non-BFT header: %v", err)
+				}
+			}
+			for _, mutate := range []func(*GenesisFileSpecV11){
+				func(s *GenesisFileSpecV11) { s.GenesisStateRoot = flipFirstHexByte(s.GenesisStateRoot) },
+				func(s *GenesisFileSpecV11) { s.GenesisHash = flipFirstHexByte(s.GenesisHash) },
+			} {
+				forged := *spec
+				mutate(&forged)
+				data, err := CanonicalJSONV11(&forged)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := VerifyNetworkGenesisV11(data, p.networkID); !errors.Is(err, ErrGenesisDerivedMismatchV11) {
+					t.Fatalf("accepted forged genesis document: %v", err)
+				}
+			}
+		})
 	}
 }
 

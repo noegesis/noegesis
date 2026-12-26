@@ -385,8 +385,10 @@ func TestV11_03_ProductionCodeDoesNotReferenceV11TxBytesSymbols(t *testing.T) {
 	root := ".."
 	target := filepath.Join("ledger", "txbytes_v11.go")
 	allowedFiles := map[string]bool{
-		filepath.Join("p2p", "packing_v11.go"): true,
-		target:                                 true,
+		filepath.Join("ledger", "mempool_v11.go"):   true, // Item 22: authenticated transaction admission.
+		filepath.Join("ledger", "execution_v11.go"): true, // Item 22: isolated block execution.
+		filepath.Join("p2p", "packing_v11.go"):      true,
+		target:                                      true,
 		filepath.Join("ledger", "committee_v11.go"): true,
 	}
 	fset := token.NewFileSet()

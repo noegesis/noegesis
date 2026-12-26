@@ -149,8 +149,11 @@ func (c *Chain) validateEvidenceV11Counted(ev *EquivocationEvidence, mode Eviden
 		return fmt.Errorf("%w: unknown evidence validation mode %d", ErrInvalidEvidence, mode)
 	}
 
+	return validateEvidenceAgainstStateV11(ev, currentHeight, c.GenesisHash(), c.schedule.EpochDuration(), c.validatorSetAtHeightV11(ev.Height), c.slashedEquivocations, verifyCalls)
+}
+
+func validateEvidenceAgainstStateV11(ev *EquivocationEvidence, currentHeight uint64, genHash ncrypto.Hash, epDur uint64, vsAtH *ValidatorSet, slashed map[string]bool, verifyCalls *int) error {
 	// 1. GenesisHash == Block[0].Hash()
-	genHash := c.GenesisHash()
 	if ev.GenesisHash.IsZero() || ev.GenesisHash != genHash {
 		return fmt.Errorf("%w: evidence genesis %s != chain genesis %s", ErrInvalidEvidence, ev.GenesisHash.Short(), genHash.Short())
 	}
@@ -162,7 +165,6 @@ func (c *Chain) validateEvidenceV11Counted(ev *EquivocationEvidence, mode Eviden
 	if ev.Height > currentHeight {
 		return fmt.Errorf("%w: evidence height %d exceeds current height %d", ErrStaleEvidence, ev.Height, currentHeight)
 	}
-	epDur := c.schedule.EpochDuration()
 	if epDur == 0 || currentHeight-ev.Height >= epDur {
 		return fmt.Errorf("%w: evidence age %d >= 1-epoch slashing window %d", ErrStaleEvidence, currentHeight-ev.Height, epDur)
 	}
@@ -192,7 +194,6 @@ func (c *Chain) validateEvidenceV11Counted(ev *EquivocationEvidence, mode Eviden
 
 	// 5. Offender belonged to ValidatorSetAtHeight[Height] with matching PubKey
 	offender := ev.VoteA.ValidatorAddr
-	vsAtH := c.validatorSetAtHeightV11(ev.Height)
 	if vsAtH == nil || !vsAtH.HasValidator(offender) || !bytes.Equal(vsAtH.byAddr[offender].PubKey, ev.OffenderPubKey) {
 		return fmt.Errorf("%w: offender %s was not a committee validator with matching pubkey at height %d", ErrUnknownValidator, offender.Short(), ev.Height)
 	}
@@ -208,7 +209,7 @@ func (c *Chain) validateEvidenceV11Counted(ev *EquivocationEvidence, mode Eviden
 	}
 
 	// 7. Deduplication: (Offender, Height) has not already been executed in SlashedEquivocations
-	if c.slashedEquivocations[ev.Key().canonicalKey()] {
+	if slashed[ev.Key().canonicalKey()] {
 		return fmt.Errorf("%w: offender %s height %d", ErrDuplicateEvidence, offender.Short(), ev.Height)
 	}
 

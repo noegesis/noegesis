@@ -1384,6 +1384,7 @@ func TestV11_10_ProductionCodeDoesNotReferenceV11CommitteeSymbols(t *testing.T) 
 	committeeRel := filepath.Join("ledger", "committee_v11.go")
 	bondingRel := filepath.Join("ledger", "bonding_v11.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("ledger", "execution_v11.go"): true, // Item 22: verified replay.
 		committeeRel: true,
 		bondingRel:   true, // Wire v11 Plan item 09 (test-only until item 22) shares ErrTotalVotingPowerExceeded/check helper
 	}

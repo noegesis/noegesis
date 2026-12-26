@@ -265,6 +265,30 @@ func DevnetDemoKeyPair(label string) (*ncrypto.KeyPair, error) {
 	return ncrypto.KeyPairFromSeed(latSeed)
 }
 
+// genesisAccounts supplies the same deterministic demo allocation to both
+// local startup and independent genesis verification.
+func genesisAccounts(zeroPremine bool) ([]string, map[string]ncrypto.Address, map[ncrypto.Address]uint64, error) {
+	var names []string
+	accountAddrs := make(map[string]ncrypto.Address)
+	genesisBalances := make(map[ncrypto.Address]uint64)
+	if !zeroPremine {
+		// Devnet-only ergonomic genesis balances. Per AGENTS.md §2.8, ONLY the
+		// public addresses are stored on the node (zero user private keys in node
+		// memory); clients sign locally via `noegesis-wallet devnet-key -name <Name>`.
+		names = []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
+		for _, n := range names {
+			kp, err := DevnetDemoKeyPair(n)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			accountAddrs[n] = kp.Address
+			genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
+		}
+	}
+
+	return names, accountAddrs, genesisBalances, nil
+}
+
 func devnetKey(label string) (*ncrypto.KeyPair, error) {
 	return ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis/v0/devnet-key", []byte(label)))
 }
@@ -399,22 +423,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		retainedProposer = genesisProposer
 	}
 
-	var names []string
-	accountAddrs := make(map[string]ncrypto.Address)
-	genesisBalances := make(map[ncrypto.Address]uint64)
-	if !netSpec.ZeroPremine {
-		// Devnet-only ergonomic genesis balances. Per AGENTS.md §2.8, ONLY the
-		// public addresses are stored on the node (zero user private keys in node
-		// memory); clients sign locally via `noegesis-wallet devnet-key -name <Name>`.
-		names = []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
-		for _, n := range names {
-			kp, err := DevnetDemoKeyPair(n)
-			if err != nil {
-				return nil, err
-			}
-			accountAddrs[n] = kp.Address
-			genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
-		}
+	names, accountAddrs, genesisBalances, err := genesisAccounts(netSpec.ZeroPremine)
+	if err != nil {
+		return nil, err
 	}
 
 	errOut := cfg.Stderr
@@ -1040,9 +1051,6 @@ func (n *DevnetNode) recordBlockExamLocked(blk *ledger.Block) {
 // strictly by PublishedUnix > hCommitTs per Phase A3) or falls back to the local
 // devnet/offline corpus fixture, returning a self-contained BlockExamPayload.
 func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, *miner.RealityBundle, error) {
-	const fullLenDefault = 1536
-	const canaryLenDefault = 192
-
 	n.mu.RLock()
 	netMode := n.Network.Mode
 	feeds := make(map[string]string, len(n.RealityFeeds))
@@ -1052,6 +1060,12 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 	corpus := append([]byte(nil), n.RealityCorpus...)
 	n.mu.RUnlock()
 
+	return assembleExamPayload(context.Background(), netMode, feeds, corpus, epoch, hCommitTs, futureBlockHash)
+}
+
+func assembleExamPayload(parent context.Context, netMode string, feeds map[string]string, corpus []byte, epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, *miner.RealityBundle, error) {
+	const fullLenDefault = 1536
+	const canaryLenDefault = 192
 	if netMode != NetworkDevnet && len(feeds) == 0 {
 		// P0 #3: On testnet/mainnet, a node without configured -reality-feeds
 		// MUST NOT propose an exam (and must never fall back to static text).
@@ -1059,7 +1073,7 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 	}
 
 	if len(feeds) > 0 && hCommitTs > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		var arts []miner.RealityArtifact
 		feedNames := make([]string, 0, len(feeds))
 		for k := range feeds {

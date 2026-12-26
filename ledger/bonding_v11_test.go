@@ -62,6 +62,27 @@ func v11BondMakePrevalidatedEvidence(gen ncrypto.Hash, kp *ncrypto.KeyPair, heig
 	}
 }
 
+func TestV11_22_EmptyCommitteeRestrictedToDevnet(t *testing.T) {
+	for _, network := range []string{"testnet", "mainnet"} {
+		schedule, policy, sunset := v11BondTestnetPolicies()
+		if network == "mainnet" {
+			schedule, policy, sunset = v11BondMainnetPolicies()
+		}
+		if _, err := NewBondingStateV11(network, schedule, policy, sunset, nil, nil); !errors.Is(err, ErrEmptyValidatorSet) {
+			t.Fatalf("%s accepted an empty committee: %v", network, err)
+		}
+	}
+
+	schedule, policy, sunset := v11BondTestnetPolicies()
+	key := v11BondKey(t, "devnet-underweight")
+	committee := []BootstrapGenesisValidatorV11{{
+		Address: key.Address, PubKey: key.PublicKeyBytes(), VotingPower: MinValidatorStakeNoets - 1,
+	}}
+	if _, err := NewBondingStateV11("devnet", schedule, policy, sunset, committee, nil); !errors.Is(err, ErrBootstrapWeightBounds) {
+		t.Fatalf("devnet accepted an underweight committee: %v", err)
+	}
+}
+
 // TestV11_09_ZeroPremineAndBootstrapBounds covers requirement (a):
 //   - testnet & mainnet TotalGenesis == 0; genesis validators have Balances == 0 and LockedBonds == 0;
 //   - InitialBootstrapWeight == Min accepted, Min-1 rejected;
