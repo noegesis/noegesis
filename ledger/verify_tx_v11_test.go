@@ -574,6 +574,7 @@ func TestV11_04_ProductionCodeDoesNotReferenceV11VerifyTxSymbols(t *testing.T) {
 	targetRel := filepath.Join("ledger", "verify_tx_v11.go")
 	bondingRel := filepath.Join("ledger", "bonding_v11.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("ledger", "mempool_v11.go"):                          true, // Item 22: authenticated transaction admission.
 		filepath.Join("ledger", "execution_v11.go"):                        true, // Item 22: isolated block execution.
 		filepath.Join("cmd", "noegesis-verify-proof", "provenance_v11.go"): true, // Item 21, isolated offline verification.
 		targetRel:  true,

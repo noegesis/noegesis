@@ -25,6 +25,7 @@ type syncRuntimeV11 struct {
 	state    *ledger.ExecutionStateV11
 	history  CertifiedHistoryV11
 	evidence EvidenceStoreV11
+	mempool  *ledger.MempoolV11
 }
 
 // NewSyncPeerV11 constructs a non-voting peer around a verified and replayed
@@ -52,7 +53,7 @@ func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.Execution
 	if err := p.EnableWireV11(cfg); err != nil {
 		return nil, err
 	}
-	rt := &syncRuntimeV11{state: state, history: history, evidence: evidence}
+	rt := &syncRuntimeV11{state: state, history: history, evidence: evidence, mempool: ledger.NewMempoolV11(state)}
 	p.transport.blocks = &blockReceiverV11{
 		node: p, runtime: rt,
 		applied: func(b *wireBlockV11) {
@@ -124,7 +125,10 @@ func (rt *syncRuntimeV11) prepare(h ledger.BlockHeaderV11, body ledger.BlockBody
 	if err != nil {
 		return nil, err
 	}
-	return func() { rt.state = next }, nil
+	return func() {
+		rt.state = next
+		rt.mempool.Advance(next)
+	}, nil
 }
 
 // EncodeCertifiedV11 uses the same record for durable storage and catch-up.
@@ -222,4 +226,42 @@ func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {
 		// Each v11 block carries the exam payload at its committed slot.
 		fetchExamBundle: func(uint64, bool) ([]byte, bool) { return nil, false },
 	}
+}
+
+// PendingTxCountV11 reports executable transactions, excluding nonce gaps.
+func (p *PeerNode) PendingTxCountV11() int {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	if rt := p.syncRuntimeV11(); rt != nil {
+		return rt.mempool.PendingCount()
+	}
+	return 0
+}
+
+// SubmitTxV11 admits only a fully verified witness. A peer never suppresses
+// another witness based on the legacy transaction ID or a failed admission.
+func (p *PeerNode) SubmitTxV11(tx *ledger.Tx) (ncrypto.Hash, error) {
+	return p.submitTxV11(tx, nil)
+}
+
+func (p *PeerNode) submitTxV11(tx *ledger.Tx, source *peerConn) (ncrypto.Hash, error) {
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return ncrypto.Hash{}, ledger.ErrInvalidBlock
+	}
+	if err := p.FatalError(); err != nil {
+		return ncrypto.Hash{}, err
+	}
+	select {
+	case <-p.closed:
+		return ncrypto.Hash{}, errors.New("p2p: node closed")
+	default:
+	}
+	p.chainMu.Lock()
+	id, added, err := rt.mempool.Submit(tx)
+	p.chainMu.Unlock()
+	if added {
+		p.BroadcastTx(tx, source)
+	}
+	return id, err
 }

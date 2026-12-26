@@ -2076,7 +2076,7 @@ func (p *PeerNode) BroadcastTx(tx *ledger.Tx, exclude *peerConn) {
 		}
 	}
 	p.peersMu.RUnlock()
-	if len(targets) > 0 {
+	if len(targets) > 0 && p.syncRuntimeV11() == nil {
 		txID := tx.ID()
 		p.seenTxMu.Lock()
 		p.seenTx.Add(txID)
@@ -3285,10 +3285,10 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			return
 		}
 		if p.syncRuntimeV11() != nil {
-			// A sync-only peer owns no v10 chain or voting keys. Never dispatch
-			// a legacy transaction, vote or exam message to a legacy handler.
+			// V11 peers share framing, but own no v10 chain. Only validators
+			// dispatch consensus messages, and both roles admit signed transactions.
 			switch msgType {
-			case MsgGetPeers, MsgPeers, MsgGetBlocks, MsgBlocksEnd, MsgBlock, MsgEvidence:
+			case MsgGetPeers, MsgPeers, MsgGetBlocks, MsgBlocksEnd, MsgBlock, MsgEvidence, MsgTx:
 			case MsgProposal, MsgPrevote, MsgPrecommit, MsgNewRoundStep, MsgVoteSetMaj23, MsgVoteSetBits:
 				if !p.syncRuntimeV11().voting {
 					continue
@@ -3910,7 +3910,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// punish honest relayers.
 			wtxid := wireTxHash(payload)
 			p.chainMu.RLock()
-			curHCheck := p.Chain.Height()
+			curHCheck := p.heightLocked()
 			p.chainMu.RUnlock()
 			p.seenTxMu.Lock()
 			wasRej := false
@@ -3942,6 +3942,21 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				p.seenTxMu.Unlock()
 				if p.penalizePeer(pc, 20) {
 					return
+				}
+				continue
+			}
+			if p.syncRuntimeV11() != nil {
+				_, err := p.submitTxV11(tx, pc)
+				if err != nil {
+					objective := isObjectiveInvalidTxError(err)
+					p.seenTxMu.Lock()
+					if p.rejectedTx != nil {
+						p.rejectedTx.Add(wtxid, curHCheck, objective)
+					}
+					p.seenTxMu.Unlock()
+					if objective && p.penalizePeer(pc, 20) {
+						return
+					}
 				}
 				continue
 			}

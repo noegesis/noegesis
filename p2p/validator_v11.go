@@ -217,21 +217,57 @@ func (p *PeerNode) admitProposalV11(pm *proposalMsgV11) {
 // precommits and pending evidence. The producer supplies the exam and ordered
 // transaction candidates. A POL re-proposal reuses the original body.
 func (p *PeerNode) ProposeNextV11(timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) error {
-	return p.proposeV11(func(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
+	return p.proposeV11(false, func(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
 		return p.assembleProposalV11(state, proposer, round, timestamp, exam, candidates)
+	})
+}
+
+// TryProposeV11 arms the current round timer and assembles a fresh block
+// only on the scheduled validator. Fetching an exam may take longer than
+// the round. proposeV11 rechecks the height, round and step before signing.
+func (p *PeerNode) TryProposeV11(clock func() int64, fetch func(ledger.ExamSlotV11, int64) (*ledger.BlockExamPayload, error)) error {
+	return p.proposeV11(true, func(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
+		var header ledger.BlockHeaderV11
+		var body ledger.BlockBodyV11
+		if clock() <= state.TipHeader().TimestampUnix {
+			return header, body, nil
+		}
+		var exam *ledger.BlockExamPayload
+		if slot := state.NextExamSlot(); slot != nil {
+			var err error
+			if fetch == nil {
+				return header, body, ledger.ErrExamPayloadInvalid
+			}
+			exam, err = fetch(*slot, state.CommitTimestamp())
+			if err != nil {
+				return header, body, err
+			}
+			if exam == nil {
+				return header, body, ledger.ErrExamPayloadInvalid
+			}
+		}
+		p.chainMu.RLock()
+		rt := p.syncRuntimeV11()
+		if rt.state != state {
+			p.chainMu.RUnlock()
+			return header, body, nil
+		}
+		candidates := rt.mempool.Candidates()
+		p.chainMu.RUnlock()
+		return p.assembleProposalV11(state, proposer, round, clock(), exam, candidates)
 	})
 }
 
 // ProposeV11 signs an explicitly supplied body after checking every commitment.
 // Both entry points follow Tendermint Algorithm 1, lines 10–21.
 func (p *PeerNode) ProposeV11(timestamp int64, body ledger.BlockBodyV11) error {
-	return p.proposeV11(func(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
+	return p.proposeV11(false, func(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
 		h, err := state.BuildProposalHeaderV11(proposer, round, timestamp, body)
 		return h, body, err
 	})
 }
 
-func (p *PeerNode) proposeV11(build func(*ledger.ExecutionStateV11, ncrypto.Address, uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error)) error {
+func (p *PeerNode) proposeV11(automatic bool, build func(*ledger.ExecutionStateV11, ncrypto.Address, uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error)) error {
 	rt := p.syncRuntimeV11()
 	if rt == nil || !rt.voting {
 		return ErrSignStateRequired
@@ -239,22 +275,37 @@ func (p *PeerNode) proposeV11(build func(*ledger.ExecutionStateV11, ncrypto.Addr
 	p.chainMu.RLock()
 	state := rt.state
 	p.chainMu.RUnlock()
+	if automatic && len(state.State.Committee.Validators.Validators) > 1 && p.PeerCount() == 0 {
+		return nil
+	}
 	p.bftMu.Lock()
 	key, store := p.bft.validatorKey, p.bft.signState
 	round, validRound := p.bft.round, p.bft.validRound
 	pol := append([]ledger.CommitVote(nil), p.bft.validPOL...)
 	b := p.bft.blocksV11[p.bft.validHashV11]
 	ready := p.bft.height == state.Height()+1 && p.bft.step == StepPropose && !p.bft.halted
+	if automatic && ready {
+		p.scheduleProposeTimerLocked(p.bft.height, round)
+	}
 	p.bftMu.Unlock()
 	if !ready {
+		if automatic {
+			return nil
+		}
 		return ledger.ErrInvalidBlock
 	}
 	proposer, err := state.State.Committee.Validators.ProposerForRound(state.Height()+1, round, state.TipHeader().Hash())
 	if err != nil || proposer.Address != key.Address {
+		if automatic {
+			return err
+		}
 		return ledger.ErrUnexpectedProposer
 	}
 	if validRound < 0 {
 		h, body, err := build(state, key.Address, round)
+		if automatic && err == nil && h.Height == 0 {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
