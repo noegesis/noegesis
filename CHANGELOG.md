@@ -519,6 +519,9 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+
+- An offline Wire v11 devnet validator now pins its local exam corpus and
+  can propose the first exam after restart. Testnet still requires live feeds.
 - Reject invalid or ambiguous generation selectors with HTTP 400 on both model download and provenance. Omitting `gen` still selects the latest model.
 - Keep the published v10 node identity and test-only v11 node key if temporary file removal or directory sync fails. The creator still returns the error.
 - Keep reading during block sync with a bounded, ordered P2P receive queue. Test progress, slow links and recovery from a dropped connection without changing socket deadlines.

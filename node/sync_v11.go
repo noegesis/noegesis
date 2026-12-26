@@ -93,19 +93,62 @@ func (n *SyncNodeV11) StartProducer(interval time.Duration, feeds map[string]str
 	if n.mode != NetworkDevnet && len(sources) == 0 {
 		return ErrRealityFeedsRequired
 	}
+	var corpus []byte
+	if n.mode == NetworkDevnet && len(sources) == 0 {
+		var err error
+		corpus, err = devnetCorpusV11(filepath.Dir(n.walPath))
+		if err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n.cancelProducer = cancel
 	n.producerDone = make(chan struct{})
-	go n.runProducer(ctx, interval, sources)
+	go n.runProducer(ctx, interval, sources, corpus)
 	return nil
 }
 
-func (n *SyncNodeV11) runProducer(ctx context.Context, interval time.Duration, feeds map[string]string) {
+// Only an offline devnet proposer may use a pinned local corpus. Never replace
+// an existing snapshot, even if it is unreadable or has been truncated.
+func devnetCorpusV11(dir string) ([]byte, error) {
+	path := filepath.Join(dir, realityCorpusFile)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		initial := loadCorpusOrFallback(
+			[]string{"spec/SPEC-001-DETERMINISTIC-VM.md", "../spec/SPEC-001-DETERMINISTIC-VM.md"},
+			fallbackRealityText,
+		)
+		created, err := publishFileNoReplace(dir, realityCorpusFile, initial)
+		if err != nil {
+			return nil, err
+		}
+		if created {
+			return initial, nil
+		}
+		info, err = os.Lstat(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() < 512 || info.Size() > p2p.MaxFrameBytes {
+		return nil, errors.New("node: invalid devnet reality corpus snapshot")
+	}
+	corpus, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(corpus)) != info.Size() {
+		return nil, errors.New("node: devnet reality corpus changed during read")
+	}
+	return corpus, nil
+}
+
+func (n *SyncNodeV11) runProducer(ctx context.Context, interval time.Duration, feeds map[string]string, corpus []byte) {
 	defer close(n.producerDone)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	fetch := func(slot ledger.ExamSlotV11, cutoff int64) (*ledger.BlockExamPayload, error) {
-		payload, _, err := assembleExamPayload(ctx, n.mode, feeds, nil, slot.Epoch, cutoff, slot.FutureBlockHash)
+		payload, _, err := assembleExamPayload(ctx, n.mode, feeds, corpus, slot.Epoch, cutoff, slot.FutureBlockHash)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
