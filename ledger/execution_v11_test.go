@@ -55,6 +55,9 @@ func TestV11_22_ExecuteMixedBlockAtomically(t *testing.T) {
 	if _, added, err := pool.Submit(transfer); err != nil || !added || pool.PendingCount() != 0 {
 		t.Fatalf("future nonce: %v", err)
 	}
+	if len(pool.PendingForRelay(1)) != 0 {
+		t.Fatal("relay included a transaction behind a nonce gap")
+	}
 	replacement, err := NewTransferTx(miner, recipient.Address, protocol.NoetsPerNOE, 2000, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +72,14 @@ func TestV11_22_ExecuteMixedBlockAtomically(t *testing.T) {
 		if _, added, err := pool.Submit(tx); err != nil || !added {
 			t.Fatalf("admission at nonce %d: %v", tx.Nonce, err)
 		}
+	}
+	relay := pool.PendingForRelay(1)
+	if len(relay) != 1 || relay[0].Nonce != 0 || len(pool.PendingForRelay(0)) != 0 {
+		t.Fatal("relay ignored the count limit or sender nonce order")
+	}
+	relay[0].Signature[0] ^= 1
+	if !bytes.Equal(pool.PendingForRelay(1)[0].Signature, commit.Signature) {
+		t.Fatal("relay snapshot aliased the pending witness")
 	}
 	candidates := pool.Candidates()
 	if len(candidates) != 3 || candidates[0].Nonce != 0 || candidates[1].Fee != replacement.Fee || candidates[2].Nonce != 2 {

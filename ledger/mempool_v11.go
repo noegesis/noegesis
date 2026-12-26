@@ -75,6 +75,26 @@ func (m *MempoolV11) Submit(tx *Tx) (ncrypto.Hash, bool, error) {
 // PendingCount excludes transactions waiting for a missing nonce.
 func (m *MempoolV11) PendingCount() int { return m.pool.PendingMempoolCount() }
 
+// PendingForRelay returns a bounded copy in sender and nonce order. Unlike
+// block selection, it does not run fee ordering or include queued nonce gaps.
+func (m *MempoolV11) PendingForRelay(limit int) []*Tx {
+	mp := m.pool.mp
+	if mp == nil || mp.pendingCount == 0 || limit <= 0 {
+		return nil
+	}
+	var txs []*Tx
+	var used uint64
+	mp.pendingByAcct.ForEachAllAccountsSorted(func(_ ncrypto.Address, _ uint64, e *mempoolEntry) bool {
+		if e.size > MaxBlockTxBytes-used {
+			return false
+		}
+		txs = append(txs, e.tx.Clone())
+		used += e.size
+		return len(txs) < limit
+	})
+	return txs
+}
+
 // Candidates returns an ordered immutable snapshot. Pending entries are
 // replaced whole, so later admissions cannot change the selected transactions.
 func (m *MempoolV11) Candidates() []*Tx {

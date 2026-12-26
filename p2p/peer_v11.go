@@ -180,6 +180,7 @@ func (p *PeerNode) authenticate(pc *peerConn, cfg HandshakeConfigV11) {
 	writer := p.initWriter(pc)
 	session.conn = progressSocket{pc.conn, writer.effectiveIdleWriteTimeout()}
 	p.registerLocked(pc)
+	firstPeer := len(p.peers) == 1
 	p.finishHelloLocked(pc, HelloMsg{
 		PeerID: id, NetworkID: h.NetworkID,
 		ProtocolVersion: h.ProtocolVersion, MinPeerVersion: h.MinPeerVersion,
@@ -188,6 +189,9 @@ func (p *PeerNode) authenticate(pc *peerConn, cfg HandshakeConfigV11) {
 	}, myHeight)
 	go p.writeLoop(writer)
 	go p.readLoop(pc)
+	if firstPeer {
+		p.relayPendingV11(pc)
+	}
 }
 
 // First registered connection wins, independent of direction and ID order.

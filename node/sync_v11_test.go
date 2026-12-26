@@ -371,6 +371,48 @@ func liveTransactionsV11(t *testing.T, state *ledger.ExecutionStateV11, exam *le
 	return commit, revealTx, brain
 }
 
+func TestV11_22_RelayAfterIsolation(t *testing.T) {
+	key := v11GenTestKey(t, "isolated-validator")
+	raw, state := syncGenesisV11(t, key, 0)
+	open := func() *SyncNodeV11 {
+		t.Helper()
+		n, err := OpenSyncNodeV11(t.TempDir(), "noegesis-testnet-1", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.Close() })
+		if err := n.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	source, receiver := open(), open()
+	exam := &ledger.BlockExamPayload{Name: "sync", CanaryTokens: make([]uint32, 32), FullTokens: make([]uint32, 1536)}
+	commit, _, _ := liveTransactionsV11(t, state, exam)
+	bad := commit.Clone()
+	bad.Signature[0] ^= 1
+	if _, err := source.SubmitSignedTx(bad); err == nil {
+		t.Fatal("accepted forged commitment during isolation")
+	}
+	id, err := source.SubmitSignedTx(commit)
+	if err != nil || source.peer.PeerCount() != 0 || source.peer.PendingTxCountV11() != 1 {
+		t.Fatalf("isolated admission: %v", err)
+	}
+	if err := receiver.Connect(source.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for receiver.peer.PendingTxCountV11() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("missing commitment %s after reconnect: peers=%d/%d pending=%d/%d", id.Hex(), source.peer.PeerCount(), receiver.peer.PeerCount(), source.peer.PendingTxCountV11(), receiver.peer.PendingTxCountV11())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if source.peer.PendingTxCountV11() != 1 || source.peer.BannedCount() != 0 || receiver.peer.BannedCount() != 0 {
+		t.Fatal("relay duplicated an entry or penalized a peer")
+	}
+}
+
 func TestV11_22_AutonomousGossipAndRestart(t *testing.T) {
 	key := v11GenTestKey(t, "automatic-validator")
 	raw, state := syncGenesisV11(t, key, 0)
