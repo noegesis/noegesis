@@ -448,7 +448,23 @@ func AssembleBlockV11(
 	evidenceCandidates []*EquivocationEvidence,
 	txCandidates []*Tx,
 ) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
-	return assembleBlockV11(bond, com, blockHeight, proposer, lastCommit, evidenceCandidates, txCandidates, MaxBlockTxBytes)
+	return assembleBlockV11(bond, com, blockHeight, proposer, lastCommit, evidenceCandidates, txCandidates, MaxBlockTxBytes, nil)
+}
+
+// AssembleBlockWithPolicyV11 lets local producers reject a trial body before
+// replay, without passing a transport policy into consensus execution. The
+// policy must treat its arguments as read-only. Test-only until item 22.
+func AssembleBlockWithPolicyV11(
+	bond *BondingStateV11,
+	com *CommitteeStateV11,
+	blockHeight uint64,
+	proposer ncrypto.Address,
+	lastCommit *QuorumCertificate,
+	evidenceCandidates []*EquivocationEvidence,
+	txCandidates []*Tx,
+	fits func([]*EquivocationEvidence, []*Tx) bool,
+) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
+	return assembleBlockV11(bond, com, blockHeight, proposer, lastCommit, evidenceCandidates, txCandidates, MaxBlockTxBytes, fits)
 }
 
 func assembleBlockV11(
@@ -460,6 +476,7 @@ func assembleBlockV11(
 	evidenceCandidates []*EquivocationEvidence,
 	txCandidates []*Tx,
 	txByteBudget uint64,
+	fits func([]*EquivocationEvidence, []*Tx) bool,
 ) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
 	if bond == nil || com == nil {
 		return nil, nil, nil
@@ -469,6 +486,9 @@ func assembleBlockV11(
 		trialEv := make([]*EquivocationEvidence, len(evidence)+1)
 		copy(trialEv, evidence)
 		trialEv[len(evidence)] = ev
+		if fits != nil && !fits(trialEv, nil) {
+			continue
+		}
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
 		if _, err := executeBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, trialEv, nil, txByteBudget); err != nil {
@@ -484,6 +504,9 @@ func assembleBlockV11(
 		trialTxs := make([]*Tx, len(txs)+1)
 		copy(trialTxs, txs)
 		trialTxs[len(txs)] = tx
+		if fits != nil && !fits(evidence, trialTxs) {
+			continue
+		}
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
 		if _, err := executeBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, evidence, trialTxs, txByteBudget); err != nil {

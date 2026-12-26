@@ -48,6 +48,9 @@ func (p *PeerNode) EnableWireV11(cfg PeerConfigV11) error {
 	if p.networkStarted || p.reconnectStarted || p.transport != nil {
 		return errors.New("p2p: transport already selected")
 	}
+	// Only v11 nodes register the new gob schema. Keep all type IDs
+	// assigned by a v10-only process unchanged.
+	primeProposalV11()
 	id := *k
 	id.Address = ncrypto.AddressFromPublicKey(id.PublicKeyBytes())
 	// Check the largest local Hello (initiator, including KEM key) before

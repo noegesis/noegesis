@@ -202,6 +202,7 @@ type peerVoteKey struct {
 }
 
 type peerSendDriver interface {
+	requestPage(pc *peerConn, req GetBlocksMsg, onDrop func()) error
 	enqueue(msgType byte, raw []byte, onDrop func()) error
 	enqueueBlockRange(start, end uint64, urgent bool) error
 	enqueueExamEpochs(epochs []uint64, sendNil bool) error
@@ -221,12 +222,15 @@ type examPullItem struct {
 }
 
 type peerPullSources struct {
+	tip             func() uint64
+	blockEpoch      func(uint64) (uint64, bool)
 	fetchBlock      func(height uint64) ([]byte, bool)
 	fetchExamBundle func(epoch uint64, sendNil bool) ([]byte, bool)
 	fetchChunks     func(hashes []ncrypto.Hash) ([]byte, bool)
 }
 
 type queuedFrame struct {
+	onSent func()
 	raw    []byte
 	onDrop func()
 }
@@ -315,6 +319,8 @@ type asyncPeerWriter struct {
 	repairOut       repairBucket
 	repairWake      *time.Timer
 	lowQ            sendQueue
+	page            *syncPageV11
+	nextPage        uint64
 	blockRanges     []heightRange
 	broadcastRanges []heightRange
 	examPullQ       []examPullItem
@@ -450,6 +456,10 @@ func mergeHeightRange(ranges []heightRange, start, end uint64, maxDisjoint int, 
 }
 
 func (w *asyncPeerWriter) enqueue(msgType byte, raw []byte, onDrop func()) error {
+	return w.enqueueFrame(msgType, queuedFrame{raw: raw, onDrop: onDrop})
+}
+
+func (w *asyncPeerWriter) enqueueFrame(msgType byte, frame queuedFrame) error {
 	high := isConsensusPriorityMsg(msgType)
 
 	w.mu.Lock()
@@ -459,7 +469,7 @@ func (w *asyncPeerWriter) enqueue(msgType byte, raw []byte, onDrop func()) error
 	}
 	if high {
 		count := w.highQ.len() + w.repairQ.len()
-		canFit := count < w.highMaxCount && (w.highQ.bytes+w.repairQ.bytes+len(raw) <= w.highMaxBytes || count == 0)
+		canFit := count < w.highMaxCount && (w.highQ.bytes+w.repairQ.bytes+len(frame.raw) <= w.highMaxBytes || count == 0)
 		if !canFit {
 			w.mu.Unlock()
 			return ErrSendQueueFull
@@ -468,18 +478,18 @@ func (w *asyncPeerWriter) enqueue(msgType byte, raw []byte, onDrop func()) error
 		if msgType == MsgVoteSetMaj23 || msgType == MsgVoteSetBits {
 			queue = &w.repairQ
 		}
-		queue.push(queuedFrame{raw: raw, onDrop: onDrop})
+		queue.push(frame)
 		w.cond.Signal()
 		w.mu.Unlock()
 		return nil
 	}
 
-	canFit := w.lowQ.len() < w.lowMaxCount && (w.lowQ.bytes+len(raw) <= w.lowMaxBytes || w.lowQ.len() == 0)
+	canFit := w.lowQ.len() < w.lowMaxCount && (w.lowQ.bytes+len(frame.raw) <= w.lowMaxBytes || w.lowQ.len() == 0)
 	if !canFit {
 		w.mu.Unlock()
 		return ErrSendQueueFull
 	}
-	w.lowQ.push(queuedFrame{raw: raw, onDrop: onDrop})
+	w.lowQ.push(frame)
 	w.cond.Signal()
 	w.mu.Unlock()
 	return nil
@@ -566,6 +576,12 @@ func (w *asyncPeerWriter) queuedBytes() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	total := w.highQ.bytes + w.repairQ.bytes + w.lowQ.bytes
+	if w.page != nil {
+		total += 8
+	}
+	if w.nextPage != 0 {
+		total += 8
+	}
 	total += len(w.blockRanges) * 16
 	total += len(w.broadcastRanges) * 16
 	total += len(w.examPullQ) * 16
@@ -576,7 +592,7 @@ func (w *asyncPeerWriter) queuedBytes() int {
 }
 
 func (w *asyncPeerWriter) hasPendingPullLocked() bool {
-	return len(w.examPullQ) > 0 || len(w.blockRanges) > 0 || len(w.broadcastRanges) > 0 || len(w.chunkPullQ) > 0
+	return w.page != nil || len(w.examPullQ) > 0 || len(w.blockRanges) > 0 || len(w.broadcastRanges) > 0 || len(w.chunkPullQ) > 0
 }
 
 func (w *asyncPeerWriter) popExamPullLocked() (examPullItem, bool) {
@@ -651,6 +667,8 @@ func (w *asyncPeerWriter) closeSend() {
 		w.repairWake = nil
 	}
 	callbacks = w.lowQ.drainCallbacks(callbacks)
+	w.page = nil
+	w.nextPage = 0
 	w.blockRanges = nil
 	w.broadcastRanges = nil
 	w.examPullQ = nil
@@ -697,6 +715,7 @@ func (w *asyncPeerWriter) runWriteLoop() {
 			return
 		}
 		var frame queuedFrame
+		var page *syncPageV11
 		var pullKind uint8 // 0=queued frame, 1=exam, 2=block, 3=chunks
 		var pullHeight uint64
 		var pullExam examPullItem
@@ -705,6 +724,8 @@ func (w *asyncPeerWriter) runWriteLoop() {
 			frame = f
 		} else if f, ok := w.popRepairLocked(time.Now()); ok {
 			frame = f
+		} else if w.page != nil {
+			page = w.page
 		} else if it, ok := w.popExamPullLocked(); ok {
 			pullKind = 1
 			pullExam = it
@@ -728,6 +749,13 @@ func (w *asyncPeerWriter) runWriteLoop() {
 		pull := w.pull
 		w.mu.Unlock()
 
+		if page != nil {
+			if err := w.writePageStep(page); err != nil {
+				w.closeSend()
+				return
+			}
+			continue
+		}
 		if pullKind != 0 {
 			var raw []byte
 			var ok bool
@@ -775,6 +803,9 @@ func (w *asyncPeerWriter) runWriteLoop() {
 			}
 			return
 		}
+		if frame.onSent != nil {
+			frame.onSent()
+		}
 		// Frame #0 is always MsgHello; signal handshake flush so readLoop can
 		// safely wait for our MsgHello to hit the socket before closing on a
 		// handshake mismatch.
@@ -783,6 +814,10 @@ func (w *asyncPeerWriter) runWriteLoop() {
 }
 
 type peerConn struct {
+	pages               *syncRequestsV11
+	request             *syncRequestV11
+	waitingPage         *syncRequestV11
+	pageClosed          bool
 	session             *peerSession
 	conn                net.Conn
 	connID              uint64 // Locally assigned monotonic connection ID (never peer-controlled)
@@ -1218,6 +1253,9 @@ func (pc *peerConn) sendEncoded(msgType byte, raw []byte, onDrop func()) error {
 // sendWithOnDrop encodes payload and delivers it with the same onDrop contract
 // as sendEncoded.
 func (pc *peerConn) sendWithOnDrop(msgType byte, payload any, onDrop func()) error {
+	if req, ok := payload.(GetBlocksMsg); ok && pc.pages != nil && msgType == MsgGetBlocks {
+		return pc.writer.requestPage(pc, req, onDrop)
+	}
 	raw, err := encodeWireFrame(msgType, payload)
 	if err != nil {
 		return err
@@ -1277,6 +1315,9 @@ func (pc *peerConn) send(msgType byte, payload any) error {
 	if pc == nil {
 		return net.ErrClosed
 	}
+	if req, ok := payload.(GetBlocksMsg); ok && pc.pages != nil && msgType == MsgGetBlocks {
+		return pc.writer.requestPage(pc, req, nil)
+	}
 	var raw []byte
 	var onDrop func()
 	if pf, ok := payload.(preEncodedFrame); ok {
@@ -1323,6 +1364,7 @@ type PeerNode struct {
 	transport               *peerTransport
 	networkStarted          bool
 	syncReads               syncReadBudget
+	syncRequests            syncRequestsV11
 	ID                      string
 	NetworkID               string
 	ProtocolVersion         uint32
@@ -2962,6 +3004,9 @@ func (p *PeerNode) initWriter(pc *peerConn) *asyncPeerWriter {
 	)
 	writer.pull = p.newPeerPullSources()
 	writer.session = pc.session
+	if pc.session != nil {
+		pc.pages = &p.syncRequests
+	}
 	pc.writer = writer
 	return writer
 }
@@ -2981,6 +3026,16 @@ func (p *PeerNode) registerLocked(pc *peerConn) {
 
 func (p *PeerNode) newPeerPullSources() peerPullSources {
 	return peerPullSources{
+		tip: p.Height,
+		blockEpoch: func(h uint64) (uint64, bool) {
+			p.chainMu.RLock()
+			defer p.chainMu.RUnlock()
+			sum, ok := p.Chain.BlockSummaryAt(h)
+			if !ok {
+				return 0, false
+			}
+			return sum.Header.Epoch, true
+		},
 		fetchBlock: func(height uint64) ([]byte, bool) {
 			p.chainMu.RLock()
 			blk, ok := p.Chain.BlockAt(height)
@@ -3131,7 +3186,9 @@ func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) 
 	if h.Height > startH {
 		startH = h.Height
 	}
-	if curHeight > startH {
+	if curHeight > startH && pc.session != nil {
+		pc.writer.(*asyncPeerWriter).enqueuePage(startH + 1)
+	} else if curHeight > startH {
 		endH := curHeight
 		if maxEnd := startH + MaxBlocksPerResponse; endH > maxEnd {
 			endH = maxEnd
@@ -3153,6 +3210,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 	stopReads := make(chan struct{})
 	defer func() {
 		close(stopReads)
+		if pc.pages != nil {
+			pc.pages.disconnect(pc)
+		}
 		p.peersMu.Lock()
 		delete(p.peers, pc)
 		p.peersMu.Unlock()
@@ -3165,6 +3225,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 	}()
 
 	for {
+		if page == nil && pc.pages != nil && pc.pages.outstanding(pc) {
+			page = p.syncReads.readSyncBatch(pc.conn, p.idleReadTimeout(), p.frameReadTimeout(), stopReads, pc.session)
+		}
 		var msgType byte
 		var payload []byte
 		var err error
@@ -3182,6 +3245,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			msgType, payload, err = f.typ, f.payload, f.err
 			if f.size != 0 {
+				// The handoff is terminal. Let the first block start a new
+				// batch before verification, even under budget pressure.
+				page = nil
 				msgType, payload, err = pc.session.body(pc.conn, f.size, 0)
 			}
 		} else if !pc.helloSeen {
@@ -3328,6 +3394,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				}
 				continue
 			}
+			if pc.session != nil {
+				p.chainMu.RUnlock()
+				pc.writer.(*asyncPeerWriter).enqueuePage(req.FromHeight)
+				continue
+			}
 			endH := tipH
 			if maxEnd := req.FromHeight + MaxBlocksPerResponse - 1; endH > maxEnd {
 				endH = maxEnd
@@ -3350,6 +3421,22 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			_ = pc.enqueueExamEpochs(reqEpochs, false)
 			_ = pc.enqueueBlockRange(req.FromHeight, endH, false)
+
+		case MsgBlocksEnd:
+			if pc.session == nil {
+				if p.penalizePeer(pc, 50) {
+					return
+				}
+				continue
+			}
+			var end BlocksEndMsg
+			if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&end); err != nil || !end.valid() {
+				if p.penalizePeer(pc, 35) {
+					return
+				}
+				continue
+			}
+			p.finishSyncPage(pc, end)
 
 		case MsgBlock:
 			// Round-11 P0 #2: halted gate MUST cover the plain MsgBlock sync apply path.
@@ -3587,7 +3674,7 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			}
 			p.onBFTHeightCommitted(blk)
 			// If catching up across batched >MaxBlocksPerResponse sync, request next page.
-			if newH%MaxBlocksPerResponse == 0 && pc.remoteHeight > newH {
+			if pc.session == nil && newH%MaxBlocksPerResponse == 0 && pc.remoteHeight > newH {
 				_ = pc.send(MsgGetBlocks, GetBlocksMsg{FromHeight: newH + 1})
 			}
 			// Gossip valid block onward to other peers

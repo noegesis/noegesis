@@ -1496,6 +1496,7 @@ func TestV11_09_ProductionCodeDoesNotReferenceV11BondingSymbols(t *testing.T) {
 		genesisV11Rel: true, // Wire v11 Plan item 08 (test-only until item 22) shares ValidateBootstrapGenesisWeightsV11
 	}
 	allowedFiles[filepath.Join("ledger", "state_root_v11.go")] = true  // Item 15b, test-only until item 22.
+	allowedFiles[filepath.Join("p2p", "packing_v11.go")] = true        // Item 16, test-only until item 22.
 	allowedFiles[filepath.Join("node", "genesis_block_v11.go")] = true // Item 15c, test-only until item 22.
 
 	fset := token.NewFileSet()
