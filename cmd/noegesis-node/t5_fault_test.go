@@ -1597,6 +1597,14 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 		cl := newT5Cluster(t, binPath, "rolling-kill", bftInterval)
 		cl.StartAllValidators()
 		cl.waitForMinHeightAndPeers(cl.vals, 2, 3, 35*time.Second)
+		observer := newT5VoteObserver(t, cl.genesisFile)
+		watches := make([]*t5VoteWatch, len(cl.vals))
+		for i, v := range cl.vals {
+			watches[i] = observer.watch(t, v)
+		}
+		for _, v := range cl.vals {
+			observer.waitForVote(cl, v, 2)
+		}
 
 		for i := 0; i < len(cl.vals); i++ {
 			victim := cl.vals[i]
@@ -1614,7 +1622,9 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 			killH := stBefore.Height
 
 			// Abrupt forceful termination (SIGKILL / TerminateProcess).
+			watches[i].killing.Store(true)
 			cl.KillProc(victim)
+			watches[i].stop()
 
 			// Remaining 3 validators MUST continue committing blocks without victim.
 			otherHeights := cl.waitForMinHeightAndPeers(others, killH+2, 2, 30*time.Second)
@@ -1633,9 +1643,11 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 
 			// Victim MUST catch up to cluster tip, restore 3 peers, and resume signing.
 			cl.waitForMinHeightAndPeers(cl.vals, maxOtherH, 3, 35*time.Second)
-			observer := others[0]
+			watches[i] = observer.watch(t, victim)
+			observer.waitForVote(cl, victim, maxOtherH)
+			statusPeer := others[0]
 			cl.waitForCondition(25*time.Second, fmt.Sprintf("%s resumes signing above height %d", victim.name, killH), func() (bool, string) {
-				signedH, ok := cl.maxObservedSigningHeight(observer.URL(), victim.valAddr)
+				signedH, ok := cl.maxObservedSigningHeight(statusPeer.URL(), victim.valAddr)
 				if !ok || signedH <= killH {
 					return false, fmt.Sprintf("%s last_signed_height=%d (ok=%v want>%d)", victim.name, signedH, ok, killH)
 				}
@@ -1645,6 +1657,13 @@ func TestT5_MultiProcessFaultScenarios(t *testing.T) {
 		}
 
 		cl.assertFullClusterHealthyAndIdentical(cl.vals, 8)
+		for _, watch := range watches {
+			watch.stop()
+		}
+		if observer.err != nil {
+			t.Fatal(observer.err)
+		}
+		t.Logf("observer verified %d distinct signed vote slots across rolling restarts", len(observer.seen))
 		cl.StopAll()
 		cl.assertPersistedBlocksZeroEvidence(cl.vals)
 	})
