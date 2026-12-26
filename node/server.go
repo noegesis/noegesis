@@ -702,20 +702,37 @@ func (n *DevnetNode) handleBrainLineage(w http.ResponseWriter, _ *http.Request) 
 	writeJSON(w, http.StatusOK, snap.Lineage)
 }
 
+// Only an omitted selector means latest. A malformed query must not silently
+// select another model, even if net/url would discard the invalid parameter.
+func brainGenerationIndex(r *http.Request, count int) (int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, fmt.Errorf("invalid query: %w", err)
+	}
+	values, explicit := query["gen"]
+	if !explicit {
+		return count - 1, nil
+	}
+	if len(values) != 1 {
+		return 0, fmt.Errorf("expected one generation")
+	}
+	index, err := strconv.Atoi(values[0])
+	if err != nil || index < 0 || index >= count {
+		return 0, fmt.Errorf("invalid generation %q (valid: 0..%d)", values[0], count-1)
+	}
+	return index, nil
+}
+
 // handleBrainProvenance returns raw client-verifiable on-chain consensus
 // artifacts (header, commit/reveal txs, and BFT QC) for the latest (or ?gen=N)
 // open-sourced brain generation with zero node signing (SPEC-003 §5.3).
 func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Request) {
 	snap := n.loadSnapshot()
 
-	genIdx := len(snap.Provenances) - 1
-	if q := r.URL.Query().Get("gen"); q != "" {
-		parsed, err := strconv.Atoi(q)
-		if err != nil || parsed < 0 || parsed >= len(snap.Provenances) {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid generation %q (valid: 0..%d)", q, len(snap.Provenances)-1))
-			return
-		}
-		genIdx = parsed
+	genIdx, err := brainGenerationIndex(r, len(snap.Provenances))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	prov := snap.Provenances[genIdx]
 	gen := prov.Gen
@@ -776,11 +793,10 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 // inspect, distill, or fine-tune.
 func (n *DevnetNode) handleBrainDownload(w http.ResponseWriter, r *http.Request) {
 	snap := n.loadSnapshot()
-	genIdx := len(snap.Lineage) - 1
-	if q := r.URL.Query().Get("gen"); q != "" {
-		if parsed, err := strconv.Atoi(q); err == nil && parsed >= 0 && parsed < len(snap.Lineage) {
-			genIdx = parsed
-		}
+	genIdx, err := brainGenerationIndex(r, len(snap.Lineage))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	gen := snap.Lineage[genIdx]
 

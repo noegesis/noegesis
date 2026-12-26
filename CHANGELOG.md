@@ -499,6 +499,7 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+- Reject invalid or ambiguous generation selectors with HTTP 400 on both model download and provenance. Omitting `gen` still selects the latest model.
 - Keep the published v10 node identity and test-only v11 node key if temporary file removal or directory sync fails. The creator still returns the error.
 - Keep reading during block sync with a bounded, ordered P2P receive queue. Test progress, slow links and recovery from a dropped connection without changing socket deadlines.
 - **Eliminate BFT vote-archiving race between `chainMu.Unlock()` and `onBFTHeightCommitted()` (`p2p/bft_consensus.go`)**:
