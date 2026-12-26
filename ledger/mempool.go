@@ -106,6 +106,7 @@ type mempoolIndex struct {
 	acctTotalCost   *counted.AddressMap[uint64]
 	pendingTailHeap *counted.IndexedHeap[*mempoolEntry]
 	queuedHeap      *counted.IndexedHeap[*mempoolEntry]
+	totalBytes      uint64
 	pendingCount    int
 	queuedCount     int
 	evictionTouched uint64
@@ -229,6 +230,7 @@ func (m *mempoolIndex) clone() *mempoolIndex {
 	out.acctTotalCost = counted.NewMempoolAddressMap[uint64](m.acctTotalCost.Len())
 	out.pendingCount = m.pendingCount
 	out.queuedCount = m.queuedCount
+	out.totalBytes = m.totalBytes
 	out.trackEvents = m.trackEvents
 	var lastSender ncrypto.Address
 	var hasLastSender bool
@@ -302,6 +304,7 @@ func (m *mempoolIndex) addPendingWithReason(e *mempoolEntry, reason MempoolEvent
 	m.pendingByAcct.Set(e.tx.Sender, e.tx.Nonce, e)
 	m.byID.Set(e.id, e)
 	m.pendingCount++
+	m.totalBytes += e.size
 	prevCost, _ := m.acctTotalCost.Get(e.tx.Sender)
 	m.acctTotalCost.Set(e.tx.Sender, prevCost+e.cost)
 	if curTail, _ := m.pendingTails.Get(e.tx.Sender); curTail == nil || e.tx.Nonce >= curTail.tx.Nonce {
@@ -322,6 +325,7 @@ func (m *mempoolIndex) removePendingWithReason(e *mempoolEntry, reason MempoolEv
 	m.pendingByAcct.Delete(sender, e.tx.Nonce)
 	m.byID.Delete(e.id)
 	m.pendingCount--
+	m.totalBytes -= e.size
 	m.recordEvent(MempoolEventRemoved, reason, e)
 	if prevCost, _ := m.acctTotalCost.Get(sender); prevCost >= e.cost {
 		m.acctTotalCost.Set(sender, prevCost-e.cost)
@@ -352,6 +356,7 @@ func (m *mempoolIndex) addQueuedWithReason(e *mempoolEntry, queuedAt uint64, rea
 	m.queuedByAcct.Set(e.tx.Sender, e.tx.Nonce, e)
 	m.byID.Set(e.id, e)
 	m.queuedCount++
+	m.totalBytes += e.size
 	prevCost, _ := m.acctTotalCost.Get(e.tx.Sender)
 	m.acctTotalCost.Set(e.tx.Sender, prevCost+e.cost)
 	m.queuedHeapPush(e)
@@ -371,6 +376,7 @@ func (m *mempoolIndex) removeQueuedWithReason(e *mempoolEntry, reason MempoolEve
 	m.byID.Delete(e.id)
 	m.queuedHeapRemove(e)
 	m.queuedCount--
+	m.totalBytes -= e.size
 	m.recordEvent(MempoolEventRemoved, reason, e)
 	if prevCost, _ := m.acctTotalCost.Get(sender); prevCost >= e.cost {
 		m.acctTotalCost.Set(sender, prevCost-e.cost)
@@ -388,6 +394,7 @@ func (m *mempoolIndex) replaceEntry(oldE, newE *mempoolEntry) {
 	sender := oldE.tx.Sender
 	newE.pendingHeapIdx = -1
 	newE.queuedHeapIdx = -1
+	m.totalBytes = m.totalBytes - oldE.size + newE.size
 	m.byID.Delete(oldE.id)
 	m.byID.Set(newE.id, newE)
 	m.recordEvent(MempoolEventRemoved, MempoolEventReasonReplaced, oldE)
@@ -839,11 +846,15 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	if err := c.CheckTxMempoolEligibility(tx); err != nil {
 		return err
 	}
+	return c.insertVerifiedTx(tx, id, EstimateTxBytes(tx), c.Height())
+}
+
+func (c *Chain) insertVerifiedTx(tx *Tx, id ncrypto.Hash, txSize, height uint64) error {
+	mp := c.ensureMempool()
 	cost, err := c.txMaxCost(tx)
 	if err != nil {
 		return err
 	}
-	txSize := EstimateTxBytes(tx)
 	var wireBytes int
 	if c.packing != nil {
 		wireBytes, err = c.packing.TxBytes(tx)
@@ -937,7 +948,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 		}
 		mp.removeQueued(victim)
 	}
-	mp.addQueued(entry, c.Height())
+	mp.addQueued(entry, height)
 	return nil
 }
 

@@ -2,12 +2,15 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
@@ -17,26 +20,132 @@ import (
 // SyncNodeV11 owns the data directory lock until all network workers stop.
 // It can serve and verify certified history without access to a validator key.
 type SyncNodeV11 struct {
-	peer    *p2p.PeerNode
-	lock    *DataDirLock
-	walPath string
+	peer           *p2p.PeerNode
+	lock           *DataDirLock
+	walPath        string
+	mode           string
+	lifecycle      sync.Mutex
+	validator      bool
+	closed         bool
+	cancelProducer context.CancelFunc
+	producerDone   chan struct{}
 }
 
 // EnableValidator attaches an existing signing WAL under the same directory
 // lock as certified history. A missing WAL must be initialized explicitly.
 func (n *SyncNodeV11) EnableValidator(key *ncrypto.KeyPair) error {
-	return n.peer.EnableValidatorV11(n.walPath, key)
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return os.ErrClosed
+	}
+	if err := n.peer.EnableValidatorV11(n.walPath, key); err != nil {
+		return err
+	}
+	n.validator = true
+	return nil
 }
 
 func (n *SyncNodeV11) Propose(timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) error {
 	return n.peer.ProposeNextV11(timestamp, exam, candidates)
 }
 
-func (n *SyncNodeV11) Start(addr string) error   { return n.peer.Start(addr) }
+func (n *SyncNodeV11) Start(addr string) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return os.ErrClosed
+	}
+	if n.peer.Addr() != "" {
+		return errors.New("node: listener already started")
+	}
+	return n.peer.Start(addr)
+}
+
+func (n *SyncNodeV11) SubmitSignedTx(tx *ledger.Tx) (ncrypto.Hash, error) {
+	return n.peer.SubmitTxV11(tx)
+}
+
+// StartProducer runs outside consensus. The validator cannot start on a
+// public network without configured feeds, even when the next block is empty.
+func (n *SyncNodeV11) StartProducer(interval time.Duration, feeds map[string]string) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return os.ErrClosed
+	}
+	if !n.validator {
+		return p2p.ErrSignStateRequired
+	}
+	if interval <= 0 || n.peer.Addr() == "" || n.cancelProducer != nil {
+		return errors.New("node: invalid producer interval, missing listener or producer already running")
+	}
+	sources := make(map[string]string, len(feeds))
+	for name, url := range feeds {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(url) == "" {
+			return ErrRealityFeedsRequired
+		}
+		sources[name] = url
+	}
+	if n.mode != NetworkDevnet && len(sources) == 0 {
+		return ErrRealityFeedsRequired
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	n.cancelProducer = cancel
+	n.producerDone = make(chan struct{})
+	go n.runProducer(ctx, interval, sources)
+	return nil
+}
+
+func (n *SyncNodeV11) runProducer(ctx context.Context, interval time.Duration, feeds map[string]string) {
+	defer close(n.producerDone)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	fetch := func(slot ledger.ExamSlotV11, cutoff int64) (*ledger.BlockExamPayload, error) {
+		payload, _, err := assembleExamPayload(ctx, n.mode, feeds, nil, slot.Epoch, cutoff, slot.FutureBlockHash)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return payload, err
+	}
+	var lastFailure string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n.peer.FatalError() != nil {
+				return
+			}
+			err := n.peer.TryProposeV11(func() int64 { return time.Now().Unix() }, fetch)
+			if err == nil {
+				lastFailure = ""
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err.Error() != lastFailure {
+				lastFailure = err.Error()
+				fmt.Fprintf(os.Stderr, "[BFT v11] proposal failed at height %d: %v\n", n.Height()+1, err)
+			}
+		}
+	}
+}
 func (n *SyncNodeV11) Addr() string              { return n.peer.Addr() }
 func (n *SyncNodeV11) Connect(addr string) error { return n.peer.Connect(addr) }
 func (n *SyncNodeV11) Height() uint64            { return n.peer.Height() }
 func (n *SyncNodeV11) Close() error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return nil
+	}
+	n.closed = true
+	if n.cancelProducer != nil {
+		n.cancelProducer()
+		<-n.producerDone
+	}
 	return errors.Join(n.peer.Close(), n.lock.Close())
 }
 
@@ -54,7 +163,7 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	if err != nil {
 		return nil, err
 	}
-	node := &SyncNodeV11{lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json")}
+	node := &SyncNodeV11{mode: state.State.Bonding.Network, lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json")}
 	defer func() {
 		if node.peer == nil {
 			_ = lock.Close()
