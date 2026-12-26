@@ -13,6 +13,7 @@ import (
 func (n *SyncNodeV11) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/status", n.handleStatusV11)
+	mux.HandleFunc("GET /api/block", n.handleBlockV11)
 	mux.HandleFunc("POST /api/tx/submit", n.handleSubmitV11)
 	mux.HandleFunc("GET /api/brain/download", n.handleExportV11)
 	mux.HandleFunc("GET /api/brain/provenance", n.handleExportV11)
@@ -20,17 +21,54 @@ func (n *SyncNodeV11) Handler() http.Handler {
 }
 
 func (n *SyncNodeV11) handleStatusV11(w http.ResponseWriter, _ *http.Request) {
-	tip, err := n.peer.CertifiedTipV11()
+	status, err := n.peer.CertifiedStatusV11()
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
+	tip := status.Tip
+	var round *uint32
+	var step *uint8
+	if height, r, s, ok := n.peer.BFTRoundState(); ok && height == tip.Height+1 {
+		round, step = &r, &s
+	}
+	observed := n.peer.ObservedCommitSignedHeights()
+	signing := make([]ValidatorSigningStatus, len(status.Validators))
+	for i, addr := range status.Validators {
+		signing[i].Address = addr.String()
+		height := status.LastSigned[addr]
+		if h := observed[addr]; h > height && h <= tip.Height {
+			height = h
+		}
+		if height > 0 {
+			signing[i].LastSignedHeight = &height
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"tip_hash": tip.Hash().Hex(), "state_root": tip.StateRoot.Hex(),
+		"current_round": round, "current_step": step,
+		"validator_count": len(signing), "validator_signing": signing,
 		"network": n.mode, "network_id": n.peer.NetworkID, "protocol_version": 11,
 		"genesis_hash": n.genesis.GenesisHash().Hex(), "height": tip.Height,
 		"block_hash": tip.Hash().Hex(), "epoch": tip.Epoch,
-		"peers": n.peer.PeerCount(), "mempool_count": n.peer.PendingTxCountV11(),
+		"peers": n.peer.PeerCount(), "mempool_count": status.Pending,
 		"baseline_arch_hash": tip.BaselineArchHash.Hex(), "baseline_weight_root": tip.BaselineWeightRoot.Hex(),
+	})
+}
+
+func (n *SyncNodeV11) handleBlockV11(w http.ResponseWriter, r *http.Request) {
+	height, ok := blockHeightQuery(w, r)
+	if !ok {
+		return
+	}
+	entry, ok := n.peer.BlockCommitmentV11(height)
+	if !ok {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("block at height %d not found", height))
+		return
+	}
+	writeJSON(w, http.StatusOK, BlockCommitmentResponse{
+		Height: height, Hash: entry.Hash.Hex(), StateRoot: entry.StateRoot.Hex(),
+		GenesisHash: n.genesis.GenesisHash().Hex(),
 	})
 }
 

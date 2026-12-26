@@ -947,24 +947,32 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, snap.RecentBlocks)
 }
 
-// handleBlockByHeight serves GET /api/block?height=<h> from the immutable
-// committed snapshot in O(1) time without acquiring n.mu or scanning the chain.
-func (n *DevnetNode) handleBlockByHeight(w http.ResponseWriter, r *http.Request) {
+func blockHeightQuery(w http.ResponseWriter, r *http.Request) (uint64, bool) {
 	vals := r.URL.Query()["height"]
 	if len(vals) != 1 || vals[0] == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("height query parameter must be a single non-negative integer"))
-		return
+		return 0, false
 	}
 	rawH := vals[0]
 	for i := 0; i < len(rawH); i++ {
 		if rawH[i] < '0' || rawH[i] > '9' {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: expected non-negative decimal integer", rawH))
-			return
+			return 0, false
 		}
 	}
 	h, err := strconv.ParseUint(rawH, 10, 64)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: %w", rawH, err))
+		return 0, false
+	}
+	return h, true
+}
+
+// handleBlockByHeight serves GET /api/block?height=<h> from the immutable
+// committed snapshot in O(1) time without acquiring n.mu or scanning the chain.
+func (n *DevnetNode) handleBlockByHeight(w http.ResponseWriter, r *http.Request) {
+	h, ok := blockHeightQuery(w, r)
+	if !ok {
 		return
 	}
 	snap := n.loadSnapshot()

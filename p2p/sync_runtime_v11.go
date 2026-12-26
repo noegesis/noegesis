@@ -26,11 +26,12 @@ type syncRuntimeV11 struct {
 	history  CertifiedHistoryV11
 	evidence EvidenceStoreV11
 	mempool  *ledger.MempoolV11
+	index    *CertifiedIndexV11
 }
 
 // NewSyncPeerV11 constructs a non-voting peer around a verified and replayed
 // v11 chain. It has no legacy chain, validator key or fallback wire version.
-func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.ExecutionStateV11, history CertifiedHistoryV11, evidence EvidenceStoreV11) (*PeerNode, error) {
+func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.ExecutionStateV11, history CertifiedHistoryV11, evidence EvidenceStoreV11, index *CertifiedIndexV11) (*PeerNode, error) {
 	if cfg.Identity == nil || state == nil || state.State.Bonding == nil || state.State.Committee == nil || state.State.Committee.Validators == nil ||
 		history == nil || evidence == nil {
 		return nil, errors.New("p2p: incomplete v11 sync state")
@@ -54,6 +55,10 @@ func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.Execution
 		return nil, err
 	}
 	rt := &syncRuntimeV11{state: state, history: history, evidence: evidence, mempool: ledger.NewMempoolV11(state)}
+	if index != nil && (uint64(len(index.blocks)) != state.Height()+1 || index.blocks[state.Height()].Hash != state.TipHeader().Hash()) {
+		return nil, errors.New("p2p: v11 index does not match the certified tip")
+	}
+	rt.index = index
 	p.transport.blocks = &blockReceiverV11{
 		node: p, runtime: rt,
 		applied: func(b *wireBlockV11) {
@@ -128,6 +133,9 @@ func (rt *syncRuntimeV11) prepare(h ledger.BlockHeaderV11, body ledger.BlockBody
 	return func() {
 		rt.state = next
 		rt.mempool.Advance(next)
+		if rt.index != nil {
+			rt.index.Append(h, b.QC)
+		}
 	}, nil
 }
 
@@ -226,6 +234,74 @@ func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {
 		// Each v11 block carries the exam payload at its committed slot.
 		fetchExamBundle: func(uint64, bool) ([]byte, bool) { return nil, false },
 	}
+}
+
+// CertifiedIndexV11 is an observation cache, built from verified replay
+// and handed to the peer before starting workers. It never feeds consensus.
+type CertifiedIndexV11 struct {
+	blocks     []BlockCommitmentV11
+	lastSigned map[ncrypto.Address]uint64
+}
+
+type BlockCommitmentV11 struct {
+	Hash, StateRoot ncrypto.Hash
+}
+
+func NewCertifiedIndexV11(genesis ledger.BlockHeaderV11) *CertifiedIndexV11 {
+	index := &CertifiedIndexV11{lastSigned: make(map[ncrypto.Address]uint64)}
+	index.Append(genesis, nil)
+	return index
+}
+
+// Append records an already verified, consecutive block and its QC.
+func (index *CertifiedIndexV11) Append(h ledger.BlockHeaderV11, qc *ledger.QuorumCertificate) {
+	index.blocks = append(index.blocks, BlockCommitmentV11{Hash: h.Hash(), StateRoot: h.StateRoot})
+	if qc != nil {
+		for _, vote := range qc.Votes {
+			index.lastSigned[vote.ValidatorAddr] = h.Height
+		}
+	}
+}
+
+func (p *PeerNode) BlockCommitmentV11(height uint64) (BlockCommitmentV11, bool) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil || rt.index == nil || height >= uint64(len(rt.index.blocks)) {
+		return BlockCommitmentV11{}, false
+	}
+	return rt.index.blocks[height], true
+}
+
+// CertifiedStatusV11 captures the tip, active committee and verified QC
+// heights under one read lock. Only the addresses in V_{tip+1} are exposed.
+type CertifiedStatusV11 struct {
+	Tip        ledger.BlockHeaderV11
+	Validators []ncrypto.Address
+	LastSigned map[ncrypto.Address]uint64
+	Pending    int
+}
+
+func (p *PeerNode) CertifiedStatusV11() (CertifiedStatusV11, error) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return CertifiedStatusV11{}, ledger.ErrInvalidBlock
+	}
+	active := rt.state.State.Committee.Validators.Validators
+	status := CertifiedStatusV11{
+		Tip: rt.state.TipHeader(), Pending: rt.mempool.PendingCount(),
+		Validators: make([]ncrypto.Address, len(active)),
+		LastSigned: make(map[ncrypto.Address]uint64, len(active)),
+	}
+	for i, v := range active {
+		status.Validators[i] = v.Address
+		if rt.index != nil {
+			status.LastSigned[v.Address] = rt.index.lastSigned[v.Address]
+		}
+	}
+	return status, nil
 }
 
 // CertifiedTipV11 captures a single verified tip for read-only exports.
