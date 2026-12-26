@@ -254,42 +254,36 @@ func TestR11_P1_6_TestBeforeEvict4hReplacement60sGrace40mWindowAndFullHandshakeP
 	}
 
 	// 2. 60s grace and 40m TEST_WINDOW transitions.
-	// Search inside occ's own /16 group (198.51.0.0/16) so candidates share occ's
-	// 8 tried buckets (1/512 per candidate -> deterministic <1ms search).
-	findCollider := func(b *pexAddrBook, occ string, seed int) string {
+	// Each scenario needs its own occupant and candidate. With a shared book,
+	// two occupants can hash to the same tried slot and select the same
+	// candidate, or a prior promotion can occupy the next scenario's slot.
+	winNow := int64(1_800_000_000)
+	setupCollision := func(occ, prefix string) (*pexAddrBook, string) {
+		t.Helper()
+		b := newPEXAddrBook("victim-window")
+		b.nowFunc = func() int64 { return winNow }
+		if !b.Add(occ, pexNetGroup(occ)) || !b.MarkGood(occ) {
+			t.Fatalf("failed to install tried occupant %s", occ)
+		}
 		tb := b.triedBucket(occ)
 		tp := b.bucketPosition(false, tb, occ)
-		for k := seed; k < seed+100_000; k++ {
-			c := fmt.Sprintf("198.51.%d.%d:19090", (k/250)%250+1, (k%250)+1)
-			if c == occ {
-				continue
-			}
-			if b.triedBucket(c) == tb && b.bucketPosition(false, tb, c) == tp {
-				return c
+		// Search the occupant's /16 once, without revisiting addresses.
+		for k := 0; k < 250*250; k++ {
+			c := fmt.Sprintf("%s.%d.%d:19090", prefix, k/250+1, k%250+1)
+			if c != occ && b.triedBucket(c) == tb && b.bucketPosition(false, tb, c) == tp {
+				if !b.Add(c, pexNetGroup(c)) {
+					t.Fatalf("failed to install collision candidate %s", c)
+				}
+				winNow += PEXReplacementSec + 10
+				return b, c
 			}
 		}
-		return ""
+		t.Fatalf("failed to find tried-slot collider for %s", occ)
+		return nil, ""
 	}
 
-	winNow := int64(1_800_000_000)
-	wb := newPEXAddrBook("victim-window")
-	wb.nowFunc = func() int64 { return winNow }
 	occGrace := "198.51.100.10:19090"
-	occStale := "198.51.100.11:19090"
-	wb.Add(occGrace, pexNetGroup(occGrace))
-	wb.MarkGood(occGrace)
-	wb.Add(occStale, pexNetGroup(occStale))
-	wb.MarkGood(occStale)
-	cGrace := findCollider(wb, occGrace, 1)
-	cStale := findCollider(wb, occStale, 2)
-	if cGrace == "" || cStale == "" {
-		t.Fatal("failed to find tried-slot colliders")
-	}
-	wb.Add(cGrace, pexNetGroup(cGrace))
-	wb.Add(cStale, pexNetGroup(cStale))
-
-	// Advance >= 4h so both occupants leave ADDRMAN_REPLACEMENT protection.
-	winNow += PEXReplacementSec + 10
+	wb, cGrace := setupCollision(occGrace, "198.51")
 	wb.MarkGood(cGrace)
 	cand, occ, ok := wb.PopTriedCollision()
 	if !ok || cand != cGrace || occ != occGrace {
@@ -321,6 +315,8 @@ func TestR11_P1_6_TestBeforeEvict4hReplacement60sGrace40mWindowAndFullHandshakeP
 
 	// Failed probe remains evictable even if > 40m elapse before the next sweep
 	// (no bogus upper cutoff canceling confirmed failed-probe eviction).
+	occStale := "198.51.100.11:19090"
+	wb, cStale := setupCollision(occStale, "198.51")
 	wb.MarkGood(cStale)
 	cand, occ, ok = wb.PopTriedCollision()
 	if !ok || cand != cStale || occ != occStale {
@@ -341,29 +337,7 @@ func TestR11_P1_6_TestBeforeEvict4hReplacement60sGrace40mWindowAndFullHandshakeP
 	// 40 minutes MUST NOT be re-tested by PopTriedCollision; only once >= 40m
 	// have elapsed since lastTryUnix does PopTriedCollision schedule a probe.
 	occWin := "93.184.216.10:19090"
-	wb.Add(occWin, pexNetGroup(occWin))
-	wb.MarkGood(occWin)
-	findWinCollider := func(b *pexAddrBook, target string) string {
-		tb := b.triedBucket(target)
-		tp := b.bucketPosition(false, tb, target)
-		for k := 1; k < 200_000; k++ {
-			c := fmt.Sprintf("93.184.%d.%d:19090", (k/250)%250+1, (k%250)+1)
-			if c == target {
-				continue
-			}
-			if b.triedBucket(c) == tb && b.bucketPosition(false, tb, c) == tp {
-				return c
-			}
-		}
-		return ""
-	}
-	cWin := findWinCollider(wb, occWin)
-	if cWin == "" {
-		t.Fatal("failed to find collider for TEST_WINDOW check")
-	}
-	wb.Add(cWin, pexNetGroup(cWin))
-	// Advance >= 4h so occWin leaves ADDRMAN_REPLACEMENT, then record a recent try.
-	winNow += PEXReplacementSec + 10
+	wb, cWin := setupCollision(occWin, "93.184")
 	wb.MarkAttempt(occWin)
 	// Advance 10m (past 60s grace, still inside 40m TEST_WINDOW): queue collision.
 	winNow += 10 * 60
