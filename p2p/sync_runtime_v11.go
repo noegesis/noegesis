@@ -325,6 +325,25 @@ func (p *PeerNode) PendingTxCountV11() int {
 	return 0
 }
 
+// A submission made in isolation has no gossip target. On the first
+// authenticated connection, offer at most one default burst to that peer.
+// Do not hold the chain lock during encoding or network queue operations.
+func (p *PeerNode) relayPendingV11(pc *peerConn) {
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return
+	}
+	p.chainMu.RLock()
+	pending := rt.mempool.PendingForRelay(DefaultTxBurst)
+	p.chainMu.RUnlock()
+	for _, tx := range pending {
+		wt, err := toWireTx(tx)
+		if err != nil || pc.send(MsgTx, TxMsg{Tx: wt}) != nil {
+			return
+		}
+	}
+}
+
 // SubmitTxV11 admits only a fully verified witness. A peer never suppresses
 // another witness based on the legacy transaction ID or a failed admission.
 func (p *PeerNode) SubmitTxV11(tx *ledger.Tx) (ncrypto.Hash, error) {

@@ -523,6 +523,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Fixed
 
+- The opt-in Wire v11 node now offers a bounded batch of pending signed transactions to its first authenticated peer after isolation. The default remains v10.
+
 - An offline Wire v11 devnet validator now pins its local exam corpus and
   can propose the first exam after restart. Testnet still requires live feeds.
 - Reject invalid or ambiguous generation selectors with HTTP 400 on both model download and provenance. Omitting `gen` still selects the latest model.
