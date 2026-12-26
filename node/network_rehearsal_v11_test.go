@@ -190,6 +190,12 @@ func TestV11_22_NetworkRehearsal(t *testing.T) {
 	if err != nil || tip.Hash() != state.TipHeader().Hash() {
 		t.Fatalf("late join tip: %v", err)
 	}
+	status := checkStatusV11(t, observer, state)
+	for _, signing := range status.ValidatorSigning {
+		if signing.Address == stake.Sender.String() && signing.LastSignedHeight != nil {
+			t.Fatal("newly staked validator has no signed block")
+		}
+	}
 	model, err := miner.EncodeBrainV11(brain)
 	if err != nil {
 		t.Fatal(err)

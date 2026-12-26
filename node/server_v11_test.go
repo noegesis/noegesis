@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -10,10 +11,103 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/p2p"
 )
+
+func checkStatusV11(t *testing.T, n *SyncNodeV11, want *ledger.ExecutionStateV11) StatusResponse {
+	t.Helper()
+	w := httptest.NewRecorder()
+	n.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/status", nil))
+	var status StatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("status: %d, %v", w.Code, err)
+	}
+	tip := want.TipHeader()
+	validators := want.State.Committee.Validators.Validators
+	if status.Height != tip.Height || status.TipHash != tip.Hash().Hex() || status.StateRoot != tip.StateRoot.Hex() ||
+		status.ValidatorCount != len(validators) || len(status.ValidatorSigning) != len(validators) {
+		t.Fatalf("wrong status at height %d: %s", tip.Height, w.Body)
+	}
+	for i, v := range validators {
+		got := status.ValidatorSigning[i]
+		if got.Address != v.Address.String() || (got.LastSignedHeight != nil && (*got.LastSignedHeight == 0 || *got.LastSignedHeight > tip.Height)) {
+			t.Fatalf("invalid signer %d: %+v", i, got)
+		}
+	}
+	return status
+}
+
+func TestV11_22_StatusAfterSyncAndRestart(t *testing.T) {
+	key := v11GenTestKey(t, "status-validator")
+	raw, state := syncGenesisV11(t, key, 0)
+	const network = "noegesis-testnet-1"
+	sourceDir := t.TempDir()
+	tip := certifiedHistoryFixtureV11(t, sourceDir, state, key, 3)
+	open := func(dir string) *SyncNodeV11 {
+		t.Helper()
+		n, err := OpenSyncNodeV11(dir, network, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.Close() })
+		return n
+	}
+	source := open(sourceDir)
+	clientDir := t.TempDir()
+	client := open(clientDir)
+	genesis := checkStatusV11(t, client, state)
+	if genesis.CurrentRound != nil || genesis.CurrentStep != nil || genesis.ValidatorSigning[0].LastSignedHeight != nil {
+		t.Fatal("observer reported a round or signature at genesis")
+	}
+	if err := source.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Connect(source.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for client.Height() < tip.Height() {
+		if time.Now().After(deadline) {
+			t.Fatalf("observer stopped at %d", client.Height())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	checkSigner := func(n *SyncNodeV11) {
+		t.Helper()
+		status := checkStatusV11(t, n, tip)
+		if h := status.ValidatorSigning[0].LastSignedHeight; h == nil || *h != tip.Height() {
+			t.Fatalf("missing verified QC height %d", tip.Height())
+		}
+	}
+	checkSigner(client)
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := open(clientDir)
+	checkSigner(restarted)
+	server := httptest.NewServer(restarted.Handler())
+	defer server.Close()
+	sample, err := fetchNodeStatusSample(context.Background(), server.Client(), 2*time.Second, server.URL)
+	if err != nil || sample.ProtocolVersion != 11 || sample.Height != tip.Height() {
+		t.Fatalf("compare-nodes status: %+v, %v", sample, err)
+	}
+	for _, h := range []ledger.BlockHeaderV11{state.TipHeader(), tip.TipHeader()} {
+		block, err := fetchNodeBlockCommitment(context.Background(), server.Client(), 2*time.Second, server.URL, h.Height)
+		if err != nil || block.StateRoot != h.StateRoot.Hex() || block.Hash != h.Hash().Hex() || block.GenesisHash != sample.GenesisHash {
+			t.Fatalf("compare-nodes commitment at %d: %+v, %v", h.Height, block, err)
+		}
+	}
+	for query, code := range map[string]int{"height=1&height=2": 400, "height=-1": 400, "height=4": 404} {
+		w := httptest.NewRecorder()
+		restarted.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/block?"+query, nil))
+		if w.Code != code {
+			t.Fatalf("%s: got %d, want %d", query, w.Code, code)
+		}
+	}
+}
 
 func TestV11_22_HTTPSubmission(t *testing.T) {
 	key := v11GenTestKey(t, "http-validator")

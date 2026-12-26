@@ -271,6 +271,7 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 		}
 	}()
 	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
+	history.index = p2p.NewCertifiedIndexV11(state.TipHeader())
 	node.history = history
 	state, err = history.restore(state)
 	if err != nil {
@@ -290,7 +291,8 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 		return nil, err
 	}
 	node.peer, err = p2p.NewSyncPeerV11(networkID, p2p.PeerConfigV11{Identity: identity, ClientVersion: p2p.CurrentClientVersion},
-		state, history, NewPersistentEvidencePoolV11(dataDir, pool))
+		state, history, NewPersistentEvidencePoolV11(dataDir, pool), history.index)
+	history.index = nil
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +302,7 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 type certifiedHistoryV11 struct {
 	dir      string
 	snapshot *ProvenanceSnapshotV11
+	index    *p2p.CertifiedIndexV11
 	// Only the commit path writes tip. Serving peers read immutable files.
 	tip uint64
 }
@@ -392,6 +395,9 @@ func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.
 			if err := s.snapshot.appendCertified(state, record); err != nil {
 				return nil, fmt.Errorf("%w: v11 height %d: %w", ErrCorruptBlocksLog, height, err)
 			}
+		}
+		if s.index != nil {
+			s.index.Append(record.State.TipHeader(), record.QC)
 		}
 		state = record.State
 	}
