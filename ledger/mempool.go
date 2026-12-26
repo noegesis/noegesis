@@ -779,8 +779,10 @@ func (c *Chain) InstallPackingPolicy(policy PackingPolicy) {
 // descending fee/byte while strictly respecting per-sender nonce ordering
 // (go-ethereum TransactionsByPriceAndNonce semantics, 100% deterministic).
 func (c *Chain) selectPendingForBlock() []*mempoolEntry {
-	mp := c.ensureMempool()
-	if mp.pendingCount == 0 {
+	// Proposal assembly can run under a shared chain lock. Only writers
+	// may initialize the index, even when the first proposal is empty.
+	mp := c.mp
+	if mp == nil || mp.pendingCount == 0 {
 		return nil
 	}
 	senders := mp.pendingByAcct.SortedAccounts()

@@ -44,6 +44,9 @@ func TestV11_22_ExecuteMixedBlockAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool := NewMempoolV11(state)
+	if len(pool.Candidates()) != 0 || pool.PendingCount() != 0 || pool.pool.mp != nil {
+		t.Fatal("reading an empty pool must not initialize the index under a shared lock")
+	}
 	badWitness := commit.Clone()
 	badWitness.Signature[0] ^= 1
 	if _, _, err := pool.Submit(badWitness); !errors.Is(err, ncrypto.ErrInvalidSignature) {
