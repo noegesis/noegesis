@@ -349,7 +349,7 @@ func TestV11_03_AssemblySkipsAndReplays(t *testing.T) {
 	}
 	check := func(trial int, candidates, want []*Tx, budget uint64) {
 		t.Helper()
-		_, got, _ := assembleBlockV11(bond, com, 1, proposer, nil, nil, candidates, budget)
+		_, got, _ := assembleBlockV11(bond, com, 1, proposer, nil, nil, candidates, budget, nil)
 		if !slices.Equal(got, want) {
 			t.Fatalf("trial %d budget %d: picked %v, want %v", trial, budget, got, want)
 		}
@@ -385,7 +385,8 @@ func TestV11_03_ProductionCodeDoesNotReferenceV11TxBytesSymbols(t *testing.T) {
 	root := ".."
 	target := filepath.Join("ledger", "txbytes_v11.go")
 	allowedFiles := map[string]bool{
-		target: true,
+		filepath.Join("p2p", "packing_v11.go"): true,
+		target:                                 true,
 		filepath.Join("ledger", "committee_v11.go"): true,
 	}
 	fset := token.NewFileSet()

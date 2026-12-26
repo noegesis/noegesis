@@ -31,14 +31,15 @@ type syncFrame struct {
 	err     error
 	// A nonzero size hands a validated header back to the consumer without
 	// buffering its body. Only the last entry in a batch can do this.
-	size int
+	size     int
+	overhead int64
 }
 
 func (f syncFrame) charge() int64 {
 	if f.payload == nil {
 		return 0
 	}
-	return int64(cap(f.payload)) + 1
+	return int64(cap(f.payload)) + 1 + f.overhead
 }
 
 // readSyncBatch temporarily owns the socket's read side. Control frames can
@@ -51,9 +52,13 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 		session = sessions[0]
 	}
 	frames := make(chan syncFrame, MaxBlocksPerResponse)
+	var result <-chan syncFrame = frames
+	if session != nil {
+		result = queuePageFrames(frames)
+	}
 	go func() {
 		defer close(frames)
-		for i := 0; i < cap(frames); i++ {
+		for i := 0; session != nil || i < cap(frames); i++ {
 			select {
 			case <-stop:
 				return
@@ -70,6 +75,11 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 			if session != nil {
 				// AEAD opens in place in an exactly sized ciphertext buffer.
 				reserve = int64(n)
+				// Interleaved tiny control frames also consume queue memory.
+				// A flood must exhaust the shared budget before exhausting RAM.
+				if i >= cap(frames) {
+					reserve = max(reserve, 128)
+				}
 			}
 			if !b.reserve(reserve) {
 				// The payload clock starts on header receipt even when the
@@ -88,12 +98,45 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 				f.payload = make([]byte, len(payload))
 				copy(f.payload, payload)
 			}
+			if session != nil && i >= cap(frames) && f.payload != nil {
+				f.overhead = max(0, 128-f.charge())
+			}
 			b.used.Add(f.charge() - reserve)
 			frames <- f
-			if err != nil {
+			if err != nil || session != nil && typ == MsgBlocksEnd {
 				return
 			}
 		}
 	}()
-	return frames
+	return result
+}
+
+// While the consumer verifies a block, accept further frames until the
+// authenticated page end or the shared byte budget hands back a header.
+// A frame-count ceiling would stall a valid 128-block page with bundles.
+func queuePageFrames(input <-chan syncFrame) <-chan syncFrame {
+	output := make(chan syncFrame)
+	go func() {
+		defer close(output)
+		var pending []syncFrame
+		for input != nil || len(pending) != 0 {
+			var send chan syncFrame
+			var first syncFrame
+			if len(pending) != 0 {
+				send, first = output, pending[0]
+			}
+			select {
+			case frame, ok := <-input:
+				if !ok {
+					input = nil
+					continue
+				}
+				pending = append(pending, frame)
+			case send <- first:
+				pending[0] = syncFrame{}
+				pending = pending[1:]
+			}
+		}
+	}()
+	return output
 }

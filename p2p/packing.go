@@ -5,6 +5,8 @@ import (
 	"github.com/noegesis/noegesis/ledger"
 )
 
+const proposalVoteBytes = ncrypto.SignatureSize + 128
+
 // ProposalBlockLimit reserves the larger envelope (a signed proposal with
 // POL) and a full committee of votes, following CometBFT MaxDataBytes.
 // Both QC and POL use CommitVote. A 32-byte address costs at most 64 gob
@@ -14,12 +16,11 @@ import (
 // IDs themselves are fixed deterministically in p2p/wire.go init()).
 func ProposalBlockLimit(validators int) int {
 	const envelope = 1 + ncrypto.PublicKeySize + ncrypto.SignatureSize + 1024
-	const vote = ncrypto.SignatureSize + 128
 	const usable = MaxFrameBytes - envelope - 4096
-	if validators < 0 || validators > usable/vote {
+	if validators < 0 || validators > usable/proposalVoteBytes {
 		return 0
 	}
-	return usable - validators*vote
+	return usable - validators*proposalVoteBytes
 }
 
 // CheckProducedBlockSize gates the unsigned-by-committee body, then checks

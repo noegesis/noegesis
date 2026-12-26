@@ -98,6 +98,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Wire v11 proposal and synchronization budgets (item 16, tests only)**: Bound signed proposals by both committee sizes, page authenticated history by plaintext bytes, and resume from the reported tip with at most two outstanding requests per node.
+
 - **Wire v11 genesis (item 15c, tests only)**: Rebuild the BFT genesis state and header from the verified document, check both derived hashes and replay the genesis fixture across platforms.
 
 - Wire v11 item 01b adds test-only per-token gas accounting for the full vocabulary and persistent state, with checked totals. Wire v10 retains instruction-only gas until the item 22 cutover.
