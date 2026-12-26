@@ -2,10 +2,12 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -458,4 +460,108 @@ func TestV11_22_AutonomousGossipAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(func() bool { return validator.Height() > tip })
+}
+
+func TestV11_22_DevnetExamAfterRestart(t *testing.T) {
+	const network = "noegesis-devnet-1"
+	const anchor = "devnet:local-exam"
+	key := v11GenTestKey(t, "devnet-validator")
+	when := time.Now().Unix() - 60
+	entry, err := MakeGenesisValidatorTxV11(NetworkDevnet, anchor, when, 200*protocol.NoetsPerNOE, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := BuildNetworkGenesisV11(NetworkDevnet, anchor, when, []GenesisValidatorTx{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, state, err := LoadNetworkGenesisV11(raw, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := InitValidatorStateV11(dir, network, raw); err != nil {
+		t.Fatal(err)
+	}
+	start := func() *SyncNodeV11 {
+		t.Helper()
+		n, err := OpenSyncNodeV11(dir, network, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.Close() })
+		if err := n.EnableValidator(key); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.StartProducer(50*time.Millisecond, nil); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	wait := func(n *SyncNodeV11, height uint64) {
+		t.Helper()
+		deadline := time.Now().Add(12 * time.Second)
+		for n.Height() < height {
+			if err := n.FatalError(); err != nil {
+				t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("devnet stopped at height %d, want %d", n.Height(), height)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	n := start()
+	wait(n, 1)
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, realityCorpusFile)
+	corpus, err := os.ReadFile(path)
+	if err != nil || len(corpus) < 512 {
+		t.Fatalf("missing devnet corpus snapshot: %d bytes, %v", len(corpus), err)
+	}
+	n = start()
+	_, _, examHeight, _, _ := state.Schedule().Bounds(1)
+	wait(n, examHeight+1)
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	history := &certifiedHistoryV11{dir: filepath.Join(dir, "blocks-v11")}
+	for height := uint64(1); height <= examHeight+1; height++ {
+		frame, err := history.ReadCertifiedV11(height)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot := state.NextExamSlot()
+		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slot != nil {
+			want, _, err := assembleExamPayload(context.Background(), NetworkDevnet, nil, corpus, slot.Epoch, state.CommitTimestamp(), slot.FutureBlockHash)
+			if err != nil || !reflect.DeepEqual(record.Body.ExamPayload, want) {
+				t.Fatalf("height %d did not use the pinned corpus: %v", height, err)
+			}
+		}
+		state = record.State
+	}
+}
+
+func TestV11_22_DevnetCorpusRefusesDamage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, realityCorpusFile)
+	truncated := []byte("incomplete")
+	if err := os.WriteFile(path, truncated, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devnetCorpusV11(dir); err == nil {
+		t.Fatal("accepted a truncated snapshot")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, truncated) {
+		t.Fatalf("replaced damaged snapshot: %v", err)
+	}
 }
