@@ -601,12 +601,32 @@ func TestV11_17_EncryptedRecovery(t *testing.T) {
 				pm.Block = &tampered
 				typ, msg = MsgProposal, pm
 			}
+			// A round advertisement can precede the refetch on the same
+			// connection. Force that ordering and require both messages.
+			p.BroadcastNewRoundStep(p.currentNewRoundStep())
 			if err := badRelay.WriteMsg(typ, payload17(t, typ, msg)); err != nil {
 				t.Fatal(err)
 			}
-			got, raw, err := goodRelay.ReadMsg()
-			if err != nil || got != MsgGetBlocks {
-				t.Fatalf("refetch: type=%d err=%v", got, err)
+			var raw []byte
+			sawRound := false
+			for {
+				got, frame, err := goodRelay.ReadMsg()
+				if err != nil {
+					t.Fatalf("refetch: sawRound=%v err=%v", sawRound, err)
+				}
+				if got == MsgNewRoundStep {
+					var step roundStepV11
+					if err := gob.NewDecoder(bytes.NewReader(frame)).Decode(&step); err != nil || step.Height == 0 {
+						t.Fatalf("round step=%+v err=%v", step, err)
+					}
+					sawRound = true
+					continue
+				}
+				if got != MsgGetBlocks || !sawRound {
+					t.Fatalf("refetch: type=%d sawRound=%v", got, sawRound)
+				}
+				raw = frame
+				break
 			}
 			var req GetBlocksMsg
 			if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&req); err != nil || req.FromHeight != 2 {
