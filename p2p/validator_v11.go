@@ -213,10 +213,25 @@ func (p *PeerNode) admitProposalV11(pm *proposalMsgV11) {
 	}
 }
 
-// ProposeV11 signs a fresh block or re-proposes the validValue with its POL,
-// using the current height and round of Tendermint Algorithm 1, lines 10–21.
-// A fresh body is supplied by the local producer, never by a remote peer.
+// ProposeNextV11 builds a fresh body from the locally verified tip, archived
+// precommits and pending evidence. The producer supplies the exam and ordered
+// transaction candidates. A POL re-proposal reuses the original body.
+func (p *PeerNode) ProposeNextV11(timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) error {
+	return p.proposeV11(func(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
+		return p.assembleProposalV11(state, proposer, round, timestamp, exam, candidates)
+	})
+}
+
+// ProposeV11 signs an explicitly supplied body after checking every commitment.
+// Both entry points follow Tendermint Algorithm 1, lines 10–21.
 func (p *PeerNode) ProposeV11(timestamp int64, body ledger.BlockBodyV11) error {
+	return p.proposeV11(func(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
+		h, err := state.BuildProposalHeaderV11(proposer, round, timestamp, body)
+		return h, body, err
+	})
+}
+
+func (p *PeerNode) proposeV11(build func(*ledger.ExecutionStateV11, ncrypto.Address, uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error)) error {
 	rt := p.syncRuntimeV11()
 	if rt == nil || !rt.voting {
 		return ErrSignStateRequired
@@ -234,8 +249,12 @@ func (p *PeerNode) ProposeV11(timestamp int64, body ledger.BlockBodyV11) error {
 	if !ready {
 		return ledger.ErrInvalidBlock
 	}
+	proposer, err := state.State.Committee.Validators.ProposerForRound(state.Height()+1, round, state.TipHeader().Hash())
+	if err != nil || proposer.Address != key.Address {
+		return ledger.ErrUnexpectedProposer
+	}
 	if validRound < 0 {
-		h, err := state.BuildProposalHeaderV11(key.Address, round, timestamp, body)
+		h, body, err := build(state, key.Address, round)
 		if err != nil {
 			return err
 		}
@@ -248,7 +267,17 @@ func (p *PeerNode) ProposeV11(timestamp int64, body ledger.BlockBodyV11) error {
 			return err
 		}
 	}
-	pm, err := store.signProposalV11(state, key, b, round, validRound, pol)
+	prepared, err := store.prepareProposalV11(state, key, b, round, validRound, pol)
+	if err != nil {
+		return err
+	}
+	p.bftMu.Lock()
+	if p.bft.halted || p.bft.height != state.Height()+1 || p.bft.round != round || p.bft.step != StepPropose || p.bft.validRound != validRound {
+		p.bftMu.Unlock()
+		return ledger.ErrInvalidBlock
+	}
+	pm, err := store.signPreparedProposalV11(state, key, prepared, round, validRound, pol)
+	p.bftMu.Unlock()
 	if err != nil {
 		if isFatalWALError(err) {
 			p.triggerFatalConsensusStop(err)

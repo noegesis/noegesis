@@ -144,3 +144,11 @@ func TestV11_22_ProposalWALRecovery(t *testing.T) {
 	st.LastProposalBlockHex += "00"
 	corrupt(st)
 }
+
+func (s *SignStateStore) signProposalV11(state *ledger.ExecutionStateV11, key *ncrypto.KeyPair, b *wireBlockV11, round uint32, validRound int64, pol []ledger.CommitVote) (*proposalMsgV11, error) {
+	prepared, err := s.prepareProposalV11(state, key, b, round, validRound, pol)
+	if err != nil {
+		return nil, err
+	}
+	return s.signPreparedProposalV11(state, key, prepared, round, validRound, pol)
+}

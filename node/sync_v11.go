@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/p2p"
 )
@@ -16,8 +17,19 @@ import (
 // SyncNodeV11 owns the data directory lock until all network workers stop.
 // It can serve and verify certified history without access to a validator key.
 type SyncNodeV11 struct {
-	peer *p2p.PeerNode
-	lock *DataDirLock
+	peer    *p2p.PeerNode
+	lock    *DataDirLock
+	walPath string
+}
+
+// EnableValidator attaches an existing signing WAL under the same directory
+// lock as certified history. A missing WAL must be initialized explicitly.
+func (n *SyncNodeV11) EnableValidator(key *ncrypto.KeyPair) error {
+	return n.peer.EnableValidatorV11(n.walPath, key)
+}
+
+func (n *SyncNodeV11) Propose(timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) error {
+	return n.peer.ProposeNextV11(timestamp, exam, candidates)
 }
 
 func (n *SyncNodeV11) Start(addr string) error   { return n.peer.Start(addr) }
@@ -42,7 +54,7 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	if err != nil {
 		return nil, err
 	}
-	node := &SyncNodeV11{lock: lock}
+	node := &SyncNodeV11{lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json")}
 	defer func() {
 		if node.peer == nil {
 			_ = lock.Close()

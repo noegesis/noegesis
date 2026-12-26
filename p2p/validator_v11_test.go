@@ -106,7 +106,7 @@ func TestV11_22_ValidatorRestart(t *testing.T) {
 }
 
 func TestV11_22_ValidatorNetwork(t *testing.T) {
-	state, key, keys := proposalStateV11(t)
+	state, _, keys := proposalStateV11(t)
 	peers := make(map[ncrypto.Address]*PeerNode)
 	for addr, k := range keys {
 		p := validatorPeerV11(t, state, k, t.TempDir())
@@ -146,20 +146,26 @@ func TestV11_22_ValidatorNetwork(t *testing.T) {
 		}
 	}
 	wait(0)
-	if err := peers[key.Address].ProposeV11(state.TipHeader().TimestampUnix+1, ledger.BlockBodyV11{}); err != nil {
-		t.Fatal(err)
-	}
-	wait(1)
-	leader := peers[key.Address]
-	leader.chainMu.RLock()
-	hash := leader.syncRuntimeV11().state.TipHeader().Hash()
-	leader.chainMu.RUnlock()
-	for _, p := range peers {
-		p.chainMu.RLock()
-		got := p.syncRuntimeV11().state.TipHeader().Hash()
-		p.chainMu.RUnlock()
-		if got != hash {
-			t.Fatal("different committed tips")
+	for height := uint64(1); height <= 3; height++ {
+		proposer, err := state.State.Committee.Validators.ProposerForRound(height, 0, state.TipHeader().Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		leader := peers[proposer.Address]
+		if err := leader.ProposeNextV11(state.TipHeader().TimestampUnix+1, nil, nil); err != nil {
+			t.Fatalf("propose %d: %v", height, err)
+		}
+		wait(height)
+		leader.chainMu.RLock()
+		state = leader.syncRuntimeV11().state
+		leader.chainMu.RUnlock()
+		for _, p := range peers {
+			p.chainMu.RLock()
+			got := p.syncRuntimeV11().state.TipHeader().Hash()
+			p.chainMu.RUnlock()
+			if got != state.TipHeader().Hash() {
+				t.Fatalf("different committed tips at %d", height)
+			}
 		}
 	}
 }

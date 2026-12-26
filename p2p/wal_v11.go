@@ -185,9 +185,9 @@ func checkUncommittedV11(state *ledger.ExecutionStateV11, h ledger.BlockHeaderV1
 	return err
 }
 
-// Sign the envelope only after the exact proposed block has passed local
-// admission. Re-emission also checks the stored block against today's limit.
-func (s *SignStateStore) signProposalV11(state *ledger.ExecutionStateV11, key *ncrypto.KeyPair, b *wireBlockV11, round uint32, validRound int64, pol []ledger.CommitVote) (*proposalMsgV11, error) {
+// Validate the exact candidate without holding the vote lock. Only the
+// final round check and the durable signature need to exclude a step change.
+func (s *SignStateStore) prepareProposalV11(state *ledger.ExecutionStateV11, key *ncrypto.KeyPair, b *wireBlockV11, round uint32, validRound int64, pol []ledger.CommitVote) (*walProposal, error) {
 	if s == nil || !s.wireV11 || key == nil || state == nil || b == nil {
 		return nil, ErrSignStateRequired
 	}
@@ -211,11 +211,17 @@ func (s *SignStateStore) signProposalV11(state *ledger.ExecutionStateV11, key *n
 	} else if h.Round > uint32(validRound) || ledger.VerifyPOLPrevotes(vs, view.genesis, h.Height, validRound, h.Hash(), pol) != nil {
 		return nil, ledger.ErrInvalidBlock
 	}
-	emit, sig, err := s.signAndPersistProposal(key, view.genesis, round, validRound, &walProposal{v11: b, header: h})
+	return &walProposal{v11: b, header: h}, nil
+}
+
+func (s *SignStateStore) signPreparedProposalV11(state *ledger.ExecutionStateV11, key *ncrypto.KeyPair, prepared *walProposal, round uint32, validRound int64, pol []ledger.CommitVote) (*proposalMsgV11, error) {
+	h := prepared.header
+	// Re-emission also checks the stored block against today's limit.
+	emit, sig, err := s.signAndPersistProposal(key, state.GenesisHash(), round, validRound, prepared)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := emit.v11.checkProposal(len(vs.Validators)); err != nil {
+	if _, err := emit.v11.checkProposal(len(state.State.Committee.Validators.Validators)); err != nil {
 		return nil, err
 	}
 	return &proposalMsgV11{Height: h.Height, Round: round, ValidRound: validRound, Block: emit.v11,

@@ -184,3 +184,79 @@ func (budget proposalBudgetV11) assemble(bond *ledger.BondingStateV11, com *ledg
 		bond, com, budget.header.Height, budget.header.Proposer, body.LastCommit, evidence, txs, budget.fits)
 	return body, deferred
 }
+
+// assembleProposalV11 uses the full epoch executor for admission. A miner
+// transaction may depend on earlier transactions in this very block. The
+// committee-only assembler cannot decide that case. The common path checks
+// the entire candidate set once, falling back to ordered selection on error.
+func (p *PeerNode) assembleProposalV11(state *ledger.ExecutionStateV11, proposer ncrypto.Address, round uint32, timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error) {
+	var empty ledger.BlockHeaderV11
+	tip := state.TipHeader()
+	body := ledger.BlockBodyV11{ExamPayload: exam}
+	if tip.Height > 0 {
+		archived := p.LastCommitPrecommits(tip.Height)
+		if len(archived) == 0 {
+			return empty, ledger.BlockBodyV11{}, ledger.ErrInvalidLastCommit
+		}
+		votes := make([]ledger.CommitVote, len(archived))
+		for i, msg := range archived {
+			votes[i] = msg.Vote
+		}
+		var err error
+		body.LastCommit, err = ledger.NewLastCommitV11(tip.Height, archived[0].Round, tip.Hash(), votes)
+		if err != nil {
+			return empty, ledger.BlockBodyV11{}, err
+		}
+	}
+	p.chainMu.RLock()
+	rt := p.syncRuntimeV11()
+	if rt.state != state {
+		p.chainMu.RUnlock()
+		return empty, ledger.BlockBodyV11{}, ledger.ErrChainLinkBroken
+	}
+	pending := rt.evidence.Pool().PendingEvidence()
+	p.chainMu.RUnlock()
+	header := ledger.BlockHeaderV11{Height: tip.Height + 1, Proposer: proposer}
+	budget, err := newProposalBudgetV11(header, body, state.State.Committee)
+	if err != nil {
+		return empty, ledger.BlockBodyV11{}, err
+	}
+	build := func(trial ledger.BlockBodyV11) (ledger.BlockHeaderV11, error) {
+		if !budget.fits(trial.Evidence, trial.Txs) {
+			return empty, ErrBlockEncodedTooLarge
+		}
+		return state.BuildProposalHeaderV11(proposer, round, timestamp, trial)
+	}
+	if len(candidates) > ledger.MaxBlockTxs {
+		candidates = candidates[:ledger.MaxBlockTxs]
+	}
+	if len(pending) <= ledger.MaxBlockEvidenceCount {
+		trial := body
+		trial.Evidence, trial.Txs = pending, candidates
+		if h, err := build(trial); err == nil {
+			return h, trial, nil
+		}
+	}
+	header, err = build(body)
+	if err != nil {
+		return empty, ledger.BlockBodyV11{}, err
+	}
+	for _, ev := range pending {
+		if len(body.Evidence) == ledger.MaxBlockEvidenceCount {
+			break
+		}
+		trial := body
+		trial.Evidence = append(trial.Evidence, ev)
+		if h, err := build(trial); err == nil {
+			header, body = h, trial
+		}
+	}
+	for _, tx := range candidates {
+		trial := body
+		trial.Txs = append(trial.Txs, tx)
+		if h, err := build(trial); err == nil {
+			header, body = h, trial
+		}
+	}
+	return header, body, nil
+}

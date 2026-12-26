@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
 )
@@ -192,5 +195,132 @@ func TestV11_22_SyncRestartAndLateJoin(t *testing.T) {
 	}
 	if _, err := OpenSyncNodeV11(clientDir, network, raw); err == nil {
 		t.Fatal("mixed v10 and v11 history")
+	}
+}
+
+func TestV11_22_ValidatorProductionAndRestart(t *testing.T) {
+	key := v11GenTestKey(t, "live-validator")
+	raw, state := syncGenesisV11(t, key, 0)
+	dir := t.TempDir()
+	open := func() *SyncNodeV11 {
+		t.Helper()
+		n, err := OpenSyncNodeV11(dir, "noegesis-testnet-1", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.Close() })
+		n.peer.DisableAutoTimers, n.peer.DisablePBTSClock = true, true
+		return n
+	}
+	n := open()
+	if err := n.EnableValidator(key); !errors.Is(err, p2p.ErrSignStateMissing) {
+		t.Fatalf("missing WAL: %v", err)
+	}
+	if _, err := p2p.InitSignStateStore(n.walPath, state.GenesisHash(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.EnableValidator(key); err != nil {
+		t.Fatal(err)
+	}
+	exam := &ledger.BlockExamPayload{Name: "sync", CanaryTokens: make([]uint32, 32), FullTokens: make([]uint32, 1536)}
+	minerKey := v11GenTestKey(t, "bootstrap-miner")
+	policy := state.Epoch.Policy()
+	brain := miner.TrainByteUnigram("live-winner", bytes.Repeat([]byte{0}, 4096), 0.5)
+	nonce := [ncrypto.NonceSize]byte{7}
+	tier := policy.Tier.TierID
+	commitment := ncrypto.ComputeCommitment(ncrypto.CommitmentPayload{
+		MinerAddr: minerKey.Address, Tier: tier, Epoch: 1, Nonce: nonce,
+		ArchHash: brain.ArchHash(), WeightRoot: brain.WeightRoot(),
+	})
+	signed, err := ncrypto.SignCommitment(minerKey, tier, 1, 0, commitment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := protocol.MineGenesisTicket(minerKey.Address, 1, tier, commitment, policy.BootstrapDifficultyBits)
+	commit, err := ledger.NewBootstrapCommitTx(minerKey, signed, &ticket, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canary, err := evalvm.EvaluateV11(brain, exam.CanaryExam(), policy.Tier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := evalvm.EvaluateV11(brain, exam.FullExam(), policy.Tier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reveal, err := protocol.SignRevealV11(minerKey, tier, 1, brain, nonce, canary.LossInt64, full.LossInt64, full.TraceRoot, full.StepCheckpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revealTx, err := ledger.NewRevealTx(minerKey, reveal, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, examHeight, _, final := state.Schedule().Bounds(1)
+	if err := n.Propose(state.TipHeader().TimestampUnix+1, exam, nil); err == nil || n.Height() != 0 {
+		t.Fatal("accepted a premature exam")
+	}
+	history := &certifiedHistoryV11{dir: filepath.Join(dir, "blocks-v11")}
+	for height := uint64(1); height <= final+2; height++ {
+		var payload *ledger.BlockExamPayload
+		if state.NextExamSlot() != nil {
+			payload = exam
+		}
+		var candidates []*ledger.Tx
+		switch height {
+		case 1:
+			candidates = []*ledger.Tx{{}, commit}
+		case examHeight + 1:
+			candidates = []*ledger.Tx{revealTx}
+		}
+		if err := n.Propose(state.TipHeader().TimestampUnix+1, payload, candidates); err != nil {
+			t.Fatalf("propose height %d: %v", height, err)
+		}
+		if n.Height() != height {
+			t.Fatalf("committed %d, want %d", n.Height(), height)
+		}
+		frame, err := history.ReadCertifiedV11(height)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if height == 1 && (len(record.Body.Txs) != 1 || record.Body.Txs[0].Type != ledger.TxBootstrapCommit) {
+			t.Fatal("did not retain the valid bootstrap commitment after rejecting the malformed transaction")
+		}
+		state = record.State
+		if height == 5 {
+			if err := n.Close(); err != nil {
+				t.Fatal(err)
+			}
+			n = open()
+			if n.Height() != height {
+				t.Fatal("lost certified history")
+			}
+			if err := n.EnableValidator(key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := LoadProvenanceSnapshotV11(dir, "noegesis-testnet-1", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Generations) != 2 || snapshot.Generations[1].Winner != minerKey.Address.String() || snapshot.Generations[1].FinalizedHeight != final {
+		t.Fatal("the real proposal path did not produce an exportable winner")
+	}
+	model, err := snapshot.EncodeGenerationV11(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := miner.EncodeBrainV11(brain)
+	if err != nil || !bytes.Equal(model, want) {
+		t.Fatal("exported model does not match the reveal")
 	}
 }
