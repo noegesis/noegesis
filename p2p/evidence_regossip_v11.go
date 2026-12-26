@@ -68,7 +68,7 @@ type EvidenceStoreV11 interface {
 	Pool() *ledger.EvidencePoolV11
 }
 
-func (rt *syncRuntimeV11) receiveEvidence(p *PeerNode, pc *peerConn, ev *ledger.EquivocationEvidence) bool {
+func (rt *syncRuntimeV11) receiveEvidence(p *PeerNode, pc *peerConn, ev *ledger.EquivocationEvidence) (stop, invalid bool) {
 	source := ledger.EvidenceSourceRemote
 	if pc == nil {
 		source = ledger.EvidenceSourceLocal
@@ -78,12 +78,12 @@ func (rt *syncRuntimeV11) receiveEvidence(p *PeerNode, pc *peerConn, ev *ledger.
 		p.seenEvMu.Lock()
 		p.dedupedEvidence++
 		p.seenEvMu.Unlock()
-		return false
+		return false, false
 	}
 	p.chainMu.Lock()
 	if p.FatalError() != nil {
 		p.chainMu.Unlock()
-		return true
+		return true, false
 	}
 	added, err := rt.evidence.Submit(rt.state, ev, source)
 	if err != nil && !isObjectiveInvalidEvidenceError(err) && !errors.Is(err, ledger.ErrStaleEvidence) &&
@@ -91,17 +91,17 @@ func (rt *syncRuntimeV11) receiveEvidence(p *PeerNode, pc *peerConn, ev *ledger.
 		fatal := p.LatchFatalStop(fmt.Errorf("p2p: persist v11 evidence: %w", err))
 		p.chainMu.Unlock()
 		p.triggerFatalConsensusStop(fatal)
-		return true
+		return true, false
 	}
 	p.chainMu.Unlock()
 	if err != nil {
-		return pc != nil && isObjectiveInvalidEvidenceError(err) && p.penalizePeer(pc, 25)
+		return false, isObjectiveInvalidEvidenceError(err)
 	}
 	p.markSeenEvidence(ev.HashV11())
 	if added {
 		p.BroadcastEvidence(ev, pc)
 	}
-	return false
+	return false, false
 }
 
 func (rt *syncRuntimeV11) regossip(p *PeerNode, height uint64) {

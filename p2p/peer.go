@@ -3857,7 +3857,8 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// forged proof cannot poison the real proof, while re-gossiped identical
 			// evidence skips ML-DSA-65 verification with zero penalty.
 			if rt := p.syncRuntimeV11(); rt != nil {
-				if rt.receiveEvidence(p, pc, em.Evidence) {
+				stop, invalid := rt.receiveEvidence(p, pc, em.Evidence)
+				if stop || (invalid && p.penalizePeer(pc, 25)) {
 					return
 				}
 				continue
