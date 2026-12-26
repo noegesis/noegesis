@@ -550,6 +550,7 @@ func TestV11_22_OfflineProofFromCertifiedHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("certified-replay %d %s %s %s %s", height, h.Hash().Hex(), h.StateRoot.Hex(), h.HistoryRoot.Hex(), h.ValidatorsHash.Hex())
 		state, err = p2p.ReplayCertifiedV11(state, frame)
 		if err != nil {
 			t.Fatalf("replay %d: %v", height, err)
