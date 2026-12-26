@@ -21,6 +21,9 @@ import (
 // It can serve and verify certified history without access to a validator key.
 type SyncNodeV11 struct {
 	peer           *p2p.PeerNode
+	genesis        *ledger.ExecutionStateV11
+	history        *certifiedHistoryV11
+	exportSlot     chan struct{}
 	lock           *DataDirLock
 	walPath        string
 	mode           string
@@ -215,13 +218,17 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	if err != nil {
 		return nil, err
 	}
-	node := &SyncNodeV11{mode: state.State.Bonding.Network, lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json")}
+	node := &SyncNodeV11{
+		mode: state.State.Bonding.Network, lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json"),
+		genesis: state, exportSlot: make(chan struct{}, 1),
+	}
 	defer func() {
 		if node.peer == nil {
 			_ = lock.Close()
 		}
 	}()
 	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
+	node.history = history
 	state, err = history.restore(state)
 	if err != nil {
 		return nil, err

@@ -241,6 +241,15 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /synapse/pulse", n.handleSynapsePulse)
 	mux.HandleFunc("GET /synapse/stream", n.handleSynapseStream)
 
+	return httpPolicy{n.AllowedHosts, n.CORSOrigins, n.bodyReadTimeout}.guard(mux)
+}
+
+type httpPolicy struct {
+	allowedHosts, corsOrigins []string
+	bodyReadTimeout           time.Duration
+}
+
+func (n httpPolicy) guard(mux *http.ServeMux) http.Handler {
 	// HTTP security middleware (AGENTS.md §2.8):
 	// 1. Validate Host header against loopback / configured allowlist (stops DNS rebinding).
 	// 2. Disable wildcard CORS (*) by default; reject disallowed cross-origin OPTIONS/POST.
@@ -321,7 +330,7 @@ func extractHostName(hostport string) string {
 	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
-func (n *DevnetNode) isAllowedHost(reqHost string) bool {
+func (n httpPolicy) isAllowedHost(reqHost string) bool {
 	h := extractHostName(reqHost)
 	if h == "" {
 		return false
@@ -330,7 +339,7 @@ func (n *DevnetNode) isAllowedHost(reqHost string) bool {
 	case "localhost", "127.0.0.1", "::1":
 		return true
 	}
-	for _, entry := range n.AllowedHosts {
+	for _, entry := range n.allowedHosts {
 		if ah := extractHostName(entry); ah != "" && ah != "0.0.0.0" && ah != "::" && h == ah {
 			return true
 		}
@@ -346,8 +355,8 @@ func isSameOrigin(origin, reqHost string) bool {
 	return strings.EqualFold(u.Host, reqHost)
 }
 
-func (n *DevnetNode) isAllowedCORSOrigin(origin string) bool {
-	for _, allowed := range n.CORSOrigins {
+func (n httpPolicy) isAllowedCORSOrigin(origin string) bool {
+	for _, allowed := range n.corsOrigins {
 		a := strings.TrimRight(strings.TrimSpace(allowed), "/")
 		// AGENTS.md §2.8: wildcard CORS is strictly forbidden.
 		if a == "" || a == "*" {

@@ -98,6 +98,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- The separate Wire v11 rehearsal command can serve loopback status, signed transaction submission, model download and certified provenance. Model export replays a fixed verified tip. The default node remains on v10.
+
 - Empty proposal candidate selection no longer initializes the transaction index under a shared lock.
 
 - Wire v11 item 22 rehearsal includes a separately built operator command for signed genesis, fresh validator initialization, authenticated sync, production and offline winner export. The default binaries remain on v10.

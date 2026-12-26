@@ -10,6 +10,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -81,7 +83,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	mode := fs.String("network", "", "Explicit network (devnet or testnet)")
-	var anchor, keyPath, genesisPath, hash, dir, addr, out string
+	var anchor, keyPath, genesisPath, hash, dir, addr, httpAddr, out string
 	var timestamp int64
 	var power uint64
 	var generation int
@@ -117,6 +119,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		if cmd == "run" {
 			fs.StringVar(&addr, "p2p-addr", "", "Explicit TCP listener address")
+			fs.StringVar(&httpAddr, "http-addr", "", "Optional loopback HTTP address (127.0.0.1 or [::1] with port)")
 			fs.StringVar(&keyPath, "validator-key", "", "Validator key file (omit for observer)")
 			fs.DurationVar(&interval, "block-interval", time.Second, "Proposal polling interval")
 			fs.Func("peer", "Persistent peer host:port (repeatable)", func(value string) error {
@@ -232,15 +235,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if keyPath != "" && *mode == node.NetworkTestnet && len(feeds) == 0 {
 		return node.ErrRealityFeedsRequired
 	}
+	if httpAddr != "" {
+		host, _, err := net.SplitHostPort(httpAddr)
+		if err != nil || (host != "127.0.0.1" && host != "::1") {
+			return errors.New("HTTP requires a literal loopback address with a port")
+		}
+	}
 	n, err := node.OpenSyncNodeV11(dir, network.NetworkID, raw)
 	if err != nil {
 		return err
 	}
-	runErr := serve(ctx, n, block, addr, keyPath, peers, interval, feeds, stdout)
+	runErr := serve(ctx, n, block, addr, httpAddr, keyPath, peers, interval, feeds, stdout)
 	return errors.Join(runErr, n.Close())
 }
 
-func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV11, addr, keyPath string, peers []string, interval time.Duration, feeds map[string]string, stdout io.Writer) error {
+func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV11, addr, httpAddr, keyPath string, peers []string, interval time.Duration, feeds map[string]string, stdout io.Writer) error {
 	if keyPath != "" {
 		key, err := node.ValidatorKeyFromFile(keyPath)
 		if err != nil {
@@ -264,13 +273,37 @@ func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(stdout, "p2p_addr=%s height=%d\n", n.Addr(), n.Height()); err != nil {
+	var httpDone chan error
+	ready := fmt.Sprintf("p2p_addr=%s height=%d", n.Addr(), n.Height())
+	if httpAddr != "" {
+		ln, err := net.Listen("tcp", httpAddr)
+		if err != nil {
+			return err
+		}
+		srv := &http.Server{
+			Handler: n.Handler(), ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
+		}
+		httpDone = make(chan error, 1)
+		go func() { httpDone <- srv.Serve(ln) }()
+		defer func() {
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(shutdown); err != nil {
+				_ = srv.Close()
+			}
+		}()
+		ready += " http_addr=" + ln.Addr().String()
+	}
+	if _, err := fmt.Fprintln(stdout, ready); err != nil {
 		return err
 	}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
+		case err := <-httpDone:
+			return err
 		case <-ctx.Done():
 			return n.FatalError()
 		case <-tick.C:
