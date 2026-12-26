@@ -68,7 +68,7 @@ var (
 	ErrGenesisCommitteeOrderV11 = errors.New("node: v11 genesis_committee addresses not strictly ascending")
 	// ErrGenesisGentxSigInvalidV11 is returned when any gentx ML-DSA-65 signature fails verification.
 	ErrGenesisGentxSigInvalidV11 = errors.New("node: v11 genesis_committee gentx signature invalid")
-	// ErrGenesisDerivedMismatchV11 is returned when genesis_committee_hash or genesis_doc_hash mismatches.
+	// ErrGenesisDerivedMismatchV11 is returned when a derived genesis commitment mismatches.
 	ErrGenesisDerivedMismatchV11 = errors.New("node: v11 genesis derived hash mismatch")
 )
 
@@ -510,12 +510,25 @@ func validateExternalAnchorV11(network, anchor string) error {
 //     all-zero hash for empty devnet single-proposer committee per §3.8.2) and
 //     genesis_doc_hash (GenesisDocHashV11).
 //
-// Note (Plan item 08 scope): genesis_state_root and genesis_hash are format-checked
-// here (64-char lowercase hex); full StateRoot_v1 and Header_0 recomputation is
-// implemented in Wire v11 Plan item 15c.
+// For a BFT genesis, recompute StateRoot_v1 and Header_0 from the validated
+// document and compare both remaining hashes. The empty devnet committee is
+// still document-only until item 22 defines its non-BFT state initialization.
 //
 // Test-only until Wire v11 cutover (docs/WIRE-V11-PLAN.md item 08 / item 22).
 func VerifyGenesisFileV11(raw []byte, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams) (*GenesisFileSpecV11, error) {
+	verified, err := verifyGenesisV11(raw, local, sunset)
+	if err != nil {
+		return nil, err
+	}
+	return verified.spec, nil
+}
+
+type verifiedGenesisV11 struct {
+	spec  *GenesisFileSpecV11
+	block *GenesisBlockV11
+}
+
+func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams) (*verifiedGenesisV11, error) {
 	// a. Enforce 4 MiB file-size cap before parsing.
 	if len(raw) > MaxGenesisFileBytesV11 {
 		return nil, fmt.Errorf("%w: size %d > %d", ErrGenesisTooLargeV11, len(raw), MaxGenesisFileBytesV11)
@@ -724,7 +737,24 @@ func VerifyGenesisFileV11(raw []byte, local protocol.NichePolicy, sunset protoco
 		return nil, fmt.Errorf("%w: genesis_doc_hash %s != recomputed %s", ErrGenesisDerivedMismatchV11, spec.GenesisDocHash, wantDocHash.Hex())
 	}
 
-	// k. genesis_state_root and genesis_hash format were validated in step (e);
-	//    value recomputation against StateRoot_v1 / Header_0 is implemented in item 15c.
-	return &spec, nil
+	verified := &verifiedGenesisV11{spec: &spec}
+	if len(vals) == 0 {
+		// The item 08 document verifier accepts single-proposer devnet. Item 22
+		// owns its non-BFT initialization. Never fabricate a BFT committee here.
+		return verified, nil
+	}
+
+	// k. Neither declared hash is an input to the state or the header.
+	block, err := buildGenesisBlockV11(&spec, wantDocHash, vals, local, sunset)
+	if err != nil {
+		return nil, err
+	}
+	if spec.GenesisStateRoot != block.Header.StateRoot.Hex() {
+		return nil, fmt.Errorf("%w: genesis_state_root %s != recomputed %s", ErrGenesisDerivedMismatchV11, spec.GenesisStateRoot, block.Header.StateRoot.Hex())
+	}
+	if spec.GenesisHash != block.Header.Hash().Hex() {
+		return nil, fmt.Errorf("%w: genesis_hash %s != recomputed %s", ErrGenesisDerivedMismatchV11, spec.GenesisHash, block.Header.Hash().Hex())
+	}
+	verified.block = block
+	return verified, nil
 }

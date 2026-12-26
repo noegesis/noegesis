@@ -281,6 +281,7 @@ jobs:
           test -f "${NOEGESIS_REPLAY_REPORT_OUT}"
           go test -v -count=1 -run TestR8_P0_1_P2PCommitPathAndWireReplayDeterminism ./p2p/
           test -f "${NOEGESIS_P2P_REPLAY_REPORT_OUT}"
+          go test -v -count=1 -run '^TestV11_15c_CrossPlatformGenesisReplay$' ./node/
 
       - name: Upload platform replay StateRoot report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

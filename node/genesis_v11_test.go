@@ -74,8 +74,8 @@ type v11TestGenesisParams struct {
 
 // v11BuildTestGenesis is a test-only canonical genesis builder (requirement b)
 // that signs real ML-DSA-65 gentx entries, computes genesis_committee_hash and
-// genesis_doc_hash, fills format-valid placeholders for genesis_state_root and
-// genesis_hash, and serializes with CanonicalJSONV11.
+// genesis_doc_hash and the BFT commitments, and serializes with CanonicalJSONV11.
+// Invalid inputs and empty devnet committees retain format-valid placeholders.
 func v11BuildTestGenesis(t *testing.T, p v11TestGenesisParams) (*GenesisFileSpecV11, []byte) {
 	t.Helper()
 	polHash := protocol.PolicyHashV3(p.policy, p.sunset)
@@ -171,6 +171,13 @@ func v11BuildTestGenesis(t *testing.T, p v11TestGenesisParams) (*GenesisFileSpec
 		t.Fatalf("GenesisDocHashV11: %v", err)
 	}
 	spec.GenesisDocHash = docHash.Hex()
+	if len(vals) > 0 {
+		block, err := buildGenesisBlockV11(spec, docHash, vals, p.policy, p.sunset)
+		if err == nil {
+			spec.GenesisStateRoot = block.Header.StateRoot.Hex()
+			spec.GenesisHash = block.Header.Hash().Hex()
+		}
+	}
 
 	raw, err := CanonicalJSONV11(spec)
 	if err != nil {
@@ -1137,16 +1144,23 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 	policyV3Rel := filepath.Join("protocol", "policy_v3.go")
 	bftRel := filepath.Join("ledger", "bft.go")
 	allowedFiles := map[string]bool{
-		genesisV11Rel:   true,
+		genesisV11Rel: true,
+		filepath.Join("node", "genesis_block_v11.go"): true, // Item 15c.
 		committeeV11Rel: true, // Wire v11 Plan item 10 (test-only until item 22) shares protocol.MaxActiveValidators
 		policyV3Rel:     true,
 		bftRel:          true,
 	}
 
 	fset := token.NewFileSet()
+	blockFile := filepath.Join("node", "genesis_block_v11.go")
 	declaredSymbols := map[string]string{
-		"MaxActiveValidators":  policyV3Rel,
-		"ErrCommitteeTooLarge": bftRel,
+		"GenesisBlockV11":         blockFile,
+		"AssembleGenesisBlockV11": blockFile,
+		"buildGenesisBlockV11":    blockFile,
+		"verifyGenesisV11":        genesisV11Rel,
+		"verifiedGenesisV11":      genesisV11Rel,
+		"MaxActiveValidators":     policyV3Rel,
+		"ErrCommitteeTooLarge":    bftRel,
 	}
 	gf, err := parser.ParseFile(fset, filepath.Join(repoRoot, genesisV11Rel), nil, 0)
 	if err != nil {
