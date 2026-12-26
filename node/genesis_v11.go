@@ -221,6 +221,33 @@ func SignGentxV11(
 	return kp.SignDeterministic(ContextGenesisGentxV11, dig[:])
 }
 
+// MakeGenesisValidatorTxV11 signs one entry with the locally selected policy.
+// The complete committee is checked again when assembling the document.
+func MakeGenesisValidatorTxV11(mode, anchor string, timestamp int64, power uint64, key *ncrypto.KeyPair) (GenesisValidatorTx, error) {
+	network, err := ResolveNetwork(mode)
+	if err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	if timestamp <= 0 || timestamp > MaxSafeJSONIntV11 {
+		return GenesisValidatorTx{}, ErrGenesisInvalidFieldV11
+	}
+	if err := validateExternalAnchorV11(network.Mode, anchor); err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	sunset := networkSunsetV11(network.NetworkID)
+	if _, err := ledger.ValidateBootstrapGenesisWeightsV11([]uint64{power}, sunset); err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	sig, err := SignGentxV11(key, network.NetworkID, anchor, timestamp, protocol.PolicyHashV3(network.Policy, sunset), power)
+	if err != nil {
+		return GenesisValidatorTx{}, err
+	}
+	return GenesisValidatorTx{
+		Address: key.Address.String(), PubKeyHex: hex.EncodeToString(key.PublicKeyBytes()),
+		VotingPower: power, GentxSigHex: hex.EncodeToString(sig),
+	}, nil
+}
+
 // GenesisDocHashV11 computes DomainHash("noegesis/v1/genesis-doc", CanonicalJSONV11(doc))
 // committing every byte of all 11 pre-hash GenesisDocV11 fields (SPEC-003 §3.8.2).
 func GenesisDocHashV11(doc GenesisDocV11) (ncrypto.Hash, error) {

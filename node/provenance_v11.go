@@ -108,6 +108,22 @@ func (s *ProvenanceSnapshotV11) EncodeGenerationV11(index int) ([]byte, error) {
 	return miner.EncodeBrainV11(s.Generations[index].Brain)
 }
 
+// ExportWinnerV11 pairs a finalized model with its proof at the certified tip.
+func (s *ProvenanceSnapshotV11) ExportWinnerV11(index int) ([]byte, *ProvenanceV11, error) {
+	if index <= 0 || index >= len(s.Generations) || len(s.Blocks) == 0 {
+		return nil, nil, fmt.Errorf("unknown winning generation")
+	}
+	model, err := s.EncodeGenerationV11(index)
+	if err != nil {
+		return nil, nil, err
+	}
+	proof, err := s.proof(s.Generations[index], uint64(len(s.Blocks)-1))
+	if err != nil {
+		return nil, nil, err
+	}
+	return model, proof, nil
+}
+
 type ProvenanceBlockV11 struct {
 	Header    ledger.BlockHeaderV11
 	Txs       []*ledger.Tx
