@@ -535,7 +535,7 @@ func TestV11_22_OfflineProofFromCertifiedHistory(t *testing.T) {
 		len(snapshot.Blocks[final].Committee.Validators) != 4 || len(snapshot.Blocks[final+3].Committee.Validators) != 5 {
 		t.Fatal("replay did not recover the winner and subsequent committee change")
 	}
-	model, err := snapshot.EncodeGenerationV11(1)
+	model, exported, err := snapshot.ExportWinnerV11(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +557,11 @@ func TestV11_22_OfflineProofFromCertifiedHistory(t *testing.T) {
 		return path
 	}
 	write("model.noe", model)
-	args := []string{"-proof", write("proof.json", proof.Body.Bytes()), "-genesis-file", write("genesis.json", raw)}
+	encoded, err := json.Marshal(exported)
+	if err != nil || !bytes.Equal(encoded, bytes.TrimSpace(proof.Body.Bytes())) {
+		t.Fatalf("offline export and provenance response differ: %v", err)
+	}
+	args := []string{"-proof", write("noegesis_proof.json", encoded), "-genesis-file", write("genesis.json", raw)}
 	tip := state.TipHeader()
 	check := func(args []string, want int, status string) {
 		t.Helper()

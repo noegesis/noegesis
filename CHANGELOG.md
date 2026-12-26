@@ -98,6 +98,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- Wire v11 item 22 rehearsal includes a separately built operator command for signed genesis, fresh validator initialization, authenticated sync, production and offline winner export. The default binaries remain on v10.
+
 - The opt-in v11 node accepts signed transactions over encrypted peers, bounds both nonce queues by canonical bytes and can produce blocks automatically from certified state and configured exam feeds. The live node remains on v10.
 
 - Wire v11 cutover preparation builds canonical genesis files from signed validator entries, binds offline verification to the local network ID, mode and policy, and recomputes both genesis commitments for single-proposer devnet. The first epoch uses that verified ledger, checks the local baseline and applies v11 gas and reveal signatures. Certified replay checks signatures, history, phase timing, exam vocabulary and post-state before publication. A separate non-voting v11 sync node verifies and persists certified blocks, restores the evidence pool, and serves late joiners over authenticated connections. The v11 proposal builder derives the signed header from the verified predecessor and executed body. Offline export replays stored certificates to recover winning models and their proofs across committee changes. An opt-in v11 validator restores authenticated proposals, locks and votes from its signing WAL and commits through the shared Tendermint state machine. The live node remains on v10.

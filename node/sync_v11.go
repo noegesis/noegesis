@@ -149,6 +149,58 @@ func (n *SyncNodeV11) Close() error {
 	return errors.Join(n.peer.Close(), n.lock.Close())
 }
 
+// InitValidatorStateV11 is exclusively for a fresh validator directory. A
+// missing WAL after even one uncommitted vote must never be recreated.
+func InitValidatorStateV11(dataDir, networkID string, genesis []byte) (err error) {
+	_, state, err := LoadNetworkGenesisV11(genesis, networkID)
+	if err != nil {
+		return err
+	}
+	if state.State.Committee.Validators == nil {
+		return ledger.ErrEmptyValidatorSet
+	}
+	lock, err := AcquireDataDirLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != dataDirLockFile {
+			return errors.New("node: v11 validator initialization requires a fresh data directory")
+		}
+	}
+	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
+	if _, err := history.restore(state); err != nil {
+		return err
+	}
+	_, err = p2p.InitSignStateStore(filepath.Join(dataDir, "priv_validator_state.json"), state.GenesisHash(), 0)
+	return err
+}
+
+// StartReconnect registers persistent peers after binding the listener.
+func (n *SyncNodeV11) StartReconnect(peers []string) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed || n.peer.Addr() == "" {
+		return errors.New("node: reconnect requires an active listener")
+	}
+	for _, peer := range peers {
+		addr, ok := p2p.ValidateDialAddr(peer)
+		if !ok || addr == n.peer.Addr() {
+			return fmt.Errorf("node: invalid persistent peer %q", peer)
+		}
+	}
+	n.peer.AddPersistentPeers(peers)
+	n.peer.StartReconnectLoop(time.Second, 30*time.Second)
+	return nil
+}
+
+func (n *SyncNodeV11) FatalError() error { return n.peer.FatalError() }
+
 // OpenSyncNodeV11 verifies the local network and every persisted block before
 // opening a transport. The evidence pool is validated against the replayed tip.
 func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, error) {
