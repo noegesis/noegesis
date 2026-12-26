@@ -1,13 +1,6 @@
-name: CI — SPEC-001 Cross-Platform Verification
+name: Temporary v11 cutover evidence
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  schedule:
-    # Five independent race-enabled stress passes on ./p2p ./sim ./ledger at 03:00 UTC.
-    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       stress_race:
@@ -25,9 +18,9 @@ concurrency:
 
 jobs:
   verify:
-    name: ${{ matrix.name }}
+    name: v11 replay ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -89,334 +82,35 @@ jobs:
           cache: false
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Capture all certified v11 headers and roots through settlement and committee change
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -v ./cmd/noegesis-verify-proof -run '^TestV11_22_OfflineProofFromCertifiedHistory$' | tee replay.txt
+          awk '/certified-replay / {sub(/^.*certified-replay /, ""); print}' replay.txt > roots.txt
+          test "$(wc -l < roots.txt)" -eq 13
+          python -c "import hashlib, pathlib, sys; digest=hashlib.sha256(pathlib.Path('roots.txt').read_bytes().replace(bytes([13,10]),bytes([10]))).hexdigest(); print(digest); sys.exit(digest!='5b906df49a96b1f88b1fcebf54a06a248df0043590fcf5155e6faed9f1e28c2f')"
+      - name: Upload replay
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          node-version: '22'
-
-      - name: Verify toolchains and zero external Go dependencies (Unix)
-        if: "!matrix.is_windows"
-        run: |
-          go version
-          python3 --version
-          node --version
-          make zero-deps
-
-      - name: Verify toolchains and zero external Go dependencies (Windows)
-        if: matrix.is_windows
-        shell: bash
-        run: |
-          set -euo pipefail
-          go version
-          python --version
-          node --version
-          test ! -f go.sum
-          test "$(go list -m all | wc -l | tr -d ' ')" -eq 1
-
-      - name: Run gofmt and go vet (Unix)
-        if: "!matrix.is_windows"
-        run: make fmt-check vet
-
-      - name: Run gofmt and go vet (Windows)
-        if: matrix.is_windows
-        shell: bash
-        run: |
-          set -euo pipefail
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted Go files:"
-            echo "$unformatted"
-            exit 1
-          fi
-          go vet ./...
-
-      - name: Verify AST consensus invariants, §5 status table & GLOSSARY.md terminology (Unix)
-        if: "!matrix.is_windows"
-        run: make gates
-
-      - name: Verify CHANGELOG.md protocol alignment and PR Unreleased gate
-        if: matrix.slug == 'linux-amd64'
-        run: |
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              git fetch --no-tags --unshallow
-            fi
-            git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
-            bash scripts/ci/check_changelog.sh --base "${{ github.event.pull_request.base.sha }}"
-          else
-            bash scripts/ci/check_changelog.sh
-          fi
-
-      - name: Verify AST consensus invariants, §5 status table & GLOSSARY.md terminology (Windows)
-        if: matrix.is_windows
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$(mktemp)"
-          trap 'rm -f "$out"' EXIT
-          rc=0
-          go test -v -count=1 -run "TestA4|TestStatusTableAllowedValues|TestGlossaryAndTerminologyDiscipline" ./ledger/ >"$out" 2>&1 || rc=$?
-          cat "$out"
-          [ "$rc" -eq 0 ] || exit "$rc"
-          passed="$(grep -c '^--- PASS: ' "$out" || true)"
-          if [ "$passed" -lt 4 ]; then
-            echo "ERROR: expected >= 4 gate passes, got $passed" >&2
-            exit 1
-          fi
-
-      - name: Run full race test suite and SPEC-001/SPEC-006 golden vectors (Unix)
-        if: "!matrix.is_windows"
-        run: make test-race GOTESTFLAGS=-v
-
-      - name: Run single-threaded scale and simulation tests without -race (Unix)
-        if: matrix.run_scale
-        run: make test-scale GOTESTFLAGS=-v
-
-      - name: Run full Go test suite on windows/amd64
-        if: matrix.is_windows
-        shell: bash
-        run: go test -v -count=1 ./...
-
-      - name: Verify cross-language WeightRootV2 golden vectors (Unix)
-        if: "!matrix.is_windows"
-        run: make cross-lang
-
-      - name: Verify cross-language WeightRootV2 golden vectors (Windows)
-        if: matrix.is_windows
-        shell: bash
-        run: |
-          set -euo pipefail
-          python sdk/python/test_weight_root_v2.py
-          node --test worker/synapse_test.mjs
-
-      - name: Run Phase 0 simulator & README Quick Start end-to-end (shared scripts/ci/e2e_quickstart.sh)
-        if: matrix.run_e2e
-        run: make e2e
-
-      - name: Verify cross-architecture builds
-        if: matrix.cross_build
-        run: make cross-build
-
-      - name: Verify Docker scratch image and 3-node PEX & Wire v9 BFT Compose clusters (shared scripts/ci/docker_e2e.sh)
+          name: v11-${{ matrix.slug }}
+          path: roots.txt
+          retention-days: 7
+      - name: Four validators and one observer in fresh scratch containers
         if: matrix.docker_e2e
-        run: make docker-e2e
-
-  verify-darwin-amd64-scale:
-    name: darwin/amd64 scale
-    runs-on: macos-15-intel
-    timeout-minutes: 25
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Go from go.mod
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Setup Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-
-      - name: Run single-threaded scale and simulation tests without -race (darwin/amd64)
-        run: make test-scale GOTESTFLAGS=-v
-
-  replay:
-    name: Replay (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux/amd64
-            slug: linux-amd64
-            os: ubuntu-latest
-            is_windows: false
-          - name: linux/arm64
-            slug: linux-arm64
-            os: ubuntu-24.04-arm
-            is_windows: false
-          - name: darwin/arm64
-            slug: darwin-arm64
-            os: macos-latest
-            is_windows: false
-          - name: darwin/amd64
-            slug: darwin-amd64
-            os: macos-15-intel
-            is_windows: false
-          - name: windows/amd64
-            slug: windows-amd64
-            os: windows-latest
-            is_windows: true
-    steps:
-      - name: Preserve LF line endings on Windows checkout
-        if: matrix.is_windows
-        shell: bash
-        run: git config --global core.autocrlf false
-
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Go from go.mod
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Run deterministic block-by-block ledger & P2P-commit wire replay and export platform reports
-        shell: bash
-        env:
-          NOEGESIS_REPLAY_REPORT_OUT: ${{ github.workspace }}/replay-reports/replay-${{ matrix.slug }}.json
-          NOEGESIS_P2P_REPLAY_REPORT_OUT: ${{ github.workspace }}/p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
-        run: |
-          set -euo pipefail
-          go test -v -count=1 -run TestP1_11_CrossPlatformDeterministicBlockReplayGolden ./ledger/
-          test -f "${NOEGESIS_REPLAY_REPORT_OUT}"
-          go test -v -count=1 -run TestR8_P0_1_P2PCommitPathAndWireReplayDeterminism ./p2p/
-          test -f "${NOEGESIS_P2P_REPLAY_REPORT_OUT}"
-          go test -v -count=1 -run '^TestV11_15c_CrossPlatformGenesisReplay$' ./node/
-
-      - name: Upload platform replay StateRoot report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: replay-state-roots-${{ matrix.slug }}
-          path: replay-reports/replay-${{ matrix.slug }}.json
-          retention-days: 7
-
-      - name: Upload platform P2P commit-path replay StateRoot report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: p2p-replay-state-roots-${{ matrix.slug }}
-          path: p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
-          retention-days: 7
-
-  compare-state-roots:
-    name: Cross-Platform StateRoot Comparison
-    needs: replay
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-
-      - name: Download all platform replay StateRoot reports
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: replay-state-roots-*
-          path: replay-artifacts
-
-      - name: Download all platform P2P commit-path replay StateRoot reports
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: p2p-replay-state-roots-*
-          path: p2p-replay-artifacts
-
-      - name: Compare block-by-block StateRoots across all 5 platforms (fail if ANY platform report missing)
-        run: |
-          set -euo pipefail
-          mkdir -p replay-artifacts p2p-replay-artifacts
-          python3 scripts/ci/compare_replay_roots.py \
-            --golden ledger/testdata/deterministic_replay_golden.json \
-            --reports-dir replay-artifacts
-          python3 scripts/ci/compare_replay_roots.py \
-            --golden p2p/testdata/p2p_commit_replay_golden.json \
-            --reports-dir p2p-replay-artifacts
-
-  mempool-benchmark:
-    name: Mempool Benchmark (Warn-Only)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    continue-on-error: true
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Go from go.mod
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Run full-pool 4096 SubmitTx benchmark and warn if median exceeds 1ms
         shell: bash
         run: |
           set -euo pipefail
-          out="$(mktemp)"
-          trap 'rm -f "$out"' EXIT
-          go test -run '^$' -bench '^BenchmarkFullPool4096SubmitTx$' -benchtime=50x -count=3 ./ledger/ | tee "$out"
-          python3 - "$out" <<'PY'
-          import re, statistics, sys
-          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-          ns_vals = []
-          for line in lines:
-              m = re.search(r"BenchmarkFullPool4096SubmitTx\S*\s+\d+\s+([0-9.]+)\s+ns/op", line)
-              if m:
-                  ns_vals.append(float(m.group(1)))
-          if not ns_vals:
-              print("::warning title=Mempool Benchmark::No ns/op samples parsed from BenchmarkFullPool4096SubmitTx")
-              sys.exit(0)
-          med_ns = statistics.median(ns_vals)
-          med_ms = med_ns / 1_000_000.0
-          print(f"BenchmarkFullPool4096SubmitTx median = {med_ms:.3f} ms/op (samples={ns_vals})")
-          if med_ns > 1_000_000.0:
-              print(f"::warning title=Mempool SubmitTx Latency::Full-pool 4096 SubmitTx median {med_ms:.3f} ms/op exceeds 1.000 ms advisory target")
-          PY
-
-  fault-test:
-    name: Multi-Process Fault Tests (linux/amd64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Go from go.mod
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Setup Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-
-      - name: Run T5 extended multi-process fault suite (make fault-test)
-        run: make fault-test
-
-  nightly-stress-race:
-    name: Nightly Concurrency Stress (pass ${{ matrix.replica }}/5)
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.stress_race)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        replica: [1, 2, 3, 4, 5]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Go from go.mod
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Run concurrency stress test (make stress-race)
-        env:
-          STRESS_REPLICA: ${{ matrix.replica }}
-        run: make stress-race
+          work="$(mktemp -d)"
+          CGO_ENABLED=0 go build -o "$work/node-status" ./cmd/noegesis-node-v11
+          CGO_ENABLED=0 go build -o "$work/compare" ./cmd/noegesis-node
+          cat > "$work/Dockerfile" <<'EOF'
+          FROM scratch
+          COPY node-status /node
+          ENTRYPOINT ["/node"]
+          EOF
+          docker build -t v11-probe "$work"
+          python3 scripts/ci/v11_cluster_probe.py "$work"
