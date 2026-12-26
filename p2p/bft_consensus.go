@@ -1626,7 +1626,11 @@ func (p *PeerNode) BroadcastNewRoundStep(nrs NewRoundStepMsg) {
 		return
 	}
 	for _, pc := range p.connectedPeers(nil) {
-		_ = pc.sendEncoded(MsgNewRoundStep, raw, nil)
+		if pc.session != nil {
+			_ = pc.send(MsgNewRoundStep, p.roundStepForV11(nrs))
+		} else {
+			_ = pc.sendEncoded(MsgNewRoundStep, raw, nil)
+		}
 	}
 }
 
@@ -1636,7 +1640,19 @@ func (p *PeerNode) BroadcastNewRoundStep(nrs NewRoundStepMsg) {
 // objectively malformed/out-of-range so readLoop can penalize pc.
 func (p *PeerNode) handleNewRoundStep(pc *peerConn, payload []byte) bool {
 	var nrs NewRoundStepMsg
-	if err := gob.NewDecoder(bytes.NewReader(payload)).Decode(&nrs); err != nil {
+	lastRound := int64(-1)
+	decoder := gob.NewDecoder(bytes.NewReader(payload))
+	if pc != nil && pc.session != nil {
+		var msg roundStepV11
+		if err := decoder.Decode(&msg); err != nil {
+			return true
+		}
+		nrs = NewRoundStepMsg{Height: msg.Height, Round: msg.Round, Step: msg.Step}
+		lastRound = msg.LastCommitRound
+		if lastRound < -1 || lastRound > int64(ledger.MaxBFTRound) {
+			return true
+		}
+	} else if err := decoder.Decode(&nrs); err != nil {
 		return true
 	}
 	if nrs.Height == 0 || nrs.Round > ledger.MaxBFTRound || nrs.Step > uint8(StepPrecommit) {
@@ -1645,7 +1661,8 @@ func (p *PeerNode) handleNewRoundStep(pc *peerConn, payload []byte) bool {
 	if pc == nil {
 		return false
 	}
-	if pc.updatePeerRoundState(nrs) {
+	before := pc.peerRoundState()
+	if pc.updatePeerRoundStateWithCommit(nrs, lastRound) || (pc.session != nil && nrs.Height == before.Height && nrs.Round > before.Round) {
 		p.gossipActiveVotesToPeer(pc, nrs.Height)
 	}
 	return false
@@ -1658,7 +1675,15 @@ func (p *PeerNode) gossipActiveVotesToPeer(pc *peerConn, targetHeight uint64) {
 		return
 	}
 	vs, curH, _, _ := p.activeConsensusContext()
+	if pc.session != nil && curH == targetHeight {
+		p.pushLastCommitV11(pc, targetHeight)
+		return
+	}
 	if vs == nil || curH+1 != targetHeight {
+		return
+	}
+	if pc.session != nil {
+		p.sendActiveVotesToPeer(pc, p.collectPeerVotesV11(pc, vs, targetHeight))
 		return
 	}
 	var toSend []outboundBFTMsg
@@ -1687,6 +1712,10 @@ func (p *PeerNode) gossipActiveVotesToPeer(pc *peerConn, targetHeight uint64) {
 	}
 	p.bftMu.Unlock()
 
+	p.sendActiveVotesToPeer(pc, toSend)
+}
+
+func (p *PeerNode) sendActiveVotesToPeer(pc *peerConn, toSend []outboundBFTMsg) {
 	for _, m := range toSend {
 		if !pc.tryClaimVoteSend(m.vote) {
 			continue
@@ -1798,10 +1827,12 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 			}
 		}
 	}
-	curR := p.bft.round
-	collectRound(curR)
-	if p.bft.maxRoundSeen > curR {
-		collectRound(p.bft.maxRoundSeen)
+	if p.transport == nil {
+		curR := p.bft.round
+		collectRound(curR)
+		if p.bft.maxRoundSeen > curR {
+			collectRound(p.bft.maxRoundSeen)
+		}
 	}
 	type lastCommitGossipItem struct {
 		vote   BFTVoteMsg
@@ -1823,7 +1854,13 @@ func (p *PeerNode) GossipCurrentBFTVotes() {
 	if nrsChanged {
 		p.BroadcastNewRoundStep(nrs)
 	}
-	p.flushOutboundBFT(toGossip)
+	if p.transport != nil {
+		for _, pc := range p.connectedPeers(nil) {
+			p.gossipActiveVotesToPeer(pc, nextH)
+		}
+	} else {
+		p.flushOutboundBFT(toGossip)
+	}
 	p.flushOutboundBFT(outbound)
 	for _, item := range lastCommitToGossip {
 		p.broadcastLastCommitVote(MsgPrecommit, item.vote, item.valIdx, lastCommitNumVals, nil)
@@ -1916,7 +1953,18 @@ func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerC
 	if err != nil {
 		return
 	}
-	for _, pc := range p.connectedPeers(exclude) {
+	peers := p.connectedPeers(exclude)
+	for _, pc := range peers {
+		if pc.session != nil {
+			peer := pc.peerRoundState()
+			if peer.Height != msg.Height || msg.Round < peer.Round {
+				continue
+			}
+			if msg.Round > peer.Round {
+				p.gossipActiveVotesToPeer(pc, msg.Height)
+				continue
+			}
+		}
 		if !pc.tryClaimVoteSend(msg) {
 			continue
 		}
@@ -1935,6 +1983,9 @@ func (p *PeerNode) BroadcastBFTVote(msgType byte, msg BFTVoteMsg, exclude *peerC
 		if err := target.sendEncoded(msgType, raw, onDrop); err != nil {
 			onDrop()
 		}
+	}
+	if p.transport != nil {
+		p.announceVoteMajority(VoteSetMaj23Msg{msg.Height, msg.Round, msg.VoteType, msg.BlockHash})
 	}
 }
 
