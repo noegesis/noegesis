@@ -191,6 +191,7 @@ func TestV11_02b_ProductionCodeDoesNotReferenceV11RevealSymbols(t *testing.T) {
 	allowedFiles := map[string]bool{
 		target: true,
 		filepath.Join("ledger", "verify_tx_v11.go"): true,
+		filepath.Join("protocol", "epoch.go"):       true, // Item 22: v11 epoch selection.
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, filepath.Join("..", target), nil, 0)

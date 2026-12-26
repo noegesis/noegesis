@@ -5,6 +5,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
 )
 
@@ -23,6 +24,27 @@ func AssembleGenesisBlockV11(raw []byte, local protocol.NichePolicy, sunset prot
 		return nil, err
 	}
 	return verified.block, nil
+}
+
+// LoadNetworkGenesisV11 binds the first epoch to the same ledger as the
+// verified bonding state. A self-consistent document cannot substitute a
+// different incumbent for the executable baseline shipped with the node.
+func LoadNetworkGenesisV11(raw []byte, networkID string) (*GenesisBlockV11, *protocol.EpochEngine, error) {
+	verified, err := verifyNetworkGenesisV11(raw, networkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	block := verified.block
+	baseline := miner.NewByteUniformBrain()
+	if baseline.ArchHash() != block.Header.BaselineArchHash || baseline.WeightRoot() != block.Header.BaselineWeightRoot {
+		return nil, nil, fmt.Errorf("%w: genesis baseline does not match the local model", ErrGenesisFileMismatch)
+	}
+	bonding := block.State.Bonding
+	epoch, err := protocol.NewEpochEngineV11(1, bonding.Policy, bonding.Ledger, baseline)
+	if err != nil {
+		return nil, nil, err
+	}
+	return block, epoch, nil
 }
 
 // buildGenesisBlockV11 uses only validated inputs. The policy commits the

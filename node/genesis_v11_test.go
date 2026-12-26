@@ -287,6 +287,52 @@ func TestV11_22_BuildNetworkGenesis(t *testing.T) {
 	}
 }
 
+func TestV11_22_LoadNetworkGenesis(t *testing.T) {
+	const networkID = "noegesis-devnet-1"
+	raw, err := BuildNetworkGenesisV11(NetworkDevnet, "devnet:local", 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, epoch, err := LoadNetworkGenesisV11(raw, networkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := block.State
+	if epoch.Epoch() != 1 || epoch.Stage() != protocol.StageCommit ||
+		epoch.Baseline().ArchHash() != state.BaselineArchHash || epoch.Baseline().WeightRoot() != state.BaselineWeightRoot ||
+		ledger.ComputeStateRootV11(state) != block.Header.StateRoot {
+		t.Fatal("first epoch and genesis commitments disagree")
+	}
+	// A commitment must lock the bond in the very ledger committed by StateRoot.
+	key, err := DevnetDemoKeyPair("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := key.Address
+	bond := state.Bonding.Policy.MinBondNoets
+	tx, err := ncrypto.SignCommitment(key, epoch.Policy().Tier.TierID, 1, bond, ncrypto.Hash{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := epoch.SubmitCommitment(tx); err != nil {
+		t.Fatal(err)
+	}
+	if state.Bonding.Ledger.LockedBondOf(addr) != bond || ledger.ComputeStateRootV11(state) == block.Header.StateRoot {
+		t.Fatal("epoch bond missing from the committed ledger")
+	}
+
+	// The document and its four commitments are valid in isolation, but
+	// describe a baseline for which the node has no executable model.
+	params := v11DefaultTestnetParams(t, []*ncrypto.KeyPair{v11GenTestKey(t, "wrong-baseline")}, []uint64{protocol.MinValidatorStakeNoets})
+	_, forged := v11BuildTestGenesis(t, params)
+	if _, err := VerifyNetworkGenesisV11(forged, params.networkID); err != nil {
+		t.Fatalf("invalid attack fixture: %v", err)
+	}
+	if b, e, err := LoadNetworkGenesisV11(forged, params.networkID); b != nil || e != nil || !errors.Is(err, ErrGenesisFileMismatch) {
+		t.Fatalf("accepted substituted baseline: %v", err)
+	}
+}
+
 func TestV11_22_LocalGenesisNetworkBinding(t *testing.T) {
 	const testnet = "noegesis-testnet-1"
 	const devnet = "noegesis-devnet-1"

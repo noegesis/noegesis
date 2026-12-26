@@ -569,10 +569,11 @@ func (s *EpochSummary) Clone() *EpochSummary {
 
 // EpochEngine executes the seven-stage deterministic state machine for one epoch.
 type EpochEngine struct {
-	epoch  uint64
-	policy NichePolicy
-	ledger *Ledger
-	stage  Stage
+	wireV11 bool
+	epoch   uint64
+	policy  NichePolicy
+	ledger  *Ledger
+	stage   Stage
 
 	baseline                *evalvm.Brain
 	baselineManifest        *storage.BrainManifest
@@ -641,14 +642,29 @@ func (l *Ledger) Clone() *Ledger {
 // NewEpochEngine creates a Stage 1 (Commit) engine seeded with incumbent baseline M_{t-1}.
 // Clones baseline on entry so external mutations cannot alias consensus state (Invariant #5, Round-8 P1 #7).
 func NewEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *evalvm.Brain) (*EpochEngine, error) {
+	return newEpochEngine(epoch, policy, ledger, baseline, false)
+}
+
+// NewEpochEngineV11 selects the v11 rules for the entire epoch, including
+// proposal dry runs, challenges and final winner verification.
+func NewEpochEngineV11(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *evalvm.Brain) (*EpochEngine, error) {
+	return newEpochEngine(epoch, policy, ledger, baseline, true)
+}
+
+func newEpochEngine(epoch uint64, policy NichePolicy, ledger *Ledger, baseline *evalvm.Brain, wireV11 bool) (*EpochEngine, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
 	baselineCopy := baseline.Clone()
-	if _, err := baselineCopy.Validate(policy.Tier); err != nil {
+	validate := baselineCopy.Validate
+	if wireV11 {
+		validate = baselineCopy.ValidateForV11
+	}
+	if _, err := validate(policy.Tier); err != nil {
 		return nil, fmt.Errorf("protocol: invalid incumbent baseline: %w", err)
 	}
 	return &EpochEngine{
+		wireV11:          wireV11,
 		epoch:            epoch,
 		policy:           policy,
 		ledger:           ledger,
@@ -776,10 +792,20 @@ func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
 	return nil
 }
 
+func (e *EpochEngine) evaluate(brain *evalvm.Brain, exam *evalvm.Exam) (*evalvm.EvalResult, error) {
+	if e.wireV11 {
+		return evalvm.EvaluateV11(brain, exam, e.policy.Tier)
+	}
+	return evalvm.Evaluate(brain, exam, e.policy.Tier)
+}
+
 // Stage 3: SubmitReveal verifies ML-DSA-65 signature AND verifies that the revealed
 // (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
 // Any attempt to copy/front-run another miner's revealed brain fails cryptographically.
 func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
+	if e.wireV11 {
+		return e.submitReveal(sub, VerifyRevealSignatureV11)
+	}
 	return e.submitReveal(sub, VerifyRevealSignature)
 }
 
@@ -848,7 +874,7 @@ func (e *EpochEngine) RunCanaryScreening() error {
 		return nil
 	}
 
-	baseCanary, err := evalvm.Evaluate(e.baseline, e.canaryExam, e.policy.Tier)
+	baseCanary, err := e.evaluate(e.baseline, e.canaryExam)
 	if err != nil {
 		return fmt.Errorf("protocol: baseline canary eval failed: %w", err)
 	}
@@ -894,7 +920,7 @@ func (e *EpochEngine) RunCanaryScreening() error {
 			}
 		}
 
-		res, evalErr := evalvm.Evaluate(rec.Reveal.Brain, e.canaryExam, e.policy.Tier)
+		res, evalErr := e.evaluate(rec.Reveal.Brain, e.canaryExam)
 		if evalErr != nil {
 			burned, _, serr := e.ledger.SlashBond(addr, rec.Commitment.Bond, nil)
 			if serr != nil {
@@ -957,7 +983,7 @@ func (e *EpochEngine) RunDeterministicRanking() error {
 		return nil
 	}
 
-	baseFull, err := evalvm.Evaluate(e.baseline, e.fullExam, e.policy.Tier)
+	baseFull, err := e.evaluate(e.baseline, e.fullExam)
 	if err != nil {
 		return fmt.Errorf("protocol: baseline full eval failed: %w", err)
 	}
@@ -1028,7 +1054,7 @@ func (e *EpochEngine) ChallengeProvisionalWinner(challenger *ncrypto.KeyPair) (*
 	}
 
 	// Honest verifier computes true step checkpoints off-chain for bisection queries
-	trueEval, err := evalvm.Evaluate(winner.Reveal.Brain, e.fullExam, e.policy.Tier)
+	trueEval, err := e.evaluate(winner.Reveal.Brain, e.fullExam)
 	if err != nil {
 		return nil, err
 	}
@@ -1186,7 +1212,7 @@ func (e *EpochEngine) FinalizeRatchetAndMint() (*EpochSummary, error) {
 	var verifiedWinnerEval *evalvm.EvalResult
 	var verifiedWinnerRQ16 int64
 	for winner != nil {
-		trueEval, evalErr := evalvm.Evaluate(winner.Reveal.Brain, e.fullExam, e.policy.Tier)
+		trueEval, evalErr := e.evaluate(winner.Reveal.Brain, e.fullExam)
 		if evalErr != nil ||
 			trueEval.LossInt64 != winner.Reveal.ClaimedFullLoss ||
 			trueEval.TraceRoot != winner.Reveal.ClaimedTraceRoot {

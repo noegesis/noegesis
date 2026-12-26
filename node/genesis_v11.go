@@ -590,15 +590,19 @@ func networkSunsetV11(networkID string) protocol.SunsetPolicyParams {
 // network. A matching policy hash alone cannot distinguish networks that share
 // the same economic parameters.
 func VerifyNetworkGenesisV11(raw []byte, networkID string) (*GenesisFileSpecV11, error) {
-	policy, ok := protocol.PolicyForNetwork(networkID)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrUnknownNetwork, networkID)
-	}
-	verified, err := verifyGenesisV11(raw, policy, networkSunsetV11(networkID), &networkID)
+	verified, err := verifyNetworkGenesisV11(raw, networkID)
 	if err != nil {
 		return nil, err
 	}
 	return verified.spec, nil
+}
+
+func verifyNetworkGenesisV11(raw []byte, networkID string) (*verifiedGenesisV11, error) {
+	policy, ok := protocol.PolicyForNetwork(networkID)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownNetwork, networkID)
+	}
+	return verifyGenesisV11(raw, policy, networkSunsetV11(networkID), &networkID)
 }
 
 type verifiedGenesisV11 struct {
