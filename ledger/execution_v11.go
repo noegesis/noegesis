@@ -28,6 +28,14 @@ func NewExecutionStateV11(header BlockHeaderV11, state StateRootInputV11, epoch 
 		header.BaselineArchHash != epoch.Baseline().ArchHash() || header.BaselineWeightRoot != epoch.Baseline().WeightRoot() {
 		return nil, ErrInvalidBlock
 	}
+	com := state.Committee
+	if com.SoloProposer == (ncrypto.Address{}) && (com.Validators == nil || com.NextValidators == nil) {
+		return nil, ErrEmptyValidatorSet
+	}
+	if com.SoloProposer != (ncrypto.Address{}) && (state.Bonding.Network != "devnet" || com.Validators != nil || com.NextValidators != nil ||
+		len(com.History) != 0 || header.ValidatorsHash != (ncrypto.Hash{}) || header.NextValidatorsHash != (ncrypto.Hash{})) {
+		return nil, ErrInvalidBlock
+	}
 	history := ncrypto.NewHistoryMMR()
 	genesis := header.Hash()
 	if err := history.Append(genesis); err != nil {
@@ -68,7 +76,7 @@ func (s *ExecutionStateV11) HasSlashedOffenderV11(offender ncrypto.Address) bool
 }
 
 func (s *ExecutionStateV11) ValidateEvidenceV11(ev *EquivocationEvidence, mode EvidenceValidationModeV11, height uint64) error {
-	if s == nil || ev == nil {
+	if s == nil || ev == nil || s.State.Committee == nil || s.State.Committee.SoloProposer != (ncrypto.Address{}) {
 		return ErrInvalidEvidence
 	}
 	switch mode {
@@ -90,7 +98,11 @@ func (s *ExecutionStateV11) ApplyCertifiedBlockV11(h BlockHeaderV11, body BlockB
 		return nil, ErrInvalidBlock
 	}
 	com := s.State.Committee
-	if err := VerifyQuorumCertificateV11(com.Validators, s.genesis, h, qc); err != nil {
+	if com.SoloProposer != (ncrypto.Address{}) {
+		if qc != nil {
+			return nil, ErrInvalidBlock
+		}
+	} else if err := VerifyQuorumCertificateV11(com.Validators, s.genesis, h, qc); err != nil {
 		return nil, err
 	}
 	if ncrypto.AddressFromPublicKey(proposerKey) != h.Proposer {
@@ -119,8 +131,7 @@ func (s *ExecutionStateV11) ApplyCertifiedBlockV11(h BlockHeaderV11, body BlockB
 // body. A failed dry run returns no header for the signer to authorize.
 func (s *ExecutionStateV11) BuildProposalHeaderV11(proposer ncrypto.Address, round uint32, timestamp int64, body BlockBodyV11) (BlockHeaderV11, error) {
 	var empty BlockHeaderV11
-	if s == nil || s.history == nil || s.Epoch == nil || s.State.Committee == nil ||
-		s.State.Committee.Validators == nil || s.State.Committee.NextValidators == nil {
+	if s == nil || s.history == nil || s.Epoch == nil || s.State.Committee == nil {
 		return empty, ErrEmptyValidatorSet
 	}
 	if len(body.Txs) > MaxBlockTxs || len(body.Evidence) > MaxBlockEvidenceCount {
@@ -139,10 +150,16 @@ func (s *ExecutionStateV11) BuildProposalHeaderV11(proposer ncrypto.Address, rou
 	h := BlockHeaderV11{
 		Height: s.tip.Height + 1, Epoch: s.Epoch.Epoch(), PrevHash: s.tip.Hash(),
 		Proposer: proposer, Round: round, TimestampUnix: timestamp,
-		HistoryRoot: s.history.Root(), ValidatorsHash: com.Validators.Hash(),
-		NextValidatorsHash: com.NextValidators.Hash(), TxRoot: root, TxCount: uint32(len(body.Txs)),
+		HistoryRoot: s.history.Root(), TxRoot: root, TxCount: uint32(len(body.Txs)),
 		EvidenceHash: ComputeEvidenceRootV11(body.Evidence), LastCommitHash: ComputeLastCommitHashV11(body.LastCommit),
 		ExamRoot: s.Epoch.ExamRoot(),
+	}
+	if com.SoloProposer == (ncrypto.Address{}) {
+		if com.Validators == nil || com.NextValidators == nil {
+			return empty, ErrEmptyValidatorSet
+		}
+		h.ValidatorsHash = com.Validators.Hash()
+		h.NextValidatorsHash = com.NextValidators.Hash()
 	}
 	if body.ExamPayload != nil {
 		h.ExamRoot, err = body.ExamPayload.CanonicalExamRootV11(h.Epoch, h.PrevHash)
@@ -163,7 +180,7 @@ func (s *ExecutionStateV11) BuildProposalHeaderV11(proposer ncrypto.Address, rou
 // PrepareBlockV11 validates the predecessor and runs an unpublished
 // transition. The proposer can compute the post-state before signing.
 func (s *ExecutionStateV11) PrepareBlockV11(h BlockHeaderV11, body BlockBodyV11) (*ExecutionStateV11, error) {
-	if s == nil || s.history == nil || s.State.Committee == nil || s.State.Committee.Validators == nil {
+	if s == nil || s.history == nil || s.State.Committee == nil {
 		return nil, ErrEmptyValidatorSet
 	}
 	if h.Height != s.tip.Height+1 || h.PrevHash != s.tip.Hash() {
@@ -173,6 +190,14 @@ func (s *ExecutionStateV11) PrepareBlockV11(h BlockHeaderV11, body BlockBodyV11)
 		return nil, err
 	}
 	com := s.State.Committee
+	if com.SoloProposer != (ncrypto.Address{}) {
+		if h.Proposer != com.SoloProposer || h.Round != 0 || body.LastCommit != nil || len(body.Evidence) != 0 ||
+			h.LastCommitHash != EmptyLastCommitHashV11() || h.ValidatorsHash != (ncrypto.Hash{}) ||
+			h.NextValidatorsHash != (ncrypto.Hash{}) || h.HistoryRoot != s.history.Root() || s.history.Count() != h.Height {
+			return nil, ErrInvalidBlock
+		}
+		return s.executeBodyV11(h, body)
+	}
 	if err := VerifyChainCommitmentsV11(h, s.history, com); err != nil {
 		return nil, err
 	}
@@ -195,7 +220,8 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 		return nil, ErrInvalidBlock
 	}
 	com := s.State.Committee
-	if com.Validators == nil || com.NextValidators == nil {
+	solo := com.SoloProposer != (ncrypto.Address{})
+	if !solo && (com.Validators == nil || com.NextValidators == nil) {
 		return nil, ErrEmptyValidatorSet
 	}
 	if h.Height == 0 || h.Height != com.Tip+1 || h.Epoch != s.Epoch.Epoch() {
@@ -247,8 +273,10 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 		dry.State.FreeSlotBanUntilEpoch[addr] = s.State.FreeSlotBanUntilEpoch[addr]
 	}
 	bond := dry.State.Bonding
-	if err := beginCommitteeBlockV11(bond, dry.State.Committee, h.Height, body.LastCommit); err != nil {
-		return nil, err
+	if !solo {
+		if err := beginCommitteeBlockV11(bond, dry.State.Committee, h.Height, body.LastCommit); err != nil {
+			return nil, err
+		}
 	}
 	var evidenceBytes uint64
 	for _, ev := range body.Evidence {
@@ -282,6 +310,9 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 		nonces: dry.State.Nonces, freeSlotBanUntilEpoch: dry.State.FreeSlotBanUntilEpoch,
 	}
 	for i, tx := range body.Txs {
+		if solo && tx != nil && (tx.Type == TxValidatorStake || tx.Type == TxValidatorUnstake) {
+			return nil, ErrInvalidTxPayload
+		}
 		if err := VerifyTxV11(tx); err != nil {
 			return nil, fmt.Errorf("block %d tx %d: %w", h.Height, i, err)
 		}
@@ -347,7 +378,9 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 			return nil, err
 		}
 	}
-	if err := finishCommitteeBlockV11(bond, dry.State.Committee, h.Height); err != nil {
+	if solo {
+		dry.State.Committee.Tip = h.Height
+	} else if err := finishCommitteeBlockV11(bond, dry.State.Committee, h.Height); err != nil {
 		return nil, err
 	}
 	if err := bond.Ledger.CheckConservation(); err != nil {
