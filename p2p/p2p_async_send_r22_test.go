@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
@@ -316,100 +317,107 @@ func TestP2PAsyncSend_WriteProgressStallDisconnectGuard(t *testing.T) {
 	})
 
 	t.Run("SlowContinuousReaderNeverDisconnectedWhenQueueFull", func(t *testing.T) {
-		serverSide, clientSide := net.Pipe()
-		defer clientSide.Close()
+		// The reader and the writer's real net.Pipe deadlines must share a
+		// clock. A preempted reader can otherwise spend the 50 ms margin
+		// between a 100 ms chunk and the 150 ms stall deadline off CPU.
+		synctest.Test(t, checkSlowContinuousReader)
+	})
+}
 
-		const stallTimeout = 150 * time.Millisecond
-		w := newAsyncPeerWriter(serverSide, 2*time.Second, stallTimeout, 16, 1024*1024, 2, 128*1024)
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w.runWriteLoop()
-		}()
-		defer func() {
-			w.closeSend()
-			wg.Wait()
-		}()
+func checkSlowContinuousReader(t *testing.T) {
+	serverSide, clientSide := net.Pipe()
+	defer clientSide.Close()
 
-		// Continuously read on clientSide at a throttled steady rate (~640 KiB/s:
-		// 16 KiB every 25ms) so every 64 KiB writeFullChunked chunk finishes in
-		// ~100ms < stallTimeout=150ms, while total drain time spans > 600ms
-		// (4x stallTimeout) with lowQ continuously 100% full.
-		var readBytes atomic.Int64
-		readErrCh := make(chan error, 1)
-		go func() {
-			buf := make([]byte, 16*1024)
-			for {
-				n, err := clientSide.Read(buf)
-				if n > 0 {
-					readBytes.Add(int64(n))
-					time.Sleep(25 * time.Millisecond)
-				}
-				if err != nil {
-					readErrCh <- err
-					return
-				}
-			}
-		}()
-
-		// Enqueue 80 KiB frames continuously for 600ms (4x SendStallTimeout),
-		// keeping lowQ saturated (receiving ErrSendQueueFull repeatedly).
-		frameRaw, err := encodeWireFrame(MsgTx, make([]byte, 80*1024))
-		if err != nil {
-			t.Fatalf("encodeWireFrame: %v", err)
-		}
-		accepted := 0
-		fullRejects := 0
-		until := time.Now().Add(600 * time.Millisecond)
-		for time.Now().Before(until) {
-			err := w.enqueue(MsgTx, frameRaw, nil)
-			if err == nil {
-				accepted++
-			} else if errors.Is(err, ErrSendQueueFull) {
-				fullRejects++
-			} else {
-				t.Fatalf("continuously reading slow peer was falsely closed while queue was full: %v (accepted=%d fullRejects=%d)",
-					err, accepted, fullRejects)
-			}
-			time.Sleep(15 * time.Millisecond)
-		}
-		if accepted < 3 || fullRejects == 0 {
-			t.Fatalf("test did not exercise steady slow progress + full queue: accepted=%d fullRejects=%d",
-				accepted, fullRejects)
-		}
-
-		// Wait until all accepted bytes reach the slow reader cleanly while the
-		// writer remains open (checking queue length alone would close mid-write
-		// of the final popped frame).
-		wantBytes := int64(accepted * len(frameRaw))
-		drainDeadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(drainDeadline) {
-			w.mu.Lock()
-			closed := w.closed
-			w.mu.Unlock()
-			if closed {
-				t.Fatal("continuously reading slow peer was unexpectedly closed during drain")
-			}
-			if readBytes.Load() >= wantBytes {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		// Final check: connection is still open after >4x SendStallTimeout.
-		w.mu.Lock()
-		stillClosed := w.closed
-		w.mu.Unlock()
-		if stillClosed {
-			t.Fatal("continuously reading slow peer MUST NOT be disconnected")
-		}
+	const stallTimeout = 150 * time.Millisecond
+	w := newAsyncPeerWriter(serverSide, 2*time.Second, stallTimeout, 16, 1024*1024, 2, 128*1024)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		w.runWriteLoop()
+	}()
+	defer func() {
 		w.closeSend()
 		wg.Wait()
-		<-readErrCh
-		if got := readBytes.Load(); got != wantBytes {
-			t.Fatalf("incomplete stream to slow reader: got %d bytes, want %d", got, wantBytes)
+	}()
+
+	// Continuously read on clientSide at a throttled steady rate (~640 KiB/s:
+	// 16 KiB every 25ms) so every 64 KiB writeFullChunked chunk finishes in
+	// ~100ms < stallTimeout=150ms, while total drain time spans > 600ms
+	// (4x stallTimeout) with lowQ continuously 100% full.
+	var readBytes atomic.Int64
+	readErrCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 16*1024)
+		for {
+			n, err := clientSide.Read(buf)
+			if n > 0 {
+				readBytes.Add(int64(n))
+				time.Sleep(25 * time.Millisecond)
+			}
+			if err != nil {
+				readErrCh <- err
+				return
+			}
 		}
-	})
+	}()
+
+	// Enqueue 80 KiB frames continuously for 600ms (4x SendStallTimeout),
+	// keeping lowQ saturated (receiving ErrSendQueueFull repeatedly).
+	frameRaw, err := encodeWireFrame(MsgTx, make([]byte, 80*1024))
+	if err != nil {
+		t.Fatalf("encodeWireFrame: %v", err)
+	}
+	accepted := 0
+	fullRejects := 0
+	until := time.Now().Add(600 * time.Millisecond)
+	for time.Now().Before(until) {
+		err := w.enqueue(MsgTx, frameRaw, nil)
+		if err == nil {
+			accepted++
+		} else if errors.Is(err, ErrSendQueueFull) {
+			fullRejects++
+		} else {
+			t.Fatalf("continuously reading slow peer was falsely closed while queue was full: %v (accepted=%d fullRejects=%d)",
+				err, accepted, fullRejects)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if accepted < 3 || fullRejects == 0 {
+		t.Fatalf("test did not exercise steady slow progress + full queue: accepted=%d fullRejects=%d",
+			accepted, fullRejects)
+	}
+
+	// Wait until all accepted bytes reach the slow reader cleanly while the
+	// writer remains open (checking queue length alone would close mid-write
+	// of the final popped frame).
+	wantBytes := int64(accepted * len(frameRaw))
+	drainDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(drainDeadline) {
+		w.mu.Lock()
+		closed := w.closed
+		w.mu.Unlock()
+		if closed {
+			t.Fatal("continuously reading slow peer was unexpectedly closed during drain")
+		}
+		if readBytes.Load() >= wantBytes {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Final check: connection is still open after >4x SendStallTimeout.
+	w.mu.Lock()
+	stillClosed := w.closed
+	w.mu.Unlock()
+	if stillClosed {
+		t.Fatal("continuously reading slow peer MUST NOT be disconnected")
+	}
+	w.closeSend()
+	wg.Wait()
+	<-readErrCh
+	if got := readBytes.Load(); got != wantBytes {
+		t.Fatalf("incomplete stream to slow reader: got %d bytes, want %d", got, wantBytes)
+	}
 }
 
 // pauseableConn wraps a net.Conn so writes can be paused and resumed after a
