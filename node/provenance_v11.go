@@ -1,0 +1,221 @@
+package node
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/p2p"
+)
+
+// ProvenanceSnapshotV11 is an immutable view for isolated v11 construction.
+// Blocks are indexed by height, including genesis. No live v10 route uses it.
+type ProvenanceSnapshotV11 struct {
+	Network, NetworkID, PolicyHash string
+	Blocks                         []ProvenanceBlockV11
+	Generations                    []ProvenanceGenerationV11
+}
+
+type ProvenanceBlockV11 struct {
+	Header    ledger.BlockHeaderV11
+	Txs       []*ledger.Tx
+	Committee *ledger.ValidatorSet
+	QC        *ledger.QuorumCertificate
+}
+
+type ProvenanceGenerationV11 struct {
+	BrainGeneration
+	CommitHeight, RevealHeight, FinalizedHeight uint64
+	CommitIndex, RevealIndex                    int
+}
+
+type ProvenanceMMRV11 struct {
+	PeakSiblings []string `json:"peak_siblings"`
+	LeftPeaks    []string `json:"left_peaks"`
+	RightPeaks   []string `json:"right_peaks"`
+}
+
+// ProvenanceV11 carries only the checkpoint committee and QC. Historical
+// headers are authenticated by the checkpoint's HistoryRoot (SPEC-003 `5.3).
+type ProvenanceV11 struct {
+	Network              string              `json:"network"`
+	NetworkID            string              `json:"network_id"`
+	GenesisHash          string              `json:"genesis_hash"`
+	PolicyHash           string              `json:"policy_hash"`
+	VerificationStatus   string              `json:"verification_status"`
+	CheckpointHeight     uint64              `json:"checkpoint_height"`
+	CheckpointBlockHash  string              `json:"checkpoint_block_hash"`
+	CheckpointHeaderHex  string              `json:"checkpoint_header_hex"`
+	CheckpointValidators []ValidatorPubEntry `json:"checkpoint_validators"`
+	CheckpointQC         *ProofQC            `json:"checkpoint_qc"`
+	GenesisMMRProof      *ProvenanceMMRV11   `json:"genesis_mmr_proof"`
+	Generation           int                 `json:"generation"`
+	Epoch                uint64              `json:"epoch"`
+	ArchHash             string              `json:"arch_hash"`
+	WeightRoot           string              `json:"weight_root"`
+	LossMicroNats        int64               `json:"loss_micro_nats"`
+	CommitHeaderHex      string              `json:"commit_header_hex"`
+	CommitTxBase64       string              `json:"commit_tx_base64"`
+	CommitTxProof        *ProofMerkle        `json:"commit_tx_proof"`
+	CommitMMRProof       *ProvenanceMMRV11   `json:"commit_mmr_proof,omitempty"`
+	RevealHeaderHex      string              `json:"reveal_header_hex"`
+	RevealTxBase64       string              `json:"reveal_tx_base64"`
+	RevealTxProof        *ProofMerkle        `json:"reveal_tx_proof"`
+	RevealMMRProof       *ProvenanceMMRV11   `json:"reveal_mmr_proof,omitempty"`
+	FinalizedBlockHeight uint64              `json:"finalized_block_height"`
+	FinalizedBlockHash   string              `json:"finalized_block_hash"`
+	FinalizedHeaderHex   string              `json:"finalized_header_hex"`
+	FinalizedMMRProof    *ProvenanceMMRV11   `json:"finalized_mmr_proof,omitempty"`
+}
+
+func (s *ProvenanceSnapshotV11) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("GET required"))
+		return
+	}
+	if len(s.Blocks) == 0 || len(s.Generations) == 0 {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no provenance available"))
+		return
+	}
+	index, err := brainGenerationIndex(r, len(s.Generations))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	generation := s.Generations[index]
+	if generation.Generation != index {
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("inconsistent generation index"))
+		return
+	}
+	if index == 0 {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("genesis has no winning submission"))
+		return
+	}
+	tip := uint64(len(s.Blocks) - 1)
+	height := tip
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if values, ok := query["checkpoint_height"]; ok {
+		if len(values) != 1 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("expected one checkpoint_height"))
+			return
+		}
+		height, err = strconv.ParseUint(values[0], 10, 64)
+		if err != nil || strconv.FormatUint(height, 10) != values[0] || height < generation.FinalizedHeight {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid checkpoint_height"))
+			return
+		}
+	}
+	if height > tip {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("checkpoint above tip"))
+		return
+	}
+	proof, err := s.proof(generation, height)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, proof)
+}
+
+func (s *ProvenanceSnapshotV11) proof(g ProvenanceGenerationV11, height uint64) (*ProvenanceV11, error) {
+	if g.Epoch == 0 || g.CommitHeight == 0 || g.CommitHeight >= g.RevealHeight || g.RevealHeight > g.FinalizedHeight || g.FinalizedHeight > height {
+		return nil, fmt.Errorf("inconsistent provenance heights")
+	}
+	checkpoint := s.Blocks[height]
+	h := checkpoint.Header
+	if h.Height != height || checkpoint.Committee == nil || checkpoint.QC == nil || len(checkpoint.Committee.Validators) == 0 || checkpoint.Committee.Hash() != h.ValidatorsHash {
+		return nil, fmt.Errorf("missing checkpoint committee or QC")
+	}
+	hashes := make([]ncrypto.Hash, height)
+	for i := range hashes {
+		header := s.Blocks[i].Header
+		if header.Height != uint64(i) {
+			return nil, fmt.Errorf("noncontiguous history")
+		}
+		hashes[i] = header.Hash()
+	}
+	if ncrypto.ComputeHistoryMMRRoot(hashes) != h.HistoryRoot {
+		return nil, fmt.Errorf("inconsistent checkpoint history root")
+	}
+	commit, reveal, final := s.Blocks[g.CommitHeight], s.Blocks[g.RevealHeight], s.Blocks[g.FinalizedHeight].Header
+	p := &ProvenanceV11{
+		Network: s.Network, NetworkID: s.NetworkID, PolicyHash: s.PolicyHash, GenesisHash: hashes[0].Hex(),
+		VerificationStatus: "unverified_node_response", CheckpointHeight: height, CheckpointBlockHash: h.Hash().Hex(),
+		CheckpointHeaderHex: hex.EncodeToString(h.Encode()), CheckpointQC: buildQCDTO(checkpoint.QC),
+		Generation: g.Generation, Epoch: g.Epoch, ArchHash: g.ArchHash, WeightRoot: g.WeightRoot, LossMicroNats: g.LossMicroNats,
+		CommitHeaderHex: hex.EncodeToString(commit.Header.Encode()), RevealHeaderHex: hex.EncodeToString(reveal.Header.Encode()),
+		FinalizedBlockHeight: final.Height, FinalizedBlockHash: final.Hash().Hex(), FinalizedHeaderHex: hex.EncodeToString(final.Encode()),
+	}
+	for _, v := range checkpoint.Committee.Validators {
+		p.CheckpointValidators = append(p.CheckpointValidators, ValidatorPubEntry{Address: v.Address.String(), PubKeyHex: hex.EncodeToString(v.PubKey), VotingPower: v.VotingPower})
+	}
+	var err error
+	p.CommitTxBase64, p.CommitTxProof, err = commit.transaction(g.CommitIndex)
+	if err != nil {
+		return nil, err
+	}
+	p.RevealTxBase64, p.RevealTxProof, err = reveal.transaction(g.RevealIndex)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range []struct {
+		height uint64
+		dst    **ProvenanceMMRV11
+	}{
+		{0, &p.GenesisMMRProof}, {g.CommitHeight, &p.CommitMMRProof}, {g.RevealHeight, &p.RevealMMRProof}, {g.FinalizedHeight, &p.FinalizedMMRProof},
+	} {
+		if item.height == height {
+			continue
+		}
+		path, err := ncrypto.BuildMMRInclusionProof(hashes, item.height)
+		if err != nil {
+			return nil, err
+		}
+		*item.dst = &ProvenanceMMRV11{hashStrings(path.PeakSiblings), hashStrings(path.LeftPeaks), hashStrings(path.RightPeaks)}
+	}
+	return p, nil
+}
+
+func hashStrings(hashes []ncrypto.Hash) []string {
+	out := make([]string, len(hashes))
+	for i, h := range hashes {
+		out[i] = h.Hex()
+	}
+	return out
+}
+
+func (b ProvenanceBlockV11) transaction(index int) (string, *ProofMerkle, error) {
+	if index < 0 || index >= len(b.Txs) || len(b.Txs) > ledger.MaxBlockTxs || int(b.Header.TxCount) != len(b.Txs) {
+		return "", nil, fmt.Errorf("inconsistent transaction index or count")
+	}
+	leaves := make([]ncrypto.Hash, len(b.Txs))
+	for i, tx := range b.Txs {
+		if tx == nil {
+			return "", nil, fmt.Errorf("missing transaction")
+		}
+		id, err := tx.WTxID()
+		if err != nil {
+			return "", nil, err
+		}
+		leaves[i] = id
+	}
+	proof := buildMerkleProofDTO(leaves, index)
+	if proof == nil || ncrypto.ComputeMerkleRoot(leaves) != b.Header.TxRoot {
+		return "", nil, fmt.Errorf("inconsistent transaction root")
+	}
+	raw, err := p2p.EncodeTx(b.Txs[index])
+	if err != nil {
+		return "", nil, err
+	}
+	return base64.StdEncoding.EncodeToString(raw), proof, nil
+}
