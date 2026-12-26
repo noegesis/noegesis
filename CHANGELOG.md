@@ -98,7 +98,7 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
-- Wire v11 cutover preparation builds canonical genesis files from signed validator entries, binds offline verification to the local network ID, mode and policy, and recomputes both genesis commitments for single-proposer devnet. The first epoch uses that verified ledger, checks the local baseline and applies v11 gas and reveal signatures. Certified replay checks signatures, history, phase timing, exam vocabulary and post-state before publication. Evidence admission and restart use the verified committee history. The live node remains on v10.
+- Wire v11 cutover preparation builds canonical genesis files from signed validator entries, binds offline verification to the local network ID, mode and policy, and recomputes both genesis commitments for single-proposer devnet. The first epoch uses that verified ledger, checks the local baseline and applies v11 gas and reveal signatures. Certified replay checks signatures, history, phase timing, exam vocabulary and post-state before publication. A separate non-voting v11 sync node verifies and persists certified blocks, restores the evidence pool, and serves late joiners over authenticated connections. The live node remains on v10.
 
 - Wire v11 item 21 adds isolated provenance export and offline checkpoint verification. The live node and default verifier remain on v10 until cutover.
 

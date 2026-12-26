@@ -24,6 +24,7 @@ type blockViewV11 struct {
 // write to disk. Only a certified block can cross the persistence boundary.
 type blockReceiverV11 struct {
 	node      *PeerNode
+	runtime   *syncRuntimeV11
 	view      func() blockViewV11
 	prepare   func(ledger.BlockHeaderV11, ledger.BlockBodyV11) (ledger.StateRootInputV11, func(), error)
 	persist   func(*wireBlockV11) error
@@ -158,7 +159,7 @@ func (r *blockReceiverV11) receive(pc *peerConn, typ byte, payload []byte) bool 
 			p.chainMu.RUnlock()
 			return false
 		}
-		_, err := r.prepareTransition(v, h, body)
+		_, err := r.prepareTransition(v, h, body, b)
 		p.chainMu.RUnlock()
 		if err != nil {
 			return r.reject(pc, h, nil)
@@ -228,7 +229,10 @@ func (r *blockReceiverV11) reject(pc *peerConn, h ledger.BlockHeaderV11, qc *led
 	return closePeer
 }
 
-func (r *blockReceiverV11) prepareTransition(v blockViewV11, h ledger.BlockHeaderV11, body ledger.BlockBodyV11) (func(), error) {
+func (r *blockReceiverV11) prepareTransition(v blockViewV11, h ledger.BlockHeaderV11, body ledger.BlockBodyV11, b *wireBlockV11) (func(), error) {
+	if r.runtime != nil {
+		return r.runtime.prepare(h, body, b)
+	}
 	if err := ledger.VerifyChainCommitmentsV11(h, v.history, v.committee); err != nil {
 		return nil, err
 	}
@@ -269,7 +273,7 @@ func (r *blockReceiverV11) commit(v blockViewV11, h ledger.BlockHeaderV11, body 
 		p.chainMu.Unlock()
 		return false
 	}
-	publish, err := r.prepareTransition(v, h, body)
+	publish, err := r.prepareTransition(v, h, body, b)
 	if err == nil {
 		err = r.persist(b)
 	}
@@ -289,6 +293,9 @@ func (r *blockReceiverV11) commit(v blockViewV11, h ledger.BlockHeaderV11, body 
 		return true
 	}
 	p.chainMu.Unlock()
+	if r.runtime != nil {
+		r.runtime.regossip(p, h.Height)
+	}
 	if r.applied != nil {
 		r.applied(b)
 	}

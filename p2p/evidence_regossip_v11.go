@@ -1,6 +1,9 @@
 package p2p
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/noegesis/noegesis/ledger"
 )
 
@@ -14,8 +17,6 @@ const EvidenceRegossipIntervalBlocks uint64 = 10
 // deep copies of all pending v11 evidence entries (in canonical Height, Offender
 // order) when committedHeight is a positive multiple of
 // EvidenceRegossipIntervalBlocks, and nil at all other heights (including 0).
-//
-// Test-only until Wire v11 cutover (docs/WIRE-V11-PLAN.md item 05b / item 22).
 func SelectEvidenceForRegossipV11(committedHeight uint64, pool *ledger.EvidencePoolV11) []*ledger.EquivocationEvidence {
 	if committedHeight == 0 || committedHeight%EvidenceRegossipIntervalBlocks != 0 || pool == nil {
 		return nil
@@ -40,8 +41,7 @@ func (p *PeerNode) isClosedForRegossipV11() bool {
 // evidence items broadcast. Respects graceful shutdown (#119): once SignalClose
 // or Close has closed p.closed, it performs zero broadcasts and returns 0.
 //
-// Height-triggered with no background timer; test-only until Wire v11 cutover
-// (docs/WIRE-V11-PLAN.md item 05b / item 22).
+// Height-triggered with no background timer.
 func (p *PeerNode) RegossipEvidenceAtHeightV11(committedHeight uint64, pool *ledger.EvidencePoolV11) int {
 	if p.isClosedForRegossipV11() {
 		return 0
@@ -59,4 +59,57 @@ func (p *PeerNode) RegossipEvidenceAtHeightV11(committedHeight uint64, pool *led
 		sent++
 	}
 	return sent
+}
+
+// EvidenceStoreV11 is owned by one peer and serialized by its chain lock.
+type EvidenceStoreV11 interface {
+	Submit(ledger.EvidenceChainV11, *ledger.EquivocationEvidence, ledger.EvidenceSourceV11) (bool, error)
+	PruneAfterBlock(ledger.EvidenceChainV11) (ledger.EvidencePoolPruneReportV11, error)
+	Pool() *ledger.EvidencePoolV11
+}
+
+func (rt *syncRuntimeV11) receiveEvidence(p *PeerNode, pc *peerConn, ev *ledger.EquivocationEvidence) bool {
+	source := ledger.EvidenceSourceRemote
+	if pc == nil {
+		source = ledger.EvidenceSourceLocal
+		ev = ev.Clone()
+		ev.RoundB = ev.Round
+	} else if p.hasSeenEvidence(ev.HashV11()) {
+		p.seenEvMu.Lock()
+		p.dedupedEvidence++
+		p.seenEvMu.Unlock()
+		return false
+	}
+	p.chainMu.Lock()
+	if p.FatalError() != nil {
+		p.chainMu.Unlock()
+		return true
+	}
+	added, err := rt.evidence.Submit(rt.state, ev, source)
+	if err != nil && !isObjectiveInvalidEvidenceError(err) && !errors.Is(err, ledger.ErrStaleEvidence) &&
+		!errors.Is(err, ledger.ErrDuplicateEvidence) && !errors.Is(err, ledger.ErrMempoolFull) {
+		fatal := p.LatchFatalStop(fmt.Errorf("p2p: persist v11 evidence: %w", err))
+		p.chainMu.Unlock()
+		p.triggerFatalConsensusStop(fatal)
+		return true
+	}
+	p.chainMu.Unlock()
+	if err != nil {
+		return pc != nil && isObjectiveInvalidEvidenceError(err) && p.penalizePeer(pc, 25)
+	}
+	p.markSeenEvidence(ev.HashV11())
+	if added {
+		p.BroadcastEvidence(ev, pc)
+	}
+	return false
+}
+
+func (rt *syncRuntimeV11) regossip(p *PeerNode, height uint64) {
+	if height%EvidenceRegossipIntervalBlocks != 0 {
+		return
+	}
+	p.chainMu.RLock()
+	pending := rt.evidence.Pool()
+	p.chainMu.RUnlock()
+	p.RegossipEvidenceAtHeightV11(height, pending)
 }

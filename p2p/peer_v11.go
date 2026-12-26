@@ -23,7 +23,7 @@ type PeerConfigV11 struct {
 // All maps are protected by peersMu. Pending connections consume admission
 // slots but cannot receive broadcasts or participate in identity decisions.
 type peerTransport struct {
-	// Installed only by the isolated v11 block path before starting the network.
+	// Installed before starting the network.
 	blocks         *blockReceiverV11
 	onErrorForTest func(*peerConn, error)
 	identity       ncrypto.KeyPair
@@ -301,7 +301,7 @@ func (p *PeerNode) shortSession(c net.Conn, timeout time.Duration) (*peerSession
 		return nil, err
 	}
 	p.chainMu.RLock()
-	policy, genesis, height := p.Chain.Policy().PolicyHash(), p.Chain.GenesisHash(), p.Chain.Height()
+	policy, genesis, height := p.helloChainLocked()
 	p.chainMu.RUnlock()
 	// A short dial is never a peer, but Close must interrupt a blocked STS
 	// exchange just as it does for a regular outbound handshake.

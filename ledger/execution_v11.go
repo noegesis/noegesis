@@ -34,6 +34,20 @@ func NewExecutionStateV11(header BlockHeaderV11, state StateRootInputV11, epoch 
 	return &ExecutionStateV11{State: state, Epoch: epoch, tip: header, genesis: genesis, history: history}, nil
 }
 
+func (s *ExecutionStateV11) TipHeader() BlockHeaderV11    { return s.tip }
+func (s *ExecutionStateV11) GenesisHash() ncrypto.Hash    { return s.genesis }
+func (s *ExecutionStateV11) History() *ncrypto.HistoryMMR { return s.history.Clone() }
+
+// NextExamSlot derives the only admissible slot from the verified predecessor.
+func (s *ExecutionStateV11) NextExamSlot() *ExamSlotV11 {
+	epoch := s.Epoch.Epoch()
+	_, _, exam, _, _ := s.Schedule().Bounds(epoch)
+	if s.tip.Height != exam {
+		return nil
+	}
+	return &ExamSlotV11{Epoch: epoch, FutureBlockHash: s.tip.Hash()}
+}
+
 func (s *ExecutionStateV11) Height() uint64          { return s.tip.Height }
 func (s *ExecutionStateV11) Schedule() EpochSchedule { return s.State.Bonding.Schedule }
 
@@ -141,10 +155,7 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 	if _, err := CheckBlockTxBytesV11(body.Txs); err != nil {
 		return nil, err
 	}
-	var slot *ExamSlotV11
-	if h.Height == exam+1 {
-		slot = &ExamSlotV11{Epoch: h.Epoch, FutureBlockHash: h.PrevHash}
-	}
+	slot := s.NextExamSlot()
 	if err := VerifyBodyCommitmentsV11(h, body, slot); err != nil {
 		return nil, err
 	}

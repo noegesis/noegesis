@@ -70,7 +70,8 @@ func TestV11_19_ProductionCodeDoesNotReferenceV11PeerSymbols(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !allowed[path] {
+		if !allowed[path] && path != filepath.Join("..", "p2p", "sync_runtime_v11.go") &&
+			path != filepath.Join("..", "node", "sync_v11.go") {
 			ast.Inspect(f, func(n ast.Node) bool {
 				if id, ok := n.(*ast.Ident); ok && names[id.Name] && id.Name != "Write" {
 					t.Errorf("%s references %s", fset.Position(id.Pos()), id.Name)

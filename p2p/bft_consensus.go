@@ -993,6 +993,10 @@ func (p *PeerNode) submitAndBroadcastEquivocation(ev *ledger.EquivocationEvidenc
 	if ev == nil {
 		return
 	}
+	if rt := p.syncRuntimeV11(); rt != nil {
+		rt.receiveEvidence(p, nil, ev)
+		return
+	}
 	// Round-6 P0 #2 (CometBFT independent EvidencePool): admit directly into the
 	// chain's verified evidence pool with NO sender, NO nonce, and NO fee so
 	// evidence persists across blocks/rounds until included or expired, and
