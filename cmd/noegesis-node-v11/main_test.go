@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,6 +89,9 @@ func TestV11_22_OperatorCeremonyAndRestart(t *testing.T) {
 	reject(start...)
 	reject(append(start, "-feed", "a=b", "-peer", "0.0.0.0:9090")...)
 	start = append(start, "-feed", "unused=http://127.0.0.1:1")
+	reject(append(start, "-http-addr", "0.0.0.0:0")...)
+	reject(append(start, "-http-addr", "localhost:0")...)
+	start = append(start, "-http-addr", "127.0.0.1:0")
 	wrong := write("wrong-key", []byte(strings.Repeat("b", 64)))
 	reject(append(start, "-validator-key", wrong)...)
 	launch := func(args []string) (string, func()) {
@@ -102,6 +107,24 @@ func TestV11_22_OperatorCeremonyAndRestart(t *testing.T) {
 			if _, err := fmt.Sscanf(line, "p2p_addr=%s height=%d", &addr, &height); err != nil {
 				cancel()
 				t.Fatal(err)
+			}
+			if _, endpoint, ok := strings.Cut(strings.TrimSpace(line), " http_addr="); ok {
+				client := &http.Client{Timeout: 5 * time.Second}
+				res, err := client.Get("http://" + endpoint + "/api/status")
+				if err != nil {
+					cancel()
+					t.Fatal(err)
+				}
+				var status struct {
+					Version int    `json:"protocol_version"`
+					Hash    string `json:"genesis_hash"`
+				}
+				err = json.NewDecoder(res.Body).Decode(&status)
+				res.Body.Close()
+				if err != nil || res.StatusCode != 200 || status.Version != 11 || status.Hash != spec.GenesisHash {
+					cancel()
+					t.Fatalf("HTTP status: %+v %v", status, err)
+				}
 			}
 			return addr, func() {
 				cancel()

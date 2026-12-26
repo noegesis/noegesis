@@ -228,6 +228,17 @@ func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {
 	}
 }
 
+// CertifiedTipV11 captures a single verified tip for read-only exports.
+func (p *PeerNode) CertifiedTipV11() (ledger.BlockHeaderV11, error) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return ledger.BlockHeaderV11{}, ledger.ErrInvalidBlock
+	}
+	return rt.state.TipHeader(), nil
+}
+
 // PendingTxCountV11 reports executable transactions, excluding nonce gaps.
 func (p *PeerNode) PendingTxCountV11() int {
 	p.chainMu.RLock()
