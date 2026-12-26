@@ -427,7 +427,7 @@ To prevent silent network splits caused by operators passing mismatched out-of-b
      - **Verification Order, Size Cap & `devnet` Empty Committee (Architect Rulings, Wire `v11` Plan item 08)**:
        1. Reject input larger than `MaxGenesisFileBytesV11 = 4 MiB` before parsing (a 256-validator file is about 2.8 MB).
        2. Run every cheap check (token scan, byte-exact comparison, field formats, committee size bound, policy hash, entry format and ordering, shared bootstrap-weight bounds) before any ML-DSA-65 `gentx` verification, so an oversized committee never triggers signature work. The token scan and the byte-exact comparison report distinguishable errors.
-       3. On `devnet` with an empty `genesis_committee` (single-proposer mode), the bootstrap-weight lower bound is not applied and `genesis_committee_hash` is 32 zero bytes (64 `0` hex characters). A non-empty `devnet` committee follows the same bounds as public networks. `NewBondingStateV11` still rejects an empty `devnet` committee; Plan item 22 unifies the two.
+       3. On `devnet` with an empty `genesis_committee` (single-proposer mode), the bootstrap-weight lower bound is not applied and `genesis_committee_hash` is 32 zero bytes (64 `0` hex characters). A non-empty `devnet` committee follows the same bounds as public networks. `NewBondingStateV11` MUST accept this empty set only for the devnet policy. Genesis construction, verification and startup MUST additionally enforce the proposer binding in §3.8.4.
        4. Until Plan item 22, the caller supplies the local policy; item 22 wires the network-to-policy mapping. `MaxActiveValidators` is defined in `protocol` and `ErrCommitteeTooLarge` in `ledger` for reuse by Plan item 10. `ErrCommitteeRequired` is removed without an alias.
      - **Normative Canonical JSON Golden Fixture (Real ML-DSA-65 Keys, R5, R10 & Round-14/15)**: [`spec/testdata/spec003_v11_genesis_golden.json`](testdata/spec003_v11_genesis_golden.json) (`22,407` bytes, `SHA-256 = 22df1c85076a647b12ab01f1369d346ad74705ed207d7211ab9c5ca1e85e3364`, generated & independently verified via `go run ./spec/testdata/gen_spec003_v11_vectors.go -write-genesis ...` / `-verify-genesis ...`) uses **two real deterministic FIPS 204 ML-DSA-65 validator keypairs** (seeds `SHA256("noegesis/v11/spec-golden-validator-0")` and `SHA256("noegesis/v11/spec-golden-validator-1")`, sorted strictly ascending by raw 32-byte address: `noe185ut4ld0x6s8qggkxj5jh7xejk2slvgvu933srcf7mjcum4u5pzscu6vqx` with power `"25000000000"` and `noe1anqgfkuxmp5ysjcv234n8rnwgke67xkese3mpknx77jpejtj0m8qj55fu2` with power `"10000000000"`, total `350 NOE <= S_handover = 1,000 NOE`), real 1,952-byte pubkeys, real 3,309-byte `gentx_sig_hex` signatures, valid 64-lowercase-hex `btc:880000:...` anchor exercising both `\u003c`/`\u003e`/`\u0026`/`\"` escaping and verbatim non-ASCII UTF-8 (`— 创世`), `policy_hash = InterimDevnetDesktopPolicy v3 (SignedBlocksWindow=10, MinSignedPerWindowBps=5000) = 29d0613689dc686877a08bfe546dda296afedfa9009f503027430b994c69cd58`, `baseline_arch_hash` / `baseline_weight_root` from `miner.NewByteUniformBrain()`, `genesis_committee_hash = 72adb83863ddd8716596b44a9a43775d002e249566f78f19bc8f37e39461a4fb`, `genesis_doc_hash = 9095f52a2b81c42cd0a66f33061e92973699fe31147e5a53ee778631379f039e` (`DomainHash("noegesis/v1/genesis-doc", CanonicalJSON(GenesisDocV11))`), `genesis_state_root = e5fe778686a659e89df034dfe0d3bf1bbf3271fd703966294a0ae5e53e4a5428` (computed strictly by the single unified `StateRoot_v1` rule in §3.8.3 evaluated at Block #0), and `genesis_hash = b61f33b68d1975968ab2736ebf2727f0ebce018face3be4b22ecee7b08d9d3a3` (`Header_0.Hash()` over the 380-byte canonical Wire `v11` `BlockHeader.Encode()` with `LastCommitHash = EmptyLastCommitHash = e338a9190598890fe842d8ebe6c7030476605a87c4fe37d9b3694234a76e49e7`).
 3. **Validator Set Hash Domain, Block #0 Header & Single Unified `StateRoot_v1` Rule (Wire `v11`, Round-8 P1 #5 & P2 #12, Round-13 R10, Round-14 B-1)**:
@@ -482,6 +482,103 @@ To prevent silent network splits caused by operators passing mismatched out-of-b
      ```
 4. **Handshake Enforcement (`MsgHello` + `MsgHelloAuth`, §4.2)**: `HelloMsg` carries `PolicyHash`, `GenesisHash`, `NodePubKey`, a 32-byte CSPRNG challenge `Nonce`, and ephemeral hybrid key-exchange keys (`EphXPub`, `EphKEMPub`), bound into the STS transcript signed by `MsgHelloAuth` before switching to AES-256-GCM AEAD transport. Two nodes booted with different policies or genesis committees fail `MsgHello` immediately before any proposals, votes, or blocks are exchanged.
 5. **CLI Isolation**: On `testnet` and `mainnet`, nodes MUST load the genesis committee from `-genesis-file genesis.json` (generated via `noegesis-node genesis -committee <file> -out genesis.json`); the standalone `-bft-committee` flag is restricted to `-network devnet` only.
+
+#### 3.8.4 Single-proposer devnet (Wire `v11`, Plan item 22)
+
+This is a trusted, non-BFT development network. There is one authorized block signer
+and no quorum, leader rotation, failover or protection against a compromised signer.
+A one-validator committee still runs BFT. The following rules override only the
+committee, voting, LastCommit and proof requirements of §§3.8, 4.5 and 5.3.
+
+1. **Genesis and authorization.** The sole selector is the verified genesis document:
+   `network = "devnet"`, `network_id = "noegesis-devnet-1"` and `genesis_committee = []`.
+   In this case alone, `external_anchor` MUST be exactly
+   `devnet:solo:<64-lowercase-hex>`, where the suffix encodes the nonzero 32-byte
+   `AddressFromPublicKey` of the designated ML-DSA-65 public key. Reserve the
+   `devnet:solo:` prefix for this case. Reject a missing, malformed or unbound anchor,
+   a null committee, or this prefix with a nonempty committee. No implicit key,
+   CLI override, first-peer election or key derived from public genesis data is valid.
+   The existing canonical JSON fields and `GenesisDocHash` bind the address into
+   `GenesisHash`. Pre-cutover empty-committee fixtures without this binding require
+   a new genesis, never an in-place reinterpretation of stored blocks.
+   **Genesis vector.** Use the first test key from the §3.8.2 fixture,
+   `genesis_time_unix = "1700000000"`, `zero_premine = false`, the standard
+   devnet policy, baseline and demo account balances, and an empty committee.
+   The test key is for fixtures only. Expected fields:
+
+   ```text
+   external_anchor = devnet:solo:ecc084db86d868484b0c546b338e6e45b3af1ad98663b0da66f7a41cc9727ece
+   genesis_doc_hash = a6e1f0b9c66bff550cf3f2b59dd281a60db1114154c26bd313bd9efe2d2fd406
+   genesis_state_root = fe088b7791bb426f042cbc7cb27567aa8bf76627c523421e65635c69b536dd4a
+   genesis_hash = bb499c29b63fce0246311d2f3267317ca1b2e8db8b7d48ff843bbb371ba7a4f3
+   ```
+
+2. **Roles.** An observer needs only the verified genesis and its own transport
+   identity. Production requires explicit opt-in and a local private key matching
+   the bound address. Check the derived public key and address before enabling
+   signing. A missing or mismatched key fails producer startup. A network identity,
+   HTTP caller or peer cannot authorize production. Only one operator may use the
+   signing key for a given genesis. Never run replicas with independent signer state.
+3. **Genesis and state.** Block 0 is the canonical unsigned genesis of §3.8.3:
+   zero proposer, no public key, signature, QC or LastCommit, empty body,
+   `MMREmptyRoot` and `EmptyLastCommitHash`. At every height both validator hashes
+   are zero. `StateRoot_v1` uses the same encoding with zero counts for both
+   committee lists and all validator, stake, unbonding, bootstrap, slashing and
+   signing-window records. No bootstrap weight, sunset transition or committee
+   history is created. Reject `TxValidatorStake`, `TxValidatorUnstake` and any
+   evidence at admission and execution. No block can switch modes or rotate the
+   signer. All other permitted transactions, epoch phases, exam and reward rules,
+   fee accounting, supply checks and block limits apply unchanged.
+4. **Production and verification.** At height `H >= 1`, require the exact next
+   height and predecessor hash, `Round = 0`, the bound proposer address, empty
+   evidence root, `LastCommit = nil`, `LastCommitHash = EmptyLastCommitHash` and
+   `QC = nil`. Use the existing header encoding (380 fixed bytes and the normal optional exam root) and block envelope. After preparing
+   the full transition, sign exactly `Header.Encode()` under
+   `ContextBlock = "noegesis/v0/sig/block"`. Require a 1,952-byte public key and
+   3,309-byte signature, with the key deriving the bound address and the signature
+   verifying over those exact bytes. The predecessor chain binds the signature to
+   this genesis. Check the normal timestamp and phase bounds, all body commitments,
+   the pre-block history root and the executed state and baseline commitments.
+   Publish the next state and append the header hash to the MMR only after every
+   check passes. A valid signed block is final under the single-signer assumption.
+5. **Durability and recovery.** Explicit producer initialization creates a
+   genesis- and address-bound local journal at height 0 with the genesis hash.
+   Hold an exclusive data-directory lock. Before releasing a signature, applying
+   a block or sending it to any peer, atomically persist and fsync the complete
+   signed block and its height and hash in the journal, including directory
+   durability. Only sign the successor of the durable tip. Persist the block log
+   before announcing the new tip. On restart, verify genesis, replay the log and
+   verify the journal. If the journal matches the tip, resume at the successor.
+   If it holds the exact signed successor, verify and finish persisting that
+   block before continuing. Never reassemble or sign a different block at that
+   height. Missing, corrupt, mismatched, behind-tip or gapped signer state
+   prevents signing. Never silently initialize a missing journal or promote a
+   synced observer to producer. Restoring an old snapshot or cloning the signer
+   directory cannot establish safety. If the latest durable state is uncertain,
+   use a new genesis and key.
+6. **Distribution and replay.** Use the authenticated v11 session, `MsgBlock`
+   for announcements and `MsgGetBlocks` / `MsgBlocksEnd` for bounded catch-up.
+   No proposal, vote, POL, QC, validator-state repair or evidence exchange is
+   valid in this mode. Verify the same signed sequence on live receipt, disk
+   recovery and late join. Discard malformed or unauthenticated copies without
+   advancing the tip. Repeated delivery of the same block is idempotent. If a
+   second distinct, fully valid signed block extends the same predecessor at
+   an already accepted height, halt production and synchronization and report
+   signer equivocation. Never select a fork by arrival time or length. A local
+   storage failure also halts production. Neither case warrants blaming a relay
+   for forwarding an authentic block.
+7. **Client verification.** Model download remains available. The BFT provenance
+   endpoint MUST return HTTP 409 with error code `bft_proof_unavailable` for this
+   mode. A QC-based verifier MUST reject such a proof and never report
+   `verified`. To check a model independently, replay the signed chain from the
+   trusted genesis through the championship and compare the model commitments.
+8. **Acceptance.** Independently reproduce the bound genesis hashes and a signed
+   block sequence. Exercise cold start, crash between journal and log writes,
+   restart, late join and full replay across an epoch. Reject a wrong key, a
+   cross-genesis block, nonzero round, injected committee data, a second signed
+   fork and missing or stale journal state. Compare state and history roots
+   across nodes. Preserve public-network rejection of empty committees, BFT
+   genesis vectors and the v10 default.
 
 ### 3.9 Brain Availability Transactions, Manifest Reveals & Schedule (Wire `v12`, `docs/BRAIN-DISTRIBUTION-PLAN.md` D1)
 
@@ -1037,7 +1134,7 @@ To guarantee that no malicious relay can mutate any non-committed byte of a `+2/
      - **Architect Rulings for LastCommit Validation (Wire `v11` Plan item 11)**:
        1. `ComputeLastCommitHash` is a pure encoding of `lc` in its given order: it never sorts, deduplicates, or verifies signatures (ordering and signatures are checked by the validity rules, never by the hash commitment). A non-nil `lc` with zero votes is encoded under `"noegesis/v1/last-commit"` with `be32(len(Votes)) = 0` and never equals `EmptyLastCommitHash`; a `nil` and an empty `Votes` slice inside a non-nil `lc` encode identically.
        2. Until the 380-byte Wire `v11` header lands (Plan item 15a), LastCommit validation takes explicit inputs instead of a header type: the block height `H`, `Header_H.PrevHash`, `Header_{H-1}.Round`, `GenesisHash`, `V_{H-1}` (taken from the retained committee history, §3.8.2), and `Block_H.LastCommit`. It never takes or reads `Block_H.QC`. For `H >= 2` the checks run in this fixed order and stop at the first failure: (a) `lc != nil` and `V_{H-1}` is non-empty; (b) `lc.Height == H - 1`; (c) `lc.BlockHash == Header_H.PrevHash`; (d) `Header_{H-1}.Round <= lc.Round <= MaxBFTRound`; (e) `lc.Votes` strictly ascending by raw 32-byte `ValidatorAddr`; (f) every vote's address is in `V_{H-1}` and its ML-DSA-65 signature verifies under `ContextBFTCommit` over the commit-vote signing bytes for `(GenesisHash, lc.Height, lc.Round, lc.BlockHash)`, so a `nil` precommit always fails here; (g) the summed voting power of the signers is `>= V_{H-1}.QuorumPower()`. These are exactly the checks of `VerifyQuorumCertificate(V_{H-1}, GenesisHash, Header_{H-1}, lc)` plus the ordering rule (e).
-       3. Only BFT mode is specified here. The non-BFT devnet branch (`lc == nil` required) is settled at the Wire `v11` cutover (Plan item 22) together with the devnet empty-committee rule.
+       3. In single-proposer devnet mode, §3.8.4 requires `lc == nil` and `EmptyLastCommitHash` at every height.
        4. Every semantic LastCommit failure wraps both `ErrInvalidLastCommit` and the specific error, so that fatal-vs-peer-fault classification (§4.5.8 #3, Plan item 17) can recognize LastCommit failures: two adjacent votes with the same address report `ErrDuplicateVote`, any other ordering violation reports `ErrInvalidBlock`, an address outside `V_{H-1}` reports `ErrUnknownValidator`, insufficient power reports `ErrInsufficientQuorum`, and every other failure reports `ErrInvalidBlock`. The ordering rule is enforced by the Wire `v11` check itself; the Wire `v10` `VerifyQuorumCertificate` is not changed.
    - **`Block.ExamPayload` (`Header.ExamRoot`, `ExamRoot v1`, Phase A2 interim)**:
      - Define token-sequence digest `evalvm.Exam.Hash(tokens)`:
@@ -1076,7 +1173,7 @@ To guarantee that no malicious relay can mutate any non-committed byte of a `+2/
        2. `DecodeBlockHeaderV11` rejects with `ErrInvalidBlock`: any other length (including the v10 lengths 316, 321, 348 and 353), an explicitly encoded all-zero `ExamRoot`, a round marker other than `0xFF`, an explicitly encoded `Round = 0`, and trailing bytes. No v10↔v11 conversion functions exist.
        3. `ComputeTxRootV11(txs)` is the Merkle root of the `WTxID`s. An empty list gives `ComputeMerkleRoot(nil)`; a `nil` element or a `WTxID` error returns an error and no root.
        4. Gate step 3 is split by who can cause a failure. `VerifyBodyCommitmentsV11(header, body, examSlot)` checks only what a relay can alter, in this order: `TxCount`, `TxRoot`, `EvidenceHash`, `LastCommitHash` (hash comparison only; `ValidateLastCommitV11` checks signatures, height and quorum), then the exam payload. Every failure wraps both `ErrInvalidBlock` and `ErrBodyCommitmentMismatch`, which Plan item 17 classifies as Case A. The caller supplies `examSlot`, non-nil exactly at `H == H_exam + 1`: there the payload must be present and its `CanonicalExamRootV11` must equal `ExamRoot`; elsewhere the payload must be absent and `ExamRoot` is not compared here, since a non-zero `ExamRoot` without a payload is normal in `(H_exam + 1, H_final]`. Comparing it with the epoch engine is left to Plan items 17 and 22.
-       5. `VerifyChainCommitmentsV11(header, history, committee)` compares the header with local chain state taken before the block is executed, and every failure wraps `ErrInvalidBlock` and `ErrChainCommitmentMismatch`: `history.Count() == H`; `HistoryRoot == history.Root()` (`MMREmptyRoot` at `H = 0`); then the committee hashes. At `H = 0` it requires `Tip == 0` and both `ValidatorsHash` and `NextValidatorsHash` equal to the hash of `V_0`; at `H >= 1`, `Tip == H - 1`, `ValidatorsHash` equal to the hash of `V_H` and `NextValidatorsHash` equal to the hash of `V_{H+1}`. Only BFT mode is specified; non-BFT devnet is Plan item 22. `StateRoot` (item 15b), `PrevHash` linkage, timestamp, proposer and the epoch/height correspondence are outside item 15a.
+       5. `VerifyChainCommitmentsV11(header, history, committee)` compares the header with local chain state taken before the block is executed, and every failure wraps `ErrInvalidBlock` and `ErrChainCommitmentMismatch`: `history.Count() == H`; `HistoryRoot == history.Root()` (`MMREmptyRoot` at `H = 0`); then the committee hashes. At `H = 0` it requires `Tip == 0` and both `ValidatorsHash` and `NextValidatorsHash` equal to the hash of `V_0`; at `H >= 1`, `Tip == H - 1`, `ValidatorsHash` equal to the hash of `V_H` and `NextValidatorsHash` equal to the hash of `V_{H+1}`. For single-proposer devnet, use §3.8.4 instead of the BFT committee checks. `StateRoot` (item 15b), `PrevHash` linkage, timestamp, proposer and the epoch/height correspondence are outside item 15a.
        6. `ValidateLastCommitForHeaderV11(h, prev, genesisHash, V_{H-1}, lc)` implements item 11 ruling 2. At `H >= 1` it first requires `prev.Height == H - 1` and `prev.Hash() == h.PrevHash`, failing with `ErrInvalidLastCommit` and `ErrChainLinkBroken` before any signature is checked, and then calls `ValidateLastCommitV11` with `prev.Round`; at `H = 0` it calls `ValidateLastCommitV11` with round 0.
    - **`Block.QC` (`QuorumCertificate` / `CommitVote`) & `ProposerPubKey` / `ProposerSig`**: Intentionally outside `BlockHeader.Hash()` so POL re-proposals preserve `BlockHash` (§4.5.1 #2). `VerifyQuorumCertificate` strictly rejects ANY duplicate `ValidatorAddr`, unknown validator, out-of-range round, or invalid ML-DSA-65 signature across ALL entries in `QC.Votes` (no unverified/extra trailing votes permitted), and `VerifyBlockProposerSig` strictly verifies `AddressFromPublicKey(ProposerPubKey) == Header.Proposer` and the proposer's ML-DSA-65 signature over `Header.Hash()`.
 3. **Normative Fatal vs. Peer-Fault Classification**:
@@ -1262,6 +1359,8 @@ Optional suffix (canonical prefix-free):
   +  5 B  0xFF || be32(Round) (present iff Round > 0)
 Valid canonical lengths: 380, 385, 412, or 417 bytes.
 ```
+
+The QC-based proof and the following committee and LastCommit rules apply to BFT only. For single-proposer devnet see §3.8.4.
 
 Consensus invariants:
 - At `H == 0` (Genesis, Wire `v11` BFT mode):
