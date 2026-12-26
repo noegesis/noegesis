@@ -170,7 +170,12 @@ jobs:
 
       - name: Run full race test suite and SPEC-001/SPEC-006 golden vectors (Unix)
         if: "!matrix.is_windows"
-        run: make test-race GOTESTFLAGS=-v
+        run: |
+          if [ "${{ matrix.slug }}" = darwin-amd64 ]; then
+            make test-race-regular GOTESTFLAGS=-v
+          else
+            make test-race GOTESTFLAGS=-v
+          fi
 
       - name: Run single-threaded scale and simulation tests without -race (Unix)
         if: matrix.run_scale
@@ -226,6 +231,11 @@ jobs:
 
       - name: Run single-threaded scale and simulation tests without -race (darwin/amd64)
         run: make test-scale GOTESTFLAGS=-v
+
+      # Keep both Intel jobs within their existing budgets. The ordinary
+      # verify job runs the rest of the race suite, including the TCP smoke test.
+      - name: Run the two full-size P2P cases under the race detector (darwin/amd64)
+        run: make test-race-large GOTESTFLAGS=-v
 
   replay:
     name: Replay (${{ matrix.name }})
