@@ -98,6 +98,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- Wire v11 cutover preparation builds canonical genesis files from signed validator entries, binds offline verification to the local network ID, mode and policy, and recomputes both genesis commitments for single-proposer devnet. The live node remains on v10.
+
 - Wire v11 item 21 adds isolated provenance export and offline checkpoint verification. The live node and default verifier remain on v10 until cutover.
 
 - **Wire v11 block rejection and fatal stops (item 17, tests only)**: Check quorum, proposer and body commitments before execution. Reject and re-fetch corrupted relays, and stop signing on a committed execution or storage failure.

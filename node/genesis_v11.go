@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -16,6 +17,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
 )
 
@@ -510,13 +512,89 @@ func validateExternalAnchorV11(network, anchor string) error {
 //     all-zero hash for empty devnet single-proposer committee per §3.8.2) and
 //     genesis_doc_hash (GenesisDocHashV11).
 //
-// For a BFT genesis, recompute StateRoot_v1 and Header_0 from the validated
-// document and compare both remaining hashes. The empty devnet committee is
-// still document-only until item 22 defines its non-BFT state initialization.
+// Recompute StateRoot_v1 and Header_0 from the validated document and
+// compare both remaining hashes, including for single-proposer devnet.
 //
 // Test-only until Wire v11 cutover (docs/WIRE-V11-PLAN.md item 08 / item 22).
 func VerifyGenesisFileV11(raw []byte, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams) (*GenesisFileSpecV11, error) {
-	verified, err := verifyGenesisV11(raw, local, sunset)
+	verified, err := verifyGenesisV11(raw, local, sunset, nil)
+	if err != nil {
+		return nil, err
+	}
+	return verified.spec, nil
+}
+
+// BuildNetworkGenesisV11 constructs the canonical genesis file from signed
+// gentx entries. No proposer key or running node participates in the ceremony.
+func BuildNetworkGenesisV11(mode, anchor string, timestamp int64, entries []GenesisValidatorTx) ([]byte, error) {
+	network, err := ResolveNetwork(mode)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > protocol.MaxActiveValidators {
+		return nil, ledger.ErrCommitteeTooLarge
+	}
+	// Order by raw address, not its Bech32m spelling. Never mutate caller input.
+	addresses := make(map[string]ncrypto.Address, len(entries))
+	for _, entry := range entries {
+		addr, err := ncrypto.ParseAddress(entry.Address)
+		if err != nil {
+			return nil, fmt.Errorf("%w: genesis committee address: %v", ErrGenesisInvalidFieldV11, err)
+		}
+		addresses[entry.Address] = addr
+	}
+	committee := slices.Clone(entries)
+	slices.SortFunc(committee, func(a, b GenesisValidatorTx) int {
+		left, right := addresses[a.Address], addresses[b.Address]
+		return bytes.Compare(left[:], right[:])
+	})
+	sunset := networkSunsetV11(network.NetworkID)
+	baseline := miner.NewByteUniformBrain()
+	if _, err := baseline.ValidateForV11(network.Policy.Tier); err != nil {
+		return nil, err
+	}
+	spec := GenesisFileSpecV11{
+		SpecVersion:        GenesisSpecVersionV11,
+		Network:            network.Mode,
+		NetworkID:          network.NetworkID,
+		ExternalAnchor:     anchor,
+		GenesisTimeUnix:    timestamp,
+		ZeroPremine:        network.ZeroPremine,
+		BaselineArchHash:   baseline.ArchHash().Hex(),
+		BaselineWeightRoot: baseline.WeightRoot().Hex(),
+		PolicyHash:         protocol.PolicyHashV3(network.Policy, sunset).Hex(),
+		GenesisCommittee:   committee,
+	}
+	verified, err := deriveGenesisV11(spec, network.Policy, sunset, &network.NetworkID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := CanonicalJSONV11(verified.spec)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxGenesisFileBytesV11 {
+		return nil, ErrGenesisTooLargeV11
+	}
+	return raw, nil
+}
+
+func networkSunsetV11(networkID string) protocol.SunsetPolicyParams {
+	if networkID == "noegesis-mainnet-1" {
+		return protocol.MainnetSunsetPolicyParams()
+	}
+	return protocol.TestnetSunsetPolicyParams()
+}
+
+// VerifyNetworkGenesisV11 binds the canonical document to a locally selected
+// network. A matching policy hash alone cannot distinguish networks that share
+// the same economic parameters.
+func VerifyNetworkGenesisV11(raw []byte, networkID string) (*GenesisFileSpecV11, error) {
+	policy, ok := protocol.PolicyForNetwork(networkID)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownNetwork, networkID)
+	}
+	verified, err := verifyGenesisV11(raw, policy, networkSunsetV11(networkID), &networkID)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +606,7 @@ type verifiedGenesisV11 struct {
 	block *GenesisBlockV11
 }
 
-func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams) (*verifiedGenesisV11, error) {
+func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams, expectedID *string) (*verifiedGenesisV11, error) {
 	// a. Enforce 4 MiB file-size cap before parsing.
 	if len(raw) > MaxGenesisFileBytesV11 {
 		return nil, fmt.Errorf("%w: size %d > %d", ErrGenesisTooLargeV11, len(raw), MaxGenesisFileBytesV11)
@@ -556,6 +634,39 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 		return nil, fmt.Errorf("%w: input is not byte-exact canonical JSON", ErrGenesisEncodingV11)
 	}
 
+	declared := []struct{ name, value string }{
+		{"genesis_committee_hash", spec.GenesisCommitteeHash},
+		{"genesis_doc_hash", spec.GenesisDocHash},
+		{"genesis_state_root", spec.GenesisStateRoot},
+		{"genesis_hash", spec.GenesisHash},
+	}
+	for _, field := range declared {
+		if err := RejectForbiddenGenesisRunesV11(field.name, field.value); err != nil {
+			return nil, err
+		}
+		if !genesisLowerHex64ReV11.MatchString(field.value) {
+			return nil, fmt.Errorf("%w: field %s must be 64 lowercase hex chars", ErrGenesisInvalidFieldV11, field.name)
+		}
+	}
+	verified, err := deriveGenesisV11(spec, local, sunset, expectedID)
+	if err != nil {
+		return nil, err
+	}
+	derived := []string{verified.spec.GenesisCommitteeHash, verified.spec.GenesisDocHash, verified.spec.GenesisStateRoot, verified.spec.GenesisHash}
+	for i, field := range declared {
+		if field.value != derived[i] {
+			return nil, fmt.Errorf("%w: %s %s != recomputed %s", ErrGenesisDerivedMismatchV11, field.name, field.value, derived[i])
+		}
+	}
+	return verified, nil
+}
+
+// Both ceremony and verification must validate the same signed inputs. Compute
+// all four commitments from those inputs, never from file-supplied hashes.
+func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams, expectedID *string) (*verifiedGenesisV11, error) {
+	if spec.GenesisCommittee == nil {
+		spec.GenesisCommittee = []GenesisValidatorTx{}
+	}
 	// e. Top-level field validation (forbidden runes, spec_version, network,
 	// network_id, zero_premine, genesis_time_unix, external_anchor, 32-byte hashes).
 	for _, kv := range []struct {
@@ -569,10 +680,6 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 		{"baseline_arch_hash", spec.BaselineArchHash},
 		{"baseline_weight_root", spec.BaselineWeightRoot},
 		{"policy_hash", spec.PolicyHash},
-		{"genesis_committee_hash", spec.GenesisCommitteeHash},
-		{"genesis_doc_hash", spec.GenesisDocHash},
-		{"genesis_state_root", spec.GenesisStateRoot},
-		{"genesis_hash", spec.GenesisHash},
 	} {
 		if err := RejectForbiddenGenesisRunesV11(kv.name, kv.val); err != nil {
 			return nil, err
@@ -599,6 +706,15 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 	if !genesisNetworkIDReV11.MatchString(spec.NetworkID) {
 		return nil, fmt.Errorf("%w: invalid network_id %q", ErrGenesisInvalidFieldV11, spec.NetworkID)
 	}
+	if expectedID != nil {
+		network, err := ResolveNetwork(spec.Network)
+		if err != nil {
+			return nil, err
+		}
+		if spec.NetworkID != *expectedID || network.NetworkID != *expectedID {
+			return nil, fmt.Errorf("%w: network %q with ID %q does not match local network %q", ErrGenesisFileMismatch, spec.Network, spec.NetworkID, *expectedID)
+		}
+	}
 	if err := validateExternalAnchorV11(spec.Network, spec.ExternalAnchor); err != nil {
 		return nil, err
 	}
@@ -609,10 +725,6 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 		{"baseline_arch_hash", spec.BaselineArchHash},
 		{"baseline_weight_root", spec.BaselineWeightRoot},
 		{"policy_hash", spec.PolicyHash},
-		{"genesis_committee_hash", spec.GenesisCommitteeHash},
-		{"genesis_doc_hash", spec.GenesisDocHash},
-		{"genesis_state_root", spec.GenesisStateRoot},
-		{"genesis_hash", spec.GenesisHash},
 	} {
 		if !genesisLowerHex64ReV11.MatchString(hf.val) {
 			return nil, fmt.Errorf("%w: field %s must be 64 lowercase hex chars", ErrGenesisInvalidFieldV11, hf.name)
@@ -713,7 +825,7 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 		}
 	}
 
-	// j. Recompute genesis_committee_hash and genesis_doc_hash and compare.
+	// j. Derive the committee and document commitments.
 	var wantCommitteeHash string
 	if len(vals) > 0 {
 		vs, err := ledger.NewValidatorSet(vals)
@@ -725,36 +837,19 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 		// Non-BFT single-proposer devnet mode uses zero validator-set hash (SPEC-003 §3.8.2).
 		wantCommitteeHash = (ncrypto.Hash{}).Hex()
 	}
-	if spec.GenesisCommitteeHash != wantCommitteeHash {
-		return nil, fmt.Errorf("%w: genesis_committee_hash %s != recomputed %s", ErrGenesisDerivedMismatchV11, spec.GenesisCommitteeHash, wantCommitteeHash)
-	}
-
+	spec.GenesisCommitteeHash = wantCommitteeHash
 	wantDocHash, err := GenesisDocHashV11(spec.Doc())
 	if err != nil {
 		return nil, err
 	}
-	if spec.GenesisDocHash != wantDocHash.Hex() {
-		return nil, fmt.Errorf("%w: genesis_doc_hash %s != recomputed %s", ErrGenesisDerivedMismatchV11, spec.GenesisDocHash, wantDocHash.Hex())
-	}
-
-	verified := &verifiedGenesisV11{spec: &spec}
-	if len(vals) == 0 {
-		// The item 08 document verifier accepts single-proposer devnet. Item 22
-		// owns its non-BFT initialization. Never fabricate a BFT committee here.
-		return verified, nil
-	}
+	spec.GenesisDocHash = wantDocHash.Hex()
 
 	// k. Neither declared hash is an input to the state or the header.
 	block, err := buildGenesisBlockV11(&spec, wantDocHash, vals, local, sunset)
 	if err != nil {
 		return nil, err
 	}
-	if spec.GenesisStateRoot != block.Header.StateRoot.Hex() {
-		return nil, fmt.Errorf("%w: genesis_state_root %s != recomputed %s", ErrGenesisDerivedMismatchV11, spec.GenesisStateRoot, block.Header.StateRoot.Hex())
-	}
-	if spec.GenesisHash != block.Header.Hash().Hex() {
-		return nil, fmt.Errorf("%w: genesis_hash %s != recomputed %s", ErrGenesisDerivedMismatchV11, spec.GenesisHash, block.Header.Hash().Hex())
-	}
-	verified.block = block
-	return verified, nil
+	spec.GenesisStateRoot = block.Header.StateRoot.Hex()
+	spec.GenesisHash = block.Header.Hash().Hex()
+	return &verifiedGenesisV11{spec: &spec, block: block}, nil
 }

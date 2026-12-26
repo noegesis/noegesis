@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -245,19 +244,7 @@ func verifyProvenanceV11(p *node.ProvenanceV11, model []byte, trust checkpointTr
 // Only the locally supplied file can determine the network and policy for a
 // file anchor. A proof's labels are never inputs to the local trust policy.
 func genesisV11(raw []byte, p *node.ProvenanceV11) (string, error) {
-	var identity node.GenesisFileSpecV11
-	if err := json.Unmarshal(raw, &identity); err != nil {
-		return "", err
-	}
-	policy, ok := protocol.PolicyForNetwork(identity.NetworkID)
-	if !ok {
-		return "", fmt.Errorf("no local genesis policy for %q", identity.NetworkID)
-	}
-	sunset := protocol.TestnetSunsetPolicyParams()
-	if identity.NetworkID == "noegesis-mainnet-1" {
-		sunset = protocol.MainnetSunsetPolicyParams()
-	}
-	spec, err := node.VerifyGenesisFileV11(raw, policy, sunset)
+	spec, err := node.VerifyNetworkGenesisV11(raw, p.NetworkID)
 	if err != nil {
 		return "", err
 	}
