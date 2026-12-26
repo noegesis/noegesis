@@ -302,9 +302,18 @@ func TestV11_22_ValidatorProductionAndRestart(t *testing.T) {
 	if len(snapshot.Generations) != 2 || snapshot.Generations[1].Winner != commit.Sender.String() || snapshot.Generations[1].FinalizedHeight != final {
 		t.Fatal("the real proposal path did not produce an exportable winner")
 	}
-	model, err := snapshot.EncodeGenerationV11(1)
+	model, proof, err := snapshot.ExportWinnerV11(1)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if proof.CheckpointHeight != final+2 || proof.CheckpointBlockHash != state.TipHeader().Hash().Hex() ||
+		proof.FinalizedBlockHeight != final || proof.VerificationStatus != "unverified_node_response" {
+		t.Fatal("exported proof does not bind the winning generation to the certified tip")
+	}
+	for _, index := range []int{-1, 0, 2} {
+		if _, _, err := snapshot.ExportWinnerV11(index); err == nil {
+			t.Fatalf("exported non-winning generation %d", index)
+		}
 	}
 	want, err := miner.EncodeBrainV11(brain)
 	if err != nil || !bytes.Equal(model, want) {
