@@ -185,3 +185,27 @@ func (w readyWriter) Write(p []byte) (int, error) {
 	w <- string(p)
 	return len(p), nil
 }
+
+func TestV11_22_SoloGenesisCommand(t *testing.T) {
+	key, err := ncrypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"devnet", "testnet", "mainnet"} {
+		var out bytes.Buffer
+		err := run(t.Context(), []string{"genesis", "-network", mode, "-unix", "1700000000", "-anchor", "devnet:solo:" + key.Address.Hex()}, &out, io.Discard)
+		if mode != "devnet" {
+			if err == nil {
+				t.Fatalf("accepted single proposer on %s", mode)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, state, err := node.LoadNetworkGenesisV11(out.Bytes(), "noegesis-devnet-1")
+		if err != nil || state.State.Committee.SoloProposer != key.Address {
+			t.Fatalf("unbound CLI genesis: %v", err)
+		}
+	}
+}

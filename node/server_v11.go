@@ -90,6 +90,10 @@ func (n *SyncNodeV11) handleSubmitV11(w http.ResponseWriter, r *http.Request) {
 }
 
 func (n *SyncNodeV11) handleExportV11(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/brain/provenance" && n.genesis.State.Committee.Validators == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "bft_proof_unavailable"})
+		return
+	}
 	// A single replay at a time bounds concurrent memory use. Hold no
 	// consensus lock during disk reads, verification or response writes.
 	select {

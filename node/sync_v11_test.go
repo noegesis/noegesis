@@ -347,7 +347,11 @@ func liveTransactionsV11(t *testing.T, state *ledger.ExecutionStateV11, exam *le
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket := protocol.MineGenesisTicket(minerKey.Address, 1, tier, commitment, policy.BootstrapDifficultyBits)
+	difficulty, _, err := state.Epoch.RequiredFreeEntryDifficulty()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := protocol.MineGenesisTicket(minerKey.Address, 1, tier, commitment, difficulty)
 	commit, err := ledger.NewBootstrapCommitTx(minerKey, signed, &ticket, 0, 0)
 	if err != nil {
 		t.Fatal(err)

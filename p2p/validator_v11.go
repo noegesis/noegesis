@@ -62,7 +62,7 @@ func (p *PeerNode) EnableValidatorV11(path string, key *ncrypto.KeyPair) error {
 	p.peersMu.Lock()
 	defer p.peersMu.Unlock()
 	rt := p.syncRuntimeV11()
-	if rt == nil || rt.voting || p.networkStarted || p.reconnectStarted || p.FatalError() != nil {
+	if rt == nil || rt.voting || rt.solo != nil || p.networkStarted || p.reconnectStarted || p.FatalError() != nil {
 		return ErrSignStateRequired
 	}
 	select {
@@ -269,7 +269,13 @@ func (p *PeerNode) ProposeV11(timestamp int64, body ledger.BlockBodyV11) error {
 
 func (p *PeerNode) proposeV11(automatic bool, build func(*ledger.ExecutionStateV11, ncrypto.Address, uint32) (ledger.BlockHeaderV11, ledger.BlockBodyV11, error)) error {
 	rt := p.syncRuntimeV11()
-	if rt == nil || !rt.voting {
+	if rt == nil {
+		return ErrSignStateRequired
+	}
+	if rt.solo != nil {
+		return p.proposeSoloV11(automatic, build)
+	}
+	if !rt.voting {
 		return ErrSignStateRequired
 	}
 	p.chainMu.RLock()

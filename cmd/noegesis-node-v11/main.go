@@ -176,7 +176,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if cmd == "genesis" {
-		if timestamp <= 0 || len(entries) == 0 {
+		if timestamp <= 0 || (len(entries) == 0 && *mode != node.NetworkDevnet) {
 			return errors.New("require a positive timestamp and a signed committee")
 		}
 		raw, err := node.BuildNetworkGenesisV11(*mode, anchor, timestamp, entries)
@@ -255,7 +255,7 @@ func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV
 		if err != nil {
 			return err
 		}
-		if n.Height() == 0 && !genesis.State.Committee.Validators.HasValidator(key.Address) {
+		if set := genesis.State.Committee.Validators; n.Height() == 0 && set != nil && !set.HasValidator(key.Address) {
 			return errors.New("validator key is outside the genesis committee")
 		}
 		if err := n.EnableValidator(key); err != nil {
