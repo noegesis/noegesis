@@ -6,7 +6,6 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
-	"io"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
@@ -140,11 +139,13 @@ func ReplayCertifiedV11(state *ledger.ExecutionStateV11, frame []byte) (*ledger.
 		return nil, ledger.ErrInvalidBlock
 	}
 	var b wireBlockV11
-	decoder := gob.NewDecoder(bytes.NewReader(payload))
-	if err := decoder.Decode(&b); err != nil {
+	// bytes.Reader implements io.ByteReader, so gob does not buffer
+	// past the end of the decoded record into a second message.
+	record := bytes.NewReader(payload)
+	if err := gob.NewDecoder(record).Decode(&b); err != nil {
 		return nil, err
 	}
-	if err := decoder.Decode(nil); err != io.EOF {
+	if record.Len() != 0 {
 		return nil, ledger.ErrInvalidBlock
 	}
 	h, err := ledger.DecodeBlockHeaderV11(b.Header)

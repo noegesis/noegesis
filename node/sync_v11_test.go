@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -187,6 +188,16 @@ func TestV11_22_SyncRestartAndLateJoin(t *testing.T) {
 	}
 	if _, err := OpenSyncNodeV11(clientDir, network, raw); !errors.Is(err, ErrCorruptBlocksLog) {
 		t.Fatalf("accepted trailing bytes: %v", err)
+	}
+	// Keep the outer length consistent while appending another gob record.
+	// Checking only the frame boundary would accept this corruption.
+	padded := append(frame, frame[5:]...)
+	binary.BigEndian.PutUint32(padded[:4], uint32(len(padded)-4))
+	if err := os.WriteFile(path, padded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSyncNodeV11(clientDir, network, raw); !errors.Is(err, ErrCorruptBlocksLog) {
+		t.Fatalf("accepted a second record in one frame: %v", err)
 	}
 	if err := os.WriteFile(path, frame, 0600); err != nil {
 		t.Fatal(err)
