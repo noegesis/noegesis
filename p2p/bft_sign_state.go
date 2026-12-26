@@ -215,6 +215,7 @@ func (l *FatalLatch) Err() error {
 // latches its shared FatalLatch permanently and refuses all subsequent signing
 // or persistence calls (CometBFT FilePV fail-closed halt semantics, Round-10 P0 #3).
 type SignStateStore struct {
+	wireV11     bool
 	mu          sync.Mutex
 	path        string
 	genesisHash ncrypto.Hash
@@ -297,6 +298,10 @@ func (s *SignStateStore) syncer() walDirSyncer {
 // to genesisHash. If the WAL file is missing, it returns ErrSignStateMissing
 // instead of silently resetting to height 0 (P0 #2).
 func OpenSignStateStore(path string, genesisHash ncrypto.Hash) (*SignStateStore, error) {
+	return openSignStateStore(path, genesisHash, false)
+}
+
+func openSignStateStore(path string, genesisHash ncrypto.Hash, wireV11 bool) (*SignStateStore, error) {
 	if path == "" {
 		return nil, ErrSignStateRequired
 	}
@@ -317,10 +322,11 @@ func OpenSignStateStore(path string, genesisHash ncrypto.Hash) (*SignStateStore,
 	if st.GenesisHashHex == "" || st.GenesisHashHex != genesisHash.Hex() {
 		return nil, fmt.Errorf("p2p: sign state %s genesis %q != chain genesis %s", path, st.GenesisHashHex, genesisHash.Hex())
 	}
-	if err := validateWALSignState(&st); err != nil {
+	if err := validateWALSignStateForWire(&st, wireV11); err != nil {
 		return nil, fmt.Errorf("p2p: sign state %s: %w", path, err)
 	}
 	return &SignStateStore{
+		wireV11:     wireV11,
 		path:        path,
 		genesisHash: genesisHash,
 		state:       st,
@@ -532,6 +538,10 @@ func decodeAndVerifyWALBlock(field, blockHex string, expectedHeight uint64, expe
 // proposer signature, root mismatch, missing LockedBlockHex for LockedHeight>0,
 // or missing/malformed POL prevotes fails closed with ErrSignStateCorrupt.
 func validateWALSignState(st *ValidatorSignState) error {
+	return validateWALSignStateForWire(st, false)
+}
+
+func validateWALSignStateForWire(st *ValidatorSignState, wireV11 bool) error {
 	if st.LastStep != SignStepPropose && st.LastStep != ledger.VoteTypePrevote && st.LastStep != ledger.VoteTypeCommit {
 		return fmt.Errorf("%w: invalid last_step %d", ErrSignStateCorrupt, st.LastStep)
 	}
@@ -565,7 +575,7 @@ func validateWALSignState(st *ValidatorSignState) error {
 			if st.LastSignBytesHex == "" || st.LastSignatureHex == "" {
 				return fmt.Errorf("%w: last_proposal_block_hex requires non-empty last_sign_bytes_hex and last_signature_hex", ErrSignStateCorrupt)
 			}
-			if _, err := decodeAndVerifyWALBlock("last_proposal_block_hex", st.LastProposalBlockHex, st.LastHeight, lastPropHash); err != nil {
+			if _, err := decodeWALProposal(wireV11, "last_proposal_block_hex", st.LastProposalBlockHex, st.LastHeight, lastPropHash); err != nil {
 				return err
 			}
 		}
@@ -590,7 +600,7 @@ func validateWALSignState(st *ValidatorSignState) error {
 	}
 
 	var lockedHash ncrypto.Hash
-	var lockedBlk *ledger.Block
+	var lockedBlk *walProposal
 	if st.LockedHeight == 0 {
 		if st.LockedBlockHash != "" || st.LockedBlockHex != "" {
 			return fmt.Errorf("%w: locked block metadata present with locked_height=0", ErrSignStateCorrupt)
@@ -608,7 +618,7 @@ func validateWALSignState(st *ValidatorSignState) error {
 		if st.LockedBlockHex == "" {
 			return fmt.Errorf("%w: locked_height=%d missing required locked_block_hex", ErrSignStateCorrupt, st.LockedHeight)
 		}
-		lockedBlk, err = decodeAndVerifyWALBlock("locked_block_hex", st.LockedBlockHex, st.LockedHeight, lockedHash)
+		lockedBlk, err = decodeWALProposal(wireV11, "locked_block_hex", st.LockedBlockHex, st.LockedHeight, lockedHash)
 		if err != nil {
 			return err
 		}
@@ -628,7 +638,7 @@ func validateWALSignState(st *ValidatorSignState) error {
 			return err
 		}
 		if st.ValidBlockHex != "" {
-			if _, err := decodeAndVerifyWALBlock("valid_block_hex", st.ValidBlockHex, st.ValidHeight, validHash); err != nil {
+			if _, err := decodeWALProposal(wireV11, "valid_block_hex", st.ValidBlockHex, st.ValidHeight, validHash); err != nil {
 				return err
 			}
 		} else {
@@ -831,17 +841,30 @@ func blocksDifferOnlyByTimestamp(a, b *ledger.Block) bool {
 //     signature without signing a conflicting block. If any non-timestamp header
 //     field differs, refuses with ErrDoubleSignPrevented.
 func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash ncrypto.Hash, round uint32, validRound int64, blk *ledger.Block) (*ledger.Block, []byte, error) {
+	if blk == nil {
+		return nil, nil, ErrDoubleSignPrevented
+	}
+	emit, sig, err := s.signAndPersistProposal(kp, genesisHash, round, validRound, &walProposal{legacy: blk})
+	if err != nil {
+		return nil, nil, err
+	}
+	return emit.legacy, sig, nil
+}
+
+func (s *SignStateStore) signAndPersistProposal(kp *ncrypto.KeyPair, genesisHash ncrypto.Hash, round uint32, validRound int64, blk *walProposal) (*walProposal, []byte, error) {
 	if s == nil {
 		return nil, nil, ErrSignStateRequired
 	}
 	if kp == nil {
 		return nil, nil, ErrNoValidatorKey
 	}
-	if blk == nil || blk.Header.Height == 0 || round > ledger.MaxBFTRound {
+	if s.wireV11 != (blk.v11 != nil) || genesisHash != s.genesisHash {
+		return nil, nil, ErrDoubleSignPrevented
+	}
+	height, blockHash := blk.coordinates()
+	if height == 0 || round > ledger.MaxBFTRound {
 		return nil, nil, fmt.Errorf("%w: invalid proposal coordinates", ErrDoubleSignPrevented)
 	}
-	height := blk.Header.Height
-	blockHash := blk.Hash()
 	if blockHash.IsZero() {
 		return nil, nil, fmt.Errorf("%w: zero proposal block hash", ErrDoubleSignPrevented)
 	}
@@ -870,20 +893,20 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 				return nil, nil, fmt.Errorf("%w: proposal (h=%d, r=%d, step=%d) < last_step %d", ErrDoubleSignPrevented, height, round, SignStepPropose, cur.LastStep)
 			}
 			if cur.LastBlockHash != "" {
-				var persistedBlk *ledger.Block
+				var persistedBlk *walProposal
 				if cur.LastProposalBlockHex != "" {
 					persistedHash, herr := decodeWALHashHex("last_proposal_block_hash", cur.LastBlockHash)
 					if herr != nil {
 						return nil, nil, s.latchCorruptLocked(herr)
 					}
 					var berr error
-					persistedBlk, berr = decodeAndVerifyWALBlock("last_proposal_block_hex", cur.LastProposalBlockHex, height, persistedHash)
+					persistedBlk, berr = decodeWALProposal(s.wireV11, "last_proposal_block_hex", cur.LastProposalBlockHex, height, persistedHash)
 					if berr != nil {
 						return nil, nil, s.latchCorruptLocked(berr)
 					}
 				}
 				sameBlock := cur.LastBlockHash == hashHex
-				onlyTimestampDiff := !sameBlock && persistedBlk != nil && cur.LastProposalValidRound == validRound && blocksDifferOnlyByTimestamp(persistedBlk, blk)
+				onlyTimestampDiff := !sameBlock && persistedBlk != nil && cur.LastProposalValidRound == validRound && persistedBlk.timestampOnly(blk)
 				if !sameBlock && !onlyTimestampDiff {
 					return nil, nil, fmt.Errorf("%w: conflicting proposal block hash at (h=%d, r=%d) prev=%s refused=%s",
 						ErrDoubleSignPrevented, height, round, cur.LastBlockHash, hashHex)
@@ -892,7 +915,7 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 				if persistedBlk != nil {
 					emitBlk = persistedBlk
 				}
-				emitHash := emitBlk.Hash()
+				_, emitHash := emitBlk.coordinates()
 				wantSignBytes := ledger.BFTProposalSignBytes(genesisHash, height, round, validRound, emitHash)
 				// CometBFT FilePV fail-closed invariant (Round-11 P1 #5): no legacy
 				// re-sign fallback. Same-(h, r) proposal re-emission requires persisted
@@ -913,12 +936,9 @@ func (s *SignStateStore) SignAndPersistProposal(kp *ncrypto.KeyPair, genesisHash
 		}
 	}
 
-	if err := validateWALBlockStateless("last_proposal_block_hex", blk); err != nil {
-		return nil, nil, s.latchCorruptLocked(err)
-	}
-	blkWire, err := encodeBlockForWAL(blk)
+	blkWire, err := blk.encode()
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: encode proposal block for WAL: %v", ErrFatalWALPersist, err)
+		return nil, nil, s.latchCorruptLocked(err)
 	}
 	signBytes := ledger.BFTProposalSignBytes(genesisHash, height, round, validRound, blockHash)
 	sig, err := ledger.SignProposal(kp, genesisHash, height, round, validRound, blockHash)
@@ -996,6 +1016,9 @@ func (s *SignStateStore) SignAndPersistVote(kp *ncrypto.KeyPair, genesisHash ncr
 	}
 	if height == 0 || (step != ledger.VoteTypePrevote && step != ledger.VoteTypeCommit) {
 		return ledger.CommitVote{}, fmt.Errorf("%w: invalid vote WAL coordinates (h=%d, r=%d, step=%d)", ErrDoubleSignPrevented, height, round, step)
+	}
+	if s.wireV11 && (genesisHash != s.genesisHash || round > ledger.MaxBFTRound) {
+		return ledger.CommitVote{}, ErrDoubleSignPrevented
 	}
 	hashHex := hex.EncodeToString(blockHash[:])
 	signBytes := ledger.BFTVoteSignBytes(genesisHash, height, round, step, blockHash)
@@ -1265,7 +1288,7 @@ func (s *SignStateStore) PersistLockAndValid(
 
 	// Fail closed BEFORE writing to disk: never persist a WAL state that fails
 	// stateless block-body / POL / mandatory-body validation on reload (Round-8 P1 #6).
-	if err := validateWALSignState(&next); err != nil {
+	if err := validateWALSignStateForWire(&next, s.wireV11); err != nil {
 		return s.latchCorruptLocked(err)
 	}
 
