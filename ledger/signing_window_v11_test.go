@@ -977,6 +977,7 @@ func TestV11_12_ProductionCodeDoesNotReferenceV11SigningWindowSymbols(t *testing
 		bondingRel:   true, // Wire v11 Plan item 09 (test-only until item 22) holds SigningInfoV11 field
 		committeeRel: true, // Wire v11 Plan item 10 (test-only until item 22) invokes Step 1 inside ExecuteBlockV11
 	}
+	allowedFiles[filepath.Join("ledger", "state_root_v11.go")] = true // Item 15b, test-only until item 22.
 
 	fset := token.NewFileSet()
 	declaredSymbols := make(map[string]string)
