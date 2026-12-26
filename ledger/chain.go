@@ -639,11 +639,15 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	if err := VerifyTx(tx); err != nil {
 		return err
 	}
+	return c.checkMempoolWindow(tx, c.Height()+1)
+}
+
+func (c *Chain) checkMempoolWindow(tx *Tx, nextHeight uint64) error {
 	expectedNonce := c.NextNonce(tx.Sender)
 	if tx.Nonce < expectedNonce {
 		return fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, expectedNonce)
 	}
-	if tx.Nonce > expectedNonce+DefaultMaxNonceGap {
+	if tx.Nonce-expectedNonce > DefaultMaxNonceGap {
 		return fmt.Errorf("%w: tx nonce %d exceeds max future gap (%d + %d)", ErrInvalidNonce, tx.Nonce, expectedNonce, DefaultMaxNonceGap)
 	}
 	if !c.isZeroFeeExempt(tx) && tx.Fee < c.minMempoolFee() {
@@ -653,7 +657,6 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	if bal < tx.Fee {
 		return ErrInsufficientFunds
 	}
-	nextHeight := c.Height() + 1
 	epoch := c.activeEpoch.Epoch()
 	_, hCommit, hExam, hReveal, hFinal := c.schedule.Bounds(epoch)
 
