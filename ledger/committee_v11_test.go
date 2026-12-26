@@ -1389,6 +1389,7 @@ func TestV11_10_ProductionCodeDoesNotReferenceV11CommitteeSymbols(t *testing.T) 
 	}
 	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true // Item 15a, test-only until item 22.
 	allowedFiles[filepath.Join("ledger", "state_root_v11.go")] = true
+	allowedFiles[filepath.Join("p2p", "commit_v11.go")] = true         // Item 17, test-only until item 22.
 	allowedFiles[filepath.Join("p2p", "packing_v11.go")] = true        // Item 16, test-only until item 22.
 	allowedFiles[filepath.Join("node", "genesis_block_v11.go")] = true // Item 15c, test-only until item 22.
 

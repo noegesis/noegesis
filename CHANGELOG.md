@@ -98,6 +98,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- **Wire v11 block rejection and fatal stops (item 17, tests only)**: Check quorum, proposer and body commitments before execution. Reject and re-fetch corrupted relays, and stop signing on a committed execution or storage failure.
+
 - **Wire v11 proposal and synchronization budgets (item 16, tests only)**: Bound signed proposals by both committee sizes, page authenticated history by plaintext bytes, and resume from the reported tip with at most two outstanding requests per node.
 
 - **Wire v11 genesis (item 15c, tests only)**: Rebuild the BFT genesis state and header from the verified document, check both derived hashes and replay the genesis fixture across platforms.
