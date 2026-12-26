@@ -68,10 +68,25 @@ print("^(" + "|".join(names) + ")$")
 
 case "$MODE" in
   race)
-    # Go skips testdata directories when expanding ./...
-    # Explicit -timeout 15m is a safety net; darwin/amd64 targets <= 5m per package.
+    # On darwin/amd64 the full-size proposal and signed history fixtures
+    # exhausted the package deadline before the late joiner could connect.
+    # Give these two cases a separate race process with the same deadline.
+    large_p2p=(TestV11_16_ProposalFrames TestV11_16_LateJoiner)
+    large_re="$(IFS='|'; echo "^(${large_p2p[*]})$")"
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
     # shellcheck disable=SC2086
-    exec go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -skip "$SKIP_RE" ./... ./spec/testdata
+    go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -v -run "$large_re" ./p2p | tee "$log"
+    for name in "${large_p2p[@]}"; do
+      if ! grep -Fq -- "--- PASS: $name (" "$log"; then
+        echo "ERROR: missing race pass for $name" >&2
+        exit 1
+      fi
+    done
+
+    # Go skips testdata directories when expanding ./...
+    # shellcheck disable=SC2086
+    go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -skip "$SKIP_RE|$large_re" ./... ./spec/testdata
     ;;
 
   stress-race)
