@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/internal/testfixtures"
@@ -51,7 +50,7 @@ func newFixture21(t *testing.T) fixture21 {
 
 func buildFixture21(t *testing.T, wrongNonce bool) fixture21 {
 	t.Helper()
-	f := fixture21{now: time.Now().Unix(), genesisPath: filepath.Join("..", "..", "spec", "testdata", "spec003_v11_genesis_golden.json")}
+	f := fixture21{now: 1770000100, genesisPath: filepath.Join("..", "..", "spec", "testdata", "spec003_v11_genesis_golden.json")}
 	raw, err := os.ReadFile(f.genesisPath)
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +376,7 @@ func TestV11_21_OfflineFiles(t *testing.T) {
 	run := func(want string, args ...string) {
 		t.Helper()
 		var out, stderr bytes.Buffer
-		code := runV11(append([]string{path, "-json"}, args...), &out, &stderr)
+		code := runV11WithClock(append([]string{path, "-json"}, args...), &out, &stderr, func() int64 { return f.now })
 		if want == "" {
 			if code == 0 || out.Len() != 0 {
 				t.Fatalf("unexpected success: %s", out.String())
@@ -389,6 +388,10 @@ func TestV11_21_OfflineFiles(t *testing.T) {
 		}
 	}
 	run("unverified_long_range", anchor...)
+	var out, stderr bytes.Buffer
+	if code := runV11(append([]string{path}, anchor...), &out, &stderr); code != 0 || out.String() != "unverified_long_range\n" {
+		t.Fatalf("hash-only command: %d %s %s", code, out.String(), stderr.String())
+	}
 	run("verified", append(anchor, checkpoint...)...)
 	run("verified", append([]string{"-genesis-file", f.genesisPath}, checkpoint...)...)
 	run("", checkpoint...)
@@ -401,4 +404,7 @@ func TestV11_21_OfflineFiles(t *testing.T) {
 	run("", append(anchor, "-network-id", "noegesis-mainnet-1")...)
 	run("", "-genesis-file", f.genesisPath, "-genesis-hash", p.WeightRoot)
 	run("", "-genesis-hash", hex.EncodeToString(make([]byte, 32)))
+	f.now += 6
+	run("", append(anchor, checkpoint...)...)
+	run("unverified_long_range", anchor...)
 }

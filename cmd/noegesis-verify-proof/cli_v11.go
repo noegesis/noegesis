@@ -17,6 +17,10 @@ import (
 
 // runV11 is the isolated offline entry point. Item 22 switches main to it.
 func runV11(args []string, stdout, stderr io.Writer) int {
+	return runV11WithClock(args, stdout, stderr, func() int64 { return time.Now().Unix() })
+}
+
+func runV11WithClock(args []string, stdout, stderr io.Writer, now func() int64) int {
 	fs := flag.NewFlagSet("noegesis-verify-proof", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	proofPath := fs.String("proof", "", "Path to noegesis_proof.json")
@@ -50,7 +54,11 @@ func runV11(args []string, stdout, stderr io.Writer) int {
 	if *modelPath == "" {
 		*modelPath = filepath.Join(filepath.Dir(*proofPath), "model.noe")
 	}
-	status, err := verifyFilesV11(*proofPath, *modelPath, *genesisPath, *genesisHash, *networkID, *height, *hash, *period, supplied)
+	input := proofInputsV11{
+		proofPath: *proofPath, modelPath: *modelPath, genesisPath: *genesisPath, genesisHash: *genesisHash,
+		networkID: *networkID, height: *height, hash: *hash, period: *period, supplied: supplied,
+	}
+	status, err := input.verify(now)
 	if err != nil {
 		fmt.Fprintf(stderr, "VERIFY FAILED: %v\n", err)
 		return 1
@@ -83,9 +91,16 @@ func readBoundedV11(path string, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-func verifyFilesV11(proofPath, modelPath, genesisPath, genesisHash, networkID, height, hash, period string, supplied map[string]bool) (string, error) {
+type proofInputsV11 struct {
+	proofPath, modelPath, genesisPath, genesisHash string
+	networkID, height, hash, period                string
+	supplied                                       map[string]bool
+}
+
+func (in proofInputsV11) verify(now func() int64) (string, error) {
+	networkID, genesisHash := in.networkID, in.genesisHash
 	// Two maximum-size wire transactions in base64, plus committee and QC.
-	raw, err := readBoundedV11(proofPath, 64<<20)
+	raw, err := readBoundedV11(in.proofPath, 64<<20)
 	if err != nil {
 		return "", err
 	}
@@ -98,8 +113,8 @@ func verifyFilesV11(proofPath, modelPath, genesisPath, genesisHash, networkID, h
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return "", fmt.Errorf("trailing proof data")
 	}
-	if supplied["genesis-file"] {
-		raw, err := readBoundedV11(genesisPath, node.MaxGenesisFileBytesV11)
+	if in.supplied["genesis-file"] {
+		raw, err := readBoundedV11(in.genesisPath, node.MaxGenesisFileBytesV11)
 		if err != nil {
 			return "", err
 		}
@@ -107,15 +122,15 @@ func verifyFilesV11(proofPath, modelPath, genesisPath, genesisHash, networkID, h
 		if err != nil {
 			return "", err
 		}
-		if supplied["network-id"] && id != networkID {
+		if in.supplied["network-id"] && id != networkID {
 			return "", fmt.Errorf("trusted network mismatch")
 		}
 		networkID = id
 	}
-	if supplied["network-id"] && (networkID == "" || networkID != p.NetworkID) {
+	if in.supplied["network-id"] && (networkID == "" || networkID != p.NetworkID) {
 		return "", fmt.Errorf("trusted network mismatch")
 	}
-	if !supplied["genesis-hash"] {
+	if !in.supplied["genesis-hash"] {
 		genesisHash = p.GenesisHash
 	}
 	var trust checkpointTrustV11
@@ -123,19 +138,19 @@ func verifyFilesV11(proofPath, modelPath, genesisPath, genesisHash, networkID, h
 	if err != nil {
 		return "", err
 	}
-	if supplied["trusted-checkpoint-height"] {
-		trust.height, err = parseSecondsV11(height)
+	if in.supplied["trusted-checkpoint-height"] {
+		trust.height, err = parseSecondsV11(in.height)
 		if err != nil || trust.height == 0 {
 			return "", fmt.Errorf("invalid checkpoint height")
 		}
-		trust.hash, err = parseHashHex(hash, "trusted checkpoint")
+		trust.hash, err = parseHashHex(in.hash, "trusted checkpoint")
 		if err != nil || trust.hash.IsZero() {
 			return "", fmt.Errorf("invalid checkpoint hash")
 		}
 	}
 	var seconds *uint64
-	if supplied["trusting-period-sec"] {
-		value, err := parseSecondsV11(period)
+	if in.supplied["trusting-period-sec"] {
+		value, err := parseSecondsV11(in.period)
 		if err != nil {
 			return "", err
 		}
@@ -145,10 +160,10 @@ func verifyFilesV11(proofPath, modelPath, genesisPath, genesisHash, networkID, h
 	if err != nil {
 		return "", err
 	}
-	model, err := readBoundedV11(modelPath, miner.MaxBrainFileBytes)
+	model, err := readBoundedV11(in.modelPath, miner.MaxBrainFileBytes)
 	if err != nil {
 		return "", err
 	}
-	trust.now = time.Now().Unix()
+	trust.now = now()
 	return verifyProvenanceV11(&p, model, trust)
 }
