@@ -223,6 +223,97 @@ func TestV11_22_ValidatorProductionAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	exam := &ledger.BlockExamPayload{Name: "sync", CanaryTokens: make([]uint32, 32), FullTokens: make([]uint32, 1536)}
+	genesisTime := state.TipHeader().TimestampUnix
+	commit, revealTx, brain := liveTransactionsV11(t, state, exam)
+	_, _, examHeight, _, final := state.Schedule().Bounds(1)
+	if err := n.Propose(state.TipHeader().TimestampUnix+1, exam, nil); err == nil || n.Height() != 0 {
+		t.Fatal("accepted a premature exam")
+	}
+	history := &certifiedHistoryV11{dir: filepath.Join(dir, "blocks-v11")}
+	for height := uint64(1); height <= final+2; height++ {
+		var candidates []*ledger.Tx
+		switch height {
+		case 1:
+			candidates = []*ledger.Tx{{}, commit}
+		case examHeight + 1:
+			if _, err := n.SubmitSignedTx(revealTx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		timestamp := state.TipHeader().TimestampUnix + 1
+		var err error
+		if height == 1 {
+			err = n.Propose(timestamp, nil, candidates)
+		} else {
+			err = n.peer.TryProposeV11(func() int64 { return timestamp }, func(slot ledger.ExamSlotV11, cutoff int64) (*ledger.BlockExamPayload, error) {
+				_, hCommit, _, _, _ := state.Schedule().Bounds(1)
+				if height != examHeight+1 || slot != *state.NextExamSlot() || cutoff != genesisTime+int64(hCommit) {
+					t.Fatalf("wrong exam slot or cutoff at %d: %+v %d", height, slot, cutoff)
+				}
+				return exam, nil
+			})
+		}
+		if err != nil {
+			t.Fatalf("propose height %d: %v", height, err)
+		}
+		if n.Height() != height {
+			t.Fatalf("committed %d, want %d", n.Height(), height)
+		}
+		frame, err := history.ReadCertifiedV11(height)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if height == 1 && (len(record.Body.Txs) != 1 || record.Body.Txs[0].Type != ledger.TxBootstrapCommit) {
+			t.Fatal("did not retain the valid bootstrap commitment after rejecting the malformed transaction")
+		}
+		if height == 1 {
+			if _, err := n.SubmitSignedTx(revealTx); !errors.Is(err, ledger.ErrTxWindowClosed) {
+				t.Fatalf("premature reveal: %v", err)
+			}
+		}
+		state = record.State
+		if n.peer.PendingTxCountV11() != 0 {
+			t.Fatal("committed transaction remained in the pool")
+		}
+		if height == 5 {
+			if err := n.Close(); err != nil {
+				t.Fatal(err)
+			}
+			n = open()
+			if n.Height() != height {
+				t.Fatal("lost certified history")
+			}
+			if err := n.EnableValidator(key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := LoadProvenanceSnapshotV11(dir, "noegesis-testnet-1", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Generations) != 2 || snapshot.Generations[1].Winner != commit.Sender.String() || snapshot.Generations[1].FinalizedHeight != final {
+		t.Fatal("the real proposal path did not produce an exportable winner")
+	}
+	model, err := snapshot.EncodeGenerationV11(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := miner.EncodeBrainV11(brain)
+	if err != nil || !bytes.Equal(model, want) {
+		t.Fatal("exported model does not match the reveal")
+	}
+}
+
+func liveTransactionsV11(t *testing.T, state *ledger.ExecutionStateV11, exam *ledger.BlockExamPayload) (*ledger.Tx, *ledger.Tx, *evalvm.Brain) {
+	t.Helper()
 	minerKey := v11GenTestKey(t, "bootstrap-miner")
 	policy := state.Epoch.Policy()
 	brain := miner.TrainByteUnigram("live-winner", bytes.Repeat([]byte{0}, 4096), 0.5)
@@ -257,70 +348,101 @@ func TestV11_22_ValidatorProductionAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, examHeight, _, final := state.Schedule().Bounds(1)
-	if err := n.Propose(state.TipHeader().TimestampUnix+1, exam, nil); err == nil || n.Height() != 0 {
-		t.Fatal("accepted a premature exam")
+	return commit, revealTx, brain
+}
+
+func TestV11_22_AutonomousGossipAndRestart(t *testing.T) {
+	key := v11GenTestKey(t, "automatic-validator")
+	raw, state := syncGenesisV11(t, key, 0)
+	dir := t.TempDir()
+	open := func(dir string) *SyncNodeV11 {
+		t.Helper()
+		n, err := OpenSyncNodeV11(dir, "noegesis-testnet-1", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.Close() })
+		return n
+	}
+	validator, observer := open(dir), open(t.TempDir())
+	if _, err := p2p.InitSignStateStore(validator.walPath, state.GenesisHash(), 0); err != nil {
+		t.Fatal(err)
+	}
+	start := func(n *SyncNodeV11) {
+		t.Helper()
+		if err := n.EnableValidator(key); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start(validator)
+	if err := observer.StartProducer(time.Millisecond, nil); !errors.Is(err, p2p.ErrSignStateRequired) {
+		t.Fatalf("observer started a producer: %v", err)
+	}
+	if err := validator.StartProducer(time.Millisecond, nil); !errors.Is(err, ErrRealityFeedsRequired) {
+		t.Fatalf("producer without feeds: %v", err)
+	}
+	if err := observer.Connect(validator.Addr()); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for !cond() {
+			if err := errors.Join(validator.peer.FatalError(), observer.peer.FatalError()); err != nil {
+				t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timeout: validator=%d observer=%d pending=%d", validator.Height(), observer.Height(), validator.peer.PendingTxCountV11())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait(func() bool { return validator.peer.PeerCount() == 1 && observer.peer.PeerCount() == 1 })
+	exam := &ledger.BlockExamPayload{Name: "sync", CanaryTokens: make([]uint32, 32), FullTokens: make([]uint32, 1536)}
+	commit, _, _ := liveTransactionsV11(t, state, exam)
+	bad := commit.Clone()
+	bad.Signature[0] ^= 1
+	observer.peer.BroadcastTx(bad, nil)
+	id, err := observer.SubmitSignedTx(commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := observer.SubmitSignedTx(commit); err != nil || again != id || observer.peer.PendingTxCountV11() != 1 {
+		t.Fatalf("duplicate admission: %v", err)
+	}
+	commit.Signature[0] ^= 1
+	wait(func() bool { return validator.peer.PendingTxCountV11() == 1 })
+	feeds := map[string]string{"unused": "http://127.0.0.1:1"}
+	if err := validator.StartProducer(100*time.Millisecond, feeds); err != nil {
+		t.Fatal(err)
+	}
+	if err := validator.StartProducer(100*time.Millisecond, feeds); err == nil {
+		t.Fatal("started two producers")
+	}
+	wait(func() bool { return observer.Height() >= 1 })
+	if err := validator.Close(); err != nil {
+		t.Fatal(err)
 	}
 	history := &certifiedHistoryV11{dir: filepath.Join(dir, "blocks-v11")}
-	for height := uint64(1); height <= final+2; height++ {
-		var payload *ledger.BlockExamPayload
-		if state.NextExamSlot() != nil {
-			payload = exam
-		}
-		var candidates []*ledger.Tx
-		switch height {
-		case 1:
-			candidates = []*ledger.Tx{{}, commit}
-		case examHeight + 1:
-			candidates = []*ledger.Tx{revealTx}
-		}
-		if err := n.Propose(state.TipHeader().TimestampUnix+1, payload, candidates); err != nil {
-			t.Fatalf("propose height %d: %v", height, err)
-		}
-		if n.Height() != height {
-			t.Fatalf("committed %d, want %d", n.Height(), height)
-		}
-		frame, err := history.ReadCertifiedV11(height)
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if height == 1 && (len(record.Body.Txs) != 1 || record.Body.Txs[0].Type != ledger.TxBootstrapCommit) {
-			t.Fatal("did not retain the valid bootstrap commitment after rejecting the malformed transaction")
-		}
-		state = record.State
-		if height == 5 {
-			if err := n.Close(); err != nil {
-				t.Fatal(err)
-			}
-			n = open()
-			if n.Height() != height {
-				t.Fatal("lost certified history")
-			}
-			if err := n.EnableValidator(key); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := n.Close(); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := LoadProvenanceSnapshotV11(dir, "noegesis-testnet-1", raw)
+	frame, err := history.ReadCertifiedV11(1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Generations) != 2 || snapshot.Generations[1].Winner != minerKey.Address.String() || snapshot.Generations[1].FinalizedHeight != final {
-		t.Fatal("the real proposal path did not produce an exportable winner")
+	record, err := p2p.ReplayCertifiedRecordV11(state, frame)
+	if err != nil || len(record.Body.Txs) != 1 {
+		t.Fatalf("first certified body: %v", err)
 	}
-	model, err := snapshot.EncodeGenerationV11(1)
-	if err != nil {
+	if got, err := record.Body.Txs[0].WTxID(); err != nil || got != id {
+		t.Fatalf("wrong commitment after gossip: %v", err)
+	}
+	validator = open(dir)
+	tip := validator.Height()
+	start(validator)
+	if err := validator.StartProducer(100*time.Millisecond, feeds); err != nil {
 		t.Fatal(err)
 	}
-	want, err := miner.EncodeBrainV11(brain)
-	if err != nil || !bytes.Equal(model, want) {
-		t.Fatal("exported model does not match the reveal")
-	}
+	wait(func() bool { return validator.Height() > tip })
 }

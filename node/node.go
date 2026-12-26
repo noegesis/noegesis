@@ -1051,9 +1051,6 @@ func (n *DevnetNode) recordBlockExamLocked(blk *ledger.Block) {
 // strictly by PublishedUnix > hCommitTs per Phase A3) or falls back to the local
 // devnet/offline corpus fixture, returning a self-contained BlockExamPayload.
 func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, *miner.RealityBundle, error) {
-	const fullLenDefault = 1536
-	const canaryLenDefault = 192
-
 	n.mu.RLock()
 	netMode := n.Network.Mode
 	feeds := make(map[string]string, len(n.RealityFeeds))
@@ -1063,6 +1060,12 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 	corpus := append([]byte(nil), n.RealityCorpus...)
 	n.mu.RUnlock()
 
+	return assembleExamPayload(context.Background(), netMode, feeds, corpus, epoch, hCommitTs, futureBlockHash)
+}
+
+func assembleExamPayload(parent context.Context, netMode string, feeds map[string]string, corpus []byte, epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, *miner.RealityBundle, error) {
+	const fullLenDefault = 1536
+	const canaryLenDefault = 192
 	if netMode != NetworkDevnet && len(feeds) == 0 {
 		// P0 #3: On testnet/mainnet, a node without configured -reality-feeds
 		// MUST NOT propose an exam (and must never fall back to static text).
@@ -1070,7 +1073,7 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 	}
 
 	if len(feeds) > 0 && hCommitTs > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		var arts []miner.RealityArtifact
 		feedNames := make([]string, 0, len(feeds))
 		for k := range feeds {
