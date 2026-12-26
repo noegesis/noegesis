@@ -6,12 +6,12 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Nightly concurrency stress run (-race -count=5 ./p2p ./sim ./ledger) at 03:00 UTC.
+    # Five independent race-enabled stress passes on ./p2p ./sim ./ledger at 03:00 UTC.
     - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       stress_race:
-        description: 'Run go test -race -count=5 ./p2p ./sim ./ledger stress verification'
+        description: 'Run five independent race-enabled stress passes on ./p2p ./sim ./ledger'
         required: false
         default: false
         type: boolean
@@ -398,10 +398,14 @@ jobs:
         run: make fault-test
 
   nightly-stress-race:
-    name: Nightly Concurrency Stress (-race -count=5)
+    name: Nightly Concurrency Stress (pass ${{ matrix.replica }}/5)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.stress_race)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -413,4 +417,6 @@ jobs:
           cache: false
 
       - name: Run concurrency stress test (make stress-race)
+        env:
+          STRESS_REPLICA: ${{ matrix.replica }}
         run: make stress-race
