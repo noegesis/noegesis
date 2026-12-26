@@ -239,6 +239,79 @@ func (c *CommitteeStateV11) Clone() *CommitteeStateV11 {
 	}
 }
 
+// advanceBootstrapSunset evaluates SPEC-005 §5.2 on the post-transaction,
+// post-maturity state. Only the projected weights are private to the
+// projection. Committee selection reads the other fields without mutation.
+func (s *BondingStateV11) advanceBootstrapSunset(epoch uint64) error {
+	policy := s.SunsetParams
+	if s.BootstrapSunsetCompleted || epoch < policy.SunsetMinEpoch {
+		return nil
+	}
+	if s.BootstrapDecayStep >= policy.SunsetDecayEpochs {
+		return fmt.Errorf("%w: invalid bootstrap decay step", ErrBondingConservation)
+	}
+	next := s.BootstrapDecayStep + 1
+	projected := *s
+	projected.BootstrapValidatorStakes = make(map[ncrypto.Address]uint64, len(s.BootstrapValidatorStakes))
+	var burned uint64
+	for _, addr := range ncrypto.SortedAddressKeys(s.BootstrapValidatorStakes) {
+		current := s.BootstrapValidatorStakes[addr]
+		// The quotient fits because the multiplier is smaller than D.
+		hi, lo := bits.Mul64(s.BootstrapInitialStakes[addr], uint64(policy.SunsetDecayEpochs-next))
+		target, _ := bits.Div64(hi, lo, uint64(policy.SunsetDecayEpochs))
+		remaining := min(current, target)
+		if remaining > 0 {
+			projected.BootstrapValidatorStakes[addr] = remaining
+		}
+		burned += current - remaining
+	}
+
+	selected, err := SelectActiveValidatorsV11(&projected)
+	if errors.Is(err, ErrEmptyValidatorSet) {
+		// No projected quorum. The actual post-block set is checked separately.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !projected.handoverEligible(selected) {
+		return nil
+	}
+	s.BootstrapValidatorStakes = projected.BootstrapValidatorStakes
+	s.TotalBootstrapBurned += burned
+	s.BootstrapDecayStep = next
+	if next == policy.SunsetDecayEpochs {
+		s.BootstrapSunsetCompleted = true
+		s.BootstrapSunsetEpoch = epoch
+	}
+	return nil
+}
+
+// The selector bounds the sum of all candidates by MaxInt64/8. All
+// subtotals and the cross-products by two and three therefore fit in uint64.
+func (s *BondingStateV11) handoverEligible(selected *ValidatorSet) bool {
+	var totalPower, bonded, largestBond, online, qualifyingStake uint64
+	var qualifyingCount uint32
+	for _, v := range selected.Validators {
+		stake := s.ValidatorStakes[v.Address]
+		totalPower += v.VotingPower
+		bonded += stake
+		largestBond = max(largestBond, stake)
+		if !s.WindowQualifiedV11(v.Address) {
+			continue
+		}
+		online += s.BootstrapValidatorStakes[v.Address]
+		if stake >= MinValidatorStakeNoets {
+			qualifyingCount++
+			qualifyingStake += stake
+		}
+	}
+	return qualifyingStake >= s.SunsetParams.SunsetHandoverStakeNoets &&
+		qualifyingCount >= s.SunsetParams.SunsetMinValidators &&
+		bonded > 0 && 3*largestBond <= bonded &&
+		3*(online+qualifyingStake) > 2*totalPower
+}
+
 // ExecuteBlockV11 atomically executes blockHeight == com.Tip+1 across bond and
 // com in normative order (SPEC-003 §3.8.2 items 3–4, §4.5.1 #3–#4, §4.5.8 #2;
 // SPEC-005 §5.2):
@@ -246,7 +319,8 @@ func (c *CommitteeStateV11) Clone() *CommitteeStateV11 {
 //     strictly from header-committed lastCommit against V_{H-1} (fetched from
 //     com.ValidatorSetAtHeight(blockHeight-1)); NEVER reads Block.QC.
 //  2. Run dryBond.ExecuteBlock (Evidence -> Transactions -> Maturity);
-//  3. Select the post-block top-256 active set via SelectActiveValidatorsV11
+//  3. At H_final, evaluate bootstrap decay on the projected committee.
+//     Select the post-block top-256 active set via SelectActiveValidatorsV11
 //     (single whole-block Non-Empty Committee Invariant returning ErrEmptyValidatorSet);
 //  4. Record History[blockHeight] = old Validators, prune History entries with
 //     height <= blockHeight-EpochDuration, promote Validators = old NextValidators,
@@ -313,6 +387,15 @@ func executeBlockV11(
 	rep, err := dryBond.ExecuteBlock(blockHeight, proposer, evidence, txs)
 	if err != nil {
 		return BlockBondingReportV11{}, err
+	}
+	duration := dryBond.Schedule.EpochDuration()
+	if duration == 0 {
+		return BlockBondingReportV11{}, ErrInvalidEpochSchedule
+	}
+	if blockHeight%duration == 0 {
+		if err := dryBond.advanceBootstrapSunset(blockHeight / duration); err != nil {
+			return BlockBondingReportV11{}, err
+		}
 	}
 	selected, err := SelectActiveValidatorsV11(dryBond)
 	if err != nil {

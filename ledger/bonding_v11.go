@@ -89,6 +89,8 @@ type BondingStateV11 struct {
 	InitialBootstrapWeight   uint64
 	TotalBootstrapBurned     uint64
 	BootstrapDecayStep       uint32
+	BootstrapSunsetCompleted bool
+	BootstrapSunsetEpoch     uint64
 
 	// Permanent tombstones and (Offender, Height) evidence deduplication.
 	TombstonedValidators map[ncrypto.Address]bool
@@ -281,6 +283,8 @@ func (s *BondingStateV11) Clone() *BondingStateV11 {
 		InitialBootstrapWeight:   s.InitialBootstrapWeight,
 		TotalBootstrapBurned:     s.TotalBootstrapBurned,
 		BootstrapDecayStep:       s.BootstrapDecayStep,
+		BootstrapSunsetCompleted: s.BootstrapSunsetCompleted,
+		BootstrapSunsetEpoch:     s.BootstrapSunsetEpoch,
 		TombstonedValidators:     tombstoned,
 		SlashedEquivocations:     slashed,
 		ValidatorSigningInfo:     signingInfo,
