@@ -368,8 +368,17 @@ func reorderFlagsFirst(args []string) []string {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	// Select the proof format before opening any file. A rejected v11 proof
+	// must never fall back to the legacy verifier.
+	if len(args) > 0 && args[0] == "--wire-v11" {
+		return runV11(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("noegesis-verify-proof", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "For Wire v11 rehearsals, use noegesis-verify-proof --wire-v11 -help")
+		fs.PrintDefaults()
+	}
 	proofFlag := fs.String("proof", "", "Path to noegesis_proof.json (can also be passed as positional arg)")
 	genesisFile := fs.String("genesis-file", "", "Trusted genesis.json path (verifies GenesisHash and embedded BFT committee)")
 	genesisHashFlag := fs.String("genesis-hash", "", "Trusted 64-hex GenesisHash (required alongside -bft-committee if -genesis-file is omitted)")

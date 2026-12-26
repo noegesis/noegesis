@@ -98,6 +98,10 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- Wire v11 rehearsal exports can be checked offline with
+  `noegesis-verify-proof --wire-v11`. The verifier requires a local genesis
+  anchor and reports `verified` only with a fresh trusted checkpoint.
+
 - The separate Wire v11 rehearsal command can serve loopback status, signed transaction submission, model download and certified provenance. Model export replays a fixed verified tip. The default node remains on v10.
 
 - Empty proposal candidate selection no longer initializes the transaction index under a shared lock.
