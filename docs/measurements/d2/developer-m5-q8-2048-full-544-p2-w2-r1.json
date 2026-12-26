@@ -1,0 +1,152 @@
+{
+  "measurement": "m5",
+  "machine": {
+    "role": "developer",
+    "machine_id": "developer-darwin-arm64",
+    "os": "Darwin",
+    "architecture": "arm64",
+    "kernel": "Darwin 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:58 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6050",
+    "go_version": "go version go1.27.2 darwin/arm64",
+    "disk_capacity_bytes": 7998499225600,
+    "disk_available_bytes": 6001976295424,
+    "model": "Mac17,6",
+    "ncpu": 18,
+    "memory_bytes": 137438953472,
+    "df_kib": "Filesystem   1024-blocks       Used  Available Capacity  iused       ifree %iused  Mounted on\n/dev/disk3s5  7811034400 1915064864 5861304972    25% 51491773 58613049720    0%   /System/Volumes/Data",
+    "disk_type": [
+      "File System Personality:   APFS",
+      "Protocol:                  Apple Fabric",
+      "Disk Size:                 8.0 TB (7998499225600 Bytes) (exactly 15622068800 512-Byte-Units)",
+      "Device Location:           Internal",
+      "Solid State:               Yes"
+    ]
+  },
+  "model": {
+    "repository": "Qwen/Qwen2.5-0.5B",
+    "revision": "060db6499f32faf8b98477b0a26969ef7d8b9987",
+    "license": "Apache-2.0",
+    "sha256": {
+      "model.safetensors": "88c142557820ccad55bb59756bfcfcf891de9cc6202816bd346445188a0ed342",
+      "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+      "config.json": "479dcf0c5286339e41ad3992cd08ae88a467c4187587936248e2b7c96283484b",
+      "LICENSE": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+    }
+  },
+  "head_before": "93e89596ce7114f7b3e23d224d8521cc1c49f8ac",
+  "head_after": "93e89596ce7114f7b3e23d224d8521cc1c49f8ac",
+  "load_1m_before": 11.7275390625,
+  "load_1m_after": 6.50634765625,
+  "started_utc": "2026-12-25T12:08:58Z",
+  "finished_utc": "2026-12-26T01:03:36Z",
+  "quantization": "q8",
+  "kv_cap": 2048,
+  "exam": "full-544",
+  "gomaxprocs": 2,
+  "workers": 2,
+  "trial": 1,
+  "process_wall_seconds": 46477.59,
+  "peak_rss_bytes": 3191537664,
+  "result": {
+    "active_workers": 2,
+    "bytes_per_token": 3.254858424970493,
+    "corpus_revision": "1faec13d3f95dddf1dba62964034d9388e29d53e",
+    "documents": [
+      {
+        "sha256": "3eadf35db9f81de71d99c8928946bc057d93d09eec952fe8adb6e4fced8f28fd",
+        "bytes": 65536,
+        "tokens": 19718,
+        "bytes_per_token": 3.3236636575717617,
+        "loss_int64": 1004880,
+        "trace_root": "7e9ffea63c4833840bf8cbd1c8b70ba0dab35737799ad3696a143f5911d17140",
+        "solo_wall_seconds": 2875.195151042
+      },
+      {
+        "sha256": "969fad65596b5cb96473a000dfb4cd6c33d3eaa984514937a958d5a887db84d3",
+        "bytes": 65536,
+        "tokens": 18502,
+        "bytes_per_token": 3.5421035563722842,
+        "loss_int64": 1041184,
+        "trace_root": "5ab74fddaafe71d8fc8a194e9450181980b554e35c0ffbe397ff6aa009bdd7a0",
+        "solo_wall_seconds": 2668.165128375
+      },
+      {
+        "sha256": "5a661e9a9bccfaef39b8ce2d5d55ae612653df79f672a86e31e1766bb7e8a696",
+        "bytes": 65536,
+        "tokens": 19532,
+        "bytes_per_token": 3.355314355928732,
+        "loss_int64": 1060619,
+        "trace_root": "6d87e7fbd0ae99d4c29a3c7114c460200b15f548ea0e800b742e2245a902078e",
+        "solo_wall_seconds": 2801.863400208
+      },
+      {
+        "sha256": "3e923ba91ddff1314b699542bcf4dba01e3a9b28ea501b0b4eba5c4a070bddf3",
+        "bytes": 65536,
+        "tokens": 18918,
+        "bytes_per_token": 3.464213976107411,
+        "loss_int64": 1036694,
+        "trace_root": "ed8109ba503ef8a835bdf8c5cbffafdf4a915b7277c44c63135683fc74c8a2f8",
+        "solo_wall_seconds": 2715.801812625
+      },
+      {
+        "sha256": "931320dabecb5309075ce8a3e1fee2ec17d4aea05619a47d6082e075c9bb6244",
+        "bytes": 65536,
+        "tokens": 19495,
+        "bytes_per_token": 3.361682482687869,
+        "loss_int64": 1050661,
+        "trace_root": "bccdbe1a5af7922f126107a79462d93ed6a05d89dc59e43774b53494d03eb48f",
+        "solo_wall_seconds": 2801.072671375
+      },
+      {
+        "sha256": "c36961270fcb29d970d3bfc0f5246ef3c818a60af967b525394a5ce7abe8caca",
+        "bytes": 65536,
+        "tokens": 21326,
+        "bytes_per_token": 3.073056363124824,
+        "loss_int64": 1064192,
+        "trace_root": "21c44de6269c06a31f22380e3335743789068810bc6f296a51dbce2e27b59057",
+        "solo_wall_seconds": 3070.580675333
+      },
+      {
+        "sha256": "0db8d282f880a3220aa141aa11c69022f9f15a6d9cc497b058b6f85986277026",
+        "bytes": 65536,
+        "tokens": 21490,
+        "bytes_per_token": 3.049604467194044,
+        "loss_int64": 1065381,
+        "trace_root": "9d438e27719f50dc801ea3e16a0795d5e4a125f2df2fa1bf992f28dd75468bcf",
+        "solo_wall_seconds": 3105.233835875
+      },
+      {
+        "sha256": "e56e58be05e2cb9667ebef5e70180e54af639f603ff4a99da0373d74c65956d0",
+        "bytes": 65536,
+        "tokens": 20806,
+        "bytes_per_token": 3.149860617129674,
+        "loss_int64": 934939,
+        "trace_root": "28a4bb129dc264d4468208350d3ce16adc501c625f8d95f5cfbc6960f3ad74e7",
+        "solo_wall_seconds": 2985.050321334
+      },
+      {
+        "sha256": "14bc05bcedd951d6b87b2f632469b5243e404cdfba668155388c792c92b99e38",
+        "bytes": 32768,
+        "tokens": 11359,
+        "bytes_per_token": 2.884760982480852,
+        "loss_int64": 1008018,
+        "trace_root": "d7f00f38f9f850a61c2d92306b8a2cab9e44052c4cd41fdd3bb2e083b371034b",
+        "solo_wall_seconds": 1595.378005792
+      }
+    ],
+    "exam": "full-544",
+    "exam_bytes": 557056,
+    "gas_per_token": 220794240,
+    "loss_int64": 1030889,
+    "loss_per_byte_micro_nats": 1030889.6992349064,
+    "ns_per_gas": 0.5784456753861772,
+    "steps": 171146,
+    "tokenizer_mode": "byte-level",
+    "tokens": 171146,
+    "tokens_per_second": 7.829782208593567,
+    "tokens_with_bos": 171155,
+    "total_gas": 37788050999040,
+    "total_micro_nats": 574263292297,
+    "trace_root": "6f280583eb7afd8fb5bcf2b6d78a179df781389806d85d5a10b6ae6d406cb6b8",
+    "wall_seconds": 21858.334681667
+  }
+}
