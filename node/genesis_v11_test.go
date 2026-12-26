@@ -1238,6 +1238,10 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 			if !ok {
 				return true
 			}
+			// Item 16 prices both committees against the same cap as item 10.
+			if rel == filepath.Join("p2p", "packing_v11.go") && id.Name == "MaxActiveValidators" {
+				return true
+			}
 			if declFile, hit := declaredSymbols[id.Name]; hit {
 				pos := fset.Position(id.Pos())
 				refViolations = append(refViolations, fmt.Sprintf("%s:%d references %s (declared in %s)", rel, pos.Line, id.Name, declFile))
