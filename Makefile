@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fault-test fmt-check zero-deps vet gates changelog-check test-race test-scale cross-lang cross-build
+.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fault-test fmt-check zero-deps vet gates changelog-check test-race test-race-regular test-race-large test-scale cross-lang cross-build
 
 GOTESTFLAGS    ?=
 EXPECTED_GATES ?= 4
@@ -81,10 +81,13 @@ gates:
 changelog-check:
 	./scripts/ci/check_changelog.sh
 
-test-race:
+test-race test-race-regular:
 	# Exercise the full-size TCP fixtures with production timing before race instrumentation.
 	go test $(GOTESTFLAGS) -count=1 -run '^TestAuditR17B1_' ./p2p
-	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh race
+	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh $(@:test-%=%)
+
+test-race-large:
+	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh race-large
 
 test-scale:
 	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh scale
