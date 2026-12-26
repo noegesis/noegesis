@@ -489,12 +489,16 @@ const (
 )
 
 func (p *PeerNode) requestPendingQuorumBlockIfNeeded(fromGossipTick bool, forceRotate bool) {
+	p.requestPendingQuorumBlockExcept(fromGossipTick, forceRotate, nil)
+}
+
+func (p *PeerNode) requestPendingQuorumBlockExcept(fromGossipTick, forceRotate bool, exclude *peerConn) {
 	const (
 		initialBackoffTicks   = pendingFetchInitialBackoffTicks
 		maxBackoffTicks       = pendingFetchMaxBackoffTicks
 		maxGlobalTimeoutTrack = pendingFetchMaxGlobalTrack
 	)
-	peers := p.connectedPeers(nil)
+	peers := p.connectedPeers(exclude)
 	if len(peers) == 0 {
 		return
 	}

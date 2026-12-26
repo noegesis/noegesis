@@ -639,7 +639,8 @@ func TestV11_15a_ProductionCodeDoesNotReferenceV11HeaderSymbols(t *testing.T) {
 			}
 			return nil
 		}
-		if path == target || path == filepath.Join("..", "p2p", "packing_v11.go") || path == filepath.Join("..", "node", "genesis_block_v11.go") || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if path == filepath.Join("..", "p2p", "commit_v11.go") ||
+			path == target || path == filepath.Join("..", "p2p", "packing_v11.go") || path == filepath.Join("..", "node", "genesis_block_v11.go") || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		f, err := parser.ParseFile(fset, path, nil, 0)

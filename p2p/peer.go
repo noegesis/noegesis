@@ -3439,6 +3439,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.finishSyncPage(pc, end)
 
 		case MsgBlock:
+			if pc.session != nil && p.transport.blocks != nil {
+				if p.transport.blocks.receive(pc, msgType, payload) {
+					return
+				}
+				continue
+			}
 			// Round-11 P0 #2: halted gate MUST cover the plain MsgBlock sync apply path.
 			if p.IsBFTHalted() || p.FatalError() != nil {
 				return
@@ -3778,6 +3784,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			p.BroadcastExamBundle(b, pc)
 
 		case MsgProposal:
+			if pc.session != nil && p.transport.blocks != nil {
+				if p.transport.blocks.receive(pc, msgType, payload) {
+					return
+				}
+				continue
+			}
 			if pts := p.handleProposal(pc, payload); pts > 0 {
 				if p.penalizePeer(pc, pts) {
 					return

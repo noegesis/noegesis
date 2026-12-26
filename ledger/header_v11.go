@@ -116,6 +116,15 @@ func (h BlockHeaderV11) Hash() ncrypto.Hash {
 	return ncrypto.DomainHash(DomainBlockHeader, h.Encode())
 }
 
+// VerifyQuorumCertificateV11 checks the current committee against the v11
+// header hash. LastCommit, in contrast, is checked against the previous set.
+func VerifyQuorumCertificateV11(vs *ValidatorSet, genesisHash ncrypto.Hash, h BlockHeaderV11, qc *QuorumCertificate) error {
+	if vs == nil || len(vs.Validators) == 0 {
+		return ErrEmptyValidatorSet
+	}
+	return verifyQuorumCertificate(vs, genesisHash, h.Height, h.Round, h.Hash(), qc)
+}
+
 // ComputeTxRootV11 commits to the ordered, complete transaction encodings.
 func ComputeTxRootV11(txs []*Tx) (ncrypto.Hash, error) {
 	ids := make([]ncrypto.Hash, len(txs))

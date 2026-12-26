@@ -23,6 +23,8 @@ type PeerConfigV11 struct {
 // All maps are protected by peersMu. Pending connections consume admission
 // slots but cannot receive broadcasts or participate in identity decisions.
 type peerTransport struct {
+	// Installed only by the isolated v11 block path before starting the network.
+	blocks         *blockReceiverV11
 	onErrorForTest func(*peerConn, error)
 	identity       ncrypto.KeyPair
 	client         string
