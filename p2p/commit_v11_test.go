@@ -506,11 +506,28 @@ func TestV11_17_CommitOnce(t *testing.T) {
 			}
 			payload := payload17(t, typ, msg)
 			if path == "concurrent" {
+				// A competing receiver may legitimately hold the lock when
+				// applied runs. TryLock cannot distinguish that from a callback
+				// invoked under the lock. Require a successful re-entry instead.
+				r.applied = func(*wireBlockV11) {
+					r.node.chainMu.Lock()
+					defer r.node.chainMu.Unlock()
+					r.events = append(r.events, "applied")
+				}
 				var wg sync.WaitGroup
 				for _, pc := range []*peerConn{r.sender, r.other} {
 					wg.Go(func() { r.receive(pc, typ, payload) })
 				}
-				wg.Wait()
+				done := make(chan struct{})
+				go func() {
+					wg.Wait()
+					close(done)
+				}()
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+					t.Fatal("concurrent commit or callback blocked")
+				}
 			} else {
 				r.receive(r.sender, typ, payload)
 			}

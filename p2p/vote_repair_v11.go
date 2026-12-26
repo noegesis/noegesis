@@ -169,7 +169,7 @@ func (p *PeerNode) handleVoteRepair(pc *peerConn, typ byte, payload []byte, now 
 		return true
 	}
 	p.chainMu.RLock()
-	current := p.Chain.Height() + 1
+	current := p.heightLocked() + 1
 	p.chainMu.RUnlock()
 	if key.Height == 0 || key.Height < current-1 || key.Height > current+1 {
 		return false
@@ -190,7 +190,13 @@ func (p *PeerNode) handleVoteRepair(pc *peerConn, typ byte, payload []byte, now 
 		}
 	} else {
 		p.chainMu.RLock()
-		if p.Chain.Height()+1 == current {
+		if rt := p.syncRuntimeV11(); rt != nil && p.heightLocked()+1 == current {
+			if key.Height == current+1 {
+				vs = rt.state.State.Committee.NextValidators
+			} else {
+				vs, _ = rt.state.State.Committee.ValidatorSetAtHeight(key.Height)
+			}
+		} else if rt == nil && p.heightLocked()+1 == current {
 			if key.Height == current+1 {
 				vs = p.Chain.NextValidators()
 			} else {

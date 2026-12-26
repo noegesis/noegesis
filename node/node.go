@@ -265,6 +265,30 @@ func DevnetDemoKeyPair(label string) (*ncrypto.KeyPair, error) {
 	return ncrypto.KeyPairFromSeed(latSeed)
 }
 
+// genesisAccounts supplies the same deterministic demo allocation to both
+// local startup and independent genesis verification.
+func genesisAccounts(zeroPremine bool) ([]string, map[string]ncrypto.Address, map[ncrypto.Address]uint64, error) {
+	var names []string
+	accountAddrs := make(map[string]ncrypto.Address)
+	genesisBalances := make(map[ncrypto.Address]uint64)
+	if !zeroPremine {
+		// Devnet-only ergonomic genesis balances. Per AGENTS.md §2.8, ONLY the
+		// public addresses are stored on the node (zero user private keys in node
+		// memory); clients sign locally via `noegesis-wallet devnet-key -name <Name>`.
+		names = []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
+		for _, n := range names {
+			kp, err := DevnetDemoKeyPair(n)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			accountAddrs[n] = kp.Address
+			genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
+		}
+	}
+
+	return names, accountAddrs, genesisBalances, nil
+}
+
 func devnetKey(label string) (*ncrypto.KeyPair, error) {
 	return ncrypto.KeyPairFromSeed(ncrypto.DomainHash("noegesis/v0/devnet-key", []byte(label)))
 }
@@ -399,22 +423,9 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 		retainedProposer = genesisProposer
 	}
 
-	var names []string
-	accountAddrs := make(map[string]ncrypto.Address)
-	genesisBalances := make(map[ncrypto.Address]uint64)
-	if !netSpec.ZeroPremine {
-		// Devnet-only ergonomic genesis balances. Per AGENTS.md §2.8, ONLY the
-		// public addresses are stored on the node (zero user private keys in node
-		// memory); clients sign locally via `noegesis-wallet devnet-key -name <Name>`.
-		names = []string{"Alice", "Carol", "PyTorchMiner", "Spammer", "VerifierBob"}
-		for _, n := range names {
-			kp, err := DevnetDemoKeyPair(n)
-			if err != nil {
-				return nil, err
-			}
-			accountAddrs[n] = kp.Address
-			genesisBalances[kp.Address] = 1_000 * protocol.NoetsPerNOE
-		}
+	names, accountAddrs, genesisBalances, err := genesisAccounts(netSpec.ZeroPremine)
+	if err != nil {
+		return nil, err
 	}
 
 	errOut := cfg.Stderr

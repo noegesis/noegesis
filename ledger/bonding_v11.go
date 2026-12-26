@@ -138,9 +138,10 @@ func ValidateBootstrapGenesisWeightsV11(powers []uint64, sunset protocol.SunsetP
 //   - strict zero premine (TotalGenesis == 0) on testnet and mainnet;
 //   - per-validator VotingPower >= MinValidatorStakeNoets, unique addresses,
 //     and Address == AddressFromPublicKey(PubKey);
-//   - overflow-checked cumulative sum satisfying
+//   - only single-proposer devnet may have an empty committee and zero bootstrap weight;
+//   - for a non-empty committee, an overflow-checked cumulative sum satisfying
 //     MinValidatorStakeNoets <= InitialBootstrapWeight <= min(MaxBootstrapVotingPower, S_handover);
-//   - genesis validators start with Balances == 0 and LockedBonds == 0.
+//   - public-network validators start with zero balances and locked bonds.
 func NewBondingStateV11(
 	network string,
 	schedule EpochSchedule,
@@ -163,7 +164,7 @@ func NewBondingStateV11(
 	if err := protocol.ValidatePolicyV3(policy, sunset); err != nil {
 		return nil, err
 	}
-	if len(genesisCommittee) == 0 {
+	if len(genesisCommittee) == 0 && network != "devnet" {
 		return nil, ErrEmptyValidatorSet
 	}
 
@@ -197,9 +198,15 @@ func NewBondingStateV11(
 		valPubs[gv.Address] = append([]byte(nil), gv.PubKey...)
 	}
 
-	totalBoot, err := ValidateBootstrapGenesisWeightsV11(powers, sunset)
-	if err != nil {
-		return nil, err
+	// Only single-proposer devnet has no bootstrap weight. Every non-empty
+	// committee, including a devnet BFT committee, uses the same bounds.
+	var totalBoot uint64
+	if len(powers) > 0 {
+		var err error
+		totalBoot, err = ValidateBootstrapGenesisWeightsV11(powers, sunset)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	s := &BondingStateV11{

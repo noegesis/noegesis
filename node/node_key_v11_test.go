@@ -246,7 +246,7 @@ func TestNodeIdentityAtomicPublishResult(t *testing.T) {
 				return nil
 			}
 			defer func() { secretPublishHookForTest = nil }()
-			created, err := createSecretFileNoReplace(t.TempDir(), "identity", []byte("test"))
+			created, err := publishFileNoReplace(t.TempDir(), "identity", []byte("test"))
 			if created != (stage != "link") || !errors.Is(err, injected) {
 				t.Fatalf("created=%t err=%v on %s failure", created, err, stage)
 			}

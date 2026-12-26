@@ -315,7 +315,8 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, attnScratch
 	}
 }
 
-func validateExam(exam *Exam, vocabSize uint32) error {
+// ValidateVocabulary checks the input domain without executing the model.
+func (exam *Exam) ValidateVocabulary(vocabSize uint32) error {
 	if exam == nil || len(exam.Tokens) < 2 {
 		return ErrInvalidExam
 	}
@@ -348,7 +349,7 @@ func EvaluateV11(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, erro
 }
 
 func evaluateWithGas(brain *Brain, exam *Exam, gasPerToken uint64, checkTotal bool) (*EvalResult, error) {
-	if err := validateExam(exam, brain.Program.VocabSize); err != nil {
+	if err := exam.ValidateVocabulary(brain.Program.VocabSize); err != nil {
 		return nil, err
 	}
 
@@ -435,7 +436,7 @@ func CaptureStepSnapshot(brain *Brain, exam *Exam, limits TierLimits, stepIndex 
 	if _, err := brain.Validate(limits); err != nil {
 		return nil, err
 	}
-	if err := validateExam(exam, brain.Program.VocabSize); err != nil {
+	if err := exam.ValidateVocabulary(brain.Program.VocabSize); err != nil {
 		return nil, err
 	}
 	steps := exam.Steps()

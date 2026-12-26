@@ -1,0 +1,235 @@
+package node
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/p2p"
+)
+
+// SyncNodeV11 owns the data directory lock until all network workers stop.
+// It can serve and verify certified history without access to a validator key.
+type SyncNodeV11 struct {
+	peer    *p2p.PeerNode
+	lock    *DataDirLock
+	walPath string
+}
+
+// EnableValidator attaches an existing signing WAL under the same directory
+// lock as certified history. A missing WAL must be initialized explicitly.
+func (n *SyncNodeV11) EnableValidator(key *ncrypto.KeyPair) error {
+	return n.peer.EnableValidatorV11(n.walPath, key)
+}
+
+func (n *SyncNodeV11) Propose(timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) error {
+	return n.peer.ProposeNextV11(timestamp, exam, candidates)
+}
+
+func (n *SyncNodeV11) Start(addr string) error   { return n.peer.Start(addr) }
+func (n *SyncNodeV11) Addr() string              { return n.peer.Addr() }
+func (n *SyncNodeV11) Connect(addr string) error { return n.peer.Connect(addr) }
+func (n *SyncNodeV11) Height() uint64            { return n.peer.Height() }
+func (n *SyncNodeV11) Close() error {
+	return errors.Join(n.peer.Close(), n.lock.Close())
+}
+
+// OpenSyncNodeV11 verifies the local network and every persisted block before
+// opening a transport. The evidence pool is validated against the replayed tip.
+func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, error) {
+	_, state, err := LoadNetworkGenesisV11(genesis, networkID)
+	if err != nil {
+		return nil, err
+	}
+	if state.State.Committee.Validators == nil {
+		return nil, ledger.ErrEmptyValidatorSet
+	}
+	lock, err := AcquireDataDirLock(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	node := &SyncNodeV11{lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json")}
+	defer func() {
+		if node.peer == nil {
+			_ = lock.Close()
+		}
+	}()
+	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
+	state, err = history.restore(state)
+	if err != nil {
+		return nil, err
+	}
+	pool, report, err := LoadEvidencePoolV11(dataDir, state)
+	if err != nil {
+		return nil, err
+	}
+	if report.TotalInFile != pool.Len() {
+		if err := SaveEvidencePoolV11(dataDir, pool); err != nil {
+			return nil, err
+		}
+	}
+	identity, err := LoadOrCreateNodeKeyV11(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	node.peer, err = p2p.NewSyncPeerV11(networkID, p2p.PeerConfigV11{Identity: identity, ClientVersion: p2p.CurrentClientVersion},
+		state, history, NewPersistentEvidencePoolV11(dataDir, pool))
+	if err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+type certifiedHistoryV11 struct {
+	dir      string
+	snapshot *ProvenanceSnapshotV11
+	// Only the commit path writes tip. Serving peers read immutable files.
+	tip uint64
+}
+
+func blockNameV11(height uint64) string { return fmt.Sprintf("%020d.block", height) }
+
+func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.ExecutionStateV11, error) {
+	parent := filepath.Dir(s.dir)
+	if _, err := os.Lstat(filepath.Join(parent, blocksLogFile)); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("node: existing v10 history in v11 data directory")
+	}
+	if s.snapshot == nil {
+		if err := os.Mkdir(s.dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	info, err := os.Lstat(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, ErrCorruptBlocksLog
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	genesis := state.GenesisHash()
+	if len(entries) == 0 {
+		if s.snapshot != nil {
+			return nil, ErrCorruptBlocksLog
+		}
+		if err := syncPersistDir(parent); err != nil {
+			return nil, err
+		}
+		if err := s.publish("genesis", genesis[:]); err != nil {
+			return nil, err
+		}
+		return state, nil
+	}
+	// Check the network binding before replaying any signatures. The marker
+	// sorts after the numbered records, so it must be checked separately.
+	marker := filepath.Join(s.dir, "genesis")
+	info, err = os.Lstat(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: missing v11 genesis binding", ErrCorruptBlocksLog)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != int64(len(genesis)) {
+		return nil, ErrCorruptBlocksLog
+	}
+	raw, err := os.ReadFile(marker)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(raw, genesis[:]) {
+		return nil, ErrGenesisFileMismatch
+	}
+	// ReadDir is sorted. Fixed-width names make any gap or unexpected
+	// record observable. An interrupted, unpublished staging file is inert.
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") && strings.Contains(name, ".tmp-") {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return nil, ErrCorruptBlocksLog
+		}
+		if name == "genesis" {
+			continue
+		}
+		height := state.Height() + 1
+		if name != blockNameV11(height) {
+			return nil, fmt.Errorf("%w: expected v11 height %d, found %q", ErrCorruptBlocksLog, height, name)
+		}
+		frame, err := s.ReadCertifiedV11(height)
+		if err != nil {
+			return nil, err
+		}
+		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
+		if err != nil {
+			return nil, fmt.Errorf("%w: v11 height %d: %w", ErrCorruptBlocksLog, height, err)
+		}
+		if s.snapshot != nil {
+			if err := s.snapshot.appendCertified(state, record); err != nil {
+				return nil, fmt.Errorf("%w: v11 height %d: %w", ErrCorruptBlocksLog, height, err)
+			}
+		}
+		state = record.State
+	}
+	s.tip = state.Height()
+	return state, nil
+}
+
+func (s *certifiedHistoryV11) publish(name string, raw []byte) error {
+	created, err := publishFileNoReplace(s.dir, name, raw)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return fmt.Errorf("node: refusing to replace v11 record %s", name)
+	}
+	return nil
+}
+
+func (s *certifiedHistoryV11) SaveCertifiedV11(height uint64, frame []byte) error {
+	if height != s.tip+1 || height == 0 || len(frame) > p2p.MaxFrameBytes+4 || len(frame) < 5 {
+		return ErrCorruptBlocksLog
+	}
+	if err := s.publish(blockNameV11(height), frame); err != nil {
+		return err
+	}
+	s.tip = height
+	return nil
+}
+
+func (s *certifiedHistoryV11) ReadCertifiedV11(height uint64) ([]byte, error) {
+	path := filepath.Join(s.dir, blockNameV11(height))
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() < 5 || info.Size() > p2p.MaxFrameBytes+4 {
+		return nil, ErrCorruptBlocksLog
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	frame, err := io.ReadAll(io.LimitReader(f, p2p.MaxFrameBytes+5))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(frame)) != info.Size() {
+		return nil, ErrCorruptBlocksLog
+	}
+	return frame, nil
+}

@@ -369,6 +369,22 @@ func executeBlockV11(
 	dryBond := bond.Clone()
 	dryCom := com.Clone()
 
+	if err := beginCommitteeBlockV11(dryBond, dryCom, blockHeight, lastCommit); err != nil {
+		return BlockBondingReportV11{}, err
+	}
+	rep, err := dryBond.ExecuteBlock(blockHeight, proposer, evidence, txs)
+	if err != nil {
+		return BlockBondingReportV11{}, err
+	}
+	if err := finishCommitteeBlockV11(dryBond, dryCom, blockHeight); err != nil {
+		return BlockBondingReportV11{}, err
+	}
+	*bond = *dryBond
+	*com = *dryCom
+	return rep, nil
+}
+
+func beginCommitteeBlockV11(dryBond *BondingStateV11, dryCom *CommitteeStateV11, blockHeight uint64, lastCommit *QuorumCertificate) error {
 	// Step 1 (Cosmos BeginBlock order): deterministic signing-window update from
 	// header-committed Block.LastCommit against V_{H-1} (never V_H, never Block.QC).
 	var vPrev *ValidatorSet
@@ -376,30 +392,26 @@ func executeBlockV11(
 		var ok bool
 		vPrev, ok = dryCom.ValidatorSetAtHeight(blockHeight - 1)
 		if !ok || vPrev == nil || len(vPrev.Validators) == 0 {
-			return BlockBondingReportV11{}, fmt.Errorf("%w: %w: missing previous validator set V_%d",
+			return fmt.Errorf("%w: %w: missing previous validator set V_%d",
 				ErrInvalidLastCommit, ErrInvalidBlock, blockHeight-1)
 		}
 	}
-	if err := dryBond.ApplySigningWindowStepV11(blockHeight, vPrev, lastCommit); err != nil {
-		return BlockBondingReportV11{}, err
-	}
+	return dryBond.ApplySigningWindowStepV11(blockHeight, vPrev, lastCommit)
+}
 
-	rep, err := dryBond.ExecuteBlock(blockHeight, proposer, evidence, txs)
-	if err != nil {
-		return BlockBondingReportV11{}, err
-	}
+func finishCommitteeBlockV11(dryBond *BondingStateV11, dryCom *CommitteeStateV11, blockHeight uint64) error {
 	duration := dryBond.Schedule.EpochDuration()
 	if duration == 0 {
-		return BlockBondingReportV11{}, ErrInvalidEpochSchedule
+		return ErrInvalidEpochSchedule
 	}
 	if blockHeight%duration == 0 {
 		if err := dryBond.advanceBootstrapSunset(blockHeight / duration); err != nil {
-			return BlockBondingReportV11{}, err
+			return err
 		}
 	}
 	selected, err := SelectActiveValidatorsV11(dryBond)
 	if err != nil {
-		return BlockBondingReportV11{}, err
+		return err
 	}
 
 	// Snapshot the committee that governed blockHeight and prune expired history.
@@ -419,9 +431,7 @@ func executeBlockV11(
 	dryCom.NextValidators = selected.WithPrioritiesFrom(oldNext).CopyIncrementProposerPriority(1)
 	dryCom.Tip = blockHeight
 
-	*bond = *dryBond
-	*com = *dryCom
-	return rep, nil
+	return nil
 }
 
 // AssembleBlockV11 is a local block-assembly policy that filters candidate
