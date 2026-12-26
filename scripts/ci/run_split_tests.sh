@@ -6,7 +6,7 @@ set -euo pipefail
 #   race         Run `go test -race` skipping manifest tests (-timeout 15m).
 #   scale        Run manifest tests without `-race` and verify every single
 #                listed test actually executed and PASSED (0 missing, 0 skipped).
-#   stress-race  Run `go test -race -count=5 -timeout 25m` on ./p2p ./sim ./ledger
+#   stress-race  Run five independent `go test -race -count=1 -timeout 25m` invocations
 #                skipping manifest tests.
 
 MODE="${1:-}"
@@ -68,15 +68,40 @@ print("^(" + "|".join(names) + ")$")
 
 case "$MODE" in
   race)
-    # Go skips testdata directories when expanding ./...
-    # Explicit -timeout 15m is a safety net; darwin/amd64 targets <= 5m per package.
+    # On darwin/amd64 the full-size proposal and signed history fixtures
+    # exhausted the package deadline before the late joiner could connect.
+    # Give these two cases a separate race process with the same deadline.
+    large_p2p=(TestV11_16_ProposalFrames TestV11_16_LateJoiner)
+    large_re="$(IFS='|'; echo "^(${large_p2p[*]})$")"
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
     # shellcheck disable=SC2086
-    exec go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -skip "$SKIP_RE" ./... ./spec/testdata
+    go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -v -run "$large_re" ./p2p | tee "$log"
+    for name in "${large_p2p[@]}"; do
+      if ! grep -Fq -- "--- PASS: $name (" "$log"; then
+        echo "ERROR: missing race pass for $name" >&2
+        exit 1
+      fi
+    done
+
+    # Go skips testdata directories when expanding ./...
+    # shellcheck disable=SC2086
+    go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -skip "$SKIP_RE|$large_re" ./... ./spec/testdata
     ;;
 
   stress-race)
-    # shellcheck disable=SC2086
-    exec go test ${GOTESTFLAGS:-} -race -count=5 -timeout 25m -skip "$SKIP_RE" ./p2p ./sim ./ledger
+    # Go applies -timeout to the entire package, including all repetitions.
+    # Keep one deadline per full pass and let the CI matrix distribute them.
+    case "${STRESS_REPLICA:-all}" in
+      all) replicas="1 2 3 4 5" ;;
+      [1-5]) replicas="$STRESS_REPLICA" ;;
+      *) echo "ERROR: STRESS_REPLICA must be all or 1 through 5" >&2; exit 2 ;;
+    esac
+    for replica in $replicas; do
+      echo "Stress pass $replica of 5"
+      # shellcheck disable=SC2086
+      go test ${GOTESTFLAGS:-} -race -count=1 -timeout 25m -skip "$SKIP_RE" ./p2p ./sim ./ledger
+    done
     ;;
 
   scale)
