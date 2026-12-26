@@ -1,0 +1,87 @@
+{
+  "measurement": "m5",
+  "machine": {
+    "role": "developer",
+    "machine_id": "developer-darwin-arm64",
+    "os": "Darwin",
+    "architecture": "arm64",
+    "kernel": "Darwin 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:58 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6050",
+    "go_version": "go version go1.27.2 darwin/arm64",
+    "disk_capacity_bytes": 7998499225600,
+    "disk_available_bytes": 5885469556736,
+    "model": "Mac17,6",
+    "ncpu": 18,
+    "memory_bytes": 137438953472,
+    "df_kib": "Filesystem   1024-blocks       Used  Available Capacity  iused       ifree %iused  Mounted on\n/dev/disk3s5  7811034400 1962780684 5747528844    26% 56474082 57475288440    0%   /System/Volumes/Data",
+    "disk_type": [
+      "File System Personality:   APFS",
+      "Protocol:                  Apple Fabric",
+      "Disk Size:                 8.0 TB (7998499225600 Bytes) (exactly 15622068800 512-Byte-Units)",
+      "Device Location:           Internal",
+      "Solid State:               Yes"
+    ]
+  },
+  "model": {
+    "repository": "Qwen/Qwen2.5-0.5B",
+    "revision": "060db6499f32faf8b98477b0a26969ef7d8b9987",
+    "license": "Apache-2.0",
+    "sha256": {
+      "model.safetensors": "88c142557820ccad55bb59756bfcfcf891de9cc6202816bd346445188a0ed342",
+      "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+      "config.json": "479dcf0c5286339e41ad3992cd08ae88a467c4187587936248e2b7c96283484b",
+      "LICENSE": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+    }
+  },
+  "head_before": "93e89596ce7114f7b3e23d224d8521cc1c49f8ac",
+  "head_after": "93e89596ce7114f7b3e23d224d8521cc1c49f8ac",
+  "load_1m_before": 7.4892578125,
+  "load_1m_after": 25.93896484375,
+  "started_utc": "2026-12-22T01:09:29Z",
+  "finished_utc": "2026-12-22T07:12:54Z",
+  "quantization": "q8",
+  "kv_cap": 2048,
+  "exam": "full-128",
+  "gomaxprocs": 1,
+  "workers": 1,
+  "trial": 2,
+  "process_wall_seconds": 21805.12,
+  "peak_rss_bytes": 2230534144,
+  "result": {
+    "active_workers": 1,
+    "bytes_per_token": 3.4294086865515436,
+    "corpus_revision": "1faec13d3f95dddf1dba62964034d9388e29d53e",
+    "documents": [
+      {
+        "sha256": "3eadf35db9f81de71d99c8928946bc057d93d09eec952fe8adb6e4fced8f28fd",
+        "bytes": 65536,
+        "tokens": 19718,
+        "bytes_per_token": 3.3236636575717617,
+        "loss_int64": 1004880,
+        "trace_root": "7e9ffea63c4833840bf8cbd1c8b70ba0dab35737799ad3696a143f5911d17140"
+      },
+      {
+        "sha256": "969fad65596b5cb96473a000dfb4cd6c33d3eaa984514937a958d5a887db84d3",
+        "bytes": 65536,
+        "tokens": 18502,
+        "bytes_per_token": 3.5421035563722842,
+        "loss_int64": 1041184,
+        "trace_root": "5ab74fddaafe71d8fc8a194e9450181980b554e35c0ffbe397ff6aa009bdd7a0"
+      }
+    ],
+    "exam": "full-128",
+    "exam_bytes": 131072,
+    "gas_per_token": 220794240,
+    "loss_int64": 1023032,
+    "loss_per_byte_micro_nats": 1023032.7369689941,
+    "ns_per_gas": 2.530831676577143,
+    "steps": 38220,
+    "tokenizer_mode": "byte-level",
+    "tokens": 38220,
+    "tokens_per_second": 1.7895712700664574,
+    "tokens_with_bos": 38222,
+    "total_gas": 8438755852800,
+    "total_micro_nats": 134090946900,
+    "trace_root": "60c45d075a5fe4c2b152addac508708f6b443736a5dd066f1222cf7532acf504",
+    "wall_seconds": 21357.070623167
+  }
+}

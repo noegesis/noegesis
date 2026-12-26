@@ -1,6 +1,6 @@
 # D2 · Edge 模型资源实测
 
-开发机矩阵采样中。M1 12/12，M2 24/24，M3 2/2，M4–M5 36/57。x86-64 Linux 参考机未测。
+开发机矩阵已完成，归档 95 份原始记录。M1 12/12，M2 24/24，M3 2/2，M4–M5 57/57。x86-64 Linux 参考机尚未提供，参考机的 M1–M7 未测。
 
 ## 机器
 
@@ -12,7 +12,9 @@
 | 实测 SHA | `93e89596ce7114f7b3e23d224d8521cc1c49f8ac` | 未测 |
 | 机器读数 | [developer-m1-q8-512-none-p2-w0-r1.json](d2/developer-m1-q8-512-none-p2-w0-r1.json) | 未测 |
 
-项目方尚未提供 x86-64 Linux、2 vCPU、4 GiB 参考机。开发机有共享背景负载。应用更新中断过一次尚未完成的 canary，从该轮开始续跑。采样进程累计耗时只计完成的运行。每次运行前后的 1 分钟负载、实际内核、文件系统及设备元数据见原始 JSON。F2–F4 的参考机实测值留待实机。
+项目方尚未提供 x86-64 Linux、2 vCPU、4 GiB 参考机。开发机有共享背景负载。应用更新中断过一次 canary，随后从该轮开始续跑。采样进程累计耗时只计完成的运行。每次运行前后的 1 分钟负载、实际内核、文件系统及设备元数据见原始 JSON。F2–F4 的参考机实测值留待实机。
+
+2026-12-22 03:25 UTC，第二轮 Q8/KV-2048、模式 i 的 full-128 运行期间，主机轮询观测到的一分钟负载约为 346。该样本在 JSON 中记录的起止负载为 7.49 和 25.94，复算用时 21,357.07 秒。报告的统计按每轮 JSON 的起止读数计算。 [本轮原始数据](d2/developer-m5-q8-2048-full-128-p1-w1-r2.json)
 
 ## 模型与组成
 
@@ -115,15 +117,15 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 | Q4 / 2048 | canary | 1 / 1 | 3 / 3 | 930.443 / 931.792 | 1,655.16 | 2,440.84 | 985,112.631409 | [1](d2/developer-m5-q4-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p1-w1-r3.json) | 未测 |
 | Q4 / 2048 | canary | 2 / 1 | 3 / 3 | 932.422 / 934.014 | 1,655.62 | 2,440.38 | 985,112.631409 | [1](d2/developer-m5-q4-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w1-r3.json) | 未测 |
 | Q4 / 2048 | canary | 2 / 2 | 3 / 3 | 931.780 / 931.805 | 1,655.53 | 2,440.47 | 985,112.631409 | [1](d2/developer-m5-q4-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w2-r3.json) | 未测 |
-| Q8 / 2048 | full-128 | 1 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q8 / 2048 | full-128 | 2 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q8 / 2048 | full-128 | 2 / 2 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 2048 | full-128 | 1 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 2048 | full-128 | 2 / 1 | 0 / 3 | — | — | — | — | — | 未测 |
-| Q4 / 2048 | full-128 | 2 / 2 | 0 / 3 | — | — | — | — | — | 未测 |
-| 待选 / 2048 | full-544 | 1 / 1 | 0 / 1 | — | — | — | — | — | 未测 |
-| 待选 / 2048 | full-544 | 2 / 1 | 0 / 1 | — | — | — | — | — | 未测 |
-| 待选 / 2048 | full-544 | 2 / 2 | 0 / 1 | — | — | — | — | — | 未测 |
+| Q8 / 2048 | full-128 | 1 / 1 | 3 / 3 | 14,153.768 / 21,357.071 | 2,313.47 | 1,782.53 | 1,023,032.736969 | [1](d2/developer-m5-q8-2048-full-128-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-full-128-p1-w1-r2.json) [3](d2/developer-m5-q8-2048-full-128-p1-w1-r3.json) | 未测 |
+| Q8 / 2048 | full-128 | 2 / 1 | 3 / 3 | 10,732.699 / 14,809.118 | 2,312.23 | 1,783.77 | 1,023,032.736969 | [1](d2/developer-m5-q8-2048-full-128-p2-w1-r1.json) [2](d2/developer-m5-q8-2048-full-128-p2-w1-r2.json) [3](d2/developer-m5-q8-2048-full-128-p2-w1-r3.json) | 未测 |
+| Q8 / 2048 | full-128 | 2 / 2 | 3 / 3 | 3,363.385 / 3,417.732 | 2,852.89 | 1,243.11 | 1,023,032.736969 | [1](d2/developer-m5-q8-2048-full-128-p2-w2-r1.json) [2](d2/developer-m5-q8-2048-full-128-p2-w2-r2.json) [3](d2/developer-m5-q8-2048-full-128-p2-w2-r3.json) | 未测 |
+| Q4 / 2048 | full-128 | 1 / 1 | 3 / 3 | 12,030.910 / 16,797.331 | 2,008.94 | 2,087.06 | 1,182,226.411636 | [1](d2/developer-m5-q4-2048-full-128-p1-w1-r1.json) [2](d2/developer-m5-q4-2048-full-128-p1-w1-r2.json) [3](d2/developer-m5-q4-2048-full-128-p1-w1-r3.json) | 未测 |
+| Q4 / 2048 | full-128 | 2 / 1 | 3 / 3 | 9,090.660 / 15,010.875 | 2,019.16 | 2,076.84 | 1,182,226.411636 | [1](d2/developer-m5-q4-2048-full-128-p2-w1-r1.json) [2](d2/developer-m5-q4-2048-full-128-p2-w1-r2.json) [3](d2/developer-m5-q4-2048-full-128-p2-w1-r3.json) | 未测 |
+| Q4 / 2048 | full-128 | 2 / 2 | 3 / 3 | 3,826.571 / 4,380.915 | 2,393.64 | 1,702.36 | 1,182,226.411636 | [1](d2/developer-m5-q4-2048-full-128-p2-w2-r1.json) [2](d2/developer-m5-q4-2048-full-128-p2-w2-r2.json) [3](d2/developer-m5-q4-2048-full-128-p2-w2-r3.json) | 未测 |
+| Q8 / 2048 | full-544 | 1 / 1 | 1 / 1 | 31,464.788 / 31,464.788 | 2,403.77 | 1,692.23 | 1,030,889.699235 | [1](d2/developer-m5-q8-2048-full-544-p1-w1-r1.json) | 未测 |
+| Q8 / 2048 | full-544 | 2 / 1 | 1 / 1 | 34,562.374 / 34,562.374 | 2,413.30 | 1,682.70 | 1,030,889.699235 | [1](d2/developer-m5-q8-2048-full-544-p2-w1-r1.json) | 未测 |
+| Q8 / 2048 | full-544 | 2 / 2 | 1 / 1 | 21,858.335 / 21,858.335 | 3,043.69 | 1,052.31 | 1,030,889.699235 | [1](d2/developer-m5-q8-2048-full-544-p2-w2-r1.json) | 未测 |
 
 | 量化 / KV | 模式 | 单次 canary 最慢秒数 | 16 次顺序复算秒数 | 原始数据 |
 | --- | --- | --- | --- | --- |
@@ -140,6 +142,30 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 | Q8 / 512 | 2 / 1 | 1,781.255 | 28,500.077 | [1](d2/developer-m5-q8-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w1-r3.json) |
 | Q8 / 512 | 2 / 2 | 610.438 | 9,767.005 | [1](d2/developer-m5-q8-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w2-r3.json) |
 
+### 全卷耗时与逐文档计时
+
+按同一模式的 128 KiB 中位数和 544 KiB 单次读数计算斜率和截距。两点之间的背景负载差异会影响估计，不能据此外推参考机性能。
+
+| 量化 / KV | 模式 | 128 KiB 中位秒 | 544 KiB 秒 | 斜率 s/KiB | 截距 s | 原始数据 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Q8 / 2048 | 1 / 1 | 14,153.768 | 31,464.788 | 41.613028 | 8,827.301 | [1](d2/developer-m5-q8-2048-full-128-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-full-128-p1-w1-r2.json) [3](d2/developer-m5-q8-2048-full-128-p1-w1-r3.json) [4](d2/developer-m5-q8-2048-full-544-p1-w1-r1.json) |
+| Q8 / 2048 | 2 / 1 | 10,732.699 | 34,562.374 | 57.282874 | 3,400.491 | [1](d2/developer-m5-q8-2048-full-128-p2-w1-r1.json) [2](d2/developer-m5-q8-2048-full-128-p2-w1-r2.json) [3](d2/developer-m5-q8-2048-full-128-p2-w1-r3.json) [4](d2/developer-m5-q8-2048-full-544-p2-w1-r1.json) |
+| Q8 / 2048 | 2 / 2 | 3,363.385 | 21,858.335 | 44.459014 | -2,327.369 | [1](d2/developer-m5-q8-2048-full-128-p2-w2-r1.json) [2](d2/developer-m5-q8-2048-full-128-p2-w2-r2.json) [3](d2/developer-m5-q8-2048-full-128-p2-w2-r3.json) [4](d2/developer-m5-q8-2048-full-544-p2-w2-r1.json) |
+
+Q8/KV-2048 的 544 KiB 全卷包含以下 9 份文档。每列为该模式下独立复算一份文档的秒数。
+
+| 文档 | 字节 | 模式 i 独立秒 | 模式 ii 独立秒 | 模式 iii 独立秒 |
+| --- | --- | --- | --- | --- |
+| 1 | 65,536 | 2,884.152 | 2,832.555 | 2,875.195 |
+| 2 | 65,536 | 6,468.879 | 2,662.123 | 2,668.165 |
+| 3 | 65,536 | 3,193.896 | 2,814.232 | 2,801.863 |
+| 4 | 65,536 | 2,732.102 | 2,893.459 | 2,715.802 |
+| 5 | 65,536 | 2,954.637 | 9,682.291 | 2,801.073 |
+| 6 | 65,536 | 3,343.327 | 9,853.419 | 3,070.581 |
+| 7 | 65,536 | 3,052.708 | 5,962.493 | 3,105.234 |
+| 8 | 65,536 | 2,929.960 | 6,885.523 | 2,985.050 |
+| 9 | 32,768 | 1,553.940 | 3,473.693 | 1,595.378 |
+
 ## M6 · 确定性
 
 `d2bench verify` 按测量项、量化、KV 与考卷分组对照。复算组核对总损失、每份文档和汇总 trace、语料与分词边界，比较排除逐文档独立计时。转换组核对整个张量表、大小和根。
@@ -150,6 +176,9 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 | Q4 / 2048 | canary | 985112 | `4a36db304a61af73e10ccc6f9fcf9508364c500e8ed530b8b6bcc4427604d6ae` | 逐位相同 | 未测 | [1](d2/developer-m5-q4-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p1-w1-r3.json) [1](d2/developer-m5-q4-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w1-r3.json) [1](d2/developer-m5-q4-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q4-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q4-2048-canary-p2-w2-r3.json) |
 | Q8 / 512 | canary | 1244332 | `f91aee2e5c839f896196bf2d53122677c59c15739bab033f7c9bbf90ee5a55c7` | 逐位相同 | 未测 | [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p1-w1-r3.json) [1](d2/developer-m5-q8-512-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w1-r3.json) [1](d2/developer-m5-q8-512-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-512-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-512-canary-p2-w2-r3.json) |
 | Q8 / 2048 | canary | 879754 | `8aa6cddc1c111e85e5cca74270c08ec638cdea27fbb3026f862af53cac93c756` | 逐位相同 | 未测 | [1](d2/developer-m5-q8-2048-canary-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p1-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p1-w1-r3.json) [1](d2/developer-m5-q8-2048-canary-p2-w1-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w1-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w1-r3.json) [1](d2/developer-m5-q8-2048-canary-p2-w2-r1.json) [2](d2/developer-m5-q8-2048-canary-p2-w2-r2.json) [3](d2/developer-m5-q8-2048-canary-p2-w2-r3.json) |
+| Q8 / 2048 | full-128 | 1023032 | `60c45d075a5fe4c2b152addac508708f6b443736a5dd066f1222cf7532acf504` | 逐位相同 | 未测 | [1](d2/developer-m5-q8-2048-full-128-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-full-128-p1-w1-r2.json) [3](d2/developer-m5-q8-2048-full-128-p1-w1-r3.json) [4](d2/developer-m5-q8-2048-full-128-p2-w1-r1.json) [5](d2/developer-m5-q8-2048-full-128-p2-w1-r2.json) [6](d2/developer-m5-q8-2048-full-128-p2-w1-r3.json) [7](d2/developer-m5-q8-2048-full-128-p2-w2-r1.json) [8](d2/developer-m5-q8-2048-full-128-p2-w2-r2.json) [9](d2/developer-m5-q8-2048-full-128-p2-w2-r3.json) |
+| Q4 / 2048 | full-128 | 1182226 | `7795a649e8f22db35ed1dc9cfee3a8938f40c57dfec6c14ed573f8266de20ba7` | 逐位相同 | 未测 | [1](d2/developer-m5-q4-2048-full-128-p1-w1-r1.json) [2](d2/developer-m5-q4-2048-full-128-p1-w1-r2.json) [3](d2/developer-m5-q4-2048-full-128-p1-w1-r3.json) [4](d2/developer-m5-q4-2048-full-128-p2-w1-r1.json) [5](d2/developer-m5-q4-2048-full-128-p2-w1-r2.json) [6](d2/developer-m5-q4-2048-full-128-p2-w1-r3.json) [7](d2/developer-m5-q4-2048-full-128-p2-w2-r1.json) [8](d2/developer-m5-q4-2048-full-128-p2-w2-r2.json) [9](d2/developer-m5-q4-2048-full-128-p2-w2-r3.json) |
+| Q8 / 2048 | full-544 | 1030889 | `6f280583eb7afd8fb5bcf2b6d78a179df781389806d85d5a10b6ae6d406cb6b8` | 逐位相同 | 未测 | [1](d2/developer-m5-q8-2048-full-544-p1-w1-r1.json) [2](d2/developer-m5-q8-2048-full-544-p2-w1-r1.json) [3](d2/developer-m5-q8-2048-full-544-p2-w2-r1.json) |
 
 开发机的 M1 与 M2 根逐组校验，两台机器之间的模型组成、损失与 trace 尚待实机对照。
 
@@ -164,6 +193,8 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 | F3 | `T_full(ref) ≤ 43,200 / 2 = 21,600 s`，余量 `43,200 − 2 × T_full(ref)` | 未测 |
 | F4 | `2 × [(2 + 2) × 8 GiB + 2 GiB] = 68 GiB`，余量为参考机可用容量减 68 GiB | 未测 |
 
+开发机上 Q8/KV-2048 的三次全卷分组复算均超过 21,600 s，最快一次超出 258.335 s。三种模式的 canary 最慢读数也都超过 675 s。参考机的 F2、F3 仍需独立测量。
+
 ## 与规范不符之处
 
 1. **估算对所有参数使用统一字节率。** `EMBED_LOOKUP` 读取稠密 Q16，每元素 4 B。151,936 × 896 的 embedding 本身占 544,538,624 B。源模型共享输出投影，导入器为 `QMATVEC` 再存量化输出头。K/V 投影将 2 个 KV 头扩为 14 个查询头，相关行数增至 7 倍。M1 的按用途汇总表可重建每组权重大小。
@@ -174,7 +205,7 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 
 ## 建议值与推导
 
-先用 128 KiB 同卷的 LossPerByte 比较 Q8 和 Q4，再固定全卷实测配置。以下为各组合的参数下界。
+同一份 128 KiB 考卷上，KV-2048 的 Q8 和 Q4 每字节损失分别为 1,023,032.736969 和 1,182,226.411636 µnat/B。Q8 低 13.47%，因此选 Q8/KV-2048 做 544 KiB 全卷复算。以下为各组合的参数下界。
 
 四项按对应使用量乘以 1.2 并向上取整。Gas 使用量按 SPEC-001 §4 从 M1 指令 Gas 加上 `2 × 151,936 + (register_bytes − 668,160) / 4` 推导。既有导入器只把 K/V 环标成 `StateRegs`，两组 KV 的每步补计分别为 22,323,968 和 88,384,256。寄存器要求超过当前设计上限，以下数字供架构师权衡。
 
@@ -184,6 +215,8 @@ Qwen2.5-0.5B，Apache-2.0，上游提交 `060db6499f32faf8b98477b0a26969ef7d8b99
 | Q8 / 2048 | 1,374,213,120 | 423,587,636 | 309,178,496 | 371,014,196 | 609 |
 | Q4 / 512 | 1,051,412,276 | 106,498,253 | 133,141,885 | 159,770,262 | 609 |
 | Q4 / 2048 | 1,058,018,304 | 423,587,636 | 265,262,461 | 318,314,954 | 609 |
+
+所选配置的建议上限为 1,374,213,120 B 权重、423,587,636 B 寄存器、371,014,196 Gas/token 和 609 条指令。按 8 GiB 预算与每份实测权重 1,145,177,600 B 计算，每纪元最多容纳 7 份同样大小的模型。
 
 建议在取得参考机结果前，继续以 16 个候选、8 GiB/纪元、保留 2 纪元、21,600/21,600/43,200 s 和 68 GiB 最低可用盘作测量基准。
 
@@ -203,14 +236,14 @@ D2_PART=canary scripts/d2/run.sh /path/to/pinned-model /tmp/d2-dev
 D2_PART=full128 scripts/d2/run.sh /path/to/pinned-model /tmp/d2-dev
 D2_PART=full544 D2_FULL544_QUANT=q8 D2_FULL544_KV=2048 scripts/d2/run.sh /path/to/pinned-model /tmp/d2-dev
 
-# 项目方提供的参考机。以下量化与 KV 参数为示例
+# 项目方提供的参考机。以下参数与开发机全卷配置相同
 D2_ROLE=reference D2_PROVIDER='<提供商>' D2_INSTANCE='<实例型号>' \
   D2_FULL544_QUANT=q8 D2_FULL544_KV=2048 \
   scripts/d2/run.sh /path/to/pinned-model /tmp/d2-ref
 ```
 
-从 `2026-12-21T13:32:34Z` 到 `2026-12-21T23:23:17Z` 经过 35,443 s，已归档 74 个开发机样本（其中 36 个复算），采样进程累计 34,091.29 s。开发机 1 分钟背景负载最小、中位与最大分别为 5.28、100.70 和 222.23。
+从 `2026-12-21T13:32:34Z` 到 `2026-12-26T01:03:36Z` 经过 387,062 s，已归档 95 个开发机样本（其中 57 个复算），采样进程累计 385,698.24 s。开发机 1 分钟背景负载最小、中位与最大分别为 3.09、28.08 和 222.23。
 
-完整复算计划执行 1,893,324 个计分步（含 full-544 逐文档独立计时）。按首个 Q8/KV-512 canary 的 2.72 token/s 作量级估算，约 193.1 小时。长文、量化、并行模式和背景负载会改变时长。样本 [1](d2/developer-m5-q8-512-canary-p1-w1-r1.json)。
+完整复算累计执行 1,893,324 个计分步（含 full-544 逐文档独立计时），M4–M5 采样进程累计 106.95 小时。参考机需用自身读数估计全矩阵时长。
 
 本地 `bash -n scripts/d2/run.sh`、`go vet ./...` 与 `go test -race ./tools/d2bench/...` 通过。
