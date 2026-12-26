@@ -350,3 +350,46 @@ func TestV11_20_ImmediateAndPeriodicSelection(t *testing.T) {
 		t.Fatalf("majority announcements = %d", claims)
 	}
 }
+
+func TestV11_20_OutgoingRepairPacing(t *testing.T) {
+	w := newAsyncPeerWriter(nil, 0, 0, 18, 1024, 0, 0)
+	defer w.closeSend()
+	now := time.Unix(123, 0)
+	for i := range 17 {
+		typ := MsgVoteSetMaj23
+		if i%2 != 0 {
+			typ = MsgVoteSetBits
+		}
+		if err := w.enqueue(byte(typ), []byte{byte(i)}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.enqueue(MsgPrecommit, []byte{99}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.enqueue(MsgVoteSetBits, []byte{0}, nil); err != ErrSendQueueFull {
+		t.Fatalf("repair bypassed the shared count cap: %v", err)
+	}
+	if w.queuedBytes() != 18 {
+		t.Fatal("repairs missing from queue accounting")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if vote, ok := w.highQ.pop(); !ok || vote.raw[0] != 99 {
+		t.Fatal("repair traffic delayed the precommit")
+	}
+	for i := range 16 {
+		if frame, ok := w.popRepairLocked(now); !ok || frame.raw[0] != byte(i) {
+			t.Fatalf("outbound repair burst stopped at %d", i)
+		}
+	}
+	if _, ok := w.popRepairLocked(now); ok || w.repairQ.len() != 1 || w.repairWake == nil {
+		t.Fatal("excess repair must wait for a token without being lost")
+	}
+	// Simulate the wakeup under the writer lock, without sleeping.
+	w.repairWake.Stop()
+	w.repairWake = nil
+	if frame, ok := w.popRepairLocked(now.Add(repairInterval)); !ok || frame.raw[0] != 16 {
+		t.Fatal("deferred repair did not resume at the next token")
+	}
+}

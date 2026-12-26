@@ -305,10 +305,15 @@ type asyncPeerWriter struct {
 	lowMaxBytes  int
 	pull         peerPullSources
 
-	mu              sync.Mutex
-	cond            *sync.Cond
-	closed          bool
-	highQ           sendQueue
+	mu     sync.Mutex
+	cond   *sync.Cond
+	closed bool
+	highQ  sendQueue
+	// Pacing repair traffic must never block votes or bulk sync. Its queue
+	// shares the high-priority byte and count limits.
+	repairQ         sendQueue
+	repairOut       repairBucket
+	repairWake      *time.Timer
 	lowQ            sendQueue
 	blockRanges     []heightRange
 	broadcastRanges []heightRange
@@ -453,12 +458,17 @@ func (w *asyncPeerWriter) enqueue(msgType byte, raw []byte, onDrop func()) error
 		return net.ErrClosed
 	}
 	if high {
-		canFit := w.highQ.len() < w.highMaxCount && (w.highQ.bytes+len(raw) <= w.highMaxBytes || w.highQ.len() == 0)
+		count := w.highQ.len() + w.repairQ.len()
+		canFit := count < w.highMaxCount && (w.highQ.bytes+w.repairQ.bytes+len(raw) <= w.highMaxBytes || count == 0)
 		if !canFit {
 			w.mu.Unlock()
 			return ErrSendQueueFull
 		}
-		w.highQ.push(queuedFrame{raw: raw, onDrop: onDrop})
+		queue := &w.highQ
+		if msgType == MsgVoteSetMaj23 || msgType == MsgVoteSetBits {
+			queue = &w.repairQ
+		}
+		queue.push(queuedFrame{raw: raw, onDrop: onDrop})
 		w.cond.Signal()
 		w.mu.Unlock()
 		return nil
@@ -555,7 +565,7 @@ func (w *asyncPeerWriter) enqueueChunkHashes(hashes []ncrypto.Hash) error {
 func (w *asyncPeerWriter) queuedBytes() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	total := w.highQ.bytes + w.lowQ.bytes
+	total := w.highQ.bytes + w.repairQ.bytes + w.lowQ.bytes
 	total += len(w.blockRanges) * 16
 	total += len(w.broadcastRanges) * 16
 	total += len(w.examPullQ) * 16
@@ -635,6 +645,11 @@ func (w *asyncPeerWriter) closeSend() {
 		conn = w.conn
 	}
 	callbacks = w.highQ.drainCallbacks(callbacks)
+	callbacks = w.repairQ.drainCallbacks(callbacks)
+	if w.repairWake != nil {
+		w.repairWake.Stop()
+		w.repairWake = nil
+	}
 	callbacks = w.lowQ.drainCallbacks(callbacks)
 	w.blockRanges = nil
 	w.broadcastRanges = nil
@@ -651,11 +666,30 @@ func (w *asyncPeerWriter) closeSend() {
 	}
 }
 
+// Admit repairs at transmission time, since queued frames can accumulate
+// during a slow write. At most one timer wakes the writer for the next token.
+func (w *asyncPeerWriter) popRepairLocked(now time.Time) (queuedFrame, bool) {
+	if w.repairQ.len() == 0 || w.repairWake != nil {
+		return queuedFrame{}, false
+	}
+	if w.repairOut.allow(now) {
+		return w.repairQ.pop()
+	}
+	delay := w.repairOut.lastRefill.Add(repairInterval).Sub(now)
+	w.repairWake = time.AfterFunc(delay, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.repairWake = nil
+		w.cond.Signal()
+	})
+	return queuedFrame{}, false
+}
+
 func (w *asyncPeerWriter) runWriteLoop() {
 	defer w.markHelloDone()
 	for {
 		w.mu.Lock()
-		for !w.closed && w.highQ.len() == 0 && w.lowQ.len() == 0 && !w.hasPendingPullLocked() {
+		for !w.closed && w.highQ.len() == 0 && w.lowQ.len() == 0 && (w.repairQ.len() == 0 || w.repairWake != nil) && !w.hasPendingPullLocked() {
 			w.cond.Wait()
 		}
 		if w.closed {
@@ -668,6 +702,8 @@ func (w *asyncPeerWriter) runWriteLoop() {
 		var pullExam examPullItem
 		var pullChunks []ncrypto.Hash
 		if f, ok := w.highQ.pop(); ok {
+			frame = f
+		} else if f, ok := w.popRepairLocked(time.Now()); ok {
 			frame = f
 		} else if it, ok := w.popExamPullLocked(); ok {
 			pullKind = 1

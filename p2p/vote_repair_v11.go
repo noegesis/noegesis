@@ -40,14 +40,21 @@ type roundStepV11 struct {
 	LastCommitRound int64
 }
 
-// The read loop owns the token bucket. The reply and announcement sets are
-// shared with the gossip loop and protected by peerConn.voteMu.
-type voteRepairState struct {
+// Each direction has one bucket shared by both repair message types.
+const repairInterval = 250 * time.Millisecond
+
+type repairBucket struct {
 	lastRefill time.Time
 	tokens     int64
-	height     uint64
-	entries    map[VoteSetMaj23Msg]uint8
-	announced  map[VoteSetMaj23Msg]struct{}
+}
+
+// The read loop owns the inbound bucket. The reply and announcement sets are
+// shared with the gossip loop and protected by peerConn.voteMu.
+type voteRepairState struct {
+	repairBucket
+	height    uint64
+	entries   map[VoteSetMaj23Msg]uint8
+	announced map[VoteSetMaj23Msg]struct{}
 }
 
 const (
@@ -56,9 +63,9 @@ const (
 	announcedMaj23
 )
 
-func (r *voteRepairState) allow(now time.Time) bool {
+func (r *repairBucket) allow(now time.Time) bool {
 	const burst = 16
-	const interval = 250 * time.Millisecond
+	const interval = repairInterval
 	if r.lastRefill.IsZero() {
 		r.lastRefill = now
 		r.tokens = burst
