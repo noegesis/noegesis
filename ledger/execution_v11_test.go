@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -42,6 +43,63 @@ func TestV11_22_ExecuteMixedBlockAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pool := NewMempoolV11(state)
+	if len(pool.Candidates()) != 0 || pool.PendingCount() != 0 || pool.pool.mp != nil {
+		t.Fatal("reading an empty pool must not initialize the index under a shared lock")
+	}
+	badWitness := commit.Clone()
+	badWitness.Signature[0] ^= 1
+	if _, _, err := pool.Submit(badWitness); !errors.Is(err, ncrypto.ErrInvalidSignature) {
+		t.Fatalf("forged commitment: %v", err)
+	}
+	if _, added, err := pool.Submit(transfer); err != nil || !added || pool.PendingCount() != 0 {
+		t.Fatalf("future nonce: %v", err)
+	}
+	if len(pool.PendingForRelay(1)) != 0 {
+		t.Fatal("relay included a transaction behind a nonce gap")
+	}
+	replacement, err := NewTransferTx(miner, recipient.Address, protocol.NoetsPerNOE, 2000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, added, err := pool.Submit(replacement); err != nil || !added {
+		t.Fatalf("replacement: %v", err)
+	}
+	if _, _, err := pool.Submit(transfer); !errors.Is(err, ErrReplacementUnderpriced) {
+		t.Fatalf("underpriced replacement: %v", err)
+	}
+	for _, tx := range []*Tx{stake, commit} {
+		if _, added, err := pool.Submit(tx); err != nil || !added {
+			t.Fatalf("admission at nonce %d: %v", tx.Nonce, err)
+		}
+	}
+	relay := pool.PendingForRelay(1)
+	if len(relay) != 1 || relay[0].Nonce != 0 || len(pool.PendingForRelay(0)) != 0 {
+		t.Fatal("relay ignored the count limit or sender nonce order")
+	}
+	relay[0].Signature[0] ^= 1
+	if !bytes.Equal(pool.PendingForRelay(1)[0].Signature, commit.Signature) {
+		t.Fatal("relay snapshot aliased the pending witness")
+	}
+	candidates := pool.Candidates()
+	if len(candidates) != 3 || candidates[0].Nonce != 0 || candidates[1].Fee != replacement.Fee || candidates[2].Nonce != 2 {
+		t.Fatal("queued transactions were not promoted in nonce order")
+	}
+	candidates[0].Signature[0] ^= 1
+	if !bytes.Equal(pool.Candidates()[0].Signature, commit.Signature) {
+		t.Fatal("candidate snapshot aliased the pending witness")
+	}
+	var size uint64
+	for _, tx := range pool.Candidates() {
+		n, err := EstimateTxBytesV11(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size += n
+	}
+	if pool.pool.mp.totalBytes != size || pool.pool.mp.clone().totalBytes != size {
+		t.Fatal("incorrect byte accounting after replacement or promotion")
+	}
 	header := BlockHeaderV11{Height: 1, Epoch: 1, PrevHash: state.genesis, Proposer: proposer.Address,
 		EvidenceHash: ComputeEvidenceRootV11(nil), LastCommitHash: EmptyLastCommitHashV11()}
 	execute := func(txs ...*Tx) (*ExecutionStateV11, error) {
@@ -57,6 +115,10 @@ func TestV11_22_ExecuteMixedBlockAtomically(t *testing.T) {
 	next, err := execute(commit, transfer, stake)
 	if err != nil {
 		t.Fatal(err)
+	}
+	pool.Advance(next)
+	if pool.PendingCount() != 0 || pool.pool.mp.totalBytes != 0 || pool.pool.mp.byID.Len() != 0 {
+		t.Fatal("certified nonces did not evict all pending witnesses")
 	}
 	nonce, _ := next.State.Nonces.Get(miner.Address)
 	if nonce != 3 || next.State.Bonding.Ledger.BalanceOf(recipient.Address) != protocol.NoetsPerNOE ||

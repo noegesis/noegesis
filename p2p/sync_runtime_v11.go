@@ -25,11 +25,13 @@ type syncRuntimeV11 struct {
 	state    *ledger.ExecutionStateV11
 	history  CertifiedHistoryV11
 	evidence EvidenceStoreV11
+	mempool  *ledger.MempoolV11
+	index    *CertifiedIndexV11
 }
 
 // NewSyncPeerV11 constructs a non-voting peer around a verified and replayed
 // v11 chain. It has no legacy chain, validator key or fallback wire version.
-func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.ExecutionStateV11, history CertifiedHistoryV11, evidence EvidenceStoreV11) (*PeerNode, error) {
+func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.ExecutionStateV11, history CertifiedHistoryV11, evidence EvidenceStoreV11, index *CertifiedIndexV11) (*PeerNode, error) {
 	if cfg.Identity == nil || state == nil || state.State.Bonding == nil || state.State.Committee == nil || state.State.Committee.Validators == nil ||
 		history == nil || evidence == nil {
 		return nil, errors.New("p2p: incomplete v11 sync state")
@@ -52,7 +54,11 @@ func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.Execution
 	if err := p.EnableWireV11(cfg); err != nil {
 		return nil, err
 	}
-	rt := &syncRuntimeV11{state: state, history: history, evidence: evidence}
+	rt := &syncRuntimeV11{state: state, history: history, evidence: evidence, mempool: ledger.NewMempoolV11(state)}
+	if index != nil && (uint64(len(index.blocks)) != state.Height()+1 || index.blocks[state.Height()].Hash != state.TipHeader().Hash()) {
+		return nil, errors.New("p2p: v11 index does not match the certified tip")
+	}
+	rt.index = index
 	p.transport.blocks = &blockReceiverV11{
 		node: p, runtime: rt,
 		applied: func(b *wireBlockV11) {
@@ -124,7 +130,13 @@ func (rt *syncRuntimeV11) prepare(h ledger.BlockHeaderV11, body ledger.BlockBody
 	if err != nil {
 		return nil, err
 	}
-	return func() { rt.state = next }, nil
+	return func() {
+		rt.state = next
+		rt.mempool.Advance(next)
+		if rt.index != nil {
+			rt.index.Append(h, b.QC)
+		}
+	}, nil
 }
 
 // EncodeCertifiedV11 uses the same record for durable storage and catch-up.
@@ -222,4 +234,140 @@ func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {
 		// Each v11 block carries the exam payload at its committed slot.
 		fetchExamBundle: func(uint64, bool) ([]byte, bool) { return nil, false },
 	}
+}
+
+// CertifiedIndexV11 is an observation cache, built from verified replay
+// and handed to the peer before starting workers. It never feeds consensus.
+type CertifiedIndexV11 struct {
+	blocks     []BlockCommitmentV11
+	lastSigned map[ncrypto.Address]uint64
+}
+
+type BlockCommitmentV11 struct {
+	Hash, StateRoot ncrypto.Hash
+}
+
+func NewCertifiedIndexV11(genesis ledger.BlockHeaderV11) *CertifiedIndexV11 {
+	index := &CertifiedIndexV11{lastSigned: make(map[ncrypto.Address]uint64)}
+	index.Append(genesis, nil)
+	return index
+}
+
+// Append records an already verified, consecutive block and its QC.
+func (index *CertifiedIndexV11) Append(h ledger.BlockHeaderV11, qc *ledger.QuorumCertificate) {
+	index.blocks = append(index.blocks, BlockCommitmentV11{Hash: h.Hash(), StateRoot: h.StateRoot})
+	if qc != nil {
+		for _, vote := range qc.Votes {
+			index.lastSigned[vote.ValidatorAddr] = h.Height
+		}
+	}
+}
+
+func (p *PeerNode) BlockCommitmentV11(height uint64) (BlockCommitmentV11, bool) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil || rt.index == nil || height >= uint64(len(rt.index.blocks)) {
+		return BlockCommitmentV11{}, false
+	}
+	return rt.index.blocks[height], true
+}
+
+// CertifiedStatusV11 captures the tip, active committee and verified QC
+// heights under one read lock. Only the addresses in V_{tip+1} are exposed.
+type CertifiedStatusV11 struct {
+	Tip        ledger.BlockHeaderV11
+	Validators []ncrypto.Address
+	LastSigned map[ncrypto.Address]uint64
+	Pending    int
+}
+
+func (p *PeerNode) CertifiedStatusV11() (CertifiedStatusV11, error) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return CertifiedStatusV11{}, ledger.ErrInvalidBlock
+	}
+	active := rt.state.State.Committee.Validators.Validators
+	status := CertifiedStatusV11{
+		Tip: rt.state.TipHeader(), Pending: rt.mempool.PendingCount(),
+		Validators: make([]ncrypto.Address, len(active)),
+		LastSigned: make(map[ncrypto.Address]uint64, len(active)),
+	}
+	for i, v := range active {
+		status.Validators[i] = v.Address
+		if rt.index != nil {
+			status.LastSigned[v.Address] = rt.index.lastSigned[v.Address]
+		}
+	}
+	return status, nil
+}
+
+// CertifiedTipV11 captures a single verified tip for read-only exports.
+func (p *PeerNode) CertifiedTipV11() (ledger.BlockHeaderV11, error) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return ledger.BlockHeaderV11{}, ledger.ErrInvalidBlock
+	}
+	return rt.state.TipHeader(), nil
+}
+
+// PendingTxCountV11 reports executable transactions, excluding nonce gaps.
+func (p *PeerNode) PendingTxCountV11() int {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	if rt := p.syncRuntimeV11(); rt != nil {
+		return rt.mempool.PendingCount()
+	}
+	return 0
+}
+
+// A submission made in isolation has no gossip target. On the first
+// authenticated connection, offer at most one default burst to that peer.
+// Do not hold the chain lock during encoding or network queue operations.
+func (p *PeerNode) relayPendingV11(pc *peerConn) {
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return
+	}
+	p.chainMu.RLock()
+	pending := rt.mempool.PendingForRelay(DefaultTxBurst)
+	p.chainMu.RUnlock()
+	for _, tx := range pending {
+		wt, err := toWireTx(tx)
+		if err != nil || pc.send(MsgTx, TxMsg{Tx: wt}) != nil {
+			return
+		}
+	}
+}
+
+// SubmitTxV11 admits only a fully verified witness. A peer never suppresses
+// another witness based on the legacy transaction ID or a failed admission.
+func (p *PeerNode) SubmitTxV11(tx *ledger.Tx) (ncrypto.Hash, error) {
+	return p.submitTxV11(tx, nil)
+}
+
+func (p *PeerNode) submitTxV11(tx *ledger.Tx, source *peerConn) (ncrypto.Hash, error) {
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return ncrypto.Hash{}, ledger.ErrInvalidBlock
+	}
+	if err := p.FatalError(); err != nil {
+		return ncrypto.Hash{}, err
+	}
+	select {
+	case <-p.closed:
+		return ncrypto.Hash{}, errors.New("p2p: node closed")
+	default:
+	}
+	p.chainMu.Lock()
+	id, added, err := rt.mempool.Submit(tx)
+	p.chainMu.Unlock()
+	if added {
+		p.BroadcastTx(tx, source)
+	}
+	return id, err
 }

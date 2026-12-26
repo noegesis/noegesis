@@ -358,6 +358,38 @@ func TestV11_21_Freshness(t *testing.T) {
 	}
 }
 
+func TestV11_22_ExplicitVerifierSelection(t *testing.T) {
+	f := newFixture21(t)
+	proof := f.export(t, "", http.StatusOK)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "noegesis_proof.json")
+	raw, err := json.Marshal(proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model.noe"), f.model, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{path, "-genesis-file", f.genesisPath}
+	var out, stderr bytes.Buffer
+	if code := run(append([]string{"--wire-v11"}, args...), &out, &stderr); code != 0 || out.String() != "unverified_long_range\n" {
+		t.Fatalf("explicit v11 verification: exit %d, stdout %q, stderr %q", code, out.String(), stderr.String())
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := run(args, &out, &stderr); code == 0 {
+		t.Fatal("legacy verifier accepted a v11 proof")
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := run([]string{"--wire-v11", path, "-allow-no-qc"}, &out, &stderr); code != 2 || out.Len() != 0 {
+		t.Fatalf("v11 accepted a legacy trust override: exit %d, stdout %q", code, out.String())
+	}
+}
+
 func TestV11_21_OfflineFiles(t *testing.T) {
 	f := newFixture21(t)
 	p := f.export(t, "", http.StatusOK)
@@ -535,7 +567,7 @@ func TestV11_22_OfflineProofFromCertifiedHistory(t *testing.T) {
 		len(snapshot.Blocks[final].Committee.Validators) != 4 || len(snapshot.Blocks[final+3].Committee.Validators) != 5 {
 		t.Fatal("replay did not recover the winner and subsequent committee change")
 	}
-	model, err := snapshot.EncodeGenerationV11(1)
+	model, exported, err := snapshot.ExportWinnerV11(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +589,11 @@ func TestV11_22_OfflineProofFromCertifiedHistory(t *testing.T) {
 		return path
 	}
 	write("model.noe", model)
-	args := []string{"-proof", write("proof.json", proof.Body.Bytes()), "-genesis-file", write("genesis.json", raw)}
+	encoded, err := json.Marshal(exported)
+	if err != nil || !bytes.Equal(encoded, bytes.TrimSpace(proof.Body.Bytes())) {
+		t.Fatalf("offline export and provenance response differ: %v", err)
+	}
+	args := []string{"-proof", write("noegesis_proof.json", encoded), "-genesis-file", write("genesis.json", raw)}
 	tip := state.TipHeader()
 	check := func(args []string, want int, status string) {
 		t.Helper()

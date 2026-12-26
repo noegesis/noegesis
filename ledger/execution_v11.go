@@ -11,13 +11,14 @@ import (
 // replay. The epoch and bonding state share a ledger. A successor owns its
 // own copy, so an invalid block cannot partially advance either subsystem.
 type ExecutionStateV11 struct {
-	State        StateRootInputV11
-	Epoch        *protocol.EpochEngine
-	tip          BlockHeaderV11
-	genesis      ncrypto.Hash
-	history      *ncrypto.HistoryMMR
-	phaseStarted int64
-	winner       *protocol.EpochSummary
+	State           StateRootInputV11
+	Epoch           *protocol.EpochEngine
+	tip             BlockHeaderV11
+	genesis         ncrypto.Hash
+	history         *ncrypto.HistoryMMR
+	phaseStarted    int64
+	commitTimestamp int64
+	winner          *protocol.EpochSummary
 }
 
 // NewExecutionStateV11 anchors replay in the verified genesis header.
@@ -44,6 +45,10 @@ func (s *ExecutionStateV11) History() *ncrypto.HistoryMMR { return s.history.Clo
 func (s *ExecutionStateV11) FinalizedWinner() *protocol.EpochSummary {
 	return s.winner.Clone()
 }
+
+// CommitTimestamp returns the replay-derived cutoff for the current epoch.
+// It is used only by the off-consensus reality feed collector.
+func (s *ExecutionStateV11) CommitTimestamp() int64 { return s.commitTimestamp }
 
 // NextExamSlot derives the only admissible slot from the verified predecessor.
 func (s *ExecutionStateV11) NextExamSlot() *ExamSlotV11 {
@@ -216,8 +221,10 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 	var minimum int64
 	switch h.Height {
 	case start:
+		dry.commitTimestamp = 0
 		dry.phaseStarted = h.TimestampUnix
 	case commit:
+		dry.commitTimestamp = h.TimestampUnix
 		minimum = schedule.MinCommitDurationSec
 	case exam:
 		minimum = schedule.MinExamDurationSec
