@@ -224,6 +224,11 @@ func TestV11_22_ValidatorProductionAndRestart(t *testing.T) {
 	if err := n.EnableValidator(key); err != nil {
 		t.Fatal(err)
 	}
+	n.peer.EnsureBFTHeight(1)
+	status := checkStatusV11(t, n, state)
+	if status.CurrentRound == nil || *status.CurrentRound != 0 || status.CurrentStep == nil {
+		t.Fatal("missing active first round")
+	}
 	exam := &ledger.BlockExamPayload{Name: "sync", CanaryTokens: make([]uint32, 32), FullTokens: make([]uint32, 1536)}
 	genesisTime := state.TipHeader().TimestampUnix
 	commit, revealTx, brain := liveTransactionsV11(t, state, exam)

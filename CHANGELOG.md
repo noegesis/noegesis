@@ -98,6 +98,9 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- The Wire v11 rehearsal node reports the certified state root, active round
+  and observed validator signing heights. Missing observations stay null.
+  The existing compare-nodes tool can query verified block commitments.
 - Wire v11 rehearsal exports can be checked offline with
   `noegesis-verify-proof --wire-v11`. The verifier requires a local genesis
   anchor and reports `verified` only with a fresh trusted checkpoint.

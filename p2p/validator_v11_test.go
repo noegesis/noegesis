@@ -37,7 +37,7 @@ func (s *validatorStoreV11) PruneAfterBlock(c ledger.EvidenceChainV11) (ledger.E
 func validatorPeerV11(t *testing.T, state *ledger.ExecutionStateV11, key *ncrypto.KeyPair, dir string) *PeerNode {
 	t.Helper()
 	store := &validatorStoreV11{dir: dir, pool: ledger.NewEvidencePoolV11()}
-	p, err := NewSyncPeerV11("noegesis-testnet-1", PeerConfigV11{Identity: p2pSecKey(t, "identity-"+key.Address.String())}, state, store, store)
+	p, err := NewSyncPeerV11("noegesis-testnet-1", PeerConfigV11{Identity: p2pSecKey(t, "identity-"+key.Address.String())}, state, store, store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
