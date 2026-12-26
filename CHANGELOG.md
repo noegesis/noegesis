@@ -99,6 +99,7 @@ All compatibility statements below were **empirically tested** between tag
 ### Added
 - Create v10 `node-identity.json` and test-only v11 `node_key.json` via synced, unique temporary files and a no-replace hard link. Test-only Wire v11 now distinguishes typed Hello rejections from unpenalized peer disconnects during the handshake.
 - **Wire v11 authenticated connections (item 19, tests only)**: Only tests enable persistent node identity, authenticated peer registration and encrypted transport. Production remains on Wire v10.
+- Wire v11 item 13 evaluates gradual bootstrap decay at epoch finalization against the projected committee and its signing windows. This runs only in v11 tests until item 22.
 - **Wire v11 block header (item 15a, test-only until item 22)**: Added the 380-byte header codec, ordered WTxID root, separate body and chain commitment checks, and a previous-header entry point for LastCommit validation. Wire v10 is unchanged.
 - **Wire v11 stateless unused-field rejection and `VerifyTxV11` (Plan item 04, test-only until item 22 cutover)**:
   - Added `VerifyTxV11(tx *Tx) error` and internal `checkUnusedTxFieldsV11(tx *Tx) error` in `ledger/verify_tx_v11.go` per `SPEC-003 §4.1 #4` and `§4.5.8 #1` (R4), checking in strict order: nil check (`ErrNilTx`) -> unknown type / non-zero or non-nil unused fields across all 7 transaction types (`ErrInvalidTxPayload`) -> `CanonicalTxBytes(tx)` encode check (`ErrInvalidTxPayload`) -> v10 `VerifyTx(tx)`.
