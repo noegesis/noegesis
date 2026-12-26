@@ -98,6 +98,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- Empty proposal candidate selection no longer initializes the transaction index under a shared lock.
+
 - Wire v11 item 22 rehearsal includes a separately built operator command for signed genesis, fresh validator initialization, authenticated sync, production and offline winner export. The default binaries remain on v10.
 
 - The opt-in v11 node accepts signed transactions over encrypted peers, bounds both nonce queues by canonical bytes and can produce blocks automatically from certified state and configured exam feeds. The live node remains on v10.
