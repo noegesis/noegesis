@@ -137,7 +137,7 @@ AccountAddress = ComputeMerkleRoot([Leaf[index=0], Leaf[index=1], Leaf[index=2]]
    `1,536 B` and the canary `192 B` (Phase A2 block-embedded payload). Because the minimum Future Reality window
    is only `360 s`, operators SHOULD configure at least two high-frequency sources from
    `miner.DefaultAllowedSources()` (for example `wikipedia`, `github-commits`, `hackernews`). An epoch without
-   enough post-cutoff material is stagnant: `0 NOE` minted and bonds refunded.
+   enough post-cutoff material is stagnant: `0 NOE` minted and bonds refunded. A missing exam requires the certificate in §4.4.1.
 5. **Where NOE comes from.** With zero premine, NOE exists only after an epoch mints. A new validator therefore
    cannot stake `>= MinValidatorStakeNoets` before at least one epoch has minted; the bootstrap sunset needs
    `S_handover` of bonded NOE (`SPEC-005 §3`). Operators MAY move minted NOE between addresses; the `<= 1/3`
@@ -720,6 +720,7 @@ Frames with `payloadLen == 0` or `payloadLen > MaxFrameBytes` (`16 MiB = 16,777,
 | `0x14` | `MsgHelloAuth` | `HelloAuthMsg{KEMCiphertext []byte, Signature []byte}` (Step 2 STS exchange: Responder includes 1,088 B ML-KEM-768 `KEMCiphertext`, Initiator sends empty `KEMCiphertext`; ML-DSA-65 `Signature` signs the directional STS transcript digest binding ephemeral keys, nonces, `GenesisHash`, `PolicyHash`, and both identity pubkeys; §4.2) |
 | `0x15` | `MsgVoteSetMaj23` | `VoteSetMaj23Msg{Height uint64, Round uint32, VoteType uint8, BlockHash [32]byte}` (CometBFT `+2/3` vote-set majority claim for targeted vote repair; rate-limited and height-bounded to `curHeight ± 1`; §4.5.6) |
 | `0x16` | `MsgVoteSetBits` | `VoteSetBitsMsg{Height uint64, Round uint32, VoteType uint8, BlockHash [32]byte, BitArray []byte, BitCount uint32}` (CometBFT compact validator-index bit-vector reply requesting missing votes for `(Height, Round, VoteType, BlockHash)`; rate-limited, height-bounded to `curHeight ± 1`, replied at most once per peer per tuple; §4.5.6) |
+| `0x19` | `MsgNoExamReport` | Technical testnet only, fixed-length signed report (§4.4.1). |
 | `0x17` | `MsgBlocksEnd` | `BlocksEndMsg{FromHeight uint64, LastHeight uint64, TipHeight uint64}` (Wire `v11` only; closes one sync page answering `MsgGetBlocks`; §4.6 Sync Paging) |
 
 ### 4.2 Session-Bound Hybrid Post-Quantum STS Handshake & AEAD Transport (`p2p/peer.go`, Wire `v11`, S1)
@@ -828,9 +829,148 @@ To defeat both unauthenticated `PeerID` spoofing and active MitM relay / frame-i
 > **TRUST ASSUMPTION & SUPERSESSION WARNING**:
 > In Phase A2 (`v0.9.x`), external HTTP Atom/GitHub fetching is **strictly removed from consensus (`applyBlock`)**. Before proposing height `H_exam + 1`, the scheduled proposer assembles the exam off-consensus (filtered strictly by `PublishedUnix > Block[H_commit].Header.TimestampUnix` per §3.5) and embeds `Block.ExamPayload{Name, CanaryTokens, FullTokens}` directly in the `H_exam + 1` block body:
 > - **Hard Size Cap**: `4 * (len(CanaryTokens) + len(FullTokens)) <= MaxBlockExamBytes = 256 KiB` (`262,144` bytes, `ledger/block.go`), with `len(CanaryTokens) >= 2` and `len(FullTokens) >= 2`.
-> - **Zero-I/O Consensus Verification**: At `height <= H_exam`, `ExamPayload` MUST be `nil` and `Header.ExamRoot` MUST be zero. At `height == H_exam + 1`, `applyBlock` validates `ExamPayload`, checks `CanonicalExamRoot(epoch, PrevHash, CanaryHash, FullHash) == Header.ExamRoot` (rejecting mismatches with `ErrExamRootMismatch`), and calls `FinalizeFutureReality` strictly from the in-block bytes—enabling 100% offline replay from `blocks.log` alone. At `H_exam + 2 .. H_final`, `ExamPayload` MUST be `nil` and `Header.ExamRoot` MUST match the locked epoch root.
+> - **Zero-I/O Consensus Verification**: At `height <= H_exam`, `ExamPayload` MUST be `nil` and `Header.ExamRoot` MUST be zero. At `height == H_exam + 1`, except for the certified technical-testnet case in §4.4.1, `applyBlock` validates `ExamPayload`, checks `CanonicalExamRoot(epoch, PrevHash, CanaryHash, FullHash) == Header.ExamRoot` (rejecting mismatches with `ErrExamRootMismatch`), and calls `FinalizeFutureReality` strictly from the in-block bytes—enabling 100% offline replay from `blocks.log` alone. At `H_exam + 2 .. H_final`, `ExamPayload` MUST be `nil` and `Header.ExamRoot` MUST match the locked epoch root.
 > - **Remaining Trust Assumption**: The `H_exam + 1` proposer still selects which bytes enter `ExamPayload` (a malicious proposer who is also a miner can bias Layer 1, `docs/ARCHITECTURE-DIRECTION.md §1.4-A`).
 > - **Phase B Resolution**: `SPEC-004` deletes proposer-chosen `ExamPayload` and `MsgExamBundle`, replacing them with on-chain `TxExamData`, a slashed validator commit-reveal beacon, proposer-neutral weighted sampling, `10%` trimmed paired comparison, and `25%` Layer 2 formal verification weight.
+
+#### 4.4.1 Certified no-exam settlement (Wire `v11`, technical testnet only)
+
+This exception applies only to verified genesis with `network_id = "noegesis-techtest-1"`
+and the §3.1 technical-testnet policy. It overrides the mandatory payload at
+`H_exam + 1` in §§4.4 and 4.5.8 only as defined below. It does not apply to
+devnet, ordinary testnet, mainnet, v10 or the Phase B oracle. All operators
+MUST agree on the rules before creating a fresh technical-testnet genesis.
+Never enable this rule in place on a running chain.
+
+1. **What is attested.** The certificate proves that validators representing
+   strictly more than two thirds of the active voting power reported insufficient
+   usable material. It cannot prove global absence on the Internet. A proposer
+   alone cannot authorize this outcome. The live-feed requirement, cutoff,
+   source policy and 1,536-byte full / 192-byte canary targets still apply.
+   Static fallback, a shortened exam and an empty exam are forbidden.
+2. **Local reporting policy.** After committing `H_exam`, each participating
+   validator may independently attempt the same live collection and bundle
+   verification as a fresh proposer, off consensus. Use the certified
+   `H_commit` timestamp as the strict lower bound on publication time and the
+   certified `H_exam` hash for assembly. Require a valid nonempty configuration
+   of allowlisted feeds. Attempt all configured feeds within the existing
+   15-second collection budget. Unavailable or timed-out feeds contribute
+   no artifacts. Report only if the normal assembly of the usable artifacts
+   returns insufficient sources or insufficient bytes, and the validator
+   knows of no usable full bundle for that slot. Missing configuration,
+   invalid policy, internal errors and an unverified bundle are not grounds
+   to report. Recheck the slot before signing. A successful collection MUST
+   be used by a fresh proposer that holds it. No local HTTP result, timeout
+   or operator clock participates in block validity.
+3. **Signed statement.** Let `H = H_exam + 1`, `E` be its epoch, `G` the
+   genesis hash, `P` the hash of the committed block at `H_exam`, and `T`
+   the nonnegative Unix timestamp of the committed block at `H_commit`.
+   Derive every field from the verified chain and schedule, never from
+   an untrusted report. A validator at height `H` signs the following 88 bytes
+   using its registered ML-DSA-65 key and the distinct context
+   `noegesis/v1/sig/no-exam`:
+
+   ```text
+   Statement = G[32] || be64(E) || be64(H) || P[32] || be64(T)
+   Report    = Statement || ValidatorAddr[32] || Signature[3309]
+   ```
+
+   The statement is independent of round and proposer. A report is neither
+   a Tendermint vote nor a lock. It does not authorize a proposal by itself,
+   bar a later valid exam vote, or count toward a QC. Repeating the statement
+   is idempotent. Reporting alone does not trigger slashing or a reward.
+4. **Gossip.** Reserve `MsgNoExamReport = 0x19` for this network only.
+   Its authenticated v11 plaintext is the type byte followed by exactly
+   3,429 report bytes. Reject other lengths before signature work. Accept
+   reports only for the current slot, with the exact local statement and
+   an address in `V_H`. Verify the signature against that member's key
+   before admitting it. Ignore stale, future and duplicate reports without
+   retaining them. Invalid copies cannot suppress a later valid report.
+   Retain at most one verified report per member, at most 256 in total.
+   Relay newly admitted reports once. On authenticated reconnect or round
+   change, offer the current set to the peer in address order, coalescing
+   outstanding offers. Use an independent per-peer token bucket in each
+   direction (burst 16, refill 4 reports per second) and the existing
+   bounded send queue. Pace outgoing offers, drop excess incoming reports
+   before verification and never consume consensus vote tokens. Clear
+   pending offers and reports on height change. Reports are not part of
+   sync pages and are never needed to replay a committed block.
+5. **Certificate and commitment.** Add an optional byte string
+   `NoExamCertificate` to the technical-testnet block body, shared by
+   proposals, finalized blocks, persistence and replay. Zero length means
+   absent. A present value has exactly this canonical encoding, with no
+   trailing bytes or alternative representations:
+
+   ```text
+   Certificate = Statement || be32(n) ||
+                 concat_{i=0..n-1}(ValidatorAddr_i[32] || Signature_i[3309])
+   NoExamRoot  = DomainHash("noegesis/v1/no-exam-root", Certificate)
+   ```
+
+   Require `1 <= n <= len(V_H) <= 256` and exact length `92 + 3341*n`
+   (maximum 855,388 bytes). Check bounds before allocating or verifying.
+   Addresses MUST be strictly ascending by raw bytes. Reject duplicates,
+   unknown members, a wrong statement or any invalid signature, including
+   entries after quorum. Use the pre-execution `V_H` and checked integer
+   arithmetic. Require `3 * signedPower > 2 * totalPower`, with each member
+   counted once. The existing total-power cap bounds both products. Do not
+   infer a quorum from a count, a peer identity or the proposer signature.
+
+   Encoding vector only (the dummy signature MUST fail verification):
+   `G = 0x01*32`, `E = 1`, `H = 217`, `P = 0x02*32`, `T = 1700000000`,
+   `n = 1`, address `0x03*32`, signature `0x04*3309`. The certificate is
+   3,433 bytes and `NoExamRoot = 87084836c19912077ccf391442daf0715a80d971b8ed6673aa2f7c06fa3494bf`.
+6. **Block selection and validation.** At `H` exactly one of a valid
+   `ExamPayload` and a valid certificate MUST be present. Keep the normal
+   `CanonicalExamRootV1` for an exam. In the certificate case require a
+   nonzero `Header.ExamRoot = NoExamRoot`. Before `H` both fields are absent
+   and the root is zero. After `H` through `H_final` both fields are absent
+   and the chosen root stays locked. Reset it for the next epoch. A fresh
+   proposer with a usable full bundle MUST prefer the exam. Otherwise it
+   may propose a certificate only with quorum. Without either, follow the
+   ordinary round progression and keep trying collection. An existing POL
+   re-proposal preserves the exact locked block. A validator MUST validate
+   the proposed branch from chain data and block bytes alone, regardless of
+   its own feed results. Tendermint proposal, PBTS, lock, POL, prevote,
+   precommit and QC requirements are unchanged. A certificate never replaces
+   the QC for the block.
+7. **Resource and fault boundaries.** Count the complete certificate and
+   envelope in proposal and finalized-block size checks and the existing
+   page byte budget. Preserve the QC reservation and all transaction,
+   evidence and frame limits. Reserve the certificate before selecting
+   transactions. No sidecar or network lookup is required. For §4.5.8 the
+   body gate checks branch presence, bounded encoding and the exact root.
+   A missing, substituted, truncated or altered certificate that fails
+   this gate is Case A. Reject an invalid proposal before voting. Check
+   statement, membership, ordering, signatures and power before applying
+   any state change. A semantically invalid certificate committed by a
+   valid QC with matching body commitments is Case B. A relay cannot cause
+   a fatal halt by changing bytes outside the signed commitment.
+8. **Settlement.** On the certified branch, record `P` and `NoExamRoot`
+   in the epoch engine, set the no-exam flag, leave both exams absent and
+   enter the ordinary reveal phase. Do not call the legacy nil-payload
+   path that leaves the root zero. Reject reveal and challenge transactions
+   for this epoch, including in the decision block. Continue all phase
+   lengths and timestamp floors. Ordinary transfers, validator operations,
+   evidence and fees retain their normal rules. At `H_final`, return every
+   locked candidate bond exactly once, including for non-revealers. Zero
+   bonds need no transfer. Do not refund fees, mint, select a winner, change
+   the incumbent model, impose a non-reveal penalty or advance the ratchet.
+   Commit the normal post-state and start the next epoch on schedule.
+   Replay and restart MUST reproduce the disposition and balances without
+   querying feeds. Rejected blocks leave all state unchanged.
+9. **Acceptance.** Exercise equal-power four-validator and unequal-power
+   committees, exact two-thirds rejection, a three-of-four success, duplicate
+   and unknown members, wrong contexts, cross-genesis and stale-slot replay,
+   a forged trailing signature and both/neither payload cases. Test the
+   maximum certificate, frame and paging boundaries, interrupted gossip,
+   a delayed valid exam and a POL re-proposal. With unavailable feeds, run
+   through settlement, restart and late replay, then restore feeds and
+   complete a normal exam in the next epoch. Compare state roots, supply,
+   bonds, burned fees and baseline hashes. A single proposer with missing
+   feeds cannot force stagnation. Without a quorum of reports or a usable
+   exam, progress is not guaranteed. Preserve all existing nontechnical
+   network rules and goldens.
 
 ### 4.5 Tendermint Two-Phase BFT with Proof-of-Lock (`POL`) & PBTS (`Phase A5`, Wire `v8`)
 
@@ -924,6 +1064,7 @@ Persisting and strictly validating the serialized proposal block (matching Comet
 | `0x14` | `MsgHelloAuth` | `HelloAuthMsg{KEMCiphertext, Signature}` (Step 2 STS hybrid X25519 + ML-KEM-768 + ML-DSA-65 handshake authentication; §4.2). |
 | `0x15` | `MsgVoteSetMaj23` | `VoteSetMaj23Msg{Height, Round, VoteType, BlockHash}` (CometBFT `+2/3` vote-set majority claim for repair). |
 | `0x16` | `MsgVoteSetBits` | `VoteSetBitsMsg{Height, Round, VoteType, BlockHash, BitArray, BitCount}` (CometBFT compact validator-index bit-vector repair reply). |
+| `0x19` | `MsgNoExamReport` | Technical testnet only, fixed-length signed report (§4.4.1). |
 | `0x0D` / `0x0E` | *(removed)* | Legacy `v7` `MsgVote` / `MsgViewChange` removed in Wire `v8`. |
 
 `Block.QC` (`QuorumCertificate`) records `{Height, Round, BlockHash, Votes []CommitVote}` where `Votes` contains `>= QuorumPower` unique valid `MsgPrecommit` (`VoteType=0x02`) votes for `(GenesisHash, Height, Round, BlockHash)`.
@@ -1172,7 +1313,7 @@ To guarantee that no malicious relay can mutate any non-committed byte of a `+2/
        1. `BlockHeaderV11.Encode()` follows the §5.3 layout: 380 fixed bytes, then `ExamRoot` (32 bytes) only when non-zero, then `0xFF || be32(Round)` only when `Round > 0`. The valid lengths are exactly 380, 385, 412 and 417. `Hash()` keeps the existing domain `"noegesis/v0/block-header"`, because `genesis_hash` (§3.8 #2) and the genesis goldens were computed with it; no `v1` header domain is introduced.
        2. `DecodeBlockHeaderV11` rejects with `ErrInvalidBlock`: any other length (including the v10 lengths 316, 321, 348 and 353), an explicitly encoded all-zero `ExamRoot`, a round marker other than `0xFF`, an explicitly encoded `Round = 0`, and trailing bytes. No v10↔v11 conversion functions exist.
        3. `ComputeTxRootV11(txs)` is the Merkle root of the `WTxID`s. An empty list gives `ComputeMerkleRoot(nil)`; a `nil` element or a `WTxID` error returns an error and no root.
-       4. Gate step 3 is split by who can cause a failure. `VerifyBodyCommitmentsV11(header, body, examSlot)` checks only what a relay can alter, in this order: `TxCount`, `TxRoot`, `EvidenceHash`, `LastCommitHash` (hash comparison only; `ValidateLastCommitV11` checks signatures, height and quorum), then the exam payload. Every failure wraps both `ErrInvalidBlock` and `ErrBodyCommitmentMismatch`, which Plan item 17 classifies as Case A. The caller supplies `examSlot`, non-nil exactly at `H == H_exam + 1`: there the payload must be present and its `CanonicalExamRootV11` must equal `ExamRoot`; elsewhere the payload must be absent and `ExamRoot` is not compared here, since a non-zero `ExamRoot` without a payload is normal in `(H_exam + 1, H_final]`. Comparing it with the epoch engine is left to Plan items 17 and 22.
+       4. Gate step 3 is split by who can cause a failure. `VerifyBodyCommitmentsV11(header, body, examSlot)` checks only what a relay can alter, in this order: `TxCount`, `TxRoot`, `EvidenceHash`, `LastCommitHash` (hash comparison only; `ValidateLastCommitV11` checks signatures, height and quorum), then the exam payload. Every failure wraps both `ErrInvalidBlock` and `ErrBodyCommitmentMismatch`, which Plan item 17 classifies as Case A. The caller supplies `examSlot`, non-nil exactly at `H == H_exam + 1`: there the payload must be present and its `CanonicalExamRootV11` must equal `ExamRoot`, except for the certified alternative in §4.4.1; elsewhere the payload must be absent and `ExamRoot` is not compared here, since a non-zero `ExamRoot` without a payload is normal in `(H_exam + 1, H_final]`. Comparing it with the epoch engine is left to Plan items 17 and 22.
        5. `VerifyChainCommitmentsV11(header, history, committee)` compares the header with local chain state taken before the block is executed, and every failure wraps `ErrInvalidBlock` and `ErrChainCommitmentMismatch`: `history.Count() == H`; `HistoryRoot == history.Root()` (`MMREmptyRoot` at `H = 0`); then the committee hashes. At `H = 0` it requires `Tip == 0` and both `ValidatorsHash` and `NextValidatorsHash` equal to the hash of `V_0`; at `H >= 1`, `Tip == H - 1`, `ValidatorsHash` equal to the hash of `V_H` and `NextValidatorsHash` equal to the hash of `V_{H+1}`. For single-proposer devnet, use §3.8.4 instead of the BFT committee checks. `StateRoot` (item 15b), `PrevHash` linkage, timestamp, proposer and the epoch/height correspondence are outside item 15a.
        6. `ValidateLastCommitForHeaderV11(h, prev, genesisHash, V_{H-1}, lc)` implements item 11 ruling 2. At `H >= 1` it first requires `prev.Height == H - 1` and `prev.Hash() == h.PrevHash`, failing with `ErrInvalidLastCommit` and `ErrChainLinkBroken` before any signature is checked, and then calls `ValidateLastCommitV11` with `prev.Round`; at `H = 0` it calls `ValidateLastCommitV11` with round 0.
    - **`Block.QC` (`QuorumCertificate` / `CommitVote`) & `ProposerPubKey` / `ProposerSig`**: Intentionally outside `BlockHeader.Hash()` so POL re-proposals preserve `BlockHash` (§4.5.1 #2). `VerifyQuorumCertificate` strictly rejects ANY duplicate `ValidatorAddr`, unknown validator, out-of-range round, or invalid ML-DSA-65 signature across ALL entries in `QC.Votes` (no unverified/extra trailing votes permitted), and `VerifyBlockProposerSig` strictly verifies `AddressFromPublicKey(ProposerPubKey) == Header.Proposer` and the proposer's ML-DSA-65 signature over `Header.Hash()`.
@@ -1185,7 +1326,7 @@ To guarantee that no malicious relay can mutate any non-committed byte of a `+2/
         - `len(B.Txs) == int(B.Header.TxCount)` AND `ComputeMerkleRoot([tx.WTxID() for tx in B.Txs]) == B.Header.TxRoot`;
         - `ComputeEvidenceRoot(B.Evidence) == B.Header.EvidenceHash`;
         - `ComputeLastCommitHash(B.LastCommit) == B.Header.LastCommitHash` (strictly the **hash commitment check** here: if `ComputeLastCommitHash(B.LastCommit) != B.Header.LastCommitHash`, a relay tampered with or truncated `B.LastCommit` → **Case A Peer Fault**; conversely, if `ComputeLastCommitHash(B.LastCommit) == B.Header.LastCommitHash` — proving `> 2/3` of `V_H` signed `B.Header` committing to these exact `LastCommit` bytes — and `B.LastCommit` subsequently fails height/order/quorum/ML-DSA-65 signature verification inside `ApplyBlock`, then `> 2/3` committed a bad block rather than relay tampering → **Case B Fatal**);
-        - `B.ExamPayload` matches `B.Header.ExamRoot` (present with matching `CanonicalExamRoot` iff `H == H_exam + 1`, nil otherwise).
+        - `B.ExamPayload` matches `B.Header.ExamRoot` (present with matching `CanonicalExamRoot` at `H == H_exam + 1` unless §4.4.1 applies, nil otherwise).
    - **Case A — Peer Fault (Recoverable)**: If **any** check in the Pre-Execution Gate above fails, the received message was corrupted, tampered with, or forged by a peer/relay. The node MUST **penalize the sending peer**, discard the corrupted copy, **NOT** halt, and re-fetch the block for `B.Header.Hash()` from other peers.
    - **Case B — Fatal Consensus Divergence / Storage Failure (Unrecoverable)**: If **all** checks in the Pre-Execution Gate pass (proving `>2/3` of `V_H` committed this exact, un-malleated block body) AND `Chain.ApplyBlock(B)` or persistent storage `Disk.AppendBlock(B)` still returns an error, the node has suffered an unrecoverable consensus divergence or disk failure. The node MUST immediately **halt BFT voting/signing**, emit the fatal error on `FatalCh` (causing the node binary to exit with non-zero code `1`), and **MUST NOT penalize the honest peer** that delivered the committed block.
 
