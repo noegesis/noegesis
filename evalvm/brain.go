@@ -264,6 +264,16 @@ func (b *Brain) WeightRoot() ncrypto.Hash {
 // Validate checks structural soundness, tensor dimension compatibility, and
 // static resource budgets against TierLimits before execution.
 func (b *Brain) Validate(limits TierLimits) (uint64, error) {
+	return b.validate(limits, false)
+}
+
+// ValidateForV11 includes SPEC-001 §4 per-step overhead. Only tests call this
+// entry point until the Wire v11 cutover (plan item 22).
+func (b *Brain) ValidateForV11(limits TierLimits) (uint64, error) {
+	return b.validate(limits, true)
+}
+
+func (b *Brain) validate(limits TierLimits, chargeOverhead bool) (uint64, error) {
 	if b == nil || b.Program == nil || b.Weights == nil {
 		return 0, ErrNilBrain
 	}
@@ -318,6 +328,16 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 	}
 
 	var gasPerToken uint64
+	if chargeOverhead {
+		var err error
+		gasPerToken, err = stepOverheadGas(p)
+		if err != nil {
+			return 0, err
+		}
+		if gasPerToken > limits.MaxGasPerToken {
+			return 0, fmt.Errorf("%w: %d > %d gas/token", ErrGasLimitExceed, gasPerToken, limits.MaxGasPerToken)
+		}
+	}
 	numRegs := len(p.RegisterDims)
 	numWeights := len(ws.Tensors)
 
@@ -326,6 +346,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			return 0, fmt.Errorf("%w: op %d dst reg %d out of range", ErrInvalidProgram, idx, inst.Dst)
 		}
 		dstDim := p.RegisterDims[inst.Dst]
+		var opGas uint64
 
 		switch inst.Op {
 		case OpEmbedLookup:
@@ -339,7 +360,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if w.Rows != p.VocabSize || w.Cols != dstDim {
 				return 0, fmt.Errorf("%w: op %d EMBED_LOOKUP weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, p.VocabSize, dstDim)
 			}
-			gasPerToken += uint64(dstDim)
+			opGas = uint64(dstDim)
 
 		case OpMatVec:
 			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
@@ -353,7 +374,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if w.Rows != dstDim || w.Cols != srcDim {
 				return 0, fmt.Errorf("%w: op %d MATVEC weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, srcDim)
 			}
-			gasPerToken += uint64(dstDim) * uint64(srcDim)
+			opGas = uint64(dstDim) * uint64(srcDim)
 
 		case OpAddBias:
 			if int(inst.WeightID) >= numWeights {
@@ -366,7 +387,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if uint64(len(w.Values)) != uint64(dstDim) {
 				return 0, fmt.Errorf("%w: op %d ADD_BIAS len %d != dst dim %d", ErrInvalidProgram, idx, len(w.Values), dstDim)
 			}
-			gasPerToken += uint64(dstDim)
+			opGas = uint64(dstDim)
 
 		case OpVecAdd:
 			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs {
@@ -375,7 +396,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim {
 				return 0, fmt.Errorf("%w: op %d VEC_ADD dim mismatch", ErrInvalidProgram, idx)
 			}
-			gasPerToken += uint64(dstDim)
+			opGas = uint64(dstDim)
 
 		case OpVecMul:
 			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs {
@@ -384,28 +405,28 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim {
 				return 0, fmt.Errorf("%w: op %d VEC_MUL dim mismatch", ErrInvalidProgram, idx)
 			}
-			gasPerToken += 2 * uint64(dstDim)
+			opGas = 2 * uint64(dstDim)
 
 		case OpReLU:
-			gasPerToken += uint64(dstDim)
+			opGas = uint64(dstDim)
 
 		case OpClamp:
 			if inst.MinQ16 > inst.MaxQ16 {
 				return 0, fmt.Errorf("%w: op %d CLAMP min > max", ErrInvalidProgram, idx)
 			}
-			gasPerToken += uint64(dstDim)
+			opGas = uint64(dstDim)
 
 		case OpScaleShift:
 			if inst.Shift > 15 {
 				return 0, fmt.Errorf("%w: op %d SCALE_SHIFT shift %d > 15", ErrInvalidProgram, idx, inst.Shift)
 			}
-			gasPerToken += uint64(dstDim)
+			opGas = uint64(dstDim)
 
 		case OpCopy:
 			if int(inst.SrcA) >= numRegs || p.RegisterDims[inst.SrcA] != dstDim {
 				return 0, fmt.Errorf("%w: op %d COPY reg out of range or dim mismatch", ErrInvalidProgram, idx)
 			}
-			gasPerToken += uint64(dstDim)
+			opGas = uint64(dstDim)
 
 		case OpQMatVecQ8:
 			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
@@ -423,7 +444,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if w.Rows != dstDim || w.Cols != wantCols {
 				return 0, fmt.Errorf("%w: op %d QMATVEC_Q8 weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, wantCols)
 			}
-			gasPerToken += (uint64(dstDim) * uint64(srcDim)) / 4
+			opGas = (uint64(dstDim) * uint64(srcDim)) / 4
 
 		case OpQMatVecQ4:
 			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
@@ -441,7 +462,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if w.Rows != dstDim || w.Cols != wantCols {
 				return 0, fmt.Errorf("%w: op %d QMATVEC_Q4 weight shape %dx%d != %dx%d", ErrInvalidProgram, idx, w.Rows, w.Cols, dstDim, wantCols)
 			}
-			gasPerToken += (uint64(dstDim) * uint64(srcDim)) / 6
+			opGas = (uint64(dstDim) * uint64(srcDim)) / 6
 
 		case OpRMSNormQ16:
 			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
@@ -454,7 +475,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if p.RegisterDims[inst.SrcA] != dstDim || uint64(len(w.Values)) != uint64(dstDim) {
 				return 0, fmt.Errorf("%w: op %d RMS_NORM_Q16 dim mismatch", ErrInvalidProgram, idx)
 			}
-			gasPerToken += 4 * uint64(dstDim)
+			opGas = 4 * uint64(dstDim)
 
 		case OpSSMScanStep:
 			if int(inst.SrcA) >= numRegs || int(inst.SrcB) >= numRegs || int(inst.WeightID) >= numWeights {
@@ -467,10 +488,10 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if p.RegisterDims[inst.SrcA] != dstDim || p.RegisterDims[inst.SrcB] != dstDim || uint64(len(w.Values)) != uint64(dstDim) {
 				return 0, fmt.Errorf("%w: op %d SSM_SCAN_STEP dim mismatch", ErrInvalidProgram, idx)
 			}
-			gasPerToken += 4 * uint64(dstDim)
+			opGas = 4 * uint64(dstDim)
 
 		case OpSiLULUT:
-			gasPerToken += 2 * uint64(dstDim)
+			opGas = 2 * uint64(dstDim)
 
 		case OpRoPEQ16:
 			if int(inst.SrcA) >= numRegs || int(inst.WeightID) >= numWeights {
@@ -486,7 +507,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if w.Rows == 0 || w.Cols != dstDim {
 				return 0, fmt.Errorf("%w: op %d ROPE_Q16 table cols %d != %d", ErrInvalidProgram, idx, w.Cols, dstDim)
 			}
-			gasPerToken += 4 * uint64(dstDim)
+			opGas = 4 * uint64(dstDim)
 
 		case OpRingWrite:
 			if int(inst.SrcA) >= numRegs {
@@ -496,7 +517,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if srcDim == 0 || dstDim%srcDim != 0 {
 				return 0, fmt.Errorf("%w: op %d RING_WRITE ring dim %d not multiple of %d", ErrInvalidProgram, idx, dstDim, srcDim)
 			}
-			gasPerToken += uint64(srcDim)
+			opGas = uint64(srcDim)
 
 		case OpCausalAttnQ16:
 			vRingReg := int(inst.MinQ16)
@@ -515,7 +536,7 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 				return 0, fmt.Errorf("%w: op %d CAUSAL_ATTN_Q16 KV ring shape mismatch", ErrInvalidProgram, idx)
 			}
 			capSlots := uint64(kRingDim / dstDim)
-			gasPerToken += capSlots * uint64(dstDim) * 2
+			opGas = capSlots * uint64(dstDim) * 2
 
 		case OpTopKRoute:
 			if int(inst.SrcA) >= numRegs || p.RegisterDims[inst.SrcA] != dstDim {
@@ -524,12 +545,17 @@ func (b *Brain) Validate(limits TierLimits) (uint64, error) {
 			if inst.Shift == 0 || uint32(inst.Shift) > dstDim {
 				return 0, fmt.Errorf("%w: op %d TOPK_ROUTE invalid K=%d for E=%d", ErrInvalidProgram, idx, inst.Shift, dstDim)
 			}
-			gasPerToken += uint64(dstDim)*uint64(inst.Shift) + 16
+			opGas = uint64(dstDim)*uint64(inst.Shift) + 16
 
 		default:
 			return 0, fmt.Errorf("%w: op %d unknown opcode 0x%02x", ErrInvalidProgram, idx, uint8(inst.Op))
 		}
 
+		sum, ok := addCheckedU64(gasPerToken, opGas)
+		if chargeOverhead && !ok {
+			return 0, fmt.Errorf("%w: gas overflow at op %d", ErrInvalidProgram, idx)
+		}
+		gasPerToken = sum
 		if gasPerToken > limits.MaxGasPerToken {
 			return 0, fmt.Errorf("%w: %d > %d gas/token", ErrGasLimitExceed, gasPerToken, limits.MaxGasPerToken)
 		}

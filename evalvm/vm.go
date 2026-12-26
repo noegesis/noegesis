@@ -334,8 +334,34 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 	if err != nil {
 		return nil, err
 	}
+	return evaluateWithGas(brain, exam, gasPerToken, false)
+}
+
+// EvaluateV11 uses the same execution and checkpoints as Evaluate, with
+// Wire v11 gas accounting. Only tests call it before the item 22 cutover.
+func EvaluateV11(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) {
+	gasPerToken, err := brain.ValidateForV11(limits)
+	if err != nil {
+		return nil, err
+	}
+	return evaluateWithGas(brain, exam, gasPerToken, true)
+}
+
+func evaluateWithGas(brain *Brain, exam *Exam, gasPerToken uint64, checkTotal bool) (*EvalResult, error) {
 	if err := validateExam(exam, brain.Program.VocabSize); err != nil {
 		return nil, err
+	}
+
+	steps := exam.Steps()
+	var totalGas uint64
+	if checkTotal {
+		var err error
+		totalGas, err = checkedTotalGas(gasPerToken, steps)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		totalGas = gasPerToken * steps
 	}
 
 	p := brain.Program
@@ -349,7 +375,6 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 	scratch := make([]int32, maxDim)
 	attnScratch := newAttnScratch(p)
 
-	steps := exam.Steps()
 	checkpoints := make([]ncrypto.Hash, steps)
 	stepLosses := make([]int64, steps)
 
@@ -394,7 +419,7 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 		TotalMicroNats:       runningMicroNats,
 		Steps:                steps,
 		GasPerToken:          gasPerToken,
-		TotalGas:             gasPerToken * steps,
+		TotalGas:             totalGas,
 		TraceRoot:            checkpoints[steps-1],
 		StepCheckpoints:      checkpoints,
 		StepLosses:           stepLosses,
