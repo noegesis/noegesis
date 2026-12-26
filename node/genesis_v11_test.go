@@ -1144,6 +1144,8 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 	policyV3Rel := filepath.Join("protocol", "policy_v3.go")
 	bftRel := filepath.Join("ledger", "bft.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("cmd", "noegesis-verify-proof", "cli_v11.go"):        true, // Item 21, isolated offline verification.
+		filepath.Join("cmd", "noegesis-verify-proof", "provenance_v11.go"): true, // Item 21, isolated offline verification.
 		genesisV11Rel: true,
 		filepath.Join("node", "genesis_block_v11.go"): true, // Item 15c.
 		committeeV11Rel: true, // Wire v11 Plan item 10 (test-only until item 22) shares protocol.MaxActiveValidators

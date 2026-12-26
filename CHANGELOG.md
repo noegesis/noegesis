@@ -98,6 +98,8 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- Wire v11 item 21 adds isolated provenance export and offline checkpoint verification. The live node and default verifier remain on v10 until cutover.
+
 - **Wire v11 block rejection and fatal stops (item 17, tests only)**: Check quorum, proposer and body commitments before execution. Reject and re-fetch corrupted relays, and stop signing on a committed execution or storage failure.
 
 - **Wire v11 proposal and synchronization budgets (item 16, tests only)**: Bound signed proposals by both committee sizes, page authenticated history by plaintext bytes, and resume from the reported tip with at most two outstanding requests per node.

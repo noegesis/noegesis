@@ -39,24 +39,9 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
-type qcVoteJSON struct {
-	ValidatorAddr string `json:"validator_addr"`
-	SignatureHex  string `json:"signature_hex"`
-}
-
-type qcJSON struct {
-	Height    uint64       `json:"height"`
-	Round     uint32       `json:"round"`
-	BlockHash string       `json:"block_hash"`
-	Votes     []qcVoteJSON `json:"votes"`
-}
-
-type merkleProofJSON struct {
-	Index     int      `json:"index"`
-	LeafCount int      `json:"leaf_count"`
-	Siblings  []string `json:"siblings"`
-	IsRight   []bool   `json:"is_right"`
-}
+type qcVoteJSON = node.ProofVote
+type qcJSON = node.ProofQC
+type merkleProofJSON = node.ProofMerkle
 
 type valSetChainStepJSON struct {
 	Height     uint64                    `json:"height"`
@@ -341,18 +326,26 @@ func verifyValidatorSetChainProof(
 //	noegesis-verify-proof -genesis-file genesis.json noegesis_proof.json
 func reorderFlagsFirst(args []string) []string {
 	valueFlags := map[string]bool{
-		"-proof":                true,
-		"--proof":               true,
-		"-genesis-file":         true,
-		"--genesis-file":        true,
-		"-genesis-hash":         true,
-		"--genesis-hash":        true,
-		"-bft-committee":        true,
-		"--bft-committee":       true,
-		"-bft-committee-seeds":  true,
-		"--bft-committee-seeds": true,
-		"-brain":                true,
-		"--brain":               true,
+		"-trusted-checkpoint-height":  true,
+		"--trusted-checkpoint-height": true,
+		"-trusted-checkpoint-hash":    true,
+		"--trusted-checkpoint-hash":   true,
+		"-trusting-period-sec":        true,
+		"--trusting-period-sec":       true,
+		"-network-id":                 true,
+		"--network-id":                true,
+		"-proof":                      true,
+		"--proof":                     true,
+		"-genesis-file":               true,
+		"--genesis-file":              true,
+		"-genesis-hash":               true,
+		"--genesis-hash":              true,
+		"-bft-committee":              true,
+		"--bft-committee":             true,
+		"-bft-committee-seeds":        true,
+		"--bft-committee-seeds":       true,
+		"-brain":                      true,
+		"--brain":                     true,
 	}
 	var flags, positional []string
 	for i := 0; i < len(args); i++ {
