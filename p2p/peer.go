@@ -287,7 +287,7 @@ func (q *sendQueue) drainCallbacks(dst []func()) []func() {
 // proposals, votes, or NewRoundStep advertisements.
 func isConsensusPriorityMsg(msgType byte) bool {
 	switch msgType {
-	case MsgHello, MsgProposal, MsgPrevote, MsgPrecommit, MsgNewRoundStep, MsgEvidence, MsgGetBlocks:
+	case MsgHello, MsgProposal, MsgPrevote, MsgPrecommit, MsgNewRoundStep, MsgEvidence, MsgGetBlocks, MsgVoteSetMaj23, MsgVoteSetBits:
 		return true
 	default:
 		return false
@@ -776,6 +776,8 @@ type peerConn struct {
 	txLastRefill        time.Time
 	writeTimeout        time.Duration
 	voteMu              sync.Mutex
+	repair              voteRepairState
+	prsLastCommitRound  int64
 	prsHeight           uint64
 	prsRound            uint32
 	prsStep             uint8
@@ -807,6 +809,7 @@ func (pc *peerConn) initPeerRoundState(consensusHeight uint64) {
 		pc.prsHeight = consensusHeight
 		pc.prsRound = 0
 		pc.prsStep = 0
+		pc.prsLastCommitRound = -1
 		pc.voteHeight = consensusHeight
 		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
 	}
@@ -815,7 +818,11 @@ func (pc *peerConn) initPeerRoundState(consensusHeight uint64) {
 // updatePeerRoundState monotonically applies a CometBFT NewRoundStepMsg to this peer's
 // PeerRoundState. Returns heightAdvanced=true when the peer advanced to a higher consensus
 // height (clearing its per-height known-vote set so missed votes at the new height can be sent).
-func (pc *peerConn) updatePeerRoundState(nrs NewRoundStepMsg) (heightAdvanced bool) {
+func (pc *peerConn) updatePeerRoundState(nrs NewRoundStepMsg) bool {
+	return pc.updatePeerRoundStateWithCommit(nrs, -1)
+}
+
+func (pc *peerConn) updatePeerRoundStateWithCommit(nrs NewRoundStepMsg, lastRound int64) (heightAdvanced bool) {
 	if pc == nil || nrs.Height == 0 {
 		return false
 	}
@@ -828,13 +835,16 @@ func (pc *peerConn) updatePeerRoundState(nrs NewRoundStepMsg) (heightAdvanced bo
 		pc.prsHeight = nrs.Height
 		pc.prsRound = nrs.Round
 		pc.prsStep = nrs.Step
+		pc.prsLastCommitRound = lastRound
 		pc.voteHeight = nrs.Height
 		pc.knownVotes = make(map[peerVoteKey]struct{}, 16)
 		return true
 	}
-	if nrs.Round > pc.prsRound || (nrs.Round == pc.prsRound && nrs.Step > pc.prsStep) {
+	if nrs.Round > pc.prsRound || (nrs.Round == pc.prsRound && nrs.Step > pc.prsStep) ||
+		(pc.session != nil && nrs.Round == pc.prsRound && nrs.Step == pc.prsStep && pc.prsLastCommitRound == -1) {
 		pc.prsRound = nrs.Round
 		pc.prsStep = nrs.Step
+		pc.prsLastCommitRound = lastRound
 	}
 	return false
 }
@@ -928,7 +938,7 @@ func (pc *peerConn) tryClaimLastCommitVoteSend(height uint64, valIdx int, numVal
 	}
 	pc.voteMu.Lock()
 	defer pc.voteMu.Unlock()
-	if pc.prsHeight != height && !(pc.prsHeight == height+1 && pc.prsStep == uint8(StepPropose)) {
+	if pc.prsHeight != height && (pc.session != nil || pc.prsHeight != height+1 || pc.prsStep != uint8(StepPropose)) {
 		return false
 	}
 	words := (numVals + 63) / 64
@@ -3058,7 +3068,11 @@ func (p *PeerNode) finishHelloLocked(pc *peerConn, h HelloMsg, myHeight uint64) 
 	p.chainMu.RUnlock()
 	if bftEnabled {
 		if nrs := p.currentNewRoundStep(); nrs.Height > 0 {
-			_ = pc.send(MsgNewRoundStep, nrs)
+			if pc.session != nil {
+				_ = pc.send(MsgNewRoundStep, p.roundStepForV11(nrs))
+			} else {
+				_ = pc.send(MsgNewRoundStep, nrs)
+			}
 		}
 		p.gossipActiveVotesToPeer(pc, h.Height+1)
 	}
@@ -3659,6 +3673,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 				if p.penalizePeer(pc, 25) {
 					return
 				}
+			}
+
+		case MsgVoteSetMaj23, MsgVoteSetBits:
+			if pc.session != nil && p.handleVoteRepair(pc, msgType, payload, time.Now()) && p.penalizePeer(pc, 25) {
+				return
 			}
 
 		case MsgNewRoundStep:
