@@ -24,6 +24,7 @@ type SyncNodeV11 struct {
 	genesis        *ledger.ExecutionStateV11
 	history        *certifiedHistoryV11
 	exportSlot     chan struct{}
+	submitSlots    chan struct{}
 	lock           *DataDirLock
 	walPath        string
 	soloJournal    *soloJournalV11
@@ -321,6 +322,7 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	node := &SyncNodeV11{
 		mode: mode, lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json"),
 		genesis: state, exportSlot: make(chan struct{}, 1),
+		submitSlots: make(chan struct{}, maxHTTPSubmitsV11),
 	}
 	defer func() {
 		if node.peer == nil {

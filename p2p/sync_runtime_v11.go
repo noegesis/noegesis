@@ -267,6 +267,7 @@ type CertifiedIndexV11 struct {
 	generation uint64
 	loss       int64
 	recent     [128][]ncrypto.Hash
+	receipts   map[ncrypto.Hash]uint64
 }
 
 type BlockCommitmentV11 struct {
@@ -274,13 +275,21 @@ type BlockCommitmentV11 struct {
 }
 
 func NewCertifiedIndexV11(genesis ledger.BlockHeaderV11) *CertifiedIndexV11 {
-	index := &CertifiedIndexV11{lastSigned: make(map[ncrypto.Address]uint64)}
+	index := &CertifiedIndexV11{lastSigned: make(map[ncrypto.Address]uint64), receipts: make(map[ncrypto.Hash]uint64)}
 	index.Append(genesis, nil)
 	return index
 }
 
 // Append records an already verified, consecutive block and its QC.
 func (index *CertifiedIndexV11) Append(h ledger.BlockHeaderV11, qc *ledger.QuorumCertificate) {
+	// Expire exactly one slot, including when the incoming block is empty.
+	slot := h.Height % uint64(len(index.recent))
+	for _, id := range index.recent[slot] {
+		if index.receipts[id]+uint64(len(index.recent)) == h.Height {
+			delete(index.receipts, id)
+		}
+	}
+	index.recent[slot] = index.recent[slot][:0]
 	index.blocks = append(index.blocks, BlockCommitmentV11{Hash: h.Hash(), StateRoot: h.StateRoot})
 	if qc != nil {
 		for _, vote := range qc.Votes {
@@ -299,17 +308,18 @@ func (index *CertifiedIndexV11) AppendRecord(record *CertifiedRecordV11) {
 		index.loss = winner.WinnerFullLoss
 	}
 	slot := h.Height % uint64(len(index.recent))
-	ids := index.recent[slot][:0]
+	ids := index.recent[slot]
 	for _, tx := range record.Body.Txs {
 		// Canonical encoding was checked during body verification.
 		if id, err := tx.WTxID(); err == nil {
 			ids = append(ids, id)
+			index.receipts[id] = h.Height
 		}
 	}
 	index.recent[slot] = ids
 }
 
-// RecentTransactionV11 searches only the last 128 certified blocks.
+// RecentTransactionV11 looks up a witness in the last 128 certified blocks.
 func (p *PeerNode) RecentTransactionV11(id ncrypto.Hash) (uint64, bool) {
 	p.chainMu.RLock()
 	defer p.chainMu.RUnlock()
@@ -317,17 +327,8 @@ func (p *PeerNode) RecentTransactionV11(id ncrypto.Hash) (uint64, bool) {
 	if rt == nil || rt.index == nil {
 		return 0, false
 	}
-	tip := rt.state.Height()
-	size := uint64(len(rt.index.recent))
-	for offset := uint64(0); offset < tip && offset < size; offset++ {
-		h := tip - offset
-		for _, candidate := range rt.index.recent[h%size] {
-			if id == candidate {
-				return h, true
-			}
-		}
-	}
-	return 0, false
+	height, ok := rt.index.receipts[id]
+	return height, ok
 }
 
 type AccountStatusV11 struct {
@@ -472,7 +473,8 @@ func (p *PeerNode) submitTxV11(tx *ledger.Tx, source *peerConn) (ncrypto.Hash, e
 	if rt == nil {
 		return ncrypto.Hash{}, ledger.ErrInvalidBlock
 	}
-	if err := p.FatalError(); err != nil {
+	latch := p.FatalLatch()
+	if err := latch.Err(); err != nil {
 		return ncrypto.Hash{}, err
 	}
 	select {
@@ -480,8 +482,23 @@ func (p *PeerNode) submitTxV11(tx *ledger.Tx, source *peerConn) (ncrypto.Hash, e
 		return ncrypto.Hash{}, errors.New("p2p: node closed")
 	default:
 	}
+	// Signature verification, encoding and copying must not block commits.
+	prepared, err := ledger.PrepareMempoolTxV11(tx)
+	if err != nil {
+		return ncrypto.Hash{}, err
+	}
 	p.chainMu.Lock()
-	id, added, err := rt.mempool.Submit(tx)
+	if err := latch.Err(); err != nil {
+		p.chainMu.Unlock()
+		return ncrypto.Hash{}, err
+	}
+	select {
+	case <-p.closed:
+		p.chainMu.Unlock()
+		return ncrypto.Hash{}, errors.New("p2p: node closed")
+	default:
+	}
+	id, added, err := rt.mempool.SubmitPrepared(prepared)
 	p.chainMu.Unlock()
 	if added {
 		p.BroadcastTx(tx, source)

@@ -270,3 +270,56 @@ func TestV11_22_CertifiedEpochReplay(t *testing.T) {
 		t.Fatal("incorrect epoch rollover or mutation of genesis")
 	}
 }
+
+func TestHTTPPreparedWitnessV11(t *testing.T) {
+	keys := v11LCGetSortedKeys(t, 3)
+	bond, committee := v11SWNewChain(t, keys[:1], []uint64{200 * protocol.NoetsPerNOE}, 10, 5000)
+	sender := keys[1]
+	bond.Ledger.Mint(sender.Address, 500*protocol.NoetsPerNOE)
+	epoch, err := protocol.NewEpochEngineV11(1, bond.Policy, bond.Ledger, testfixtures.NewGenesisUniformBrain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &ExecutionStateV11{State: StateRootInputV11{Bonding: bond, Committee: committee}, Epoch: epoch}
+	pool := NewMempoolV11(state)
+	for _, empty := range []*PreparedMempoolTxV11{nil, {}} {
+		if _, added, err := pool.SubmitPrepared(empty); err == nil || added {
+			t.Fatal("empty admission accepted")
+		}
+	}
+	tx, err := NewTransferTx(sender, keys[2].Address, protocol.NoetsPerNOE, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := tx.WTxID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareMempoolTxV11(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Signature[0] ^= 1
+	tx.Amount++
+	if _, err := PrepareMempoolTxV11(tx); err == nil {
+		t.Fatal("altered witness accepted")
+	}
+	if got, added, err := pool.SubmitPrepared(prepared); err != nil || !added || got != id {
+		t.Fatalf("admit: %v, %v, %v", got, added, err)
+	}
+	stored := pool.Candidates()[0]
+	if got, err := stored.WTxID(); err != nil || got != id || VerifyTxV11(stored) != nil {
+		t.Fatal("caller replaced a prepared witness")
+	}
+	// A newer transaction can win the nonce while verification is in progress.
+	replacement, err := NewTransferTx(sender, keys[2].Address, protocol.NoetsPerNOE, 2000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, added, err := pool.Submit(replacement); !added || err != nil {
+		t.Fatal(err)
+	}
+	if _, added, err := pool.SubmitPrepared(prepared); added || !errors.Is(err, ErrReplacementUnderpriced) {
+		t.Fatalf("stale preparation bypassed replacement rules: %v", err)
+	}
+}

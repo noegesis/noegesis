@@ -39,27 +39,56 @@ func (m *MempoolV11) bind(state *ExecutionStateV11) {
 // thousands of independently valid, multi-megabyte reveals.
 const maxMempoolBytesV11 = 8 * MaxBlockTxBytes
 
-func (m *MempoolV11) Submit(tx *Tx) (ncrypto.Hash, bool, error) {
-	var zero ncrypto.Hash
-	if tx != nil && (tx.Type == TxReveal || tx.Type == TxChallenge) && m.pool.activeEpoch.NoExamV11() {
-		return zero, false, ErrInvalidTxPayload
-	}
-	if m.solo && tx != nil && (tx.Type == TxValidatorStake || tx.Type == TxValidatorUnstake) {
-		return zero, false, ErrInvalidTxPayload
-	}
+// PreparedMempoolTxV11 owns the verified witness. No caller-supplied
+// transaction, size or ID can be substituted between verification and admission.
+type PreparedMempoolTxV11 struct {
+	tx   *Tx
+	id   ncrypto.Hash
+	size uint64
+}
+
+// PrepareMempoolTxV11 performs only state-independent work. In particular,
+// preparation does not reserve a nonce, a queue slot or a place in an epoch.
+func PrepareMempoolTxV11(tx *Tx) (*PreparedMempoolTxV11, error) {
 	size, err := EstimateTxBytesV11(tx)
 	if err != nil {
-		return zero, false, err
+		return nil, err
 	}
 	if size > MaxBlockTxBytes {
-		return zero, false, ErrBlockTooLarge
+		return nil, ErrBlockTooLarge
 	}
+	tx = tx.Clone()
 	if err := VerifyTxV11(tx); err != nil {
-		return zero, false, err
+		return nil, err
 	}
 	id, err := tx.WTxID()
 	if err != nil {
-		return zero, false, err
+		return nil, err
+	}
+	return &PreparedMempoolTxV11{tx: tx, id: id, size: size}, nil
+}
+
+func (m *MempoolV11) Submit(tx *Tx) (ncrypto.Hash, bool, error) {
+	prepared, err := PrepareMempoolTxV11(tx)
+	if err != nil {
+		return ncrypto.Hash{}, false, err
+	}
+	return m.SubmitPrepared(prepared)
+}
+
+// SubmitPrepared runs every state-dependent check against the current tip
+// under the same lock as insertion. Pending entries are immutable.
+func (m *MempoolV11) SubmitPrepared(prepared *PreparedMempoolTxV11) (ncrypto.Hash, bool, error) {
+	var zero ncrypto.Hash
+	if prepared == nil || prepared.tx == nil {
+		return zero, false, ErrNilTx
+	}
+	tx, id, size := prepared.tx, prepared.id, prepared.size
+	if (tx.Type == TxReveal || tx.Type == TxChallenge) && m.pool.activeEpoch.NoExamV11() {
+		return zero, false, ErrInvalidTxPayload
+	}
+	if m.solo && (tx.Type == TxValidatorStake || tx.Type == TxValidatorUnstake) {
+		return zero, false, ErrInvalidTxPayload
 	}
 	mp := m.pool.ensureMempool()
 	if mp.byID.Has(id) {
@@ -82,7 +111,7 @@ func (m *MempoolV11) Submit(tx *Tx) (ncrypto.Hash, bool, error) {
 	if size > maxMempoolBytesV11-used {
 		return zero, false, ErrMempoolFull
 	}
-	if err := m.pool.insertVerifiedTx(tx.Clone(), id, size, m.height); err != nil {
+	if err := m.pool.insertVerifiedTx(tx, id, size, m.height); err != nil {
 		return zero, false, err
 	}
 	return id, true, nil

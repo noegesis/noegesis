@@ -151,10 +151,25 @@ func (n *SyncNodeV11) handleBlockV11(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Four independent clients can submit concurrently. Bound expensive body
+// decoding and verification per node, even across multiple Handler instances.
+const maxHTTPSubmitsV11 = 4
+
 func (n *SyncNodeV11) handleSubmitV11(w http.ResponseWriter, r *http.Request) {
-	tx, err := decodeSignedTx(r.Body, true)
+	select {
+	case n.submitSlots <- struct{}{}:
+		defer func() { <-n.submitSlots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusTooManyRequests, errors.New("too many concurrent submissions"))
+		return
+	}
+	tx, err := decodeSignedTx(r.Body)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if r.Context().Err() != nil {
 		return
 	}
 	id, err := n.SubmitSignedTx(tx)

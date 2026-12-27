@@ -24,21 +24,28 @@ func decodeHash32(hexStr string) (ncrypto.Hash, error) {
 	return h, nil
 }
 
-func decodeSignedTx(body io.Reader, strict bool) (*ledger.Tx, error) {
-	var req struct {
-		TxBase64 string `json:"tx_base64"`
+func decodeSignedTx(body io.Reader) (*ledger.Tx, error) {
+	// A struct decoder accepts repeated and case-folded field names. Check
+	// tokens so there is exactly one unambiguous signed transaction.
+	dec := json.NewDecoder(body)
+	invalid := errors.New("expected one object with only tx_base64")
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, invalid
 	}
-	decoder := json.NewDecoder(body)
-	if strict {
-		decoder.DisallowUnknownFields()
+	if tok, err := dec.Token(); err != nil || tok != "tx_base64" {
+		return nil, invalid
 	}
-	if err := decoder.Decode(&req); err != nil {
-		return nil, err
+	var encoded string
+	if err := dec.Decode(&encoded); err != nil || encoded == "" {
+		return nil, invalid
 	}
-	if strict && decoder.Decode(new(json.RawMessage)) != io.EOF {
-		return nil, errors.New("expected exactly one signed transaction")
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil, invalid
 	}
-	raw, err := base64.StdEncoding.DecodeString(req.TxBase64)
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, invalid
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("tx_base64: %w", err)
 	}
@@ -55,7 +62,7 @@ func decodeSignedTx(body io.Reader, strict bool) (*ledger.Tx, error) {
 // testnet, and mainnet — the node holds zero user private keys and never signs
 // user transactions on behalf of HTTP callers.
 func (n *DevnetNode) handleSubmitSignedTx(w http.ResponseWriter, r *http.Request) {
-	tx, err := decodeSignedTx(r.Body, false)
+	tx, err := decodeSignedTx(r.Body)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

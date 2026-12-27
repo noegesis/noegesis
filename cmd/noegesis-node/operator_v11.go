@@ -294,10 +294,7 @@ func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV
 		if err != nil {
 			return err
 		}
-		srv := &http.Server{
-			Handler: n.Handler(), ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
-		}
+		srv := newNodeHTTPServer(ln.Addr().String(), n.Handler())
 		httpDone = make(chan error, 1)
 		go func() { httpDone <- srv.Serve(ln) }()
 		defer func() {
@@ -325,5 +322,19 @@ func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV
 				return err
 			}
 		}
+	}
+}
+
+// newNodeHTTPServer constructs the node HTTP server with explicit header, body
+// read, write, and idle timeouts to defend against Slowloris header/body stalls
+// and stalled-reader DoS (Round-5 #10).
+func newNodeHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 }
