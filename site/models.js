@@ -86,5 +86,5 @@
   }
   const api = { network, genesis, models, requestedGeneration, match, verify };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else window.NoegesisModels = api;
+  else globalThis.NoegesisModels = api;
 })();
