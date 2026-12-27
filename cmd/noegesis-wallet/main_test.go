@@ -143,6 +143,13 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 		t.Fatalf("produce block after client-signed send: %v", err)
 	}
 
+	// A failed request must not tell the user how to start a signer.
+	out.Reset()
+	err = run([]string{"stake", "-node", srv.URL, "-wallet", wPath, "-amount", "999"}, &out, &errBuf)
+	if err == nil || !strings.Contains(err.Error(), "insufficient liquid") || strings.Contains(err.Error(), "micro-PoW") || strings.Contains(out.String(), "Next Step") {
+		t.Fatalf("unexpected insufficient stake guidance: %v %s", err, out.String())
+	}
+
 	// Client-signed permissionless validator stake (-wallet, 100 NOE)
 	out.Reset()
 	if err := run([]string{"stake", "-node", srv.URL, "-wallet", wPath, "-amount", "100"}, &out, &errBuf); err != nil {
@@ -150,6 +157,14 @@ func TestWalletCLIKeygenBalanceSendAndP2MRTripwire(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Client-Signed ML-DSA-65 TxValidatorStake") {
 		t.Fatalf("unexpected stake output: %s", out.String())
+	}
+	for _, want := range []string{"/api/tx?id=", "validator_signing", "noegesis-node run", "-validator-key", "Never reinitialize"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in stake guidance: %s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "-dynamic-bft") || strings.Contains(out.String(), wPath) {
+		t.Fatalf("obsolete flag or wallet path in stake guidance: %s", out.String())
 	}
 	if _, err := dn.ProduceBlocks(1); err != nil {
 		t.Fatalf("produce block after client-signed stake: %v", err)
