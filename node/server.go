@@ -262,8 +262,17 @@ func (n httpPolicy) guard(mux *http.ServeMux) http.Handler {
 			return
 		}
 
+		origins := r.Header.Values("Origin")
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		sameOrigin := origin != "" && isSameOrigin(origin, r.Host)
+		if len(origins) > 1 {
+			writeErr(w, http.StatusForbidden, errors.New("expected a single origin"))
+			return
+		}
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		sameOrigin := strings.EqualFold(origin, scheme+"://"+r.Host)
 		allowedCORS := origin != "" && n.isAllowedCORSOrigin(origin)
 
 		if r.Method == http.MethodOptions {
@@ -294,7 +303,7 @@ func (n httpPolicy) guard(mux *http.ServeMux) http.Handler {
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
 			ct := strings.TrimSpace(r.Header.Get("Content-Type"))
 			mediaType, _, err := mime.ParseMediaType(ct)
-			if err != nil || !strings.EqualFold(mediaType, "application/json") {
+			if len(r.Header.Values("Content-Type")) != 1 || err != nil || !strings.EqualFold(mediaType, "application/json") {
 				writeErr(w, http.StatusUnsupportedMediaType, errors.New("state-changing requests require Content-Type: application/json"))
 				return
 			}
@@ -303,10 +312,10 @@ func (n httpPolicy) guard(mux *http.ServeMux) http.Handler {
 				rt = DefaultBodyReadTimeout
 			}
 			// Never extend a tighter http.Server.ReadTimeout already enforced by the server.
-			if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv != nil && srv.ReadTimeout > 0 && srv.ReadTimeout < rt {
-				rt = srv.ReadTimeout
+			// Server.ReadTimeout already runs from the start of the headers.
+			if srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server); srv == nil || srv.ReadTimeout <= 0 || srv.ReadTimeout > rt {
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(rt))
 			}
-			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(rt))
 		}
 
 		if r.Body != nil {
@@ -345,14 +354,6 @@ func (n httpPolicy) isAllowedHost(reqHost string) bool {
 		}
 	}
 	return false
-}
-
-func isSameOrigin(origin, reqHost string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, reqHost)
 }
 
 func (n httpPolicy) isAllowedCORSOrigin(origin string) bool {
