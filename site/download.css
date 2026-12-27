@@ -404,6 +404,15 @@ details > div {
   padding: 0 0 23px;
   max-width: 920px;
 }
+#node .bodycopy {
+  overflow-wrap: anywhere;
+}
+#node pre {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
 code {
   overflow-wrap: anywhere;
   font: 13px/1.6 var(--mono);

@@ -122,22 +122,30 @@
           </div>
         </details>
         <details id="node">
-          <summary data-en="Can I download from my own node?">怎样从自己的节点下载？</summary>
+          <summary data-en="How do I download and verify a model from my own node?">怎样下载并验真自己节点上的模型？</summary>
           <div class="bodycopy">
-            <p
-              data-en="On your synced node, confirm the network and generation in /api/status and /api/brain/lineage. Replace N with the confirmed generation and check the proof before downloading."
-            >
-              先在已同步的本机节点上用 /api/status 和 /api/brain/lineage 核对网络及代次。把 N
-              换成查到的代次，先核对来源证明，再下载。
+            <p data-en="The file picker above checks the old testnet archive only. For your own Wire v11 devnet, wait for settlement. Check network_id, genesis_hash and generation at http://127.0.0.1:8090/api/status.">
+              上方文件选择器只核对旧测试网存档。使用自己的 Wire v11 开发网时，等结算后打开 http://127.0.0.1:8090/api/status，核对 network_id、genesis_hash 和最新代次 generation。
             </p>
-            <code>http://127.0.0.1:8090/api/brain/provenance?gen=N</code><br /><code
-              >http://127.0.0.1:8090/api/brain/download?gen=N</code
-            >
-            <p
-              data-en="In the current main branch, both node endpoints use the latest model only when gen is omitted. An empty, repeated, invalid or out-of-range gen returns HTTP 400. Check the fingerprints for the same generation. This page verifies only the published archive files."
-            >
-              按当前主线节点的实现，两个接口仅在省略 gen 时取最新模型。gen 为空、重复、格式错误或超出范围时，接口返回 HTTP 400。
-              请核对同一代的模型指纹。本页只能验证所列的公开文件。
+            <p data-en="In a second Bash terminal in the noegesis directory, paste the GENESIS line printed by your own local node at startup. Set N to the winning generation you want. This example saves generation 1 and its proof in a new directory.">
+              在 noegesis 目录另开 Bash 终端，先粘贴自己本机节点启动时输出的 GENESIS 行。把 N 设为要下载的获胜代次。以下以第 1 代为例，将模型和证明保存到新目录。
+            </p>
+            <pre><code>(
+set -e
+N=1
+test -f "${GENESIS:?}"
+out="$(mktemp -d)"
+echo "$out"
+api=http://127.0.0.1:8090/api/brain
+curl -fsS "$api/provenance?gen=$N" -o "$out/noegesis_proof.json"
+curl -fsS "$api/download?gen=$N" -o "$out/model.noe"
+./bin/noegesis-verify-proof "$out/noegesis_proof.json" -genesis-file "$GENESIS"
+)</code></pre>
+            <p data-en="With genesis alone, unverified_long_range means the long-range history still needs a trusted checkpoint. For verified, also pass -trusted-checkpoint-height and -trusted-checkpoint-hash from an independent trusted source for the proof’s checkpoint. Never copy the hash from the proof itself. The default devnet window is 5 seconds.">
+              只有创世文件时，unverified_long_range 表示仍需可信检查点才能确认远期历史。要得到 verified，还需为验真命令提供 -trusted-checkpoint-height 和 -trusted-checkpoint-hash。请从独立可信来源取得证明对应高度的区块哈希，切勿直接照抄证明中的哈希。开发网默认信任窗口为 5 秒。
+            </p>
+            <p data-en="Generation 0 is the genesis model. It is downloadable, but has no winning submission, so provenance returns HTTP 404. Both endpoints use the latest generation only if gen is omitted. Empty, repeated, invalid or out-of-range values return HTTP 400.">
+              第 0 代是创世模型，可以下载，但没有获胜提交，因此来源证明接口返回 HTTP 404。两个接口仅在省略 gen 时取最新代。gen 为空、重复、格式错误或越界时返回 HTTP 400。
             </p>
           </div>
         </details>

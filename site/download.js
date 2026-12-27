@@ -42,6 +42,7 @@
     if (m === model) a.setAttribute("aria-current", "page");
     $("#versions").append(a);
   }
+  if (location.hash === "#node") $("#node").open = true;
   $("#nodeGuide").onclick = () => {
     $("#node").open = true;
   };
@@ -197,7 +198,7 @@
       else
         status(
           result,
-          t("文件与本代副本不一致，请检查版本和来源。", "File mismatch. Check the version and source."),
+          t("文件与本代存档不一致。请核对网络和代次，本地训练的模型需用节点证明验真。", "Archive mismatch. Check the network and generation. Verify locally trained models with a node proof."),
           "fail"
         );
     } catch {
