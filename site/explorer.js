@@ -242,7 +242,7 @@
   });
   let currentData = SNAPSHOT,
     active = "blocks",
-    selected = NoegesisModels.models.find(m => String(m.id) === params.get("gen"))?.id ?? null,
+    selected = NoegesisModels.requestedGeneration(params),
     view = {},
     source = "snapshot";
   const icons = [
@@ -291,16 +291,14 @@
     if (!pulse?.status || !Number.isSafeInteger(pulse.status.height) || pulse.status.height < 0) return false;
     // The first relay response for the bundled archive is a refresh, not a
     // network switch. Keep open details on screen until the reader closes them.
-    const archiveRefresh =
-      source === "snapshot" && mode === "relay" &&
-      pulse.status.network_id === NoegesisModels.network &&
-      pulse.status.genesis_hash === NoegesisModels.genesis;
+    const archiveRefresh = source === "snapshot" && mode === "relay" && archived(pulse.status);
     if (
       (!archiveRefresh && (mode !== source || pulse.local_origin !== currentData.local_origin)) ||
       pulse.status.network_id !== currentData.status.network_id ||
       pulse.status.genesis_hash !== currentData.status.genesis_hash
     ) {
-      selected = null;
+      // Keep an explicit generation across source changes. renderLineage checks
+      // availability and archive identity before enabling its download.
       $("detail").close();
       $("query").value = "";
       $("results").hidden = true;
@@ -333,13 +331,12 @@
       accounts: list(pulse.accounts),
       bounties: list(pulse.bounties),
     };
-    if (!view.lineage.some((g) => g.generation === selected)) selected = null;
     render();
     if (!$("results").hidden) search();
     return true;
   }
-  function archived() {
-    return currentData.status.network_id === NoegesisModels.network;
+  function archived(status = currentData.status) {
+    return status.network_id === NoegesisModels.network && status.genesis_hash === NoegesisModels.genesis;
   }
   function renderSource() {
     const st = currentData.status,
@@ -360,8 +357,8 @@
     note.hidden = !archived();
     if (archived()) {
       const block = view.blocks.find(b => b.height === st.height);
-      note.textContent = t("历史演示 · 旧测试网余额已作废，公开测试网尚未开放。",
-        "Historical demo · Old balances are void. The public testnet is not open.") +
+      note.textContent = t("历史演示 · 旧测试网余额已作废，技术测试网和公开测试网均未开放。",
+        "Historical demo · Old balances are void. Both the technical and public testnets are closed.") +
         (block?.timestamp ? t(" 末次出块 ", " Last block ") + fmtUnixUtc(block.timestamp) : "");
     }
     $("origin").textContent = [
@@ -411,9 +408,8 @@
     if (active === "accounts" && !currentData.accounts) loadAccounts();
   }
   function model() {
-    return (
-      view.lineage.find((g) => g.generation === (selected ?? currentData.status.generation)) || view.lineage.at(-1)
-    );
+    if (selected !== null) return view.lineage.find((g) => g.generation === selected);
+    return view.lineage.find((g) => g.generation === currentData.status.generation) || view.lineage.at(-1);
   }
   function downloadLink(g) {
     const m = NoegesisModels.match(currentData.status, g);
@@ -427,25 +423,29 @@
       box = $("champions");
     const matched = g && NoegesisModels.match(currentData.status, g);
     const page = new URL(location.href);
-    if (selected !== null && matched) page.searchParams.set("gen", matched.id);
-    else page.searchParams.delete("gen");
+    if (selected === null) page.searchParams.delete("gen");
+    else if (selected !== undefined) page.searchParams.set("gen", selected);
     if (page.searchParams.has("lang") || lang === "en") page.searchParams.set("lang", lang);
     if (page.href !== location.href) window.history.replaceState(null, "", page.href);
     for (const a of document.querySelectorAll("[data-model-link], a[href^='/']")) {
-      const url = new URL(a.href);
-      if (url.pathname !== "/" && !a.hasAttribute("data-model-link")) continue;
+      const download = a.hasAttribute("data-model-link");
+      if (download && selected !== null && !matched) {
+        a.removeAttribute("href");
+        a.setAttribute("aria-disabled", "true");
+        continue;
+      }
+      a.removeAttribute("aria-disabled");
+      const url = new URL(a.getAttribute("href") || "download.html", location.href);
+      if (url.pathname !== "/" && !download) continue;
+      url.searchParams.delete("gen");
       if (matched) url.searchParams.set("gen", matched.id);
-      else url.searchParams.delete("gen");
+      else if (!g) {
+        for (const value of page.searchParams.getAll("gen")) url.searchParams.append("gen", value);
+      }
       url.searchParams.set("lang", lang);
       a.setAttribute("href", url.pathname + url.search + url.hash);
     }
-    $("history").disabled = !g;
-    if (!g) {
-      $("generations").innerHTML = $("pages").innerHTML = "";
-      lastDetail = null;
-      box.textContent = empty();
-      return;
-    }
+    $("history").disabled = !all.length;
     const i = all.indexOf(g),
       first = Math.max(0, Math.min(i - 1, all.length - 3));
     const visible = all.slice(first, first + 3);
@@ -461,12 +461,20 @@
       if (focus) $("generations").querySelector(`[data-model="${focus}"]`)?.focus({ preventScroll: true });
     }
     $("pages").innerHTML =
-      all.length > 3
+      g && all.length > 3
         ? `<button data-model="${all[Math.max(0, i - 1)].generation}" ${!i ? "disabled" : ""}>←</button>
       ${i + 1} / ${all.length}<button data-model="${all[Math.min(i + 1, all.length - 1)].generation}" ${
             i === all.length - 1 ? "disabled" : ""
           }>→</button>`
         : "";
+    if (!g) {
+      lastDetail = null;
+      delete box.dataset.shape;
+      box.textContent = selected === null ? empty() : all.length
+        ? t("代次无效或当前记录中没有该模型。请选择上方代次。", "This generation is invalid or unavailable. Choose a model above.")
+        : t("当前数据源没有所选代次的记录。", "This source has no record for the requested generation.");
+      return;
+    }
     const s = stats(g),
       current = g.generation === currentData.status.generation;
     box.dataset.shape = shape(g);
@@ -639,18 +647,18 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       zh: {
         title: "观察本地多节点验证",
         badge: "Docker Compose",
-        desc: "在 noegesis 目录运行。先停止单节点演示，避免端口冲突。此示例使用公开的演示身份，仅限本地测试。公开测试网尚未开放。",
+        desc: "在 noegesis 目录运行。先停止单节点演示，避免端口冲突。演示身份仅限本地使用。技术测试网将在 Wire v11 切换后邀请运营者参与，不设奖励。",
         cmd: clusterCommand,
-        more: "查看验证者配置与测试网状态 ↗",
-        path: "docs/PUBLIC-TESTNET.md",
+        more: "技术测试网计划 ↗",
+        path: "docs/TECH-TESTNET-PLAN.md",
       },
       en: {
         title: "Watch local validators agree on blocks",
         badge: "Docker Compose",
-        desc: "In the noegesis directory, stop the single-node demo first to avoid port conflicts. The cluster uses public demo identities for local testing only. The public testnet is not open.",
+        desc: "Run this in the noegesis directory. Stop the single-node demo first to avoid port conflicts. Demo identities are for local use only. The technical testnet will invite operators after the Wire v11 transition and offers no rewards.",
         cmd: clusterCommand,
-        more: "Validator setup and testnet status ↗",
-        path: "docs/PUBLIC-TESTNET.md",
+        more: "Technical testnet plan ↗",
+        path: "docs/TECH-TESTNET-PLAN.md",
       },
     },
   };

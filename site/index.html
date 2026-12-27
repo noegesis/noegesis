@@ -192,7 +192,7 @@
         </details>
         <details class="faq-item">
           <summary><span data-i18n="basic_q3">参与需要买币吗？</span><span class="faq-toggle" aria-hidden="true">+</span></summary>
-          <div class="faq-answer" data-i18n="basic_a3">体验模型、验证文件和参与社区讨论都不需要钱包或代币。项目目前处于测试阶段，在这里试用不会获得代币。</div>
+          <div class="faq-answer" data-i18n="basic_a3">体验模型、验证文件和参与社区讨论都不需要钱包或代币。技术测试网和公开测试网均未开放。技术测试网计划邀请节点运营者参与，不设奖励。</div>
         </details>
       </div>
     </section>
@@ -215,10 +215,10 @@ go build -o ./bin/noegesis-node ./cmd/noegesis-node
 go build -o ./bin/noegesis-wallet ./cmd/noegesis-wallet
 ./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./bin/data-devnet</code></pre>
         </div>
-        <p data-i18n="node_open">启动后在浏览器打开 http://127.0.0.1:8090/ 。旧版 v0.9.0 已停止支持。</p>
+        <p data-i18n="node_open">启动后在浏览器打开 http://127.0.0.1:8090/ 。请使用 main 源码，旧版 v0.9.0 已停止支持。</p>
         <div class="resource-links">
           <a href="explorer.html?role=evolver#join" data-i18n="train_guide">本地训练步骤 →</a>
-          <a href="https://github.com/noegesis/noegesis/blob/main/docs/PUBLIC-TESTNET.md" data-i18n="network_guide">公开测试网状态 ↗</a>
+          <a href="https://github.com/noegesis/noegesis/blob/main/docs/TECH-TESTNET-PLAN.md" data-i18n="network_guide">测试网计划 ↗</a>
         </div>
         <div class="proto-grid" id="genesis-grid"></div>
       </details>
