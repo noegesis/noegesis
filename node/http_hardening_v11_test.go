@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -209,6 +210,18 @@ func TestHTTPBodyDeadlineV11(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		if w.applied != tc.apply || w.Code != 404 {
 			t.Fatalf("server timeout %v: override=%v status=%d", tc.timeout, w.applied, w.Code)
+		}
+	}
+}
+
+// State can forbid an entire type. Preserve that rejection before decoding
+// the witness, even on the peer path that prepares outside the chain lock.
+func TestHTTPTypeRejectionV11(t *testing.T) {
+	_, raw, dir := soloRuntimeFixtureV11(t)
+	n := openSoloV11(t, raw, dir)
+	for _, kind := range []ledger.TxType{ledger.TxValidatorStake, ledger.TxValidatorUnstake} {
+		if _, err := n.SubmitSignedTx(&ledger.Tx{Type: kind}); !errors.Is(err, ledger.ErrInvalidTxPayload) {
+			t.Fatalf("solo admission for %v: got %v, want type rejection", kind, err)
 		}
 	}
 }

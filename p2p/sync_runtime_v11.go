@@ -482,6 +482,19 @@ func (p *PeerNode) submitTxV11(tx *ledger.Tx, source *peerConn) (ncrypto.Hash, e
 		return ncrypto.Hash{}, errors.New("p2p: node closed")
 	default:
 	}
+	// Only types with an early state-dependent rejection need this read.
+	// SubmitPrepared checks again against the tip at insertion.
+	if tx != nil {
+		switch tx.Type {
+		case ledger.TxReveal, ledger.TxChallenge, ledger.TxValidatorStake, ledger.TxValidatorUnstake:
+			p.chainMu.RLock()
+			err := rt.mempool.CheckTxType(tx.Type)
+			p.chainMu.RUnlock()
+			if err != nil {
+				return ncrypto.Hash{}, err
+			}
+		}
+	}
 	// Signature verification, encoding and copying must not block commits.
 	prepared, err := ledger.PrepareMempoolTxV11(tx)
 	if err != nil {

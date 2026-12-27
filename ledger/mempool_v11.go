@@ -68,7 +68,28 @@ func PrepareMempoolTxV11(tx *Tx) (*PreparedMempoolTxV11, error) {
 	return &PreparedMempoolTxV11{tx: tx, id: id, size: size}, nil
 }
 
+// CheckTxType preserves the early rejection of transactions forbidden by
+// the epoch or committee. The caller must hold a read lock on live state.
+func (m *MempoolV11) CheckTxType(kind TxType) error {
+	switch kind {
+	case TxReveal, TxChallenge:
+		if m.pool.activeEpoch.NoExamV11() {
+			return ErrInvalidTxPayload
+		}
+	case TxValidatorStake, TxValidatorUnstake:
+		if m.solo {
+			return ErrInvalidTxPayload
+		}
+	}
+	return nil
+}
+
 func (m *MempoolV11) Submit(tx *Tx) (ncrypto.Hash, bool, error) {
+	if tx != nil {
+		if err := m.CheckTxType(tx.Type); err != nil {
+			return ncrypto.Hash{}, false, err
+		}
+	}
 	prepared, err := PrepareMempoolTxV11(tx)
 	if err != nil {
 		return ncrypto.Hash{}, false, err
@@ -84,11 +105,9 @@ func (m *MempoolV11) SubmitPrepared(prepared *PreparedMempoolTxV11) (ncrypto.Has
 		return zero, false, ErrNilTx
 	}
 	tx, id, size := prepared.tx, prepared.id, prepared.size
-	if (tx.Type == TxReveal || tx.Type == TxChallenge) && m.pool.activeEpoch.NoExamV11() {
-		return zero, false, ErrInvalidTxPayload
-	}
-	if m.solo && (tx.Type == TxValidatorStake || tx.Type == TxValidatorUnstake) {
-		return zero, false, ErrInvalidTxPayload
+	// A certificate may have arrived during signature verification.
+	if err := m.CheckTxType(tx.Type); err != nil {
+		return zero, false, err
 	}
 	mp := m.pool.ensureMempool()
 	if mp.byID.Has(id) {
