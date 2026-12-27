@@ -81,8 +81,8 @@ func decodeWALProposal(v11 bool, field, blockHex string, height uint64, hash ncr
 	// This first pass checks only the stored bytes. The trusted epoch slot
 	// and committee are checked against the replayed predecessor on recovery.
 	var view blockViewV11
-	if b.ExamPayload != nil {
-		view.examSlot = &ledger.ExamSlotV11{Epoch: h.Epoch, FutureBlockHash: h.PrevHash}
+	if b.ExamPayload != nil || len(b.NoExamCertificate) > 0 {
+		view.examSlot = &ledger.ExamSlotV11{Epoch: h.Epoch, FutureBlockHash: h.PrevHash, TechTestnet: len(b.NoExamCertificate) > 0}
 	}
 	if _, err := view.verifyBody(h, b); err != nil {
 		return nil, invalid

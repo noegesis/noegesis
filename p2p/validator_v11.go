@@ -179,6 +179,13 @@ func (p *PeerNode) admitProposalV11(pm *proposalMsgV11) {
 	if vs == nil || tip+1 != h.Height {
 		return
 	}
+	if pm.Block.ExamPayload != nil {
+		p.chainMu.Lock()
+		if rt := p.syncRuntimeV11(); rt != nil && rt.state.IsTechTestnetV11() && rt.state.TipHeader().Hash() == h.PrevHash && rt.material.exam == nil {
+			rt.material.exam = pm.Block.ExamPayload.Clone()
+		}
+		p.chainMu.Unlock()
+	}
 	timely := pm.ValidRound >= 0 || p.isProposalTimestampTimely(h.TimestampUnix)
 	key := hrKey{Height: pm.Height, Round: pm.Round}
 	p.bftMu.Lock()
@@ -233,7 +240,7 @@ func (p *PeerNode) TryProposeV11(clock func() int64, fetch func(ledger.ExamSlotV
 			return header, body, nil
 		}
 		var exam *ledger.BlockExamPayload
-		if slot := state.NextExamSlot(); slot != nil {
+		if slot := state.NextExamSlot(); slot != nil && !slot.TechTestnet {
 			var err error
 			if fetch == nil {
 				return header, body, ledger.ErrExamPayloadInvalid
@@ -309,7 +316,9 @@ func (p *PeerNode) proposeV11(automatic bool, build func(*ledger.ExecutionStateV
 	}
 	if validRound < 0 {
 		h, body, err := build(state, key.Address, round)
-		if automatic && err == nil && h.Height == 0 {
+		// Polling before the exam or its alternative is ready is normal.
+		// No proposal was signed and the usual round timers stay in force.
+		if automatic && (err == errExamPendingV11 || (err == nil && h.Height == 0)) {
 			return nil
 		}
 		if err != nil {
@@ -328,13 +337,23 @@ func (p *PeerNode) proposeV11(automatic bool, build func(*ledger.ExecutionStateV
 	if err != nil {
 		return err
 	}
-	p.bftMu.Lock()
-	if p.bft.halted || p.bft.height != state.Height()+1 || p.bft.round != round || p.bft.step != StepPropose || p.bft.validRound != validRound {
-		p.bftMu.Unlock()
-		return ledger.ErrInvalidBlock
-	}
-	pm, err := store.signPreparedProposalV11(state, key, prepared, round, validRound, pol)
-	p.bftMu.Unlock()
+	// Collection may have completed during packing or dry execution. Serialize
+	// the last preference check with signing, but never replace a POL value.
+	pm, err := func() (*proposalMsgV11, error) {
+		if validRound < 0 && len(b.NoExamCertificate) != 0 {
+			p.chainMu.RLock()
+			defer p.chainMu.RUnlock()
+			if rt.state != state || rt.material.exam != nil {
+				return nil, ledger.ErrInvalidBlock
+			}
+		}
+		p.bftMu.Lock()
+		defer p.bftMu.Unlock()
+		if p.bft.halted || p.bft.height != state.Height()+1 || p.bft.round != round || p.bft.step != StepPropose || p.bft.validRound != validRound {
+			return nil, ledger.ErrInvalidBlock
+		}
+		return store.signPreparedProposalV11(state, key, prepared, round, validRound, pol)
+	}()
 	if err != nil {
 		if isFatalWALError(err) {
 			p.triggerFatalConsensusStop(err)

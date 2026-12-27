@@ -3220,6 +3220,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 	})
 	var page <-chan syncFrame
 	stopReads := make(chan struct{})
+	var reportInbound repairBucket
+	techReports := pc.session != nil && p.syncRuntimeV11() != nil && p.NetworkID == protocol.TechTestnetID
+	if techReports {
+		p.wg.Add(1)
+		go p.gossipReports(pc, stopReads)
+	}
 	defer func() {
 		close(stopReads)
 		if pc.pages != nil {
@@ -3287,6 +3293,13 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// V11 peers share framing, but own no v10 chain. Only validators
 			// dispatch consensus messages, and both roles admit signed transactions.
 			switch msgType {
+			case MsgNoExamReport:
+				if techReports && len(payload) == ledger.NoExamReportSize && reportInbound.allow(time.Now()) {
+					p.chainMu.Lock()
+					p.syncRuntimeV11().admitReport(payload)
+					p.chainMu.Unlock()
+				}
+				continue
 			case MsgGetPeers, MsgPeers, MsgGetBlocks, MsgBlocksEnd, MsgBlock, MsgTx:
 			case MsgEvidence:
 				if p.syncRuntimeV11().solo != nil {

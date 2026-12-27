@@ -21,8 +21,9 @@ type CertifiedHistoryV11 interface {
 }
 
 type syncRuntimeV11 struct {
-	voting bool
-	solo   *soloRuntimeV11
+	material examMaterialV11
+	voting   bool
+	solo     *soloRuntimeV11
 	// The peer's chainMu serializes state publication and evidence changes.
 	state    *ledger.ExecutionStateV11
 	history  CertifiedHistoryV11
@@ -43,9 +44,14 @@ func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.Execution
 	if networkID == "noegesis-mainnet-1" {
 		sunset = protocol.MainnetSunsetPolicyParams()
 	}
+	expected := "noegesis-" + state.State.Bonding.Network + "-1"
+	if state.IsTechTestnetV11() {
+		expected = protocol.TechTestnetID
+		sunset = protocol.TechTestnetSunsetPolicyParams()
+	}
 	bond := state.State.Bonding
 	if !ok || protocol.PolicyHashV3(policy, sunset) != protocol.PolicyHashV3(bond.Policy, bond.SunsetParams) ||
-		networkID != "noegesis-"+state.State.Bonding.Network+"-1" {
+		networkID != expected {
 		return nil, errors.New("p2p: mismatched v11 network")
 	}
 	p, err := newPeerNodeWithRand(cfg.Identity.Address.String(), nil, nil, rand.Reader)
@@ -148,6 +154,7 @@ func (rt *syncRuntimeV11) prepare(h ledger.BlockHeaderV11, body ledger.BlockBody
 	}
 	return func() {
 		rt.state = next
+		rt.material = examMaterialV11{}
 		rt.mempool.Advance(next)
 		if rt.index != nil {
 			rt.index.AppendRecord(&CertifiedRecordV11{State: next, Body: body, QC: b.QC})

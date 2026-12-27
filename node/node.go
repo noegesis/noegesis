@@ -1065,6 +1065,20 @@ func (n *DevnetNode) assembleExamPayloadOffConsensus(epoch uint64, hCommitTs int
 	return assembleExamPayload(context.Background(), netMode, feeds, corpus, epoch, hCommitTs, futureBlockHash)
 }
 
+func liveRealityPolicy(hCommitTs int64, sources, canaryLenDefault, fullLenDefault int) miner.RealityPolicy {
+	rPolicy := miner.DefaultRealityPolicy(hCommitTs, 0, canaryLenDefault, fullLenDefault)
+	if sources >= 2 {
+		rPolicy.MinDistinctSources = 2
+		if sources == 2 {
+			rPolicy.MaxSourceShareBps = 5_500
+		}
+	} else {
+		rPolicy.MinDistinctSources = 1
+		rPolicy.MaxSourceShareBps = 10_000
+	}
+	return rPolicy
+}
+
 func assembleExamPayload(parent context.Context, netMode string, feeds map[string]string, corpus []byte, epoch uint64, hCommitTs int64, futureBlockHash ncrypto.Hash) (*ledger.BlockExamPayload, *miner.RealityBundle, error) {
 	const fullLenDefault = 1536
 	const canaryLenDefault = 192
@@ -1093,16 +1107,7 @@ func assembleExamPayload(parent context.Context, netMode string, feeds map[strin
 		}
 		cancel()
 
-		rPolicy := miner.DefaultRealityPolicy(hCommitTs, 0, canaryLenDefault, fullLenDefault)
-		if len(feedNames) >= 2 {
-			rPolicy.MinDistinctSources = 2
-			if len(feedNames) == 2 {
-				rPolicy.MaxSourceShareBps = 5_500
-			}
-		} else {
-			rPolicy.MinDistinctSources = 1
-			rPolicy.MaxSourceShareBps = 10_000
-		}
+		rPolicy := liveRealityPolicy(hCommitTs, len(feedNames), canaryLenDefault, fullLenDefault)
 		if bundle, berr := miner.AssembleLayer1RealityBundle(epoch, futureBlockHash, arts, rPolicy); berr == nil {
 			if miner.VerifyRealityBundle(bundle, rPolicy) == nil {
 				payload := ledger.ExamPayloadFromExams(fmt.Sprintf("ep%d-layer1-reality", epoch), bundle.CanaryExam, bundle.FullExam)

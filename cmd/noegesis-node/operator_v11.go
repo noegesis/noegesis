@@ -69,7 +69,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	mode := fs.String("network", "", "Explicit network (devnet or testnet)")
+	mode := fs.String("network", "", "Explicit network (devnet, testnet or techtest)")
 	var anchor, keyPath, genesisPath, hash, dir, addr, httpAddr, out string
 	var timestamp int64
 	var power uint64
@@ -121,12 +121,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				peers = append(peers, peer)
 				return nil
 			})
-			fs.Func("feed", "Exam source name=URL (repeatable)", func(value string) error {
+			parseFeed := func(value string) error {
 				name, url, ok := strings.Cut(value, "=")
 				if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(url) == "" || feeds[name] != "" {
 					return errors.New("expected a unique feed name and URL")
 				}
 				feeds[name] = url
+				return nil
+			}
+			fs.Func("feed", "Exam source name=URL (repeatable)", parseFeed)
+			fs.Func("reality-feeds", "Comma-separated name=URL sources", func(value string) error {
+				for _, entry := range strings.Split(value, ",") {
+					if err := parseFeed(entry); err != nil {
+						return err
+					}
+				}
 				return nil
 			})
 		}
@@ -143,10 +152,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return err
 	}
-	if fs.NArg() != 0 || (*mode != node.NetworkDevnet && *mode != node.NetworkTestnet) {
-		return errors.New("require an explicit devnet or testnet and no positional arguments")
+	if fs.NArg() != 0 || (*mode != node.NetworkDevnet && *mode != node.NetworkTestnet && *mode != node.NetworkTechtest) {
+		return errors.New("require an explicit devnet, testnet or techtest and no positional arguments")
 	}
-	network, err := node.ResolveNetwork(*mode)
+	network, err := node.ResolveNetworkV11(*mode)
 	if err != nil {
 		return err
 	}
@@ -220,10 +229,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return os.WriteFile(filepath.Join(out, "noegesis_proof.json"), encoded, 0600)
 	}
+	if *mode == node.NetworkTechtest {
+		explicit := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "block-interval" {
+				explicit = true
+			}
+		})
+		if !explicit {
+			interval = 10 * time.Second
+		}
+	}
 	if addr == "" || interval <= 0 || (keyPath == "" && len(feeds) > 0) {
 		return errors.New("require a listener, a positive interval and a validator key for feeds")
 	}
-	if keyPath != "" && *mode == node.NetworkTestnet && len(feeds) == 0 {
+	if keyPath != "" && *mode != node.NetworkDevnet && len(feeds) == 0 {
 		return node.ErrRealityFeedsRequired
 	}
 	if httpAddr != "" {

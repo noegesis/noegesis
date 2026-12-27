@@ -1307,6 +1307,8 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 		filepath.Join("cmd", "noegesis-verify-proof", "cli_v11.go"):        true, // Item 21, isolated offline verification.
 		filepath.Join("cmd", "noegesis-verify-proof", "provenance_v11.go"): true, // Item 21, isolated offline verification.
 		genesisV11Rel: true,
+		filepath.Join("ledger", "no_exam_v11.go"):     true, // T2: certificate committee bound.
+		filepath.Join("p2p", "no_exam_v11.go"):        true, // T2: report pool bound.
 		filepath.Join("node", "genesis_block_v11.go"): true, // Item 15c.
 		committeeV11Rel: true, // Wire v11 Plan item 10 (test-only until item 22) shares protocol.MaxActiveValidators
 		policyV3Rel:     true,

@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Technical testnet (T2)**. Add the separate Wire v11 `techtest` network and quorum-certified no-exam settlement. Requires fresh, independently verified genesis. No network reset or deployment.
+
 - **Wire v11 hard cutover (item 22)**. Both peer versions are 11. Use signed genesis entries, pin the independent genesis hash and start with a fresh data directory. No in-place upgrade, network reset or deployment is performed. The default verifier reads v11 proofs. Evaluation gas now includes per-step overhead.
 
 > **What this means for users**: This is the active Phase A security-hardening

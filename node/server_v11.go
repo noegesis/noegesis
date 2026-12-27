@@ -73,7 +73,7 @@ func (n *SyncNodeV11) handleStatusV11(w http.ResponseWriter, _ *http.Request) {
 		"block_hash": tip.Hash().Hex(), "epoch": status.Epoch,
 		"h_start": status.Start, "h_commit": status.Commit, "h_exam": status.Exam, "h_reveal": status.Reveal, "h_final": status.Final,
 		"tier_id": status.Tier, "min_bond_noets": status.MinBond, "total_minted_noe": noetsToNOE(status.Minted),
-		"bootstrap_open": status.Free, "bootstrap_difficulty_bits": status.Difficulty, "zero_premine": n.mode == NetworkTestnet,
+		"bootstrap_open": status.Free, "bootstrap_difficulty_bits": status.Difficulty, "zero_premine": n.mode != NetworkDevnet,
 		"generation": status.Generation, "baseline_name": status.Baseline, "baseline_bits_per_byte": bpb,
 		"peers": n.peer.PeerCount(), "mempool_count": status.Pending,
 		"baseline_arch_hash": tip.BaselineArchHash.Hex(), "baseline_weight_root": tip.BaselineWeightRoot.Hex(),

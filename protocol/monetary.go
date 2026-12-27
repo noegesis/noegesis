@@ -387,6 +387,8 @@ func InterimDevnetDesktopPolicy() NichePolicy {
 // to its deterministic NichePolicy (committed into GenesisHash via PolicyHash).
 func PolicyForNetwork(networkID string) (NichePolicy, bool) {
 	switch networkID {
+	case TechTestnetID:
+		return TechTestnetEdgePolicy(), true
 	case "noegesis-mainnet-1":
 		return DefaultEdgePolicy(), true
 	case "noegesis-testnet-1", "noegesis-devnet-1":

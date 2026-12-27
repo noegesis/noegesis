@@ -41,6 +41,9 @@ const maxMempoolBytesV11 = 8 * MaxBlockTxBytes
 
 func (m *MempoolV11) Submit(tx *Tx) (ncrypto.Hash, bool, error) {
 	var zero ncrypto.Hash
+	if tx != nil && (tx.Type == TxReveal || tx.Type == TxChallenge) && m.pool.activeEpoch.NoExamV11() {
+		return zero, false, ErrInvalidTxPayload
+	}
 	if m.solo && tx != nil && (tx.Type == TxValidatorStake || tx.Type == TxValidatorUnstake) {
 		return zero, false, ErrInvalidTxPayload
 	}
