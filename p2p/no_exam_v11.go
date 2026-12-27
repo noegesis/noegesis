@@ -14,6 +14,8 @@ import (
 
 const MsgNoExamReport byte = 0x19
 
+const errExamPendingV11 = ncrypto.SentinelError("p2p: awaiting a full exam or a no-exam certificate")
+
 // All fields are scoped to one verified predecessor and protected by chainMu.
 // Only verified reports are retained. They are never persisted or sent in pages.
 type examMaterialV11 struct {

@@ -316,7 +316,9 @@ func (p *PeerNode) proposeV11(automatic bool, build func(*ledger.ExecutionStateV
 	}
 	if validRound < 0 {
 		h, body, err := build(state, key.Address, round)
-		if automatic && err == nil && h.Height == 0 {
+		// Polling before the exam or its alternative is ready is normal.
+		// No proposal was signed and the usual round timers stay in force.
+		if automatic && (err == errExamPendingV11 || (err == nil && h.Height == 0)) {
 			return nil
 		}
 		if err != nil {

@@ -225,7 +225,7 @@ func (p *PeerNode) assembleProposalV11(state *ledger.ExecutionStateV11, proposer
 		body.ExamPayload, body.NoExamCertificate = rt.decision()
 		if body.ExamPayload == nil && len(body.NoExamCertificate) == 0 {
 			p.chainMu.RUnlock()
-			return empty, ledger.BlockBodyV11{}, ledger.ErrInsufficientQuorum
+			return empty, ledger.BlockBodyV11{}, errExamPendingV11
 		}
 	}
 	pending := rt.evidence.Pool().PendingEvidence()

@@ -182,6 +182,9 @@ func TestTechtestReportGossip(t *testing.T) {
 	if two != nil {
 		t.Fatal("minority certificate")
 	}
+	if err := leader.TryProposeV11(func() int64 { return tip.TimestampUnix + 10 }, nil); err != nil || leader.Height() != 216 {
+		t.Fatal("automatic proposer must wait for a decision", err)
+	}
 	if err := others[1].CollectExamV11(missing); err != nil {
 		t.Fatal(err)
 	}
