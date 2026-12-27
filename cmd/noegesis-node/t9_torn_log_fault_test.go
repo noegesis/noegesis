@@ -371,6 +371,34 @@ func buildNodeT9HelperBinary(t *testing.T) string {
 	return outPath
 }
 
+// The recovered validators are still appending. LoadBlocks expects a
+// stable file size, so take exactly the committed prefix already compared
+// over HTTP. A short or invalid record anywhere in that prefix must fail.
+func snapshotT9Prefix(t *testing.T, dir string, height uint64) *node.DiskStore {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "blocks.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := 0
+	for h := uint64(1); h <= height; h++ {
+		if len(raw)-end < 4 {
+			t.Fatalf("%s: missing header at %d", dir, h)
+		}
+		n := binary.BigEndian.Uint32(raw[end : end+4])
+		end += 4
+		if n == 0 || n > node.MaxPersistedBlockRecordBytes || int(n) > len(raw)-end {
+			t.Fatalf("%s: invalid persisted frame at %d (size %d)", dir, h, n)
+		}
+		end += int(n)
+	}
+	snapshot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(snapshot, "blocks.log"), raw[:end], 0600); err != nil {
+		t.Fatal(err)
+	}
+	return &node.DiskStore{Dir: snapshot}
+}
+
 // TestT9B_AllFourValidatorsMidWriteCrashSameHeightRecoversLockedHash launches
 // all 4 validators via the ./node test-binary helper (zero production hooks) so
 // all 4 genuinely crash mid-AppendBlock at the exact same height H=4 AFTER
@@ -588,7 +616,7 @@ func TestT9B_AllFourValidatorsMidWriteCrashSameHeightRecoversLockedHash(t *testi
 	// Verify every validator's persisted QC at height H has only votes for lockedHashH
 	// and no duplicate/conflicting vote for the same validator at (H, round, type).
 	for _, np := range cl.vals {
-		ds := &node.DiskStore{Dir: np.dataDir}
+		ds := snapshotT9Prefix(t, np.dataDir, commonH)
 		blks, err := ds.LoadBlocks()
 		if err != nil {
 			t.Fatalf("post-recovery LoadBlocks(%s): %v", np.name, err)
