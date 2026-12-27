@@ -343,6 +343,7 @@ func TestV11_06_ProductionCodeDoesNotReferenceV11ExamRootSymbols(t *testing.T) {
 		protoRel:  true,
 		ledgerRel: true,
 	}
+	allowedFiles[filepath.Join("p2p", "no_exam_v11.go")] = true   // T2: validate collected exams.
 	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true // Item 15a, test-only until item 22.
 
 	fset := token.NewFileSet()

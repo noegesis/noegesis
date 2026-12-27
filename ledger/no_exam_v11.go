@@ -20,42 +20,6 @@ const (
 
 type NoExamStatementV11 [NoExamStatementSize]byte
 
-// NewNetworkExecutionStateV11 binds the exception only at verified genesis.
-// Generic execution fixtures and legacy entry points cannot opt in by policy alone.
-func NewNetworkExecutionStateV11(id string, header BlockHeaderV11, state StateRootInputV11, epoch *protocol.EpochEngine) (*ExecutionStateV11, error) {
-	s, err := NewExecutionStateV11(header, state, epoch)
-	if err != nil {
-		return nil, err
-	}
-	if id == protocol.TechTestnetID {
-		b := state.Bonding
-		if b.Network != "testnet" || b.Schedule != EpochSchedule(protocol.TechTestnetPhaseDurations()) || protocol.PolicyHashV3(b.Policy, b.SunsetParams) != protocol.PolicyHashV3(protocol.TechTestnetEdgePolicy(), protocol.TechTestnetSunsetPolicyParams()) {
-			return nil, ErrInvalidBlock
-		}
-		s.techTestnet = true
-	}
-	return s, nil
-}
-
-func (s *ExecutionStateV11) IsTechTestnetV11() bool { return s.techTestnet }
-
-func (s *ExecutionStateV11) NoExamStatementV11() (NoExamStatementV11, bool) {
-	var msg NoExamStatementV11
-	if !s.techTestnet || s.commitTimestamp <= 0 {
-		return msg, false
-	}
-	slot := s.NextExamSlot()
-	if slot == nil {
-		return msg, false
-	}
-	copy(msg[:], s.genesis[:])
-	binary.BigEndian.PutUint64(msg[32:], slot.Epoch)
-	binary.BigEndian.PutUint64(msg[40:], s.Height()+1)
-	copy(msg[48:], slot.FutureBlockHash[:])
-	binary.BigEndian.PutUint64(msg[80:], uint64(s.commitTimestamp))
-	return msg, true
-}
-
 func (msg NoExamStatementV11) SignReport(key *ncrypto.KeyPair) ([]byte, error) {
 	sig, err := key.SignDeterministic(ContextNoExamV11, msg[:])
 	if err != nil {

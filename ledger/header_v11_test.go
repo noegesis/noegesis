@@ -640,6 +640,8 @@ func TestV11_15a_ProductionCodeDoesNotReferenceV11HeaderSymbols(t *testing.T) {
 			return nil
 		}
 		if path == filepath.Join("..", "ledger", "execution_v11.go") ||
+			path == filepath.Join("..", "node", "techtest_v11.go") || // T2
+			path == filepath.Join("..", "p2p", "no_exam_v11.go") || // T2
 			path == filepath.Join("..", "ledger", "mempool_v11.go") ||
 			path == filepath.Join("..", "node", "sync_v11.go") ||
 			path == filepath.Join("..", "node", "provenance_v11.go") ||
