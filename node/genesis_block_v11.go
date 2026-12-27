@@ -53,7 +53,7 @@ func LoadNetworkGenesisV11(raw []byte, networkID string) (*GenesisBlockV11, *led
 
 // buildGenesisBlockV11 uses only validated inputs. The policy commits the
 // schedule, so no external clock, network default or claimed root is needed.
-func buildGenesisBlockV11(spec *GenesisFileSpecV11, docHash ncrypto.Hash, vals []ledger.Validator, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams) (*GenesisBlockV11, error) {
+func buildGenesisBlockV11(spec *GenesisFileSpecV11, docHash ncrypto.Hash, vals []ledger.Validator, proposer ncrypto.Address, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams) (*GenesisBlockV11, error) {
 	arch, err := decodeHash32(spec.BaselineArchHash)
 	if err != nil {
 		return nil, err
@@ -78,7 +78,7 @@ func buildGenesisBlockV11(spec *GenesisFileSpecV11, docHash ncrypto.Hash, vals [
 	}
 	// A single-proposer devnet has two empty validator lists in StateRoot_v1
 	// and zero validator hashes in the header. BFT always has a real set.
-	committee := &ledger.CommitteeStateV11{}
+	committee := &ledger.CommitteeStateV11{SoloProposer: proposer}
 	var validatorsHash, nextValidatorsHash ncrypto.Hash
 	if len(bootstrap) != 0 {
 		committee, err = ledger.NewCommitteeStateV11(bonding)

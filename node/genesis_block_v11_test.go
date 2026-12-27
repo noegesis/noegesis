@@ -115,12 +115,22 @@ func TestV11_22_EmptyDevnetGenesis(t *testing.T) {
 	for _, zeroPremine := range []bool{false, true} {
 		t.Run(fmt.Sprintf("zero_premine_%t", zeroPremine), func(t *testing.T) {
 			p := v11TestGenesisParams{
-				network: NetworkDevnet, networkID: "noegesis-devnet-1", externalAnchor: "devnet:solo-mode",
+				network: NetworkDevnet, networkID: "noegesis-devnet-1", externalAnchor: testSoloAnchorV11, genesisTimeUnix: 1700000000,
 				policy: protocol.InterimDevnetDesktopPolicy(), sunset: protocol.TestnetSunsetPolicyParams(),
 				zeroPremine: zeroPremine,
 			}
-			spec, raw := v11BuildTestGenesis(t, p)
-			if _, err := VerifyNetworkGenesisV11(raw, p.networkID); err != nil {
+			var raw []byte
+			if zeroPremine {
+				_, raw = v11BuildTestGenesis(t, p)
+			} else {
+				var err error
+				raw, err = BuildNetworkGenesisV11(p.network, p.externalAnchor, p.genesisTimeUnix, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			spec, err := VerifyNetworkGenesisV11(raw, p.networkID)
+			if err != nil {
 				t.Fatal(err)
 			}
 			g, err := AssembleGenesisBlockV11(raw, p.policy, p.sunset)
@@ -137,12 +147,12 @@ func TestV11_22_EmptyDevnetGenesis(t *testing.T) {
 			// Independent Python SHA-256 vectors over the canonical document,
 			// sorted account records, empty staking sections and 380-byte header.
 			wantSupply := uint64(5000 * protocol.NoetsPerNOE)
-			wantRoot := "15ce5076ee8e226eb9b20e1492f9c32371f63f80adb09951cdcc11fa8e0923d8"
-			wantHash := "4fae176e29be85f72f0a33b2842a0bae47a1d20558a5d99284773342d6e331a9"
+			wantRoot := "fe088b7791bb426f042cbc7cb27567aa8bf76627c523421e65635c69b536dd4a"
+			wantHash := "bb499c29b63fce0246311d2f3267317ca1b2e8db8b7d48ff843bbb371ba7a4f3"
 			if zeroPremine {
 				wantSupply = 0
-				wantRoot = "74240ff89be5d55578d16ce751983ae9c150c577c0937a7ad2c9c0b017a8c303"
-				wantHash = "7a82586b10a96fdd4fca0982e9f86a6e14416078496f5441cb192cddf11c6490"
+				wantRoot = "0044ac37c5c2600efe0a2fea9663b09e0f07b33be1bcdf7eacd2f9cae68a32f4"
+				wantHash = "b00be13c4a6b747ca8832c5dbd5f224ba4f055df1ceb2ba1d5043d6ef41c9d15"
 			}
 			if h.StateRoot.Hex() != wantRoot || h.Hash().Hex() != wantHash {
 				t.Fatalf("unexpected solo genesis: state=%s hash=%s", h.StateRoot.Hex(), h.Hash().Hex())

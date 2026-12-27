@@ -694,6 +694,29 @@ func verifyGenesisV11(raw []byte, local protocol.NichePolicy, sunset protocol.Su
 
 // Both ceremony and verification must validate the same signed inputs. Compute
 // all four commitments from those inputs, never from file-supplied hashes.
+const soloAnchorPrefixV11 = "devnet:solo:"
+
+// The address is derived from the canonical document, never from peer input
+// or a local configuration override. Only an empty devnet may use this prefix.
+func soloProposerV11(spec *GenesisFileSpecV11) (ncrypto.Address, error) {
+	var zero ncrypto.Address
+	suffix, reserved := strings.CutPrefix(spec.ExternalAnchor, soloAnchorPrefixV11)
+	if len(spec.GenesisCommittee) != 0 || spec.Network != NetworkDevnet {
+		if reserved {
+			return zero, fmt.Errorf("%w: reserved solo anchor", ErrGenesisInvalidFieldV11)
+		}
+		return zero, nil
+	}
+	if spec.NetworkID != "noegesis-devnet-1" || !reserved || !genesisLowerHex64ReV11.MatchString(suffix) {
+		return zero, fmt.Errorf("%w: single-proposer devnet requires a bound address", ErrGenesisInvalidFieldV11)
+	}
+	hash, err := decodeHash32(suffix)
+	if err != nil || ncrypto.Address(hash) == zero {
+		return zero, fmt.Errorf("%w: invalid single-proposer address", ErrGenesisInvalidFieldV11)
+	}
+	return ncrypto.Address(hash), nil
+}
+
 func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunset protocol.SunsetPolicyParams, expectedID *string) (*verifiedGenesisV11, error) {
 	if spec.GenesisCommittee == nil {
 		spec.GenesisCommittee = []GenesisValidatorTx{}
@@ -768,6 +791,11 @@ func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunse
 	}
 	if (spec.Network == NetworkTestnet || spec.Network == NetworkMainnet) && len(spec.GenesisCommittee) == 0 {
 		return nil, fmt.Errorf("%w: network=%s", ledger.ErrEmptyValidatorSet, spec.Network)
+	}
+
+	proposer, err := soloProposerV11(&spec)
+	if err != nil {
+		return nil, err
 	}
 
 	// g. Validate local policy v3 and require exact policy_hash match.
@@ -876,7 +904,7 @@ func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunse
 	spec.GenesisDocHash = wantDocHash.Hex()
 
 	// k. Neither declared hash is an input to the state or the header.
-	block, err := buildGenesisBlockV11(&spec, wantDocHash, vals, local, sunset)
+	block, err := buildGenesisBlockV11(&spec, wantDocHash, vals, proposer, local, sunset)
 	if err != nil {
 		return nil, err
 	}
