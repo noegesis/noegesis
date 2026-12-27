@@ -9,31 +9,29 @@
   <array>
     <string>/usr/local/bin/noegesis-node</string>
     <string>run</string>
+    <!-- Replace the user, trusted hash, peers (host:port) and feed (name=URL). -->
+    <string>-network</string>
+    <string>techtest</string>
     <string>-genesis-file</string>
     <string>/Users/REPLACE_USER/.noegesis/genesis.json</string>
-    <string>-node-id</string>
-    <string>validator-1</string>
-    <string>-addr</string>
+    <string>-genesis-hash</string>
+    <string>REPLACE_GENESIS_HASH</string>
+    <string>-data-dir</string>
+    <string>/Users/REPLACE_USER/.noegesis/data</string>
+    <string>-http-addr</string>
     <string>127.0.0.1:8090</string>
     <string>-p2p-addr</string>
     <string>0.0.0.0:9090</string>
-    <!-- If behind NAT/0.0.0.0, add: <string>-p2p-advertise</string><string>PUBLIC_IP:9090</string> -->
-    <string>-no-default-seeds</string>
-    <string>-peers</string>
-    <string>PEER1_HOST:9090,PEER2_HOST:9090</string>
-    <string>-reality-feeds</string>
-    <string>arxiv=https://export.arxiv.org/api/query?search_query=cat:cs.AI&amp;max_results=5</string>
-    <string>-bft-interval</string>
-    <string>10s</string>
-    <string>-data-dir</string>
-    <string>/Users/REPLACE_USER/.noegesis/data</string>
-  </array>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>NOEGESIS_VALIDATOR_KEY_FILE</key>
+    <string>-peer</string>
+    <string>REPLACE_PEER_1</string>
+    <string>-peer</string>
+    <string>REPLACE_PEER_2</string>
+    <!-- For an observer remove the following two flag/value pairs. -->
+    <string>-validator-key</string>
     <string>/Users/REPLACE_USER/.noegesis/validator-wallet.json</string>
-  </dict>
+    <string>-feed</string>
+    <string>REPLACE_FEED</string>
+  </array>
 
   <key>RunAtLoad</key>
   <true/>
@@ -42,9 +40,8 @@
   <key>KeepAlive</key>
   <false/>
 
-  <!-- Node internal graceful shutdown timeout is 8s; 10s leaves 2s margin before SIGKILL. -->
   <key>ExitTimeOut</key>
-  <integer>10</integer>
+  <integer>60</integer>
 
   <key>Umask</key>
   <integer>63</integer>

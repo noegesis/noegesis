@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Operator guidance (T6)**. Align the runbook, systemd and launchd examples and wallet staking guidance with Wire v11. Replace the example settings before use. The systemd example now leaves failed nodes stopped for inspection.
+
 - **Technical testnet (T2)**. Add the separate Wire v11 `techtest` network and quorum-certified no-exam settlement. Requires fresh, independently verified genesis. No network reset or deployment.
 
 - **Wire v11 hard cutover (item 22)**. Both peer versions are 11. Use signed genesis entries, pin the independent genesis hash and start with a fresh data directory. No in-place upgrade, network reset or deployment is performed. The default verifier reads v11 proofs. Evaluation gas now includes per-step overhead.

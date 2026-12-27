@@ -62,10 +62,24 @@ func TestTechtestOperator(t *testing.T) {
 	if err := run(ctx, args, io.Discard, io.Discard); !errors.Is(err, node.ErrRealityFeedsRequired) {
 		t.Fatal("missing live feeds", err)
 	}
+	checkTechtestStart(t, append(args, "-reality-feeds", "wikipedia=http://127.0.0.1:1,github=http://127.0.0.1:2"), spec.GenesisHash)
+	// Restart sequentially with the same signing state. No service is installed.
+	for _, name := range []string{"noegesis-node.service", "com.noegesis.node.plist"} {
+		t.Run(name, func(t *testing.T) {
+			argv := operatorTemplateArgs(t, name, filepath.Join(dir, "genesis"), spec.GenesisHash, filepath.Join(dir, "node"), path)
+			checkTechtestStart(t, argv, spec.GenesisHash)
+		})
+	}
+}
+
+func checkTechtestStart(t *testing.T, args []string, hash string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, append(args, "-reality-feeds", "wikipedia=http://127.0.0.1:1,github=http://127.0.0.1:2"), readyWriter(ready), io.Discard)
+		done <- run(ctx, args, readyWriter(ready), io.Discard)
 	}()
 	select {
 	case err := <-done:
@@ -88,7 +102,7 @@ func TestTechtestOperator(t *testing.T) {
 			Zero    bool   `json:"zero_premine"`
 			Final   int    `json:"h_final"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil || status.Network != "techtest" || status.ID != protocol.TechTestnetID || status.Hash != spec.GenesisHash || status.Version != 11 || !status.Zero || status.Final != 360 {
+		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil || status.Network != "techtest" || status.ID != protocol.TechTestnetID || status.Hash != hash || status.Version != 11 || !status.Zero || status.Final != 360 {
 			t.Fatal(status, err)
 		}
 		cancel()
