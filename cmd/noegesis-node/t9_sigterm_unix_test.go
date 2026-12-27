@@ -179,7 +179,11 @@ func TestT9_SIGTERM_RollingRestart20x(t *testing.T) {
 
 	minH := c.assertFullClusterHealthyAndIdentical(c.vals, 1)
 	c.assertNoDoubleSignEvidence(c.vals)
-	c.StopAll()
+	// StopAll uses SIGKILL and can tear the next frame between the length
+	// and body writes. Inspect the log after a verified graceful exit.
+	for _, v := range c.vals {
+		sigtermProcAndVerifyCleanExit(t, v)
+	}
 	c.assertPersistedBlocksZeroEvidence(c.vals)
 	t.Logf("T9 rolling SIGTERM 20x PASS: maxStop=%s finalMinHeight=%d (all 4 identical, 0 torn logs, 0 double-sign)", maxStop, minH)
 }
@@ -248,7 +252,11 @@ func TestT9_SIGTERM_SimultaneousAllFourRestart(t *testing.T) {
 	}
 	finalMinH := c.assertFullClusterHealthyAndIdentical(c.vals, targetH)
 	c.assertNoDoubleSignEvidence(c.vals)
-	c.StopAll()
+	// StopAll uses SIGKILL and can tear the next frame between the length
+	// and body writes. Inspect the log after a verified graceful exit.
+	for _, v := range c.vals {
+		sigtermProcAndVerifyCleanExit(t, v)
+	}
 	c.assertPersistedBlocksZeroEvidence(c.vals)
 	t.Logf("T9 simultaneous all-4 SIGTERM PASS: allStop=%s before=%d finalMinHeight=%d (all %d recorded blocks unchanged)",
 		allStopDur, maxBefore, finalMinH, len(recorded))
