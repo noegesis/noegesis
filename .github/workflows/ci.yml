@@ -388,7 +388,7 @@ jobs:
   fault-test:
     name: Multi-Process Fault Tests (linux/amd64)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -404,7 +404,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run T5 extended multi-process fault suite (make fault-test)
+      - name: Run T5 and T9 multi-process fault suite (make fault-test)
         run: make fault-test
 
   nightly-stress-race:
