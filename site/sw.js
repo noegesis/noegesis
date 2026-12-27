@@ -1,6 +1,6 @@
 importScripts("/models.js", "/vm.js");
 
-const CACHE_NAME = "noegesis-pwa-v29";
+const CACHE_NAME = "noegesis-pwa-v30";
 const CORE_ASSETS = [
   "/",
   "/index.html",

@@ -60,7 +60,7 @@
     <section class="hero">
       <div class="hero-stage">
         <div class="hero-copy">
-          <div class="hero-meta"><span data-i18n="hero_kind">开源 AI 网络</span><span data-i18n="hero_meta">历史演示 · 公开测试网尚未开放</span></div>
+          <div class="hero-meta"><span data-i18n="hero_kind">开源 AI 网络</span><span data-i18n="hero_meta">历史演示 · 测试网均未开放</span></div>
           <h1><span data-i18n="hero_title">一个持续进化的</span> <strong data-i18n="hero_em">公共开源 AI</strong></h1>
           <p class="hero-subtitle" data-i18n="hero_subtitle">谁都可以训练新模型。新旧模型做同一套题，区块链记录成绩。胜出的模型公开分享，成为下一轮的起点。</p>
           <div class="hero-actions">
@@ -169,7 +169,7 @@
         <div class="triage-card">
           <strong data-i18n="tri3_tag">适合开发者</strong>
           <h3 data-i18n="tri3_title">改进下一代 AI</h3>
-          <p data-i18n="tri3_desc">在电脑上运行开发网，训练自己的模型，和本地基线做同一套题。公开参赛尚未开放。</p>
+          <p data-i18n="tri3_desc">主线已切换到 Wire v11。你可以在本地开发网训练模型，与本地基线比成绩。公开参赛尚未开放。</p>
           <a class="btn-cta" href="#genesis" data-i18n="tri3_btn">查看开发指南 →</a>
         </div>
       </div>
@@ -192,7 +192,7 @@
         </details>
         <details class="faq-item">
           <summary><span data-i18n="basic_q3">参与需要买币吗？</span><span class="faq-toggle" aria-hidden="true">+</span></summary>
-          <div class="faq-answer" data-i18n="basic_a3">体验模型、验证文件和参与社区讨论都不需要钱包或代币。技术测试网和公开测试网均未开放。技术测试网计划邀请节点运营者参与，不设奖励。</div>
+          <div class="faq-answer" data-i18n="basic_a3">体验模型、验证文件和参与讨论都不需要钱包或代币。技术测试网尚未开放，将只邀请节点运营者参加，不设奖励。公开测试网还没有开放日期。</div>
         </details>
       </div>
     </section>
@@ -208,16 +208,16 @@
       <details class="more" id="genesis">
         <summary data-i18n="learn_genesis">如何在电脑上运行节点、训练模型？</summary>
         <div class="cli-box">
-          <div class="cli-head" data-i18n="gen_cli_head">先在电脑上运行本地节点（需要 Git 和 Go 1.27+）</div>
+          <div class="cli-head" data-i18n="gen_cli_head">从主线编译 Wire v11 节点（需要 Git、Make 和 Go 1.27+）</div>
           <pre><code>git clone --branch main https://github.com/noegesis/noegesis.git
 cd noegesis
-go build -o ./bin/noegesis-node ./cmd/noegesis-node
-go build -o ./bin/noegesis-wallet ./cmd/noegesis-wallet
-./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./bin/data-devnet</code></pre>
+make build</code></pre>
         </div>
-        <p data-i18n="node_open">启动后在浏览器打开 http://127.0.0.1:8090/ 。请使用 main 源码，旧版 v0.9.0 已停止支持。</p>
+        <p data-i18n="node_open">编译后留在 noegesis 目录，按下方步骤启动独立开发网。请使用新的数据目录和创世文件，勿复用旧网数据。</p>
         <div class="resource-links">
+          <a href="explorer.html?role=neuron#join" data-i18n="node_guide">启动本地节点 →</a>
           <a href="explorer.html?role=evolver#join" data-i18n="train_guide">本地训练步骤 →</a>
+          <a href="download.html#node" data-model-link data-i18n="verify_guide">下载并验真本地模型 →</a>
           <a href="https://github.com/noegesis/noegesis/blob/main/docs/TECH-TESTNET-PLAN.md" data-i18n="network_guide">测试网计划 ↗</a>
         </div>
         <div class="proto-grid" id="genesis-grid"></div>

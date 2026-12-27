@@ -405,8 +405,8 @@
     if (archived()) {
       const block = view.blocks.find(b => b.height === st.height);
       note.textContent = (source !== "local" && cached ? t("暂无实时上报。", "No live updates. ") : "") +
-        t("以下为旧测试网历史快照，余额已作废。技术测试网和公开测试网均未开放。",
-          "Showing a historical snapshot of the old testnet. Balances are void. Both the technical and public testnets are closed.") +
+        t("以下为旧测试网历史快照，余额已作废。主线已切换到 Wire v11。受邀技术测试网与公开测试网均未开放。",
+          "Showing a historical snapshot of the old testnet. Balances are void. The main branch now uses Wire v11. Neither the invite-only technical testnet nor the public testnet is open.") +
         (block?.timestamp ? t(" 存档最新区块时间 ", " Latest archived block ") + fmtUnixUtc(block.timestamp) : "");
     } else {
       note.textContent = unavailable ? relayNotice() : "";
@@ -469,16 +469,7 @@
     return `<a class="model-download" href="download.html?gen=${m.id}&amp;lang=${lang}">${t("下载与验证 ↓", "Download & verify ↓")}</a>`;
   }
 
-  function renderLineage() {
-    const all = view.lineage,
-      g = model(),
-      box = $("champions");
-    const matched = g && NoegesisModels.match(currentData.status, g);
-    const page = new URL(location.href);
-    if (selected === null) page.searchParams.delete("gen");
-    else if (selected !== undefined) page.searchParams.set("gen", selected);
-    if (page.searchParams.has("lang") || lang === "en") page.searchParams.set("lang", lang);
-    if (page.href !== location.href) window.history.replaceState(null, "", page.href);
+  function syncModelLinks(g, matched) {
     for (const a of document.querySelectorAll("[data-model-link], a[href^='/']")) {
       const download = a.hasAttribute("data-model-link");
       if (download && selected !== null && !matched) {
@@ -492,11 +483,24 @@
       url.searchParams.delete("gen");
       if (matched) url.searchParams.set("gen", matched.id);
       else if (!g) {
-        for (const value of page.searchParams.getAll("gen")) url.searchParams.append("gen", value);
+        for (const value of new URL(location.href).searchParams.getAll("gen")) url.searchParams.append("gen", value);
       }
       url.searchParams.set("lang", lang);
       a.setAttribute("href", url.pathname + url.search + url.hash);
     }
+  }
+
+  function renderLineage() {
+    const all = view.lineage,
+      g = model(),
+      box = $("champions");
+    const matched = g && NoegesisModels.match(currentData.status, g);
+    const page = new URL(location.href);
+    if (selected === null) page.searchParams.delete("gen");
+    else if (selected !== undefined) page.searchParams.set("gen", selected);
+    if (page.searchParams.has("lang") || lang === "en") page.searchParams.set("lang", lang);
+    if (page.href !== location.href) window.history.replaceState(null, "", page.href);
+    syncModelLinks(g, matched);
     $("history").disabled = !all.length;
     const i = all.indexOf(g),
       first = Math.max(0, Math.min(i - 1, all.length - 3));
@@ -654,34 +658,51 @@
     }
   }
   let activeRole = ["evolver", "cortex"].includes(params.get("role")) ? params.get("role") : "neuron";
-  const localNodeCommands = `git clone --branch main https://github.com/noegesis/noegesis.git
-cd noegesis
-go build -o ./bin/noegesis-node ./cmd/noegesis-node
-go build -o ./bin/noegesis-wallet ./cmd/noegesis-wallet
-./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./bin/data-devnet`;
-  const trainCommands = `./bin/noegesis-wallet devnet-key -name Alice -out ./bin/data-devnet/alice.json
-python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin ./bin/noegesis-wallet --wallet ./bin/data-devnet/alice.json --train WHITEPAPER.md,README.md --state-file ./bin/data-devnet/pending.json --wait-timeout 120`;
-  const clusterCommand = "docker compose -f docker-compose.bft.yml up --build";
+  const localNodeCommands = `(
+set -e
+d="$(mktemp -d)"
+./bin/noegesis-wallet keygen -out "$d/validator.json"
+common=(-network devnet -anchor devnet:local -unix "$(date +%s)")
+./bin/noegesis-node gentx "\${common[@]}" -validator-key "$d/validator.json" -power 20000000000 > "$d/entry"
+./bin/noegesis-node genesis "\${common[@]}" -gentx "$d/entry" > "$d/genesis.json"
+checked="$(./bin/noegesis-node verify-genesis -network devnet -genesis-file "$d/genesis.json")"
+flags=(-network devnet -genesis-file "$d/genesis.json" -genesis-hash "\${checked##*genesis_hash=}" -data-dir "$d/data")
+./bin/noegesis-node init-validator-state "\${flags[@]}"
+printf 'GENESIS=%q\\n' "$d/genesis.json"
+./bin/noegesis-node run "\${flags[@]}" -validator-key "$d/validator.json" -p2p-addr 127.0.0.1:9090 -http-addr 127.0.0.1:8090
+)`;
+  const trainCommands = `(
+set -e
+m="$(mktemp -d)"
+./bin/noegesis-wallet keygen -out "$m/miner.json"
+python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet "$m/miner.json" \\
+  --wallet-bin ./bin/noegesis-wallet --train WHITEPAPER.md --state-file "$m/pending.json"
+)`;
+  const clusterCommand = "make docker-e2e";
   const ROLE_GUIDES = {
     neuron: {
       zh: {
         title: "在电脑上启动单节点开发网",
-        badge: "Git · Go 1.27+",
-        desc: "保持终端开启，打开 http://127.0.0.1:8090/ 查看本地区块。请使用 main 源码，旧版 v0.9.0 已停止支持。",
+        badge: "Bash · Go 1.27+",
+        desc: "先按首页指南编译主线，在 noegesis 目录用 Bash 运行。每次会在新临时目录创建独立的 Wire v11 开发网，仅供本机演示。保持终端开启，记下输出的 GENESIS 行供验真使用。在本机打开 http://127.0.0.1:8090/api/status 查看进度。",
         cmd: localNodeCommands,
+        more: "首页编译步骤 →",
+        path: "/#genesis",
       },
       en: {
         title: "Start a single-node devnet",
-        badge: "Git · Go 1.27+",
-        desc: "Keep this terminal open. Visit http://127.0.0.1:8090/ to see local blocks. Build from main. The old v0.9.0 release is unsupported.",
+        badge: "Bash · Go 1.27+",
+        desc: "Build main using the homepage guide, then run this in Bash from the noegesis directory. Each run creates a separate Wire v11 devnet in a fresh temporary directory for local use only. Keep this terminal open and save the GENESIS line for verification. Check http://127.0.0.1:8090/api/status locally.",
         cmd: localNodeCommands,
+        more: "Build instructions →",
+        path: "/#genesis",
       },
     },
     evolver: {
       zh: {
         title: "在本机训练并与本地基线比较",
         badge: "Python 3",
-        desc: "先按「运行节点」启动开发网。另开终端，进入刚下载的 noegesis 目录。首次运行时创建 Alice 演示钱包，已有该钱包请跳过第一行。仅供本机演示，结果不会提交到公网。",
+        desc: "按「运行节点」启动本地开发网后，另开终端进入 noegesis 目录。示例会创建临时钱包，用 WHITEPAPER.md 训练并提交到本机。等结算后再按代次下载。示例未声明权重许可，开发网会提示警告。只提交你有权公开的模型。",
         cmd: trainCommands,
         more: "其他训练方式与模型导入 ↗",
         path: "README.md",
@@ -689,7 +710,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       en: {
         title: "Train against your local baseline",
         badge: "Python 3",
-        desc: "Start the devnet under Run a node. In another terminal, open the cloned noegesis directory. Skip the first line if the Alice demo wallet exists. Use it only locally. Results stay on the devnet.",
+        desc: "Start the devnet under Run a node. In another terminal, open the noegesis directory. The demo creates a temporary wallet, trains on WHITEPAPER.md and submits locally. Wait for settlement before downloading. The devnet warns about the unspecified model license. Only submit models you may share.",
         cmd: trainCommands,
         more: "More training and import examples ↗",
         path: "README.md",
@@ -699,7 +720,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       zh: {
         title: "观察本地多节点验证",
         badge: "Docker Compose",
-        desc: "在 noegesis 目录运行。先停止单节点演示，避免端口冲突。演示身份仅限本地使用。技术测试网将在 Wire v11 切换后邀请运营者参与，不设奖励。",
+        desc: "在主线源码目录运行三节点演练，需要 Go 1.27+、Make 和 Python 3。受邀技术测试网不设奖励，开网前还需完成四机、两个网络、连续 72 小时的实测。",
         cmd: clusterCommand,
         more: "技术测试网计划 ↗",
         path: "docs/TECH-TESTNET-PLAN.md",
@@ -707,7 +728,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       en: {
         title: "Watch local validators agree on blocks",
         badge: "Docker Compose",
-        desc: "Run this in the noegesis directory. Stop the single-node demo first to avoid port conflicts. Demo identities are for local use only. The technical testnet will invite operators after the Wire v11 transition and offers no rewards.",
+        desc: "Run this three-node demo from the main source directory with Go 1.27+, Make and Python 3. The invite-only technical testnet offers no rewards. It still needs a 72-hour trial on four machines across two networks.",
         cmd: clusterCommand,
         more: "Technical testnet plan ↗",
         path: "docs/TECH-TESTNET-PLAN.md",
@@ -739,7 +760,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     `;
     if (g.more) {
       const link = document.createElement("a");
-      link.href = "https://github.com/noegesis/noegesis/blob/main/" + g.path;
+      link.href = g.path.startsWith("/") ? g.path : "https://github.com/noegesis/noegesis/blob/main/" + g.path;
       link.className = "action";
       link.textContent = g.more;
       box.append(link);
@@ -771,6 +792,8 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       page.searchParams.set("role", activeRole);
       window.history.replaceState(null, "", page.href);
       renderJoinGuide();
+      const g = model();
+      syncModelLinks(g, g && NoegesisModels.match(currentData.status, g));
     });
   });
 
@@ -1193,8 +1216,8 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     connectionNotice = kind;
     const messages = {
       connecting: t("连接中…", "Connecting…"),
-      local: t("连接失败，请检查本地节点和启动参数 -cors-origin ",
-        "Connection failed. Check the node and -cors-origin ") + location.origin,
+      local: t("连接失败。请检查节点地址。Wire v11 节点请在本机直接查看 /api/status。",
+        "Connection failed. Check the node URL. For Wire v11, open /api/status directly on the node host."),
       relay: relayNotice(),
       invalid: t("请输入 HTTP 或 HTTPS 节点地址。", "Enter an HTTP or HTTPS node URL."),
     };
