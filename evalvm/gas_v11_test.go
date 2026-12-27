@@ -27,15 +27,20 @@ func TestV11_01b_GoldenGas(t *testing.T) {
 	for _, vec := range golden.Vectors {
 		t.Run(vec.ID, func(t *testing.T) {
 			brain := brains[vec.ID]
-			old, err := Evaluate(brain, exam, TierEdge())
+			legacyGas, err := brain.validate(TierEdge(), false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := EvaluateV11(brain, exam, TierEdge())
+			old, err := evaluateWithGas(brain, exam, legacyGas, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if old.GasPerToken != vec.GasPerToken || old.TotalGas != vec.GasPerToken*vec.Steps {
+			got, err := Evaluate(brain, exam, TierEdge())
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOld := map[string]uint64{"uniform-baseline-v0": 4, "recurrent-gated-golden-v1": 72}[vec.ID]
+			if old.GasPerToken != wantOld || old.TotalGas != wantOld*vec.Steps {
 				t.Fatalf("v10 gas changed: %+v", old)
 			}
 			if got.GasPerToken != wantGas[vec.ID] || got.TotalGas != wantGas[vec.ID]*vec.Steps {
@@ -85,7 +90,7 @@ func TestV11_01b_OverheadDeltasAndLimits(t *testing.T) {
 	if _, err := EvaluateV11(brain, &Exam{Tokens: []uint32{0, 1}}, limits); !errors.Is(err, ErrGasLimitExceed) {
 		t.Fatalf("one gas above limit: %v", err)
 	}
-	if gas, err := brain.Validate(limits); err != nil || gas != 4 {
+	if gas, err := brain.validate(limits, false); err != nil || gas != 4 {
 		t.Fatalf("v10 gas=%d err=%v", gas, err)
 	}
 }
@@ -111,7 +116,7 @@ func TestV11_01b_RejectUnmeteredStateAndOverflow(t *testing.T) {
 	brain.Program.VocabSize = 16128
 	brain.Program.OutputReg = 1
 	brain.Program.StateRegs = []uint16{1}
-	if _, err := brain.Validate(TierEdge()); err != nil {
+	if _, err := brain.validate(TierEdge(), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := brain.ValidateForV11(TierEdge()); !errors.Is(err, ErrGasLimitExceed) {

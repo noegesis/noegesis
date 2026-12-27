@@ -17,6 +17,14 @@ func NewMempoolV11(state *ExecutionStateV11) *MempoolV11 {
 	return m
 }
 
+// PendingNonce returns the first gap without creating an index on a read.
+func (m *MempoolV11) PendingNonce(addr ncrypto.Address) uint64 {
+	if m.pool.mp == nil {
+		return m.pool.NextNonce(addr)
+	}
+	return m.pool.nextContiguousPendingNonce(addr)
+}
+
 func (m *MempoolV11) bind(state *ExecutionStateV11) {
 	m.height = state.Height()
 	m.solo = state.State.Committee.SoloProposer != (ncrypto.Address{})

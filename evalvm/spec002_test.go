@@ -208,7 +208,7 @@ func TestSPEC002BytecodeBrainExecutionAndBisection(t *testing.T) {
 
 	const (
 		wantLoss      int64  = 1386235
-		wantGas       uint64 = 597
+		wantGas       uint64 = 637
 		wantArchHash         = "1a3fbea7b46a3b3cb6844ebb7939dd72dd411b312fbcdead16cc7d56c6f0de4e"
 		wantTraceRoot        = "7a4701f3b3b9efce57659c0ebaf6e5a9e5b6d2c4d2f1247d37f2f2a996790f57"
 	)
@@ -379,7 +379,7 @@ func TestSPEC002TransformerRoPECausalAttnAndMoE(t *testing.T) {
 
 	const (
 		wantLoss      int64  = 1288196
-		wantGas       uint64 = 1937
+		wantGas       uint64 = 2457
 		wantTraceRoot        = "18eae1b75e6d4f8211100887af7abf373857350321f1c81b04b675614f2d631c"
 	)
 	if res.LossInt64 != wantLoss || res.GasPerToken != wantGas || res.TraceRoot.Hex() != wantTraceRoot {

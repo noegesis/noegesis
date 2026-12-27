@@ -70,6 +70,11 @@ func (n *SyncNodeV11) Propose(timestamp int64, exam *ledger.BlockExamPayload, ca
 }
 
 func (n *SyncNodeV11) Start(addr string) error {
+	return n.StartWithDiscovery(addr, "", false)
+}
+
+// StartWithDiscovery configures discovery before any transport goroutine runs.
+func (n *SyncNodeV11) StartWithDiscovery(addr, advertise string, allowPrivate bool) error {
 	n.lifecycle.Lock()
 	defer n.lifecycle.Unlock()
 	if n.closed {
@@ -78,6 +83,17 @@ func (n *SyncNodeV11) Start(addr string) error {
 	if n.peer.Addr() != "" {
 		return errors.New("node: listener already started")
 	}
+	if advertise != "" {
+		normalized, ok := p2p.ValidateDialAddr(advertise)
+		if !ok {
+			return errors.New("invalid advertised address")
+		}
+		advertise = normalized
+	}
+	if allowPrivate && n.mode != NetworkDevnet {
+		return errors.New("private peer discovery requires devnet")
+	}
+	n.peer.AdvertiseAddr, n.peer.AllowPrivateAddrs = advertise, allowPrivate
 	return n.peer.Start(addr)
 }
 
@@ -364,6 +380,9 @@ func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.
 	}
 	genesis := state.GenesisHash()
 	if len(entries) == 0 {
+		if _, err := os.Lstat(filepath.Join(parent, "priv_validator_state.json")); !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: validator state without a v11 genesis binding", ErrCorruptBlocksLog)
+		}
 		if s.snapshot != nil {
 			return nil, ErrCorruptBlocksLog
 		}
@@ -426,7 +445,7 @@ func (s *certifiedHistoryV11) restore(state *ledger.ExecutionStateV11) (*ledger.
 			}
 		}
 		if s.index != nil {
-			s.index.Append(record.State.TipHeader(), record.QC)
+			s.index.AppendRecord(record)
 		}
 		state = record.State
 	}

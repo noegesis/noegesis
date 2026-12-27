@@ -21,7 +21,7 @@ func runV11(args []string, stdout, stderr io.Writer) int {
 }
 
 func runV11WithClock(args []string, stdout, stderr io.Writer, now func() int64) int {
-	fs := flag.NewFlagSet("noegesis-verify-proof --wire-v11", flag.ContinueOnError)
+	fs := flag.NewFlagSet("noegesis-verify-proof", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	proofPath := fs.String("proof", "", "Path to noegesis_proof.json")
 	modelPath := fs.String("brain", "", "Path to model.noe (defaults to the proof directory)")

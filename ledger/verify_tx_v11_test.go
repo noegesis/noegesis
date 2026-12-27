@@ -50,7 +50,7 @@ func v11_04BuildValidTxs(t *testing.T) map[TxType]*Tx {
 
 	traceRoot := ncrypto.DomainHash("noegesis/v11-04-test/trace", []byte("trace-1"))
 	step0 := ncrypto.DomainHash("noegesis/v11-04-test/step", []byte("step-0"))
-	rev, err := protocol.SignReveal(sender, 0, 1, brain, nonce, 1000, 2000, traceRoot, []ncrypto.Hash{step0})
+	rev, err := protocol.SignRevealV10(sender, 0, 1, brain, nonce, 1000, 2000, traceRoot, []ncrypto.Hash{step0})
 	if err != nil {
 		t.Fatalf("SignReveal: %v", err)
 	}
@@ -117,8 +117,8 @@ func TestV11_04_AllSevenValidTxTypesPass(t *testing.T) {
 	for _, tt := range v11_04AllTxTypes {
 		tx := valid[tt]
 		t.Run(tt.String(), func(t *testing.T) {
-			if err := VerifyTx(tx); err != nil {
-				t.Fatalf("v10 VerifyTx(%s): unexpected error %v", tt, err)
+			if err := VerifyTxV10(tx); err != nil {
+				t.Fatalf("v10 VerifyTxV10(%s): unexpected error %v", tt, err)
 			}
 			// Item 02b separates reveal signature domains. Keep the v10 control above.
 			if tt == TxReveal {
@@ -184,8 +184,8 @@ func TestV11_04_UnusedFieldMatrix39Cells(t *testing.T) {
 				tx := valid[tt].Clone()
 				m.mutate(tx)
 				// v10 VerifyTx MUST still return nil (proving signature does not cover unused field).
-				if err := VerifyTx(tx); err != nil {
-					t.Fatalf("v10 VerifyTx(%s with unused %s) = %v, want nil", tt, fname, err)
+				if err := VerifyTxV10(tx); err != nil {
+					t.Fatalf("v10 VerifyTxV10(%s with unused %s) = %v, want nil", tt, fname, err)
 				}
 				if err := checkUnusedTxFieldsV11(tx); !errors.Is(err, ErrInvalidTxPayload) {
 					t.Fatalf("checkUnusedTxFieldsV11(%s, %s) = %v, want ErrInvalidTxPayload", tt, fname, err)
@@ -311,8 +311,8 @@ func TestV11_04_ReflectFieldPartitionCompleteness(t *testing.T) {
 					t.Fatalf("unsupported unused field kind %s for Tx.%s", fv.Kind(), fname)
 				}
 
-				if err := VerifyTx(mut); err != nil {
-					t.Fatalf("v10 VerifyTx(%s reflect-mutated %s) = %v, want nil", tt, fname, err)
+				if err := VerifyTxV10(mut); err != nil {
+					t.Fatalf("v10 VerifyTxV10(%s reflect-mutated %s) = %v, want nil", tt, fname, err)
 				}
 				if err := VerifyTxV11(mut); !errors.Is(err, ErrInvalidTxPayload) {
 					t.Fatalf("VerifyTxV11(%s reflect-mutated %s) = %v, want ErrInvalidTxPayload", tt, fname, err)
@@ -378,7 +378,7 @@ func TestV11_04_ValidationOrderAndCanonicalEncodeBeforeSig(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				badBrain := testfixtures.NewBigramBrain()
 				badBrain.Name = tc.brainName
-				rev, err := protocol.SignReveal(sender, 0, 1, badBrain, nonce, 1000, 2000, traceRoot, nil)
+				rev, err := protocol.SignRevealV10(sender, 0, 1, badBrain, nonce, 1000, 2000, traceRoot, nil)
 				if err != nil {
 					t.Fatalf("SignReveal: %v", err)
 				}
@@ -388,8 +388,8 @@ func TestV11_04_ValidationOrderAndCanonicalEncodeBeforeSig(t *testing.T) {
 				}
 
 				// v10 VerifyTx accepts this reveal (signature covers ArchHash/WeightRoot, not Brain.Name UTF-8/BOM).
-				if err := VerifyTx(txRev); err != nil {
-					t.Fatalf("v10 VerifyTx(%s) = %v, want nil", tc.name, err)
+				if err := VerifyTxV10(txRev); err != nil {
+					t.Fatalf("v10 VerifyTxV10(%s) = %v, want nil", tc.name, err)
 				}
 				// VerifyTxV11 rejects it via CanonicalTxBytes with ErrInvalidTxPayload.
 				if err := VerifyTxV11(txRev); !errors.Is(err, ErrInvalidTxPayload) {
@@ -550,7 +550,7 @@ func TestV11_04_V10VerifyTxBehaviorLocked(t *testing.T) {
 	}
 	tx.ChallengeEpoch = 99
 
-	if err := VerifyTx(tx); err != nil {
+	if err := VerifyTxV10(tx); err != nil {
 		t.Fatalf("Wire v10 VerifyTx MUST still accept signed TxTransfer+ChallengeEpoch=99 (R5), got %v", err)
 	}
 	if err := VerifyTxV11(tx); !errors.Is(err, ErrInvalidTxPayload) {
@@ -574,6 +574,7 @@ func TestV11_04_ProductionCodeDoesNotReferenceV11VerifyTxSymbols(t *testing.T) {
 	targetRel := filepath.Join("ledger", "verify_tx_v11.go")
 	bondingRel := filepath.Join("ledger", "bonding_v11.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("ledger", "tx.go"):                                   true, // Item 22: default transaction verification.
 		filepath.Join("ledger", "mempool_v11.go"):                          true, // Item 22: authenticated transaction admission.
 		filepath.Join("ledger", "execution_v11.go"):                        true, // Item 22: isolated block execution.
 		filepath.Join("cmd", "noegesis-verify-proof", "provenance_v11.go"): true, // Item 21, isolated offline verification.

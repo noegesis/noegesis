@@ -16,6 +16,10 @@ if [ -z "${VERSION}" ]; then
 fi
 COMMIT="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 
+TMP_CLUSTER="$(mktemp -d)"
+export COMPOSE_PROJECT_NAME="noegesis-ci-$$"
+export V11_USER="$(id -u):$(id -g)"
+export V11_ROOT="$TMP_CLUSTER/network"
 ACTIVE_COMPOSE=""
 cleanup() {
   local rc=$?
@@ -25,6 +29,7 @@ cleanup() {
     fi
     docker compose -f "${ACTIVE_COMPOSE}" down -v || true
   fi
+  rm -rf "$TMP_CLUSTER"
   exit "${rc}"
 }
 trap cleanup EXIT
@@ -61,66 +66,40 @@ fi
 rm -f "${TMP_LIC}"
 echo "[docker-e2e] Verified /usr/share/doc/noegesis/LICENSE matches repository MIT LICENSE."
 
-echo "[docker-e2e] Verifying 3-node devnet PEX Compose cluster..."
-ACTIVE_COMPOSE="docker-compose.yml"
-docker compose -f "${ACTIVE_COMPOSE}" up --build -d
-python3 - <<'PY'
-import json, time, urllib.request
-ports = [8090, 8091, 8092]
-deadline = time.time() + 25
-while time.time() < deadline:
+go build -o "$TMP_CLUSTER/noegesis-node" ./cmd/noegesis-node
+go build -o "$TMP_CLUSTER/noegesis-wallet" ./cmd/noegesis-wallet
+python3 scripts/ci/devnet_v11.py "$TMP_CLUSTER" "$V11_ROOT"
+export V11_HASH
+V11_HASH="$(cat "$V11_ROOT/hash")"
+mkdir -m 700 "$V11_ROOT"/observer{1,2,3}
+
+for ACTIVE_COMPOSE in docker-compose.yml docker-compose.bft.yml; do
+  docker compose -f "$ACTIVE_COMPOSE" up -d
+  python3 - "$ACTIVE_COMPOSE" <<'PY'
+import json, os, subprocess, sys, time
+compose = sys.argv[1]
+bft = compose.endswith(".bft.yml")
+deadline = time.monotonic() + 90
+while time.monotonic() < deadline:
     try:
         states = []
-        for p in ports:
-            with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=2) as r:
-                states.append(json.loads(r.read()))
-        if all(s["network"] == "devnet" and s["peer_count"] >= 2 and s["chain_verified"] for s in states):
-            assert len({s["genesis_hash"] for s in states}) == 1
-            print("DOCKER 3-NODE PEX CLUSTER VERIFIED:", [(s["network_id"], s["peer_count"], s["known_peers"]) for s in states])
-            raise SystemExit(0)
-    except SystemExit:
-        raise
-    except Exception:
-        pass
-    time.sleep(0.5)
-raise SystemExit("Timed out waiting for 3-node Docker PEX mesh")
+        for name in ("seed", "peer-b", "peer-c"):
+            command = ["docker", "compose", "-f", compose, "exec", "-T", name,
+                       "/usr/local/bin/noegesis-node", "healthcheck", "-json"]
+            states.append(json.loads(subprocess.check_output(command, timeout=8)))
+        assert all(s["protocol_version"] == 11 and s["genesis_hash"] == os.environ["V11_HASH"]
+                   and s["network"] == "devnet" and s["chain_verified"] for s in states)
+        if all(s["peer_count"] == 2 for s in states) and (not bft or all(
+                s["height"] >= 3 and s["bft_active"] and s["validator_count"] == 3
+                and s["fee_proposer_share_bps"] == 5000 for s in states)):
+            print("Verified", compose, [(s["height"], s["peer_count"], s["tip_hash"]) for s in states])
+            break
+    except subprocess.SubprocessError as err:
+        print(err)
+    time.sleep(1)
+else:
+    raise SystemExit(f"{compose}: timed out: {states}")
 PY
-docker compose -f "${ACTIVE_COMPOSE}" down -v
+  docker compose -f "$ACTIVE_COMPOSE" down -v
+done
 ACTIVE_COMPOSE=""
-IMAGES_OUT="$(docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}')"
-head -n 5 <<<"${IMAGES_OUT}"
-
-echo "[docker-e2e] Verifying 3-node autonomous Wire v9 Tendermint BFT validator Compose cluster..."
-ACTIVE_COMPOSE="docker-compose.bft.yml"
-docker compose -f "${ACTIVE_COMPOSE}" up --build -d
-python3 - <<'PY'
-import json, time, urllib.request
-ports = [8090, 8091, 8092]
-deadline = time.time() + 35
-while time.time() < deadline:
-    try:
-        states = []
-        vals = []
-        for p in ports:
-            with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=2) as r:
-                states.append(json.loads(r.read()))
-            with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/validators", timeout=2) as r:
-                vals.append(json.loads(r.read()))
-        if (
-            all(s["height"] >= 3 and s["chain_verified"] and s["network"] == "devnet" for s in states)
-            and all(v["bft_active"] and v["validator_count"] == 3 and v["fee_proposer_share_bps"] == 5000 for v in vals)
-        ):
-            assert len({s["genesis_hash"] for s in states}) == 1
-            print("DOCKER 3-NODE AUTONOMOUS BFT CLUSTER VERIFIED:", [(s["height"], s["tip_hash"][:12], v["validator_count"]) for s, v in zip(states, vals)])
-            raise SystemExit(0)
-    except SystemExit:
-        raise
-    except Exception:
-        pass
-    time.sleep(0.5)
-raise SystemExit("Timed out waiting for 3-node Docker autonomous BFT cluster")
-PY
-docker compose -f "${ACTIVE_COMPOSE}" down -v
-ACTIVE_COMPOSE=""
-
-echo "[docker-e2e] PASS: Docker scratch image + 3-node PEX & BFT Compose clusters verified."

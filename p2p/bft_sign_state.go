@@ -402,7 +402,7 @@ func validateBlockBodyWithLimit(blk *ledger.Block, sched *ledger.EpochSchedule, 
 		if tx == nil {
 			return fmt.Errorf("nil tx at index %d", i)
 		}
-		txBytes += ledger.EstimateTxBytes(tx)
+		txBytes += ledger.EstimateTxBytesV10(tx)
 		if txBytes > ledger.MaxBlockTxBytes {
 			return fmt.Errorf("tx bytes %d exceeds MaxBlockTxBytes %d", txBytes, ledger.MaxBlockTxBytes)
 		}

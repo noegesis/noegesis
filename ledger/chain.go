@@ -636,7 +636,7 @@ func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
 // spam, unfunded, or out-of-window transactions are rejected before entering
 // the mempool.
 func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
-	if err := VerifyTx(tx); err != nil {
+	if err := verifyTx(tx, protocol.VerifyRevealSignature); err != nil {
 		return err
 	}
 	return c.checkMempoolWindow(tx, c.Height()+1)
@@ -1416,7 +1416,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 	var blockTxBytes uint64
 	for _, tx := range blk.Txs {
-		txBytes := EstimateTxBytes(tx)
+		txBytes := EstimateTxBytesV10(tx)
 		blockTxBytes += txBytes
 		if blockTxBytes > MaxBlockTxBytes {
 			return fmt.Errorf("%w: tx bytes %d > MaxBlockTxBytes %d", ErrBlockTooLarge, blockTxBytes, MaxBlockTxBytes)
@@ -1653,7 +1653,7 @@ func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, 
 }
 
 func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, hExam, hReveal, hFinal uint64) error {
-	if err := VerifyTx(tx); err != nil {
+	if err := verifyTx(tx, protocol.VerifyRevealSignature); err != nil {
 		return err
 	}
 	return c.applyTxValidated(tx, proposerAddr, height, hCommit, hExam, hReveal, hFinal)
@@ -1886,7 +1886,7 @@ func (c *Chain) VerifyHeaders() error {
 			}
 		}
 		for _, tx := range blk.Txs {
-			if err := VerifyTx(tx); err != nil {
+			if err := verifyTx(tx, protocol.VerifyRevealSignature); err != nil {
 				verifyErr = fmt.Errorf("%w: height %d tx %s: %v", ErrInvalidBlock, i, tx.ID().Short(), err)
 				return false
 			}

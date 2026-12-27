@@ -55,7 +55,7 @@ func TestV11_03_NormativeGoldensAndV10Lock(t *testing.T) {
 			if got := v11CheckTxSize(t, tc.tx); got != tc.total {
 				t.Fatalf("T = %d, want %d", got, tc.total)
 			}
-			if got := EstimateTxBytes(tc.tx); got != tc.v10 {
+			if got := EstimateTxBytesV10(tc.tx); got != tc.v10 {
 				t.Fatalf("v10 = %d, want %d", got, tc.v10)
 			}
 		})

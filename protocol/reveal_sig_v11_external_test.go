@@ -79,7 +79,7 @@ func TestV11_02b_ClaimedStepsAtAllThreeEntrypoints(t *testing.T) {
 	if len(r.ClaimedSteps) != 3 || r.ClaimedSteps[0] == r.ClaimedSteps[1] {
 		t.Fatal("need three checkpoints with distinct first two entries")
 	}
-	v10, err := protocol.SignReveal(f.miner, r.Tier, r.Epoch, r.Brain, r.Nonce, r.ClaimedCanaryLoss, r.ClaimedFullLoss, r.ClaimedTraceRoot, r.ClaimedSteps)
+	v10, err := protocol.SignRevealV10(f.miner, r.Tier, r.Epoch, r.Brain, r.Nonce, r.ClaimedCanaryLoss, r.ClaimedFullLoss, r.ClaimedTraceRoot, r.ClaimedSteps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,8 @@ func TestV11_02b_ClaimedStepsAtAllThreeEntrypoints(t *testing.T) {
 		wantOnEdit error
 	}{
 		{"v11", r, protocol.VerifyRevealSignatureV11, (*protocol.EpochEngine).SubmitRevealV11, ledger.VerifyTxV11, ncrypto.ErrInvalidSignature},
-		{"v10", v10, protocol.VerifyRevealSignature, (*protocol.EpochEngine).SubmitReveal, ledger.VerifyTx, nil},
+		{"default", r, protocol.VerifyRevealSignature, (*protocol.EpochEngine).SubmitReveal, ledger.VerifyTx, ncrypto.ErrInvalidSignature},
+		{"v10", v10, protocol.VerifyRevealSignatureV10, (*protocol.EpochEngine).SubmitRevealV10, ledger.VerifyTxV10, nil},
 	} {
 		base, err := ledger.NewRevealTx(f.miner, version.reveal, 1, 1)
 		if err != nil {

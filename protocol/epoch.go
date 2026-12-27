@@ -408,6 +408,21 @@ func SignReveal(
 	claimedTraceRoot ncrypto.Hash,
 	claimedSteps []ncrypto.Hash,
 ) (*RevealSubmission, error) {
+	return SignRevealV11(kp, tier, epoch, brain, nonce, claimedCanaryLoss, claimedFullLoss, claimedTraceRoot, claimedSteps)
+}
+
+// SignRevealV10 signs historical fixture submissions only.
+func SignRevealV10(
+	kp *ncrypto.KeyPair,
+	tier uint32,
+	epoch uint64,
+	brain *evalvm.Brain,
+	nonce [ncrypto.NonceSize]byte,
+	claimedCanaryLoss int64,
+	claimedFullLoss int64,
+	claimedTraceRoot ncrypto.Hash,
+	claimedSteps []ncrypto.Hash,
+) (*RevealSubmission, error) {
 	sub := &RevealSubmission{
 		MinerAddr:         kp.Address,
 		MinerPubKey:       kp.PublicKeyBytes(),
@@ -464,7 +479,9 @@ func cloneSignedCommitment(sc *ncrypto.SignedCommitment) *ncrypto.SignedCommitme
 }
 
 // VerifyRevealSignature verifies the ML-DSA-65 signature on a reveal submission.
-func VerifyRevealSignature(r *RevealSubmission) error {
+func VerifyRevealSignature(r *RevealSubmission) error { return VerifyRevealSignatureV11(r) }
+
+func VerifyRevealSignatureV10(r *RevealSubmission) error {
 	if r == nil || r.Brain == nil || r.Brain.Program == nil || r.Brain.Weights == nil {
 		return evalvm.ErrNilBrain
 	}
@@ -814,10 +831,16 @@ func (e *EpochEngine) evaluate(brain *evalvm.Brain, exam *evalvm.Exam) (*evalvm.
 // (arch_hash, weight_root, nonce) matches the miner's pre-cutoff blind commitment.
 // Any attempt to copy/front-run another miner's revealed brain fails cryptographically.
 func (e *EpochEngine) SubmitReveal(sub *RevealSubmission) error {
+	return e.SubmitRevealV11(sub)
+}
+
+// SubmitRevealV10 is restricted to historical engines. It cannot bypass the
+// active signature domain on an engine executing Wire v11 blocks.
+func (e *EpochEngine) SubmitRevealV10(sub *RevealSubmission) error {
 	if e.wireV11 {
-		return e.submitReveal(sub, VerifyRevealSignatureV11)
+		return e.SubmitRevealV11(sub)
 	}
-	return e.submitReveal(sub, VerifyRevealSignature)
+	return e.submitReveal(sub, VerifyRevealSignatureV10)
 }
 
 func (e *EpochEngine) submitReveal(sub *RevealSubmission, verify func(*RevealSubmission) error) error {

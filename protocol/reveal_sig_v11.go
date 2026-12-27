@@ -71,7 +71,7 @@ func revealSignBytesV1Fields(r *RevealSubmission, arch, wroot ncrypto.Hash) ([]b
 	return append(buf, digest[:]...), nil
 }
 
-// SignRevealV11 signs a Wire v11 submission. Test-only until item 22.
+// SignRevealV11 signs a Wire v11 submission.
 func SignRevealV11(kp *ncrypto.KeyPair, tier uint32, epoch uint64, brain *evalvm.Brain,
 	nonce [ncrypto.NonceSize]byte, claimedCanaryLoss, claimedFullLoss int64,
 	claimedTraceRoot ncrypto.Hash, claimedSteps []ncrypto.Hash) (*RevealSubmission, error) {

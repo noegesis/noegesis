@@ -15,8 +15,8 @@ func TestV11_22_EpochGasAndRevealDomain(t *testing.T) {
 	candidate := baseline.Clone()
 	candidate.Program.Instructions = append(candidate.Program.Instructions, candidate.Program.Instructions[0])
 	balances := NewLedger()
-	if _, err := NewEpochEngine(1, policy, balances, candidate); err != nil {
-		t.Fatalf("v10 baseline rejected: %v", err)
+	if _, err := NewEpochEngine(1, policy, balances, candidate); !errors.Is(err, evalvm.ErrGasLimitExceed) {
+		t.Fatalf("default accepted over-budget baseline: %v", err)
 	}
 	if _, err := NewEpochEngineV11(1, policy, balances, candidate); !errors.Is(err, evalvm.ErrGasLimitExceed) {
 		t.Fatalf("v11 accepted an over-budget baseline: %v", err)
@@ -44,12 +44,12 @@ func TestV11_22_EpochGasAndRevealDomain(t *testing.T) {
 	if err := engine.FinalizeFutureReality(ncrypto.Hash{1}, exam, exam); err != nil {
 		t.Fatal(err)
 	}
-	// The miner can give an honest v10 score while omitting the v11 overhead.
-	score, err := evalvm.Evaluate(candidate, exam, policy.Tier)
+	// Score off-chain with a generous limit. On-chain the narrower v11 budget must still apply.
+	score, err := evalvm.Evaluate(candidate, exam, evalvm.TierEdge())
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := SignReveal(miner, tier, 1, candidate, nonce, score.LossInt64, score.LossInt64, score.TraceRoot, score.StepCheckpoints)
+	legacy, err := SignRevealV10(miner, tier, 1, candidate, nonce, score.LossInt64, score.LossInt64, score.TraceRoot, score.StepCheckpoints)
 	if err != nil {
 		t.Fatal(err)
 	}

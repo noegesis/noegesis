@@ -1581,7 +1581,7 @@ func t5BuildNodeBinary(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		binPath += ".exe"
 	}
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	buildCmd := exec.Command("go", "test", "-c", "-tags=legacyfixture", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build noegesis-node: %v\n%s", err, string(out))
 	}

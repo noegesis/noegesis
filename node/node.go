@@ -20,6 +20,7 @@ import (
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/internal/counted"
+	"github.com/noegesis/noegesis/internal/legacytest"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/p2p"
@@ -407,17 +408,18 @@ func NewDevnetNodeWithConfig(cfg Config) (*DevnetNode, error) {
 	}
 
 	var genesisProposer *ncrypto.KeyPair
-	if cfg.GenesisAnchor != "" {
-		genesisProposer, err = deriveFairLaunchProposer(netSpec.NetworkID, cfg.GenesisAnchor)
+	if cfg.GenesisAnchor != "" || netSpec.ZeroPremine {
+		// Only historical test binaries install the old genesis fixture.
+		if legacytest.Signer == nil {
+			return nil, errors.New("node: legacy genesis disabled; use a pinned Wire v11 genesis")
+		}
+		genesisProposer, err = legacytest.Signer(netSpec.NetworkID, cfg.GenesisAnchor)
 	} else {
 		genesisProposer, err = devnetKey(netSpec.ProposerKey)
 	}
 	if err != nil {
 		return nil, err
 	}
-	// Never retain a publicly-derivable proposer private key on testnet/mainnet.
-	// genesisProposer is passed strictly to NewChainWithCommittee to keep Wire v10
-	// Block #0's GenesisHash bit-identical for committee-governed genesis files.
 	var retainedProposer *ncrypto.KeyPair
 	if !netSpec.ZeroPremine {
 		retainedProposer = genesisProposer

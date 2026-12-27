@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/internal/legacytest/fixture"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
@@ -49,7 +50,7 @@ func TestP1_CommitteelessTestnetGenesisPublicProposerCannotForge(t *testing.T) {
 	} else {
 		// If the committee gate were ever removed, demonstrate the exact forgery
 		// attack and FAIL loudly.
-		attackerKey, kerr := deriveFairLaunchProposer(spec.NetworkID, spec.ExternalAnchor)
+		attackerKey, kerr := fixture.PublicKeyPair(spec.NetworkID, spec.ExternalAnchor)
 		if kerr != nil {
 			t.Fatal(kerr)
 		}
@@ -124,7 +125,7 @@ func TestP1_PublicGenesisP2PBlockForgeryRejectedWithProvenDelivery(t *testing.T)
 	// Attacker joins the same GenesisHash over real TCP P2P so MsgHello succeeds,
 	// then crafts a height-1 block signed by the publicly-derivable genesis key
 	// and sends it via BroadcastBlock (MsgBlock).
-	attackerKey, err := deriveFairLaunchProposer(victim.Network.NetworkID, p1ValidGenesisAnchor)
+	attackerKey, err := fixture.PublicKeyPair(victim.Network.NetworkID, p1ValidGenesisAnchor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +221,7 @@ func TestP1_PublicKeyOnCommitteeChainStaticAndDynamic(t *testing.T) {
 			v.Close()
 			t.Fatalf("dyn=%v: public node retained non-nil Proposer", dyn)
 		}
-		key, err := deriveFairLaunchProposer(v.Network.NetworkID, p1ValidGenesisAnchor)
+		key, err := fixture.PublicKeyPair(v.Network.NetworkID, p1ValidGenesisAnchor)
 		if err != nil {
 			v.Close()
 			t.Fatal(err)
@@ -343,7 +344,7 @@ func TestP1_NetworkLabelVariantsAndCommitteeGenesisCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	netSpec, _ := ResolveNetwork(NetworkTestnet)
-	pubKey, _ := deriveFairLaunchProposer(netSpec.NetworkID, p1ValidGenesisAnchor)
+	pubKey, _ := fixture.PublicKeyPair(netSpec.NetworkID, p1ValidGenesisAnchor)
 	oldChain, err := ledger.NewChain(netSpec.Schedule, netSpec.Policy, pubKey, map[ncrypto.Address]uint64{}, miner.NewByteUniformBrain())
 	if err != nil {
 		t.Fatal(err)

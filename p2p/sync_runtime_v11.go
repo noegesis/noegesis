@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/evalvm"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/protocol"
 )
@@ -149,7 +150,7 @@ func (rt *syncRuntimeV11) prepare(h ledger.BlockHeaderV11, body ledger.BlockBody
 		rt.state = next
 		rt.mempool.Advance(next)
 		if rt.index != nil {
-			rt.index.Append(h, b.QC)
+			rt.index.AppendRecord(&CertifiedRecordV11{State: next, Body: body, QC: b.QC})
 		}
 	}, nil
 }
@@ -256,6 +257,9 @@ func (rt *syncRuntimeV11) pullSources(p *PeerNode) peerPullSources {
 type CertifiedIndexV11 struct {
 	blocks     []BlockCommitmentV11
 	lastSigned map[ncrypto.Address]uint64
+	generation uint64
+	loss       int64
+	recent     [128][]ncrypto.Hash
 }
 
 type BlockCommitmentV11 struct {
@@ -278,6 +282,76 @@ func (index *CertifiedIndexV11) Append(h ledger.BlockHeaderV11, qc *ledger.Quoru
 	}
 }
 
+// AppendRecord rebuilds the same bounded receipt window on replay and live
+// publication. Retain hashes only, never submitted model bytes.
+func (index *CertifiedIndexV11) AppendRecord(record *CertifiedRecordV11) {
+	h := record.State.TipHeader()
+	index.Append(h, record.QC)
+	if winner := record.State.FinalizedWinner(); winner != nil {
+		index.generation++
+		index.loss = winner.WinnerFullLoss
+	}
+	slot := h.Height % uint64(len(index.recent))
+	ids := index.recent[slot][:0]
+	for _, tx := range record.Body.Txs {
+		// Canonical encoding was checked during body verification.
+		if id, err := tx.WTxID(); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	index.recent[slot] = ids
+}
+
+// RecentTransactionV11 searches only the last 128 certified blocks.
+func (p *PeerNode) RecentTransactionV11(id ncrypto.Hash) (uint64, bool) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil || rt.index == nil {
+		return 0, false
+	}
+	tip := rt.state.Height()
+	size := uint64(len(rt.index.recent))
+	for offset := uint64(0); offset < tip && offset < size; offset++ {
+		h := tip - offset
+		for _, candidate := range rt.index.recent[h%size] {
+			if id == candidate {
+				return h, true
+			}
+		}
+	}
+	return 0, false
+}
+
+type AccountStatusV11 struct {
+	Tip                            ledger.BlockHeaderV11
+	Liquid, Locked, Nonce, Pending uint64
+}
+
+func (p *PeerNode) AccountStatusV11(addr ncrypto.Address) (AccountStatusV11, error) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return AccountStatusV11{}, ledger.ErrInvalidBlock
+	}
+	s := rt.state
+	l := s.State.Bonding.Ledger
+	nonce, _ := s.State.Nonces.Get(addr)
+	return AccountStatusV11{Tip: s.TipHeader(), Liquid: l.BalanceOf(addr), Locked: l.LockedBondOf(addr), Nonce: nonce, Pending: rt.mempool.PendingNonce(addr)}, nil
+}
+
+func (p *PeerNode) CurrentExamV11() (uint64, *evalvm.Exam, *evalvm.Exam) {
+	p.chainMu.RLock()
+	defer p.chainMu.RUnlock()
+	rt := p.syncRuntimeV11()
+	if rt == nil {
+		return 0, nil, nil
+	}
+	e := rt.state.Epoch
+	return e.Epoch(), e.CanaryExam(), e.FullExam()
+}
+
 func (p *PeerNode) BlockCommitmentV11(height uint64) (BlockCommitmentV11, bool) {
 	p.chainMu.RLock()
 	defer p.chainMu.RUnlock()
@@ -291,10 +365,17 @@ func (p *PeerNode) BlockCommitmentV11(height uint64) (BlockCommitmentV11, bool) 
 // CertifiedStatusV11 captures the tip, active committee and verified QC
 // heights under one read lock. Only the addresses in V_{tip+1} are exposed.
 type CertifiedStatusV11 struct {
-	Tip        ledger.BlockHeaderV11
-	Validators []ncrypto.Address
-	LastSigned map[ncrypto.Address]uint64
-	Pending    int
+	Epoch, Start, Commit, Exam, Reveal, Final uint64
+	Baseline                                  string
+	Generation, Minted, MinBond               uint64
+	WinnerLoss                                int64
+	Tier                                      uint32
+	Free                                      bool
+	Difficulty                                uint8
+	Tip                                       ledger.BlockHeaderV11
+	Validators                                []ncrypto.Address
+	LastSigned                                map[ncrypto.Address]uint64
+	Pending                                   int
 }
 
 func (p *PeerNode) CertifiedStatusV11() (CertifiedStatusV11, error) {
@@ -313,6 +394,17 @@ func (p *PeerNode) CertifiedStatusV11() (CertifiedStatusV11, error) {
 		Validators: make([]ncrypto.Address, len(active)),
 		LastSigned: make(map[ncrypto.Address]uint64, len(active)),
 	}
+	s := rt.state
+	status.Epoch = s.Epoch.Epoch()
+	status.Start, status.Commit, status.Exam, status.Reveal, status.Final = s.Schedule().Bounds(status.Epoch)
+	status.Baseline = s.Epoch.BaselineName()
+	if rt.index != nil {
+		status.Generation, status.WinnerLoss = rt.index.generation, rt.index.loss
+	}
+	b := s.State.Bonding
+	status.Tier, status.MinBond, status.Minted = b.Policy.Tier.TierID, b.Policy.MinBondNoets, b.Ledger.TotalMinted()
+	bits, remaining, err := s.Epoch.RequiredFreeEntryDifficulty()
+	status.Free, status.Difficulty = err == nil && remaining > 0, bits
 	for i, v := range active {
 		status.Validators[i] = v.Address
 		if rt.index != nil {

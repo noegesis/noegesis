@@ -88,7 +88,7 @@ func (p *PeerNode) proposeSoloV11(automatic bool, build func(*ledger.ExecutionSt
 		p.chainMu.Unlock()
 		return err
 	}
-	next, err := ReplayCertifiedV11(state, frame)
+	record, err := ReplayCertifiedRecordV11(state, frame)
 	if err != nil {
 		p.chainMu.Unlock()
 		return err
@@ -97,7 +97,7 @@ func (p *PeerNode) proposeSoloV11(automatic bool, build func(*ledger.ExecutionSt
 	if err := rt.solo.save(h.Height, h.PrevHash, h.Hash(), frame); err != nil {
 		return p.stopSoloLockedV11(err)
 	}
-	return p.publishSoloLockedV11(next, frame)
+	return p.publishSoloLockedV11(record, frame)
 }
 
 // A local failure or an authenticated fork halts the chain, never a relay.
@@ -108,7 +108,8 @@ func (p *PeerNode) stopSoloLockedV11(err error) error {
 	return fatal
 }
 
-func (p *PeerNode) publishSoloLockedV11(next *ledger.ExecutionStateV11, frame []byte) error {
+func (p *PeerNode) publishSoloLockedV11(record *CertifiedRecordV11, frame []byte) error {
+	next := record.State
 	rt := p.syncRuntimeV11()
 	height := next.Height()
 	if err := rt.history.SaveCertifiedV11(height, frame); err != nil {
@@ -116,7 +117,7 @@ func (p *PeerNode) publishSoloLockedV11(next *ledger.ExecutionStateV11, frame []
 	}
 	rt.state = next
 	rt.mempool.Advance(next)
-	rt.index.Append(next.TipHeader(), nil)
+	rt.index.AppendRecord(record)
 	p.chainMu.Unlock()
 	for _, pc := range p.connectedPeers(nil) {
 		_ = pc.enqueueBlockRange(height, height, true)
@@ -170,7 +171,7 @@ func (r *blockReceiverV11) receiveSoloV11(pc *peerConn, h ledger.BlockHeaderV11,
 			}
 		}
 	}
-	next, err := ReplayCertifiedV11(state, frame)
+	record, err := ReplayCertifiedRecordV11(state, frame)
 	if err != nil {
 		p.chainMu.Unlock()
 		return false
@@ -179,5 +180,5 @@ func (r *blockReceiverV11) receiveSoloV11(pc *peerConn, h ledger.BlockHeaderV11,
 		_ = p.stopSoloLockedV11(fmt.Errorf("signer equivocation or unexpected signed successor at height %d", h.Height))
 		return true
 	}
-	return p.publishSoloLockedV11(next, frame) != nil
+	return p.publishSoloLockedV11(record, frame) != nil
 }

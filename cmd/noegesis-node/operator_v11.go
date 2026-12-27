@@ -1,5 +1,3 @@
-// Command noegesis-node-v11 is built separately for item 22 rehearsals.
-// The release build and the default node entry point do not select it.
 package main
 
 import (
@@ -13,25 +11,14 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/noegesis/noegesis/node"
 	"github.com/noegesis/noegesis/p2p"
 	"github.com/noegesis/noegesis/protocol"
 )
-
-func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
 
 func readDocument(path string) ([]byte, error) {
 	info, err := os.Stat(path)
@@ -77,7 +64,7 @@ func readGentx(path string) (node.GenesisValidatorTx, error) {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: noegesis-node-v11 <gentx|genesis|verify-genesis|init-validator-state|run|export> [flags]")
+		return errors.New("usage: noegesis-node <gentx|genesis|verify-genesis|init-validator-state|run|export> [flags]")
 	}
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -89,6 +76,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var generation int
 	var entries []node.GenesisValidatorTx
 	var peers []string
+	var advertise string
+	var allowPrivate bool
 	var interval time.Duration
 	feeds := map[string]string{}
 	switch cmd {
@@ -118,6 +107,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			fs.StringVar(&dir, "data-dir", "", "Dedicated v11 data directory")
 		}
 		if cmd == "run" {
+			fs.StringVar(&advertise, "p2p-advertise", "", "Address advertised for discovery")
+			fs.BoolVar(&allowPrivate, "p2p-allow-private-addrs", false, "Admit private peers on an isolated devnet")
 			fs.StringVar(&addr, "p2p-addr", "", "Explicit TCP listener address")
 			fs.StringVar(&httpAddr, "http-addr", "", "Optional loopback HTTP address (127.0.0.1 or [::1] with port)")
 			fs.StringVar(&keyPath, "validator-key", "", "Validator key file (omit for observer)")
@@ -241,15 +232,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return errors.New("HTTP requires a literal loopback address with a port")
 		}
 	}
+	if allowPrivate && *mode != node.NetworkDevnet {
+		return errors.New("private peer discovery requires devnet")
+	}
 	n, err := node.OpenSyncNodeV11(dir, network.NetworkID, raw)
 	if err != nil {
 		return err
 	}
-	runErr := serve(ctx, n, block, addr, httpAddr, keyPath, peers, interval, feeds, stdout)
+	runErr := serve(ctx, n, block, addr, httpAddr, keyPath, advertise, allowPrivate, peers, interval, feeds, stdout)
 	return errors.Join(runErr, n.Close())
 }
 
-func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV11, addr, httpAddr, keyPath string, peers []string, interval time.Duration, feeds map[string]string, stdout io.Writer) error {
+func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV11, addr, httpAddr, keyPath, advertise string, allowPrivate bool, peers []string, interval time.Duration, feeds map[string]string, stdout io.Writer) error {
 	if keyPath != "" {
 		key, err := node.ValidatorKeyFromFile(keyPath)
 		if err != nil {
@@ -262,7 +256,7 @@ func serve(ctx context.Context, n *node.SyncNodeV11, genesis *node.GenesisBlockV
 			return err
 		}
 	}
-	if err := n.Start(addr); err != nil {
+	if err := n.StartWithDiscovery(addr, advertise, allowPrivate); err != nil {
 		return err
 	}
 	if err := n.StartReconnect(peers); err != nil {

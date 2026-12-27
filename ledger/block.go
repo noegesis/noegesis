@@ -38,9 +38,6 @@ func (p *BlockExamPayload) Validate() error {
 // CanaryExam constructs the evalvm.Exam for Canary Screening.
 func (p *BlockExamPayload) CanaryExam() *evalvm.Exam {
 	name := p.Name
-	if name == "" {
-		name = "block-exam"
-	}
 	toks := make([]uint32, len(p.CanaryTokens))
 	copy(toks, p.CanaryTokens)
 	return &evalvm.Exam{Name: name + "-canary", Tokens: toks}
@@ -49,9 +46,6 @@ func (p *BlockExamPayload) CanaryExam() *evalvm.Exam {
 // FullExam constructs the evalvm.Exam for full deterministic evaluation.
 func (p *BlockExamPayload) FullExam() *evalvm.Exam {
 	name := p.Name
-	if name == "" {
-		name = "block-exam"
-	}
 	toks := make([]uint32, len(p.FullTokens))
 	copy(toks, p.FullTokens)
 	return &evalvm.Exam{Name: name, Tokens: toks}

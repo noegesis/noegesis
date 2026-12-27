@@ -16,6 +16,7 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/node"
+	"github.com/noegesis/noegesis/p2p"
 )
 
 func TestV11_22_OperatorCeremonyAndRestart(t *testing.T) {
@@ -206,6 +207,22 @@ func TestV11_22_SoloGenesisCommand(t *testing.T) {
 		_, state, err := node.LoadNetworkGenesisV11(out.Bytes(), "noegesis-devnet-1")
 		if err != nil || state.State.Committee.SoloProposer != key.Address {
 			t.Fatalf("unbound CLI genesis: %v", err)
+		}
+	}
+}
+
+func TestV11_22_CutoverRejectsLegacy(t *testing.T) {
+	if p2p.CurrentProtocolVersion != 11 || p2p.DefaultMinPeerVersion != 11 {
+		t.Fatal("v11 must be both advertised and required")
+	}
+	for _, args := range [][]string{
+		{"-dev-solo-validator"},
+		{"run", "-network", "devnet", "-dev-solo-validator"},
+		{"verify-genesis", "-file", "legacy.json"},
+	} {
+		var stderr bytes.Buffer
+		if code := runCLI(args, nil, io.Discard, &stderr); code == 0 || !strings.Contains(stderr.String(), args[len(args)-1]) && !strings.Contains(stderr.String(), "flag provided but not defined") {
+			t.Fatalf("legacy args %v: code=%d stderr=%s", args, code, stderr.String())
 		}
 	}
 }

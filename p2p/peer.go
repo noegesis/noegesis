@@ -8,6 +8,7 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"github.com/noegesis/noegesis/internal/legacytest"
 	"io"
 	"net"
 	"net/netip"
@@ -27,13 +28,8 @@ import (
 
 // P2P transport & DoS-hardening defaults (configurable on PeerNode for testing).
 //
-// Transport security note (honest v0.9 disclosure):
-// TCP connections are currently unencrypted cleartext and HelloMsg.PeerID is
-// self-reported by the remote peer. Block, transaction, and BFT vote
-// authenticity is enforced strictly via FIPS 204 ML-DSA-65 cryptographic
-// signatures at the ledger/consensus layer—never from TCP peer identity.
-// Authenticated encrypted transport (Noise/TLS bound to node ML-DSA-65 keys)
-// is planned on the pre-mainnet Phase D roadmap.
+// Release nodes use authenticated v11 sessions. Plaintext transport is
+// retained only for historical regression fixtures.
 const (
 	DefaultMaxInboundPeers       = 64
 	DefaultMaxConnsPerIP         = 8
@@ -1586,7 +1582,7 @@ func newFetchSecretKey(r io.Reader) ([32]byte, error) {
 	return key, nil
 }
 
-// NewPeerNode initializes a P2P node around an existing ledger.Chain.
+// NewPeerNode is a legacy fixture constructor. Use NewSyncPeerV11 for live nodes.
 func NewPeerNode(id string, chain *ledger.Chain) *PeerNode {
 	return NewPeerNodeWithLock(id, chain, &sync.RWMutex{})
 }
@@ -1608,6 +1604,9 @@ func NewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) *Peer
 func TryNewPeerNodeWithLock(id string, chain *ledger.Chain, mu *sync.RWMutex) (*PeerNode, error) {
 	if chain == nil {
 		return nil, errors.New("p2p: missing chain")
+	}
+	if legacytest.Signer == nil {
+		return nil, errors.New("p2p: legacy chain disabled, use NewSyncPeerV11")
 	}
 	return newPeerNodeWithRand(id, chain, mu, rand.Reader)
 }

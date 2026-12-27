@@ -5,13 +5,14 @@ import (
 	"crypto/mlkem"
 	"errors"
 	"fmt"
+	"github.com/noegesis/noegesis/internal/legacytest"
 	"net"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
-// ProtocolVersionV11 is opt-in until the item 22 cutover.
+// ProtocolVersionV11 identifies the authenticated transport.
 const ProtocolVersionV11 uint32 = 11
 
 // PeerConfigV11 configures a node identity independent of validator signing.
@@ -352,6 +353,9 @@ func (p *PeerNode) clientHello(c net.Conn, label string, limit time.Duration) (*
 			}
 			return s, c.SetDeadline(deadline)
 		}
+	}
+	if legacytest.Signer == nil {
+		return nil, errors.New("p2p: authenticated v11 session required")
 	}
 	return nil, completeClientHello(c, label)
 }

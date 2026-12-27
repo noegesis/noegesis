@@ -156,8 +156,8 @@ func r17Livelock(t *testing.T, stateBytes int) {
 		if _, err := DecodeTx(raw); err != nil {
 			t.Fatalf("not wire-admissible: %v", err)
 		}
-		est += ledger.EstimateTxBytes(tx)
-		t.Logf("reveal est=%d real=%d", ledger.EstimateTxBytes(tx), len(raw))
+		est += ledger.EstimateTxBytesV10(tx)
+		t.Logf("reveal est=%d real=%d", ledger.EstimateTxBytesV10(tx), len(raw))
 		submitAll(tx, nil)
 	}
 	if est >= ledger.MaxBlockTxBytes {

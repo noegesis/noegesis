@@ -3,7 +3,7 @@
   "total_micro_nats": 59754134298,
   "total_scored_steps": 28063,
   "loss_int64": 2129285,
-  "total_gas": 1013724,
+  "total_gas": 1351632,
   "trace_root": "3e7b79fa0b85376c61ca49d3d0a35142e5626beea34a0453772cc01148d01a07",
   "batch_totals": [
     8728819664,

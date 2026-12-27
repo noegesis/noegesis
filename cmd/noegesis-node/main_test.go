@@ -81,7 +81,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 
 	// 1. validator-pubkey with -validator-key <wallet.json>
 	var out, errBuf bytes.Buffer
-	code := runCLI([]string{"validator-pubkey", "-validator-key", walletPath}, strings.NewReader(""), &out, &errBuf)
+	code := runLegacyCLI([]string{"validator-pubkey", "-validator-key", walletPath}, strings.NewReader(""), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("validator-pubkey failed (code=%d): %s", code, errBuf.String())
 	}
@@ -96,7 +96,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 	// 2. validator-pubkey with -validator-seed emits explicit security warning
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{"validator-pubkey", "-validator-seed", "demo-val-1"}, strings.NewReader(""), &out, &errBuf)
+	code = runLegacyCLI([]string{"validator-pubkey", "-validator-seed", "demo-val-1"}, strings.NewReader(""), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("validator-pubkey -validator-seed failed: %d (%s)", code, errBuf.String())
 	}
@@ -113,7 +113,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 	genesisPath := filepath.Join(dir, "genesis.json")
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{
+	code = runLegacyCLI([]string{
 		"genesis",
 		"-network", "testnet",
 		"-anchor", "btc:0000000000000000000000000000000000000000000000000000000000000001 | test-headline",
@@ -126,7 +126,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{"verify-genesis", "-file", genesisPath}, strings.NewReader(""), &out, &errBuf)
+	code = runLegacyCLI([]string{"verify-genesis", "-file", genesisPath}, strings.NewReader(""), &out, &errBuf)
 	if code != 0 || !strings.Contains(out.String(), "GENESIS VERIFIED") {
 		t.Fatalf("verify-genesis failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
 	}
@@ -144,7 +144,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{
+	code = runLegacyCLI([]string{
 		"sign-release",
 		"-key", hex.EncodeToString(seed[:]),
 		"-version", "0.9.1",
@@ -158,7 +158,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 	manifestPath := filepath.Join(dir, "release-manifest.json")
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{
+	code = runLegacyCLI([]string{
 		"sign-release",
 		"-key", "-",
 		"-version", "0.9.1",
@@ -171,7 +171,7 @@ func TestNodeCLISecureKeyHandlingAndOperatorFlows(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{
+	code = runLegacyCLI([]string{
 		"check-update",
 		"-manifest", manifestPath,
 		"-trusted-signer", acc.LatticeKey.Address.String(),
@@ -187,7 +187,7 @@ func TestInitValidatorStateCommitteeParityAndDevSolo(t *testing.T) {
 	var out, errBuf bytes.Buffer
 
 	// init-validator-state with -bft-committee-seeds v1 MUST match node startup GenesisHash.
-	code := runCLI([]string{
+	code := runLegacyCLI([]string{
 		"init-validator-state",
 		"-network", "devnet",
 		"-bft-committee-seeds", "v1",
@@ -212,7 +212,7 @@ func TestInitValidatorStateCommitteeParityAndDevSolo(t *testing.T) {
 	// -dev-solo-validator MUST be rejected on non-devnet networks.
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{"run", "-network", "testnet", "-dev-solo-validator", "-data-dir", t.TempDir()}, strings.NewReader(""), &out, &errBuf)
+	code = runLegacyCLI([]string{"run", "-network", "testnet", "-dev-solo-validator", "-data-dir", t.TempDir()}, strings.NewReader(""), &out, &errBuf)
 	if code == 0 || !strings.Contains(errBuf.String(), "restricted to -network devnet") {
 		t.Fatalf("expected -dev-solo-validator on testnet to fail, got code=%d stderr=%s", code, errBuf.String())
 	}
@@ -220,7 +220,7 @@ func TestInitValidatorStateCommitteeParityAndDevSolo(t *testing.T) {
 	// -dev-solo-validator without -data-dir MUST be rejected.
 	out.Reset()
 	errBuf.Reset()
-	code = runCLI([]string{"run", "-network", "devnet", "-dev-solo-validator"}, strings.NewReader(""), &out, &errBuf)
+	code = runLegacyCLI([]string{"run", "-network", "devnet", "-dev-solo-validator"}, strings.NewReader(""), &out, &errBuf)
 	if code == 0 || !strings.Contains(errBuf.String(), "requires -data-dir") {
 		t.Fatalf("expected -dev-solo-validator without -data-dir to fail, got code=%d stderr=%s", code, errBuf.String())
 	}
@@ -294,7 +294,7 @@ func TestP1_9_HTTPServerConfiguresTimeouts(t *testing.T) {
 // TestP1_6_MinPeerFloorEnforcedAtWireV9 verifies Round-7 Architect P1 #6:
 // -min-peer < 9 MUST be rejected in sign-release, node startup config, and
 // p2p.Peer.SetProtocolIdentity (hard Wire v9 floor).
-func TestP1_6_MinPeerFloorEnforcedAtWireV9(t *testing.T) {
+func TestP1_6_MinPeerFloorEnforcedAtWireV11(t *testing.T) {
 	dir := t.TempDir()
 	seed := ncrypto.DomainHash("p1-6-min-peer-seed", []byte("release-signer"))
 	acc, err := ncrypto.NewP2MRAccount(seed, 4)
@@ -317,17 +317,17 @@ func TestP1_6_MinPeerFloorEnforcedAtWireV9(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. sign-release -min-peer 9 MUST fail (Wire v10 floor).
+	// 1. sign-release -min-peer 10 MUST fail (Wire v11 floor).
 	var out, errBuf bytes.Buffer
 	code := runCLI([]string{
 		"sign-release",
 		"-key", "-",
 		"-version", "0.9.1",
-		"-min-peer", "9",
+		"-min-peer", "10",
 		"-sha256sums", sumsPath,
 	}, bytes.NewReader(walletJSON), &out, &errBuf)
-	if code == 0 || !strings.Contains(errBuf.String(), "must be >= 10") {
-		t.Fatalf("expected sign-release -min-peer 9 to fail with >= 10 error, got code=%d stderr=%s", code, errBuf.String())
+	if code == 0 || !strings.Contains(errBuf.String(), "must be >= 11") {
+		t.Fatalf("expected sign-release -min-peer 10 to fail with >= 11 error, got code=%d stderr=%s", code, errBuf.String())
 	}
 
 	// 2. node.NewDevnetNodeWithConfig with MinPeerVersion=9 MUST fail.
@@ -335,13 +335,13 @@ func TestP1_6_MinPeerFloorEnforcedAtWireV9(t *testing.T) {
 		Network:        node.NetworkDevnet,
 		MinPeerVersion: 9,
 		P2PAddr:        "127.0.0.1:0",
-	}); err == nil || !strings.Contains(err.Error(), "must be >= 10") {
+	}); err == nil || !strings.Contains(err.Error(), "must be >= 11") {
 		t.Fatalf("expected NewDevnetNodeWithConfig(MinPeerVersion=9) to fail, got err=%v", err)
 	}
 
-	// 3. p2p.PeerNode.SetProtocolIdentity refuses lowering MinPeerVersion below 10.
-	if p2p.DefaultMinPeerVersion != 10 {
-		t.Fatalf("DefaultMinPeerVersion = %d, want 10", p2p.DefaultMinPeerVersion)
+	// 3. p2p.PeerNode.SetProtocolIdentity refuses lowering MinPeerVersion below 11.
+	if p2p.DefaultMinPeerVersion != 11 {
+		t.Fatalf("DefaultMinPeerVersion = %d, want 11", p2p.DefaultMinPeerVersion)
 	}
 	dn, err := node.NewDevnetNode()
 	if err != nil {
