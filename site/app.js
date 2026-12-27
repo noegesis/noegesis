@@ -52,15 +52,15 @@
       basic_q2: "为什么有时旧模型表现更好？",
       basic_a2: "一句话只能测出模型在这句话上的表现。正式比较会让新旧模型做同一套题，用整套题的成绩来判断有没有进步。",
       basic_q3: "参与需要买币吗？",
-      basic_a3: "体验模型、验证文件和参与社区讨论都不需要钱包或代币。项目目前处于测试阶段，在这里试用不会获得代币。",
+      basic_a3: "体验模型、验证文件和参与社区讨论都不需要钱包或代币。技术测试网和公开测试网均未开放。技术测试网计划邀请节点运营者参与，不设奖励。",
       learn_title: "深入了解",
       nav_sec: "安全与验签",
       cta_wp: "阅读白皮书 ↗",
       contribute: "贡献代码 ↗",
       gen_cli_head: "先在电脑上运行本地节点（需要 Git 和 Go 1.27+）",
-      node_open: "启动后在浏览器打开 http://127.0.0.1:8090/ 。旧版 v0.9.0 已停止支持。",
+      node_open: "启动后在浏览器打开 http://127.0.0.1:8090/ 。请使用 main 源码，旧版 v0.9.0 已停止支持。",
       train_guide: "本地训练步骤 →",
-      network_guide: "公开测试网状态 ↗",
+      network_guide: "测试网计划 ↗",
       learn_genesis: "如何在电脑上运行节点、训练模型？",
       learn_mechanism: "模型如何评分，为什么要公开？",
       learn_economics: "模拟一轮比赛与奖励计算",
@@ -69,7 +69,7 @@
       more_links: "项目链接与协议规范",
       hero_meta: "历史演示 · 公开测试网尚未开放",
       tier_note: "下表是规划中的计算档位。公开测试网计划先开放 Edge。Desktop 和 Flagship 仍需完成大模型验证与分发测试。",
-      simulation_note: "教学模拟 · 公开测试网尚未开放。本地体验仅开放 Edge 档。下方假设统计显著性等其他条件已满足，奖励仅为估算。",
+      simulation_note: "教学模拟 · 公开测试网计划先开放 Edge 档。下方假设统计显著性等条件已满足，结果仅用于演示。技术测试网不设奖励。",
       pm_verify: "模型文件指纹",
       pm_bpb: "平均每字节所需比特（越低越好）",
       pm_heat_lbl: "逐字节预测结果（绿色表示更准，红色表示偏差更大）",
@@ -259,9 +259,9 @@
         { qTag: "01", q: "一个人也能改进模型吗？", a: ["个人或团队都可以自由训练。协议按提交的模型评分，团队内部如何分工由成员自行决定。"] },
         { qTag: "02", q: "下一代冠军怎样产生？", a: ["候选模型与上一代做同一份考卷。只有达到改进门槛并通过复核的胜者才能接替上一代。没有合格胜者就沿用原模型。"] },
         { qTag: "03", q: "冠军需要公开什么？", a: ["当前小模型公开可执行的模型程序和权重。训练源码和原始数据未必随模型提供。"] },
-        { qTag: "04", q: "模型从哪里下载？", a: ["小模型随区块同步。下载页提供旧测试网的官网和 GitHub 存档副本。选择对应代次后，可在浏览器里核对自己的文件。"] },
-        { qTag: "05", q: "上万亿参数的模型怎么分发？", a: ["规划中，链上记录冠军和模型指纹，提交者与社区镜像提供分片。分片可逐个验证，但如果所有来源都缺同一片，就无法完成下载。官网尚未提供大模型分片服务。"] },
-        { qTag: "06", q: "现在能参加公开比赛吗？", a: ["公开测试网尚未开放。你可以在本地开发网训练和验证模型。旧测试网余额已经作废。"] },
+        { qTag: "04", q: "模型从哪里下载？", a: ["本地节点提供完整的 .noe 模型，可按代次下载。官网和 GitHub 提供旧测试网的存档副本。下载页只核对这三代存档文件。"] },
+        { qTag: "05", q: "大模型如何分块分发？", a: ["分块分发方案已写入规范，尚未启用。按方案，链上记录模型清单，节点在链下传输权重并逐块校验。官网目前只提供完整的存档文件。"] },
+        { qTag: "06", q: "现在能参加公开比赛吗？", a: ["公开测试网尚未开放。你可以在本地开发网训练和验证模型。项目处于 Phase A 工程原型阶段。默认节点使用 Wire v10，Wire v11 正在独立环境中演练。旧测试网余额已作废。"] },
       ],
       proto_curve_cap: "旧测试网第 6 期和第 12 期各产生一代冠军。曲线累计每期同卷的进步，不能直接比较不同考卷的原始分数。",
       proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.9.0）",
@@ -322,15 +322,15 @@
       basic_q2: "Why can an older model win?",
       basic_a2: "Your example measures one sentence. A full evaluation compares the models on the same set of questions to see whether the new model improves overall.",
       basic_q3: "Do I need to buy tokens?",
-      basic_a3: "You need no wallet or tokens to try models, verify files or join the discussion. This is a test network. The browser demo pays no rewards.",
+      basic_a3: "You need no wallet or tokens to try models, verify files or join the discussion. Neither testnet is open yet. The technical testnet will invite node operators and offer no rewards.",
       learn_title: "Technical resources",
       nav_sec: "Security",
       cta_wp: "Whitepaper ↗",
       contribute: "Contribute code ↗",
       gen_cli_head: "Run a local node with Git and Go 1.27+",
-      node_open: "Open http://127.0.0.1:8090/ after startup. The archived v0.9.0 release is unsupported.",
+      node_open: "Open http://127.0.0.1:8090/ after startup. Build from main. The archived v0.9.0 release is unsupported.",
       train_guide: "Local training steps →",
-      network_guide: "Public testnet status ↗",
+      network_guide: "Testnet plans ↗",
       learn_genesis: "Run a node and train a model",
       learn_mechanism: "How scoring and open models work",
       learn_economics: "Simulate a round and estimate rewards",
@@ -339,7 +339,7 @@
       more_links: "Project links and specifications",
       hero_meta: "Archive · Public testnet not open yet",
       tier_note: "These are proposed compute tiers. The public testnet is planned to start with Edge only. Desktop and Flagship still require large-model verification and distribution tests.",
-      simulation_note: "Educational simulation · Public submissions are closed. Only Edge is available for local trials. Estimates assume statistical significance and other requirements are met.",
+      simulation_note: "Educational simulation · The public testnet is planned to start with Edge only. Estimates assume statistical significance and other requirements are met. The technical testnet offers no rewards.",
       pm_verify: "Model fingerprints",
       pm_bpb: "Bits per byte (lower is better)",
       pm_heat_lbl: "Predictions by byte (green is better, red is worse)",
@@ -529,9 +529,9 @@
         { qTag: "01", q: "Can I train on my own?", a: ["Individuals and teams choose how to train. The protocol scores the submitted model."] },
         { qTag: "02", q: "How does a winner take over?", a: ["Challengers face the same test as the baseline. Only a verified winner above the improvement threshold replaces it. Otherwise the baseline stays."] },
         { qTag: "03", q: "What is published?", a: ["The current small models include the executable program and weights. Training code and raw data may be unavailable."] },
-        { qTag: "04", q: "Where can I get the model?", a: ["Small models travel with blocks. The download page links to website and GitHub archives. Pick a generation to check a local copy."] },
-        { qTag: "05", q: "How would trillion-parameter models reach users?", a: ["The proposal records the winner and fingerprints on-chain. Publishers and mirrors would supply verifiable shards. A shard missing from every source prevents completion. This is still planned."] },
-        { qTag: "06", q: "Can I compete publicly now?", a: ["The public testnet is not open. You can train and verify on a local devnet. Old testnet balances are void."] },
+        { qTag: "04", q: "Where can I get the model?", a: ["A local node can serve complete .noe models by generation. This site and GitHub host copies from the old testnet. The download page checks files against those three archived generations."] },
+        { qTag: "05", q: "How would large models be distributed?", a: ["Chunked distribution is specified and has yet to launch. The design records a model manifest on-chain. Nodes would transfer and verify weight chunks off-chain. This site currently serves complete archive files."] },
+        { qTag: "06", q: "Can I compete publicly now?", a: ["The public testnet is closed. You can train and verify models on a local devnet. The project is in Phase A, an engineering prototype. The default node uses Wire v10. Wire v11 rehearsals run separately. Old testnet balances are void."] },
       ],
       proto_curve_cap: "Epochs 6 and 12 each produced a winner. This curve sums gains measured within each test. Raw scores from different tests are not directly comparable.",
       proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.9.0)",
@@ -1042,12 +1042,11 @@ function initPlayground() {
   }));
 
   const cache = new Map();
-  const requested = new URLSearchParams(location.search).get("gen");
-  let activeIdx = GENS.find(g => String(g.id) === requested)?.id ?? 2;
+  const requested = NoegesisModels.requestedGeneration(new URLSearchParams(location.search));
+  let activeIdx = requested === null ? GENS.at(-1).id : GENS.find(g => g.id === requested)?.id;
 
   const gensEl = document.getElementById("play-gens");
   const promptEl = document.getElementById("play-prompt");
-  const dlEl = document.getElementById("play-download");
 
   // Both views select the same bundled model. Keep the controls mounted for keyboard focus.
   const lineage = document.getElementById("lineage-select");
@@ -1056,7 +1055,8 @@ function initPlayground() {
 
   function selectGen(i) {
     activeIdx = i;
-    document.getElementById("generation-index").textContent = "0" + (i + 1) + " / 03";
+    document.getElementById("generation-index").textContent = i === undefined ? "—" : "0" + (i + 1) + " / 03";
+    if (auditBtn) auditBtn.disabled = i === undefined;
     syncModelLinks();
     if (auditBox) auditBox.hidden = true;
     gensEl.querySelectorAll("button").forEach((btn, index) => {
@@ -1166,15 +1166,20 @@ function initPlayground() {
 
   function syncModelLinks() {
     const lang = zh() ? "zh" : "en";
-    dlEl.href = "download.html?gen=" + activeIdx + "&lang=" + lang;
-    for (const a of document.querySelectorAll("[data-model-link], a[href^='explorer.html']")) {
+    const page = new URL(location.href);
+    for (const a of document.querySelectorAll("#play-download, [data-model-link], a[href^='explorer.html']")) {
       const url = new URL(a.href);
-      url.searchParams.set("gen", activeIdx);
+      url.searchParams.delete("gen");
+      if (activeIdx !== undefined) url.searchParams.set("gen", activeIdx);
+      else {
+        for (const value of page.searchParams.getAll("gen")) url.searchParams.append("gen", value);
+      }
       url.searchParams.set("lang", lang);
       a.setAttribute("href", url.pathname.slice(1) + url.search + url.hash);
     }
-    const page = new URL(location.href);
-    if (page.searchParams.has("gen") || activeIdx !== 2) page.searchParams.set("gen", activeIdx);
+    if (activeIdx !== undefined && (page.searchParams.has("gen") || activeIdx !== GENS.at(-1).id)) {
+      page.searchParams.set("gen", activeIdx);
+    }
     if (page.searchParams.has("lang") || lang === "en") page.searchParams.set("lang", lang);
     if (page.href !== location.href) history.replaceState(null, "", page.href);
   }
@@ -1192,6 +1197,7 @@ function initPlayground() {
     hint.textContent = zh() ? "模型按字节预测。一个汉字通常占三个字节，英文训练的模型可能猜不准。" :
       "These models predict bytes. Characters spanning several bytes can be harder for these English-trained models.";
     const status = {
+      missing: zh() ? "找不到所选代次，请选择一个模型。" : "Generation unavailable. Choose a model.",
       loading: zh() ? "正在比较三个模型…" : "Comparing three models…",
       long: zh() ? "文字较长，点「比一比」开始，可能需要一点时间。" : "Select Compare to process longer text. It may take a moment.",
       short: zh() ? "请再输入几个字，试试完整的一句话。" : "Enter a few more characters to compare.",
@@ -1226,6 +1232,11 @@ function initPlayground() {
     const g = GENS[activeIdx];
     const text = promptEl.value;
 
+    if (!g) {
+      state = "missing";
+      renderComparison();
+      return;
+    }
     state = event?.type === "input" && text.length > 500 ? "long" : text.trim().length < 2 ? "short" : "loading";
     const valid = state === "loading";
     renderComparison();

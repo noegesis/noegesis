@@ -84,9 +84,9 @@
             <div class="icon"><i data-i="nodes"></i></div>
             <h3 data-en="Choose a source">从任一副本下载</h3>
             <p
-              data-en="Full nodes receive small models in blocks. You can also get these archived files from this site or GitHub."
+              data-en="A synced node serves complete .noe files by generation. This site and GitHub host copies from the old testnet."
             >
-              小模型随区块同步到全节点。这里展示的历史版本也有官网和 GitHub 副本，任选一个就够了。
+              已同步的节点可按代次提供完整的 .noe 文件。这里展示的是旧测试网存档，官网和 GitHub 均有副本。
             </p>
             <a href="#node" id="nodeGuide" data-en="Use your own node →">如何从自己的节点获取 →</a>
           </div>
@@ -134,19 +134,20 @@
               >http://127.0.0.1:8090/api/brain/download?gen=N</code
             >
             <p
-              data-en="An unknown generation may return the latest model. Check the fingerprints. This page verifies only the published archive files."
+              data-en="In the current main branch, both node endpoints use the latest model only when gen is omitted. An empty, repeated, invalid or out-of-range gen returns HTTP 400. Check the fingerprints for the same generation. This page verifies only the published archive files."
             >
-              不存在的代次可能返回最新模型，下载后仍需核对指纹。本页只能验证所列的公开文件。
+              按当前主线节点的实现，两个接口仅在省略 gen 时取最新模型。gen 为空、重复、格式错误或超出范围时，接口返回 HTTP 400。
+              请核对同一代的模型指纹。本页只能验证所列的公开文件。
             </p>
           </div>
         </details>
         <details>
-          <summary data-en="How will very large models be distributed?">上万亿参数的大模型怎么分发？</summary>
+          <summary data-en="How would chunked distribution work?">大模型如何分块分发？</summary>
           <div
             class="bodycopy"
-            data-en="Planned only. The chain would identify the winning model. Publishers and independent mirrors would host shards. A downloader could verify and resume each part, switching sources if necessary. If no source has a required part, the download cannot finish."
+            data-en="The plan puts a model manifest on-chain. Nodes would exchange weight chunks off-chain and check each chunk against the manifest. A missing chunk would prevent completion. This service is not available on this site."
           >
-            规划中。链上记录冠军和模型指纹，由提交者和社区镜像自行提供文件。下载器按片验证、断点续传，来源中断就换一个补齐。若所有来源都缺同一片，下载就无法完成。官网尚未提供这项服务。
+            分块分发仍在规划中。链上记录模型清单，节点在链下传输权重，按清单逐块校验。缺少任何一块都无法完成下载。官网目前只提供完整的存档文件。
           </div>
         </details>
       </section>
