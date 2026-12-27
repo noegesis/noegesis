@@ -1609,6 +1609,11 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 }
 
 func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, hReveal, hFinal uint64) string {
+	// A reveal can enter at H_exam before the decision is known. Evict it
+	// from either queue once a certificate closes this epoch's exam window.
+	if (tx.Type == TxReveal || tx.Type == TxChallenge) && c.activeEpoch != nil && c.activeEpoch.NoExamV11() {
+		return ErrInvalidTxPayload.Error()
+	}
 	if nextN := c.NextNonce(tx.Sender); tx.Nonce < nextN {
 		return fmt.Sprintf("%s: tx nonce %d < account next nonce %d", ErrInvalidNonce.Error(), tx.Nonce, nextN)
 	}

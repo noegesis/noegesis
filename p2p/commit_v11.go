@@ -79,6 +79,7 @@ func (v blockViewV11) verifyBody(h ledger.BlockHeaderV11, b *wireBlockV11) (ledg
 		}
 		body.Txs[i] = tx
 	}
+	body.NoExamCertificate = b.NoExamCertificate
 	body.Evidence, body.LastCommit, body.ExamPayload = b.Evidence, b.LastCommit, b.ExamPayload
 	if err := ledger.VerifyBodyCommitmentsV11(h, body, v.examSlot); err != nil {
 		return body, err

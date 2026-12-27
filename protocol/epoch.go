@@ -809,6 +809,24 @@ func (e *EpochEngine) MarkStagnantNoExam(futureBlockHash ncrypto.Hash) error {
 	return nil
 }
 
+// MarkCertifiedNoExamV11 records an already authenticated decision. The
+// nonzero root stays locked until settlement, including through replay.
+func (e *EpochEngine) MarkCertifiedNoExamV11(parent, root ncrypto.Hash) error {
+	if e.stage != StageCommit {
+		return ErrWrongStage
+	}
+	if parent.IsZero() || root.IsZero() {
+		return ErrInvalidExam
+	}
+	e.futureBlockHash, e.examRoot = parent, root
+	e.canaryExam, e.fullExam = nil, nil
+	e.noExamStagnant = true
+	e.stage = StageReveal
+	return nil
+}
+
+func (e *EpochEngine) NoExamV11() bool { return e.noExamStagnant && !e.examRoot.IsZero() }
+
 // CheckExamVocabularyV11 checks both streams against the incumbent before
 // accepting a block that would otherwise fail at the later ranking boundary.
 func (e *EpochEngine) CheckExamVocabularyV11(canary, full *evalvm.Exam) error {

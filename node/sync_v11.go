@@ -125,6 +125,11 @@ func (n *SyncNodeV11) StartProducer(interval time.Duration, feeds map[string]str
 	if n.mode != NetworkDevnet && len(sources) == 0 {
 		return ErrRealityFeedsRequired
 	}
+	if n.mode == NetworkTechtest {
+		if err := validateTechFeeds(sources); err != nil {
+			return err
+		}
+	}
 	var corpus []byte
 	if n.mode == NetworkDevnet && len(sources) == 0 {
 		var err error
@@ -177,7 +182,17 @@ func devnetCorpusV11(dir string) ([]byte, error) {
 
 func (n *SyncNodeV11) runProducer(ctx context.Context, interval time.Duration, feeds map[string]string, corpus []byte) {
 	defer close(n.producerDone)
-	ticker := time.NewTicker(interval)
+	poll := interval
+	if n.mode == NetworkTechtest {
+		// Poll promptly across round changes, but target the configured spacing
+		// from the last committed timestamp, independently of proposer rotation.
+		poll = min(interval, 500*time.Millisecond)
+		child, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); n.collectTechSlots(child, feeds) }()
+		defer func() { cancel(); <-done }()
+	}
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	fetch := func(slot ledger.ExamSlotV11, cutoff int64) (*ledger.BlockExamPayload, error) {
 		payload, _, err := assembleExamPayload(ctx, n.mode, feeds, corpus, slot.Epoch, cutoff, slot.FutureBlockHash)
@@ -194,6 +209,15 @@ func (n *SyncNodeV11) runProducer(ctx context.Context, interval time.Duration, f
 		case <-ticker.C:
 			if n.peer.FatalError() != nil {
 				return
+			}
+			if n.mode == NetworkTechtest {
+				tip, err := n.peer.CertifiedTipV11()
+				if err != nil {
+					return
+				}
+				if time.Since(time.Unix(tip.TimestampUnix, 0)) < interval {
+					continue
+				}
 			}
 			err := n.peer.TryProposeV11(func() int64 { return time.Now().Unix() }, fetch)
 			if err == nil {
@@ -290,8 +314,12 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	if err != nil {
 		return nil, err
 	}
+	mode := state.State.Bonding.Network
+	if state.IsTechTestnetV11() {
+		mode = NetworkTechtest
+	}
 	node := &SyncNodeV11{
-		mode: state.State.Bonding.Network, lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json"),
+		mode: mode, lock: lock, walPath: filepath.Join(dataDir, "priv_validator_state.json"),
 		genesis: state, exportSlot: make(chan struct{}, 1),
 	}
 	defer func() {
@@ -335,6 +363,11 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	node.peer, err = p2p.NewSyncPeerV11(networkID, p2p.PeerConfigV11{Identity: identity, ClientVersion: p2p.CurrentClientVersion},
 		state, history, NewPersistentEvidencePoolV11(dataDir, pool), history.index)
 	history.index = nil
+	if err == nil && mode == NetworkTechtest {
+		// Allow for the 10s target, 15s collection and phase-boundary scoring.
+		// These are local round timers, never block-validity thresholds.
+		node.peer.SetDefaultBFTTimeouts(35*time.Second, 15*time.Second, 15*time.Second, 5*time.Second)
+	}
 	if err != nil {
 		return nil, err
 	}

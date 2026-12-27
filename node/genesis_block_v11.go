@@ -44,7 +44,7 @@ func LoadNetworkGenesisV11(raw []byte, networkID string) (*GenesisBlockV11, *led
 	if err != nil {
 		return nil, nil, err
 	}
-	execution, err := ledger.NewExecutionStateV11(block.Header, block.State, epoch)
+	execution, err := ledger.NewNetworkExecutionStateV11(networkID, block.Header, block.State, epoch)
 	if err != nil {
 		return nil, nil, err
 	}

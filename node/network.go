@@ -14,9 +14,10 @@ import (
 // NetworkMode selects the chain isolation domain, genesis supply model,
 // and epoch cadence.
 const (
-	NetworkDevnet  = "devnet"
-	NetworkTestnet = "testnet"
-	NetworkMainnet = "mainnet"
+	NetworkTechtest = "techtest"
+	NetworkDevnet   = "devnet"
+	NetworkTestnet  = "testnet"
+	NetworkMainnet  = "mainnet"
 )
 
 var ErrUnknownNetwork = errors.New("node: unknown network mode (expected devnet, testnet, or mainnet)")
@@ -30,6 +31,15 @@ type NetworkSpec struct {
 	Schedule        ledger.EpochSchedule `json:"-"`
 	Policy          protocol.NichePolicy `json:"-"`
 	ProposerKey     string               `json:"-"`
+}
+
+// ResolveNetworkV11 keeps the technical network out of legacy constructors.
+func ResolveNetworkV11(mode string) (NetworkSpec, error) {
+	if mode != NetworkTechtest {
+		return ResolveNetwork(mode)
+	}
+	policy, _ := protocol.PolicyForNetwork(protocol.TechTestnetID)
+	return NetworkSpec{Mode: mode, NetworkID: protocol.TechTestnetID, ZeroPremine: true, Policy: policy, Schedule: ledger.EpochSchedule(policy.PhaseDurations)}, nil
 }
 
 // ResolveNetwork maps a CLI/config network flag onto its deterministic NetworkSpec,

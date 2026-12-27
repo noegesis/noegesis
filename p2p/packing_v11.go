@@ -16,14 +16,15 @@ import (
 // uses the canonical codec; the outer frame and the transaction wire records
 // use gob. These records are isolated from the v10 chain until item 22.
 type wireBlockV11 struct {
-	Header         []byte
-	Txs            []WireTx
-	Evidence       []*ledger.EquivocationEvidence
-	ExamPayload    *ledger.BlockExamPayload
-	LastCommit     *ledger.QuorumCertificate
-	ProposerPubKey []byte
-	ProposerSig    []byte
-	QC             *ledger.QuorumCertificate
+	Header            []byte
+	Txs               []WireTx
+	Evidence          []*ledger.EquivocationEvidence
+	ExamPayload       *ledger.BlockExamPayload
+	NoExamCertificate []byte
+	LastCommit        *ledger.QuorumCertificate
+	ProposerPubKey    []byte
+	ProposerSig       []byte
+	QC                *ledger.QuorumCertificate
 }
 
 type proposalMsgV11 struct {
@@ -81,7 +82,7 @@ func makeWireBlockV11(header ledger.BlockHeaderV11, body ledger.BlockBodyV11, pu
 		return nil, err
 	}
 	block := &wireBlockV11{
-		Header: header.Encode(), Evidence: body.Evidence, ExamPayload: body.ExamPayload,
+		Header: header.Encode(), Evidence: body.Evidence, ExamPayload: body.ExamPayload, NoExamCertificate: body.NoExamCertificate,
 		LastCommit: body.LastCommit, ProposerPubKey: pub, ProposerSig: sig,
 		Txs: make([]WireTx, len(body.Txs)),
 	}
@@ -219,6 +220,13 @@ func (p *PeerNode) assembleProposalV11(state *ledger.ExecutionStateV11, proposer
 	if rt.state != state {
 		p.chainMu.RUnlock()
 		return empty, ledger.BlockBodyV11{}, ledger.ErrChainLinkBroken
+	}
+	if exam == nil && state.IsTechTestnetV11() && state.NextExamSlot() != nil {
+		body.ExamPayload, body.NoExamCertificate = rt.decision()
+		if body.ExamPayload == nil && len(body.NoExamCertificate) == 0 {
+			p.chainMu.RUnlock()
+			return empty, ledger.BlockBodyV11{}, ledger.ErrInsufficientQuorum
+		}
 	}
 	pending := rt.evidence.Pool().PendingEvidence()
 	p.chainMu.RUnlock()

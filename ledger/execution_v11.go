@@ -13,6 +13,7 @@ import (
 type ExecutionStateV11 struct {
 	State           StateRootInputV11
 	Epoch           *protocol.EpochEngine
+	techTestnet     bool
 	tip             BlockHeaderV11
 	genesis         ncrypto.Hash
 	history         *ncrypto.HistoryMMR
@@ -55,7 +56,7 @@ func (s *ExecutionStateV11) FinalizedWinner() *protocol.EpochSummary {
 }
 
 // CommitTimestamp returns the replay-derived cutoff for the current epoch.
-// It is used only by the off-consensus reality feed collector.
+// It also binds technical-testnet reports to the verified publication cutoff.
 func (s *ExecutionStateV11) CommitTimestamp() int64 { return s.commitTimestamp }
 
 // NextExamSlot derives the only admissible slot from the verified predecessor.
@@ -65,7 +66,7 @@ func (s *ExecutionStateV11) NextExamSlot() *ExamSlotV11 {
 	if s.tip.Height != exam {
 		return nil
 	}
-	return &ExamSlotV11{Epoch: epoch, FutureBlockHash: s.tip.Hash()}
+	return &ExamSlotV11{Epoch: epoch, FutureBlockHash: s.tip.Hash(), TechTestnet: s.techTestnet}
 }
 
 func (s *ExecutionStateV11) Height() uint64          { return s.tip.Height }
@@ -161,7 +162,12 @@ func (s *ExecutionStateV11) BuildProposalHeaderV11(proposer ncrypto.Address, rou
 		h.ValidatorsHash = com.Validators.Hash()
 		h.NextValidatorsHash = com.NextValidators.Hash()
 	}
-	if body.ExamPayload != nil {
+	if len(body.NoExamCertificate) > 0 {
+		h.ExamRoot, err = NoExamRootV11(body.NoExamCertificate)
+		if err != nil {
+			return empty, err
+		}
+	} else if body.ExamPayload != nil {
 		h.ExamRoot, err = body.ExamPayload.CanonicalExamRootV11(h.Epoch, h.PrevHash)
 		if err != nil {
 			return empty, err
@@ -242,6 +248,15 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 	if err := VerifyBodyCommitmentsV11(h, body, slot); err != nil {
 		return nil, err
 	}
+	if len(body.NoExamCertificate) > 0 {
+		msg, ok := s.NoExamStatementV11()
+		if !ok {
+			return nil, ErrNoExamCertificate
+		}
+		if err := msg.VerifyCertificate(com.Validators, body.NoExamCertificate); err != nil {
+			return nil, err
+		}
+	}
 	dry := *s
 	dry.winner = nil
 	var minimum int64
@@ -291,7 +306,14 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 			return nil, err
 		}
 	}
-	if slot != nil {
+	if len(body.NoExamCertificate) > 0 {
+		if err := dry.Epoch.MarkCertifiedNoExamV11(h.PrevHash, h.ExamRoot); err != nil {
+			return nil, err
+		}
+	} else if slot != nil {
+		if s.techTestnet && (len(body.ExamPayload.CanaryTokens) != 192 || len(body.ExamPayload.FullTokens) != 1536) {
+			return nil, ErrExamPayloadInvalid
+		}
 		canary, full := body.ExamPayload.CanaryExam(), body.ExamPayload.FullExam()
 		if err := dry.Epoch.CheckExamVocabularyV11(canary, full); err != nil {
 			return nil, err
@@ -310,6 +332,9 @@ func (s *ExecutionStateV11) executeBodyV11(h BlockHeaderV11, body BlockBodyV11) 
 		nonces: dry.State.Nonces, freeSlotBanUntilEpoch: dry.State.FreeSlotBanUntilEpoch,
 	}
 	for i, tx := range body.Txs {
+		if dry.Epoch.NoExamV11() && tx != nil && (tx.Type == TxReveal || tx.Type == TxChallenge) {
+			return nil, ErrInvalidTxPayload
+		}
 		if solo && tx != nil && (tx.Type == TxValidatorStake || tx.Type == TxValidatorUnstake) {
 			return nil, ErrInvalidTxPayload
 		}

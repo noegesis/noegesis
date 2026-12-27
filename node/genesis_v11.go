@@ -224,7 +224,7 @@ func SignGentxV11(
 // MakeGenesisValidatorTxV11 signs one entry with the locally selected policy.
 // The complete committee is checked again when assembling the document.
 func MakeGenesisValidatorTxV11(mode, anchor string, timestamp int64, power uint64, key *ncrypto.KeyPair) (GenesisValidatorTx, error) {
-	network, err := ResolveNetwork(mode)
+	network, err := ResolveNetworkV11(mode)
 	if err != nil {
 		return GenesisValidatorTx{}, err
 	}
@@ -554,7 +554,7 @@ func VerifyGenesisFileV11(raw []byte, local protocol.NichePolicy, sunset protoco
 // BuildNetworkGenesisV11 constructs the canonical genesis file from signed
 // gentx entries. No proposer key or running node participates in the ceremony.
 func BuildNetworkGenesisV11(mode, anchor string, timestamp int64, entries []GenesisValidatorTx) ([]byte, error) {
-	network, err := ResolveNetwork(mode)
+	network, err := ResolveNetworkV11(mode)
 	if err != nil {
 		return nil, err
 	}
@@ -580,9 +580,13 @@ func BuildNetworkGenesisV11(mode, anchor string, timestamp int64, entries []Gene
 	if _, err := baseline.ValidateForV11(network.Policy.Tier); err != nil {
 		return nil, err
 	}
+	genesisMode := network.Mode
+	if genesisMode == NetworkTechtest {
+		genesisMode = NetworkTestnet
+	}
 	spec := GenesisFileSpecV11{
 		SpecVersion:        GenesisSpecVersionV11,
-		Network:            network.Mode,
+		Network:            genesisMode,
 		NetworkID:          network.NetworkID,
 		ExternalAnchor:     anchor,
 		GenesisTimeUnix:    timestamp,
@@ -607,6 +611,9 @@ func BuildNetworkGenesisV11(mode, anchor string, timestamp int64, entries []Gene
 }
 
 func networkSunsetV11(networkID string) protocol.SunsetPolicyParams {
+	if networkID == protocol.TechTestnetID {
+		return protocol.TechTestnetSunsetPolicyParams()
+	}
 	if networkID == "noegesis-mainnet-1" {
 		return protocol.MainnetSunsetPolicyParams()
 	}
@@ -761,7 +768,11 @@ func deriveGenesisV11(spec GenesisFileSpecV11, local protocol.NichePolicy, sunse
 		return nil, fmt.Errorf("%w: invalid network_id %q", ErrGenesisInvalidFieldV11, spec.NetworkID)
 	}
 	if expectedID != nil {
-		network, err := ResolveNetwork(spec.Network)
+		mode := spec.Network
+		if *expectedID == protocol.TechTestnetID && mode == NetworkTestnet {
+			mode = NetworkTechtest
+		}
+		network, err := ResolveNetworkV11(mode)
 		if err != nil {
 			return nil, err
 		}
