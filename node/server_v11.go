@@ -1,17 +1,25 @@
 package node
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"math"
 	"net/http"
 
+	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/p2p"
+	"github.com/noegesis/noegesis/protocol"
 )
 
-// Handler serves the rehearsal node with the same host, origin, content type
+// Handler serves the v11 node with the same host, origin, content type
 // and body limits as the existing node. Its CLI binds only to loopback.
 func (n *SyncNodeV11) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/balance", n.handleBalanceV11)
+	mux.HandleFunc("GET /api/exam/current", n.handleExamV11)
+	mux.HandleFunc("GET /api/tx", n.handleTxV11)
 	mux.HandleFunc("GET /api/status", n.handleStatusV11)
 	mux.HandleFunc("GET /api/block", n.handleBlockV11)
 	mux.HandleFunc("POST /api/tx/submit", n.handleSubmitV11)
@@ -25,6 +33,15 @@ func (n *SyncNodeV11) handleStatusV11(w http.ResponseWriter, _ *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
+	}
+	known := n.peer.KnownPeers()
+	if len(known) > MaxStatusKnownPeers {
+		known = known[:MaxStatusKnownPeers]
+	}
+	var bpb *float64
+	if status.Generation > 0 {
+		value := float64(status.WinnerLoss) / 1e6 / math.Ln2
+		bpb = &value
 	}
 	tip := status.Tip
 	var round *uint32
@@ -48,12 +65,74 @@ func (n *SyncNodeV11) handleStatusV11(w http.ResponseWriter, _ *http.Request) {
 		"tip_hash": tip.Hash().Hex(), "state_root": tip.StateRoot.Hex(),
 		"current_round": round, "current_step": step,
 		"validator_count": len(signing), "validator_signing": signing,
-		"network": n.mode, "network_id": n.peer.NetworkID, "protocol_version": 11,
+		"network": n.mode, "network_id": n.peer.NetworkID, "protocol_version": p2p.CurrentProtocolVersion,
+		"client_version": p2p.CurrentClientVersion, "chain_verified": n.FatalError() == nil,
+		"peer_count": n.peer.PeerCount(), "known_peers": known,
+		"bft_active": len(signing) > 0, "fee_proposer_share_bps": protocol.BasisPoints - ledger.FeeBurnBps,
 		"genesis_hash": n.genesis.GenesisHash().Hex(), "height": tip.Height,
-		"block_hash": tip.Hash().Hex(), "epoch": tip.Epoch,
+		"block_hash": tip.Hash().Hex(), "epoch": status.Epoch,
+		"h_start": status.Start, "h_commit": status.Commit, "h_exam": status.Exam, "h_reveal": status.Reveal, "h_final": status.Final,
+		"tier_id": status.Tier, "min_bond_noets": status.MinBond, "total_minted_noe": noetsToNOE(status.Minted),
+		"bootstrap_open": status.Free, "bootstrap_difficulty_bits": status.Difficulty, "zero_premine": n.mode == NetworkTestnet,
+		"generation": status.Generation, "baseline_name": status.Baseline, "baseline_bits_per_byte": bpb,
 		"peers": n.peer.PeerCount(), "mempool_count": status.Pending,
 		"baseline_arch_hash": tip.BaselineArchHash.Hex(), "baseline_weight_root": tip.BaselineWeightRoot.Hex(),
 	})
+}
+
+func (n *SyncNodeV11) handleBalanceV11(w http.ResponseWriter, r *http.Request) {
+	addr, err := ncrypto.ParseAddress(r.URL.Query().Get("address"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	a, err := n.peer.AccountStatusV11(addr)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"address": addr.String(), "address_hex": addr.Hex(), "liquid_noe": noetsToNOE(a.Liquid), "locked_noe": noetsToNOE(a.Locked),
+		"total_noe": noetsToNOE(a.Liquid + a.Locked), "liquid_noets": a.Liquid, "locked_noets": a.Locked,
+		"nonce": a.Nonce, "pending_nonce": a.Pending, "height": a.Tip.Height, "tip_hash": a.Tip.Hash().Hex(), "chain_verified": n.FatalError() == nil,
+	})
+}
+
+func (n *SyncNodeV11) handleExamV11(w http.ResponseWriter, _ *http.Request) {
+	epoch, canary, full := n.peer.CurrentExamV11()
+	if canary == nil || full == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"epoch": epoch, "available": false})
+		return
+	}
+	convert := func(tokens []uint32) []byte {
+		data := make([]byte, len(tokens))
+		for i, v := range tokens {
+			data[i] = byte(v)
+		}
+		return data
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"epoch": epoch, "available": true,
+		"canary_hash": canary.Hash().Hex(), "full_hash": full.Hash().Hex(),
+		"canary_base64": convert(canary.Tokens), "full_base64": convert(full.Tokens)})
+}
+
+func (n *SyncNodeV11) handleTxV11(w http.ResponseWriter, r *http.Request) {
+	var id ncrypto.Hash
+	raw := r.URL.Query().Get("id")
+	if len(raw) != 2*len(id) {
+		writeErr(w, http.StatusBadRequest, errors.New("expected a 32-byte witness transaction ID"))
+		return
+	}
+	if _, err := hex.Decode(id[:], []byte(raw)); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	height, ok := n.peer.RecentTransactionV11(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, errors.New("transaction not found in the last 128 blocks"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tx_id": id.Hex(), "status": "included", "block_height": height})
 }
 
 func (n *SyncNodeV11) handleBlockV11(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +163,7 @@ func (n *SyncNodeV11) handleSubmitV11(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"wtxid": id.Hex(), "type": tx.Type.String(), "sender": tx.Sender.String(),
+		"wtxid": id.Hex(), "tx_id": id.Hex(), "type": tx.Type.String(), "sender": tx.Sender.String(),
 		"nonce": tx.Nonce, "mempool_count": n.peer.PendingTxCountV11(),
 	})
 }

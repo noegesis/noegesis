@@ -2,6 +2,9 @@
 """
 Unit and end-to-end tests for the zero-dependency Noegesis Python SDK.
 
+Historical HTTP and proof scenarios build test-only legacy fixtures.
+The release binaries run separately in scripts/ci/devnet_v11.py.
+
 Covers:
   1. .noe v2 codec round-trip, ArchHash/WeightRootV2 determinism, and rejection of
      legacy v1, bad magic, 0-tensor, and trailing-byte payloads.
@@ -432,11 +435,11 @@ class TestSDKSingleValidatorDevnetE2E(unittest.TestCase):
             verify_bin = os.environ.get("NOEGESIS_TEST_VERIFY_BIN") or os.path.join(td, "noegesis-verify-proof")
 
             if not os.path.isfile(node_bin):
-                subprocess.run(["go", "build", "-o", node_bin, "./cmd/noegesis-node"], cwd=REPO_ROOT, check=True)
+                subprocess.run(["go", "test", "-c", "-tags=legacyfixture", "-o", node_bin, "./cmd/noegesis-node"], cwd=REPO_ROOT, check=True)
             if not os.path.isfile(wallet_bin):
                 subprocess.run(["go", "build", "-o", wallet_bin, "./cmd/noegesis-wallet"], cwd=REPO_ROOT, check=True)
             if not os.path.isfile(verify_bin):
-                subprocess.run(["go", "build", "-o", verify_bin, "./cmd/noegesis-verify-proof"], cwd=REPO_ROOT, check=True)
+                subprocess.run(["go", "test", "-c", "-tags=legacyfixture", "-o", verify_bin, "./cmd/noegesis-verify-proof"], cwd=REPO_ROOT, check=True)
 
             port = _free_tcp_port()
             node_url = f"http://127.0.0.1:{port}"

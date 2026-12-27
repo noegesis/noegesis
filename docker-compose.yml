@@ -1,147 +1,25 @@
-# LOCAL SINGLE-MACHINE DEMO ONLY — 3-Node Devnet Autonomous BFT + PEX Cluster
-#
-# SECURITY WARNING:
-#   This Compose file is strictly a LOCAL SINGLE-MACHINE DEMO (NOT a public testnet).
-#   It enables deterministic demo validator seeds (-allow-insecure-demo-seeds) so the
-#   3 local containers autonomously finalize BFT blocks every 2s out of the box.
-#   Anyone can derive the validator keys from these public labels — NEVER use this
-#   Compose file or -allow-insecure-demo-seeds on a public testnet or mainnet!
-#   For real multi-machine deployments, see docs/PUBLIC-TESTNET.md.
-#
-# Notes:
-#   - First run with `--build` pulls golang:1.27-alpine and compiles Go binaries
-#     from source (typically takes 1-3 minutes depending on network/CPU).
-#   - All host port bindings are restricted to 127.0.0.1 (loopback only).
-#   - Stop without losing state/keys : `docker compose down`
-#   - Wipe volumes (DELETES /data/node-identity.json private keys!):
-#       `docker compose down -v`
-#   - Back up a node's 0600 identity before running `down -v`:
-#       `docker cp noegesis-seed:/data/node-identity.json ./backup-seed-identity.json`
-#
-# Usage:
-#   1. Start 3-node local cluster (PEX + 2s BFT blocks):
-#        docker compose up --build -d
-#   2. Verify peers connected and blocks advancing (height > 0):
-#        curl -s http://127.0.0.1:8090/api/status | python3 -m json.tool
-#   3. Create a local client wallet (never sends private keys over HTTP):
-#        go run ./cmd/noegesis-wallet keygen -out ~/.noegesis/wallet.json
-#   4. Mine & evolve against the live local BFT cluster:
-#        python3 sdk/python/rsi_agent.py --node http://127.0.0.1:8090 --wallet ~/.noegesis/wallet.json --rounds 2
-
+# Disposable Wire v11 devnet, prepared by make docker-e2e.
+# Each container sees only its own data and the common canonical genesis.
+x-node: &node
+  image: noegesis:ci-check
+  user: "${V11_USER:?}"
+  read_only: true
 services:
   seed:
-    build: .
-    container_name: noegesis-seed
-    environment:
-      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-seed-1
-    command:
-      - "-network"
-      - "devnet"
-      - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
-      - "-allow-insecure-demo-seeds"
-      - "-init-validator-state"
-      - "-dynamic-bft"
-      - "-node-id"
-      - "seed-1"
-      - "-addr"
-      - "0.0.0.0:8090"
-      - "-p2p-addr"
-      - "0.0.0.0:9090"
-      - "-p2p-advertise"
-      - "seed:9090"
-      - "-p2p-allow-private-addrs"
-      - "-bft-committee-seeds"
-      - "noegesis-local-demo-seed-1,noegesis-local-demo-peer-b,noegesis-local-demo-peer-c"
-      - "-bft-interval"
-      - "2s"
-      - "-data-dir"
-      - "/data"
-    ports:
-      - "127.0.0.1:8090:8090"
-      - "127.0.0.1:9090:9090"
+    <<: *node
     volumes:
-      - seed-data:/data
-    stop_grace_period: 10s
-
+      - "${V11_ROOT:?}/genesis.json:/genesis.json:ro"
+      - "${V11_ROOT:?}/observer1:/state"
+    command: ["run", "-network", "devnet", "-genesis-file", "/genesis.json", "-genesis-hash", "${V11_HASH:?}", "-data-dir", "/state/data", "-http-addr", "127.0.0.1:8090", "-p2p-addr", "0.0.0.0:9090", "-p2p-advertise", "seed:9090", "-p2p-allow-private-addrs"]
   peer-b:
-    build: .
-    container_name: noegesis-peer-b
-    depends_on:
-      - seed
-    environment:
-      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-peer-b
-    command:
-      - "-network"
-      - "devnet"
-      - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
-      - "-allow-insecure-demo-seeds"
-      - "-init-validator-state"
-      - "-dynamic-bft"
-      - "-node-id"
-      - "peer-b"
-      - "-addr"
-      - "0.0.0.0:8090"
-      - "-p2p-addr"
-      - "0.0.0.0:9090"
-      - "-p2p-advertise"
-      - "peer-b:9090"
-      - "-p2p-allow-private-addrs"
-      - "-peers"
-      - "seed:9090"
-      - "-bft-committee-seeds"
-      - "noegesis-local-demo-seed-1,noegesis-local-demo-peer-b,noegesis-local-demo-peer-c"
-      - "-bft-interval"
-      - "2s"
-      - "-data-dir"
-      - "/data"
-    ports:
-      - "127.0.0.1:8091:8090"
+    <<: *node
     volumes:
-      - peer-b-data:/data
-    stop_grace_period: 10s
-
+      - "${V11_ROOT:?}/genesis.json:/genesis.json:ro"
+      - "${V11_ROOT:?}/observer2:/state"
+    command: ["run", "-network", "devnet", "-genesis-file", "/genesis.json", "-genesis-hash", "${V11_HASH:?}", "-data-dir", "/state/data", "-http-addr", "127.0.0.1:8090", "-p2p-addr", "0.0.0.0:9090", "-p2p-advertise", "peer-b:9090", "-p2p-allow-private-addrs", "-peer", "seed:9090"]
   peer-c:
-    build: .
-    container_name: noegesis-peer-c
-    depends_on:
-      - seed
-      - peer-b
-    environment:
-      - NOEGESIS_VALIDATOR_SEED=noegesis-local-demo-peer-c
-    command:
-      - "-network"
-      - "devnet"
-      - "-genesis-anchor"
-      - "${NOEGESIS_GENESIS_ANCHOR:-noegesis-local-demo-cluster}"
-      - "-allow-insecure-demo-seeds"
-      - "-init-validator-state"
-      - "-dynamic-bft"
-      - "-node-id"
-      - "peer-c"
-      - "-addr"
-      - "0.0.0.0:8090"
-      - "-p2p-addr"
-      - "0.0.0.0:9090"
-      - "-p2p-advertise"
-      - "peer-c:9090"
-      - "-p2p-allow-private-addrs"
-      - "-peers"
-      - "seed:9090"
-      - "-data-dir"
-      - "/data"
-      - "-bft-committee-seeds"
-      - "noegesis-local-demo-seed-1,noegesis-local-demo-peer-b,noegesis-local-demo-peer-c"
-      - "-bft-interval"
-      - "2s"
-    ports:
-      - "127.0.0.1:8092:8090"
+    <<: *node
     volumes:
-      - peer-c-data:/data
-    stop_grace_period: 10s
-
-volumes:
-  seed-data:
-  peer-b-data:
-  peer-c-data:
+      - "${V11_ROOT:?}/genesis.json:/genesis.json:ro"
+      - "${V11_ROOT:?}/observer3:/state"
+    command: ["run", "-network", "devnet", "-genesis-file", "/genesis.json", "-genesis-hash", "${V11_HASH:?}", "-data-dir", "/state/data", "-http-addr", "127.0.0.1:8090", "-p2p-addr", "0.0.0.0:9090", "-p2p-advertise", "peer-c:9090", "-p2p-allow-private-addrs", "-peer", "seed:9090"]

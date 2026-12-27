@@ -167,6 +167,7 @@ func (l *Ledger) CollectFee(sender, proposer ncrypto.Address, fee, burnBps uint6
 func (e *EpochEngine) Epoch() uint64                            { return e.epoch }
 func (e *EpochEngine) Policy() NichePolicy                      { return e.policy }
 func (e *EpochEngine) Stage() Stage                             { return e.stage }
+func (e *EpochEngine) BaselineName() string                     { return e.baseline.Name }
 func (e *EpochEngine) Baseline() *evalvm.Brain                  { return e.baseline.Clone() }
 func (e *EpochEngine) BaselineManifest() *storage.BrainManifest { return e.baselineManifest.Clone() }
 func (e *EpochEngine) FutureBlockHash() ncrypto.Hash            { return e.futureBlockHash }

@@ -331,15 +331,10 @@ func (exam *Exam) ValidateVocabulary(vocabSize uint32) error {
 // Evaluate deterministically runs brain across exam under limits and returns
 // exact Loss_int64, gas consumption, and per-step bisection checkpoints.
 func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) {
-	gasPerToken, err := brain.Validate(limits)
-	if err != nil {
-		return nil, err
-	}
-	return evaluateWithGas(brain, exam, gasPerToken, false)
+	return EvaluateV11(brain, exam, limits)
 }
 
-// EvaluateV11 uses the same execution and checkpoints as Evaluate, with
-// Wire v11 gas accounting. Only tests call it before the item 22 cutover.
+// EvaluateV11 includes per-step overhead and checks total gas for overflow.
 func EvaluateV11(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) {
 	gasPerToken, err := brain.ValidateForV11(limits)
 	if err != nil {

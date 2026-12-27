@@ -31,7 +31,7 @@ Noegesis replaces legacy blockchain plumbing jargon with a biological cognitive 
    > **Important — `v0.9` Layer 1 Trusted-Proposer Assumption**: In `v0.9`, consensus never performs live HTTP origin fetches (doing so breaks deterministic replay, `AGENTS.md §2.1`), so `VerifyRealityBundle` / `VerifyRealityBundleIntegrity` check structural self-consistency, `DefaultAllowedSources()`, and cutoff timestamps **only**. A malicious or colluding `H_exam` block proposer in `v0.9` can fabricate Layer 1 exam text under allowlisted source names so a colluding miner achieves near-zero loss and extracts `>10%` of the reserve—commit-reveal alone does **not** prevent proposer-miner collusion. Off-consensus `miner.VerifyRealityBundleAgainstObserved` lets validators cross-check against independently fetched feeds before voting, and **Phase B (`SPEC-004`)** is designed to remove proposer discretion via on-chain `TxExamData` (100% burned `DataFee`), a slashed validator commit-reveal beacon, `10%` trimmed paired comparison, and fixed-weight Layer 2 formal items. *(Also: when live `-reality-feeds` fail or yield insufficient post-cutoff data, `node/node.go` stagnates the epoch with `0 NOE` minted rather than falling back to the static local test fixture.)*
 3. **Deterministic Truth**: Off-chain training is unconstrained; consensus verification runs inside a pure-integer deterministic sandbox (`SPEC-001` / `SPEC-002`) with an **incremental 4 KiB-leaf State Merkle Tree** and fixed reduction order, producing matching `Loss/Byte_int64` and `TraceRoot` across tested CPU counts (`GOMAXPROCS=1` vs `36`) and the 5 CI platforms (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`), checked by cross-platform deterministic replay CI and a static AST hygiene gate (`ledger/invariants_test.go`).
 4. **The Open-Source Ratchet**: Commit-Reveal prevents front-running; minting triggers only when a submission beats the active global baseline $M_{t-1}$ re-scored on the exact same post-cutoff exam by at least $\Delta L_{\min}$. Zero breakthrough = strictly `0 NOE` minted.
-5. **Decoupled Ledger & Evolution**: A fast post-quantum BFT ledger (FIPS 204 ML-DSA-65 + SHA-256, Wire `v9` Tendermint POL + PBTS + independent `EvidencePool` per `SPEC-003 §4.5`) handles ordering, `ExamRoot` anchoring, and `MsgTx (0x0F)` mempool gossip; a slow evolutionary layer handles canary screening, deterministic evaluation, and elastic issuance *(note: multi-round $O(\log T)$ interactive bisection and P2P Merkle DAS are currently stubs in `v0.9`; full Phase C design is specified in `SPEC-006`)*.
+5. **Decoupled Ledger & Evolution**: A fast post-quantum BFT ledger (FIPS 204 ML-DSA-65 + SHA-256, Wire `v11` Tendermint POL + PBTS + independent `EvidencePool` per `SPEC-003 §4.5`) handles ordering, `ExamRoot` anchoring, and `MsgTx (0x0F)` mempool gossip; a slow evolutionary layer handles canary screening, deterministic evaluation, and elastic issuance *(note: multi-round $O(\log T)$ interactive bisection and P2P Merkle DAS are currently stubs in `v0.9`; full Phase C design is specified in `SPEC-006`)*.
 
 > **Honest Implementation Status (`v0.x` Gate)**: For a module-by-module classification (`Implemented + Tested` / `Partial` / `Stub` / `Design-Only`), see [`docs/ARCHITECTURE-DIRECTION.md §5`](docs/ARCHITECTURE-DIRECTION.md#5-实现状态表每次-pr-更新) and [`WHITEPAPER.md §9`](WHITEPAPER.md#9-reference-implementation-status-v09x-vs-roadmap). Version numbers stay at `0.x` until all mainnet gates pass; Desktop and Flagship tiers will not open until Phase C (`SPEC-006`) optimistic verification ships.
 
@@ -90,9 +90,9 @@ noegesis/
 ├── evalvm/                             # Pure-integer SPEC-001/002 VM, incremental State Merkle Tree & ByteLevel tokenizer
 ├── protocol/                           # 7-stage epoch state machine, elastic issuance math & bisection stub (SPEC-006 target)
 ├── ledger/                             # Zero-I/O PQ BFT chain, in-block ExamPayload, AST invariant gate, PoS staking & fee split
-├── p2p/                                # Wire v9 Tendermint BFT + PEX TCP gossip (MsgProposal/Prevote/Precommit/Evidence, MsgTx)
+├── p2p/                                # Wire v11 Tendermint BFT + PEX TCP gossip (MsgProposal/Prevote/Precommit/Evidence, MsgTx)
 ├── storage/                            # In-memory tensor CASStore (position-independent unchanged-tensor dedup, dry-run overlay, Epoch GC & local DAS stub)
-├── node/                               # Full node HTTP API, local dashboard, BFT runner, telemetry SSE & release manifest signing
+├── node/                               # v11 node HTTP API, persistence, validation and proof export
 ├── miner/                              # Layer 1 Atom reality exam assembler, .noe codec & zero-dep Go HF Safetensors compiler
 ├── sdk/python/                         # Zero-dep Python SDK (RSI agent, SSM ratchet, HF Safetensors <-> .noe bridge)
 ├── cmd/noegesis-node/                  # Full node & BFT validator binary (run, genesis, verify-genesis, validator-pubkey, sign-release, check-update)
@@ -109,11 +109,12 @@ noegesis/
 
 ## CLI Reference (`cmd/`) — What Each Binary Does & Who Should Use It
 
-All 6 CLIs follow uniform conventions: invoking with **no arguments** prints usage to `stderr` and exits with code `2`; passing **`-h` / `--help`** prints help and exits with code `0`.
+The seven CLI tools generally follow these conventions: invoking with **no arguments** prints usage to `stderr` and exits with code `2`; passing **`-h` / `--help`** prints help and exits with code `0`.
 
 | Binary (`cmd/`) | Purpose | Who Should Use It | Connects to Live Node? |
 | :--- | :--- | :--- | :---: |
-| **`noegesis-node`** | Runs a full node / BFT validator (`run` or explicit flags) plus operator subcommands (`check-update`, `sign-release`, `genesis`, `verify-genesis`, `validator-pubkey`, `healthcheck`, `version`). | Node operators, validators, developers, anyone verifying release binaries. | Yes (IS the node) |
+| **`noegesis-node`** | Runs a full node / BFT validator (explicit `run`) plus operator subcommands (`check-update`, `sign-release`, `gentx`, `init-validator-state`, `export`, `genesis`, `verify-genesis`, `validator-pubkey`, `healthcheck`, `version`). | Node operators, validators, developers, anyone verifying release binaries. | Yes (IS the node) |
+| **`noegesis-verify-proof`** | Checks a v11 proof and model with local trust anchors. | Model recipients and auditors. | No |
 | **`noegesis-wallet`** | Zero-dep post-quantum wallet (`keygen`, `address`, `balance`, client-signed `send`, `stake`, `unstake`, `bootstrap-commit`, `commit`, `reveal`, `sign-p2mr`, `verify-p2mr`). | All users holding NOE, staking, or signing transactions locally. | Yes (`POST /api/tx/submit`) |
 | **`noegesis-eval`** | Deterministic pure-integer `SPEC-001/002` evaluator for `.noe` brains (supports `-exam-file`, `-tokenizer`, `-layer2`, `-exact-match`, `-live-feeds`). | Researchers, auditors, and miners reproducing exact on-chain `Loss/Byte_int64` & `TraceRoot`. | No (offline verifier; optional Atom fetch) |
 | **`noegesis-import`** | Zero-dep parallel Go compiler turning HuggingFace Safetensors (`BF16/F16/F32`) into quantized `SPEC-002` `.noe` binaries. | ML engineers compiling open-weight Transformers (e.g. SmolLM2, Qwen2.5) to `.noe`. | No (offline compiler) |
@@ -142,7 +143,7 @@ All 6 CLIs follow uniform conventions: invoking with **no arguments** prints usa
 ## Quick Start (Archived Release `v0.9.0` — **UNSUPPORTED**, Prefer Building From `main`)
 
 > [!WARNING]
-> **`v0.9.0` is archived and UNSUPPORTED (see [SECURITY.md](SECURITY.md)).** It predates all Phase A security hardening fixes on `main` (CSRF/CORS, non-custodial HTTP boundary, atomic `ApplyBlock`, P2P handshake & rate limits, Wire `v9` Tendermint POL + PBTS + `EvidencePool`, and BIP-350 Bech32m checksummed addresses). **Do not run `v0.9.0` on exposed networks**—use the **[Build From Source (`main`)](#unreleased-main--build-from-source-target-v091)** section below until `v0.9.1` is published.
+> **`v0.9.0` is archived and UNSUPPORTED (see [SECURITY.md](SECURITY.md)).** It predates all Phase A security hardening fixes on `main` (CSRF/CORS, non-custodial HTTP boundary, atomic `ApplyBlock`, P2P handshake & rate limits, Wire `v11` Tendermint POL + PBTS + `EvidencePool`, and BIP-350 Bech32m checksummed addresses). **Do not run `v0.9.0` on exposed networks**—use the **[Build From Source (`main`)](#unreleased-main--build-from-source-target-v091)** section below until `v0.9.1` is published.
 
 > **Release Alignment Rule**: The commands below match the archived `v0.9.0` binary CLI (which accepted legacy `noe1_<64hex>` signer addresses). On `main` / `v0.9.1+`, `check-update -trusted-signer` requires canonical BIP-350 Bech32m **`noe1lrhgmzduzukv7fa9r8v6v86gvfqpq97fdwwcxh9lg4xhcqpshx2s66zhal`**.
 
@@ -193,31 +194,41 @@ curl -s http://127.0.0.1:8090/api/status
 The commands below require building `noegesis-node` and `noegesis-wallet` from current **`main`** (Go `1.27.0+` minimum, `toolchain go1.27.2` pinned in [`go.mod`](go.mod), zero external dependencies). **Do NOT use `go install github.com/noegesis/noegesis/...@latest`**—until `v0.9.1` is tagged (which activates `retract [v0.1.0, v0.9.0]` in `go.mod`), `@latest` still resolves to archived/EOL `v0.9.0` with known P0 vulnerabilities; build from `main` via `make build`. **Do not mix `main`'s Python SDK or `node-identity.json` / `stake` commands with `v0.9.0` binaries**—`v0.9.0` does not generate `node-identity.json` or support `noegesis-wallet stake/unstake`.
 
 - **Prerequisites**: Go `1.27.0+` (`toolchain go1.27.2` pinned in `go.mod`; under default `GOTOOLCHAIN=auto`, older Go versions automatically download `go1.27.2`; offline or `GOTOOLCHAIN=local` environments require Go `1.27.0+` installed locally, and exact `go1.27.2` to reproduce CI/release binary checksums); Docker for local 3-node Compose demos.
-- **Prerequisite for Python scripts**: build all binaries with `make build`, start a **`main`-built** local block-producing devnet node on `http://127.0.0.1:8090` (`./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet`), and export a local demo wallet (`./bin/noegesis-wallet devnet-key -name Alice -out /tmp/alice.json`).
+Wire v11 requires a fresh directory and a pinned, signed genesis. Keep old history and signing state separate. These Bash commands create an isolated loopback devnet. They do not join or reset any shared testnet. For a shared network, obtain the expected genesis hash independently of the downloaded file.
 
 ```bash
-# Build all 7 cmd/* binaries into ./bin/ (with release ldflags & -trimpath) and run core CI
 make build
-make ci
+d="$(mktemp -d)"
+./bin/noegesis-wallet keygen -out "$d/validator.json"
+common=(-network devnet -anchor devnet:local -unix "$(date +%s)")
+./bin/noegesis-node gentx "${common[@]}" -validator-key "$d/validator.json" -power 20000000000 > "$d/entry"
+./bin/noegesis-node genesis "${common[@]}" -gentx "$d/entry" > "$d/genesis.json"
+checked="$(./bin/noegesis-node verify-genesis -network devnet -genesis-file "$d/genesis.json")"
+flags=(-network devnet -genesis-file "$d/genesis.json" -genesis-hash "${checked##*genesis_hash=}" -data-dir "$d/data")
+# Initialize exactly once for this fresh validator. Preserve its signing state on restart.
+./bin/noegesis-node init-validator-state "${flags[@]}"
+./bin/noegesis-node run "${flags[@]}" -validator-key "$d/validator.json" -p2p-addr 127.0.0.1:9090 -http-addr 127.0.0.1:8090
+```
 
-# Start a local single-validator block-producing devnet (2s BFT blocks; auto-persists 0600 ./data-devnet/node-identity.json)
-./bin/noegesis-node -network devnet -dev-solo-validator -addr 127.0.0.1:8090 -data-dir ./data-devnet
+In a second terminal, submit a locally signed devnet model. Only publish weights you have the right to redistribute.
 
-# Export a local devnet demo wallet (all signing happens client-side via noegesis-wallet; zero keys over HTTP):
-./bin/noegesis-wallet devnet-key -name Alice -out /tmp/alice.json
-./bin/noegesis-wallet address -wallet /tmp/alice.json
-./bin/noegesis-wallet balance -node http://127.0.0.1:8090 -wallet /tmp/alice.json
-# ./bin/noegesis-wallet stake -node http://127.0.0.1:8090 -wallet /tmp/alice.json -amount 100
+```bash
+m="$(mktemp -d)"
+./bin/noegesis-wallet keygen -out "$m/miner.json"
+python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet "$m/miner.json" \
+  --wallet-bin ./bin/noegesis-wallet --train WHITEPAPER.md --state-file "$m/pending.json"
+```
 
-# Option A: Train & submit a Neural SSM challenger against the local solo-validator devnet
-# (pure Python 3 takes ~2 min on Apple Silicon; optional `pip3 install torch` gives ~10-20x speedup)
-python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md,README.md
+After generation 1 is finalized, stop the local node with Ctrl+C and export from the first terminal.
 
-# Or run the fast Kneser-Ney Bigram miner (~1s training) and verify the exported proof offline:
-python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --train WHITEPAPER.md
-python3 sdk/python/export_hf_card.py --node http://127.0.0.1:8090 --out /tmp/hf-bundle
-./noegesis-verify-proof /tmp/hf-bundle/noegesis_proof.json -bft-committee-seeds devnet-solo-validator
+```bash
+./bin/noegesis-node export "${flags[@]}" -gen 1 -out "$d/bundle"
+./bin/noegesis-verify-proof "$d/bundle/noegesis_proof.json" -genesis-file "$d/genesis.json"
+```
 
+Genesis alone yields `unverified_long_range`. For `verified`, also pass `-trusted-checkpoint-height` and `-trusted-checkpoint-hash` from an independent trusted source at the proof's checkpoint. Never use the proof itself as its trust anchor. Run `make e2e` to exercise the binaries, including authenticated catch-up and independent replay. The v11 HTTP surface is limited to the routes in [server_v11.go](node/server_v11.go). Legacy dashboard and telemetry routes are unavailable.
+
+```bash
 # Option B (LOCAL OFFLINE COMPILATION & EVAL ONLY — NOT ON-CHAIN SUBMITTABLE IN v0.9):
 # Download a HuggingFace model (Qwen2.5-0.5B ~1.0 GB -> ~1.09 GB q8.noe, exceeds current 16 MiB TxReveal frame cap),
 # compile to pure-integer SPEC-002 .noe, and verify deterministically on local Layer 1 + Layer 2 ExactMatch:
@@ -231,9 +242,9 @@ go run ./cmd/noegesis-eval -tier spec002 -layer2 -exact-match -tokenizer ./qwen2
 # submit only weights whose license permits public redistribution (see docs/CONTENT-LICENSE.md).
 # python3 sdk/python/noegesis_miner.py --node http://127.0.0.1:8090 --wallet /tmp/alice.json --submit-brain ./my-model.noe
 
-# LOCAL SINGLE-MACHINE DEMO ONLY (requires Docker; uses -allow-insecure-demo-seeds — NEVER for public testnet/mainnet!):
-# Genesis committee bootstrap weights (100) are non-spendable, non-minted consensus weights (TotalMinted=0 strictly preserves zero premine).
-docker compose -f docker-compose.bft.yml up --build -d
+# Isolated three-node PEX and BFT demos (requires Docker Compose and Python 3)
+make docker-e2e
+
 ```
 
 ---

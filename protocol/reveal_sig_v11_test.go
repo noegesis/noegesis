@@ -84,7 +84,7 @@ func TestV11_02b_SignatureDomains(t *testing.T) {
 	kp, brain := testKey(t, 1), makeTestGoodBrain()
 	nonce, trace := [ncrypto.NonceSize]byte{1}, ncrypto.Hash{2}
 	steps := []ncrypto.Hash{{3}}
-	v10, err := SignReveal(kp, 7, 9, brain, nonce, 1, 2, trace, steps)
+	v10, err := SignRevealV10(kp, 7, 9, brain, nonce, 1, 2, trace, steps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestV11_02b_SignatureDomains(t *testing.T) {
 	if err := VerifyRevealSignatureV11(v10); !errors.Is(err, ncrypto.ErrInvalidSignature) {
 		t.Fatalf("v10 signature under v11: %v", err)
 	}
-	if err := VerifyRevealSignature(v11); !errors.Is(err, ncrypto.ErrInvalidSignature) {
+	if err := VerifyRevealSignatureV10(v11); !errors.Is(err, ncrypto.ErrInvalidSignature) {
 		t.Fatalf("v11 signature under v10: %v", err)
 	}
 	raw, err := RevealSignBytesV1(v11)

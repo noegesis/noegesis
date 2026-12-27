@@ -38,7 +38,7 @@ func TestAuditR14B2_TamperedTxRootZeroSignatureVerifies(t *testing.T) {
 		blk := mk(n)
 		var bytes uint64
 		for _, tx := range blk.Txs {
-			bytes += ledger.EstimateTxBytes(tx)
+			bytes += ledger.EstimateTxBytesV10(tx)
 		}
 		before := ncrypto.VerifyCallCount()
 		t0 := time.Now()

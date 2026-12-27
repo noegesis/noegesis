@@ -123,15 +123,15 @@ func (j *soloJournalV11) recover(state *ledger.ExecutionStateV11, history *certi
 			}
 		}
 	} else if height == state.Height()+1 && height != 0 {
-		next, err := p2p.ReplayCertifiedV11(state, frame)
-		if err != nil || next.TipHeader().Hash() != hash {
+		record, err := p2p.ReplayCertifiedRecordV11(state, frame)
+		if err != nil || record.State.TipHeader().Hash() != hash {
 			return nil, ErrCorruptBlocksLog
 		}
 		if err := history.SaveCertifiedV11(height, frame); err != nil {
 			return nil, err
 		}
-		history.index.Append(next.TipHeader(), nil)
-		state = next
+		history.index.AppendRecord(record)
+		state = record.State
 	} else {
 		return nil, fmt.Errorf("%w: single-proposer journal height %d, log height %d", ErrCorruptBlocksLog, height, state.Height())
 	}

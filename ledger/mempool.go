@@ -468,7 +468,7 @@ func (m *mempoolIndex) snapshotSummaries() []MempoolTxSummary {
 // EstimateTxBytes returns a deterministic integer byte-size estimate for tx used
 // by fee/byte mempool prioritization and consensus MaxBlockTxBytes enforcement.
 // Pure function of tx contents (zero I/O, zero floats, zero wall clock).
-func EstimateTxBytes(tx *Tx) uint64 {
+func EstimateTxBytesV10(tx *Tx) uint64 {
 	if tx == nil {
 		return 0
 	}
@@ -848,7 +848,7 @@ func (c *Chain) SubmitTx(tx *Tx) error {
 	if err := c.CheckTxMempoolEligibility(tx); err != nil {
 		return err
 	}
-	return c.insertVerifiedTx(tx, id, EstimateTxBytes(tx), c.Height())
+	return c.insertVerifiedTx(tx, id, EstimateTxBytesV10(tx), c.Height())
 }
 
 func (c *Chain) insertVerifiedTx(tx *Tx, id ncrypto.Hash, txSize, height uint64) error {

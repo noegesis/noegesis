@@ -1219,6 +1219,11 @@ def inspect_noe_file(path: str) -> Tuple[str, bytes, str, str]:
     return name, raw, arch_hash, weight_root
 
 
+def _baseline_score(status):
+    score = status.get("baseline_bits_per_byte")
+    return "unscored" if score is None else f"{score:.3f} bpb"
+
+
 def run_cli():
     ap = argparse.ArgumentParser(
         description="Noegesis External Python Miner SDK",
@@ -1262,7 +1267,7 @@ def run_cli():
         f"[1/6] Connected to {base} | Network: {status.get('network','devnet')} | Epoch {status['epoch']} "
         f"(height #{preflight['height']}/H_commit #{preflight['h_commit']}) | Identity: {identity['label']} "
         f"| Balance: {preflight['balance_noe']:.2f} NOE ({preflight['commit_mode']}) "
-        f"| Active Baseline: {status['baseline_name']} ({status['baseline_bits_per_byte']:.3f} bpb)"
+        f"| Active Baseline: {status['baseline_name']} ({_baseline_score(status)})"
     )
     if status.get("isolated"):
         print(f"[WARNING] {status.get('sync_warning')}", file=sys.stderr)
@@ -1292,7 +1297,7 @@ def run_cli():
             wait_for_tx_included(base, r_res["tx_id"], wait_seconds=args.wait_timeout, label="reveal")
         st_final = wait_for_epoch_finalize(base, target_epoch, h_final, wait_seconds=args.wait_timeout)
         clear_pending_reveal(args.state_file, pending)
-        print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+        print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({_baseline_score(st_final)}) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
         return
 
     # 2. Download baseline or inspect pre-compiled .noe
@@ -1361,7 +1366,7 @@ def run_cli():
         print(f"      Reveal confirmed on-chain at block #{rev_inc.get('block_height')}")
     st_final = wait_for_epoch_finalize(base, status["epoch"], status["h_final"], wait_seconds=args.wait_timeout)
     clear_pending_reveal(args.state_file, pending)
-    print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({st_final['baseline_bits_per_byte']:.3f} bpb) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
+    print(f"DONE -> Active Global Brain is now Gen #{st_final['generation']}: {st_final['baseline_name']} ({_baseline_score(st_final)}) | Total Minted: {st_final['total_minted_noe']:.2f} NOE")
 
 
 def main():

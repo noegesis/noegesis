@@ -3,6 +3,7 @@ package sim
 import (
 	"errors"
 	"fmt"
+	_ "github.com/noegesis/noegesis/internal/legacytest/fixture"
 	"math"
 	"math/rand/v2"
 	"path/filepath"

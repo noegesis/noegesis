@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	_ "github.com/noegesis/noegesis/internal/legacytest/fixture"
 	"io"
 	"math"
 	"net"

@@ -42,12 +42,12 @@ func TestR15_P0_2_MaxHonestBlockFitsBelowEncodedGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	txs = append(txs, reveal)
-	txEst := ledger.EstimateTxBytes(reveal)
+	txEst := ledger.EstimateTxBytesV10(reveal)
 	sampleTx, err := ledger.NewTransferTx(senderKP, recvKP.Address, 1, ledger.DefaultMinMempoolFeeNoets, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	perTxEst := ledger.EstimateTxBytes(sampleTx)
+	perTxEst := ledger.EstimateTxBytesV10(sampleTx)
 	for len(txs) < ledger.MaxBlockTxs && txEst+perTxEst <= ledger.MaxBlockTxBytes {
 		cp := sampleTx.Clone()
 		cp.Nonce = uint64(len(txs))

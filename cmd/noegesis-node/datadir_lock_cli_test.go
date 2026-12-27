@@ -83,7 +83,7 @@ func TestT9_RealNodeBinary_SecondValidatorRejectedAndSIGKILLRestartsCleanly(t *t
 		binName += ".exe"
 	}
 	binPath := filepath.Join(t.TempDir(), binName)
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	buildCmd := exec.Command("go", "test", "-c", "-tags=legacyfixture", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build noegesis-node binary: %v\n%s", err, string(out))
 	}

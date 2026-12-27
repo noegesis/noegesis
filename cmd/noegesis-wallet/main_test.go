@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
+	_ "github.com/noegesis/noegesis/internal/legacytest/fixture" // historical HTTP testnet fixture
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/node"

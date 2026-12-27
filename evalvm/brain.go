@@ -264,7 +264,7 @@ func (b *Brain) WeightRoot() ncrypto.Hash {
 // Validate checks structural soundness, tensor dimension compatibility, and
 // static resource budgets against TierLimits before execution.
 func (b *Brain) Validate(limits TierLimits) (uint64, error) {
-	return b.validate(limits, false)
+	return b.validate(limits, true)
 }
 
 // ValidateForV11 includes SPEC-001 §4 per-step overhead. Only tests call this

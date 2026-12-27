@@ -11,7 +11,9 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 > remaining Phase A/B/C gaps, see
 > [`docs/ARCHITECTURE-DIRECTION.md §5`](docs/ARCHITECTURE-DIRECTION.md#5-实现状态表每次-pr-更新).
 
-## [Unreleased] (target `v0.9.1`, `protocol_version = 10`)
+## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
+
+- **Wire v11 hard cutover (item 22)**. Both peer versions are 11. Use signed genesis entries, pin the independent genesis hash and start with a fresh data directory. No in-place upgrade, network reset or deployment is performed. The default verifier reads v11 proofs. Evaluation gas now includes per-step overhead.
 
 > **What this means for users**: This is the active Phase A security-hardening
 > branch that closes the critical consensus, HTTP non-custodial, P2P, and
@@ -19,7 +21,9 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 > `main` using `make build`** (produces all 7 binaries under `./bin/`; requires
 > Go `1.27+`, zero external Go dependencies).
 
-### Breaking / Migration (`v0.9.0` → `main` / `v0.9.1`)
+### Historical migration measurements at `4e806a8` (Wire v10)
+
+The following measurements predate v11. For the current local setup see the [source quick start](README.md#unreleased-main--build-from-source-target-v091).
 
 All compatibility statements below were **empirically tested** between tag
 `v0.9.0` (`6d13e82`) and `main` (`4e806a8`):
