@@ -77,7 +77,13 @@ func TestV11_22_NetworkRehearsal(t *testing.T) {
 				if err := n.FatalError(); err != nil {
 					t.Fatal(err)
 				}
-				if n.Height() != height || n.peer.PeerCount() != len(nodes)-1 || n.peer.PendingTxCountV11() != pending {
+				// A committed tip is visible before its votes are archived and
+				// the next consensus height begins. TryProposeV11 can return nil
+				// without proposing in that interval. We drive it just once.
+				active, round, step, ok := n.peer.BFTRoundState()
+				archived := height == 0 || len(n.peer.LastCommitPrecommits(height)) > 0
+				if !ok || active != height+1 || round != 0 || step != uint8(p2p.StepPropose) || !archived ||
+					n.Height() != height || n.peer.PeerCount() != len(nodes)-1 || n.peer.PendingTxCountV11() != pending {
 					ready = false
 				}
 			}
@@ -86,7 +92,8 @@ func TestV11_22_NetworkRehearsal(t *testing.T) {
 			}
 			if time.Now().After(deadline) {
 				for addr, n := range nodes {
-					t.Logf("%s height=%d peers=%d pending=%d round=%d step=%d rejected=%d", addr, n.Height(), n.peer.PeerCount(), n.peer.PendingTxCountV11(), n.peer.CurrentRoundForHeight(height+1), n.peer.CurrentStepForHeight(height+1), n.peer.RejectedVotes())
+					active, round, step, _ := n.peer.BFTRoundState()
+					t.Logf("%s height=%d peers=%d pending=%d archived=%d active=%d round=%d step=%d rejected=%d", addr, n.Height(), n.peer.PeerCount(), n.peer.PendingTxCountV11(), len(n.peer.LastCommitPrecommits(n.Height())), active, round, step, n.peer.RejectedVotes())
 				}
 				t.Fatalf("waiting for height %d with %d pending", height, pending)
 			}
