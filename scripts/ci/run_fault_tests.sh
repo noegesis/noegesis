@@ -10,6 +10,8 @@ REQUIRED_TESTS=(
   "TestT5A_SimultaneousKillAllRestart5x"
   "TestT5B_RandomTimingSingleValidatorKill20x"
   "TestT5C_HighLatency300msSustained30s"
+  "TestT9_WireV11DataDirLock"
+  "TestT9_WireV11InterruptedPublication"
   "TestT9A_SingleValidatorTornLogRecoversAndCatchesUp"
   "TestT9B_AllFourValidatorsMidWriteCrashSameHeightRecoversLockedHash"
 )
@@ -21,6 +23,9 @@ required = sys.argv[1:]
 if not required:
     sys.stderr.write("ERROR: [fault-test] required test list is empty\n")
     sys.exit(2)
+
+if sys.platform != "win32":
+    required.append("TestT9_WireV11GracefulShutdown")
 
 extra_flags = shlex.split(os.environ.get("GOTESTFLAGS", ""))
 if "-v" not in extra_flags:
