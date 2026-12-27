@@ -375,12 +375,16 @@ func TestV11_22_ExplicitVerifierSelection(t *testing.T) {
 	}
 	args := []string{path, "-genesis-file", f.genesisPath}
 	var out, stderr bytes.Buffer
-	if code := run(args, &out, &stderr); code != 0 || out.String() != "unverified_long_range\n" {
-		t.Fatalf("explicit v11 verification: exit %d, stdout %q, stderr %q", code, out.String(), stderr.String())
+	for _, invocation := range [][]string{args, append([]string{"--wire-v11"}, args...)} {
+		out.Reset()
+		stderr.Reset()
+		if code := run(invocation, &out, &stderr); code != 0 || out.String() != "unverified_long_range\n" {
+			t.Fatalf("v11 verification %v: exit %d, stdout %q, stderr %q", invocation, code, out.String(), stderr.String())
+		}
 	}
 	out.Reset()
 	stderr.Reset()
-	if code := run(args, &out, &stderr); code == 0 {
+	if code := runLegacyProof(args, &out, &stderr); code == 0 {
 		t.Fatal("legacy verifier accepted a v11 proof")
 	}
 	out.Reset()
