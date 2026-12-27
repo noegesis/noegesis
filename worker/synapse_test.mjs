@@ -67,6 +67,11 @@ function assertSecurityHeaders(res, label) {
   const csp = res.headers.get("Content-Security-Policy") || "";
   assert.match(csp, /default-src 'self'/, `${label}: CSP missing default-src`);
   assert.match(csp, /script-src 'self'(?!\s*'unsafe-inline')/, `${label}: CSP must not allow unsafe-inline scripts`);
+  assert.ok(csp.split("; ").includes("script-src 'self'"));
+  assert.ok(csp.split("; ").includes(
+    "script-src-elem 'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/"
+  ));
+  assert.equal(csp, fs.readFileSync(path.join(repoRoot, "site", "_headers"), "utf8").split("Content-Security-Policy: ")[1].split("\n")[0]);
   assert.match(csp, /object-src 'none'/, `${label}: CSP missing object-src none`);
   assert.match(csp, /frame-ancestors 'none'/, `${label}: CSP missing frame-ancestors none`);
   assert.equal(
@@ -877,4 +882,160 @@ test("Plan 01 (JS): site/vm.js decodeBrainNOE matches shared .noe v2 corpus in d
     assert.equal(strict.byteLength, raw.length, `${fname}: byteLength mismatch`);
     assert.equal(strict.tensors.length, def.tensors.length, `${fname}: tensor count mismatch`);
   }
+});
+
+test("Empty relay stays offline until an authenticated pulse reaches KV", async () => {
+  const env = { SYNAPSE_KV: makeMemoryKV(), SYNAPSE_INGEST_TOKEN: "local-test" };
+  const get = () => worker.fetch(new Request("https://noegesis.com/synapse/pulse"), env, {});
+  const empty = await get();
+  assert.equal(empty.status, 404);
+  assert.deepEqual(await empty.json(), { live: false, error: "no_pulse_yet" });
+  const abort = new AbortController();
+  const stream = await worker.fetch(new Request("https://noegesis.com/synapse/stream", { signal: abort.signal }), env, {});
+  const reader = stream.body.getReader();
+  try {
+    const first = new TextDecoder().decode((await reader.read()).value);
+    assert.match(first, /^event: heartbeat/);
+    assert.match(first, /"live":false/);
+  } finally {
+    abort.abort();
+    await reader.cancel();
+  }
+  const push = await worker.fetch(new Request("https://noegesis.com/synapse/ingest", {
+    method: "POST",
+    headers: { Authorization: "Bearer local-test", "Content-Type": "application/json" },
+    body: JSON.stringify({ status: { height: 8, genesis_hash: "a".repeat(64), tip_hash: "b".repeat(64) } }),
+  }), env, {});
+  assert.equal(push.status, 200);
+  const data = await (await get()).json();
+  assert.equal(data.live, true);
+  assert.equal(data.status.height, 8);
+});
+
+test("PWA activation preserves verified models only and keeps unrelated caches separate", async () => {
+  const site = (file) => fs.readFileSync(path.join(repoRoot, "site", file));
+  const stores = new Map();
+  const caches = {
+    keys: async () => [...stores.keys()],
+    delete: async key => stores.delete(key),
+    async open(key) {
+      if (!stores.has(key)) {
+        const entries = new Map();
+        stores.set(key, {
+          match: async name => entries.get(name)?.clone(),
+          put: async (name, value) => entries.set(name, value),
+        });
+      }
+      return stores.get(key);
+    },
+  };
+  const unrelated = await caches.open("another-app");
+  await unrelated.put("/notice", new Response("keep"));
+  const old = await caches.open("noegesis-pwa-v28");
+  const valid = site("brains/gen1.noe");
+  const damaged = site("brains/gen2.noe");
+  damaged[damaged.length - 1] ^= 1;
+  await old.put("/brains/gen1.noe", new Response(valid));
+  await old.put("/brains/gen2.noe", new Response(damaged));
+  await old.put("/brains/gen0.noe", new Response(valid));
+  await old.put("/download.html", new Response("old page"));
+  const events = {};
+  const ctx = vm.createContext({
+    caches, crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, URL,
+    self: {
+      addEventListener: (type, handler) => { events[type] = handler; },
+      clients: { claim: async () => {} },
+      location: { origin: "https://noegesis.com" },
+    },
+    importScripts: (...scripts) => scripts.forEach(file => vm.runInContext(site(file).toString(), ctx)),
+  });
+  vm.runInContext(site("sw.js").toString(), ctx);
+  let done;
+  events.activate({ waitUntil: promise => { done = promise; } });
+  await done;
+  const current = await caches.open(vm.runInContext("CACHE_NAME", ctx));
+  assert.ok(!stores.has("noegesis-pwa-v28"));
+  assert.equal(stores.get("another-app"), unrelated);
+  assert.equal(await current.match("/download.html"), undefined);
+  assert.equal(await current.match("/brains/gen0.noe"), undefined);
+  assert.equal(await current.match("/brains/gen2.noe"), undefined);
+  assert.deepEqual(Buffer.from(await (await current.match("/brains/gen1.noe")).arrayBuffer()), valid);
+  for (const url of ["https://noegesis.com/synapse/pulse", "https://noegesis.com/synapse/stream", "https://other.example/file"]) {
+    events.fetch({ request: new Request(url), respondWith: () => assert.fail("must bypass the service worker") });
+  }
+});
+
+test("Explorer offline archive includes the displayed tip, parents, settlements and validators", () => {
+  const context = { URL };
+  vm.runInNewContext(fs.readFileSync(path.join(repoRoot, "site", "explorer.js"), "utf8"), context);
+  const { snapshot } = context.__noegesisExplorerHelpers;
+  const { status, blocks, epochs, validators, lineage } = snapshot;
+  assert.equal(snapshot.live, false);
+  assert.equal(snapshot.data_mode, "snapshot");
+  assert.equal(Date.parse(snapshot.snapshot_meta.snapshot_at_utc), snapshot.pushed_at_unix * 1000);
+  assert.equal(status.network_id, "noegesis-testnet-1");
+  assert.equal(blocks.length, 12);
+  assert.equal(blocks[0].height, status.height);
+  assert.equal(blocks[0].hash, status.tip_hash);
+  assert.equal(blocks[0].baseline_arch, status.baseline_arch_hash);
+  for (const [i, block] of blocks.entries()) {
+    assert.equal(block.height, 295 - i);
+    if (i) assert.equal(block.hash, blocks[i - 1].prev_hash);
+    assert.ok(block.timestamp <= snapshot.pushed_at_unix);
+  }
+  assert.equal(epochs.length, 24);
+  assert.equal(epochs.at(-1).Epoch, status.epoch - 1);
+  for (const model of lineage.slice(1)) {
+    const result = epochs.find(row => row.Epoch === model.epoch);
+    assert.equal(result.WinnerBrainName, model.name);
+    assert.equal(result.BaselineAfterName, model.name);
+  }
+  assert.equal(validators.validators.length, validators.validator_count);
+  assert.equal(validators.validator_count, 4);
+});
+
+test("An open explorer distinguishes stale relay data from an empty heartbeat and recovers", async () => {
+  const elements = new Map();
+  const listeners = {};
+  function element(id) {
+    if (id === "join-box") return null;
+    if (!elements.has(id)) elements.set(id, {
+      children: [], append(child) { this.children.push(child); },
+      hidden: true, dataset: {}, value: "", classList: { toggle() {} },
+      addEventListener() {}, setAttribute() {}, close() {},
+    });
+    return elements.get(id);
+  }
+  const context = {
+    URL, URLSearchParams, AbortSignal, location: new URL("https://noegesis.com/explorer?gen=1"),
+    document: {
+      createElement: () => ({ firstChild: {}, lastChild: {} }),
+      documentElement: {}, getElementById: element, querySelector: element,
+      addEventListener() {}, querySelectorAll: () => [],
+    },
+    fetch: async () => ({ ok: false }),
+    EventSource: class {
+      addEventListener(name, fn) { listeners[name] = fn; }
+    },
+  };
+  const site = (name) => fs.readFileSync(path.join(repoRoot, "site", name), "utf8");
+  for (const file of ["models.js", "explorer.js"]) vm.runInNewContext(site(file), context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(element("archive-note").textContent, /^暂无实时上报。.*历史快照/);
+  assert.match(element("connect-note").textContent, /暂无可用的公开节点数据/);
+  const pulse = { data: JSON.stringify({ status: { network_id: "devnet", height: 42 }, live: true }) };
+  listeners.pulse(pulse);
+  listeners.heartbeat({ data: JSON.stringify({ live: false, age_seconds: 181 }) });
+  assert.match(element("source-pill").textContent, /缓存/);
+  assert.equal(element("archive-note").hidden, true);
+  assert.equal(element("connect-note").textContent, "");
+  listeners.heartbeat({ data: JSON.stringify({ live: false }) });
+  assert.equal(element("archive-note").hidden, false);
+  assert.match(element("archive-note").textContent, /暂无可用的公开节点数据/);
+  assert.match(element("connect-note").textContent, /保留上次显示的记录/);
+  assert.match(element("vitals-grid").innerHTML, /#42/);
+  listeners.pulse(pulse);
+  assert.equal(element("archive-note").hidden, true);
+  assert.equal(element("connect-note").textContent, "");
+  assert.doesNotMatch(element("source-pill").textContent, /缓存/);
 });

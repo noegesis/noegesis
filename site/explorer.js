@@ -41,22 +41,16 @@
     return { ok: true, isLoopback, host, origin: parsed.origin, normalized: trimmed };
   }
 
-  if (typeof globalThis !== "undefined" && typeof document === "undefined") {
-    globalThis.__noegesisExplorerHelpers = { esc, safeHref, classifyNodeUrl };
-    return;
-  }
-
-  const params = new URLSearchParams(location.search);
-  let lang = params.get("lang") === "en" ? "en" : "zh";
-  // Built-in fallback snapshot strictly matching the noegesis-testnet-1 Gen #0..#2 lineage
+  // Public /synapse/pulse archive, 2026-12-12 05:08:09 UTC, height 295. Never present it as live.
+  // Original response SHA-256: f27fc9dee43832c7034adeabeac85628542b75f10736efaa3194667495defc6f
   const SNAPSHOT = {
     data_mode: "snapshot",
     snapshot_meta: {
-      snapshot_at_utc: "2026-12-12T07:05:45Z",
+      snapshot_at_utc: "2026-12-12T05:08:09Z",
       snapshot_source: "Built-in fallback from noegesis-testnet-1 (Height #295, Gen #2)",
     },
     genesis_reset: null,
-    pushed_at_unix: 1797059145,
+    pushed_at_unix: 1797052089,
     live: false,
     status: {
       network: "testnet",
@@ -148,6 +142,47 @@
         { category: "gcd", prompt: "Compute: gcd(40, 50) = ", expected: "10" },
       ],
     },
+    blocks: [
+      {"height":295,"round":0,"epoch":30,"hash":"dbeaf445728d3f11c6f4319101e3b915f8eed9a9cefb248bdedc383837d8df64","prev_hash":"8bb23322cc3767561aa79a8a875f573cb3bbdd8e589e893cd14058a9798a1d9f","exam_root":"0000000000000000000000000000000000000000000000000000000000000000","tx_count":0,"qc_votes":3,"proposer":"noe1_e11ed7fa912d","timestamp":1796730678,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":294,"round":0,"epoch":30,"hash":"8bb23322cc3767561aa79a8a875f573cb3bbdd8e589e893cd14058a9798a1d9f","prev_hash":"7d19c0efb8d3133d655f6eea87c4b209c64803901e418ead79607dd7fa0d497c","exam_root":"0000000000000000000000000000000000000000000000000000000000000000","tx_count":0,"qc_votes":3,"proposer":"noe1_f393454600f8","timestamp":1796730653,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":293,"round":0,"epoch":30,"hash":"7d19c0efb8d3133d655f6eea87c4b209c64803901e418ead79607dd7fa0d497c","prev_hash":"6a0f4bc5fa0c30e6cd83c347b6138f5911f503959f41c3d2484b4b0278a12939","exam_root":"0000000000000000000000000000000000000000000000000000000000000000","tx_count":0,"qc_votes":3,"proposer":"noe1_e11ed7fa912d","timestamp":1796730648,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":292,"round":0,"epoch":30,"hash":"6a0f4bc5fa0c30e6cd83c347b6138f5911f503959f41c3d2484b4b0278a12939","prev_hash":"e3810d45e0b659898582567ca2fe501996134ed1cdd0ea9cd079f109588ade16","exam_root":"0000000000000000000000000000000000000000000000000000000000000000","tx_count":0,"qc_votes":3,"proposer":"noe1_e11ed7fa912d","timestamp":1796730618,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":291,"round":0,"epoch":30,"hash":"e3810d45e0b659898582567ca2fe501996134ed1cdd0ea9cd079f109588ade16","prev_hash":"a8e3f811b3eabb7b6866e9278e72875274be433914a1fb1d1f8cb2aa69a41e56","exam_root":"0000000000000000000000000000000000000000000000000000000000000000","tx_count":0,"qc_votes":3,"proposer":"noe1_17b5d3aa38a3","timestamp":1796730613,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":290,"round":0,"epoch":29,"hash":"a8e3f811b3eabb7b6866e9278e72875274be433914a1fb1d1f8cb2aa69a41e56","prev_hash":"f4a0d356f3b92c53f0977609961b1d691db7d6bc39804cd96c899077171ddf8a","exam_root":"181dc7a01479f9fd190902e197939846d2257a26700ed47d17b68b2a0a54990c","tx_count":0,"qc_votes":3,"proposer":"noe1_36c9752f5d1a","timestamp":1796730598,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":289,"round":0,"epoch":29,"hash":"f4a0d356f3b92c53f0977609961b1d691db7d6bc39804cd96c899077171ddf8a","prev_hash":"c160755c0bb8ad01d33614cf200b125b4c628472b4bbaac135cb952a5bccc0c0","exam_root":"181dc7a01479f9fd190902e197939846d2257a26700ed47d17b68b2a0a54990c","tx_count":0,"qc_votes":3,"proposer":"noe1_f393454600f8","timestamp":1796730593,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":288,"round":0,"epoch":29,"hash":"c160755c0bb8ad01d33614cf200b125b4c628472b4bbaac135cb952a5bccc0c0","prev_hash":"261535f70101b7dc7cd0c0d93876a65b13555ae90c5153ef346440606c212798","exam_root":"181dc7a01479f9fd190902e197939846d2257a26700ed47d17b68b2a0a54990c","tx_count":0,"qc_votes":3,"proposer":"noe1_17b5d3aa38a3","timestamp":1796730583,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":287,"round":0,"epoch":29,"hash":"261535f70101b7dc7cd0c0d93876a65b13555ae90c5153ef346440606c212798","prev_hash":"bb1cbb7983091de0e083e6360c4979956d68efe3e7a994cd06d47ce6247fa126","exam_root":"181dc7a01479f9fd190902e197939846d2257a26700ed47d17b68b2a0a54990c","tx_count":0,"qc_votes":3,"proposer":"noe1_e11ed7fa912d","timestamp":1796730558,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":286,"round":0,"epoch":29,"hash":"bb1cbb7983091de0e083e6360c4979956d68efe3e7a994cd06d47ce6247fa126","prev_hash":"1edffc00461b4c930f621b6976e6e9b3c43a449578076cc3b0a7af6413d55aa2","exam_root":"181dc7a01479f9fd190902e197939846d2257a26700ed47d17b68b2a0a54990c","tx_count":0,"qc_votes":3,"proposer":"noe1_e11ed7fa912d","timestamp":1796730528,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":285,"round":0,"epoch":29,"hash":"1edffc00461b4c930f621b6976e6e9b3c43a449578076cc3b0a7af6413d55aa2","prev_hash":"7e0582a8eccc32dad97749c3a6daad0795fe0997f363ac2a7260d63910224c8a","exam_root":"0000000000000000000000000000000000000000000000000000000000000000","tx_count":0,"qc_votes":3,"proposer":"noe1_36c9752f5d1a","timestamp":1796730508,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+      {"height":284,"round":0,"epoch":29,"hash":"7e0582a8eccc32dad97749c3a6daad0795fe0997f363ac2a7260d63910224c8a","prev_hash":"f993c79750b64bcc8191ec68130d5b350ab63e0e13b6211a8a5ae01e47335ec2","exam_root":"0000000000000000000000000000000000000000000000000000000000000000","tx_count":0,"qc_votes":3,"proposer":"noe1_e11ed7fa912d","timestamp":1796730498,"baseline_arch":"323ce1dc6b97c4222041bc7a0037ffb99f71b1427d79064fe68ba17cbcbae58c"},
+    ],
+    epochs: [
+      {"Epoch":6,"TierName":"Desktop","BaselineBeforeName":"ByteM0-Genesis-Uniform","BaselineAfterName":"GenesisChallenger-KN-Bigram","BaselineFullLoss":5545166,"BaselineCanaryLoss":5545166,"Breakthrough":true,"WinnerAddr":[78,55,132,106,142,169,127,43,243,88,85,89,175,219,223,127,222,170,37,207,205,171,155,177,48,98,11,171,222,32,204,165],"WinnerBrainName":"GenesisChallenger-KN-Bigram","WinnerFullLoss":3193418,"DeltaLMicroNats":2351748,"MintedNoets":2871093750000,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":true,"DedupSavedBytes":1024,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":7,"TierName":"Desktop","BaselineBeforeName":"GenesisChallenger-KN-Bigram","BaselineAfterName":"GenesisChallenger-KN-Bigram","BaselineFullLoss":3223340,"BaselineCanaryLoss":2645908,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":8,"TierName":"Desktop","BaselineBeforeName":"GenesisChallenger-KN-Bigram","BaselineAfterName":"GenesisChallenger-KN-Bigram","BaselineFullLoss":3408428,"BaselineCanaryLoss":4445926,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":9,"TierName":"Desktop","BaselineBeforeName":"GenesisChallenger-KN-Bigram","BaselineAfterName":"GenesisChallenger-KN-Bigram","BaselineFullLoss":3272261,"BaselineCanaryLoss":3106198,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":10,"TierName":"Desktop","BaselineBeforeName":"GenesisChallenger-KN-Bigram","BaselineAfterName":"GenesisChallenger-KN-Bigram","BaselineFullLoss":3622261,"BaselineCanaryLoss":4223689,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":11,"TierName":"Desktop","BaselineBeforeName":"GenesisChallenger-KN-Bigram","BaselineAfterName":"GenesisChallenger-KN-Bigram","BaselineFullLoss":3229397,"BaselineCanaryLoss":2649485,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":12,"TierName":"Desktop","BaselineBeforeName":"GenesisChallenger-KN-Bigram","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3477860,"BaselineCanaryLoss":4494687,"Breakthrough":true,"WinnerAddr":[176,36,216,80,167,142,187,38,236,231,250,126,23,167,251,56,218,39,130,64,40,2,213,81,169,1,60,166,199,91,30,61],"WinnerBrainName":"NeuralSSM-RecurrentResidual-d32","WinnerFullLoss":3327534,"DeltaLMicroNats":150326,"MintedNoets":862019921767,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":true,"DedupSavedBytes":0,"GCReclaimedChunks":2,"GCReclaimedBytes":263168},
+      {"Epoch":13,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3160129,"BaselineCanaryLoss":2748631,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":14,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3054770,"BaselineCanaryLoss":3893789,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":15,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3364424,"BaselineCanaryLoss":3723647,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":16,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3230788,"BaselineCanaryLoss":2690740,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":17,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3366251,"BaselineCanaryLoss":4500353,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":18,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3544044,"BaselineCanaryLoss":2657976,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":19,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3105263,"BaselineCanaryLoss":2541044,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":20,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3091750,"BaselineCanaryLoss":3482871,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":21,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3277567,"BaselineCanaryLoss":2652708,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":22,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":2980265,"BaselineCanaryLoss":3410393,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":23,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3082938,"BaselineCanaryLoss":3379093,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":24,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3059859,"BaselineCanaryLoss":2951124,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":25,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3362113,"BaselineCanaryLoss":3247021,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":26,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":2996769,"BaselineCanaryLoss":3166363,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":27,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3167458,"BaselineCanaryLoss":3298048,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":28,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":3528340,"BaselineCanaryLoss":4028592,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+      {"Epoch":29,"TierName":"Desktop","BaselineBeforeName":"NeuralSSM-RecurrentResidual-d32","BaselineAfterName":"NeuralSSM-RecurrentResidual-d32","BaselineFullLoss":2980829,"BaselineCanaryLoss":2557643,"Breakthrough":false,"WinnerAddr":null,"WinnerBrainName":"","WinnerFullLoss":0,"DeltaLMicroNats":0,"MintedNoets":0,"TotalBurnedInEpoch":0,"Challenges":null,"Ratcheted":false,"DedupSavedBytes":0,"GCReclaimedChunks":0,"GCReclaimedBytes":0},
+    ],
+    validators: {"bft_active":true,"dynamic_bft_enabled":true,"validator_count":4,"total_stake_noe":400,"quorum_power":26666666667,"min_validator_stake":100,"fee_burn_bps":5000,"fee_proposer_share_bps":5000,"total_proposer_fees":0,"next_proposer":"noe1_36c9752f5d1a8ed0b1f4f93e5e29e4e74de611441d3b5e0fae844559f6612a86","validators":[{"address":"noe1_17b5d3aa38a33a438399bce9967a8fff43d81e890de636c72061b43c6abca230","voting_power":10000000000,"stake_noe":100,"onchain_staked_noe":0,"stake_source":"genesis_bootstrap_weight","share_pct":25},{"address":"noe1_36c9752f5d1a8ed0b1f4f93e5e29e4e74de611441d3b5e0fae844559f6612a86","voting_power":10000000000,"stake_noe":100,"onchain_staked_noe":0,"stake_source":"genesis_bootstrap_weight","share_pct":25},{"address":"noe1_e11ed7fa912df4460455b916be67970a438b57539666ac85e74eb873c50b9e05","voting_power":10000000000,"stake_noe":100,"onchain_staked_noe":0,"stake_source":"genesis_bootstrap_weight","share_pct":25},{"address":"noe1_f393454600f8e9d70b8171c3377681114bee1b6b825b082171ca6b9564e9a9fb","voting_power":10000000000,"stake_noe":100,"onchain_staked_noe":0,"stake_source":"genesis_bootstrap_weight","share_pct":25}]},
     lineage: [
       {
         generation: 0,
@@ -203,6 +238,13 @@
     ],
   };
 
+  if (typeof globalThis !== "undefined" && typeof document === "undefined") {
+    globalThis.__noegesisExplorerHelpers = { esc, safeHref, classifyNodeUrl, snapshot: SNAPSHOT };
+    return;
+  }
+
+  const params = new URLSearchParams(location.search);
+  let lang = params.get("lang") === "en" ? "en" : "zh";
   const $ = (id) => document.getElementById(id);
   const t = (zh, en) => (lang === "zh" ? zh : en);
   const present = (n) => n !== undefined && n !== null && n !== "";
@@ -292,6 +334,7 @@
     // The first relay response for the bundled archive is a refresh, not a
     // network switch. Keep open details on screen until the reader closes them.
     const archiveRefresh = source === "snapshot" && mode === "relay" && archived(pulse.status);
+    if (mode === "relay") publicUnavailable = false;
     if (
       (!archiveRefresh && (mode !== source || pulse.local_origin !== currentData.local_origin)) ||
       pulse.status.network_id !== currentData.status.network_id ||
@@ -338,12 +381,15 @@
   function archived(status = currentData.status) {
     return status.network_id === NoegesisModels.network && status.genesis_hash === NoegesisModels.genesis;
   }
+  function noPublicData() {
+    return t("暂无可用的公开节点数据。", "No public node data is available. ");
+  }
   function renderSource() {
     const st = currentData.status,
       cached = source === "snapshot" || currentData.live === false;
     const label =
       source === "snapshot"
-        ? t("离线示例", "Offline sample")
+        ? t("历史快照", "Archived snapshot")
         : source === "local"
         ? t("本地节点", "Local node")
         : archived()
@@ -354,18 +400,24 @@
     $("source-pill").textContent = label + (source !== "snapshot" && cached ? t(" · 缓存", " · Cached") : "");
     $("source").classList.toggle("cached", cached || archived());
     const note = $("archive-note");
-    note.hidden = !archived();
+    const unavailable = source !== "local" && publicUnavailable;
+    note.hidden = !archived() && !unavailable;
     if (archived()) {
       const block = view.blocks.find(b => b.height === st.height);
-      note.textContent = t("历史演示 · 旧测试网余额已作废，技术测试网和公开测试网均未开放。",
-        "Historical demo · Old balances are void. Both the technical and public testnets are closed.") +
-        (block?.timestamp ? t(" 末次出块 ", " Last block ") + fmtUnixUtc(block.timestamp) : "");
+      note.textContent = (source !== "local" && cached ? t("暂无实时上报。", "No live updates. ") : "") +
+        t("以下为旧测试网历史快照，余额已作废。技术测试网和公开测试网均未开放。",
+          "Showing a historical snapshot of the old testnet. Balances are void. Both the technical and public testnets are closed.") +
+        (block?.timestamp ? t(" 存档最新区块时间 ", " Latest archived block ") + fmtUnixUtc(block.timestamp) : "");
+    } else {
+      note.textContent = unavailable ? relayNotice() : "";
     }
     $("origin").textContent = [
       st.network_id,
       currentData.local_origin,
-      currentData.snapshot_meta?.snapshot_at_utc || (currentData.pushed_at_unix
-        ? t("中继刷新 ", "Relay updated ") + fmtUnixUtc(currentData.pushed_at_unix) : ""),
+      currentData.pushed_at_unix
+        ? (source === "snapshot" ? t("快照时间 ", "Snapshot taken ") : t("中继刷新 ", "Relay updated ")) +
+          fmtUnixUtc(currentData.pushed_at_unix)
+        : "",
     ]
       .filter(Boolean)
       .join(" · ");
@@ -386,7 +438,7 @@
         }[st.stage] || st.stage,
       ],
       [
-        t("验证者", "Validators"),
+        archived() ? t("存档验证者", "Archived validators") : t("验证者", "Validators"),
         number(currentData.validators?.validator_count ?? (view.validators.length || null)),
       ],
       [archived() ? t("存档冠军", "Archived winner") : t("当前模型", "Current model"), gen(st)],
@@ -744,7 +796,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     } = currentData;
     const groups = [
       [
-        t("网络与节点", "Network & nodes"),
+        archived() ? t("存档网络与节点", "Archived network & nodes") : t("网络与节点", "Network & nodes"),
         [
           ["Network", st.network_id],
           ["Genesis", st.genesis_hash],
@@ -1039,6 +1091,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     $("query").placeholder = t("搜索区块高度、哈希、模型或地址", "Block, hash, model or address");
     $("query").setAttribute("aria-label", $("query").placeholder);
     renderJoinGuide();
+    renderConnectionNote();
     render();
   }
   $("lang-zh").onclick = () => {
@@ -1128,7 +1181,25 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
   };
 
   let stream,
-    request = 0;
+    request = 0,
+    publicUnavailable = false,
+    connectionNotice = "";
+  function relayNotice() {
+    return noPublicData() + (source === "snapshot"
+      ? t("正在显示历史快照。", "Showing a historical snapshot.")
+      : t("保留上次显示的记录。", "Keeping previous records."));
+  }
+  function renderConnectionNote(kind = connectionNotice) {
+    connectionNotice = kind;
+    const messages = {
+      connecting: t("连接中…", "Connecting…"),
+      local: t("连接失败，请检查本地节点和启动参数 -cors-origin ",
+        "Connection failed. Check the node and -cors-origin ") + location.origin,
+      relay: relayNotice(),
+      invalid: t("请输入 HTTP 或 HTTPS 节点地址。", "Enter an HTTP or HTTPS node URL."),
+    };
+    $("connect-note").textContent = messages[kind] || "";
+  }
   async function get(url) {
     const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(9000) });
     if (!response.ok) throw new Error("No response");
@@ -1176,13 +1247,23 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       try {
         const next = JSON.parse(event.data);
         next.local_origin = base;
-        setData(next, mode);
+        // A valid event can arrive after an empty initial GET. Keep unrelated local errors.
+        if (setData(next, mode) && mode === "relay" && connectionNotice === "relay") renderConnectionNote("");
       } catch {}
     });
     connection.addEventListener("heartbeat", (event) => {
-      if (connection !== stream || source !== mode) return;
+      if (connection !== stream || (source !== mode && pending?.mode !== mode)) return;
       try {
-        currentData.live = JSON.parse(event.data).live;
+        const beat = JSON.parse(event.data);
+        if (typeof beat.live !== "boolean") return;
+        // A stale KV record still has an age. Only an empty relay omits it.
+        if (mode === "relay" && !beat.live && beat.age_seconds === undefined) {
+          publicUnavailable = true;
+          if (pending?.mode === mode) pending = null;
+          if (!connectionNotice) renderConnectionNote("relay");
+        }
+        if (pending?.mode === mode) pending.pulse.live = beat.live;
+        if (source === mode) currentData.live = beat.live;
         renderSource();
       } catch {}
     });
@@ -1196,8 +1277,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
   async function connect(base) {
     const mode = base ? "local" : "relay",
       serial = ++request;
-    const note = $("connect-note");
-    note.textContent = t("连接中…", "Connecting…");
+    renderConnectionNote("connecting");
     try {
       let pulse = await get(base + "/synapse/pulse").catch(() => null);
       const legacy = !pulse?.status && base;
@@ -1206,7 +1286,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       if (!pulse?.status) throw new Error("No pulse");
       pulse.local_origin = base;
       if (!setData(pulse, mode)) throw new Error("Invalid pulse");
-      note.textContent = "";
+      renderConnectionNote("");
       if (!legacy) subscribe(base, mode);
       else {
         stream?.close();
@@ -1214,13 +1294,12 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
       }
     } catch {
       if (serial !== request) return;
-      if (!base && source === "snapshot") subscribe("", "relay");
-      note.textContent = base
-        ? t(
-            "连接失败，请检查本地节点和启动参数 -cors-origin ",
-            "Connection failed. Check the node and -cors-origin "
-          ) + location.origin
-        : t("公共数据暂不可用，保留上次显示的记录。", "Public feed unavailable. Keeping previous records.");
+      if (!base && source === "snapshot") {
+        publicUnavailable = true;
+        renderSource();
+        subscribe("", "relay");
+      }
+      renderConnectionNote(mode);
     }
   }
   $("relay").onclick = () => connect("");
@@ -1228,7 +1307,7 @@ python3 sdk/python/train_ssm_miner.py --node http://127.0.0.1:8090 --wallet-bin 
     e.preventDefault();
     const info = classifyNodeUrl($("node-url").value || "http://127.0.0.1:8090");
     if (!info.ok) {
-      $("connect-note").textContent = t("请输入 HTTP 或 HTTPS 节点地址。", "Enter an HTTP or HTTPS node URL.");
+      renderConnectionNote("invalid");
       return;
     }
     if (

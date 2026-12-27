@@ -22,6 +22,8 @@ const READ_CORS_HEADERS = {
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
+  // Cloudflare injects the SRI-tagged Web Analytics script with an optional version suffix.
+  "script-src-elem 'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "connect-src 'self' http://127.0.0.1:* http://localhost:*",
