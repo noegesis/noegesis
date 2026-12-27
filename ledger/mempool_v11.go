@@ -8,6 +8,7 @@ import ncrypto "github.com/noegesis/noegesis/crypto"
 type MempoolV11 struct {
 	pool   Chain
 	height uint64
+	solo   bool
 }
 
 func NewMempoolV11(state *ExecutionStateV11) *MempoolV11 {
@@ -18,6 +19,7 @@ func NewMempoolV11(state *ExecutionStateV11) *MempoolV11 {
 
 func (m *MempoolV11) bind(state *ExecutionStateV11) {
 	m.height = state.Height()
+	m.solo = state.State.Committee.SoloProposer != (ncrypto.Address{})
 	m.pool.ledger = state.State.Bonding.Ledger
 	m.pool.policy = state.State.Bonding.Policy
 	m.pool.schedule = state.Schedule()
@@ -31,6 +33,9 @@ const maxMempoolBytesV11 = 8 * MaxBlockTxBytes
 
 func (m *MempoolV11) Submit(tx *Tx) (ncrypto.Hash, bool, error) {
 	var zero ncrypto.Hash
+	if m.solo && tx != nil && (tx.Type == TxValidatorStake || tx.Type == TxValidatorUnstake) {
+		return zero, false, ErrInvalidTxPayload
+	}
 	size, err := EstimateTxBytesV11(tx)
 	if err != nil {
 		return zero, false, err

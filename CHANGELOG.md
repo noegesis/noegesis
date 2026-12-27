@@ -98,6 +98,10 @@ All compatibility statements below were **empirically tested** between tag
 
 ### Added
 
+- The opt-in v11 rehearsal node can run a trusted single-proposer devnet
+  with a genesis-bound key, a durable signed-block journal and replay by
+  observers. BFT proofs are unavailable in this mode. The default is v10.
+
 - The Wire v11 rehearsal node reports the certified state root, active round
   and observed validator signing heights. Missing observations stay null.
   The existing compare-nodes tool can query verified block commitments.

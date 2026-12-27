@@ -135,6 +135,12 @@ func newProposalBudgetV11(header ledger.BlockHeaderV11, body ledger.BlockBodyV11
 	if com == nil || header.Height == 0 || header.Height != com.Tip+1 {
 		return proposalBudgetV11{}, ledger.ErrInvalidBlock
 	}
+	if com.SoloProposer != (ncrypto.Address{}) {
+		if body.LastCommit != nil || len(body.Evidence) != 0 {
+			return proposalBudgetV11{}, ledger.ErrInvalidBlock
+		}
+		return proposalBudgetV11{header: header, body: body}, nil
+	}
 	current, ok := com.ValidatorSetAtHeight(header.Height)
 	if !ok || len(current.Validators) == 0 || len(current.Validators) > protocol.MaxActiveValidators {
 		return proposalBudgetV11{}, ledger.ErrInvalidBlock
@@ -193,7 +199,7 @@ func (p *PeerNode) assembleProposalV11(state *ledger.ExecutionStateV11, proposer
 	var empty ledger.BlockHeaderV11
 	tip := state.TipHeader()
 	body := ledger.BlockBodyV11{ExamPayload: exam}
-	if tip.Height > 0 {
+	if tip.Height > 0 && state.State.Committee.SoloProposer == (ncrypto.Address{}) {
 		archived := p.LastCommitPrecommits(tip.Height)
 		if len(archived) == 0 {
 			return empty, ledger.BlockBodyV11{}, ledger.ErrInvalidLastCommit

@@ -21,6 +21,7 @@ type CertifiedHistoryV11 interface {
 
 type syncRuntimeV11 struct {
 	voting bool
+	solo   *soloRuntimeV11
 	// The peer's chainMu serializes state publication and evidence changes.
 	state    *ledger.ExecutionStateV11
 	history  CertifiedHistoryV11
@@ -32,7 +33,7 @@ type syncRuntimeV11 struct {
 // NewSyncPeerV11 constructs a non-voting peer around a verified and replayed
 // v11 chain. It has no legacy chain, validator key or fallback wire version.
 func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.ExecutionStateV11, history CertifiedHistoryV11, evidence EvidenceStoreV11, index *CertifiedIndexV11) (*PeerNode, error) {
-	if cfg.Identity == nil || state == nil || state.State.Bonding == nil || state.State.Committee == nil || state.State.Committee.Validators == nil ||
+	if cfg.Identity == nil || state == nil || state.State.Bonding == nil || state.State.Committee == nil ||
 		history == nil || evidence == nil {
 		return nil, errors.New("p2p: incomplete v11 sync state")
 	}
@@ -59,6 +60,20 @@ func NewSyncPeerV11(networkID string, cfg PeerConfigV11, state *ledger.Execution
 		return nil, errors.New("p2p: v11 index does not match the certified tip")
 	}
 	rt.index = index
+	if state.State.Committee.SoloProposer != (ncrypto.Address{}) {
+		source, ok := history.(soloGenesisSourceV11)
+		if !ok || index == nil {
+			return nil, errors.New("p2p: single-proposer sync requires indexed history and genesis")
+		}
+		genesis := source.SoloGenesisV11()
+		if genesis == nil || genesis.State.Committee == nil || genesis.Height() != 0 || genesis.GenesisHash() != state.GenesisHash() ||
+			genesis.State.Committee.SoloProposer != state.State.Committee.SoloProposer {
+			return nil, ledger.ErrInvalidBlock
+		}
+		rt.solo = &soloRuntimeV11{genesis: genesis}
+	} else if state.State.Committee.Validators == nil {
+		return nil, ledger.ErrEmptyValidatorSet
+	}
 	p.transport.blocks = &blockReceiverV11{
 		node: p, runtime: rt,
 		applied: func(b *wireBlockV11) {
@@ -289,7 +304,10 @@ func (p *PeerNode) CertifiedStatusV11() (CertifiedStatusV11, error) {
 	if rt == nil {
 		return CertifiedStatusV11{}, ledger.ErrInvalidBlock
 	}
-	active := rt.state.State.Committee.Validators.Validators
+	var active []ledger.Validator
+	if set := rt.state.State.Committee.Validators; set != nil {
+		active = set.Validators
+	}
 	status := CertifiedStatusV11{
 		Tip: rt.state.TipHeader(), Pending: rt.mempool.PendingCount(),
 		Validators: make([]ncrypto.Address, len(active)),

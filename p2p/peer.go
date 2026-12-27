@@ -3288,7 +3288,11 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			// V11 peers share framing, but own no v10 chain. Only validators
 			// dispatch consensus messages, and both roles admit signed transactions.
 			switch msgType {
-			case MsgGetPeers, MsgPeers, MsgGetBlocks, MsgBlocksEnd, MsgBlock, MsgEvidence, MsgTx:
+			case MsgGetPeers, MsgPeers, MsgGetBlocks, MsgBlocksEnd, MsgBlock, MsgTx:
+			case MsgEvidence:
+				if p.syncRuntimeV11().solo != nil {
+					continue
+				}
 			case MsgProposal, MsgPrevote, MsgPrecommit, MsgNewRoundStep, MsgVoteSetMaj23, MsgVoteSetBits:
 				if !p.syncRuntimeV11().voting {
 					continue

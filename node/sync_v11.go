@@ -26,6 +26,7 @@ type SyncNodeV11 struct {
 	exportSlot     chan struct{}
 	lock           *DataDirLock
 	walPath        string
+	soloJournal    *soloJournalV11
 	mode           string
 	lifecycle      sync.Mutex
 	validator      bool
@@ -42,6 +43,16 @@ func (n *SyncNodeV11) EnableValidator(key *ncrypto.KeyPair) error {
 	if n.closed {
 		return os.ErrClosed
 	}
+	if n.genesis.State.Committee.SoloProposer != (ncrypto.Address{}) {
+		if n.soloJournal == nil {
+			return p2p.ErrSignStateRequired
+		}
+		if err := n.peer.EnableSoloProposerV11(key, n.soloJournal.save); err != nil {
+			return err
+		}
+		n.validator = true
+		return nil
+	}
 	if err := n.peer.EnableValidatorV11(n.walPath, key); err != nil {
 		return err
 	}
@@ -50,6 +61,11 @@ func (n *SyncNodeV11) EnableValidator(key *ncrypto.KeyPair) error {
 }
 
 func (n *SyncNodeV11) Propose(timestamp int64, exam *ledger.BlockExamPayload, candidates []*ledger.Tx) error {
+	n.lifecycle.Lock()
+	defer n.lifecycle.Unlock()
+	if n.closed {
+		return os.ErrClosed
+	}
 	return n.peer.ProposeNextV11(timestamp, exam, candidates)
 }
 
@@ -202,9 +218,6 @@ func InitValidatorStateV11(dataDir, networkID string, genesis []byte) (err error
 	if err != nil {
 		return err
 	}
-	if state.State.Committee.Validators == nil {
-		return ledger.ErrEmptyValidatorSet
-	}
 	lock, err := AcquireDataDirLock(dataDir)
 	if err != nil {
 		return err
@@ -222,6 +235,9 @@ func InitValidatorStateV11(dataDir, networkID string, genesis []byte) (err error
 	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
 	if _, err := history.restore(state); err != nil {
 		return err
+	}
+	if state.State.Committee.SoloProposer != (ncrypto.Address{}) {
+		return newSoloJournalV11(dataDir, state).initialize()
 	}
 	_, err = p2p.InitSignStateStore(filepath.Join(dataDir, "priv_validator_state.json"), state.GenesisHash(), 0)
 	return err
@@ -254,9 +270,6 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	if err != nil {
 		return nil, err
 	}
-	if state.State.Committee.Validators == nil {
-		return nil, ledger.ErrEmptyValidatorSet
-	}
 	lock, err := AcquireDataDirLock(dataDir)
 	if err != nil {
 		return nil, err
@@ -272,10 +285,23 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 	}()
 	history := &certifiedHistoryV11{dir: filepath.Join(dataDir, "blocks-v11")}
 	history.index = p2p.NewCertifiedIndexV11(state.TipHeader())
+	history.genesis = state
 	node.history = history
 	state, err = history.restore(state)
 	if err != nil {
 		return nil, err
+	}
+	if state.State.Committee.SoloProposer != (ncrypto.Address{}) {
+		journal := newSoloJournalV11(dataDir, state)
+		if _, err := os.Lstat(filepath.Join(dataDir, soloJournalNameV11)); err == nil {
+			state, err = journal.recover(state, history)
+			if err != nil {
+				return nil, err
+			}
+			node.soloJournal = journal
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 	pool, report, err := LoadEvidencePoolV11(dataDir, state)
 	if err != nil {
@@ -300,12 +326,15 @@ func OpenSyncNodeV11(dataDir, networkID string, genesis []byte) (*SyncNodeV11, e
 }
 
 type certifiedHistoryV11 struct {
+	genesis  *ledger.ExecutionStateV11
 	dir      string
 	snapshot *ProvenanceSnapshotV11
 	index    *p2p.CertifiedIndexV11
 	// Only the commit path writes tip. Serving peers read immutable files.
 	tip uint64
 }
+
+func (s *certifiedHistoryV11) SoloGenesisV11() *ledger.ExecutionStateV11 { return s.genesis }
 
 func blockNameV11(height uint64) string { return fmt.Sprintf("%020d.block", height) }
 

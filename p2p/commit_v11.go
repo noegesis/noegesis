@@ -93,7 +93,8 @@ func (r *blockReceiverV11) receive(pc *peerConn, typ byte, payload []byte) bool 
 	if p.FatalError() != nil {
 		return true
 	}
-	decoder := gob.NewDecoder(bytes.NewReader(payload))
+	record := bytes.NewReader(payload)
+	decoder := gob.NewDecoder(record)
 	var b *wireBlockV11
 	var pm *proposalMsgV11
 	if typ == MsgProposal {
@@ -111,6 +112,12 @@ func (r *blockReceiverV11) receive(pc *peerConn, typ byte, payload []byte) bool 
 	h, err := ledger.DecodeBlockHeaderV11(b.Header)
 	if err != nil {
 		return r.rejectMalformed(pc, 50)
+	}
+	if r.runtime != nil && r.runtime.solo != nil {
+		if typ != MsgBlock || record.Len() != 0 {
+			return false
+		}
+		return r.receiveSoloV11(pc, h, b)
 	}
 	p.chainMu.RLock()
 	v := r.view()
