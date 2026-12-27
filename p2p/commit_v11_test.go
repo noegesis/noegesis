@@ -568,6 +568,10 @@ func TestV11_17_EncryptedRecovery(t *testing.T) {
 			b := c.block(t)
 			done := make(chan struct{})
 			r.applied = func(*wireBlockV11) { close(done) }
+			// This test drives the round broadcast and recovery itself. A gossip
+			// tick can expire the synthetic in-flight fetch installed by pin
+			// before the invalid proposal arrives, requesting the same height.
+			p.VoteGossipInterval = time.Hour
 			start19(t, p)
 			dial := func(label string) *SessionV11 {
 				conn, err := net.DialTimeout("tcp", p.Addr(), 5*time.Second)
