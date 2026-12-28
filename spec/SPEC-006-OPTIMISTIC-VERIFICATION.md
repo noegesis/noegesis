@@ -519,6 +519,48 @@ It MAY delete anything else, and MUST NOT delete a chunk that a retained brain r
 
 A late joiner cannot replay from genesis, because pruned weights are gone. It takes state from a checkpoint (SPEC-003 §5.3, Wire `v11` item 21) no older than `RetentionEpochs` epochs and verifies the header chain and committee signatures up to it. It then fetches the baseline and retained weights and verifies every later block by re-execution. **For history before the checkpoint it trusts committee signatures (more than two thirds of the power) and the checkpoint, and does not recompute.** If no state-sync mechanism exists when D7 is implemented, D7 specifies one.
 
+##### 6.4.8.1 D7 checkpoint recovery (inactive until §6.4.11)
+
+A checkpoint is a **finalized epoch boundary**. The operator supplies the
+genesis header hash, checkpoint height and header hash independently of
+the source, with the freshness check in SPEC-003 §5.3. Use the locally
+configured epoch length and a trusted current height to reject a future
+checkpoint or an age greater than two epoch lengths. A peer cannot supply
+the trust anchor, clock or policy.
+
+The initial state-sync interface accepts a decoded image from an untrusted
+source. It does not add a P2P message. Verify the contiguous header chain
+starting at the anchored genesis, including height, previous hash, history
+MMR, committee handoffs and each non-genesis quorum certificate. Require
+the exact pinned final header. Recompute the §3.9.4 state root from the
+common state with an empty availability extension. Derive non-committed
+configuration and history from local parameters and verified headers,
+never from a peer's auxiliary caches. Bind the baseline program and
+weights to the authenticated state. A partial or invalid image cannot
+authorize voting or release any local retention obligation.
+
+For each of the last two finalized epochs at the checkpoint (or all if
+fewer), open the state root at the block **immediately before** its final
+block. Supply the common root, the complete §3.9.4 extension and the
+canonical manifests for eligible entries in inclusion order. Verify the
+opening, epoch, decision flag, counts and manifest commitments. Missing,
+extra or substituted manifests invalidate the image. This proves the
+retention list even though settlement clears the active record. Fetch and
+verify the baseline and retained tensors before completing restoration.
+
+After the checkpoint, re-execute in height order, including the normal
+admission and evaluation boundaries. Compare the locally computed root
+with each authenticated header. Restart reconstructs retention and work
+from the checkpoint and certified log. Persisted chunks and tensor
+descriptors are untrusted cache entries. Recheck them against manifest
+commitments. Never restore a cached eligibility decision, claimed score
+or pending worker result as a replacement for replay. Keep garbage
+collection disabled until the retained set has been reconstructed.
+An unavailable dependency is a local wait, with no deadline that converts
+it to success. The inactive trial uses the existing header and certificate
+primitives and the isolated distribution transition. Joint execution and
+transport activation remain subject to §6.4.11.
+
 #### 6.4.9 Sampling
 
 Edge eligibility requires the full download of §6.4.4. Sampling `k` random chunks detects a withheld fraction `f` with probability `1 - (1-f)^k`, only 47% for `k = 64` and `f = 1%`, so it never replaces full download. The DA sampling of §6.3 remains an optimistic-tier mechanism. A node MAY sample to decide which candidate to download first. Sampling has no consensus effect.
