@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Operator rehearsal (T6)**. Clarify the techtest polling default in CLI help, local loopback setup, comparison endpoints and release network checks. Runtime defaults are unchanged.
+
 - **Node HTTP**. Require one unambiguous JSON `tx_base64` field, reject duplicate origin and media-type headers, and preserve server read deadlines. Wire v11 limits concurrent submissions to four per node (HTTP 429 with `Retry-After: 1`), verifies signatures outside the chain lock and indexes receipts for the last 128 certified blocks.
 
 - **Operator guidance (T6)**. Align the runbook, systemd and launchd examples and wallet staking guidance with Wire v11. Replace the example settings before use. The systemd example now leaves failed nodes stopped for inspection.

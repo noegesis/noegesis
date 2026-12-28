@@ -112,7 +112,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			fs.StringVar(&addr, "p2p-addr", "", "Explicit TCP listener address")
 			fs.StringVar(&httpAddr, "http-addr", "", "Optional loopback HTTP address (127.0.0.1 or [::1] with port)")
 			fs.StringVar(&keyPath, "validator-key", "", "Validator key file (omit for observer)")
-			fs.DurationVar(&interval, "block-interval", time.Second, "Proposal polling interval")
+			fs.DurationVar(&interval, "block-interval", time.Second, "Proposal polling interval. If omitted, techtest uses 10s. Other networks use the flag default")
 			fs.Func("peer", "Persistent peer host:port (repeatable)", func(value string) error {
 				peer, ok := p2p.ValidateDialAddr(value)
 				if !ok {

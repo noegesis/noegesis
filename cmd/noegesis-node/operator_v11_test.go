@@ -226,3 +226,15 @@ func TestV11_22_CutoverRejectsLegacy(t *testing.T) {
 		}
 	}
 }
+
+func TestTechtestPollingHelp(t *testing.T) {
+	var help bytes.Buffer
+	if err := run(t.Context(), []string{"run", "-h"}, io.Discard, &help); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-block-interval", "techtest uses 10s", "default 1s"} {
+		if !strings.Contains(help.String(), want) {
+			t.Fatalf("operator help missing %q", want)
+		}
+	}
+}
