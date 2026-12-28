@@ -12,9 +12,19 @@ import (
 	"github.com/noegesis/noegesis/protocol"
 )
 
-// Real D3 storage and D4 response verification feed the inactive D5/D6
-// transition. Only the source is a fixture. No network activation is needed.
-func TestD6DownloadedCandidateThroughSettlement(t *testing.T) {
+type epochFixtureV12 struct {
+	validator *ncrypto.KeyPair
+	committee *ledger.CommitteeStateV11
+	original  *evalvm.Brain
+	source    *fixture
+	key       ncrypto.Hash
+	tx        *ledger.ManifestRevealTxV12
+	state     *ledger.AvailabilityStateV12
+	policy    ledger.ManifestPolicyV12
+}
+
+func newEpochFixtureV12(t *testing.T) epochFixtureV12 {
+	t.Helper()
 	validator, err := ncrypto.KeyPairFromSeed([ncrypto.SeedSize]byte{6, 1})
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +85,18 @@ func TestD6DownloadedCandidateThroughSettlement(t *testing.T) {
 	limits := ledger.ManifestPolicyV12{TierID: m.TierID, MaxWeightBytes: 65536, MaxRegisterBytes: 65536, MaxProgramOps: 100, MaxCandidatesPerEpoch: 16, MaxEpochWeightBytes: 1 << 20, AvailabilityFeeNoetsPerMiB: 1}
 	window := ledger.AvailabilityWindowV12{Exam: 5, Reveal: 6, Avail: 8, Canary: 10, Final: 12, MinAvailability: 2, MinCanary: 2, MinChallenge: 2}
 	s, err := ledger.NewAvailabilityV12(state, epoch, limits, window, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return epochFixtureV12{validator, com, original, source, id, tx, s, limits}
+}
+
+// Real D3 storage and D4 response verification feed the inactive D5/D6
+// transition. Only the source is a fixture. No network activation is needed.
+func TestD6DownloadedCandidateThroughSettlement(t *testing.T) {
+	f := newEpochFixtureV12(t)
+	validator, com, original, source, id, tx, s := f.validator, f.committee, f.original, f.source, f.key, f.tx, f.state
+	m, err := ledger.DecodeBrainManifestV1(tx.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}

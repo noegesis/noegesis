@@ -361,3 +361,9 @@ func LoadBrainWithLimit(path string, maxBytes int64) (*evalvm.Brain, error) {
 	}
 	return DecodeBrainReader(f, info.Size(), maxBytes)
 }
+
+// DecodeManifestProgram decodes only the canonical program of an admitted
+// manifest. Weight validation is performed after verified chunk assembly.
+func DecodeManifestProgram(raw []byte) (*evalvm.Program, error) {
+	return decodeProgram(raw)
+}

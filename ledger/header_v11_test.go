@@ -646,6 +646,7 @@ func TestV11_15a_ProductionCodeDoesNotReferenceV11HeaderSymbols(t *testing.T) {
 			path == filepath.Join("..", "node", "sync_v11.go") ||
 			path == filepath.Join("..", "node", "provenance_v11.go") ||
 			path == filepath.Join("..", "cmd", "noegesis-verify-proof", "provenance_v11.go") ||
+			path == filepath.Join("..", "ledger", "recovery_v12.go") || // D7: isolated checkpoint validation.
 			path == filepath.Join("..", "p2p", "commit_v11.go") ||
 			path == filepath.Join("..", "p2p", "sync_runtime_v11.go") ||
 			path == filepath.Join("..", "p2p", "wal_v11.go") ||
