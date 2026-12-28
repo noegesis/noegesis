@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Edge weight storage (D3)**. Add a test-only disk cache for verified chunks with shared payloads, resumable reads and retention-aware cleanup. Wire v11 nodes do not open it.
+
 - **Operator rehearsal (T6)**. Clarify the techtest polling default in CLI help, local loopback setup, comparison endpoints and release network checks. Runtime defaults are unchanged.
 
 - **Node HTTP**. Require one unambiguous JSON `tx_base64` field, reject duplicate origin and media-type headers, and preserve server read deadlines. Wire v11 limits concurrent submissions to four per node (HTTP 429 with `Retry-After: 1`), verifies signatures outside the chain lock and indexes receipts for the last 128 certified blocks.
