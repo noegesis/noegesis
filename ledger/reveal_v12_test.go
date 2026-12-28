@@ -276,6 +276,7 @@ func TestD5IsolatedUntilCutover(t *testing.T) {
 	declarations := map[string]bool{}
 	files := map[string]bool{}
 	for _, name := range []string{
+		"ledger/recovery_v12.go", "internal/brainfetch/cache_v12.go", "internal/brainfetch/recovery_v12.go",
 		"ledger/manifest_v12.go", "ledger/reveal_v12.go", "ledger/availability_v12.go",
 		"ledger/attest_v12.go", "ledger/evaluation_v12.go", "protocol/distribution_v12.go", "node/distribution_v12.go",
 	} {
