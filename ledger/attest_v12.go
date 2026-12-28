@@ -55,7 +55,7 @@ func (tx *AttestationTxV12) EstimateBytes(max uint32) (uint64, error) {
 	if tx.Attest == nil || len(tx.Attest.Candidates) == 0 || uint64(len(tx.Attest.Candidates)) > uint64(max) {
 		return 0, ErrInvalidAttestation
 	}
-	n, err := EstimateTxBytesV11(e)
+	n, err := EstimateTxBytes(e)
 	if err != nil {
 		return 0, err
 	}
