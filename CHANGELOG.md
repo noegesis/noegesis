@@ -17,6 +17,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 - **Node HTTP**. Require one unambiguous JSON `tx_base64` field, reject duplicate origin and media-type headers, and preserve server read deadlines. Wire v11 limits concurrent submissions to four per node (HTTP 429 with `Retry-After: 1`), verifies signatures outside the chain lock and indexes receipts for the last 128 certified blocks.
 
+- **Edge manifest reveals (D5)**. Add an isolated Wire v12 manifest codec, signature and admission checks for tests. Wire v11 still uses embedded models and its existing limits.
+
 - **Operator guidance (T6)**. Align the runbook, systemd and launchd examples and wallet staking guidance with Wire v11. Replace the example settings before use. The systemd example now leaves failed nodes stopped for inspection.
 
 - **Technical testnet (T2)**. Add the separate Wire v11 `techtest` network and quorum-certified no-exam settlement. Requires fresh, independently verified genesis. No network reset or deployment.

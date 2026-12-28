@@ -248,6 +248,10 @@ func TestV11_02b_ProductionCodeDoesNotReferenceV11RevealSymbols(t *testing.T) {
 		}
 		ast.Inspect(src, func(node ast.Node) bool {
 			if id, ok := node.(*ast.Ident); ok && exports[id.Name] {
+				// SPEC-003 §3.9.2 reuses only the v11 step digest in the isolated D5 codec.
+				if rel == filepath.Join("ledger", "reveal_v12.go") && id.Name == "ClaimedStepsHashV1" {
+					return true
+				}
 				t.Errorf("%s:%d references %s before item 22", rel, fset.Position(id.Pos()).Line, id.Name)
 			}
 			return true
