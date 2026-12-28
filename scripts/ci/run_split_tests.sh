@@ -75,23 +75,44 @@ case "$MODE" in
     # Give these two cases a separate race process with the same deadline.
     large_p2p=(TestV11_16_ProposalFrames TestV11_16_LateJoiner)
     large_re="$(IFS='|'; echo "^(${large_p2p[*]})$")"
-    if [[ "$MODE" != race-regular ]]; then
-      log="$(mktemp)"
-      trap 'rm -f "$log"' EXIT
-      # shellcheck disable=SC2086
-      go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -v -run "$large_re" ./p2p | tee "$log"
-      for name in "${large_p2p[@]}"; do
+    # The main ./... invocation runs multiple CPU-heavy race binaries at
+    # once. Measure lock waits and stalled-peer latency with no other test
+    # package competing on this runner. Keep the original deadlines, real
+    # sockets, concurrent workers and race instrumentation in each test.
+    latency=(
+      TestP0_1_HTTPLatencyAndConsensusLockHoldIndependentOfChainLength
+      TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer
+      TestV11_19_P2PAsyncSend_StalledPeerDoesNotDelayHonestPeer
+    )
+    latency_re="$(IFS='|'; echo "^(${latency[*]})$")"
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
+    require_race_passes() {
+      local name
+      for name in "$@"; do
         if ! grep -Fq -- "--- PASS: $name (" "$log"; then
           echo "ERROR: missing race pass for $name" >&2
           exit 1
         fi
       done
+    }
+
+    if [[ "$MODE" != race-regular ]]; then
+      # shellcheck disable=SC2086
+      go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -v -run "$large_re" ./p2p | tee "$log"
+      require_race_passes "${large_p2p[@]}"
     fi
 
     if [[ "$MODE" != race-large ]]; then
+      # shellcheck disable=SC2086
+      go test ${GOTESTFLAGS:-} -race -p 1 -count=1 -timeout 15m -v -run "$latency_re" ./node ./p2p | tee "$log"
+      require_race_passes "${latency[@]}" \
+        TestP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer/BroadcastLatencyIsolatedFromStalledPeer \
+        TestV11_19_P2PAsyncSend_StalledPeerDoesNotDelayHonestPeer/BroadcastLatencyIsolatedFromStalledPeer
+
       # Go skips testdata directories when expanding ./...
       # shellcheck disable=SC2086
-      go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -skip "$SKIP_RE|$large_re" ./... ./spec/testdata
+      go test ${GOTESTFLAGS:-} -race -count=1 -timeout 15m -skip "$SKIP_RE|$large_re|$latency_re" ./... ./spec/testdata
     fi
     ;;
 

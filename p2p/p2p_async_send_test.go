@@ -827,23 +827,10 @@ func runP2PAsyncSend_StalledPeerDoesNotDelayHonestPeer(t *testing.T, v11 bool) {
 		defer honestConn.Close()
 
 		// Wait until sender has both handshaked peers with prsHeight == 2.
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
+		waitExamCond(t, 3*time.Second, func() bool {
 			pcs := sender.connectedPeers(nil)
-			ready := 0
-			for _, pc := range pcs {
-				if pc.peerRoundState().Height == 2 {
-					ready++
-				}
-			}
-			if ready == 2 {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if len(sender.connectedPeers(nil)) != 2 {
-			t.Fatalf("expected 2 handshaked peers, got %d", len(sender.connectedPeers(nil)))
-		}
+			return len(pcs) == 2 && pcs[0].peerRoundState().Height == 2 && pcs[1].peerRoundState().Height == 2
+		}, "both broadcast peers advertising height 2")
 
 		gotProposal := make(chan time.Time, 8)
 		gotPrevote := make(chan time.Time, 8)
