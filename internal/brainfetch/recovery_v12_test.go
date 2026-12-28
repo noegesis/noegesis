@@ -505,6 +505,8 @@ func TestD7RejectUnauthenticatedHistory(t *testing.T) {
 		{"extra manifest", func(x *ledger.CheckpointImageV12) {
 			x.Openings[0].Manifests = append(slices.Clone(x.Openings[0].Manifests), x.Baseline)
 		}},
+		{"opening root", func(x *ledger.CheckpointImageV12) { x.Openings[0].CommonRoot[0] ^= 1 }},
+		{"truncated extension", func(x *ledger.CheckpointImageV12) { x.Openings[0].Extension = x.Openings[0].Extension[:40] }},
 		{"decision", func(x *ledger.CheckpointImageV12) {
 			b := slices.Clone(x.Openings[0].Extension)
 			b[len(b)-1] = 0
