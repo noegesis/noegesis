@@ -96,6 +96,8 @@ cross-lang:
 	@command -v python3 >/dev/null 2>&1 || { echo "cross-lang requires python3 (install Python 3.9+ / 3.12)" >&2; exit 2; }
 	@command -v node >/dev/null 2>&1 || { echo "cross-lang requires node (install Node.js 22+)" >&2; exit 2; }
 	python3 sdk/python/test_weight_root_v2.py
+	python3 scripts/ci/check_distribution_v12.py
+	node scripts/ci/check_distribution_v12.mjs
 	node --test worker/synapse_test.mjs
 
 e2e:
