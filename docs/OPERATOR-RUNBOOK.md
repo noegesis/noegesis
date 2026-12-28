@@ -17,6 +17,19 @@ current, stop. Do not initialize again, edit a height or start from a snapshot.
 | Join as a validator later | Prepare signing state **before** the first observer start. Sync as an observer, then follow section 5. |
 | Return after a restart or move | Use the existing directory and key. Go to sections 4 and 6. Skip key generation and initialization. |
 
+### What to obtain before starting
+
+Ask the coordinator for the approved revision, independently trusted release
+signer address, peer addresses, and your role. Genesis signers also need the
+agreed operator roster, public keys, powers, anchor and timestamp. All roles
+need the canonical genesis and an independently confirmed genesis block hash
+before startup. Validators need approved feeds and a way to verify an
+encrypted offline backup. Arrange a second node for comparison.
+
+For an isolated rehearsal use disposable identities, a synthetic anchor and
+local peers only. Keep those files separate from all real installations.
+Never use a rehearsal hash, test signer or test wallet to join a live network.
+
 ## 1. Prepare an isolated host
 
 Use a trusted Wire v11 build of both tools. From a reviewed source checkout
@@ -35,6 +48,13 @@ The examples use Bash, one setup shell, an unprivileged account
 and a **new**, private working directory outside the checkout. Start in the
 checkout. For an existing installation set the variables to its actual paths
 instead of creating a second copy. Sections 3 and 7 explain service paths.
+
+For several disposable nodes under one login, choose a different `ROOT`
+**here**, before creating any directories or wallets. In each shell replace
+the `ROOT` assignment below with a unique path such as
+`ROOT="$HOME/.noegesis-rehearsal-val1"` or
+`ROOT="$HOME/.noegesis-rehearsal-observer"`. Keep that path for the same
+node after any restart. Opening a new shell does not isolate the files.
 
 ```bash
 umask 077
@@ -189,6 +209,19 @@ state or stay offline.
 
 ## 4. Start and verify
 
+For a **same-host rehearsal**, keep both listeners on loopback. Give each
+process its own working directory, HTTP port and P2P port. Give each validator
+a distinct wallet and signing state. Here is the first node of a local group
+with P2P ports 9090 through 9093 and HTTP ports 8090 through 8093. In each
+other shell adjust the local ports and point the two peers to other nodes.
+Use only the disposable inputs prepared above.
+
+```bash
+listen=(-p2p-addr 127.0.0.1:9090 -http-addr 127.0.0.1:8090 -peer 127.0.0.1:9091 -peer 127.0.0.1:9092)
+```
+
+For an **authorized multi-host run only**, the next example replaces the
+local array and binds P2P on all IPv4 interfaces. Keep HTTP on loopback.
 Set `PEER_1` and `PEER_2` to distinct, reachable **other** peers in
 `host:port` form. Use one `-peer` per address. Confirm the listener and
 firewall with the coordinator. If required, add `-p2p-advertise` with the
@@ -218,7 +251,8 @@ or a synchronized entrant as described in section 5:
 
 Use approved, accessible sources, for example `github=<approved URL>`.
 Repeat `-feed` for different supported names. No key means no feeds.
-Leave the techtest interval at its 10-second default. A configured URL
+Omit `-block-interval` for the techtest default of 10 seconds. This controls
+proposal polling. Actual block times can vary. A configured URL
 does not prove usable material. A quorum-certified shortage can advance the
 chain without an exam, winner or issuance.
 
@@ -233,11 +267,15 @@ height across multiple samples. Check `validator_count` and
 `last_signed_height` where applicable. Missing signatures are not proof of
 misbehavior. A listening port alone says nothing about chain progress.
 
-Compare the local node with an independent node via an authorized loopback
-forward (example port 18090). Run from a shell with `NODE` set:
+Compare with another running node. For the same-host example use port
+8091. For a remote node first arrange an authorized loopback forward and
+substitute its local port (for example 18090). The command does not create
+the second endpoint. The default observation window is 60 seconds. Two
+status snapshots can show different tips while both nodes agree at the
+common height. Run from a shell with `NODE` set:
 
 ```bash
-"$NODE" compare-nodes http://127.0.0.1:8090 http://127.0.0.1:18090
+"$NODE" compare-nodes http://127.0.0.1:8090 http://127.0.0.1:8091
 ```
 
 Exit codes are 0 for agreement and progress, 2 for usage, 3 for divergence,
@@ -319,12 +357,21 @@ before any restart. Do not force another signer online.
 against an independently trusted signer and the matching artifact. Set
 the following variables to the approved inputs. Keep the published
 artifact basename or specify its manifest name with `-artifact`.
+`TRUSTED_SIGNER` is the release maintainer's Bech32m `noe1…` address.
+Confirm it via an independent trusted channel before checking the download.
+Do not take it from the candidate manifest or substitute a validator address.
 
 ```bash
 "$NODE" check-update -manifest "${MANIFEST:?}" -trusted-signer "${TRUSTED_SIGNER:?}" -verify-file "${CANDIDATE:?}"
 ```
 
-Stop on verification failure. This command does not install anything.
+Check the displayed signer, version, network, protocol, minimum peer version
+and artifact digest against the approved release. For the current technical
+testnet require `network=noegesis-techtest-1`, protocol v11 and min_peer v11.
+A valid signature can cover a different network. The release maintainer must
+specify `-network-id noegesis-techtest-1` when signing this network's manifest
+because the CLI default targets the older testnet. Stop on any mismatch.
+This command does not install anything.
 Confirm protocol, genesis and storage compatibility before a rolling
 upgrade. Keep more than two thirds of voting power online. Stop one node,
 replace the approved binary, verify `version`, then restart with the
