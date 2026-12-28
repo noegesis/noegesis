@@ -99,7 +99,7 @@ type evalDoc struct {
 	SoloSeconds   *float64 `json:"solo_wall_seconds,omitempty"`
 }
 
-func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, docTiming bool) (any, error) {
+func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, docTiming, balance bool) (any, error) {
 	gas, err := brain.Validate(limits)
 	if err != nil {
 		return nil, err
@@ -136,7 +136,19 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 	}
 
 	start := time.Now()
-	results, active, err := evaluateGroups(brain, docs, workers)
+	var results []evalvm.DocEvalResult
+	var active int
+	var groups [2][]int
+	if balance && len(docs) > 1 {
+		groups, err = documentGroups(docs)
+		if err != nil {
+			return nil, err
+		}
+		results, err = evaluateBalanced(brain, docs, groups)
+		active = 2
+	} else {
+		results, active, err = evaluateGroups(brain, docs, workers)
+	}
 	elapsed := time.Since(start).Seconds()
 	if err != nil {
 		return nil, err
@@ -172,7 +184,7 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 		}
 		rows = append(rows, row)
 	}
-	return map[string]any{
+	out := map[string]any{
 		"corpus_revision": rev, "exam": exam, "tokenizer_mode": tokenizerMode, "documents": rows,
 		"wall_seconds": elapsed, "active_workers": active, "steps": steps, "tokens": steps,
 		"tokens_with_bos": steps + uint64(len(docs)), "exam_bytes": rawBytes,
@@ -181,7 +193,14 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 		"tokens_per_second": float64(steps) / elapsed, "total_micro_nats": lossSum,
 		"loss_int64": lossSum / int64(rawBytes), "loss_per_byte_micro_nats": float64(lossSum) / float64(rawBytes),
 		"trace_root": evalvm.ComputeMultiDocTraceRoot(roots, lens).Hex(),
-	}, nil
+	}
+	if balance {
+		out["balance_by_steps"] = true
+		if active == 2 {
+			out["worker_documents"] = groups
+		}
+	}
+	return out, nil
 }
 
 func evaluateGroups(brain *evalvm.Brain, docs []evalvm.ExamDocument, workers int) ([]evalvm.DocEvalResult, int, error) {
