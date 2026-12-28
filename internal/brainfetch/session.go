@@ -21,15 +21,28 @@ const (
 	brainHave  byte = 0x18
 )
 
+// The download library does not import concrete session types or own a
+// handshake. The caller provides an already authenticated connection.
+type messageWriter interface {
+	WriteMsg(byte, []byte) error
+}
+
+type authenticatedSession interface {
+	messageWriter
+	RemotePeerID() ncrypto.Address
+	ReadMsg() (byte, []byte, error)
+	Close() error
+}
+
 // SessionPeer adapts an exclusively owned authenticated session to the
 // requester. Never share its reader with a v11 read loop: the message codes
 // overlap. Attestation and prior announcements are supplied by the caller.
-func SessionPeer(s *p2p.SessionV11, attester, have bool) Peer {
+func SessionPeer(s authenticatedSession, attester, have bool) Peer {
 	return Peer{ID: s.RemotePeerID(), Attester: attester, Have: have, Source: &sessionSource{session: s, slot: make(chan struct{}, 1)}}
 }
 
 type sessionSource struct {
-	session *p2p.SessionV11
+	session authenticatedSession
 	slot    chan struct{}
 	score   atomic.Int32
 	latest  atomic.Pointer[BrainHave]
@@ -114,10 +127,10 @@ type BrainHave struct{ Roots []ncrypto.Hash }
 type Announcer struct {
 	mu      sync.Mutex
 	last    time.Time
-	session *p2p.SessionV11
+	session messageWriter
 }
 
-func NewAnnouncer(s *p2p.SessionV11) *Announcer { return &Announcer{session: s} }
+func NewAnnouncer(s messageWriter) *Announcer { return &Announcer{session: s} }
 
 func (a *Announcer) Send(complete []ncrypto.Hash) (bool, error) {
 	if len(complete) > 64 {
