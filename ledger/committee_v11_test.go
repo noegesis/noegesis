@@ -1388,7 +1388,8 @@ func TestV11_10_ProductionCodeDoesNotReferenceV11CommitteeSymbols(t *testing.T) 
 		committeeRel: true,
 		bondingRel:   true, // Wire v11 Plan item 09 (test-only until item 22) shares ErrTotalVotingPowerExceeded/check helper
 	}
-	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true // Item 15a, test-only until item 22.
+	allowedFiles[filepath.Join("ledger", "availability_v12.go")] = true // D6: isolated committee snapshot.
+	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true       // Item 15a, test-only until item 22.
 	allowedFiles[filepath.Join("ledger", "state_root_v11.go")] = true
 	allowedFiles[filepath.Join("p2p", "commit_v11.go")] = true         // Item 17, test-only until item 22.
 	allowedFiles[filepath.Join("p2p", "packing_v11.go")] = true        // Item 16, test-only until item 22.

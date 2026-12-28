@@ -286,6 +286,7 @@ func TestV11_15b_ProductionCodeDoesNotReferenceStateRootV11(t *testing.T) {
 			return filepath.SkipDir
 		}
 		if path == filepath.Join("..", "ledger", "execution_v11.go") ||
+			path == filepath.Join("..", "ledger", "availability_v12.go") || // D6: isolated root extension.
 			path == filepath.Join("..", "p2p", "commit_v11.go") ||
 			path == filepath.Join("..", "p2p", "sync_runtime_v11.go") ||
 			path == target || path == filepath.Join("..", "node", "genesis_block_v11.go") || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {

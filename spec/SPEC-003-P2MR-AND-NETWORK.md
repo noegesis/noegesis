@@ -668,7 +668,30 @@ The Wire `v12` state root commits, per epoch:
 - for each candidate, its attester addresses in ascending order;
 - after `H_avail`, the eligibility result.
 
-The exact layout is defined with D6. Records of an epoch are removed at its `H_final`, after settlement.
+**D6 layout.** Let `commonRoot` be the state commitment excluding the
+availability extension (the §3.8.3 layout, with the policy version selected
+at activation). The extended commitment is
+`DomainHash("noegesis/v1/state-availability", commonRoot || extension)`.
+All integers below are unsigned big-endian. Append no padding.
+
+```text
+extension = 0x00                                                   // no active record
+          | 0x01 || epoch:u64 || snapshot || decided:u8
+                 || count:u32 || totalPayloadBytes:u64 || record[count]
+snapshot  = 0x00 before H_reveal, else 0x01 || ValidatorSetHash(V_A)[32]
+record    = CandidateKey[32] || ManifestHash[32] || TotalPayloadBytes:u64
+          || n:u32 || attester[32] * n || result
+result    = empty when decided = 0, else eligible:u8
+```
+
+The active record starts in the reveal phase. Records remain in inclusion
+order. Each address list is strictly ascending by unsigned bytes. Boolean
+bytes are 0 or 1. Set `decided` at the start of `H_avail`. The snapshot is
+from the committee validating `H_reveal`, before changes to future
+committees. Attesting power is derived from that snapshot and the address
+list. Local files, download progress and pending computations contribute no
+bytes. At `H_final`, after settlement, remove the epoch records and encode
+`0x00`. This extension is inactive on Wire v11.
 
 ---
 

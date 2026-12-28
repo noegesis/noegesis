@@ -270,17 +270,25 @@ func TestD5Admission(t *testing.T) {
 }
 
 // Activation is a separate decision under SPEC-006 §6.4.11. Track references
-// to D5's package-level declarations outside its two implementation files.
+// to D5 and its D6 consumers as one isolated set until activation.
 func TestD5IsolatedUntilCutover(t *testing.T) {
 	fset := token.NewFileSet()
 	declarations := map[string]bool{}
 	files := map[string]bool{}
-	for _, name := range []string{"manifest_v12.go", "reveal_v12.go"} {
-		path := filepath.Join("..", "ledger", name)
+	for _, name := range []string{
+		"ledger/manifest_v12.go", "ledger/reveal_v12.go", "ledger/availability_v12.go",
+		"ledger/attest_v12.go", "ledger/evaluation_v12.go", "protocol/distribution_v12.go", "node/distribution_v12.go",
+	} {
+		path := filepath.Join("..", name)
 		files[path] = true
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && strings.HasSuffix(fn.Name.Name, "V12") {
+				declarations[fn.Name.Name] = true
+			}
 		}
 		for name := range f.Scope.Objects {
 			if ast.IsExported(name) {
@@ -288,7 +296,7 @@ func TestD5IsolatedUntilCutover(t *testing.T) {
 			}
 		}
 	}
-	if !declarations["SignManifestRevealV12"] || !declarations["BrainManifestV1"] {
+	if !declarations["StartDistributionEvaluationV12"] || !declarations["ScreenEligibleV12"] || !declarations["SignManifestRevealV12"] || !declarations["BrainManifestV1"] || !declarations["AvailabilityStateV12"] || !declarations["TxAvailabilityAttest"] {
 		t.Fatal("missing guarded D5 API")
 	}
 	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
