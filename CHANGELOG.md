@@ -15,6 +15,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 - **Edge recovery (D7)**. Add isolated v12 recovery, retention and checkpoint verification for tests. The v11 node, voting code and HTTP routes are unchanged.
 
+- **Q8 evaluation (D2)**. Extract signed packed bytes with fixed integer shifts. Block order, scaling, saturation and gas accounting are unchanged.
+
 - **Edge availability (D6)**. Test-only v12 attestation, voting-power eligibility and deferred evaluation on isolated snapshots. Wire v11 behavior and limits are unchanged.
 
 - **Edge weight storage (D3)**. Add a test-only disk cache for verified chunks with shared payloads, resumable reads and retention-aware cleanup. Wire v11 nodes do not open it.
