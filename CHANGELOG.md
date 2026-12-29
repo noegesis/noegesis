@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Offline import (D2)**. Add opt-in `-compact-gqa` to share KV heads while preserving context length. It produces a different program, weight root and trace. The default layout and active limits are unchanged.
+
 - **Edge recovery (D7)**. Add isolated v12 recovery, retention and checkpoint verification for tests. The v11 node, voting code and HTTP routes are unchanged.
 
 - **Edge availability (D6)**. Test-only v12 attestation, voting-power eligibility and deferred evaluation on isolated snapshots. Wire v11 behavior and limits are unchanged.
