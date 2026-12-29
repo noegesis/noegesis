@@ -46,6 +46,15 @@
       after: 4.800616800189416,
     },
   ];
+  // Only an omitted generation selects the latest model. Preserve malformed requests for recovery.
+  function requestedGeneration(params) {
+    const values = params.getAll("gen");
+    if (!values.length) return null;
+    const id = Number(values[0]);
+    if (values.length === 1 && Number.isSafeInteger(id) && id >= 0 && String(id) === values[0]) return id;
+    return undefined;
+  }
+
   function match(status, record) {
     if (status.network_id !== network || status.genesis_hash !== genesis) return null;
     const m = models.find((item) => item.id === record.generation);
@@ -75,7 +84,7 @@
     if (hashes.archHashHex !== m.expectedArch || hashes.weightRootHex !== m.expectedWRoot) return null;
     return { brain, hashes };
   }
-  const api = { network, genesis, models, match, verify };
+  const api = { network, genesis, models, requestedGeneration, match, verify };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else window.NoegesisModels = api;
+  else globalThis.NoegesisModels = api;
 })();

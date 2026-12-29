@@ -256,15 +256,11 @@ func TestV11_06_NameSensitivityAndNoEmptyRewrite(t *testing.T) {
 		t.Fatalf("explicit name 'block-exam' should still be valid: %v", err)
 	}
 
-	// Lock Wire v10 empty-name behavior unchanged.
-	if err := pEmpty.Validate(); err != nil {
-		t.Fatalf("v10 pEmpty.Validate() must still succeed, got %v", err)
+	if pEmpty.FullExam().Name != "" || pEmpty.CanaryExam().Name != "-canary" {
+		t.Fatal("empty name silently rewritten")
 	}
-	if pEmpty.FullExam().Name != "block-exam" {
-		t.Fatalf("v10 pEmpty.FullExam().Name = %q, want %q", pEmpty.FullExam().Name, "block-exam")
-	}
-	if got := pEmpty.CanonicalExamRoot(1, fbHash).Hex(); got != wantV10Hex {
-		t.Fatalf("v10 pEmpty.CanonicalExamRoot = %s, want %s", got, wantV10Hex)
+	if got := pBlockExam.CanonicalExamRoot(1, fbHash).Hex(); got != wantV10Hex {
+		t.Fatalf("explicit legacy name root changed: %s", got)
 	}
 }
 
@@ -343,9 +339,11 @@ func TestV11_06_ProductionCodeDoesNotReferenceV11ExamRootSymbols(t *testing.T) {
 	protoRel := filepath.Join("protocol", "exam_root_v11.go")
 	ledgerRel := filepath.Join("ledger", "exam_v11.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("ledger", "execution_v11.go"): true, // Item 22: isolated block execution.
 		protoRel:  true,
 		ledgerRel: true,
 	}
+	allowedFiles[filepath.Join("p2p", "no_exam_v11.go")] = true   // T2: validate collected exams.
 	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true // Item 15a, test-only until item 22.
 
 	fset := token.NewFileSet()

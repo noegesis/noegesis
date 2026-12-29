@@ -1184,7 +1184,8 @@ func TestV11_05b_ProductionCodeDoesNotReferenceV11EvidencePoolSymbols(t *testing
 		if rerr != nil {
 			return rerr
 		}
-		if v11Files[rel] {
+		if v11Files[rel] || rel == filepath.Join("ledger", "execution_v11.go") ||
+			rel == filepath.Join("node", "sync_v11.go") || rel == filepath.Join("p2p", "sync_runtime_v11.go") {
 			return nil
 		}
 		src, rerr := os.ReadFile(path)

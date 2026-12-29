@@ -116,6 +116,15 @@ func (h BlockHeaderV11) Hash() ncrypto.Hash {
 	return ncrypto.DomainHash(DomainBlockHeader, h.Encode())
 }
 
+// VerifyQuorumCertificateV11 checks the current committee against the v11
+// header hash. LastCommit, in contrast, is checked against the previous set.
+func VerifyQuorumCertificateV11(vs *ValidatorSet, genesisHash ncrypto.Hash, h BlockHeaderV11, qc *QuorumCertificate) error {
+	if vs == nil || len(vs.Validators) == 0 {
+		return ErrEmptyValidatorSet
+	}
+	return verifyQuorumCertificate(vs, genesisHash, h.Height, h.Round, h.Hash(), qc)
+}
+
 // ComputeTxRootV11 commits to the ordered, complete transaction encodings.
 func ComputeTxRootV11(txs []*Tx) (ncrypto.Hash, error) {
 	ids := make([]ncrypto.Hash, len(txs))
@@ -134,16 +143,18 @@ func ComputeTxRootV11(txs []*Tx) (ncrypto.Hash, error) {
 
 // BlockBodyV11 contains the relay-supplied inputs to the commitment checks.
 type BlockBodyV11 struct {
-	Txs         []*Tx
-	Evidence    []*EquivocationEvidence
-	LastCommit  *QuorumCertificate
-	ExamPayload *BlockExamPayload
+	Txs               []*Tx
+	Evidence          []*EquivocationEvidence
+	LastCommit        *QuorumCertificate
+	ExamPayload       *BlockExamPayload
+	NoExamCertificate []byte
 }
 
 // ExamSlotV11 is supplied by the caller only at H_exam + 1.
 type ExamSlotV11 struct {
 	Epoch           uint64
 	FutureBlockHash ncrypto.Hash
+	TechTestnet     bool
 }
 
 // VerifyBodyCommitmentsV11 checks relay-controlled data in SPEC-003 §4.5.8 #3
@@ -169,6 +180,13 @@ func VerifyBodyCommitmentsV11(h BlockHeaderV11, body BlockBodyV11, examSlot *Exa
 	}
 	if ComputeLastCommitHashV11(body.LastCommit) != h.LastCommitHash {
 		return fmt.Errorf("%w: %w: LastCommitHash mismatch", ErrInvalidBlock, ErrBodyCommitmentMismatch)
+	}
+	if len(body.NoExamCertificate) > 0 {
+		root, err := NoExamRootV11(body.NoExamCertificate)
+		if examSlot == nil || !examSlot.TechTestnet || body.ExamPayload != nil || err != nil || root.IsZero() || root != h.ExamRoot {
+			return fmt.Errorf("%w: %w: no-exam branch", ErrInvalidBlock, ErrBodyCommitmentMismatch)
+		}
+		return nil
 	}
 	if examSlot == nil {
 		if body.ExamPayload != nil {

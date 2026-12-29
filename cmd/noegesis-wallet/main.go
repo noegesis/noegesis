@@ -480,7 +480,7 @@ func cmdStake(args []string, stdout io.Writer, isUnstake bool) error {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	nodeURL := fs.String("node", "http://127.0.0.1:8090", "Noegesis node HTTP URL")
 	walletPath := fs.String("wallet", defaultWalletPath(), "Local ML-DSA-65 wallet JSON file (mode 0600)")
-	amount := fs.Float64("amount", 100, "Amount in NOE (minimum 100 NOE to join BFT validator committee)")
+	amount := fs.Float64("amount", 100, "Amount in NOE (stake minimum 100 NOE, selection is separate)")
 	fee := fs.Uint64("fee", 1000, "Transaction fee in noets (default 1000 = 0.00001 NOE)")
 	if err := parseSubcommandFlags(fs, args); err != nil {
 		return err
@@ -503,7 +503,7 @@ func cmdStake(args []string, stdout io.Writer, isUnstake bool) error {
 			return fmt.Errorf("minimum validator stake is %.0f NOE (got %.4f NOE)", float64(ledger.MinValidatorStakeNoets)/float64(protocol.NoetsPerNOE), *amount)
 		}
 		if liquidNoets < amtNoets+*fee {
-			return fmt.Errorf("insufficient liquid NOE (have %.4f NOE, need %.4f NOE + fee); on zero-premine networks acquire >=100 NOE via SPEC-003 0-NOE micro-PoW mining first",
+			return fmt.Errorf("insufficient liquid NOE (have %.4f NOE, need %.4f NOE + fee); check the available balance and fee before staking",
 				float64(liquidNoets)/float64(protocol.NoetsPerNOE), *amount)
 		}
 	}
@@ -530,7 +530,8 @@ func cmdStake(args []string, stdout io.Writer, isUnstake bool) error {
 	fmt.Fprintf(stdout, "  Nonce     : %d | Fee: %d noets\n", nonce, *fee)
 	fmt.Fprintf(stdout, "  TxID      : %s\n", txID)
 	if !isUnstake {
-		fmt.Fprintf(stdout, "  Next Step : Once included in a finalized block on a -dynamic-bft network, run `noegesis-node -validator-key %s -dynamic-bft ...` to participate in 2/3+ BFT consensus.\n", *walletPath)
+		fmt.Fprintln(stdout, "  Next Step : Confirm inclusion via /api/tx?id=<TxID>, then check validator_signing in /api/status. Stake does not guarantee selection.")
+		fmt.Fprintln(stdout, "  Wire v11  : Follow docs/OPERATOR-RUNBOOK.md before signing. Use one synchronized noegesis-node run instance with -validator-key and the current signing state. Never reinitialize it.")
 	}
 	return nil
 }

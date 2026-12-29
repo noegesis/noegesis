@@ -6,12 +6,12 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Nightly concurrency stress run (-race -count=5 ./p2p ./sim ./ledger) at 03:00 UTC.
+    # Five independent race-enabled stress passes on ./p2p ./sim ./ledger at 03:00 UTC.
     - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       stress_race:
-        description: 'Run go test -race -count=5 ./p2p ./sim ./ledger stress verification'
+        description: 'Run five independent race-enabled stress passes on ./p2p ./sim ./ledger'
         required: false
         default: false
         type: boolean
@@ -87,6 +87,41 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+
+      # Reuse each native runner instead of requesting a second one for replay.
+      # Publish before the longer suites. A failed-job rerun replaces only
+      # this platform's reports, keeping the other four for comparison.
+      - name: Run deterministic block-by-block ledger & P2P-commit wire replay and export platform reports
+        timeout-minutes: 15
+        shell: bash
+        env:
+          NOEGESIS_REPLAY_REPORT_OUT: ${{ runner.temp }}/replay-reports/replay-${{ matrix.slug }}.json
+          NOEGESIS_P2P_REPLAY_REPORT_OUT: ${{ runner.temp }}/p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
+        run: |
+          set -euo pipefail
+          go test -v -count=1 -run TestP1_11_CrossPlatformDeterministicBlockReplayGolden ./ledger/
+          test -f "${NOEGESIS_REPLAY_REPORT_OUT}"
+          go test -v -count=1 -run TestR8_P0_1_P2PCommitPathAndWireReplayDeterminism ./p2p/
+          test -f "${NOEGESIS_P2P_REPLAY_REPORT_OUT}"
+          go test -v -count=1 -run '^TestV11_15c_CrossPlatformGenesisReplay$' ./node/
+
+      - name: Upload platform replay StateRoot report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: replay-state-roots-${{ matrix.slug }}
+          path: ${{ runner.temp }}/replay-reports/replay-${{ matrix.slug }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Upload platform P2P commit-path replay StateRoot report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: p2p-replay-state-roots-${{ matrix.slug }}
+          path: ${{ runner.temp }}/p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       - name: Setup Python 3.12
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -170,7 +205,12 @@ jobs:
 
       - name: Run full race test suite and SPEC-001/SPEC-006 golden vectors (Unix)
         if: "!matrix.is_windows"
-        run: make test-race GOTESTFLAGS=-v
+        run: |
+          if [ "${{ matrix.slug }}" = darwin-amd64 ]; then
+            make test-race-regular GOTESTFLAGS=-v
+          else
+            make test-race GOTESTFLAGS=-v
+          fi
 
       - name: Run single-threaded scale and simulation tests without -race (Unix)
         if: matrix.run_scale
@@ -227,78 +267,14 @@ jobs:
       - name: Run single-threaded scale and simulation tests without -race (darwin/amd64)
         run: make test-scale GOTESTFLAGS=-v
 
-  replay:
-    name: Replay (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux/amd64
-            slug: linux-amd64
-            os: ubuntu-latest
-            is_windows: false
-          - name: linux/arm64
-            slug: linux-arm64
-            os: ubuntu-24.04-arm
-            is_windows: false
-          - name: darwin/arm64
-            slug: darwin-arm64
-            os: macos-latest
-            is_windows: false
-          - name: darwin/amd64
-            slug: darwin-amd64
-            os: macos-15-intel
-            is_windows: false
-          - name: windows/amd64
-            slug: windows-amd64
-            os: windows-latest
-            is_windows: true
-    steps:
-      - name: Preserve LF line endings on Windows checkout
-        if: matrix.is_windows
-        shell: bash
-        run: git config --global core.autocrlf false
-
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Go from go.mod
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Run deterministic block-by-block ledger & P2P-commit wire replay and export platform reports
-        shell: bash
-        env:
-          NOEGESIS_REPLAY_REPORT_OUT: ${{ github.workspace }}/replay-reports/replay-${{ matrix.slug }}.json
-          NOEGESIS_P2P_REPLAY_REPORT_OUT: ${{ github.workspace }}/p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
-        run: |
-          set -euo pipefail
-          go test -v -count=1 -run TestP1_11_CrossPlatformDeterministicBlockReplayGolden ./ledger/
-          test -f "${NOEGESIS_REPLAY_REPORT_OUT}"
-          go test -v -count=1 -run TestR8_P0_1_P2PCommitPathAndWireReplayDeterminism ./p2p/
-          test -f "${NOEGESIS_P2P_REPLAY_REPORT_OUT}"
-
-      - name: Upload platform replay StateRoot report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: replay-state-roots-${{ matrix.slug }}
-          path: replay-reports/replay-${{ matrix.slug }}.json
-          retention-days: 7
-
-      - name: Upload platform P2P commit-path replay StateRoot report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: p2p-replay-state-roots-${{ matrix.slug }}
-          path: p2p-replay-reports/p2p-replay-${{ matrix.slug }}.json
-          retention-days: 7
+      # Keep both Intel jobs within their existing budgets. The ordinary
+      # verify job runs the rest of the race suite, including the TCP smoke test.
+      - name: Run the two full-size P2P cases under the race detector (darwin/amd64)
+        run: make test-race-large GOTESTFLAGS=-v
 
   compare-state-roots:
     name: Cross-Platform StateRoot Comparison
-    needs: replay
+    needs: verify
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -377,7 +353,7 @@ jobs:
   fault-test:
     name: Multi-Process Fault Tests (linux/amd64)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -393,14 +369,18 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run T5 extended multi-process fault suite (make fault-test)
+      - name: Run T5 and T9 multi-process fault suite (make fault-test)
         run: make fault-test
 
   nightly-stress-race:
-    name: Nightly Concurrency Stress (-race -count=5)
+    name: Nightly Concurrency Stress (pass ${{ matrix.replica }}/5)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.stress_race)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -412,4 +392,6 @@ jobs:
           cache: false
 
       - name: Run concurrency stress test (make stress-race)
+        env:
+          STRESS_REPLICA: ${{ matrix.replica }}
         run: make stress-race

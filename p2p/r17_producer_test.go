@@ -87,6 +87,25 @@ func r17World(t *testing.T, extraReveal bool) *r17Net {
 		}
 		return true
 	}, "mesh")
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, n := range w.nodes {
+			n.bftMu.Lock()
+			hr := hrKey{Height: n.bft.height, Round: n.bft.round}
+			step, pv, pc := n.bft.step, len(n.bft.prevotes[hr]), len(n.bft.precommits[hr])
+			n.bftMu.Unlock()
+			var heights []uint64
+			queued := 0
+			for _, peer := range n.connectedPeers(nil) {
+				heights = append(heights, peer.peerRoundState().Height)
+				queued += peer.queuedBytes()
+			}
+			t.Logf("%s tip=%d height=%d round=%d step=%d prevotes=%d precommits=%d peerHeights=%v queuedBytes=%d bans=%d",
+				n.ID, n.Height(), hr.Height, hr.Round, step, pv, pc, heights, queued, n.BannedCount())
+		}
+	})
 	return w
 }
 
@@ -112,7 +131,24 @@ func (w *r17Net) advance(t *testing.T, from, to uint64) {
 		}
 		for _, n := range w.nodes {
 			n := n
-			waitExamCond(t, 20*time.Second, func() bool { return n.Height() >= h }, fmt.Sprintf("%s h=%d", n.ID, h))
+			// Applying a block precedes the peer round-state announcements.
+			// tryClaimVoteSend requires the advertised height to match the
+			// vote. Do not start the next proposal on a half-ready mesh.
+			waitExamCond(t, 20*time.Second, func() bool {
+				if n.Height() < h {
+					return false
+				}
+				peers := n.connectedPeers(nil)
+				if len(peers) != len(w.nodes)-1 {
+					return false
+				}
+				for _, pc := range peers {
+					if pc.peerRoundState().Height != h+1 {
+						return false
+					}
+				}
+				return true
+			}, fmt.Sprintf("%s h=%d, full mesh ready for %d", n.ID, h, h+1))
 		}
 	}
 }

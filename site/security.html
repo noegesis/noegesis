@@ -129,8 +129,8 @@ chmod +x "./${BIN}"
     <div class="card" style="margin-top: 1.25rem;">
       <h2 style="margin-top: 0;">4. 本地 API、P2P 端口绑定与防火墙说明</h2>
       <ul style="color: var(--ink-muted); font-size: 0.92rem; line-height: 1.75; margin: 0; padding-left: 1.2rem;">
-        <li>普通桌面/笔记本用户<strong>无需传 <code>-p2p-addr 0.0.0.0:9090</code></strong>：省略 <code>-p2p-addr</code>（仅出站连接）或使用 <code>-p2p-addr 127.0.0.1:9090</code> 即可避免暴露局域网/公网端口并避免 macOS 弹出传入连接防火墙提示。</li>
-        <li>本地 HTTP 接口默认仅监听 <code>127.0.0.1:8090</code> 且不返回通配符 CORS；若希望从 <code>https://noegesis.com/explorer.html</code> 跨域接入本机只读观测，请显式传入 <code>-cors-origin https://noegesis.com</code>。</li>
+        <li>普通桌面/笔记本用户<strong>无需传 <code>-p2p-addr 0.0.0.0:9090</code></strong>：本地开发网可用 <code>-p2p-addr 127.0.0.1:9090</code> 将监听范围限制在本机。</li>
+        <li>Wire v11 节点默认不开启 HTTP。用 <code>-http-addr 127.0.0.1:8090</code> 开启后，可在本机访问 <code>http://127.0.0.1:8090/api/status</code>。节点不提供旧版网页面板和实时上报接口。</li>
         <li>最新 <code>main</code> 节点<strong>不再通过 HTTP 代签任何用户交易</strong>，所有转账、挖矿、质押均需使用 <code>noegesis-wallet</code> 本地签名后经 <code>POST /api/tx/submit</code> 广播。</li>
       </ul>
     </div>

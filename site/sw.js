@@ -1,4 +1,6 @@
-const CACHE_NAME = "noegesis-pwa-v26";
+importScripts("/models.js", "/vm.js");
+
+const CACHE_NAME = "noegesis-pwa-v30";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -30,13 +32,30 @@ self.addEventListener("install", (event) => {
   );
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
-  );
-});
+// A model can finish downloading under the previous worker while this one installs.
+// Carry only published, reverified files forward, never old HTML or arbitrary cache entries.
+async function activate() {
+  const cache = await caches.open(CACHE_NAME);
+  const previous = (await caches.keys()).filter(k => /^noegesis-pwa-v[0-9]+$/.test(k) && k !== CACHE_NAME);
+  for (const key of previous) {
+    const old = await caches.open(key);
+    for (const model of NoegesisModels.models) {
+      const path = "/" + model.file;
+      const copy = await old.match(path);
+      if (!copy || copy.status !== 200 || await cache.match(path)) continue;
+      try {
+        const bytes = await copy.clone().arrayBuffer();
+        if (await NoegesisModels.verify(model, bytes, NoegesisVM)) await cache.put(path, copy);
+      } catch {
+        // A corrupt or unreadable entry must not strand the new worker.
+      }
+    }
+    await caches.delete(key);
+  }
+  await self.clients.claim();
+}
+
+self.addEventListener("activate", event => event.waitUntil(activate()));
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
@@ -51,19 +70,23 @@ self.addEventListener("fetch", (event) => {
   // verifies SHA-256 ArchHash + WeightRoot on every load and purges mismatched entries.
   event.respondWith(
     fetch(event.request)
-      .then((resp) => {
-        if (resp.ok) {
+      .then(async (resp) => {
+        if (resp.status === 200) {
           const clone = resp.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+          const write = caches.open(CACHE_NAME).then(c => c.put(event.request, clone)).catch(() => {});
+          event.waitUntil(write);
+          // Once the download page shows success, disconnecting must not race the cache write.
+          if (url.pathname.startsWith("/brains/")) await write;
         }
         return resp;
       })
       .catch(async () => {
-        if (event.request.mode !== "navigate") return caches.match(event.request);
+        const cache = await caches.open(CACHE_NAME);
+        if (event.request.mode !== "navigate") return cache.match(event.request);
         const path = url.pathname;
         const key = path === "/explorer" || path === "/security" || path === "/download" ? path + ".html" : path;
-        if (!CORE_ASSETS.includes(key)) return caches.match(event.request);
-        const page = await caches.match(key);
+        if (!CORE_ASSETS.includes(key)) return cache.match(event.request);
+        const page = await cache.match(key);
         // The host redirects .html URLs to clean paths during precaching.
         // Navigations reject responses that have already followed a redirect.
         if (page?.redirected && page.type === "basic") {

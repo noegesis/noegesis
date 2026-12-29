@@ -241,6 +241,15 @@ func (n *DevnetNode) Handler() http.Handler {
 	mux.HandleFunc("GET /synapse/pulse", n.handleSynapsePulse)
 	mux.HandleFunc("GET /synapse/stream", n.handleSynapseStream)
 
+	return httpPolicy{n.AllowedHosts, n.CORSOrigins, n.bodyReadTimeout}.guard(mux)
+}
+
+type httpPolicy struct {
+	allowedHosts, corsOrigins []string
+	bodyReadTimeout           time.Duration
+}
+
+func (n httpPolicy) guard(mux *http.ServeMux) http.Handler {
 	// HTTP security middleware (AGENTS.md §2.8):
 	// 1. Validate Host header against loopback / configured allowlist (stops DNS rebinding).
 	// 2. Disable wildcard CORS (*) by default; reject disallowed cross-origin OPTIONS/POST.
@@ -253,8 +262,17 @@ func (n *DevnetNode) Handler() http.Handler {
 			return
 		}
 
+		origins := r.Header.Values("Origin")
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		sameOrigin := origin != "" && isSameOrigin(origin, r.Host)
+		if len(origins) > 1 {
+			writeErr(w, http.StatusForbidden, errors.New("expected a single origin"))
+			return
+		}
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		sameOrigin := strings.EqualFold(origin, scheme+"://"+r.Host)
 		allowedCORS := origin != "" && n.isAllowedCORSOrigin(origin)
 
 		if r.Method == http.MethodOptions {
@@ -285,7 +303,7 @@ func (n *DevnetNode) Handler() http.Handler {
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
 			ct := strings.TrimSpace(r.Header.Get("Content-Type"))
 			mediaType, _, err := mime.ParseMediaType(ct)
-			if err != nil || !strings.EqualFold(mediaType, "application/json") {
+			if len(r.Header.Values("Content-Type")) != 1 || err != nil || !strings.EqualFold(mediaType, "application/json") {
 				writeErr(w, http.StatusUnsupportedMediaType, errors.New("state-changing requests require Content-Type: application/json"))
 				return
 			}
@@ -294,10 +312,10 @@ func (n *DevnetNode) Handler() http.Handler {
 				rt = DefaultBodyReadTimeout
 			}
 			// Never extend a tighter http.Server.ReadTimeout already enforced by the server.
-			if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv != nil && srv.ReadTimeout > 0 && srv.ReadTimeout < rt {
-				rt = srv.ReadTimeout
+			// Server.ReadTimeout already runs from the start of the headers.
+			if srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server); srv == nil || srv.ReadTimeout <= 0 || srv.ReadTimeout > rt {
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(rt))
 			}
-			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(rt))
 		}
 
 		if r.Body != nil {
@@ -321,7 +339,7 @@ func extractHostName(hostport string) string {
 	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
-func (n *DevnetNode) isAllowedHost(reqHost string) bool {
+func (n httpPolicy) isAllowedHost(reqHost string) bool {
 	h := extractHostName(reqHost)
 	if h == "" {
 		return false
@@ -330,7 +348,7 @@ func (n *DevnetNode) isAllowedHost(reqHost string) bool {
 	case "localhost", "127.0.0.1", "::1":
 		return true
 	}
-	for _, entry := range n.AllowedHosts {
+	for _, entry := range n.allowedHosts {
 		if ah := extractHostName(entry); ah != "" && ah != "0.0.0.0" && ah != "::" && h == ah {
 			return true
 		}
@@ -338,16 +356,8 @@ func (n *DevnetNode) isAllowedHost(reqHost string) bool {
 	return false
 }
 
-func isSameOrigin(origin, reqHost string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, reqHost)
-}
-
-func (n *DevnetNode) isAllowedCORSOrigin(origin string) bool {
-	for _, allowed := range n.CORSOrigins {
+func (n httpPolicy) isAllowedCORSOrigin(origin string) bool {
+	for _, allowed := range n.corsOrigins {
 		a := strings.TrimRight(strings.TrimSpace(allowed), "/")
 		// AGENTS.md §2.8: wildcard CORS is strictly forbidden.
 		if a == "" || a == "*" {
@@ -702,20 +712,37 @@ func (n *DevnetNode) handleBrainLineage(w http.ResponseWriter, _ *http.Request) 
 	writeJSON(w, http.StatusOK, snap.Lineage)
 }
 
+// Only an omitted selector means latest. A malformed query must not silently
+// select another model, even if net/url would discard the invalid parameter.
+func brainGenerationIndex(r *http.Request, count int) (int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, fmt.Errorf("invalid query: %w", err)
+	}
+	values, explicit := query["gen"]
+	if !explicit {
+		return count - 1, nil
+	}
+	if len(values) != 1 {
+		return 0, fmt.Errorf("expected one generation")
+	}
+	index, err := strconv.Atoi(values[0])
+	if err != nil || index < 0 || index >= count {
+		return 0, fmt.Errorf("invalid generation %q (valid: 0..%d)", values[0], count-1)
+	}
+	return index, nil
+}
+
 // handleBrainProvenance returns raw client-verifiable on-chain consensus
 // artifacts (header, commit/reveal txs, and BFT QC) for the latest (or ?gen=N)
 // open-sourced brain generation with zero node signing (SPEC-003 §5.3).
 func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Request) {
 	snap := n.loadSnapshot()
 
-	genIdx := len(snap.Provenances) - 1
-	if q := r.URL.Query().Get("gen"); q != "" {
-		parsed, err := strconv.Atoi(q)
-		if err != nil || parsed < 0 || parsed >= len(snap.Provenances) {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid generation %q (valid: 0..%d)", q, len(snap.Provenances)-1))
-			return
-		}
-		genIdx = parsed
+	genIdx, err := brainGenerationIndex(r, len(snap.Provenances))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	prov := snap.Provenances[genIdx]
 	gen := prov.Gen
@@ -776,11 +803,10 @@ func (n *DevnetNode) handleBrainProvenance(w http.ResponseWriter, r *http.Reques
 // inspect, distill, or fine-tune.
 func (n *DevnetNode) handleBrainDownload(w http.ResponseWriter, r *http.Request) {
 	snap := n.loadSnapshot()
-	genIdx := len(snap.Lineage) - 1
-	if q := r.URL.Query().Get("gen"); q != "" {
-		if parsed, err := strconv.Atoi(q); err == nil && parsed >= 0 && parsed < len(snap.Lineage) {
-			genIdx = parsed
-		}
+	genIdx, err := brainGenerationIndex(r, len(snap.Lineage))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	gen := snap.Lineage[genIdx]
 
@@ -922,24 +948,32 @@ func (n *DevnetNode) handleBlocks(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, snap.RecentBlocks)
 }
 
-// handleBlockByHeight serves GET /api/block?height=<h> from the immutable
-// committed snapshot in O(1) time without acquiring n.mu or scanning the chain.
-func (n *DevnetNode) handleBlockByHeight(w http.ResponseWriter, r *http.Request) {
+func blockHeightQuery(w http.ResponseWriter, r *http.Request) (uint64, bool) {
 	vals := r.URL.Query()["height"]
 	if len(vals) != 1 || vals[0] == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("height query parameter must be a single non-negative integer"))
-		return
+		return 0, false
 	}
 	rawH := vals[0]
 	for i := 0; i < len(rawH); i++ {
 		if rawH[i] < '0' || rawH[i] > '9' {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: expected non-negative decimal integer", rawH))
-			return
+			return 0, false
 		}
 	}
 	h, err := strconv.ParseUint(rawH, 10, 64)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid height %q: %w", rawH, err))
+		return 0, false
+	}
+	return h, true
+}
+
+// handleBlockByHeight serves GET /api/block?height=<h> from the immutable
+// committed snapshot in O(1) time without acquiring n.mu or scanning the chain.
+func (n *DevnetNode) handleBlockByHeight(w http.ResponseWriter, r *http.Request) {
+	h, ok := blockHeightQuery(w, r)
+	if !ok {
 		return
 	}
 	snap := n.loadSnapshot()

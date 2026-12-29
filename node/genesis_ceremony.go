@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
 	"github.com/noegesis/noegesis/protocol"
 )
@@ -41,20 +40,6 @@ type GenesisFileSpec struct {
 	GenesisCommittee     []ValidatorPubEntry `json:"genesis_committee,omitempty"`
 	GenesisCommitteeHash string              `json:"genesis_committee_hash,omitempty"`
 	GenesisHash          string              `json:"genesis_hash"`
-}
-
-// deriveFairLaunchProposer deterministically derives the Wire v10 Block #0
-// anchor header proposer key from (networkID, externalAnchor). Because both
-// inputs are public, this key MUST NEVER be retained as a live block-signing
-// key on testnet/mainnet; it is used exclusively to reproduce Block #0's
-// bit-identical GenesisHash on committee-governed zero-premine chains.
-func deriveFairLaunchProposer(networkID, externalAnchor string) (*ncrypto.KeyPair, error) {
-	seed := ncrypto.DomainHashFields(
-		DomainFairLaunchGenesis,
-		[]byte(networkID),
-		[]byte(externalAnchor),
-	)
-	return ncrypto.KeyPairFromSeed(seed)
 }
 
 // BuildFairLaunchGenesis attempts to construct a zero-premine GenesisFileSpec

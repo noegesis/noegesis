@@ -84,9 +84,9 @@
             <div class="icon"><i data-i="nodes"></i></div>
             <h3 data-en="Choose a source">从任一副本下载</h3>
             <p
-              data-en="Full nodes receive small models in blocks. You can also get these archived files from this site or GitHub."
+              data-en="A synced node serves complete .noe files by generation. This site and GitHub host copies from the old testnet."
             >
-              小模型随区块同步到全节点。这里展示的历史版本也有官网和 GitHub 副本，任选一个就够了。
+              已同步的节点可按代次提供完整的 .noe 文件。这里展示的是旧测试网存档，官网和 GitHub 均有副本。
             </p>
             <a href="#node" id="nodeGuide" data-en="Use your own node →">如何从自己的节点获取 →</a>
           </div>
@@ -122,31 +122,40 @@
           </div>
         </details>
         <details id="node">
-          <summary data-en="Can I download from my own node?">怎样从自己的节点下载？</summary>
+          <summary data-en="How do I download and verify a model from my own node?">怎样下载并验真自己节点上的模型？</summary>
           <div class="bodycopy">
-            <p
-              data-en="On your synced node, confirm the network and generation in /api/status and /api/brain/lineage. Replace N with the confirmed generation and check the proof before downloading."
-            >
-              先在已同步的本机节点上用 /api/status 和 /api/brain/lineage 核对网络及代次。把 N
-              换成查到的代次，先核对来源证明，再下载。
+            <p data-en="The file picker above checks the old testnet archive only. For your own Wire v11 devnet, wait for settlement. Check network_id, genesis_hash and generation at http://127.0.0.1:8090/api/status.">
+              上方文件选择器只核对旧测试网存档。使用自己的 Wire v11 开发网时，等结算后打开 http://127.0.0.1:8090/api/status，核对 network_id、genesis_hash 和最新代次 generation。
             </p>
-            <code>http://127.0.0.1:8090/api/brain/provenance?gen=N</code><br /><code
-              >http://127.0.0.1:8090/api/brain/download?gen=N</code
-            >
-            <p
-              data-en="An unknown generation may return the latest model. Check the fingerprints. This page verifies only the published archive files."
-            >
-              不存在的代次可能返回最新模型，下载后仍需核对指纹。本页只能验证所列的公开文件。
+            <p data-en="In a second Bash terminal in the noegesis directory, paste the GENESIS line printed by your own local node at startup. Set N to the winning generation you want. This example saves generation 1 and its proof in a new directory.">
+              在 noegesis 目录另开 Bash 终端，先粘贴自己本机节点启动时输出的 GENESIS 行。把 N 设为要下载的获胜代次。以下以第 1 代为例，将模型和证明保存到新目录。
+            </p>
+            <pre><code>(
+set -e
+N=1
+test -f "${GENESIS:?}"
+out="$(mktemp -d)"
+echo "$out"
+api=http://127.0.0.1:8090/api/brain
+curl -fsS "$api/provenance?gen=$N" -o "$out/noegesis_proof.json"
+curl -fsS "$api/download?gen=$N" -o "$out/model.noe"
+./bin/noegesis-verify-proof "$out/noegesis_proof.json" -genesis-file "$GENESIS"
+)</code></pre>
+            <p data-en="With genesis alone, unverified_long_range means the long-range history still needs a trusted checkpoint. For verified, also pass -trusted-checkpoint-height and -trusted-checkpoint-hash from an independent trusted source for the proof’s checkpoint. Never copy the hash from the proof itself. The default devnet window is 5 seconds.">
+              只有创世文件时，unverified_long_range 表示仍需可信检查点才能确认远期历史。要得到 verified，还需为验真命令提供 -trusted-checkpoint-height 和 -trusted-checkpoint-hash。请从独立可信来源取得证明对应高度的区块哈希，切勿直接照抄证明中的哈希。开发网默认信任窗口为 5 秒。
+            </p>
+            <p data-en="Generation 0 is the genesis model. It is downloadable, but has no winning submission, so provenance returns HTTP 404. Both endpoints use the latest generation only if gen is omitted. Empty, repeated, invalid or out-of-range values return HTTP 400.">
+              第 0 代是创世模型，可以下载，但没有获胜提交，因此来源证明接口返回 HTTP 404。两个接口仅在省略 gen 时取最新代。gen 为空、重复、格式错误或越界时返回 HTTP 400。
             </p>
           </div>
         </details>
         <details>
-          <summary data-en="How will very large models be distributed?">上万亿参数的大模型怎么分发？</summary>
+          <summary data-en="How would chunked distribution work?">大模型如何分块分发？</summary>
           <div
             class="bodycopy"
-            data-en="Planned only. The chain would identify the winning model. Publishers and independent mirrors would host shards. A downloader could verify and resume each part, switching sources if necessary. If no source has a required part, the download cannot finish."
+            data-en="The plan puts a model manifest on-chain. Nodes would exchange weight chunks off-chain and check each chunk against the manifest. A missing chunk would prevent completion. This service is not available on this site."
           >
-            规划中。链上记录冠军和模型指纹，由提交者和社区镜像自行提供文件。下载器按片验证、断点续传，来源中断就换一个补齐。若所有来源都缺同一片，下载就无法完成。官网尚未提供这项服务。
+            分块分发仍在规划中。链上记录模型清单，节点在链下传输权重，按清单逐块校验。缺少任何一块都无法完成下载。官网目前只提供完整的存档文件。
           </div>
         </details>
       </section>

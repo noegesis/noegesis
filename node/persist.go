@@ -182,7 +182,7 @@ func (ds *DiskStore) LoadOrCreateNodeIdentity() (*ncrypto.P2MRAccount, string, e
 	}
 	raw = append(raw, '\n')
 	path := filepath.Join(ds.Dir, nodeIdentityFile)
-	created, err := createSecretFileNoReplace(ds.Dir, nodeIdentityFile, raw)
+	created, err := publishFileNoReplace(ds.Dir, nodeIdentityFile, raw)
 	if err != nil {
 		return nil, "", fmt.Errorf("node: write %s: %w", path, err)
 	}

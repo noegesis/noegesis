@@ -114,7 +114,7 @@ func saveEvidencePoolV11File(
 // against chain, writing any expired/executed drop summary to os.Stderr.
 //
 // Test-only until Wire v11 cutover (docs/WIRE-V11-PLAN.md item 05b / item 22).
-func LoadEvidencePoolV11(dataDir string, chain *ledger.Chain) (*ledger.EvidencePoolV11, EvidencePoolLoadReportV11, error) {
+func LoadEvidencePoolV11(dataDir string, chain ledger.EvidenceChainV11) (*ledger.EvidencePoolV11, EvidencePoolLoadReportV11, error) {
 	return LoadEvidencePoolV11WithLogger(dataDir, chain, os.Stderr)
 }
 
@@ -124,7 +124,7 @@ func LoadEvidencePoolV11(dataDir string, chain *ledger.Chain) (*ledger.EvidenceP
 // summary line to logW), applies Rules 2 and 3, and returns ErrEvidencePoolCorrupt
 // without modifying the file on any parse, schema, unknown-field, or non-expiry
 // validation error.
-func LoadEvidencePoolV11WithLogger(dataDir string, chain *ledger.Chain, logW io.Writer) (*ledger.EvidencePoolV11, EvidencePoolLoadReportV11, error) {
+func LoadEvidencePoolV11WithLogger(dataDir string, chain ledger.EvidenceChainV11, logW io.Writer) (*ledger.EvidencePoolV11, EvidencePoolLoadReportV11, error) {
 	var report EvidencePoolLoadReportV11
 	if dataDir == "" {
 		return nil, report, errors.New("node: LoadEvidencePoolV11 requires non-empty dataDir")
@@ -293,7 +293,7 @@ func (s *PersistentEvidencePoolV11) CloneForDryRun() *PersistentEvidencePoolV11 
 
 // Submit validates and admits ev into the pool, atomically persisting to disk
 // when the pool changes on a non-dry-run instance.
-func (s *PersistentEvidencePoolV11) Submit(chain *ledger.Chain, ev *ledger.EquivocationEvidence, source ledger.EvidenceSourceV11) (bool, error) {
+func (s *PersistentEvidencePoolV11) Submit(chain ledger.EvidenceChainV11, ev *ledger.EquivocationEvidence, source ledger.EvidenceSourceV11) (bool, error) {
 	if s == nil || s.pool == nil {
 		return false, errors.New("node: nil PersistentEvidencePoolV11")
 	}
@@ -336,7 +336,7 @@ func (s *PersistentEvidencePoolV11) Remove(offender ncrypto.Address) (bool, erro
 
 // PruneAfterBlock prunes executed and expired entries after a block commit,
 // atomically persisting on non-dry-run instances when entries were removed.
-func (s *PersistentEvidencePoolV11) PruneAfterBlock(chain *ledger.Chain) (ledger.EvidencePoolPruneReportV11, error) {
+func (s *PersistentEvidencePoolV11) PruneAfterBlock(chain ledger.EvidenceChainV11) (ledger.EvidencePoolPruneReportV11, error) {
 	if s == nil || s.pool == nil {
 		return ledger.EvidencePoolPruneReportV11{}, nil
 	}

@@ -21,11 +21,8 @@
   const t = (zh, en) => (english ? en : zh);
   const catalog = window.NoegesisModels;
   const { models } = catalog;
-  const requested = params.getAll("gen");
-  const model =
-    requested.length === 0
-      ? models.at(-1)
-      : models.find((m) => requested.length === 1 && String(m.id) === requested[0]);
+  const requested = catalog.requestedGeneration(params);
+  const model = requested === null ? models.at(-1) : models.find((m) => m.id === requested);
   const language = new URL(location.href);
   language.searchParams.set("lang", t("en", "zh"));
   $("#language").href = language.href;
@@ -45,11 +42,17 @@
     if (m === model) a.setAttribute("aria-current", "page");
     $("#versions").append(a);
   }
+  if (location.hash === "#node") $("#node").open = true;
   $("#nodeGuide").onclick = () => {
     $("#node").open = true;
   };
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   if (!model) {
+    for (const link of document.querySelectorAll(".brand, #try, #explore, .exp")) {
+      const url = new URL(link.href);
+      url.search = location.search;
+      link.href = url.href;
+    }
     document.title = $("#title").textContent = t("未找到该版本", "Version unavailable");
     $("#missing").hidden = false;
     $(".art").hidden = true;
@@ -120,6 +123,21 @@
     download = $("#download"),
     input = $("#file"),
     result = $("#result");
+  const check = $("#check");
+  function revealVerification() {
+    const end = (result.hidden ? state : result).getBoundingClientRect().bottom;
+    const height = window.visualViewport?.height ?? window.innerHeight;
+    const start = [$("#versions"), $("#title"), check].find(
+      (el) => end - el.getBoundingClientRect().top <= height - 36
+    ) ?? check;
+    if (start.getBoundingClientRect().top < 0 || end > height) {
+      start.scrollIntoView({ block: "start" });
+    }
+  }
+  if (location.hash === "#check") {
+    window.addEventListener("load", () => requestAnimationFrame(revealVerification), { once: true });
+  }
+
   let verified = null;
   async function load() {
     download.disabled = true;
@@ -165,14 +183,14 @@
       "ok"
     );
   };
-  $("#verifyAgain").onclick = $("#check").onclick = () => input.click();
+  $("#verifyAgain").onclick = check.onclick = () => input.click();
   input.onchange = async () => {
     const file = input.files[0];
     if (!file) return;
     input.value = "";
-    $("#check").disabled = $("#verifyAgain").disabled = true;
+    check.disabled = $("#verifyAgain").disabled = true;
     status(result, t("正在本机核对…", "Checking locally…"));
-    result.scrollIntoView({ block: "nearest" });
+    revealVerification();
     try {
       const ok = file.size === bytes && (await catalog.verify(model, await file.arrayBuffer(), NoegesisVM));
       if (ok)
@@ -180,7 +198,7 @@
       else
         status(
           result,
-          t("文件与本代副本不一致，请检查版本和来源。", "File mismatch. Check the version and source."),
+          t("文件与本代存档不一致。请核对网络和代次，本地训练的模型需用节点证明验真。", "Archive mismatch. Check the network and generation. Verify locally trained models with a node proof."),
           "fail"
         );
     } catch {
@@ -190,7 +208,8 @@
         "fail"
       );
     } finally {
-      $("#check").disabled = $("#verifyAgain").disabled = false;
+      check.disabled = $("#verifyAgain").disabled = false;
+      revealVerification();
     }
   };
   load();

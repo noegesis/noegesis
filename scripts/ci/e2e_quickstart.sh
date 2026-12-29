@@ -55,10 +55,13 @@ trap cleanup EXIT
 echo "[e2e] Running Phase 0 closed-loop simulator CLI..."
 go run ./cmd/noegesis-sim -mode scenario
 
-echo "[e2e] Building node, wallet, and offline proof verifier..."
-go build -o "${TMP_DIR}/noegesis-node" ./cmd/noegesis-node
+echo "[e2e] Checking production v11 executables..."
+bash scripts/ci/e2e_v11.sh "${TMP_DIR}"
+
+echo "[e2e] Historical fixtures only (legacy SDK, ceremony and proof regressions)..."
+go test -c -tags=legacyfixture -o "${TMP_DIR}/noegesis-node" ./cmd/noegesis-node
 go build -o "${TMP_DIR}/noegesis-wallet" ./cmd/noegesis-wallet
-go build -o "${TMP_DIR}/noegesis-verify-proof" ./cmd/noegesis-verify-proof
+go test -c -tags=legacyfixture -o "${TMP_DIR}/noegesis-verify-proof" ./cmd/noegesis-verify-proof
 
 echo "[e2e] Starting solo-validator devnet node on 127.0.0.1:${E2E_PORT}..."
 "${TMP_DIR}/noegesis-node" \

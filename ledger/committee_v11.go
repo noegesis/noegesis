@@ -162,6 +162,9 @@ func SelectActiveValidatorsV11(s *BondingStateV11) (*ValidatorSet, error) {
 //
 // Test-only until Wire v11 cutover (item 22); not wired into Chain.
 type CommitteeStateV11 struct {
+	// SoloProposer is derived from the verified devnet genesis document.
+	// GenesisDocHash already commits it. It is zero for every BFT committee.
+	SoloProposer   ncrypto.Address
 	Tip            uint64
 	Validators     *ValidatorSet            // V_{Tip+1}
 	NextValidators *ValidatorSet            // V_{Tip+2}
@@ -231,12 +234,86 @@ func (c *CommitteeStateV11) Clone() *CommitteeStateV11 {
 		hist[h] = c.History[h].Clone()
 	}
 	return &CommitteeStateV11{
+		SoloProposer:   c.SoloProposer,
 		Tip:            c.Tip,
 		Validators:     c.Validators.Clone(),
 		NextValidators: c.NextValidators.Clone(),
 		History:        hist,
 		EpochDuration:  c.EpochDuration,
 	}
+}
+
+// advanceBootstrapSunset evaluates SPEC-005 §5.2 on the post-transaction,
+// post-maturity state. Only the projected weights are private to the
+// projection. Committee selection reads the other fields without mutation.
+func (s *BondingStateV11) advanceBootstrapSunset(epoch uint64) error {
+	policy := s.SunsetParams
+	if s.BootstrapSunsetCompleted || epoch < policy.SunsetMinEpoch {
+		return nil
+	}
+	if s.BootstrapDecayStep >= policy.SunsetDecayEpochs {
+		return fmt.Errorf("%w: invalid bootstrap decay step", ErrBondingConservation)
+	}
+	next := s.BootstrapDecayStep + 1
+	projected := *s
+	projected.BootstrapValidatorStakes = make(map[ncrypto.Address]uint64, len(s.BootstrapValidatorStakes))
+	var burned uint64
+	for _, addr := range ncrypto.SortedAddressKeys(s.BootstrapValidatorStakes) {
+		current := s.BootstrapValidatorStakes[addr]
+		// The quotient fits because the multiplier is smaller than D.
+		hi, lo := bits.Mul64(s.BootstrapInitialStakes[addr], uint64(policy.SunsetDecayEpochs-next))
+		target, _ := bits.Div64(hi, lo, uint64(policy.SunsetDecayEpochs))
+		remaining := min(current, target)
+		if remaining > 0 {
+			projected.BootstrapValidatorStakes[addr] = remaining
+		}
+		burned += current - remaining
+	}
+
+	selected, err := SelectActiveValidatorsV11(&projected)
+	if errors.Is(err, ErrEmptyValidatorSet) {
+		// No projected quorum. The actual post-block set is checked separately.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !projected.handoverEligible(selected) {
+		return nil
+	}
+	s.BootstrapValidatorStakes = projected.BootstrapValidatorStakes
+	s.TotalBootstrapBurned += burned
+	s.BootstrapDecayStep = next
+	if next == policy.SunsetDecayEpochs {
+		s.BootstrapSunsetCompleted = true
+		s.BootstrapSunsetEpoch = epoch
+	}
+	return nil
+}
+
+// The selector bounds the sum of all candidates by MaxInt64/8. All
+// subtotals and the cross-products by two and three therefore fit in uint64.
+func (s *BondingStateV11) handoverEligible(selected *ValidatorSet) bool {
+	var totalPower, bonded, largestBond, online, qualifyingStake uint64
+	var qualifyingCount uint32
+	for _, v := range selected.Validators {
+		stake := s.ValidatorStakes[v.Address]
+		totalPower += v.VotingPower
+		bonded += stake
+		largestBond = max(largestBond, stake)
+		if !s.WindowQualifiedV11(v.Address) {
+			continue
+		}
+		online += s.BootstrapValidatorStakes[v.Address]
+		if stake >= MinValidatorStakeNoets {
+			qualifyingCount++
+			qualifyingStake += stake
+		}
+	}
+	return qualifyingStake >= s.SunsetParams.SunsetHandoverStakeNoets &&
+		qualifyingCount >= s.SunsetParams.SunsetMinValidators &&
+		bonded > 0 && 3*largestBond <= bonded &&
+		3*(online+qualifyingStake) > 2*totalPower
 }
 
 // ExecuteBlockV11 atomically executes blockHeight == com.Tip+1 across bond and
@@ -246,7 +323,8 @@ func (c *CommitteeStateV11) Clone() *CommitteeStateV11 {
 //     strictly from header-committed lastCommit against V_{H-1} (fetched from
 //     com.ValidatorSetAtHeight(blockHeight-1)); NEVER reads Block.QC.
 //  2. Run dryBond.ExecuteBlock (Evidence -> Transactions -> Maturity);
-//  3. Select the post-block top-256 active set via SelectActiveValidatorsV11
+//  3. At H_final, evaluate bootstrap decay on the projected committee.
+//     Select the post-block top-256 active set via SelectActiveValidatorsV11
 //     (single whole-block Non-Empty Committee Invariant returning ErrEmptyValidatorSet);
 //  4. Record History[blockHeight] = old Validators, prune History entries with
 //     height <= blockHeight-EpochDuration, promote Validators = old NextValidators,
@@ -295,6 +373,22 @@ func executeBlockV11(
 	dryBond := bond.Clone()
 	dryCom := com.Clone()
 
+	if err := beginCommitteeBlockV11(dryBond, dryCom, blockHeight, lastCommit); err != nil {
+		return BlockBondingReportV11{}, err
+	}
+	rep, err := dryBond.ExecuteBlock(blockHeight, proposer, evidence, txs)
+	if err != nil {
+		return BlockBondingReportV11{}, err
+	}
+	if err := finishCommitteeBlockV11(dryBond, dryCom, blockHeight); err != nil {
+		return BlockBondingReportV11{}, err
+	}
+	*bond = *dryBond
+	*com = *dryCom
+	return rep, nil
+}
+
+func beginCommitteeBlockV11(dryBond *BondingStateV11, dryCom *CommitteeStateV11, blockHeight uint64, lastCommit *QuorumCertificate) error {
 	// Step 1 (Cosmos BeginBlock order): deterministic signing-window update from
 	// header-committed Block.LastCommit against V_{H-1} (never V_H, never Block.QC).
 	var vPrev *ValidatorSet
@@ -302,21 +396,26 @@ func executeBlockV11(
 		var ok bool
 		vPrev, ok = dryCom.ValidatorSetAtHeight(blockHeight - 1)
 		if !ok || vPrev == nil || len(vPrev.Validators) == 0 {
-			return BlockBondingReportV11{}, fmt.Errorf("%w: %w: missing previous validator set V_%d",
+			return fmt.Errorf("%w: %w: missing previous validator set V_%d",
 				ErrInvalidLastCommit, ErrInvalidBlock, blockHeight-1)
 		}
 	}
-	if err := dryBond.ApplySigningWindowStepV11(blockHeight, vPrev, lastCommit); err != nil {
-		return BlockBondingReportV11{}, err
-	}
+	return dryBond.ApplySigningWindowStepV11(blockHeight, vPrev, lastCommit)
+}
 
-	rep, err := dryBond.ExecuteBlock(blockHeight, proposer, evidence, txs)
-	if err != nil {
-		return BlockBondingReportV11{}, err
+func finishCommitteeBlockV11(dryBond *BondingStateV11, dryCom *CommitteeStateV11, blockHeight uint64) error {
+	duration := dryBond.Schedule.EpochDuration()
+	if duration == 0 {
+		return ErrInvalidEpochSchedule
+	}
+	if blockHeight%duration == 0 {
+		if err := dryBond.advanceBootstrapSunset(blockHeight / duration); err != nil {
+			return err
+		}
 	}
 	selected, err := SelectActiveValidatorsV11(dryBond)
 	if err != nil {
-		return BlockBondingReportV11{}, err
+		return err
 	}
 
 	// Snapshot the committee that governed blockHeight and prune expired history.
@@ -336,9 +435,7 @@ func executeBlockV11(
 	dryCom.NextValidators = selected.WithPrioritiesFrom(oldNext).CopyIncrementProposerPriority(1)
 	dryCom.Tip = blockHeight
 
-	*bond = *dryBond
-	*com = *dryCom
-	return rep, nil
+	return nil
 }
 
 // AssembleBlockV11 is a local block-assembly policy that filters candidate
@@ -365,7 +462,23 @@ func AssembleBlockV11(
 	evidenceCandidates []*EquivocationEvidence,
 	txCandidates []*Tx,
 ) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
-	return assembleBlockV11(bond, com, blockHeight, proposer, lastCommit, evidenceCandidates, txCandidates, MaxBlockTxBytes)
+	return assembleBlockV11(bond, com, blockHeight, proposer, lastCommit, evidenceCandidates, txCandidates, MaxBlockTxBytes, nil)
+}
+
+// AssembleBlockWithPolicyV11 lets local producers reject a trial body before
+// replay, without passing a transport policy into consensus execution. The
+// policy must treat its arguments as read-only. Test-only until item 22.
+func AssembleBlockWithPolicyV11(
+	bond *BondingStateV11,
+	com *CommitteeStateV11,
+	blockHeight uint64,
+	proposer ncrypto.Address,
+	lastCommit *QuorumCertificate,
+	evidenceCandidates []*EquivocationEvidence,
+	txCandidates []*Tx,
+	fits func([]*EquivocationEvidence, []*Tx) bool,
+) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
+	return assembleBlockV11(bond, com, blockHeight, proposer, lastCommit, evidenceCandidates, txCandidates, MaxBlockTxBytes, fits)
 }
 
 func assembleBlockV11(
@@ -377,6 +490,7 @@ func assembleBlockV11(
 	evidenceCandidates []*EquivocationEvidence,
 	txCandidates []*Tx,
 	txByteBudget uint64,
+	fits func([]*EquivocationEvidence, []*Tx) bool,
 ) (evidence []*EquivocationEvidence, txs []*Tx, deferredEvidence []*EquivocationEvidence) {
 	if bond == nil || com == nil {
 		return nil, nil, nil
@@ -386,6 +500,9 @@ func assembleBlockV11(
 		trialEv := make([]*EquivocationEvidence, len(evidence)+1)
 		copy(trialEv, evidence)
 		trialEv[len(evidence)] = ev
+		if fits != nil && !fits(trialEv, nil) {
+			continue
+		}
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
 		if _, err := executeBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, trialEv, nil, txByteBudget); err != nil {
@@ -401,6 +518,9 @@ func assembleBlockV11(
 		trialTxs := make([]*Tx, len(txs)+1)
 		copy(trialTxs, txs)
 		trialTxs[len(txs)] = tx
+		if fits != nil && !fits(evidence, trialTxs) {
+			continue
+		}
 		trialBond := bond.Clone()
 		trialCom := com.Clone()
 		if _, err := executeBlockV11(trialBond, trialCom, blockHeight, proposer, lastCommit, evidence, trialTxs, txByteBudget); err != nil {

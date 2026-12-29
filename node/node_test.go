@@ -50,6 +50,50 @@ func getJSON[T any](t *testing.T, url string) T {
 	return out
 }
 
+func TestBrainDownloadGenerationMatchesProvenance(t *testing.T) {
+	dn, err := NewDevnetNode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dn.Close()
+	dn.BaseTime = 1770000000
+	if sum := clientTrainAndRunEpoch(t, dn, "Alice", "unigram"); !sum.Ratcheted {
+		t.Fatal("need two distinct generations")
+	}
+
+	handler := dn.Handler()
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8090"+path, nil))
+		return rec
+	}
+	for _, query := range []string{
+		"?gen=-1", "?gen=2", "?gen=abc", "?gen=999999999999999999999",
+		"?gen=", "?gen=0&gen=1", "?gen=%ZZ",
+	} {
+		download := get("/api/brain/download" + query)
+		proof := get("/api/brain/provenance" + query)
+		if download.Code != http.StatusBadRequest || proof.Code != http.StatusBadRequest ||
+			download.Header().Get("Content-Disposition") != "" || !bytes.Equal(download.Body.Bytes(), proof.Body.Bytes()) {
+			t.Errorf("%s: download status %d, proof status %d, disposition %q", query, download.Code, proof.Code, download.Header().Get("Content-Disposition"))
+		}
+	}
+	for _, tc := range []struct {
+		query string
+		index int
+	}{{"?gen=0", 0}, {"?gen=1", 1}, {"", 1}} {
+		download := get("/api/brain/download" + tc.query)
+		want, err := miner.EncodeBrain(dn.loadSnapshot().Lineage[tc.index].Brain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if download.Code != http.StatusOK || !bytes.Equal(download.Body.Bytes(), want) {
+			t.Errorf("%q: expected exact generation %d, status %d", tc.query, tc.index, download.Code)
+		}
+	}
+}
+
 func TestSuperintelligenceStudioEvolutionAndExternalMinerAPI(t *testing.T) {
 	dn, err := NewDevnetNode()
 	if err != nil {

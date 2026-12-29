@@ -76,15 +76,22 @@ func TestP1_3_LaggingPeerCatchesUpAndReceivesMissedVotes(t *testing.T) {
 	}
 	c.nodes[0].chainMu.Unlock()
 	c.nodes[0].markSeen(blk1.Hash())
-	c.nodes[0].onBFTHeightCommitted(blk1)
-	// Keep nodes[3] deterministically lagging at height 1 until the catch-up step
-	// below: without clearing archived LastCommit precommits on nodes[0], the
-	// height-1 QC votes gossiped by GossipCurrentBFTVotes (or the 200ms background
-	// gossip tick) let nodes[3] form a height-1 pending quorum and auto-fetch blk1
-	// from nodes[0] before the test manually applies blk1 to nodes[3].
+	// Both chains validate the original certified block. Only the local
+	// round notification omits its QC. Publishing the votes then clearing
+	// them lets the gossip loop snapshot the QC between those operations.
+	// The lagging peer could then fetch block 1 before our manual delivery.
+	notification := *blk1
+	notification.QC = nil
+	c.nodes[0].onBFTHeightCommitted(&notification)
 	c.nodes[0].bftMu.Lock()
-	c.nodes[0].bft.lastCommitVotes = nil
+	for _, vote := range c.nodes[0].bft.lastCommitVotes {
+		if vote != nil {
+			c.nodes[0].bftMu.Unlock()
+			t.Fatal("lagging-peer fixture published a height-1 precommit")
+		}
+	}
 	c.nodes[0].bftMu.Unlock()
+	c.nodes[0].GossipCurrentBFTVotes()
 
 	// Verify PeerRoundState tracking: nodes[0] knows nodes[3] is at height 1,
 	// while nodes[3] received nodes[0]'s MsgNewRoundStep{Height: 2}.

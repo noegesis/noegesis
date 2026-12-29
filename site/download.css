@@ -38,9 +38,11 @@ button {
   padding: 0;
   font: inherit;
 }
-button:hover,
-a:hover {
-  filter: brightness(0.82);
+@media (hover: hover) {
+  button:hover,
+  a:hover {
+    filter: brightness(0.82);
+  }
 }
 :focus-visible {
   outline: 3px solid #3866ff;
@@ -402,6 +404,15 @@ details > div {
   padding: 0 0 23px;
   max-width: 920px;
 }
+#node .bodycopy {
+  overflow-wrap: anywhere;
+}
+#node pre {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
 code {
   overflow-wrap: anywhere;
   font: 13px/1.6 var(--mono);
@@ -762,6 +773,35 @@ footer {
     padding: 4px 7px;
   }
 }
+@media (pointer: coarse) {
+  .tabs a,
+  .direct a,
+  .step a,
+  .step button,
+  .exp,
+  #language,
+  #theme {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+  }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+  #title {
+    font-size: 32px;
+    margin: 10px 0 8px;
+  }
+  .desc,
+  .spec {
+    margin-top: 8px;
+  }
+  .actions {
+    margin: 12px 0 8px;
+  }
+}
+
 @media (max-width: 370px) {
   .brand {
     font-size: 18px;

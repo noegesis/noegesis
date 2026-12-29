@@ -1373,6 +1373,9 @@ footer { overflow-wrap: anywhere; }
 }
 
 .mobile-nav-drawer a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
   text-decoration: none;
   color: var(--ink);
   font-size: 0.86rem;

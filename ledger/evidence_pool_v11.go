@@ -110,18 +110,34 @@ type PersistedEvidenceEntryV11 struct {
 	VoteBSigHex       string `json:"vote_b_signature_hex"`
 }
 
+// EvidenceChainV11 is the committed state used for admission, pruning and
+// restart. The pool never infers a historical committee from the current one.
+type EvidenceChainV11 interface {
+	Height() uint64
+	Schedule() EpochSchedule
+	ValidateEvidenceV11(*EquivocationEvidence, EvidenceValidationModeV11, uint64) error
+	HasSlashedOffenderV11(ncrypto.Address) bool
+}
+
 // HasSlashedOffenderV11 reports whether offender already has any equivocation
 // evidence executed in a committed block on c (SPEC-003 §3.6 Evidence Pool
 // Policy). Pure read-only helper; iterates deterministically over sorted keys.
 //
 // Test-only until Wire v11 cutover (docs/WIRE-V11-PLAN.md item 05b / item 22).
 func (c *Chain) HasSlashedOffenderV11(offender ncrypto.Address) bool {
-	if c == nil || len(c.slashedEquivocations) == 0 {
+	if c == nil {
+		return false
+	}
+	return hasSlashedOffenderV11(c.slashedEquivocations, offender)
+}
+
+func hasSlashedOffenderV11(slashed map[string]bool, offender ncrypto.Address) bool {
+	if len(slashed) == 0 {
 		return false
 	}
 	prefix := string(offender[:])
-	for _, k := range ncrypto.SortedKeys(c.slashedEquivocations) {
-		if c.slashedEquivocations[k] && len(k) == 40 && k[:32] == prefix {
+	for _, k := range ncrypto.SortedKeys(slashed) {
+		if slashed[k] && len(k) == 40 && k[:32] == prefix {
 			return true
 		}
 	}
@@ -282,7 +298,7 @@ func (p *EvidencePoolV11) oldestRemoteEntryLocked() (ncrypto.Address, EvidencePo
 //     executed in a committed block (ErrDuplicateEvidence), source is invalid
 //     (ErrInvalidEvidence), or a remote entry was rejected because the pool is
 //     full under Rule 3 (ErrMempoolFull).
-func (p *EvidencePoolV11) Submit(c *Chain, ev *EquivocationEvidence, source EvidenceSourceV11) (bool, error) {
+func (p *EvidencePoolV11) Submit(c EvidenceChainV11, ev *EquivocationEvidence, source EvidenceSourceV11) (bool, error) {
 	if p == nil {
 		return false, fmt.Errorf("%w: nil evidence pool", ErrInvalidEvidence)
 	}
@@ -345,13 +361,13 @@ func (p *EvidencePoolV11) Submit(c *Chain, ev *EquivocationEvidence, source Evid
 // reached Schedule.EpochDuration() (age >= EpochDuration). Unexecuted valid
 // entries (including evidence omitted from a block under SPEC-003 §3.8.2 item 4)
 // remain in the pool until executed or expired.
-func (p *EvidencePoolV11) PruneAfterBlock(c *Chain) EvidencePoolPruneReportV11 {
+func (p *EvidencePoolV11) PruneAfterBlock(c EvidenceChainV11) EvidencePoolPruneReportV11 {
 	var report EvidencePoolPruneReportV11
 	if p == nil || c == nil || len(p.byOffender) == 0 {
 		return report
 	}
 	nextHeight := c.Height() + 1
-	epDur := c.schedule.EpochDuration()
+	epDur := c.Schedule().EpochDuration()
 	for _, offender := range ncrypto.SortedAddressKeys(p.byOffender) {
 		entry := p.byOffender[offender]
 		if c.HasSlashedOffenderV11(offender) {

@@ -18,24 +18,28 @@ import (
 // provenance artifacts so BlockRange never scales linearly with unbounded chain height.
 const MaxProvenanceBlockRange uint64 = 256
 
-type qcVoteDTO struct {
+type ProofVote struct {
 	ValidatorAddr string `json:"validator_addr"`
 	SignatureHex  string `json:"signature_hex"`
 }
 
-type qcDTO struct {
+type ProofQC struct {
 	Height    uint64      `json:"height"`
 	Round     uint32      `json:"round"`
 	BlockHash string      `json:"block_hash"`
-	Votes     []qcVoteDTO `json:"votes"`
+	Votes     []ProofVote `json:"votes"`
 }
 
-type merkleProofDTO struct {
+type ProofMerkle struct {
 	Index     int      `json:"index"`
 	LeafCount int      `json:"leaf_count"`
 	Siblings  []string `json:"siblings"`
 	IsRight   []bool   `json:"is_right"`
 }
+
+type qcVoteDTO = ProofVote
+type qcDTO = ProofQC
+type merkleProofDTO = ProofMerkle
 
 type valSetChainStepDTO struct {
 	Height     uint64              `json:"height"`
@@ -312,7 +316,7 @@ func buildQCDTO(qc *ledger.QuorumCertificate) *qcDTO {
 	if qc == nil {
 		return nil
 	}
-	votes := make([]qcVoteDTO, 0, len(qc.Votes))
+	votes := make([]ProofVote, 0, len(qc.Votes))
 	for _, v := range qc.Votes {
 		votes = append(votes, qcVoteDTO{
 			ValidatorAddr: v.ValidatorAddr.String(),
@@ -335,6 +339,10 @@ func buildTxMerkleProofDTO(blk *ledger.Block, txIdx int) *merkleProofDTO {
 	for i, tx := range blk.Txs {
 		leaves[i] = tx.ID()
 	}
+	return buildMerkleProofDTO(leaves, txIdx)
+}
+
+func buildMerkleProofDTO(leaves []ncrypto.Hash, txIdx int) *merkleProofDTO {
 	mp, err := ncrypto.BuildMerkleProof(leaves, txIdx)
 	if err != nil {
 		return nil

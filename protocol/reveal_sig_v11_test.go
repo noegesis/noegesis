@@ -84,7 +84,7 @@ func TestV11_02b_SignatureDomains(t *testing.T) {
 	kp, brain := testKey(t, 1), makeTestGoodBrain()
 	nonce, trace := [ncrypto.NonceSize]byte{1}, ncrypto.Hash{2}
 	steps := []ncrypto.Hash{{3}}
-	v10, err := SignReveal(kp, 7, 9, brain, nonce, 1, 2, trace, steps)
+	v10, err := SignRevealV10(kp, 7, 9, brain, nonce, 1, 2, trace, steps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestV11_02b_SignatureDomains(t *testing.T) {
 	if err := VerifyRevealSignatureV11(v10); !errors.Is(err, ncrypto.ErrInvalidSignature) {
 		t.Fatalf("v10 signature under v11: %v", err)
 	}
-	if err := VerifyRevealSignature(v11); !errors.Is(err, ncrypto.ErrInvalidSignature) {
+	if err := VerifyRevealSignatureV10(v11); !errors.Is(err, ncrypto.ErrInvalidSignature) {
 		t.Fatalf("v11 signature under v10: %v", err)
 	}
 	raw, err := RevealSignBytesV1(v11)
@@ -191,6 +191,7 @@ func TestV11_02b_ProductionCodeDoesNotReferenceV11RevealSymbols(t *testing.T) {
 	allowedFiles := map[string]bool{
 		target: true,
 		filepath.Join("ledger", "verify_tx_v11.go"): true,
+		filepath.Join("protocol", "epoch.go"):       true, // Item 22: v11 epoch selection.
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, filepath.Join("..", target), nil, 0)
@@ -247,6 +248,10 @@ func TestV11_02b_ProductionCodeDoesNotReferenceV11RevealSymbols(t *testing.T) {
 		}
 		ast.Inspect(src, func(node ast.Node) bool {
 			if id, ok := node.(*ast.Ident); ok && exports[id.Name] {
+				// SPEC-003 §3.9.2 reuses only the v11 step digest in the isolated D5 codec.
+				if rel == filepath.Join("ledger", "reveal_v12.go") && id.Name == "ClaimedStepsHashV1" {
+					return true
+				}
 				t.Errorf("%s:%d references %s before item 22", rel, fset.Position(id.Pos()).Line, id.Name)
 			}
 			return true

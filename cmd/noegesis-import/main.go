@@ -31,6 +31,7 @@ func runImportCLI(args []string, stdout, stderr io.Writer) int {
 	name := fs.String("name", "HF-Llama-SPEC002", "Brain name recorded inside .noe header")
 	layerQuant := fs.String("layer-quant", "q8", "Quantization mode for Transformer layer projections: q8 | q4")
 	headQuant := fs.String("head-quant", "q8", "Quantization mode for lm_head projection: q8 | q4")
+	compact := fs.Bool("compact-gqa", false, "Offline D2 experiment: share KV heads using existing instructions (changes model and trace roots)")
 	kvCap := fs.Int("kv-cap", 256, "Per-layer KV cache ring capacity in tokens")
 	maxSeq := fs.Int("max-seq", 512, "Precomputed RoPE table sequence length")
 	vocabLimit := fs.Int("vocab-limit", 0, "Optional vocabulary truncation (0 = full model vocab)")
@@ -62,6 +63,7 @@ func runImportCLI(args []string, stdout, stderr io.Writer) int {
 	t0 := time.Now()
 	brain, err := miner.CompileHFLlamaToNOE(miner.HFLlamaImportOptions{
 		Name:       *name,
+		CompactGQA: *compact,
 		ModelDir:   *modelDir,
 		Safetensor: *sfPath,
 		ConfigPath: *cfgPath,

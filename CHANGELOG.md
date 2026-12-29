@@ -11,7 +11,29 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 > remaining Phase A/B/C gaps, see
 > [`docs/ARCHITECTURE-DIRECTION.md §5`](docs/ARCHITECTURE-DIRECTION.md#5-实现状态表每次-pr-更新).
 
-## [Unreleased] (target `v0.9.1`, `protocol_version = 10`)
+## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
+
+- **Offline import (D2)**. Add opt-in `-compact-gqa` to share KV heads while preserving context length. It produces a different program, weight root and trace. The default layout and active limits are unchanged.
+
+- **Edge recovery (D7)**. Add isolated v12 recovery, retention and checkpoint verification for tests. The v11 node, voting code and HTTP routes are unchanged.
+
+- **Q8 evaluation (D2)**. Extract signed packed bytes with fixed integer shifts. Block order, scaling, saturation and gas accounting are unchanged.
+
+- **Edge availability (D6)**. Test-only v12 attestation, voting-power eligibility and deferred evaluation on isolated snapshots. Wire v11 behavior and limits are unchanged.
+
+- **Edge weight storage (D3)**. Add a test-only disk cache for verified chunks with shared payloads, resumable reads and retention-aware cleanup. Wire v11 nodes do not open it.
+
+- **Operator rehearsal (T6)**. Clarify the techtest polling default in CLI help, local loopback setup, comparison endpoints and release network checks. Runtime defaults are unchanged.
+
+- **Node HTTP**. Require one unambiguous JSON `tx_base64` field, reject duplicate origin and media-type headers, and preserve server read deadlines. Wire v11 limits concurrent submissions to four per node (HTTP 429 with `Retry-After: 1`), verifies signatures outside the chain lock and indexes receipts for the last 128 certified blocks.
+
+- **Edge manifest reveals (D5)**. Add an isolated Wire v12 manifest codec, signature and admission checks for tests. Wire v11 still uses embedded models and its existing limits.
+
+- **Operator guidance (T6)**. Align the runbook, systemd and launchd examples and wallet staking guidance with Wire v11. Replace the example settings before use. The systemd example now leaves failed nodes stopped for inspection.
+
+- **Technical testnet (T2)**. Add the separate Wire v11 `techtest` network and quorum-certified no-exam settlement. Requires fresh, independently verified genesis. No network reset or deployment.
+
+- **Wire v11 hard cutover (item 22)**. Both peer versions are 11. Use signed genesis entries, pin the independent genesis hash and start with a fresh data directory. No in-place upgrade, network reset or deployment is performed. The default verifier reads v11 proofs. Evaluation gas now includes per-step overhead.
 
 > **What this means for users**: This is the active Phase A security-hardening
 > branch that closes the critical consensus, HTTP non-custodial, P2P, and
@@ -19,7 +41,9 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 > `main` using `make build`** (produces all 7 binaries under `./bin/`; requires
 > Go `1.27+`, zero external Go dependencies).
 
-### Breaking / Migration (`v0.9.0` → `main` / `v0.9.1`)
+### Historical migration measurements at `4e806a8` (Wire v10)
+
+The following measurements predate v11. For the current local setup see the [source quick start](README.md#unreleased-main--build-from-source-target-v091).
 
 All compatibility statements below were **empirically tested** between tag
 `v0.9.0` (`6d13e82`) and `main` (`4e806a8`):
@@ -97,13 +121,48 @@ All compatibility statements below were **empirically tested** between tag
    - **Migration**: Any existing committeeless `testnet`/`mainnet` `genesis.json` is rejected and its `-data-dir` **must be wiped** before re-booting with a committee-bound `-genesis-file genesis.json`. Existing `genesis.json` files that already embed `genesis_committee` keep the **exact same `GenesisHash`** and JSON format and load without changes.
 
 ### Added
+
+- The opt-in v11 rehearsal node can run a trusted single-proposer devnet
+  with a genesis-bound key, a durable signed-block journal and replay by
+  observers. BFT proofs are unavailable in this mode. The default is v10.
+
+- The Wire v11 rehearsal node reports the certified state root, active round
+  and observed validator signing heights. Missing observations stay null.
+  The existing compare-nodes tool can query verified block commitments.
+- Wire v11 rehearsal exports can be checked offline with
+  `noegesis-verify-proof --wire-v11`. The verifier requires a local genesis
+  anchor and reports `verified` only with a fresh trusted checkpoint.
+
+- The separate Wire v11 rehearsal command can serve loopback status, signed transaction submission, model download and certified provenance. Model export replays a fixed verified tip. The default node remains on v10.
+
+- Empty proposal candidate selection no longer initializes the transaction index under a shared lock.
+
+- Wire v11 item 22 rehearsal includes a separately built operator command for signed genesis, fresh validator initialization, authenticated sync, production and offline winner export. The default binaries remain on v10.
+
+- The opt-in v11 node accepts signed transactions over encrypted peers, bounds both nonce queues by canonical bytes and can produce blocks automatically from certified state and configured exam feeds. The live node remains on v10.
+- Wire v11 preparation binds empty devnet committees to a single genesis-authorized block signer and checks signed execution and replay without a QC. This is an isolated execution path. The default node remains on v10.
+
+- Wire v11 cutover preparation builds canonical genesis files from signed validator entries, binds offline verification to the local network ID, mode and policy, and recomputes both genesis commitments for single-proposer devnet. The first epoch uses that verified ledger, checks the local baseline and applies v11 gas and reveal signatures. Certified replay checks signatures, history, phase timing, exam vocabulary and post-state before publication. A separate non-voting v11 sync node verifies and persists certified blocks, restores the evidence pool, and serves late joiners over authenticated connections. The v11 proposal builder derives the signed header from the verified predecessor and executed body. Offline export replays stored certificates to recover winning models and their proofs across committee changes. An opt-in v11 validator restores authenticated proposals, locks and votes from its signing WAL and commits through the shared Tendermint state machine. The live node remains on v10.
+
+- Wire v11 item 21 adds isolated provenance export and offline checkpoint verification. The live node and default verifier remain on v10 until cutover.
+
+- **Wire v11 block rejection and fatal stops (item 17, tests only)**: Check quorum, proposer and body commitments before execution. Reject and re-fetch corrupted relays, and stop signing on a committed execution or storage failure.
+
+- **Wire v11 proposal and synchronization budgets (item 16, tests only)**: Bound signed proposals by both committee sizes, page authenticated history by plaintext bytes, and resume from the reported tip with at most two outstanding requests per node.
+
+- **Wire v11 genesis (item 15c, tests only)**: Rebuild the BFT genesis state and header from the verified document, check both derived hashes and replay the genesis fixture across platforms.
+
+- Wire v11 item 01b adds test-only per-token gas accounting for the full vocabulary and persistent state, with checked totals. Wire v10 retains instruction-only gas until the item 22 cutover.
 - Create v10 `node-identity.json` and test-only v11 `node_key.json` via synced, unique temporary files and a no-replace hard link. Test-only Wire v11 now distinguishes typed Hello rejections from unpenalized peer disconnects during the handshake.
 - **Wire v11 authenticated connections (item 19, tests only)**: Only tests enable persistent node identity, authenticated peer registration and encrypted transport. Production remains on Wire v10.
+- Wire v11 item 13 evaluates gradual bootstrap decay at epoch finalization against the projected committee and its signing windows. This runs only in v11 tests until item 22.
 - **Wire v11 block header (item 15a, test-only until item 22)**: Added the 380-byte header codec, ordered WTxID root, separate body and chain commitment checks, and a previous-header entry point for LastCommit validation. Wire v10 is unchanged.
+- **Wire v11 state root (item 15b, test-only until item 22)**: Compute the same commitment for genesis and later blocks, including accounts, both staking tracks, signing windows, bans and both committees.
 - **Wire v11 stateless unused-field rejection and `VerifyTxV11` (Plan item 04, test-only until item 22 cutover)**:
   - Added `VerifyTxV11(tx *Tx) error` and internal `checkUnusedTxFieldsV11(tx *Tx) error` in `ledger/verify_tx_v11.go` per `SPEC-003 §4.1 #4` and `§4.5.8 #1` (R4), checking in strict order: nil check (`ErrNilTx`) -> unknown type / non-zero or non-nil unused fields across all 7 transaction types (`ErrInvalidTxPayload`) -> `CanonicalTxBytes(tx)` encode check (`ErrInvalidTxPayload`) -> v10 `VerifyTx(tx)`.
   - Wired `VerifyTxV11` into `BondingStateV11.ExecuteBlock` strictly before `dry.ApplyTx` so invalid unused fields, unencodable payloads, and invalid signatures atomically reject the whole block without mutating ledger, bonding, committee, or signing-window state.
   - Added `TestV11_04_*` covering all 7 valid tx types, all 39 normative unused-field cells (including non-nil zero-valued pointers and last-byte `To`), reflection field-partition completeness, validation-order checks (including valid v10 `TxReveal` with leading UTF-8 BOM / invalid UTF-8 rejected at `CanonicalTxBytes` before signature check), atomic execution/assembly rollback, v10 `VerifyTx` lock, and AST production-isolation guard; Wire v10 `VerifyTx`, `Tx.ID()`, mempool, `chain.go`, and goldens remain unchanged.
+- **Wire v11 vote gossip (item 20, tests only)**: Authenticated peers exchange round state, majority claims and bounded missing-vote replies. Wire v10 remains the default.
 - **Wire v11 encrypted sessions (Plan item 18, test-only until item 22 cutover)**: Added an authenticated X25519 + ML-KEM-768 handshake with ML-DSA-65 signatures and bounded AES-256-GCM frames. PeerNode and the active v10 transport are unchanged.
 - **Wire v11 signing-window state update as Step 1 of `ApplyBlock` (Plan item 12, test-only until item 22 cutover)**:
   - Added `SigningInfoV11`, `ErrInvalidSigningInfo`, `BondingStateV11.ApplySigningWindowStepV11`, `BondingStateV11.WindowQualifiedV11`, and `BondingStateV11.CheckSigningInfoInvariantsV11` in `ledger/signing_window_v11.go` per `SPEC-005 §5.2` and `SPEC-003 §3.8.2–§3.8.3 & §4.5.8 #2`.
@@ -492,6 +551,12 @@ All compatibility statements below were **empirically tested** between tag
   re-verification until the next formal acceptance pass.)*
 
 ### Fixed
+
+- The opt-in Wire v11 node now offers a bounded batch of pending signed transactions to its first authenticated peer after isolation. The default remains v10.
+
+- An offline Wire v11 devnet validator now pins its local exam corpus and
+  can propose the first exam after restart. Testnet still requires live feeds.
+- Reject invalid or ambiguous generation selectors with HTTP 400 on both model download and provenance. Omitting `gen` still selects the latest model.
 - Keep the published v10 node identity and test-only v11 node key if temporary file removal or directory sync fails. The creator still returns the error.
 - Keep reading during block sync with a bounded, ordered P2P receive queue. Test progress, slow links and recovery from a dropped connection without changing socket deadlines.
 - **Eliminate BFT vote-archiving race between `chainMu.Unlock()` and `onBFTHeightCommitted()` (`p2p/bft_consensus.go`)**:

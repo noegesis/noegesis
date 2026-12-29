@@ -315,7 +315,8 @@ func executeTokenStep(brain *Brain, regs [][]int32, scratch []int32, attnScratch
 	}
 }
 
-func validateExam(exam *Exam, vocabSize uint32) error {
+// ValidateVocabulary checks the input domain without executing the model.
+func (exam *Exam) ValidateVocabulary(vocabSize uint32) error {
 	if exam == nil || len(exam.Tokens) < 2 {
 		return ErrInvalidExam
 	}
@@ -330,12 +331,33 @@ func validateExam(exam *Exam, vocabSize uint32) error {
 // Evaluate deterministically runs brain across exam under limits and returns
 // exact Loss_int64, gas consumption, and per-step bisection checkpoints.
 func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) {
-	gasPerToken, err := brain.Validate(limits)
+	return EvaluateV11(brain, exam, limits)
+}
+
+// EvaluateV11 includes per-step overhead and checks total gas for overflow.
+func EvaluateV11(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) {
+	gasPerToken, err := brain.ValidateForV11(limits)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateExam(exam, brain.Program.VocabSize); err != nil {
+	return evaluateWithGas(brain, exam, gasPerToken, true)
+}
+
+func evaluateWithGas(brain *Brain, exam *Exam, gasPerToken uint64, checkTotal bool) (*EvalResult, error) {
+	if err := exam.ValidateVocabulary(brain.Program.VocabSize); err != nil {
 		return nil, err
+	}
+
+	steps := exam.Steps()
+	var totalGas uint64
+	if checkTotal {
+		var err error
+		totalGas, err = checkedTotalGas(gasPerToken, steps)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		totalGas = gasPerToken * steps
 	}
 
 	p := brain.Program
@@ -349,7 +371,6 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 	scratch := make([]int32, maxDim)
 	attnScratch := newAttnScratch(p)
 
-	steps := exam.Steps()
 	checkpoints := make([]ncrypto.Hash, steps)
 	stepLosses := make([]int64, steps)
 
@@ -394,7 +415,7 @@ func Evaluate(brain *Brain, exam *Exam, limits TierLimits) (*EvalResult, error) 
 		TotalMicroNats:       runningMicroNats,
 		Steps:                steps,
 		GasPerToken:          gasPerToken,
-		TotalGas:             gasPerToken * steps,
+		TotalGas:             totalGas,
 		TraceRoot:            checkpoints[steps-1],
 		StepCheckpoints:      checkpoints,
 		StepLosses:           stepLosses,
@@ -410,7 +431,7 @@ func CaptureStepSnapshot(brain *Brain, exam *Exam, limits TierLimits, stepIndex 
 	if _, err := brain.Validate(limits); err != nil {
 		return nil, err
 	}
-	if err := validateExam(exam, brain.Program.VocabSize); err != nil {
+	if err := exam.ValidateVocabulary(brain.Program.VocabSize); err != nil {
 		return nil, err
 	}
 	steps := exam.Steps()

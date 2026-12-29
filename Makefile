@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fault-test fmt-check zero-deps vet gates changelog-check test-race test-scale cross-lang cross-build
+.PHONY: help build clean ci ci-full e2e docker-e2e stress-race fault-test fmt-check zero-deps vet gates changelog-check test-race test-race-regular test-race-large test-scale cross-lang cross-build
 
 GOTESTFLAGS    ?=
 EXPECTED_GATES ?= 4
@@ -19,10 +19,10 @@ help:
 	@echo "  make clean        Remove ./bin/ and local noegesis:ci-check Docker image if present."
 	@echo "  make ci           Core CI: zero-deps, fmt-check, vet, gates, test-race, test-scale, cross-lang, cross-build (~2-3 min; requires Go 1.27.0+, python3, node 22+)."
 	@echo "  make e2e          Closed-loop simulator + README Quick Start E2E via scripts/ci/e2e_quickstart.sh (~1 min; requires Go 1.27.0+, python3, curl; override ports via E2E_PORT=18090)."
-	@echo "  make docker-e2e   Docker scratch image + 3-node PEX & Wire v9 BFT Compose clusters via scripts/ci/docker_e2e.sh (~1-2 min; requires Docker, python3)."
+	@echo "  make docker-e2e   Docker scratch image + 3-node PEX & Wire v11 BFT Compose clusters via scripts/ci/docker_e2e.sh (~1-2 min; requires Docker, python3)."
 	@echo "  make ci-full      Full parity with .github/workflows/ci.yml (linux/amd64): ci + e2e + docker-e2e (~3-4 min)."
-	@echo "  make stress-race  Run concurrent tests with -race -count=5 -timeout 25m on ./p2p ./sim ./ledger (~8-15 min depending on CPU; requires Go 1.27.0+)."
-	@echo "  make fault-test   Run T5 extended multi-process fault tests (Scenarios A/B/C) with -race and strict pass/no-skip coverage guard (~3-5 min; requires Go 1.27.0+, python3)."
+	@echo "  make stress-race  Run five independent -race passes on ./p2p ./sim ./ledger (25m per package per pass; requires Go 1.27.0+)."
+	@echo "  make fault-test   Run T5/T9 multi-process fault tests (legacy and Wire v11) with -race and strict pass/no-skip coverage guard (requires Go 1.27.0+, python3)."
 	@echo ""
 	@echo "Individual sub-targets & options:"
 	@echo "  zero-deps | fmt-check | vet | gates | test-race | test-scale | cross-lang | cross-build"
@@ -81,10 +81,13 @@ gates:
 changelog-check:
 	./scripts/ci/check_changelog.sh
 
-test-race:
+test-race test-race-regular:
 	# Exercise the full-size TCP fixtures with production timing before race instrumentation.
 	go test $(GOTESTFLAGS) -count=1 -run '^TestAuditR17B1_' ./p2p
-	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh race
+	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh $(@:test-%=%)
+
+test-race-large:
+	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh race-large
 
 test-scale:
 	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh scale
@@ -93,6 +96,8 @@ cross-lang:
 	@command -v python3 >/dev/null 2>&1 || { echo "cross-lang requires python3 (install Python 3.9+ / 3.12)" >&2; exit 2; }
 	@command -v node >/dev/null 2>&1 || { echo "cross-lang requires node (install Node.js 22+)" >&2; exit 2; }
 	python3 sdk/python/test_weight_root_v2.py
+	python3 scripts/ci/check_distribution_v12.py
+	node scripts/ci/check_distribution_v12.mjs
 	node --test worker/synapse_test.mjs
 
 e2e:

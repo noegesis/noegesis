@@ -352,7 +352,11 @@ func NewValidatorUnstakeTx(kp *ncrypto.KeyPair, amount, fee, nonce uint64) (*Tx,
 
 // VerifyTx validates the outer ML-DSA-65 transaction signature and inner payload integrity.
 func VerifyTx(tx *Tx) error {
-	return verifyTx(tx, protocol.VerifyRevealSignature)
+	return VerifyTxV11(tx)
+}
+
+func VerifyTxV10(tx *Tx) error {
+	return verifyTx(tx, protocol.VerifyRevealSignatureV10)
 }
 
 func verifyTx(tx *Tx, verifyReveal func(*protocol.RevealSubmission) error) error {

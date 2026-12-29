@@ -124,7 +124,7 @@ func TestR10_P0_2_BinaryFatalChExitsWithCode1(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		binPath += ".exe"
 	}
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	buildCmd := exec.Command("go", "test", "-c", "-tags=legacyfixture", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build noegesis-node failed: %v\n%s", err, string(out))
 	}

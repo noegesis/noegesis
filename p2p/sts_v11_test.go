@@ -741,7 +741,7 @@ func TestV11_18_ProductionCodeDoesNotReferenceV11SessionSymbols(t *testing.T) {
 func TestV11_18_V10HelloControl(t *testing.T) {
 	typ := reflect.TypeOf(HelloMsg{})
 	want := []string{"PeerID", "NetworkID", "ProtocolVersion", "MinPeerVersion", "ClientVersion", "ListenAddr", "PolicyHash", "GenesisHash", "Height"}
-	if typ.NumField() != len(want) || CurrentProtocolVersion != 10 {
+	if typ.NumField() != len(want) || CurrentProtocolVersion != 11 {
 		t.Fatalf("unexpected v10 layout or version: %v / %d", typ, CurrentProtocolVersion)
 	}
 	for j, name := range want {

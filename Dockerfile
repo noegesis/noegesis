@@ -8,21 +8,9 @@
 #     --build-arg COMMIT=$(git rev-parse --short=12 HEAD) \
 #     -t noegesis:local .
 #
-# SECURITY DEFAULT — LOOPBACK BIND ONLY:
-#   Default CMD binds HTTP and P2P strictly to 127.0.0.1 so standalone containers
-#   never expose local APIs to LAN/WAN by accident. Override `-addr` / `-p2p-addr`
-#   explicitly only when intentionally publishing behind a firewall or loopback port-forward:
-#     docker run -d --name noegesis-devnet \
-#       -p 127.0.0.1:8090:8090 \
-#       -v noegesis-data:/data \
-#       noegesis:local -network devnet -addr 0.0.0.0:8090 -p2p-addr 127.0.0.1:9090 -data-dir /data
-#
-# Default Network Note:
-#   Default CMD runs `-network devnet` so a standalone container immediately works
-#   as a local interactive Studio sandbox (until public testnet DNS seeds launch).
-#   For a local 3-node zero-premine BFT testnet cluster, use `docker compose up`
-#   or `docker compose -f docker-compose.bft.yml up`, or override CMD with
-#   `-network testnet -genesis-file /data/genesis.json -peers <host:port> ...`.
+# Wire v11 requires explicit genesis, hash and data paths. No implicit network.
+# See scripts/ci/docker_e2e.sh for isolated three-node devnets. The HTTP
+# listener is container-local. No service ports are published to the host.
 #
 # In-Container Wallet Usage (scratch has no HOME -> default path resolves to /data/wallet.json):
 #   docker run --rm -v noegesis-data:/data \
@@ -88,12 +76,11 @@ USER 65532:65532
 WORKDIR /data
 VOLUME ["/data"]
 
-# 8090: HTTP Studio / Signed-TX / OpenAI-compatible API (bind 127.0.0.1:8090:8090 on host!)
-# 9090: TCP P2P & PEX gossip
-EXPOSE 8090 9090
+# Only P2P is available outside container loopback.
+EXPOSE 9090
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD ["/usr/local/bin/noegesis-node", "healthcheck", "-url", "http://127.0.0.1:8090/api/status"]
 
 ENTRYPOINT ["/usr/local/bin/noegesis-node"]
-CMD ["-network", "devnet", "-addr", "127.0.0.1:8090", "-p2p-addr", "127.0.0.1:9090", "-data-dir", "/data"]
+CMD ["help"]

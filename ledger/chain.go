@@ -636,14 +636,18 @@ func (c *Chain) collectFee(sender, proposer ncrypto.Address, fee uint64) {
 // spam, unfunded, or out-of-window transactions are rejected before entering
 // the mempool.
 func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
-	if err := VerifyTx(tx); err != nil {
+	if err := verifyTx(tx, protocol.VerifyRevealSignature); err != nil {
 		return err
 	}
+	return c.checkMempoolWindow(tx, c.Height()+1)
+}
+
+func (c *Chain) checkMempoolWindow(tx *Tx, nextHeight uint64) error {
 	expectedNonce := c.NextNonce(tx.Sender)
 	if tx.Nonce < expectedNonce {
 		return fmt.Errorf("%w: tx nonce %d < account next nonce %d", ErrInvalidNonce, tx.Nonce, expectedNonce)
 	}
-	if tx.Nonce > expectedNonce+DefaultMaxNonceGap {
+	if tx.Nonce-expectedNonce > DefaultMaxNonceGap {
 		return fmt.Errorf("%w: tx nonce %d exceeds max future gap (%d + %d)", ErrInvalidNonce, tx.Nonce, expectedNonce, DefaultMaxNonceGap)
 	}
 	if !c.isZeroFeeExempt(tx) && tx.Fee < c.minMempoolFee() {
@@ -653,7 +657,6 @@ func (c *Chain) CheckTxMempoolEligibility(tx *Tx) error {
 	if bal < tx.Fee {
 		return ErrInsufficientFunds
 	}
-	nextHeight := c.Height() + 1
 	epoch := c.activeEpoch.Epoch()
 	_, hCommit, hExam, hReveal, hFinal := c.schedule.Bounds(epoch)
 
@@ -1413,7 +1416,7 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 	}
 	var blockTxBytes uint64
 	for _, tx := range blk.Txs {
-		txBytes := EstimateTxBytes(tx)
+		txBytes := EstimateTxBytesV10(tx)
 		blockTxBytes += txBytes
 		if blockTxBytes > MaxBlockTxBytes {
 			return fmt.Errorf("%w: tx bytes %d > MaxBlockTxBytes %d", ErrBlockTooLarge, blockTxBytes, MaxBlockTxBytes)
@@ -1606,6 +1609,11 @@ func (c *Chain) applyBlock(blk *Block, requireQC bool) error {
 }
 
 func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, hReveal, hFinal uint64) string {
+	// A reveal can enter at H_exam before the decision is known. Evict it
+	// from either queue once a certificate closes this epoch's exam window.
+	if (tx.Type == TxReveal || tx.Type == TxChallenge) && c.activeEpoch != nil && c.activeEpoch.NoExamV11() {
+		return ErrInvalidTxPayload.Error()
+	}
 	if nextN := c.NextNonce(tx.Sender); tx.Nonce < nextN {
 		return fmt.Sprintf("%s: tx nonce %d < account next nonce %d", ErrInvalidNonce.Error(), tx.Nonce, nextN)
 	}
@@ -1650,7 +1658,7 @@ func (c *Chain) mempoolEvictionReason(tx *Tx, nextHeight, activeEpoch, hCommit, 
 }
 
 func (c *Chain) applyTx(tx *Tx, proposerAddr ncrypto.Address, height, hCommit, hExam, hReveal, hFinal uint64) error {
-	if err := VerifyTx(tx); err != nil {
+	if err := verifyTx(tx, protocol.VerifyRevealSignature); err != nil {
 		return err
 	}
 	return c.applyTxValidated(tx, proposerAddr, height, hCommit, hExam, hReveal, hFinal)
@@ -1883,7 +1891,7 @@ func (c *Chain) VerifyHeaders() error {
 			}
 		}
 		for _, tx := range blk.Txs {
-			if err := VerifyTx(tx); err != nil {
+			if err := verifyTx(tx, protocol.VerifyRevealSignature); err != nil {
 				verifyErr = fmt.Errorf("%w: height %d tx %s: %v", ErrInvalidBlock, i, tx.ID().Short(), err)
 				return false
 			}

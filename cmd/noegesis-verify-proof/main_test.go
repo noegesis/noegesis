@@ -257,7 +257,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 
 	// Happy path: positional proof path BEFORE -genesis-file flag (exact CLI syntax requested).
 	var out, errBuf bytes.Buffer
-	code := run([]string{proofPath, "-genesis-file", genPath, "-json"}, &out, &errBuf)
+	code := runLegacyProof([]string{proofPath, "-genesis-file", genPath, "-json"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d; stderr=%s", code, errBuf.String())
 	}
@@ -289,7 +289,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 	_ = os.WriteFile(badPath, badRaw, 0o644)
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{badPath, "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{badPath, "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected tampered QC to fail verification, but got exit 0")
 	}
 	if !strings.Contains(errBuf.String(), "quorum verification failed") {
@@ -299,7 +299,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 	// Adversarial test 2: missing committee when QC present -> MUST FAIL.
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{proofPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{proofPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected missing committee to fail verification, got exit 0")
 	}
 
@@ -311,7 +311,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 	_ = os.WriteFile(noCommitProofPath, rawNoCommit, 0o644)
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{noCommitProofPath, "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{noCommitProofPath, "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected missing commit_tx_proof to fail verification, got exit 0")
 	}
 	if !strings.Contains(errBuf.String(), "commit_tx_proof") {
@@ -329,7 +329,7 @@ func TestVerifyProof_ValidAndTamperedQC(t *testing.T) {
 	_ = os.WriteFile(badRootPath, rawBadRoot, 0o644)
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{badRootPath, "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{badRootPath, "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected unincluded commit_tx to fail TxRoot merkle verification")
 	}
 	if !strings.Contains(errBuf.String(), "Header.TxRoot") {
@@ -612,7 +612,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	// TxValidatorStake at h=2 (active at h=4 under H+2 delay), and verifies h=4..5 QCs!
 	goodPath := writePF("good_chain_proof.json", pf)
 	var out, errBuf bytes.Buffer
-	if code := run([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
+	if code := runLegacyProof([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("expected valid validator_set_chain_proof to pass, got exit %d; stderr=%s", code, errBuf.String())
 	}
 	var rep verifyReport
@@ -628,7 +628,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	noChain.ValidatorSetChainProof = nil
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("no_chain.json", noChain), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("no_chain.json", noChain), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected dynamic validator QC without chain proof to fail against V_0")
 	}
 
@@ -639,7 +639,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	noStakePF.ValidatorSetChainProof = noStakeSteps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("no_stake.json", noStakePF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("no_stake.json", noStakePF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected tampered V_4 validator set to fail CometBFT sequential verification")
 	}
 	if !strings.Contains(errBuf.String(), "NextValidatorsHash") {
@@ -655,7 +655,7 @@ func TestP1_7_VerifyProofValidatorSetChainProof(t *testing.T) {
 	badLinkPF.ValidatorSetChainProof = badLinkSteps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("bad_link.json", badLinkPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("bad_link.json", badLinkPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected broken PrevHash chain proof to fail verification")
 	}
 	if !strings.Contains(errBuf.String(), "prev_hash") {
@@ -888,7 +888,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	// Sanity check: honest CometBFT sequential dynamic proof passes!
 	var out, errBuf bytes.Buffer
 	goodPath := writePF("p1_6_good.json", basePF)
-	if code := run([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
+	if code := runLegacyProof([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("honest P1 #6 CometBFT sequential dynamic proof failed: code=%d stderr=%s", code, errBuf.String())
 	}
 
@@ -899,7 +899,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	omitChain.ValidatorSetChainProof = nil
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery1_omit_chain.json", omitChain), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("forgery1_omit_chain.json", omitChain), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("FORGERY #1 FAILED: omitted validator_set_chain_proof was accepted!")
 	}
 	if !strings.Contains(errBuf.String(), "mandatory validator_set_chain_proof") {
@@ -911,7 +911,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	missingMode.CommitteeMode = ""
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery2a_no_mode.json", missingMode), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("forgery2a_no_mode.json", missingMode), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("FORGERY #2a FAILED: missing committee_mode was accepted!")
 	}
 	if !strings.Contains(errBuf.String(), "committee_mode") {
@@ -923,7 +923,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	wrongStatic.CommitteeMode = "static"
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery2b_static_with_changes.json", wrongStatic), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("forgery2b_static_with_changes.json", wrongStatic), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("FORGERY #2b FAILED: static committee_mode accepted dynamic validator set change!")
 	}
 	if !strings.Contains(errBuf.String(), "static committee mode") {
@@ -940,7 +940,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	staleV4.ValidatorSetChainProof = staleV4Steps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery3_stale_vh.json", staleV4), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("forgery3_stale_vh.json", staleV4), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("FORGERY #3 FAILED: stale V_4 (omitted unstake/exit) was accepted!")
 	}
 	if !strings.Contains(errBuf.String(), "!= trusted expected NextValidatorsHash") {
@@ -958,7 +958,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	dupValPF.ValidatorSetChainProof = dupValSteps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery4a_dup_validator.json", dupValPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("forgery4a_dup_validator.json", dupValPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("FORGERY #4a FAILED: duplicate validator in V_h was accepted!")
 	}
 	if !strings.Contains(errBuf.String(), "duplicate validator") {
@@ -973,7 +973,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	inflatedPF.ValidatorSetChainProof = inflatedSteps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("forgery4b_inflated_power.json", inflatedPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("forgery4b_inflated_power.json", inflatedPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("FORGERY #4b FAILED: inflated VotingPower in V_h was accepted!")
 	}
 	if !strings.Contains(errBuf.String(), "!= trusted expected NextValidatorsHash") {
@@ -990,7 +990,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{goodPath, "-genesis-file", genPath, "-bft-committee", evilCommPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{goodPath, "-genesis-file", genPath, "-bft-committee", evilCommPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("FORGERY #5 FAILED: mismatched -bft-committee silently overrode genesis.json committee!")
 	}
 	if !strings.Contains(errBuf.String(), "disagrees with genesis.json committee") {
@@ -1004,7 +1004,7 @@ func TestP1_6_RejectsAllFourForgedProvenanceAttacksAndCommitteeOverride(t *testi
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{goodPath, "-genesis-file", genPath, "-bft-committee", sameCommPath, "-json"}, &out, &errBuf); code != 0 {
+	if code := runLegacyProof([]string{goodPath, "-genesis-file", genPath, "-bft-committee", sameCommPath, "-json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("matching -bft-committee + -genesis-file should pass, got code=%d stderr=%s", code, errBuf.String())
 	}
 }
@@ -1304,7 +1304,7 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 
 	// 1. Compact proof with omitted unchanged V_h passes with -genesis-file.
 	var out, errBuf bytes.Buffer
-	if code := run([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
+	if code := runLegacyProof([]string{goodPath, "-genesis-file", genPath, "-json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("compact omitted-V_h proof failed: code=%d stderr=%s", code, errBuf.String())
 	}
 
@@ -1315,7 +1315,7 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 	omitChangedPF.ValidatorSetChainProof = omitChangedSteps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("omit_changed.json", omitChangedPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("omit_changed.json", omitChangedPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("omitting V_h at a changed height MUST fail")
 	}
 	if !strings.Contains(errBuf.String(), "NextValidatorsHash") {
@@ -1330,7 +1330,7 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 	emptyStepPF.ValidatorSetChainProof = emptyStepSteps
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("empty_step_vals.json", emptyStepPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("empty_step_vals.json", emptyStepPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("explicit empty validators: [] MUST be rejected")
 	}
 	if !strings.Contains(errBuf.String(), "empty validator set") {
@@ -1340,14 +1340,14 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 	// 3b. Empty -bft-committee file [] MUST be rejected.
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{goodPath, "-bft-committee", emptyCommPath, "-genesis-hash", spec.GenesisHash}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{goodPath, "-bft-committee", emptyCommPath, "-genesis-hash", spec.GenesisHash}, &out, &errBuf); code == 0 {
 		t.Fatalf("empty -bft-committee file MUST be rejected")
 	}
 
 	// 4a. -bft-committee alone (without -genesis-file or -genesis-hash) MUST be rejected.
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{goodPath, "-bft-committee", commPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{goodPath, "-bft-committee", commPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("-bft-committee without -genesis-file or -genesis-hash MUST be rejected")
 	}
 	if !strings.Contains(errBuf.String(), "-bft-committee requires -genesis-file or -genesis-hash") {
@@ -1357,7 +1357,7 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 	// 4b. -bft-committee + matching -genesis-hash MUST succeed!
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{goodPath, "-bft-committee", commPath, "-genesis-hash", spec.GenesisHash, "-json"}, &out, &errBuf); code != 0 {
+	if code := runLegacyProof([]string{goodPath, "-bft-committee", commPath, "-genesis-hash", spec.GenesisHash, "-json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("-bft-committee + matching -genesis-hash failed: code=%d stderr=%s", code, errBuf.String())
 	}
 	var rep verifyReport
@@ -1372,7 +1372,7 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 	wrongGenHash := ncrypto.DomainHash("wrong-genesis", []byte("evil")).Hex()
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{goodPath, "-bft-committee", commPath, "-genesis-hash", wrongGenHash}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{goodPath, "-bft-committee", commPath, "-genesis-hash", wrongGenHash}, &out, &errBuf); code == 0 {
 		t.Fatalf("-bft-committee + mismatched -genesis-hash MUST fail")
 	}
 	if !strings.Contains(errBuf.String(), "!= -genesis-hash") {
@@ -1384,7 +1384,7 @@ func TestP1_6_Round7CompactValSetOmissionEmptySetGenesisAnchorAndEpochBinding(t 
 	wrongEpochPF.Epoch = 2
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{writePF("wrong_epoch.json", wrongEpochPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
+	if code := runLegacyProof([]string{writePF("wrong_epoch.json", wrongEpochPF), "-genesis-file", genPath}, &out, &errBuf); code == 0 {
 		t.Fatalf("mismatched pf.Epoch MUST be rejected")
 	}
 	if !strings.Contains(errBuf.String(), "epoch") {

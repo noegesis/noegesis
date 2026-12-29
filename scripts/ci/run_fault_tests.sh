@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Dedicated runner for T5 extended multi-process fault tests (Scenarios A, B, C).
+# Dedicated runner for T5 and T9 multi-process fault tests.
 # Enforces that EVERY required extended fault test actually executes and emits
 # `--- PASS: <TestName>`; any missing or skipped test fails with exit code 1.
 
 REQUIRED_TESTS=(
+  "TestT5_WireV11ProcessFaults"
   "TestT5A_SimultaneousKillAllRestart5x"
   "TestT5B_RandomTimingSingleValidatorKill20x"
   "TestT5C_HighLatency300msSustained30s"
+  "TestT9_WireV11DataDirLock"
+  "TestT9_WireV11InterruptedPublication"
   "TestT9A_SingleValidatorTornLogRecoversAndCatchesUp"
   "TestT9B_AllFourValidatorsMidWriteCrashSameHeightRecoversLockedHash"
 )
@@ -21,12 +24,15 @@ if not required:
     sys.stderr.write("ERROR: [fault-test] required test list is empty\n")
     sys.exit(2)
 
+if sys.platform != "win32":
+    required.append("TestT9_WireV11GracefulShutdown")
+
 extra_flags = shlex.split(os.environ.get("GOTESTFLAGS", ""))
 if "-v" not in extra_flags:
     extra_flags.append("-v")
 
 run_re = "^(" + "|".join(required) + ")$"
-cmd = ["go", "test", "-race"] + extra_flags + ["-count=1", "-timeout", "10m", "-run", run_re, "./cmd/noegesis-node"]
+cmd = ["go", "test", "-race"] + extra_flags + ["-count=1", "-timeout", "22m", "-run", run_re, "./cmd/noegesis-node"]
 
 env = os.environ.copy()
 env["NOEGESIS_RUN_FAULT_TESTS"] = "1"

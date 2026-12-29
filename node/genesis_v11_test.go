@@ -20,10 +20,12 @@ import (
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 	"github.com/noegesis/noegesis/ledger"
+	"github.com/noegesis/noegesis/miner"
 	"github.com/noegesis/noegesis/protocol"
 )
 
 const (
+	testSoloAnchorV11           = "devnet:solo:ecc084db86d868484b0c546b338e6e45b3af1ad98663b0da66f7a41cc9727ece"
 	v11TestPlaceholderStateRoot = "1111111111111111111111111111111111111111111111111111111111111111"
 	v11TestPlaceholderGenHash   = "2222222222222222222222222222222222222222222222222222222222222222"
 	v11TestPlaceholderArchHash  = "3333333333333333333333333333333333333333333333333333333333333333"
@@ -74,8 +76,8 @@ type v11TestGenesisParams struct {
 
 // v11BuildTestGenesis is a test-only canonical genesis builder (requirement b)
 // that signs real ML-DSA-65 gentx entries, computes genesis_committee_hash and
-// genesis_doc_hash, fills format-valid placeholders for genesis_state_root and
-// genesis_hash, and serializes with CanonicalJSONV11.
+// genesis_doc_hash and the BFT commitments, and serializes with CanonicalJSONV11.
+// Invalid inputs retain format-valid placeholders.
 func v11BuildTestGenesis(t *testing.T, p v11TestGenesisParams) (*GenesisFileSpecV11, []byte) {
 	t.Helper()
 	polHash := protocol.PolicyHashV3(p.policy, p.sunset)
@@ -171,6 +173,14 @@ func v11BuildTestGenesis(t *testing.T, p v11TestGenesisParams) (*GenesisFileSpec
 		t.Fatalf("GenesisDocHashV11: %v", err)
 	}
 	spec.GenesisDocHash = docHash.Hex()
+	if len(vals) > 0 || p.network == NetworkDevnet {
+		proposer, _ := soloProposerV11(spec)
+		block, err := buildGenesisBlockV11(spec, docHash, vals, proposer, p.policy, p.sunset)
+		if err == nil {
+			spec.GenesisStateRoot = block.Header.StateRoot.Hex()
+			spec.GenesisHash = block.Header.Hash().Hex()
+		}
+	}
 
 	raw, err := CanonicalJSONV11(spec)
 	if err != nil {
@@ -213,6 +223,161 @@ func flipFirstHexByte(h string) string {
 		return "b" + h[1:]
 	}
 	return "a" + h[1:]
+}
+
+func TestV11_22_BuildNetworkGenesis(t *testing.T) {
+	keys := []*ncrypto.KeyPair{v11GenTestKey(t, "ceremony-a"), v11GenTestKey(t, "ceremony-b")}
+	params := v11DefaultTestnetParams(t, keys, []uint64{150 * protocol.NoetsPerNOE, 200 * protocol.NoetsPerNOE})
+	fixture, _ := v11BuildTestGenesis(t, params)
+	entries := fixture.GenesisCommittee
+	build := func(committee []GenesisValidatorTx) ([]byte, error) {
+		return BuildNetworkGenesisV11(params.network, params.externalAnchor, params.genesisTimeUnix, committee)
+	}
+	raw, err := build(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reversed := []GenesisValidatorTx{entries[1], entries[0]}
+	other, err := build(reversed)
+	if err != nil || !bytes.Equal(raw, other) || reversed[0] != entries[1] {
+		t.Fatalf("ceremony depends on input order or mutates input: %v", err)
+	}
+	spec, err := VerifyNetworkGenesisV11(raw, params.networkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := miner.NewByteUniformBrain()
+	if spec.BaselineArchHash != baseline.ArchHash().Hex() || spec.BaselineWeightRoot != baseline.WeightRoot().Hex() ||
+		!spec.ZeroPremine || spec.GenesisCommitteeHash != fixture.GenesisCommitteeHash {
+		t.Fatal("ceremony failed to bind the local baseline and committee")
+	}
+	block, err := AssembleGenesisBlockV11(raw, params.policy, params.sunset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if block.Header.Proposer != (ncrypto.Address{}) || block.Header.TimestampUnix != params.genesisTimeUnix {
+		t.Fatal("unexpected genesis proposer or timestamp")
+	}
+
+	forged := entries[0]
+	forged.VotingPower++
+	for _, tc := range []struct {
+		name      string
+		committee []GenesisValidatorTx
+		want      error
+	}{
+		{"empty", nil, ledger.ErrEmptyValidatorSet},
+		{"duplicate", []GenesisValidatorTx{entries[0], entries[0]}, ErrGenesisCommitteeOrderV11},
+		{"forged_power", []GenesisValidatorTx{forged}, ErrGenesisGentxSigInvalidV11},
+		{"oversize", make([]GenesisValidatorTx, protocol.MaxActiveValidators+1), ledger.ErrCommitteeTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if raw, err := build(tc.committee); raw != nil || !errors.Is(err, tc.want) {
+				t.Fatalf("invalid committee produced a file or wrong error: %v", err)
+			}
+		})
+	}
+	if _, err := BuildNetworkGenesisV11(params.network, params.externalAnchor, params.genesisTimeUnix+1, entries); !errors.Is(err, ErrGenesisGentxSigInvalidV11) {
+		t.Fatalf("accepted gentx from another launch time: %v", err)
+	}
+	solo, err := BuildNetworkGenesisV11(NetworkDevnet, testSoloAnchorV11, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyNetworkGenesisV11(solo, "noegesis-devnet-1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestV11_22_LoadNetworkGenesis(t *testing.T) {
+	const networkID = "noegesis-devnet-1"
+	raw, err := BuildNetworkGenesisV11(NetworkDevnet, testSoloAnchorV11, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, execution, err := LoadNetworkGenesisV11(raw, networkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := execution.State
+	epoch := execution.Epoch
+	if epoch.Epoch() != 1 || epoch.Stage() != protocol.StageCommit ||
+		epoch.Baseline().ArchHash() != state.BaselineArchHash || epoch.Baseline().WeightRoot() != state.BaselineWeightRoot ||
+		ledger.ComputeStateRootV11(state) != block.Header.StateRoot {
+		t.Fatal("first epoch and genesis commitments disagree")
+	}
+	// A commitment must lock the bond in the very ledger committed by StateRoot.
+	key, err := DevnetDemoKeyPair("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := key.Address
+	bond := state.Bonding.Policy.MinBondNoets
+	tx, err := ncrypto.SignCommitment(key, epoch.Policy().Tier.TierID, 1, bond, ncrypto.Hash{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := epoch.SubmitCommitment(tx); err != nil {
+		t.Fatal(err)
+	}
+	if state.Bonding.Ledger.LockedBondOf(addr) != bond || ledger.ComputeStateRootV11(state) == block.Header.StateRoot {
+		t.Fatal("epoch bond missing from the committed ledger")
+	}
+
+	// The document and its four commitments are valid in isolation, but
+	// describe a baseline for which the node has no executable model.
+	params := v11DefaultTestnetParams(t, []*ncrypto.KeyPair{v11GenTestKey(t, "wrong-baseline")}, []uint64{protocol.MinValidatorStakeNoets})
+	_, forged := v11BuildTestGenesis(t, params)
+	if _, err := VerifyNetworkGenesisV11(forged, params.networkID); err != nil {
+		t.Fatalf("invalid attack fixture: %v", err)
+	}
+	if b, e, err := LoadNetworkGenesisV11(forged, params.networkID); b != nil || e != nil || !errors.Is(err, ErrGenesisFileMismatch) {
+		t.Fatalf("accepted substituted baseline: %v", err)
+	}
+}
+
+func TestV11_22_LocalGenesisNetworkBinding(t *testing.T) {
+	const testnet = "noegesis-testnet-1"
+	const devnet = "noegesis-devnet-1"
+	const mainnet = "noegesis-mainnet-1"
+	raw := genesisFixture15c(t)
+	spec, err := VerifyNetworkGenesisV11(raw, testnet)
+	if err != nil || spec.NetworkID != testnet {
+		t.Fatalf("testnet golden: %v", err)
+	}
+	for _, id := range []string{devnet, mainnet, "", "unknown"} {
+		if _, err := VerifyNetworkGenesisV11(raw, id); err == nil {
+			t.Errorf("accepted network %q for testnet genesis", id)
+		}
+	}
+
+	// These documents have valid signatures, roots and their own policy hash.
+	// The network pair must be checked independently of those commitments.
+	params := v11DefaultTestnetParams(t, []*ncrypto.KeyPair{v11GenTestKey(t, "local-network")}, []uint64{protocol.MinValidatorStakeNoets})
+	params.networkID = devnet
+	_, wrongMode := v11BuildTestGenesis(t, params)
+	if _, err := VerifyGenesisFileV11(wrongMode, params.policy, params.sunset); err != nil {
+		t.Fatalf("invalid adversarial fixture: %v", err)
+	}
+	if _, err := VerifyNetworkGenesisV11(wrongMode, devnet); !errors.Is(err, ErrGenesisFileMismatch) {
+		t.Fatalf("accepted testnet mode for devnet ID: %v", err)
+	}
+
+	params.networkID = mainnet
+	params.network = NetworkMainnet
+	_, wrongPolicy := v11BuildTestGenesis(t, params)
+	if _, err := VerifyGenesisFileV11(wrongPolicy, params.policy, params.sunset); err != nil {
+		t.Fatalf("invalid policy fixture: %v", err)
+	}
+	if _, err := VerifyNetworkGenesisV11(wrongPolicy, mainnet); !errors.Is(err, ErrGenesisFileMismatch) {
+		t.Fatalf("accepted testnet policy on mainnet: %v", err)
+	}
+	params.policy = protocol.DefaultEdgePolicy()
+	params.sunset = protocol.MainnetSunsetPolicyParams()
+	_, mainnetFile := v11BuildTestGenesis(t, params)
+	if _, err := VerifyNetworkGenesisV11(mainnetFile, mainnet); err != nil {
+		t.Fatalf("mainnet policy: %v", err)
+	}
 }
 
 // TestV11_08_NormativeGenesisGoldenFixture covers requirement (a):
@@ -882,7 +1047,7 @@ func TestV11_08_CommitteeBoundsAndOrderingBeforeSigVerify(t *testing.T) {
 	pDev0 := v11TestGenesisParams{
 		network:         NetworkDevnet,
 		networkID:       "noegesis-devnet-1",
-		externalAnchor:  "devnet:solo-mode",
+		externalAnchor:  testSoloAnchorV11,
 		genesisTimeUnix: 0,
 		zeroPremine:     false,
 		policy:          pol,
@@ -1137,16 +1302,31 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 	policyV3Rel := filepath.Join("protocol", "policy_v3.go")
 	bftRel := filepath.Join("ledger", "bft.go")
 	allowedFiles := map[string]bool{
-		genesisV11Rel:   true,
+		filepath.Join("cmd", "noegesis-node", "operator_v11.go"):           true, // Item 22 cutover.
+		filepath.Join("cmd", "noegesis-node-v11", "main.go"):               true, // Item 22, isolated operator rehearsal.
+		filepath.Join("cmd", "noegesis-verify-proof", "cli_v11.go"):        true, // Item 21, isolated offline verification.
+		filepath.Join("cmd", "noegesis-verify-proof", "provenance_v11.go"): true, // Item 21, isolated offline verification.
+		genesisV11Rel: true,
+		filepath.Join("ledger", "recovery_v12.go"):     true, // D7: isolated checkpoint bounds.
+		filepath.Join("ledger", "availability_v12.go"): true, // D6: isolated committee bound.
+		filepath.Join("ledger", "no_exam_v11.go"):      true, // T2: certificate committee bound.
+		filepath.Join("p2p", "no_exam_v11.go"):         true, // T2: report pool bound.
+		filepath.Join("node", "genesis_block_v11.go"):  true, // Item 15c.
 		committeeV11Rel: true, // Wire v11 Plan item 10 (test-only until item 22) shares protocol.MaxActiveValidators
 		policyV3Rel:     true,
 		bftRel:          true,
 	}
 
 	fset := token.NewFileSet()
+	blockFile := filepath.Join("node", "genesis_block_v11.go")
 	declaredSymbols := map[string]string{
-		"MaxActiveValidators":  policyV3Rel,
-		"ErrCommitteeTooLarge": bftRel,
+		"GenesisBlockV11":         blockFile,
+		"AssembleGenesisBlockV11": blockFile,
+		"buildGenesisBlockV11":    blockFile,
+		"verifyGenesisV11":        genesisV11Rel,
+		"verifiedGenesisV11":      genesisV11Rel,
+		"MaxActiveValidators":     policyV3Rel,
+		"ErrCommitteeTooLarge":    bftRel,
 	}
 	gf, err := parser.ParseFile(fset, filepath.Join(repoRoot, genesisV11Rel), nil, 0)
 	if err != nil {
@@ -1222,6 +1402,10 @@ func TestV11_08_ProductionGuardsAndLegacyCommitteeErrRemoved(t *testing.T) {
 		ast.Inspect(pf, func(n ast.Node) bool {
 			id, ok := n.(*ast.Ident)
 			if !ok {
+				return true
+			}
+			// Item 16 prices both committees against the same cap as item 10.
+			if rel == filepath.Join("p2p", "packing_v11.go") && id.Name == "MaxActiveValidators" {
 				return true
 			}
 			if declFile, hit := declaredSymbols[id.Name]; hit {

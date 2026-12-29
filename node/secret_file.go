@@ -11,11 +11,11 @@ import (
 // Set only by serial tests to fail a publication step before its filesystem call.
 var secretPublishHookForTest func(stage string) error
 
-// createSecretFileNoReplace publishes a fully synced secret without replacing
-// an existing identity. Never inspect or clean up another creator's staging file.
+// publishFileNoReplace publishes a fully synced private file without replacing
+// an existing target. Never inspect or clean up another creator's staging file.
 // Once linked, another creator may have loaded the identity. Keep the target
 // and report created=true even if cleanup or directory sync fails.
-func createSecretFileNoReplace(dir, name string, data []byte) (created bool, err error) {
+func publishFileNoReplace(dir, name string, data []byte) (created bool, err error) {
 	f, err := os.CreateTemp(dir, "."+name+".tmp-")
 	if err != nil {
 		return false, err

@@ -601,15 +601,19 @@ func VerifyPOLPrevotes(vs *ValidatorSet, genesisHash ncrypto.Hash, height uint64
 // precommit votes totaling >= 2/3+ voting power for header bound to genesisHash
 // at commit round qc.Round (>= header.Round).
 func VerifyQuorumCertificate(vs *ValidatorSet, genesisHash ncrypto.Hash, header BlockHeader, qc *QuorumCertificate) error {
+	return verifyQuorumCertificate(vs, genesisHash, header.Height, header.Round, header.Hash(), qc)
+}
+
+// Both wire versions bind votes to their own canonical header bytes.
+func verifyQuorumCertificate(vs *ValidatorSet, genesisHash ncrypto.Hash, height uint64, round uint32, blockHash ncrypto.Hash, qc *QuorumCertificate) error {
 	if qc == nil {
 		return ErrMissingQC
 	}
-	blockHash := header.Hash()
-	if qc.Height != header.Height || qc.BlockHash != blockHash {
+	if qc.Height != height || qc.BlockHash != blockHash {
 		return fmt.Errorf("%w: QC height/hash mismatch", ErrInvalidBlock)
 	}
-	if qc.Round < header.Round || qc.Round > MaxBFTRound {
-		return fmt.Errorf("%w: QC commit round %d invalid for header round %d", ErrInvalidBlock, qc.Round, header.Round)
+	if qc.Round < round || qc.Round > MaxBFTRound {
+		return fmt.Errorf("%w: QC commit round %d invalid for header round %d", ErrInvalidBlock, qc.Round, round)
 	}
 
 	signBytes := bftVoteSignBytes(genesisHash, qc.Height, qc.Round, VoteTypeCommit, blockHash)

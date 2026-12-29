@@ -5,13 +5,14 @@ import (
 	"crypto/mlkem"
 	"errors"
 	"fmt"
+	"github.com/noegesis/noegesis/internal/legacytest"
 	"net"
 	"time"
 
 	ncrypto "github.com/noegesis/noegesis/crypto"
 )
 
-// ProtocolVersionV11 is opt-in until the item 22 cutover.
+// ProtocolVersionV11 identifies the authenticated transport.
 const ProtocolVersionV11 uint32 = 11
 
 // PeerConfigV11 configures a node identity independent of validator signing.
@@ -23,6 +24,8 @@ type PeerConfigV11 struct {
 // All maps are protected by peersMu. Pending connections consume admission
 // slots but cannot receive broadcasts or participate in identity decisions.
 type peerTransport struct {
+	// Installed before starting the network.
+	blocks         *blockReceiverV11
 	onErrorForTest func(*peerConn, error)
 	identity       ncrypto.KeyPair
 	client         string
@@ -48,6 +51,9 @@ func (p *PeerNode) EnableWireV11(cfg PeerConfigV11) error {
 	if p.networkStarted || p.reconnectStarted || p.transport != nil {
 		return errors.New("p2p: transport already selected")
 	}
+	// Only v11 nodes register the new gob schema. Keep all type IDs
+	// assigned by a v10-only process unchanged.
+	primeProposalV11()
 	id := *k
 	id.Address = ncrypto.AddressFromPublicKey(id.PublicKeyBytes())
 	// Check the largest local Hello (initiator, including KEM key) before
@@ -175,6 +181,7 @@ func (p *PeerNode) authenticate(pc *peerConn, cfg HandshakeConfigV11) {
 	writer := p.initWriter(pc)
 	session.conn = progressSocket{pc.conn, writer.effectiveIdleWriteTimeout()}
 	p.registerLocked(pc)
+	firstPeer := len(p.peers) == 1
 	p.finishHelloLocked(pc, HelloMsg{
 		PeerID: id, NetworkID: h.NetworkID,
 		ProtocolVersion: h.ProtocolVersion, MinPeerVersion: h.MinPeerVersion,
@@ -183,6 +190,9 @@ func (p *PeerNode) authenticate(pc *peerConn, cfg HandshakeConfigV11) {
 	}, myHeight)
 	go p.writeLoop(writer)
 	go p.readLoop(pc)
+	if firstPeer {
+		p.relayPendingV11(pc)
+	}
 }
 
 // First registered connection wins, independent of direction and ID order.
@@ -296,7 +306,7 @@ func (p *PeerNode) shortSession(c net.Conn, timeout time.Duration) (*peerSession
 		return nil, err
 	}
 	p.chainMu.RLock()
-	policy, genesis, height := p.Chain.Policy().PolicyHash(), p.Chain.GenesisHash(), p.Chain.Height()
+	policy, genesis, height := p.helloChainLocked()
 	p.chainMu.RUnlock()
 	// A short dial is never a peer, but Close must interrupt a blocked STS
 	// exchange just as it does for a regular outbound handshake.
@@ -343,6 +353,9 @@ func (p *PeerNode) clientHello(c net.Conn, label string, limit time.Duration) (*
 			}
 			return s, c.SetDeadline(deadline)
 		}
+	}
+	if legacytest.Signer == nil {
+		return nil, errors.New("p2p: authenticated v11 session required")
 	}
 	return nil, completeClientHello(c, label)
 }

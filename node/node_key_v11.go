@@ -41,7 +41,7 @@ func LoadOrCreateNodeKeyV11(dataDir string) (*ncrypto.KeyPair, error) {
 	if err := json.NewEncoder(&buf).Encode(map[string]string{"type": nodeKeyType, "seed": hex.EncodeToString(seed[:])}); err != nil {
 		return nil, err
 	}
-	created, err := createSecretFileNoReplace(dataDir, NodeKeyFileV11, buf.Bytes())
+	created, err := publishFileNoReplace(dataDir, NodeKeyFileV11, buf.Bytes())
 	if err != nil {
 		return nil, err
 	}

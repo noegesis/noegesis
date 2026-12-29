@@ -131,7 +131,9 @@ func (s *txSizeV11) brain(b *evalvm.Brain) {
 // EstimateTxBytesV11 counts SPEC-003 §4.5.8 T(tx) without encoding or checking
 // content validity. VerifyTxV11 separately checks canonical encodability.
 // This is the consensus transaction count in bytes, independent of gob framing.
-// Test-only until Wire v11 cutover (item 22).
+// EstimateTxBytes returns canonical transaction size or rejects an unencodable transaction.
+func EstimateTxBytes(tx *Tx) (uint64, error) { return EstimateTxBytesV11(tx) }
+
 func EstimateTxBytesV11(tx *Tx) (uint64, error) {
 	if tx == nil {
 		return 0, ErrNilTx

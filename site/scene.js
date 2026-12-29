@@ -225,14 +225,18 @@ void main(){
     mouseY = 0,
     frame = 0,
     last = 0,
+    nextFrame = 0,
     dirty = true;
   function draw(ts) {
     frame = 0;
     if (document.hidden || lost) return;
-    if (!dirty && ts - last < 1000 / (center.visible ? (fine ? 32 : 25) : 15)) {
+    const interval = 1000 / (center.visible ? (fine ? 32 : 25) : 15);
+    if (!dirty && ts < nextFrame) {
       request();
       return;
     }
+    // Keep the fractional frame budget on 60 Hz screens, but skip missed frames after a stall.
+    nextFrame = (dirty || ts - nextFrame >= interval ? ts : nextFrame) + interval;
     const dt = Math.min((ts - last) / 1000, 0.06);
     last = ts;
     dirty = false;

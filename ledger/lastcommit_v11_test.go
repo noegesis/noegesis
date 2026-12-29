@@ -886,11 +886,15 @@ func TestV11_11_ProductionCodeDoesNotReferenceV11LastCommitSymbols(t *testing.T)
 	committeeRel := filepath.Join("ledger", "committee_v11.go")
 	signingRel := filepath.Join("ledger", "signing_window_v11.go")
 	allowedFiles := map[string]bool{
+		filepath.Join("ledger", "execution_v11.go"): true, // Item 22: verified replay.
 		targetRel:    true,
 		committeeRel: true, // Wire v11 Plan item 12 (test-only until item 22) returns ErrInvalidLastCommit on missing V_{H-1}
 		signingRel:   true, // Wire v11 Plan item 12 (test-only until item 22) wraps ErrInvalidLastCommit on Step 1 precondition failure
 	}
-	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true // Item 15a, test-only until item 22.
+	allowedFiles[filepath.Join("p2p", "commit_v11.go")] = true         // Item 17, test-only until item 22.
+	allowedFiles[filepath.Join("p2p", "packing_v11.go")] = true        // Item 16, test-only until item 22.
+	allowedFiles[filepath.Join("ledger", "header_v11.go")] = true      // Item 15a, test-only until item 22.
+	allowedFiles[filepath.Join("node", "genesis_block_v11.go")] = true // Item 15c, test-only until item 22.
 
 	fset := token.NewFileSet()
 	declaredSymbols := make(map[string]string)
