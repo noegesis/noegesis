@@ -100,6 +100,13 @@ func quantizeActivationVectorQ8(x []int32) []Q8Block32 {
 	return xBlocks
 }
 
+// Unpack signed bytes with arithmetic right shifts. Keeping the shifts at
+// constant offsets lets the compiler extract and sign-extend in one operation.
+func dot4Q8(w int32, x []int8) int32 {
+	return (w<<24>>24)*int32(x[0]) + (w<<16>>24)*int32(x[1]) +
+		(w<<8>>24)*int32(x[2]) + (w>>24)*int32(x[3])
+}
+
 func bdot32Q8PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
 	var acc int64
 	for b := range xBlocks {
@@ -114,23 +121,10 @@ func bdot32Q8PreQuantizedRow(rowWords []int32, xBlocks []Q8Block32) int32 {
 			continue
 		}
 		xw := &xb.Weights
-		var dot int32
-		u0 := uint32(blk[1])
-		dot += int32(int8(u0))*int32(xw[0]) + int32(int8(u0>>8))*int32(xw[1]) + int32(int8(u0>>16))*int32(xw[2]) + int32(int8(u0>>24))*int32(xw[3])
-		u1 := uint32(blk[2])
-		dot += int32(int8(u1))*int32(xw[4]) + int32(int8(u1>>8))*int32(xw[5]) + int32(int8(u1>>16))*int32(xw[6]) + int32(int8(u1>>24))*int32(xw[7])
-		u2 := uint32(blk[3])
-		dot += int32(int8(u2))*int32(xw[8]) + int32(int8(u2>>8))*int32(xw[9]) + int32(int8(u2>>16))*int32(xw[10]) + int32(int8(u2>>24))*int32(xw[11])
-		u3 := uint32(blk[4])
-		dot += int32(int8(u3))*int32(xw[12]) + int32(int8(u3>>8))*int32(xw[13]) + int32(int8(u3>>16))*int32(xw[14]) + int32(int8(u3>>24))*int32(xw[15])
-		u4 := uint32(blk[5])
-		dot += int32(int8(u4))*int32(xw[16]) + int32(int8(u4>>8))*int32(xw[17]) + int32(int8(u4>>16))*int32(xw[18]) + int32(int8(u4>>24))*int32(xw[19])
-		u5 := uint32(blk[6])
-		dot += int32(int8(u5))*int32(xw[20]) + int32(int8(u5>>8))*int32(xw[21]) + int32(int8(u5>>16))*int32(xw[22]) + int32(int8(u5>>24))*int32(xw[23])
-		u6 := uint32(blk[7])
-		dot += int32(int8(u6))*int32(xw[24]) + int32(int8(u6>>8))*int32(xw[25]) + int32(int8(u6>>16))*int32(xw[26]) + int32(int8(u6>>24))*int32(xw[27])
-		u7 := uint32(blk[8])
-		dot += int32(int8(u7))*int32(xw[28]) + int32(int8(u7>>8))*int32(xw[29]) + int32(int8(u7>>16))*int32(xw[30]) + int32(int8(u7>>24))*int32(xw[31])
+		dot := dot4Q8(blk[1], xw[0:4]) + dot4Q8(blk[2], xw[4:8]) +
+			dot4Q8(blk[3], xw[8:12]) + dot4Q8(blk[4], xw[12:16]) +
+			dot4Q8(blk[5], xw[16:20]) + dot4Q8(blk[6], xw[20:24]) +
+			dot4Q8(blk[7], xw[24:28]) + dot4Q8(blk[8], xw[28:32])
 		combinedScale := (int64(wScale) * int64(xb.ScaleQ16)) >> FracBits
 		acc += (int64(dot) * combinedScale) >> 14
 	}
