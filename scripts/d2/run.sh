@@ -7,8 +7,15 @@ if [[ $# != 2 ]]; then
     exit 2
 fi
 model=$(cd "$1" && pwd -P)
-mkdir -p "$2"
-out=$(cd "$2" && pwd -P)
+profile=${D2_PROFILE:-default}
+case "$profile" in
+    default) compact=false; output=$2 ;;
+    compact) compact=true; output=$2/compact ;;
+    *) echo "Invalid D2_PROFILE (expected default or compact)" >&2; exit 2 ;;
+esac
+[[ -n "$2" ]] || { echo "Missing output directory" >&2; exit 2; }
+mkdir -p "$output"
+out=$(cd "$output" && pwd -P)
 cd "$(dirname "$0")/../.."
 
 role=${D2_ROLE:-developer}
@@ -125,23 +132,24 @@ measure() {
     before=$(git rev-parse HEAD)
     [[ "$before" == "$head" ]] || { echo "HEAD changed before $label" >&2; exit 1; }
     if [[ -e "$out/$label.json" ]]; then
-        python3 - "$out/$label.json" "$before" "$tmp/machine.json" "$tmp/model.json" <<'PYRESUME'
+        python3 - "$out/$label.json" "$before" "$tmp/machine.json" "$tmp/model.json" "$profile" "$label" <<'PYRESUME'
 import json, pathlib, sys
 
-record, head, machine, model = sys.argv[1:]
+record, head, machine, model, profile, label = sys.argv[1:]
 record, machine, model = [json.loads(pathlib.Path(p).read_text()) for p in (record, machine, model)]
-identity = ('machine_id', 'role', 'os', 'architecture', 'kernel', 'go_version')
+identity = ('machine_id', 'role', 'os', 'architecture', 'kernel', 'go_version', 'provider', 'instance')
+expected = ('{measurement}-{quantization}-{kv_cap}-{exam}-p{gomaxprocs}-w{workers}-r{trial}').format(**record)
+if record.get('profile', 'default') != profile or label != machine['role'] + '-' + expected:
+    raise SystemExit('Existing record does not match the requested D2 profile or trial.')
 if (record['head_before'] != head or record['head_after'] != head or record['model'] != model
-        or any(record['machine'][key] != machine[key] for key in identity)):
+        or any(record['machine'].get(key) != machine.get(key) for key in identity)):
     raise SystemExit('Existing record uses another checkout, model, or machine. Choose a new output directory.')
 PYRESUME
         echo "Reusing completed $label" >&2
         if [[ "$kind" == m1 && ! -e "$tmp/$quant-$kv.noe" ]]; then
             "$@" >"$tmp/stdout" 2>"$tmp/stderr" || { cat "$tmp/stderr" >&2; return 1; }
         fi
-        case "$kind" in
-            m1|m5) "$tmp/bench" verify "$out/$role-$kind-$quant-$kv-$exam-"*.json ;;
-        esac
+        "$tmp/bench" verify "$out/$role-$kind-$quant-$kv-$exam-"*.json
         return 0
     fi
     echo "[$(date -u +%FT%TZ)] $label" >&2
@@ -163,10 +171,10 @@ PYRESUME
     else
         mv "$tmp/stdout" "$tmp/result"
     fi
-    python3 - "$tmp" "$out/$label.json" "$kind" "$quant" "$kv" "$exam" "$procs" "$workers" "$trial" "$before" "$after" "$load_before" "$load_after" "$started" "$finished" <<'PY'
+    python3 - "$tmp" "$out/$label.json" "$kind" "$quant" "$kv" "$exam" "$procs" "$workers" "$trial" "$before" "$after" "$load_before" "$load_after" "$started" "$finished" "$profile" <<'PY'
 import json, os, pathlib, re, sys, tempfile
 
-tmp, out, kind, quant, kv, exam, procs, workers, trial, before, after, load_before, load_after, started, finished = sys.argv[1:]
+tmp, out, kind, quant, kv, exam, procs, workers, trial, before, after, load_before, load_after, started, finished, profile = sys.argv[1:]
 d = pathlib.Path(tmp)
 metrics = (d / 'time').read_text()
 machine = json.loads((d / 'machine.json').read_text())
@@ -182,7 +190,7 @@ result = json.loads((d / 'result').read_text())
 if kind == 'm1':
     result['wall_seconds'] = elapsed
 record = {
-    'measurement': kind, 'machine': machine, 'model': json.loads((d / 'model.json').read_text()),
+    'measurement': kind, 'profile': profile, 'machine': machine, 'model': json.loads((d / 'model.json').read_text()),
     'head_before': before, 'head_after': after,
     'load_1m_before': float(load_before), 'load_1m_after': float(load_after),
     'started_utc': started, 'finished_utc': finished,
@@ -201,20 +209,27 @@ with tempfile.NamedTemporaryFile(mode='w', dir=out.parent, delete=False) as f:
         os.unlink(f.name)
 PY
 
-    case "$kind" in
-        m1|m5) "$tmp/bench" verify "$out/$role-$kind-$quant-$kv-$exam-"*.json ;;
-    esac
+    "$tmp/bench" verify "$out/$role-$kind-$quant-$kv-$exam-"*.json
 }
 
 import_model() {
-    local quant=$1 kv=$2
-    "$tmp/import" -model-dir "$model" -name Qwen2.5-0.5B-D2 -layer-quant "$quant" -head-quant "$quant" \
+    local quant=$1 kv=$2 trial=${3:-}
+    set -- "$tmp/import" -compact-gqa="$compact" -model-dir "$model" -name Qwen2.5-0.5B-D2 -layer-quant "$quant" -head-quant "$quant" \
         -kv-cap "$kv" -max-seq "$kv" -out "$tmp/$quant-$kv.noe"
+    if [[ -n "$trial" ]]; then
+        measure m1 "$quant" "$kv" none 2 0 "$trial" "$@"
+    else
+        "$@"
+    fi
 }
 
 eval_run() {
     local quant=$1 kv=$2 exam=$3 procs=$4 workers=$5 trial=$6
     shift 6
+    # A canary has one document even in the 2/2 mode.
+    if [[ "$profile" == compact && "$workers" == 2 && "$exam" != canary ]]; then
+        set -- -balance "$@"
+    fi
     measure m5 "$quant" "$kv" "$exam" "$procs" "$workers" "$trial" \
         "$tmp/bench" eval -brain "$tmp/$quant-$kv.noe" -tokenizer "$model/tokenizer.json" \
         -corpus-rev "$corpus" -exam "$exam" -workers "$workers" "$@"
@@ -241,9 +256,7 @@ for quant in q8 q4; do
         case "$part" in
             all|quick|m123)
                 for trial in 1 2 3; do
-                    measure m1 "$quant" "$kv" none 2 0 "$trial" "$tmp/import" -model-dir "$model" \
-                        -name Qwen2.5-0.5B-D2 -layer-quant "$quant" -head-quant "$quant" \
-                        -kv-cap "$kv" -max-seq "$kv" -out "$tmp/$quant-$kv.noe"
+                    import_model "$quant" "$kv" "$trial"
                 done ;;
             *) import_model "$quant" "$kv" ;;
         esac
@@ -271,3 +284,6 @@ for quant in q8 q4; do
         fi
     done
 done
+
+# Check the relationships between stages too, including resumed samples.
+"$tmp/bench" verify "$out/$role-"*.json

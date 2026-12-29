@@ -3,11 +3,26 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"os"
 	"reflect"
+	"slices"
+
+	"github.com/noegesis/noegesis/evalvm"
 )
 
+// Execution details can differ between modes even when the score and trace agree.
+type schedule struct {
+	Active  int     `json:"active_workers"`
+	Balance bool    `json:"balance_by_steps"`
+	Groups  [][]int `json:"worker_documents"`
+}
+
 type verificationRun struct {
+	Profile      string `json:"profile"`
+	Workers      int    `json:"workers"`
+	Exam         string `json:"exam"`
 	Measurement  string `json:"measurement"`
 	Quantization string `json:"quantization"`
 	KV           int    `json:"kv_cap"`
@@ -18,6 +33,15 @@ type verificationRun struct {
 		SHA256   map[string]string `json:"sha256"`
 	} `json:"model"`
 	Result struct {
+		schedule
+		Steps          uint64      `json:"steps"`
+		Tokens         uint64      `json:"tokens"`
+		ExamBytes      uint64      `json:"exam_bytes"`
+		TotalGas       uint64      `json:"total_gas"`
+		TotalLoss      int64       `json:"total_micro_nats"`
+		Layout         string      `json:"layout"`
+		ReadBytes      uint64      `json:"read_bytes"`
+		Inodes         uint64      `json:"inodes_including_directories"`
 		Exam           string      `json:"exam"`
 		CorpusRevision string      `json:"corpus_revision"`
 		TraceRoot      string      `json:"trace_root"`
@@ -33,32 +57,152 @@ type verificationRun struct {
 	} `json:"result"`
 }
 
+// Validate each run before comparing it with other trials. Never allocate a
+// token slice using a count supplied by a measurement file.
+func (run *verificationRun) validate() error {
+	r := &run.Result
+	compact := run.Profile == "compact"
+	if !compact && run.Profile != "default" {
+		return fmt.Errorf("unknown profile %q", run.Profile)
+	}
+	switch run.Measurement {
+	case "m1", "m2":
+		if run.Exam != "none" || r.WeightBytes == 0 || r.WeightRoot == "" {
+			return fmt.Errorf("missing weight measurement")
+		}
+		if run.Measurement == "m1" {
+			dense := false
+			var size uint64
+			for _, tensor := range r.Tensors {
+				if tensor.ByteLen == 0 || tensor.ByteLen > r.WeightBytes-size {
+					return fmt.Errorf("invalid tensor byte count")
+				}
+				size += tensor.ByteLen
+				dense = dense || tensor.Use == "dense_matvec"
+			}
+			if size != r.WeightBytes || compact != dense {
+				return fmt.Errorf("tensor layout does not match profile")
+			}
+		}
+		return nil
+	case "m3":
+		if r.Layout != run.Exam || (r.Layout != "chunks" && r.Layout != "tensors") || r.ReadBytes == 0 || r.Inodes == 0 {
+			return fmt.Errorf("invalid disk measurement")
+		}
+		return nil
+	case "m5":
+		return run.validateExam()
+	default:
+		return fmt.Errorf("unknown measurement %q", run.Measurement)
+	}
+}
+
+func (run *verificationRun) validateExam() error {
+	r := &run.Result
+	if (run.Exam != "canary" && run.Exam != "full-128" && run.Exam != "full-544") || r.Exam != run.Exam || len(r.Docs) == 0 || r.TraceRoot == "" || r.CorpusRevision == "" {
+		return fmt.Errorf("incomplete exam result")
+	}
+	var steps, bytes uint64
+	counts := make([]int64, len(r.Docs))
+	for i, d := range r.Docs {
+		if d.Tokens == 0 || d.Bytes == 0 || d.Tokens > math.MaxInt64-steps || d.Bytes > math.MaxInt64-bytes {
+			return fmt.Errorf("invalid document %d size", i)
+		}
+		steps += d.Tokens
+		bytes += d.Bytes
+		counts[i] = int64(d.Tokens)
+	}
+	if r.Steps != steps || r.Tokens != steps || r.ExamBytes != bytes || r.GasPerToken == 0 ||
+		r.TotalGas%steps != 0 || r.TotalGas/steps != r.GasPerToken || r.TotalLoss < 0 || r.TotalLoss/int64(bytes) != r.LossInt64 {
+		return fmt.Errorf("inconsistent exam totals")
+	}
+	if run.Workers < 1 || run.Workers > 2 || r.Active != min(run.Workers, len(r.Docs)) || r.Balance != (run.Profile == "compact" && r.Active == 2) {
+		return fmt.Errorf("worker settings do not match profile")
+	}
+	if r.Balance {
+		want := groupsBySteps(counts)
+		if !reflect.DeepEqual(r.Groups, want[:]) {
+			return fmt.Errorf("unexpected worker assignment")
+		}
+	} else if r.Groups != nil {
+		return fmt.Errorf("unexpected worker groups")
+	}
+	return nil
+}
+
+// A partial run may have no conversion sample. If one is present, use it
+// to cross-check hashes, bytes and file counts independently of input order.
+func checkLayouts(first map[string]verificationRun) error {
+	for _, key := range slices.Sorted(maps.Keys(first)) {
+		run := first[key]
+		m, ok := first[fmt.Sprintf("m1/%s/%d/none", run.Quantization, run.KV)]
+		if !ok {
+			continue
+		}
+		r := run.Result
+		switch run.Measurement {
+		case "m2":
+			if m.Result.WeightBytes != r.WeightBytes || m.Result.WeightRoot != r.WeightRoot {
+				return fmt.Errorf("%s: hash sample disagrees with conversion", key)
+			}
+		case "m3":
+			inodes := uint64(1 + len(m.Result.Tensors))
+			if r.Layout == "chunks" {
+				for _, t := range m.Result.Tensors {
+					inodes += 1 + (t.ByteLen-1)/evalvm.WeightChunkBytes
+				}
+			}
+			if r.ReadBytes != m.Result.WeightBytes || r.Inodes != inodes {
+				return fmt.Errorf("%s: disk layout disagrees with conversion", key)
+			}
+		case "m5":
+			if r.GasPerToken != m.Result.GasPerToken {
+				return fmt.Errorf("%s: exam gas disagrees with conversion", key)
+			}
+		}
+	}
+	return nil
+}
+
 func verifyRuns(paths []string) (any, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("verify requires raw run JSON paths")
 	}
 	first := make(map[string]verificationRun)
 	origins := make(map[string]string)
+	var profile string
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
-		var run verificationRun
+		run := verificationRun{Profile: "default"} // Historical records predate profiles.
 		if err := json.Unmarshal(raw, &run); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if run.HeadBefore == "" || run.HeadBefore != run.HeadAfter {
 			return nil, fmt.Errorf("%s: inconsistent HEAD", path)
 		}
+		if err := run.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if profile != "" && profile != run.Profile {
+			return nil, fmt.Errorf("%s: verify default and compact profiles separately", path)
+		}
+		profile = run.Profile
+		// The validated worker plan and solo timings vary by execution mode.
+		run.Result.schedule = schedule{}
 		for index := range run.Result.Docs {
 			run.Result.Docs[index].SoloSeconds = nil
 		}
-		key := fmt.Sprintf("%s/%s/%d/%s", run.Measurement, run.Quantization, run.KV, run.Result.Exam)
+		key := fmt.Sprintf("%s/%s/%d/%s", run.Measurement, run.Quantization, run.KV, run.Exam)
 		if previous, ok := first[key]; ok && (!reflect.DeepEqual(run.Result, previous.Result) || !reflect.DeepEqual(run.Model, previous.Model)) {
 			return nil, fmt.Errorf("determinism mismatch: %s and %s", origins[key], path)
 		}
 		first[key], origins[key] = run, path
+	}
+	if err := checkLayouts(first); err != nil {
+		return nil, err
 	}
 	return map[string]int{"files_checked": len(paths), "groups_checked": len(first)}, nil
 }

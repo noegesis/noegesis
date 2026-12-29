@@ -7,31 +7,38 @@ import (
 	"github.com/noegesis/noegesis/evalvm"
 )
 
+func documentGroups(docs []evalvm.ExamDocument) ([2][]int, error) {
+	counts := make([]int64, len(docs))
+	for i, d := range docs {
+		if len(d.Tokens) < 2 {
+			return [2][]int{}, fmt.Errorf("document %d: %w", i, evalvm.ErrInvalidExam)
+		}
+		counts[i] = int64(len(d.Tokens) - 1)
+	}
+	return groupsBySteps(counts), nil
+}
+
 // Keep documents whole. The original count split can put the shorter final
 // document on the already smaller side. Try a stable token-count split;
 // keep the original split if it has a more even workload.
-func documentGroups(docs []evalvm.ExamDocument) ([2][]int, error) {
+func groupsBySteps(counts []int64) [2][]int {
 	var original, balanced [2][]int
 	var total, left int64
-	order := make([]int, len(docs))
-	for i, d := range docs {
-		if len(d.Tokens) < 2 {
-			return original, fmt.Errorf("document %d: %w", i, evalvm.ErrInvalidExam)
-		}
+	order := make([]int, len(counts))
+	for i, steps := range counts {
 		order[i] = i
-		steps := int64(len(d.Tokens) - 1)
 		total += steps
 		side := 1
-		if i < (len(docs)+1)/2 {
+		if i < (len(counts)+1)/2 {
 			side = 0
 			left += steps
 		}
 		original[side] = append(original[side], i)
 	}
-	sort.SliceStable(order, func(i, j int) bool { return len(docs[order[i]].Tokens) > len(docs[order[j]].Tokens) })
+	sort.SliceStable(order, func(i, j int) bool { return counts[order[i]] > counts[order[j]] })
 	var assigned int64
 	for pos, id := range order {
-		n := int64(len(docs[id].Tokens) - 1)
+		n := counts[id]
 		side := 1
 		if pos == 0 || assigned+n <= total/2 {
 			side = 0
@@ -40,9 +47,9 @@ func documentGroups(docs []evalvm.ExamDocument) ([2][]int, error) {
 		balanced[side] = append(balanced[side], id)
 	}
 	if max(assigned, total-assigned) >= max(left, total-left) {
-		return original, nil
+		return original
 	}
-	return balanced, nil
+	return balanced
 }
 
 // Each result slot belongs to one worker. Restore global document and batch
