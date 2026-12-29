@@ -174,6 +174,10 @@ func bdot32Q4PackedRow(rowWords []int32, x []int32) int32 {
 
 // QMatVecQ8Packed computes dst[r] = BDot32Q8(W[r], x) for all rows r in [0, rows).
 func QMatVecQ8Packed(dst, wVals []int32, rows, rowWords int, x []int32) {
+	if rows >= pairedQ8MinRows && len(x)/BlockSize32 <= pairedQ8MaxBlocks {
+		pairedMatVec(dst, wVals, rows, rowWords, x)
+		return
+	}
 	xBlocks := quantizeActivationVectorQ8(x)
 	for r := 0; r < rows; r++ {
 		off := r * rowWords
