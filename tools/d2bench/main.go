@@ -41,11 +41,15 @@ func run(args []string) (any, error) {
 	rev := fs.String("corpus-rev", "", "fixed Noegesis source commit")
 	exam := fs.String("exam", "canary", "canary, full-128, or full-544")
 	workers := fs.Int("workers", 1, "document workers (1 or 2)")
+	balance := fs.Bool("balance", false, "D2 offline experiment: assign whole documents by token count (requires eval -workers 2)")
 	docTiming := fs.Bool("document-timing", false, "also time each document in an isolated evaluation")
 	dir := fs.String("dir", "", "parent of temporary disk benchmark directory")
 	layout := fs.String("layout", "", "chunks or tensors")
 	if err := fs.Parse(args[1:]); err != nil {
 		return nil, err
+	}
+	if *balance && (args[0] != "eval" || *workers != 2) {
+		return nil, errors.New("-balance requires eval -workers 2")
 	}
 	if args[0] == "verify" {
 		return verifyRuns(fs.Args())
@@ -74,7 +78,7 @@ func run(args []string) (any, error) {
 	case "disk":
 		return diskBench(brain.Weights, *dir, *layout)
 	case "eval":
-		return evaluate(brain, *tokenizer, *rev, *exam, *workers, *docTiming)
+		return evaluate(brain, *tokenizer, *rev, *exam, *workers, *docTiming, *balance)
 	default:
 		return nil, fmt.Errorf("unknown command %q", args[0])
 	}
@@ -125,6 +129,9 @@ func tensorUses(p *evalvm.Program) map[int]string {
 			use = "embedding"
 		case evalvm.OpRoPEQ16:
 			use = "rope"
+		case evalvm.OpMatVec:
+			names[int(inst.WeightID)] = "dense_matvec"
+			continue
 		case evalvm.OpRMSNormQ16:
 			switch {
 			case norm >= len(p.StateRegs):
