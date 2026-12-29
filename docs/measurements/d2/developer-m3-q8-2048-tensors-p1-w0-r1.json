@@ -1,0 +1,59 @@
+{
+  "measurement": "m3",
+  "machine": {
+    "role": "developer",
+    "machine_id": "developer-darwin-arm64",
+    "os": "Darwin",
+    "architecture": "arm64",
+    "kernel": "Darwin 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:58 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6050",
+    "go_version": "go version go1.27.2 darwin/arm64",
+    "disk_capacity_bytes": 7998499225600,
+    "disk_available_bytes": 5809998700544,
+    "model": "Mac17,6",
+    "ncpu": 18,
+    "memory_bytes": 137438953472,
+    "df_kib": "Filesystem   1024-blocks       Used  Available Capacity  iused       ifree %iused  Mounted on\n/dev/disk3s5  7811034400 2043833696 5673816928    27% 59225527 56738169280    0%   /System/Volumes/Data",
+    "disk_type": [
+      "File System Personality:   APFS",
+      "Protocol:                  Apple Fabric",
+      "Disk Size:                 8.0 TB (7998499225600 Bytes) (exactly 15622068800 512-Byte-Units)",
+      "Device Location:           Internal",
+      "Solid State:               Yes"
+    ]
+  },
+  "model": {
+    "repository": "Qwen/Qwen2.5-0.5B",
+    "revision": "060db6499f32faf8b98477b0a26969ef7d8b9987",
+    "license": "Apache-2.0",
+    "sha256": {
+      "model.safetensors": "88c142557820ccad55bb59756bfcfcf891de9cc6202816bd346445188a0ed342",
+      "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+      "config.json": "479dcf0c5286339e41ad3992cd08ae88a467c4187587936248e2b7c96283484b",
+      "LICENSE": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+    }
+  },
+  "head_before": "93e89596ce7114f7b3e23d224d8521cc1c49f8ac",
+  "head_after": "93e89596ce7114f7b3e23d224d8521cc1c49f8ac",
+  "load_1m_before": 99.748046875,
+  "load_1m_after": 91.20947265625,
+  "started_utc": "2026-12-21T13:43:42Z",
+  "finished_utc": "2026-12-21T13:43:59Z",
+  "quantization": "q8",
+  "kv_cap": 2048,
+  "exam": "tensors",
+  "gomaxprocs": 1,
+  "workers": 0,
+  "trial": 1,
+  "process_wall_seconds": 16.29,
+  "peak_rss_bytes": 1557594112,
+  "result": {
+    "allocated_bytes": 1166651392,
+    "du_unit_bytes": 1024,
+    "inodes_including_directories": 293,
+    "layout": "tensors",
+    "read_bytes": 1145177600,
+    "read_wall_seconds": 1.202597291,
+    "wall_seconds": 14.560175333,
+    "write_wall_seconds": 13.357578042
+  }
+}
