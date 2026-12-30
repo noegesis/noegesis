@@ -97,6 +97,7 @@ type evalDoc struct {
 	LossInt64     int64    `json:"loss_int64"`
 	TraceRoot     string   `json:"trace_root"`
 	SoloSeconds   *float64 `json:"solo_wall_seconds,omitempty"`
+	SoloRealtime  *float64 `json:"solo_realtime_seconds,omitempty"`
 }
 
 func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, docTiming, balance bool) (any, error) {
@@ -135,7 +136,18 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 		docs[i] = doc
 	}
 
+	return evaluatePrepared(brain, docs, gas, tokenizerMode, rev, exam, workers, docTiming, balance)
+}
+
+// Read both clocks at the same boundaries. Sub uses the monotonic
+// component, and Round(0) strips it for a system-clock comparison.
+func elapsedSeconds(start, end time.Time) (float64, float64) {
+	return end.Sub(start).Seconds(), end.Round(0).Sub(start.Round(0)).Seconds()
+}
+
+func evaluatePrepared(brain *evalvm.Brain, docs []evalvm.ExamDocument, gas uint64, tokenizerMode, rev, exam string, workers int, docTiming, balance bool) (any, error) {
 	start := time.Now()
+	var err error
 	var results []evalvm.DocEvalResult
 	var active int
 	var groups [2][]int
@@ -149,7 +161,7 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 	} else {
 		results, active, err = evaluateGroups(brain, docs, workers)
 	}
-	elapsed := time.Since(start).Seconds()
+	elapsed, realtime := elapsedSeconds(start, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -176,17 +188,19 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 			if err != nil {
 				return nil, err
 			}
-			seconds := time.Since(t0).Seconds()
+			seconds, realSeconds := elapsedSeconds(t0, time.Now())
 			if solo.Docs[0].TraceRoot != result.TraceRoot || solo.LossInt64 != result.LossInt64 {
 				return nil, fmt.Errorf("document %d changed between grouped and isolated evaluation", i)
 			}
 			row.SoloSeconds = &seconds
+			row.SoloRealtime = &realSeconds
 		}
 		rows = append(rows, row)
 	}
 	out := map[string]any{
 		"corpus_revision": rev, "exam": exam, "tokenizer_mode": tokenizerMode, "documents": rows,
-		"wall_seconds": elapsed, "active_workers": active, "steps": steps, "tokens": steps,
+		"wall_seconds": elapsed, "realtime_seconds": realtime,
+		"active_workers": active, "steps": steps, "tokens": steps,
 		"tokens_with_bos": steps + uint64(len(docs)), "exam_bytes": rawBytes,
 		"bytes_per_token": float64(rawBytes) / float64(steps), "gas_per_token": gas,
 		"total_gas": totalGas, "ns_per_gas": elapsed * 1e9 / float64(totalGas),

@@ -12,7 +12,7 @@ D2_PROFILE=compact D2_PART=quick scripts/d2/run.sh "$MODEL_DIR" "$OUT"
 D2_PROFILE=compact D2_PART=full544 D2_FULL544_QUANT=q8 D2_FULL544_KV=2048 \
   scripts/d2/run.sh "$MODEL_DIR" "$OUT"
 
-go run ./tools/d2bench verify "$OUT"/compact/developer-*.json
+go run ./tools/d2bench verify -require-realtime "$OUT"/compact/developer-*.json
 ```
 
 紧凑布局的记录放在 `$OUT/compact/`，默认布局仍在 `$OUT/`。续跑时使用相同的 `$OUT`、配置、代码提交、模型和机器。不要将两种布局的记录放进同一次校验。旧记录缺少 `profile` 字段时按默认布局处理。单独运行快速检查和全卷不会产生完整矩阵。
@@ -20,3 +20,11 @@ go run ./tools/d2bench verify "$OUT"/compact/developer-*.json
 `verify` 比较同一配置下的原始整数损失、Gas、步数、文档和轨迹，另按每次运行的工作线程数核验分组。传入匹配的 M1 样本时，还能核对 M2 权重根、M3 读回字节和文件系统条目数、M5 每步 Gas。耗时和机器负载可不同。它只检查提供的样本之间是否一致，不能证明测量来源或矩阵完整性。
 
 开发机上的结果不能替代项目方指定的参考机。配置不修改节点或协议上限。
+
+## 复算计时检查
+
+M5 在同一对起止点记录 Go 单调时钟耗时（沿用 `wall_seconds`）和系统时钟耗时（`realtime_seconds`）。单独复算各篇时对应 `solo_wall_seconds` 和 `solo_realtime_seconds`。`process_wall_seconds` 另含加载、分词等工作，跑全卷时还包含逐篇重跑，不能直接与分组耗时相减来判断睡眠。
+
+`run.sh` 对新记录和续跑记录都启用 `verify -require-realtime`。分组与逐篇分别检查。读数必须为正，两个时钟相差达到 1 秒时校验失败。分组耗时若分别位于[测量基准](../../docs/measurements/D2-EDGE-REFERENCE.md)的预算内和预算外，即使相差不到 1 秒也会失败（canary 为 675 秒，full-544 为 21,600 秒）。1 秒是工具识别计时异常的阈值，不给预算增加任何宽限。两个读数都超时但彼此一致时，记录仍有效，性能仍超限。校验无法识别两种时钟受到的相同影响。
+
+校验失败时原始记录保留，错误会指出文件及分组或篇号。查明睡眠、系统校时等原因后，将异常文件移入输出目录外的留档目录，按原命令补跑，勿手动改写读数。对旧开发机归档，可省略 `-require-realtime`，输出的 `legacy_exams_without_realtime` 标明缺少第二个时钟的 M5 记录数。参考机记录始终要求双时钟。严格模式下 full-544 还须有完整的逐篇计时。

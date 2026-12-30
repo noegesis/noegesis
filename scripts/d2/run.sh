@@ -149,7 +149,7 @@ PYRESUME
         if [[ "$kind" == m1 && ! -e "$tmp/$quant-$kv.noe" ]]; then
             "$@" >"$tmp/stdout" 2>"$tmp/stderr" || { cat "$tmp/stderr" >&2; return 1; }
         fi
-        "$tmp/bench" verify "$out/$role-$kind-$quant-$kv-$exam-"*.json
+        "$tmp/bench" verify -require-realtime "$out/$role-$kind-$quant-$kv-$exam-"*.json
         return 0
     fi
     echo "[$(date -u +%FT%TZ)] $label" >&2
@@ -209,7 +209,7 @@ with tempfile.NamedTemporaryFile(mode='w', dir=out.parent, delete=False) as f:
         os.unlink(f.name)
 PY
 
-    "$tmp/bench" verify "$out/$role-$kind-$quant-$kv-$exam-"*.json
+    "$tmp/bench" verify -require-realtime "$out/$role-$kind-$quant-$kv-$exam-"*.json
 }
 
 import_model() {
@@ -286,4 +286,4 @@ for quant in q8 q4; do
 done
 
 # Check the relationships between stages too, including resumed samples.
-"$tmp/bench" verify "$out/$role-"*.json
+"$tmp/bench" verify -require-realtime "$out/$role-"*.json

@@ -36,6 +36,13 @@ func run(args []string) (any, error) {
 		return nil, errors.New("expected inspect, hash, disk, eval, or verify")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	if args[0] == "verify" {
+		requireRealtime := fs.Bool("require-realtime", false, "require paired clock readings for each exam timing")
+		if err := fs.Parse(args[1:]); err != nil {
+			return nil, err
+		}
+		return verifyMeasurements(fs.Args(), *requireRealtime)
+	}
 	brainFile := fs.String("brain", "", "compiled .noe")
 	tokenizer := fs.String("tokenizer", "", "pinned tokenizer.json")
 	rev := fs.String("corpus-rev", "", "fixed Noegesis source commit")
@@ -50,9 +57,6 @@ func run(args []string) (any, error) {
 	}
 	if *balance && (args[0] != "eval" || *workers != 2) {
 		return nil, errors.New("-balance requires eval -workers 2")
-	}
-	if args[0] == "verify" {
-		return verifyRuns(fs.Args())
 	}
 
 	brain, err := miner.LoadBrainWithLimit(*brainFile, miner.MaxFlagshipBrainFileBytes)
