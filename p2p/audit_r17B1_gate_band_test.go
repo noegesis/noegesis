@@ -2,7 +2,7 @@
 
 // The two full-mesh 16 MiB integration fixtures have real transport deadlines.
 // Unix CI runs them separately in make test-race before the instrumented suite.
-// Windows and plain go test run them directly. The producer guard, frame bounds,
+// Windows CI also isolates them from other test packages. The producer guard, frame bounds,
 // WAL replay and local packing tests also run under the race detector.
 package p2p
 

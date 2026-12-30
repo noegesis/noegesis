@@ -83,7 +83,7 @@ changelog-check:
 
 test-race test-race-regular:
 	# Exercise the full-size TCP fixtures with production timing before race instrumentation.
-	go test $(GOTESTFLAGS) -count=1 -run '^TestAuditR17B1_' ./p2p
+	GOTESTFLAGS="$(GOTESTFLAGS)" bash scripts/ci/run_r17.sh unix
 	GOTESTFLAGS="$(GOTESTFLAGS)" ./scripts/ci/run_split_tests.sh $(@:test-%=%)
 
 test-race-large:
