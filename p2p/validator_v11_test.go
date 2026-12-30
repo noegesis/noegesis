@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,8 +109,19 @@ func TestV11_22_ValidatorRestart(t *testing.T) {
 func TestV11_22_ValidatorNetwork(t *testing.T) {
 	state, _, keys := proposalStateV11(t)
 	peers := make(map[ncrypto.Address]*PeerNode)
+	applied := make(map[*PeerNode]*atomic.Uint64)
 	for addr, k := range keys {
 		p := validatorPeerV11(t, state, k, t.TempDir())
+		// commit publishes the tip before the applied callback archives
+		// LastCommit and advances the voting height. Wait for both before
+		// proposing manually, even if gossip advances the round state early.
+		done := new(atomic.Uint64)
+		applied[p] = done
+		original := p.transport.blocks.applied
+		p.transport.blocks.applied = func(b *wireBlockV11) {
+			original(b)
+			done.Store(b.QC.Height)
+		}
 		if err := p.Start("127.0.0.1:0"); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +141,7 @@ func TestV11_22_ValidatorNetwork(t *testing.T) {
 				if p.FatalError() != nil {
 					t.Fatal(p.FatalError())
 				}
-				if p.PeerCount() != 3 || p.Height() != height {
+				if p.PeerCount() != 3 || p.Height() != height || applied[p].Load() != height {
 					ready = false
 				}
 			}
@@ -138,7 +150,7 @@ func TestV11_22_ValidatorNetwork(t *testing.T) {
 			}
 			if time.Now().After(deadline) {
 				for _, p := range peers {
-					t.Logf("height %d, peers %d, round %d, step %d, votes rejected %d", p.Height(), p.PeerCount(), p.CurrentRoundForHeight(height+1), p.CurrentStepForHeight(height+1), p.RejectedVotes())
+					t.Logf("height %d, applied %d, peers %d, round %d, step %d, votes rejected %d", p.Height(), applied[p].Load(), p.PeerCount(), p.CurrentRoundForHeight(height+1), p.CurrentStepForHeight(height+1), p.RejectedVotes())
 				}
 				t.Fatalf("waiting for height %d", height)
 			}
