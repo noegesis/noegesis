@@ -554,12 +554,16 @@ func queryNodeStatus(nodeURL string) (*nodeStatusInfo, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status query failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var st nodeStatusInfo
+	// Edge is tier zero. An absent or null scalar leaves its initial value
+	// untouched, so start outside the set of usable tiers before signing.
+	st := nodeStatusInfo{TierID: ^uint32(0)}
 	if err := json.Unmarshal(body, &st); err != nil {
 		return nil, err
 	}
-	if st.TierID == 0 {
-		st.TierID = evalvm.TierDesktop().TierID
+	switch st.TierID {
+	case evalvm.TierEdge().TierID, evalvm.TierDesktop().TierID, evalvm.TierFlagship().TierID:
+	default:
+		return nil, errors.New("node status: missing or unsupported tier_id")
 	}
 	if st.MinBondNoets == 0 {
 		st.MinBondNoets = protocol.BondFloorNoets
