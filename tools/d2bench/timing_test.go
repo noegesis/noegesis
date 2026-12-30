@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noegesis/noegesis/evalvm"
 )
@@ -16,7 +17,12 @@ func TestD2PairedClockOutput(t *testing.T) {
 	}
 	docs := []evalvm.ExamDocument{{Tokens: []uint32{0, 1, 1}}, {Tokens: []uint32{0, 1}}}
 	for _, solo := range []bool{false, true} {
-		result, err := evaluatePrepared(brain, docs, gas, "test", "fixture", "full-128", 2, solo, true)
+		tick := time.Unix(0, 0)
+		now := func() time.Time {
+			tick = tick.Add(time.Second)
+			return tick
+		}
+		result, err := evaluatePrepared(brain, docs, gas, "test", "fixture", "full-128", 2, solo, true, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,11 +42,27 @@ func TestD2PairedClockOutput(t *testing.T) {
 				t.Fatal("unexpected solo timing fields")
 			}
 		}
-		// Tiny synthetic exams can finish within a clock tick. Check the
-		// schema here and exercise duration checks with fixed inputs below.
-		if v.Result.Realtime == nil {
-			t.Fatal("missing group realtime")
+		if err := v.checkTiming(true); err != nil {
+			t.Fatal(err)
 		}
+		if v.Result.Seconds != 1 || *v.Result.Realtime != 1 {
+			t.Fatal("timing windows differ or include extra work")
+		}
+	}
+}
+
+// A tiny workload can finish between two ticks on Windows. Never return
+// a non-finite tokens_per_second value or invent a positive duration.
+func TestD2ZeroElapsed(t *testing.T) {
+	brain := syntheticBrain()
+	gas, err := brain.Validate(limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := []evalvm.ExamDocument{{Tokens: []uint32{0, 1, 1}}}
+	frozen := func() time.Time { return time.Unix(10, 0) }
+	if _, err := evaluatePrepared(brain, docs, gas, "test", "fixture", "canary", 1, false, false, frozen); err == nil || !strings.Contains(err.Error(), "duration") {
+		t.Fatalf("expected a zero-duration error before computing rates, got %v", err)
 	}
 }
 

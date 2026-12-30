@@ -136,7 +136,7 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 		docs[i] = doc
 	}
 
-	return evaluatePrepared(brain, docs, gas, tokenizerMode, rev, exam, workers, docTiming, balance)
+	return evaluatePrepared(brain, docs, gas, tokenizerMode, rev, exam, workers, docTiming, balance, time.Now)
 }
 
 // Read both clocks at the same boundaries. Sub uses the monotonic
@@ -145,8 +145,8 @@ func elapsedSeconds(start, end time.Time) (float64, float64) {
 	return end.Sub(start).Seconds(), end.Round(0).Sub(start.Round(0)).Seconds()
 }
 
-func evaluatePrepared(brain *evalvm.Brain, docs []evalvm.ExamDocument, gas uint64, tokenizerMode, rev, exam string, workers int, docTiming, balance bool) (any, error) {
-	start := time.Now()
+func evaluatePrepared(brain *evalvm.Brain, docs []evalvm.ExamDocument, gas uint64, tokenizerMode, rev, exam string, workers int, docTiming, balance bool, now func() time.Time) (any, error) {
+	start := now()
 	var err error
 	var results []evalvm.DocEvalResult
 	var active int
@@ -161,9 +161,14 @@ func evaluatePrepared(brain *evalvm.Brain, docs []evalvm.ExamDocument, gas uint6
 	} else {
 		results, active, err = evaluateGroups(brain, docs, workers)
 	}
-	elapsed, realtime := elapsedSeconds(start, time.Now())
+	elapsed, realtime := elapsedSeconds(start, now())
 	if err != nil {
 		return nil, err
+	}
+	// A sub-tick run has no measurable throughput. Avoid dividing by
+	// zero and returning a result that JSON cannot represent.
+	if elapsed <= 0 {
+		return nil, fmt.Errorf("group: nonpositive monotonic duration, cannot compute throughput")
 	}
 	var steps, totalGas, rawBytes uint64
 	var lossSum int64
@@ -183,12 +188,12 @@ func evaluatePrepared(brain *evalvm.Brain, docs []evalvm.ExamDocument, gas uint6
 			LossInt64:     result.LossInt64, TraceRoot: result.TraceRoot.Hex(),
 		}
 		if docTiming {
-			t0 := time.Now()
+			t0 := now()
 			solo, err := evalvm.EvaluateDocuments(brain, docs[i:i+1], limits)
 			if err != nil {
 				return nil, err
 			}
-			seconds, realSeconds := elapsedSeconds(t0, time.Now())
+			seconds, realSeconds := elapsedSeconds(t0, now())
 			if solo.Docs[0].TraceRoot != result.TraceRoot || solo.LossInt64 != result.LossInt64 {
 				return nil, fmt.Errorf("document %d changed between grouped and isolated evaluation", i)
 			}
