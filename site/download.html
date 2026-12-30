@@ -53,6 +53,9 @@
                 ><a href="#proof" id="showProof" data-en="View fingerprints ↓">查看校验依据 ↓</a>
               </div>
             </div>
+            <p class="direct subtle" data-en="Archived models only. RC2 node software is not available to download yet.">
+              仅提供历史模型。RC2 节点软件暂未开放下载。
+            </p>
           </div>
           <div class="art" aria-hidden="true">
             <canvas></canvas><span class="label l1"><i data-i="globe"></i><span data-en="Website">官网</span></span
@@ -153,9 +156,9 @@ curl -fsS "$api/download?gen=$N" -o "$out/model.noe"
           <summary data-en="How would chunked distribution work?">大模型如何分块分发？</summary>
           <div
             class="bodycopy"
-            data-en="The plan puts a model manifest on-chain. Nodes would exchange weight chunks off-chain and check each chunk against the manifest. A missing chunk would prevent completion. This service is not available on this site."
+            data-en="The design puts a model manifest on-chain. Nodes check each weight chunk against it and resume interrupted downloads by fetching missing chunks. Both steps have been tested locally. This site offers complete archived model files only."
           >
-            分块分发仍在规划中。链上记录模型清单，节点在链下传输权重，按清单逐块校验。缺少任何一块都无法完成下载。官网目前只提供完整的存档文件。
+            按设计，链上记录模型清单，节点在链下逐块校验权重，下载中断后只需补齐缺失的分块。分块校验和断点续传已在本地测试。官网目前只提供完整的模型存档。
           </div>
         </details>
       </section>

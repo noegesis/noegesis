@@ -1,9 +1,12 @@
 importScripts("/models.js", "/vm.js");
 
-const CACHE_NAME = "noegesis-pwa-v30";
+const CACHE_NAME = "noegesis-pwa-v31";
 const CORE_ASSETS = [
   "/",
   "/index.html",
+  "/testnet.html",
+  "/testnet.css",
+  "/testnet.js",
   "/explorer.html",
   "/explorer.js",
   "/explorer.css",
@@ -84,7 +87,7 @@ self.addEventListener("fetch", (event) => {
         const cache = await caches.open(CACHE_NAME);
         if (event.request.mode !== "navigate") return cache.match(event.request);
         const path = url.pathname;
-        const key = path === "/explorer" || path === "/security" || path === "/download" ? path + ".html" : path;
+        const key = ["/explorer", "/security", "/download", "/testnet"].includes(path) ? path + ".html" : path;
         if (!CORE_ASSETS.includes(key)) return cache.match(event.request);
         const page = await cache.match(key);
         // The host redirects .html URLs to clean paths during precaching.
