@@ -219,7 +219,8 @@ jobs:
       - name: Run full Go test suite on windows/amd64
         if: matrix.is_windows
         shell: bash
-        run: go test -v -count=1 ./...
+        # As on Unix, keep the 16 MiB TCP mesh out of the concurrent package run.
+        run: bash scripts/ci/run_r17.sh windows
 
       - name: Verify cross-language WeightRootV2 golden vectors (Unix)
         if: "!matrix.is_windows"

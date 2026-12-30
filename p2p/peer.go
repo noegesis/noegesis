@@ -295,6 +295,8 @@ func isConsensusPriorityMsg(msgType byte) bool {
 }
 
 type asyncPeerWriter struct {
+	onFrameErrorForTest func(string, error)
+
 	session      *peerSession
 	conn         net.Conn
 	writeTimeout time.Duration
@@ -794,6 +796,9 @@ func (w *asyncPeerWriter) runWriteLoop() {
 			// stops writing so no subsequent frame can ever follow a truncated
 			// frame on the TCP stream.
 			w.closeSend()
+			if report := w.onFrameErrorForTest; report != nil {
+				report("write", err)
+			}
 			if frame.onDrop != nil {
 				frame.onDrop()
 			}
@@ -1410,6 +1415,7 @@ type PeerNode struct {
 	BanDuration      time.Duration
 
 	// Package-private test hooks (zero overhead when nil; never exposed via CLI/env).
+	onFrameErrorForTest   func(string, error)
 	onBlockDecodedForTest func(height uint64)
 	onVoteVerifiedForTest func(vm BFTVoteMsg)
 
@@ -3012,6 +3018,7 @@ func (p *PeerNode) initWriter(pc *peerConn) *asyncPeerWriter {
 		p.SendLowMaxBytes,
 	)
 	writer.pull = p.newPeerPullSources()
+	writer.onFrameErrorForTest = p.onFrameErrorForTest
 	writer.session = pc.session
 	if pc.session != nil {
 		pc.pages = &p.syncRequests
@@ -3276,6 +3283,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			msgType, payload, err = pc.session.read(pc.conn, p.idleReadTimeout(), p.frameReadTimeout())
 		}
 		if err != nil {
+			if report := p.onFrameErrorForTest; report != nil {
+				report("read", err)
+			}
 			if pc.session != nil {
 				p.handleTransportError(pc, err)
 			}

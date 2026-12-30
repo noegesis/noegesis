@@ -8,6 +8,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,8 +58,20 @@ func r17World(t *testing.T, extraReveal bool) *r17Net {
 		c.EnableBFT(vs)
 		return c
 	}
+	started := time.Now()
+	var frameMu sync.Mutex
+	var frameErrors []string
 	for i := 0; i < 4; i++ {
 		n := NewPeerNode(fmt.Sprintf("r17-val-%d", i), w.mk())
+		// Either deadline can leave the same four committed tips and a
+		// missing link. Log the socket error before the final mesh snapshot.
+		n.onFrameErrorForTest = func(op string, err error) {
+			if !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
+				frameMu.Lock()
+				frameErrors = append(frameErrors, fmt.Sprintf("%s frame %s after %s: %v", n.ID, op, time.Since(started), err))
+				frameMu.Unlock()
+			}
+		}
 		n.BuildExamPayload = makeDeterministicExamPayload
 		n.DisableAutoTimers = true
 		n.NowFunc = func() time.Time { return time.Unix(1770000005, 0) }
@@ -91,6 +104,11 @@ func r17World(t *testing.T, extraReveal bool) *r17Net {
 		if !t.Failed() {
 			return
 		}
+		frameMu.Lock()
+		for _, msg := range frameErrors {
+			t.Log(msg)
+		}
+		frameMu.Unlock()
 		for _, n := range w.nodes {
 			n.bftMu.Lock()
 			hr := hrKey{Height: n.bft.height, Round: n.bft.round}
