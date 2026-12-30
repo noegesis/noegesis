@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Wallet and transaction pool**. Preserve Edge tier 0 when signing model commitments and reveals. Reject missing, null or unsupported node tiers before signing. Reject wrong-tier submissions before they reserve a pending nonce.
+
 - **Evaluation (D2)**. Process four signed Q4 weights per integer multiplication on large projections with at most 12,160 bytes of activation scratch on 64-bit targets. The scalar fallback, per-block rounding, gas and wire format are unchanged.
 
 - **Evaluation (D2)**. Reuse packed activation pairs across Q8 matrix rows with bounded scratch space. Quantization, per-block rounding, gas and execution traces are unchanged.

@@ -1,6 +1,9 @@
 package ledger
 
-import ncrypto "github.com/noegesis/noegesis/crypto"
+import (
+	ncrypto "github.com/noegesis/noegesis/crypto"
+	"github.com/noegesis/noegesis/protocol"
+)
 
 // MempoolV11 shares the existing nonce queues, replacement and fee ordering.
 // It holds a read-only view of the last certified state, never a v10 history.
@@ -108,6 +111,24 @@ func (m *MempoolV11) SubmitPrepared(prepared *PreparedMempoolTxV11) (ncrypto.Has
 	// A certificate may have arrived during signature verification.
 	if err := m.CheckTxType(tx.Type); err != nil {
 		return zero, false, err
+	}
+	// The witness is valid in isolation, but its signed tier must also
+	// match this chain. A wrong-tier free commit would otherwise reserve
+	// a nonce that a zero-balance sender cannot replace for a higher fee.
+	tier := m.pool.policy.Tier.TierID
+	switch tx.Type {
+	case TxCommit, TxBootstrapCommit:
+		if tx.Commitment.Tier != tier {
+			return zero, false, protocol.ErrTierMismatch
+		}
+	case TxReveal:
+		if tx.Reveal.Tier != tier {
+			return zero, false, protocol.ErrTierMismatch
+		}
+	case TxChallenge:
+		if tx.ChallengeTier != tier {
+			return zero, false, protocol.ErrTierMismatch
+		}
 	}
 	mp := m.pool.ensureMempool()
 	if mp.byID.Has(id) {
