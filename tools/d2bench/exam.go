@@ -59,17 +59,23 @@ func sourceCorpus(rev string) ([]byte, error) {
 	return corpus.Bytes(), nil
 }
 
-func examDocs(corpus []byte, exam string) ([][]byte, error) {
-	var sizes []int
+func examSizes(exam string) ([]int, error) {
 	switch exam {
 	case "canary":
-		sizes = []int{16 << 10}
+		return []int{16 << 10}, nil
 	case "full-128":
-		sizes = []int{64 << 10, 64 << 10}
+		return []int{64 << 10, 64 << 10}, nil
 	case "full-544":
-		sizes = []int{64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 32 << 10}
+		return []int{64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 64 << 10, 32 << 10}, nil
 	default:
 		return nil, fmt.Errorf("unknown exam %q", exam)
+	}
+}
+
+func examDocs(corpus []byte, exam string) ([][]byte, error) {
+	sizes, err := examSizes(exam)
+	if err != nil {
+		return nil, err
 	}
 	docs := make([][]byte, 0, len(sizes))
 	for _, size := range sizes {

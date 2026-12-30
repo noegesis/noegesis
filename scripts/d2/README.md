@@ -12,12 +12,14 @@ D2_PROFILE=compact D2_PART=quick scripts/d2/run.sh "$MODEL_DIR" "$OUT"
 D2_PROFILE=compact D2_PART=full544 D2_FULL544_QUANT=q8 D2_FULL544_KV=2048 \
   scripts/d2/run.sh "$MODEL_DIR" "$OUT"
 
-go run ./tools/d2bench verify -require-realtime "$OUT"/compact/developer-*.json
+go run ./tools/d2bench verify -require-realtime -corpus-rev 1faec13d3f95dddf1dba62964034d9388e29d53e "$OUT"/compact/developer-*.json
 ```
 
 紧凑布局的记录放在 `$OUT/compact/`，默认布局仍在 `$OUT/`。续跑时使用相同的 `$OUT`、配置、代码提交、模型和机器。不要将两种布局的记录放进同一次校验。旧记录缺少 `profile` 字段时按默认布局处理。单独运行快速检查和全卷不会产生完整矩阵。
 
-`verify` 比较同一配置下的原始整数损失、Gas、步数、文档和轨迹，另按每次运行的工作线程数核验分组。传入匹配的 M1 样本时，还能核对 M2 权重根、M3 读回字节和文件系统条目数、M5 每步 Gas。耗时和机器负载可不同。它只检查提供的样本之间是否一致，不能证明测量来源或矩阵完整性。
+`verify` 比较同一配置下的原始整数损失、Gas、步数、文档和轨迹，另按每次运行的工作线程数核验分组。传入匹配的 M1 样本时，还能核对 M2 权重根、M3 读回字节和文件系统条目数、M5 每步 Gas。耗时和机器负载可不同。
+
+每次校验都会检查考卷篇数和每篇字节数，允许在 UTF-8 字符边界回退最多 3 字节。上面的命令和 `run.sh` 的新测、续跑还会用 `-corpus-rev` 从本地 Git 重建固定考卷，逐篇核对顺序、长度和 SHA-256。请确保本地有该提交。省略此参数可在没有 Git 历史时核对记录内部的一致性，但不会核对原文。以上检查均不能证明实际执行过复算或矩阵完整。
 
 开发机上的结果不能替代项目方指定的参考机。配置不修改节点或协议上限。
 
