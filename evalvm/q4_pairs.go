@@ -1,7 +1,7 @@
 package evalvm
 
 // Prepare once for many Q4 rows. 152 blocks cover 4864 input elements
-// using 10,944 bytes of scratch space. Keep the scalar path for wider
+// using 12,160 bytes of scratch space. Keep the scalar path for wider
 // inputs and for matrices too small to amortize this preparation.
 const (
 	pairedQ4MaxBlocks = 152
@@ -10,31 +10,33 @@ const (
 
 type pairedQ4 struct {
 	scale  int32
-	offset uint32
-	lanes  [4][4]uint32
+	offset uint64
+	lanes  [2][4]uint64
 }
 
-// With B=2^16, (u + B*v)*(d + B*a) contributes u*a + v*d to
-// the high half of a uint32. The B^2 term wraps away. Pair nibbles
-// four positions apart so both weights can be extracted by one mask.
+// With B=2^16, put weights four nibbles apart into the four base-B
+// digits. Reverse the corresponding activations so the coefficient of
+// B^3 in their product is the desired dot. All higher terms wrap away.
 func (v *pairedQ4) prepare(x Q8Block32) {
 	v.scale = x.ScaleQ16
-	var sum int32
+	var sum uint64
 	for i := range v.lanes {
 		for j := range v.lanes[i] {
-			a, d := int32(x.Weights[8*i+j]), int32(x.Weights[8*i+j+4])
-			v.lanes[i][j] = uint32((a << 16) + d)
-			sum += a + d
+			k := 16*i + j
+			lane := uint64(int64(x.Weights[k])<<48 + int64(x.Weights[k+4])<<32 +
+				int64(x.Weights[k+8])<<16 + int64(x.Weights[k+12]))
+			v.lanes[i][j] = lane
+			sum += lane
 		}
 	}
-	// XOR maps each signed nibble w to w+8. Remove the bias and
-	// center the low half so it cannot borrow or carry into the dot.
-	v.offset = 1<<15 - (uint32(sum*8) << 16)
+	// XOR below biases every signed nibble by 8. Cancel the bias in
+	// *all* digits before centering the lower three to prevent borrows.
+	v.offset = 0x0000800080008000 - 0x0008000800080008*sum
 }
 
-func pairedQ4Product(w int32, x *[4]uint32) uint32 {
-	u := uint32(w) ^ 0x88888888
-	const mask = 0x000f000f
+func pairedQ4Product(lo, hi int32, x *[4]uint64) uint64 {
+	u := (uint64(uint32(lo)) | uint64(uint32(hi))<<32) ^ 0x8888888888888888
+	const mask = 0x000f000f000f000f
 	return (u&mask)*x[0] + ((u>>4)&mask)*x[1] + ((u>>8)&mask)*x[2] + ((u>>12)&mask)*x[3]
 }
 
@@ -47,12 +49,11 @@ func pairedQ4Row(w []int32, x []pairedQ4) int32 {
 			continue
 		}
 		pairs := &xv.lanes
-		sum := pairedQ4Product(blk[1], &pairs[0]) + pairedQ4Product(blk[2], &pairs[1]) +
-			pairedQ4Product(blk[3], &pairs[2]) + pairedQ4Product(blk[4], &pairs[3])
-		// QuantizeActivationBlockQ8 emits only [-127,127]. Thus the low
-		// sum is bounded by 16*15*127=30480, and the corrected signed
-		// dot by 32*8*127=32512. Both are strictly below 2^15.
-		dot := int64(int32(sum+xv.offset) >> 16)
+		sum := pairedQ4Product(blk[1], blk[2], &pairs[0]) + pairedQ4Product(blk[3], blk[4], &pairs[1])
+		// Digit j=0..3 sums 8*(j+1) signed products. Each has magnitude
+		// at most 8*127, so even the top digit fits (32512 < 2^15).
+		// The centered lower digits stay in [0,65535] without carries.
+		dot := int64(sum+xv.offset) >> 48
 		combinedScale := (int64(blk[0]) * int64(xv.scale)) >> FracBits
 		acc += (dot * combinedScale) >> 10
 	}

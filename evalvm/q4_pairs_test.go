@@ -115,3 +115,38 @@ func BenchmarkQ4Projection(b *testing.B) {
 		})
 	}
 }
+
+// Independently choose the sign of each packed digit. The lower three
+// convolution coefficients can have different signs even when the true
+// dot cancels, so a carry or borrow into digit 3 must be observable.
+func TestPairedQ4CrossDigitCarries(t *testing.T) {
+	for wm := 0; wm < 16; wm++ {
+		var vals [BlockSize32]int8
+		for j := range vals {
+			vals[j] = -8
+			if wm&(1<<((j/4)%4)) != 0 {
+				vals[j] = 7
+			}
+		}
+		w, err := PackQ4Matrix(1, BlockSize32, []Q4Block32{PackQ4Block32(Scale, vals)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for am := 0; am < 16; am++ {
+			x := Q8Block32{ScaleQ16: 1 << 10}
+			var want int32
+			for j, v := range vals {
+				x.Weights[j] = -127
+				if am&(1<<((j/4)%4)) != 0 {
+					x.Weights[j] = 127
+				}
+				want += int32(v) * int32(x.Weights[j])
+			}
+			var blocks [1]pairedQ4
+			blocks[0].prepare(x)
+			if got := pairedQ4Row(w.Values, blocks[:]); got != want {
+				t.Fatalf("weight mask=%04b activation mask=%04b: got %d want %d", wm, am, got, want)
+			}
+		}
+	}
+}
