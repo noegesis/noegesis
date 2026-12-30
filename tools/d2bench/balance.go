@@ -55,14 +55,47 @@ func groupsBySteps(counts []int64) [2][]int {
 // Each result slot belongs to one worker. Restore global document and batch
 // indices before computing totals and the trace in the original order.
 func evaluateBalanced(brain *evalvm.Brain, docs []evalvm.ExamDocument, groups [2][]int) ([]evalvm.DocEvalResult, error) {
+	// Check the partition before concurrent scatter. Every document must
+	// have one writer and no document may be silently dropped.
+	if len(docs) == 0 || len(groups[0])+len(groups[1]) != len(docs) {
+		return nil, evalvm.ErrInvalidExam
+	}
+	seen := make([]bool, len(docs))
+	for _, ids := range groups {
+		for _, id := range ids {
+			if id < 0 || id >= len(docs) || seen[id] {
+				return nil, fmt.Errorf("invalid document index %d: %w", id, evalvm.ErrInvalidExam)
+			}
+			seen[id] = true
+		}
+	}
 	ordered := make([]evalvm.DocEvalResult, len(docs))
 	run := func(ids []int) error {
-		for _, id := range ids {
-			res, err := evalvm.EvaluateDocuments(brain, docs[id:id+1], limits)
-			if err != nil {
-				return fmt.Errorf("document %d: %w", id, err)
+		if len(ids) == 0 {
+			return nil
+		}
+		// The original split is contiguous. Borrow that slice directly.
+		// For scattered groups copy only descriptors, never token or mask data.
+		start := ids[0]
+		var batch []evalvm.ExamDocument
+		for i, id := range ids {
+			if id != start+i {
+				batch = make([]evalvm.ExamDocument, len(ids))
+				for j, index := range ids {
+					batch[j] = docs[index]
+				}
+				break
 			}
-			row := res.Docs[0]
+		}
+		if batch == nil {
+			batch = docs[start : start+len(ids)]
+		}
+		res, err := evalvm.EvaluateDocuments(brain, batch, limits)
+		if err != nil {
+			return fmt.Errorf("document group %v: %w", ids, err)
+		}
+		for i, id := range ids {
+			row := res.Docs[i]
 			row.DocIndex = id
 			for i := range row.Batches {
 				row.Batches[i].DocIndex = id
