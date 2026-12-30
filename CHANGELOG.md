@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Evaluation (D2)**. Pair signed Q4 weights with precomputed activation lanes on large projections. The scalar fallback, per-block rounding, gas and wire format are unchanged.
+
 - **Evaluation (D2)**. Reuse packed activation pairs across Q8 matrix rows with bounded scratch space. Quantization, per-block rounding, gas and execution traces are unchanged.
 
 - **Offline import (D2)**. Add opt-in `-compact-gqa` to share KV heads while preserving context length. It produces a different program, weight root and trace. The default layout and active limits are unchanged.
