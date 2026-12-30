@@ -135,6 +135,12 @@ func candidate(f int, level uint32, r *rand.Rand) question {
 // The only history read is the previous eight successful trials. Construct
 // a new window on success. A failed draw never partially advances history.
 func generate(seed nc.Hash, l levels, prior history) (paper, history, error) {
+	return generateTrial(seed, l, prior, false)
+}
+
+// Position output is a separate offline arm. Keep the original answer
+// representation and its regression vectors available for comparison.
+func generateTrial(seed nc.Hash, l levels, prior history, positions bool) (paper, history, error) {
 	var out paper
 	var rng [families]*rand.Rand
 	for f, level := range l {
@@ -160,6 +166,9 @@ func generate(seed nc.Hash, l levels, prior history) (paper, history, error) {
 			if _, dup := seen[q.key]; dup || prior.contains(q.key) {
 				out.retries++
 				continue
+			}
+			if positions && f == sorting {
+				q = positionTask(q)
 			}
 			if q.answer == "" {
 				return paper{}, prior, errors.New("empty answer")
