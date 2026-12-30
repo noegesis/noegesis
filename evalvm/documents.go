@@ -281,6 +281,28 @@ func validateExamDocument(doc ExamDocument, vocabSize uint32) (steps uint64, tot
 	return steps, totalRawBytes, batchSize, nil
 }
 
+// unscoredProgram returns a read-only execution view for a masked step.
+// A final projection whose only destination is the transient output cannot
+// affect the committed state. No later instruction reads it, the mask
+// excludes its loss, and transient registers are cleared before reuse.
+// Keep the original program for validation, gas, commitments and all other
+// steps. In particular, output registers are allowed to be persistent.
+func unscoredProgram(p *Program, isState []bool) Program {
+	view := *p
+	n := len(p.Instructions)
+	if n == 0 || isState[p.OutputReg] {
+		return view
+	}
+	last := p.Instructions[n-1]
+	if last.Dst == p.OutputReg {
+		switch last.Op {
+		case OpMatVec, OpQMatVecQ4, OpQMatVecQ8:
+			view.Instructions = p.Instructions[: n-1 : n-1]
+		}
+	}
+	return view
+}
+
 func evaluateSingleDocument(
 	brain *Brain,
 	archHash, weightRoot ncrypto.Hash,
@@ -292,6 +314,8 @@ func evaluateSingleDocument(
 ) (DocEvalResult, error) {
 	p := brain.Program
 	regs, isState := allocRegisters(p)
+	masked := unscoredProgram(p, isState)
+	withoutLogits := Brain{Program: &masked, Weights: brain.Weights}
 	var maxDim uint32
 	for _, d := range p.RegisterDims {
 		if d > maxDim {
@@ -331,7 +355,12 @@ func evaluateSingleDocument(
 
 	for t := uint64(0); t < steps; t++ {
 		zeroTransientRegisters(regs, isState)
-		executeTokenStep(brain, regs, scratch, attnScratch, doc.Tokens[t], t, tracker)
+		scored := doc.ScoreMask == nil || doc.ScoreMask[t]
+		stepBrain := brain
+		if !scored {
+			stepBrain = &withoutLogits
+		}
+		executeTokenStep(stepBrain, regs, scratch, attnScratch, doc.Tokens[t], t, tracker)
 
 		stepBytes := uint64(1)
 		if doc.StepByteLens != nil {
@@ -340,7 +369,6 @@ func evaluateSingleDocument(
 		bIdx := int(byteOff / batchSizeU)
 		byteOff += stepBytes
 
-		scored := doc.ScoreMask == nil || doc.ScoreMask[t]
 		if scored {
 			loss, err := CrossEntropyMicroNats(regs[p.OutputReg], doc.Tokens[t+1])
 			if err != nil {
