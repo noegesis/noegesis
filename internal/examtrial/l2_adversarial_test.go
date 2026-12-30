@@ -116,7 +116,7 @@ func TestTrialFullReplay(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if r.TraceRoot.Hex() != "0680f70623a5712f8b25d0a9d0d7638cbd65369a30c826b511371e0346389827" || r.TotalGas != 171753216 || r.TotalMicroNats != 240176973437 || next != (levels{}) {
+	if r.TraceRoot.Hex() != "59f1108c9fd18bdc45644e0512f3b849015ca6f7db29a52deb5677e23034962a" || r.TotalGas != 178872576 || r.TotalMicroNats != 239994887866 || next != (levels{}) {
 		t.Fatal("offline baseline vector drift")
 	}
 	t.Logf("tasks=%d bytes=%d loss=%d gas=%d trace=%s next=%v", len(p.items), r.TotalScoredBytes, r.TotalMicroNats, r.TotalGas, r.TraceRoot.Hex(), next)
@@ -144,5 +144,32 @@ func TestTrialFullReplay(t *testing.T) {
 	bad.Program.VocabSize = 1
 	if l, h2, out, err := runBaseline(trialSeed(t, 2), levels{}, h, bad); err == nil || l != (levels{}) || !reflect.DeepEqual(h, h2) || out != nil {
 		t.Fatal("failed evaluation advanced trial")
+	}
+}
+
+func TestTrialBoundaryTokens(t *testing.T) {
+	vocab := make([][]byte, 256)
+	for i := range vocab {
+		vocab[i] = []byte{byte(i)}
+	}
+	// Unsegmented greedy encoding would swallow both answer boundaries.
+	vocab = append(vocab, nil, []byte(" 1"), []byte("2\n"), []byte("12"))
+	tok, err := evalvm.NewByteTokenizer(vocab, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := question{prompt: "6+6", answer: "12"}
+	raw := tok.EncodeGreedyLongest([]byte("6+6\nA: 12\n"))
+	if !slices.Contains(raw, 257) || !slices.Contains(raw, 258) {
+		t.Fatal("missing boundary collision")
+	}
+	d, err := q.document(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.Tokens, []uint32{256, '6', '+', '6', '\n', 'A', ':', ' ', 259, '\n'}) ||
+		!slices.Equal(d.ScoreMask, []bool{false, false, false, false, false, false, false, true, false}) ||
+		d.StepByteLens[7] != 2 {
+		t.Fatal("mixed token was charged, lost or reset context", d)
 	}
 }

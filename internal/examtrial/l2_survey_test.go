@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	nc "github.com/noegesis/noegesis/crypto"
@@ -79,8 +80,8 @@ func TestTrialLevelsReplay(t *testing.T) {
 		}
 		t.Logf("level=%d items=%d bytes=%d volumes=%v", level, len(p.items), checkVolume(t, p), p.volume)
 	}
-	if fmt.Sprintf("%x", digest.Sum(nil)) != "8f1dbdda685652c7a67c9358880cda1d9873115932e65b3df41532356f8cdada" {
-		t.Fatal("offline vector drift")
+	if fmt.Sprintf("%x", digest.Sum(nil)) != "96472a19674ad08a12a759011e5bfd82b0c8df72d5c1cdcd98c37dfe2085ddf1" {
+		t.Fatalf("offline vector drift %x", digest.Sum(nil))
 	}
 	t.Logf("vectors_sha256=%x", digest.Sum(nil))
 }
@@ -129,4 +130,38 @@ func TestTrialExposure(t *testing.T) {
 		}
 	}
 	t.Logf("warmup=%d rounds=%d items=%d answers=%d retries=%d within=0 previous8=0 spread_max=%d volumes=%v", historySize, rounds-historySize, items, answers, retries, spread, volumes)
+}
+
+// This is a regression probe on a fixed corpus, not a score threshold:
+// copying a bit (or its inverse) must no longer solve most of a paper.
+func TestTrialCopyShortcut(t *testing.T) {
+	var hits [3]int
+	n := 0
+	for _, q := range fixedTrial(t).items {
+		switch q.family {
+		case boolean:
+			words := strings.Fields(q.prompt)
+			for j, operand := range []string{words[1], words[3], strings.TrimSuffix(words[5], ";")} {
+				if len(operand) != len(q.answer) {
+					t.Fatal("width drift")
+				}
+				for i := range operand {
+					if operand[i] == q.answer[i] {
+						hits[j]++
+					}
+				}
+			}
+			n += len(q.answer)
+		case sorting:
+			if len(q.answer) != 10 || strings.Trim(q.answer, "0123456789") != "" {
+				t.Fatal("predictable separator scored")
+			}
+		}
+	}
+	for _, k := range hits {
+		if n == 0 || max(k, n-k)*10 > 6*n {
+			t.Fatal("copy shortcut", hits, n)
+		}
+	}
+	t.Logf("copy_hits=%v bits=%d", hits, n)
 }

@@ -102,24 +102,29 @@ func candidate(f int, level uint32, r *rand.Rand) question {
 		// A vector of independent binary inputs avoids the old eight-prompt set.
 		width := 10 + int(d)
 		a, b, c := pick(1<<width), pick(1<<width), pick(1<<width)
-		prompt = fmt.Sprintf("bitwise (%0*b AND NOT %0*b) OR %0*b; keep width", width, a, width, b, width, c)
-		answer = fmt.Sprintf("%0*b", width, (a&^b)|c)
+		// Copying a single input of the former AND-NOT/OR expression
+		// predicted 7/8 of the bits. Parity needs all three inputs.
+		prompt = fmt.Sprintf("bitwise %0*b XOR %0*b XOR %0*b; keep width", width, a, width, b, width, c)
+		answer = fmt.Sprintf("%0*b", width, a^b^c)
+		operands := []int64{a, b, c}
+		slices.Sort(operands)
+		identity = fmt.Sprintf("%d:%d,%d,%d", width, operands[0], operands[1], operands[2])
 	case sorting:
 		values := make([]int, 5+int(d))
 		for i := range values {
 			values[i] = 10 + r.IntN(90)
 		}
-		render := func() string {
+		render := func(separator string) string {
 			parts := make([]string, len(values))
 			for i, v := range values {
 				parts[i] = strconv.Itoa(v)
 			}
-			return strings.Join(parts, ",")
+			return strings.Join(parts, separator)
 		}
-		prompt = "sort ascending: " + render()
+		prompt = "sort ascending, no separators: " + render(",")
 		slices.Sort(values)
-		answer = render()
-		identity = answer // permutations of the same multiset are one exercise
+		answer = render("") // two digits per value, no free delimiters
+		identity = answer   // permutations of the same multiset are one exercise
 	}
 	if identity == "" {
 		identity = prompt
