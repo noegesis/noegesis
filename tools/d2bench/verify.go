@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/noegesis/noegesis/evalvm"
 )
@@ -104,13 +106,19 @@ func (run *verificationRun) validate() error {
 
 func (run *verificationRun) validateExam() error {
 	r := &run.Result
-	if (run.Exam != "canary" && run.Exam != "full-128" && run.Exam != "full-544") || r.Exam != run.Exam || len(r.Docs) == 0 || r.TraceRoot == "" || r.CorpusRevision == "" {
+	sizes, err := examSizes(run.Exam)
+	if err != nil || r.Exam != run.Exam || r.TraceRoot == "" || r.CorpusRevision == "" {
 		return fmt.Errorf("incomplete exam result")
+	}
+	if len(r.Docs) != len(sizes) {
+		return fmt.Errorf("%s requires %d documents, got %d", run.Exam, len(sizes), len(r.Docs))
 	}
 	var steps, bytes uint64
 	counts := make([]int64, len(r.Docs))
 	for i, d := range r.Docs {
-		if d.Tokens == 0 || d.Bytes == 0 || d.Tokens > math.MaxInt64-steps || d.Bytes > math.MaxInt64-bytes {
+		// examDocs only backs up to the start of a UTF-8 code point.
+		limit := uint64(sizes[i])
+		if d.Tokens == 0 || d.Tokens > math.MaxInt64-steps || d.Bytes > limit || limit-d.Bytes >= utf8.UTFMax {
 			return fmt.Errorf("invalid document %d size", i)
 		}
 		steps += d.Tokens
@@ -169,16 +177,36 @@ func checkLayouts(first map[string]verificationRun) error {
 	return nil
 }
 
-func verifyRuns(paths []string) (any, error) {
-	return verifyMeasurements(paths, false)
+// Use only the revision supplied by the operator, never a Git object
+// selected by a measurement file. validateExam checks the document count.
+func (run *verificationRun) checkCorpus(rev string, corpus []byte) error {
+	if run.Result.CorpusRevision != rev {
+		return fmt.Errorf("expected corpus revision %s", rev)
+	}
+	docs, err := examDocs(corpus, run.Exam)
+	if err != nil {
+		return err
+	}
+	for i, raw := range docs {
+		d := run.Result.Docs[i]
+		if d.Bytes != uint64(len(raw)) || d.SHA256 != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+			return fmt.Errorf("document %d does not match corpus %s", i, rev)
+		}
+	}
+	return nil
 }
 
-func verifyMeasurements(paths []string, requireRealtime bool) (any, error) {
+func verifyRuns(paths []string) (any, error) {
+	return verifyMeasurements(paths, false, "")
+}
+
+func verifyMeasurements(paths []string, requireRealtime bool, rev string) (any, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("verify requires raw run JSON paths")
 	}
 	first := make(map[string]verificationRun)
 	origins := make(map[string]string)
+	var corpus []byte
 	var profile string
 	var legacyExams int
 	for _, path := range paths {
@@ -197,6 +225,17 @@ func verifyMeasurements(paths []string, requireRealtime bool) (any, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if run.Measurement == "m5" {
+			if rev != "" {
+				if corpus == nil {
+					corpus, err = sourceCorpus(rev)
+					if err != nil {
+						return nil, fmt.Errorf("%s: load corpus %s: %w", path, rev, err)
+					}
+				}
+				if err := run.checkCorpus(rev, corpus); err != nil {
+					return nil, fmt.Errorf("%s: %w", path, err)
+				}
+			}
 			if err := run.checkTiming(requireRealtime); err != nil {
 				return nil, fmt.Errorf("%s: %w", path, err)
 			}
