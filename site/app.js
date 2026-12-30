@@ -6,6 +6,7 @@
       nav_download: "下载模型",
       hero_download: "下载模型 ↓",
       nav_start: "如何参与",
+      nav_progress: "测试网进度",
       nav_exp: "进化记录",
       nav_faq: "常见问题",
       nav_mech: "技术资料",
@@ -261,9 +262,9 @@
         { qTag: "01", q: "一个人也能改进模型吗？", a: ["个人或团队都可以自由训练。协议按提交的模型评分，团队内部如何分工由成员自行决定。"] },
         { qTag: "02", q: "下一代冠军怎样产生？", a: ["候选模型与上一代做同一份考卷。只有达到改进门槛并通过复核的胜者才能接替上一代。没有合格胜者就沿用原模型。"] },
         { qTag: "03", q: "冠军需要公开什么？", a: ["当前小模型公开可执行的模型程序和权重。训练源码和原始数据未必随模型提供。"] },
-        { qTag: "04", q: "模型从哪里下载？", a: ["本地节点提供完整的 .noe 模型，可按代次下载。官网和 GitHub 提供旧测试网的存档副本。下载页只核对这三代存档文件。"] },
-        { qTag: "05", q: "大模型如何分块分发？", a: ["分块分发方案已写入规范，尚未启用。按方案，链上记录模型清单，节点在链下传输权重并逐块校验。官网目前只提供完整的存档文件。"] },
-        { qTag: "06", q: "测试网进展到哪一步了？", a: ["主线已切换到 Wire v11，并支持受邀技术测试网。开网前还要完成节点 HTTP 接口加固、运维手册试用和跨两个网络的四机连续 72 小时演练。", "公开测试网首期计划只开放 Edge 档。考卷与评分机制、模型分块分发和纪元 0 基线锦标赛都要先通过验收。目前可在本地开发网训练和验证模型。旧测试网余额已作废。"] },
+        { qTag: "04", q: "模型从哪里下载？", a: ["官网和 GitHub 提供旧测试网的创世模型和两代冠军模型。下载页只核对这三份 .noe 存档。本地开发网的模型可从自己的节点按代次下载。RC2 节点软件暂未开放下载。"] },
+        { qTag: "05", q: "大模型如何分块分发？", a: ["按设计，链上记录模型清单，节点在链下逐块传输和校验权重。研发团队已在本地测试分块校验和断点续传。官网目前只提供完整的模型存档。"] },
+        { qTag: "06", q: "测试网进展到哪一步了？", a: ["主线已切换到 Wire v11。团队加强了节点 HTTP 接口防护，补充故障恢复测试并更新运维手册。受邀技术测试网尚未开放，不设奖励。开网前仍需新手独立试用手册，并在至少四台机器、两个网络上连续演练 72 小时。", "公开测试网首期计划只开放 Edge 档。考卷与评分机制、模型分块分发和纪元 0 基线锦标赛都要先通过验收。开放日期未定。目前可在本地开发网训练和验证模型。旧测试网余额已作废。"] },
       ],
       proto_curve_cap: "旧测试网第 6 期和第 12 期各产生一代冠军。曲线累计每期同卷的进步，不能直接比较不同考卷的原始分数。",
       proto_cli_head: "零外部依赖 Go 1.27 + Python 3 五行复现命令（v0.9.0）",
@@ -278,6 +279,7 @@
       nav_download: "Downloads",
       hero_download: "Download models ↓",
       nav_start: "Get involved",
+      nav_progress: "Testnet progress",
       nav_exp: "Model history",
       nav_faq: "FAQ",
       nav_mech: "Resources",
@@ -533,9 +535,9 @@
         { qTag: "01", q: "Can I train on my own?", a: ["Individuals and teams choose how to train. The protocol scores the submitted model."] },
         { qTag: "02", q: "How does a winner take over?", a: ["Challengers face the same test as the baseline. Only a verified winner above the improvement threshold replaces it. Otherwise the baseline stays."] },
         { qTag: "03", q: "What is published?", a: ["The current small models include the executable program and weights. Training code and raw data may be unavailable."] },
-        { qTag: "04", q: "Where can I get the model?", a: ["A local node can serve complete .noe models by generation. This site and GitHub host copies from the old testnet. The download page checks files against those three archived generations."] },
-        { qTag: "05", q: "How would large models be distributed?", a: ["Chunked distribution is specified and has yet to launch. The design records a model manifest on-chain. Nodes would transfer and verify weight chunks off-chain. This site currently serves complete archive files."] },
-        { qTag: "06", q: "How close are the testnets to opening?", a: ["The main branch now uses Wire v11 and supports the invite-only technical testnet. Before it opens, the team still needs to harden the node HTTP API, have a new operator try the runbook and run four machines across two networks for 72 hours.", "The public testnet is planned to start with Edge only. The exam and scoring changes, chunked model distribution and the epoch 0 baseline tournament must all pass review first. You can train and verify models on a local devnet now. Old testnet balances are void."] },
+        { qTag: "04", q: "Where can I get the model?", a: ["This site and GitHub host the genesis model and two winners from the old testnet. The download page checks only these three .noe files. Download your own devnet models by generation from your local node. The RC2 node software is not available for public download yet."] },
+        { qTag: "05", q: "How would large models be distributed?", a: ["The design puts a model manifest on-chain. Nodes exchange and verify weight chunks off-chain. The team has tested chunk verification and resumable downloads locally. This site offers complete archived model files only."] },
+        { qTag: "06", q: "How close are the testnets to opening?", a: ["The main branch uses Wire v11 and includes node HTTP safeguards, fault recovery tests and an updated operator guide. The invite-only technical testnet is still closed and offers no rewards. A first-time operator still needs to try the guide independently. A 72-hour trial on at least four machines across two networks is also required.", "The public testnet will start with Edge only. The exam and scoring changes, chunked model distribution and the epoch 0 baseline tournament must all pass review first. No launch date has been set. You can train and verify models on a local devnet now. Old testnet balances are void."] },
       ],
       proto_curve_cap: "Epochs 6 and 12 each produced a winner. This curve sums gains measured within each test. Raw scores from different tests are not directly comparable.",
       proto_cli_head: "Zero-Dependency Go 1.27 + Python 3 Quick Start (v0.9.0)",
@@ -572,6 +574,10 @@
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const key = el.getAttribute("data-i18n");
       if (c[key] !== undefined) el.textContent = c[key];
+    });
+
+    document.querySelectorAll(".progress-link").forEach((link) => {
+      link.href = "testnet.html?lang=" + lang;
     });
 
     // Eras (optional if present)

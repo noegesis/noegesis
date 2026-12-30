@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-en="Public testnet progress · Noegesis">公开测试网进度 · Noegesis</title>
+  <meta name="description" content="查看 Noegesis 公开测试网的开放条件、已完成的测试和下一步工作。">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="testnet.css">
+  <script src="navigation.js"></script>
+  <script src="testnet.js" defer></script>
+</head>
+<body class="testnet">
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/"><span class="brand-mark">Noegesis</span></a>
+      <nav class="nav-links" aria-label="导航 / Navigation">
+        <a href="/" data-en="Home">首页</a>
+        <a href="#progress" aria-current="page" data-en="Testnet progress">测试网进度</a>
+        <a href="explorer.html" data-en="Explorer">区块浏览器</a>
+        <a href="download.html" data-en="Model downloads">下载模型</a>
+      </nav>
+      <div class="controls">
+        <a id="language" class="btn-ctrl" href="?lang=en" lang="en" data-en="中文">EN</a>
+        <button id="theme-toggle" class="btn-ctrl" type="button" aria-label="切换主题 / Toggle theme">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19"><path class="moon" d="M21 14a9 9 0 0 1-11-11A9 9 0 1 0 21 14Z"/><g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="progress">
+    <div class="overview">
+      <canvas id="orbit" aria-hidden="true"></canvas>
+      <div class="intro">
+        <div class="flag"><span data-en="Not open yet">尚未开放</span></div>
+        <h1 data-en="Public testnet progress">公开测试网进度</h1>
+        <p data-en="The first public testnet will support Edge models only. No launch date has been set.">首期仅限 Edge 档模型，开放日期未定。</p>
+        <div class="revision">
+          <span data-en="Last checked">最近核对</span> <time datetime="2026-12-30">2026-12-30</time>
+          <a href="https://github.com/noegesis/noegesis/commit/dda0da7c0aa2bfcf7f6725f6ba467291e25c98a0">dda0da7 ↗</a>
+          <a class="ci" href="https://github.com/noegesis/noegesis/actions/runs/52768935398/attempts/1" data-en="Main CI ↗">主线检查 ↗</a>
+        </div>
+      </div>
+    </div>
+
+    <section id="requirements" aria-labelledby="requirements-title">
+      <div class="heading">
+        <h2 id="requirements-title" data-en="Three requirements for launch">开放前的三项条件</h2>
+        <a href="https://github.com/noegesis/noegesis/blob/dda0da7c0aa2bfcf7f6725f6ba467291e25c98a0/docs/ARCHITECTURE-DIRECTION.md#L145-L147" data-en="Launch criteria ↗">查看开放标准 ↗</a>
+      </div>
+      <div class="gates">
+        <article>
+          <div class="row">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3"/><rect x="9" y="2" width="6" height="4" rx="1.5"/><path d="m8 13 3 3 5-6"/></svg>
+            <span class="stage" data-en="Offline testing">离线测试中</span>
+          </div>
+          <h3 data-en="Exam design and scoring">出题与评分</h3>
+          <p data-en="The team has tested question selection and scoring offline. Nodes still need to reproduce the same results independently on a network.">已在离线环境复现选题和评分过程，还需在网络中验证各节点能独立得出相同结果。</p>
+          <details>
+            <summary data-en="What remains">还需验证什么</summary>
+            <p data-en="Review how the network selects questions, resists manipulation and rewards improvements under Phase B.">完成 Phase B 验收，包括随机选题、防止操纵评分，以及按模型进步发放奖励的规则。</p>
+            <a href="https://github.com/noegesis/noegesis/pull/224" data-en="Evidence #224 ↗">研发记录 #224 ↗</a>
+          </details>
+        </article>
+        <article>
+          <div class="row">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+            <span class="stage" data-en="Local testing">本地测试中</span>
+          </div>
+          <h3 data-en="Model distribution">模型分块分发</h3>
+          <p data-en="Local tests covered model reassembly and recovery. Download and verification performance still need to be measured on minimum-spec hardware.">已在本地测试模型重组和中断恢复。还需在最低配置的参考机上实测下载与复算性能。</p>
+          <details>
+            <summary data-en="What remains">还需验证什么</summary>
+            <p data-en="Set limits for Edge models using the measurements. Then test a full epoch with a real model across multiple nodes, including missing and damaged chunks.">根据实测确定 Edge 档上限，再用真实模型跨节点跑完一个纪元，验证缺块、损坏和中断恢复。</p>
+            <a href="https://github.com/noegesis/noegesis/blob/dda0da7c0aa2bfcf7f6725f6ba467291e25c98a0/docs/BRAIN-DISTRIBUTION-PLAN.md" data-en="Distribution plan ↗">分块分发计划 ↗</a>
+            <a href="https://github.com/noegesis/noegesis/pull/208" data-en="Evidence #208 ↗">研发记录 #208 ↗</a>
+          </details>
+        </article>
+        <article>
+          <div class="row">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12v6a6 6 0 1 1-12 0zM6 5H2v2a5 5 0 0 0 5 5m11-7h4v2a5 5 0 0 1-5 5M12 15v6m-5 0h10"/></svg>
+            <span class="stage pending" data-en="Pending">待开展</span>
+          </div>
+          <h3 data-en="Baseline tournament">创世基线锦标赛</h3>
+          <p data-en="Eligible open models will take the same exam. The winner sets the starting score for future challengers.">待出题和分发机制就绪后，让合规的开源模型同卷参赛。胜者将成为后续挑战者的起点。</p>
+          <details>
+            <summary data-en="What remains">还需验证什么</summary>
+            <p data-en="Independent operators must reproduce each model, verify the scores and record the selected baseline in genesis.">独立运营者需复现模型、核验成绩，并将胜出的基线模型写入创世记录。</p>
+            <a href="https://github.com/noegesis/noegesis/blob/dda0da7c0aa2bfcf7f6725f6ba467291e25c98a0/spec/SPEC-005-TOKENOMICS.md#L35-L55" data-en="Selection rules ↗">基线选择规则 ↗</a>
+          </details>
+        </article>
+      </div>
+    </section>
+
+    <section id="technical" aria-labelledby="technical-title">
+      <div class="heading">
+        <h2 id="technical-title" data-en="Invite-only technical testnet">受邀技术测试网</h2>
+        <a href="https://github.com/noegesis/noegesis/blob/dda0da7c0aa2bfcf7f6725f6ba467291e25c98a0/docs/TECH-TESTNET-PLAN.md" data-en="Test plan ↗">技术测试计划 ↗</a>
+      </div>
+      <p class="lead" data-en="This separate network tests node reliability. It is not open yet. Test tokens have no value, there are no rewards, and data may be erased.">技术测试网用于验证节点稳定性，目前尚未开放。测试代币无价值，不设奖励，数据可能清零。</p>
+      <ol class="trail">
+        <li class="done"><h3 data-en="Local rehearsal complete">本机演练已完成</h3>
+          <p data-en="Wire v11 nodes completed local upgrade, committee rotation and recovery drills. RC2 is an internal build and is not available for public download.">Wire v11 节点已在本机演练升级、换届与故障恢复。RC2 仅供内部测试，暂未开放下载。</p></li>
+        <li><h3 data-en="Operator and hardware trials pending">待真人试用和多机实测</h3>
+          <p data-en="A person with no coding experience must try the operator guide independently. At least four machines on two networks must run for 72 hours, including an upgrade, committee rotation and rolling restarts without a fork.">需由没有编程经验的人独立试用运维手册。还要用至少四台机器跨两个网络连续演练 72 小时，完成升级、换届和逐台重启，并确认没有分叉。</p></li>
+        <li><h3 data-en="Before opening to invited operators">受邀开放前</h3>
+          <p data-en="After technical review, the network needs at least four independent operators and two independently operated seed nodes, seven days’ notice of genesis, a signed release, independent verification and launch approval.">技术验收后，还需至少四名独立运营者和两个由不同运营者维护的种子节点。创世信息须提前至少七天公告，并完成版本签名、独立验签和开网授权。</p></li>
+      </ol>
+    </section>
+    <section class="today">
+      <h2 data-en="What you can do now">现在可以做什么？</h2>
+      <div class="choices">
+        <a href="/#playground" data-en="Try an archived model →">试用历史模型 →</a>
+        <a href="download.html" data-en="Download and verify a model →">下载并验真模型 →</a>
+        <a href="/#genesis" data-en="Run a local devnet →">运行本地开发网 →</a>
+      </div>
+    </section>
+  </main>
+  <footer><a href="/" data-en="← Back to Noegesis">← 返回 Noegesis 首页</a></footer>
+</body>
+</html>
