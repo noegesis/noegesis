@@ -1,6 +1,5 @@
 # Wire v11 拆分计划
 
-> 维护者：架构负责人（Claude）。研发执行：Google Antigravity。  
 > 本文是 Wire v11 实现顺序的唯一依据，取代 `#83` 正文里的历次版本。修改建议写在 PR 正文，由架构师改本文。  
 > 规则以 [`SPEC-003`](../spec/SPEC-003-P2MR-AND-NETWORK.md)、[`SPEC-005`](../spec/SPEC-005-TOKENOMICS.md)、[`SPEC-006`](../spec/SPEC-006-OPTIMISTIC-VERIFICATION.md) 为准。本文只排顺序、写测试要求，两者冲突时以规范为准。
 

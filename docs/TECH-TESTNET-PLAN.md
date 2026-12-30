@@ -1,91 +1,170 @@
-# 技术测试网计划
+# Technical testnet plan
 
-> 维护者：架构负责人（Claude）。研发执行：Google Antigravity。  
-> 项目负责人于 2026-12-13 决定：在 Phase D 公开测试网之前，先开一个不计价值的技术测试网。  
-> 规则以 [`SPEC-003`](../spec/SPEC-003-P2MR-AND-NETWORK.md)、[`SPEC-005`](../spec/SPEC-005-TOKENOMICS.md) 为准，两者冲突时以规范为准。**当前状态：未开放。**
+**Status — not open.** The technical testnet is a rehearsal for invited operators.
+Its tokens have no value and balances can be reset at any time. There are no rewards.
+The [opening requirements](#5-opening-requirements) still apply after the software is merged.
 
-## 1. 测什么，不测什么
+On 2026-12-13 the project owner decided to run this network before the Phase D public testnet.
+[SPEC-003](../spec/SPEC-003-P2MR-AND-NETWORK.md) and [SPEC-005](../spec/SPEC-005-TOKENOMICS.md)
+take precedence over this plan.
 
-| | 技术测试网（本文） | Phase D 公开测试网 |
+## 1. Scope and participation
+
+| | Technical testnet | Phase D public testnet |
 | --- | --- | --- |
-| 目的 | 真实网络下的联网、出块、换届、重启、同步和升级 | 真实考卷、打分和经济机制 |
-| 参与者 | 受邀的独立运营者 | 任何人 |
-| 前置 | Wire v11 切换（不等 Phase B） | Phase B 和 E5-a 纪元 0 基线锦标赛 |
-| 代币 | 无价值，随时清零 | 按 `ARCHITECTURE-DIRECTION.md §4` 的规定 |
+| Purpose | Test connectivity, block production, committee changes, restarts, synchronization and upgrades across real networks. | Test real exams, scoring and economic incentives on the Edge tier. |
+| Participants | Invited independent operators | Anyone |
+| Prerequisites | Wire v11 cutover. Phase B is not required to start. | Phase B, [chunked model distribution](BRAIN-DISTRIBUTION-PLAN.md) and the E5-a epoch 0 baseline tournament recorded in genesis. |
+| Tokens | No value. Balances may be reset at any time. | Governed by [Architecture Direction §4](ARCHITECTURE-DIRECTION.md). |
 
-- 不得承诺或暗示积分、空投、快照、主网兑换或任何其他奖励。
-- 不得用它证明考卷公平、模型进步或经济模型成立。出块者影响考卷的问题要到 Phase B 才根治。
-- 运行时间**不计入**主网门槛第 6 条的 12 个纪元。
-- 「受邀」指创世委员会和种子地址由我们确定，**不是访问控制**：节点没有准入名单，拿到创世文件和地址的人都能连入。安全设计必须假定有陌生节点。
+Invitations determine the initial committee and the seed addresses we distribute.
+Nodes have no allowlist. Anyone with the genesis file and addresses can connect,
+so operators must expect unknown peers.
 
-## 2. 为什么等 Wire v11
+- Never promise or imply points, airdrops, snapshot eligibility, mainnet conversion or any other reward.
+- Do not use this rehearsal as evidence of exam fairness, model improvement or economic viability.
+  Block proposers can still influence exams until Phase B.
+- Time on this network does not count toward the 12 epochs required by mainnet gate 6.
 
-- v10 是否按链上质押更换委员会，由每个节点自己的启动参数 `-dynamic-bft` 决定，没有写入创世。有人质押后，参数不同的节点会算出不同的委员会。v11 已规定删除这两种模式（SPEC-003 §3.8.2）。
-- v10 的引导委员会权重没有到期机制，v11 才有（SPEC-005 §5.2）。
-- v11 使用新创世，不重放旧历史。在 v10 上开网，切换时必须全部重来。
+## 2. Why Wire v11 is required
 
-## 3. 准备工作
+In v10 each operator's local `-dynamic-bft` flag determined whether on-chain stake
+changed the committee. Genesis did not record that choice. Nodes with different
+settings could derive different committees after a stake transaction.
+Wire v11 specifies one rule in SPEC-003 §3.8.2 and provides for the expiry of
+bootstrap voting power under SPEC-005 §5.2. It starts from fresh genesis and
+does not replay v10 history. A rehearsal on v10 would have to start over.
 
-每项单独开 PR、单独验收。T1 先出规范，再写代码。T3–T6、T8、T9 可以与 v11 并行，但不得改变 v10 的有效性判断、编码、状态根和 golden。
+## 3. Preparation and acceptance
 
-| 序号 | 工作 | 前置 | 验收条件 |
-| --- | --- | --- | --- |
-| T1 | 规范：技术测试网的 `network_id` 和策略参数 | v11 第 07 项 | 写入 SPEC-003 网络表和 SPEC-005 策略表，附 PolicyHash v3 golden。要求见 §4。 |
-| T2 | 代码：按 T1 加入新网络 | T1、v11 第 22 项 | 现有网络的策略和 golden 不变；与其他网络的节点互相拒绝；创世可由独立运营者各自算出同一哈希。 |
-| T3 | 节点状态可观测 | 无 | `/api/status` 给出当前轮次、最近提交高度的状态根、各验证者最近一次签名高度。只读，不进入共识；字段缺失或未启用时如实返回，不填假值。 |
-| T4 | 跨节点比对工具 | T3 | 输入多个节点地址，在共同高度比对区块哈希和状态根。发现分歧、停链或节点不可达时以不同的非零退出码报告。反例：人为改动一个节点的状态根必须报错。 |
-| T5 | 多进程故障测试 | 无 | 4 个验证者，独立进程和数据目录。覆盖：逐个强制终止再重启；停 1 个仍出块；停 2 个停止出块、不分叉，恢复后继续；2 对 2 分区后恢复；加网络延迟；新节点中途加入。每例结束后全部节点状态根相同。 |
-| T6 | 运营手册 | 无 | 密钥生成、备份和迁移；同一密钥不得在两台机器上同时运行；迁移时必须带上签名状态文件；升级、重置、日志收集；至少一种开机自启方式。由没写过代码的人照做一遍并记录问题。 |
-| T7 | 自有机器演练 | T2–T6、T8、T9、v11 第 22 项 | 至少 4 台机器、2 个不同网络，连续运行 72 小时，完成一次委员会更换、一次计划内升级和逐台重启，无分叉。 |
-| T8 | p2p 发送不受慢节点影响 | 无 | 写失败后立即关闭连接，不再写入任何帧；读循环和广播不因单个节点停顿；一个握手后不读数据的节点，不影响其他节点按时收到提案、投票和区块。每条撤掉修复后测试必须变红。 |
-| T9 | 数据目录互斥、正常停止和残缺日志恢复 | 无 | 同一数据目录只允许一个进程使用，Linux、macOS、Windows 都由操作系统的文件锁保证，强杀后可立即重启；收到 SIGTERM 时停止共识、写完数据后返回 0；`blocks.log` 只有最后一条没写完时，先备份再去掉残缺部分，然后从网络补齐，其他损坏一律拒绝启动。四个验证者的最后一条记录同时残缺时，重启后已定稿区块的哈希不变，且没有双签。 |
+Review and accept each item in a separate PR. Specify T1 before implementing T2.
+T3–T6, T8 and T9 may proceed in parallel with Wire v11 provided they preserve
+v10 validity rules, encodings, state roots and golden vectors.
 
-### 进度（截至 `b1607fc`，2026-12-17）
+| Item | Depends on | Acceptance criteria |
+| --- | --- | --- |
+| T1 · Network specification | Wire v11 item 07 | Add the technical `network_id` to the SPEC-003 network table and its parameters to the SPEC-005 policy table. Include the PolicyHash v3 golden vector. See §4. |
+| T2 · Network implementation | T1 and Wire v11 item 22 | Implement T1. Preserve the policies and golden vectors for existing networks. Nodes on different networks must reject one another. Independent operators must derive the same genesis hash. |
+| T3 · Node status | None | Expose the current round, the state root at the latest committed height and each validator's last signing height through `/api/status`. Keep this read-only and outside consensus. Report missing or disabled fields accurately, without fabricated values. |
+| T4 · Node comparison | T3 | Given multiple node addresses, compare block hashes and state roots at a common height. Return distinct nonzero exit codes for disagreement, a stalled chain and an unreachable node. A deliberately altered state root on one node must trigger an error. |
+| T5 · Multi-process faults | None | Run four validators in separate processes with separate data directories. Kill and restart each in turn. With one down, blocks must continue. With two down, the chain must halt without forking and resume on recovery. Heal a 2–2 partition, introduce network delay and add a late joiner. All nodes must agree on the state root after each case. |
+| T6 · Operator runbook | None | Cover key generation, backup and migration, upgrades, resets, log collection and at least one way to start at boot. Never run the same key on two machines at once. Always move the signing state file with the key. A person who did not write the code must follow the instructions and record any issues. |
+| T7 · Rehearsal on project machines | T2–T6, T8, T9 and Wire v11 item 22 | Run continuously for 72 hours on at least four machines across at least two distinct networks. Complete a committee change, a planned upgrade and rolling restarts without a fork. |
+| T8 · Slow peers | None | Close the connection immediately on a write failure and write no further frames. A stalled peer must not block the read loop or broadcasts. A peer that stops reading after the handshake must not delay proposals, votes or blocks to others. Removing each fix must make its regression test fail. |
+| T9 · Data integrity and shutdown | None | Enforce one process per data directory with OS file locks on Linux, macOS and Windows. Allow immediate restart after a forced kill. On `SIGTERM`, stop consensus, flush data and exit with code 0. If only the final `blocks.log` record is incomplete, back up the log, trim the partial record and recover from peers. Refuse startup on any other corruption. If all four validators lose the end of their final record, restart must preserve finalized block hashes without double-signing. |
 
-| 序号 | 状态 |
+### Progress through [d109724](https://github.com/noegesis/noegesis/commit/d1097241cf21e942cdb1d9ac338f0b3241d5d86e)
+
+The Wire v11 cutover merged in [#194](https://github.com/noegesis/noegesis/pull/194).
+The following records distinguish merged software and local tests from operator acceptance.
+
+| Item | Evidence and remaining work |
 | --- | --- |
-| T1 | 规范已写入 SPEC-003 §3.1、§3.5、§3.8.1、§5.3 和 SPEC-005 §3「Technical Testnet Parameter Profile」（2026-12-18） |
-| T2、T7 | 未开始，等 v11 |
-| T3 | 已验收：#102（`4e3f9cf`） |
-| T4 | 已验收：#105（`2a973c7`） |
-| T5 | 已验收：#107（`753a55a`）。它抓不稳双签，还需加一个直接监听投票的旁观节点，另开 PR |
-| T6 | 手册已验收：#103（`4990c13`）、#106（`a00fd0d`）。还需由没写过代码的人照做一遍并记录问题，之前不算完成 |
-| T8 | 已验收：#100（`9275ee1`）。跨公网的真实慢速网络留到 T7 验证 |
-| T9 | 已验收：数据目录互斥 #111（`5758458`）、残缺日志恢复 #118（`eef5eef`）、正常停止 #119（`8a6b024`）。真实的 systemd、launchd、docker 停止留到 T7 验证 |
+| T1 | [#137] specified the network and policy in SPEC-003 §§3.1, 3.5, 3.8.1 and 5.3 and the SPEC-005 §3 technical testnet profile. |
+| T2 | [#185] specified the no-exam certificate. [#195] implemented Wire v11 admission and settlement with a certificate when exam material is insufficient. |
+| T3 | Read-only status accepted in [#102]. |
+| T4 | Cross-node comparison accepted in [#105]. |
+| T5 | The original suite was accepted in [#107]. [#163] added direct observation of signed votes. [#199] exercises Wire v11 faults with an independent encrypted session to each validator. |
+| T6 | The [runbook](OPERATOR-RUNBOOK.md) and templates were accepted in [#103] and [#106]. [#196] and [#201] updated Wire v11 instructions. **Pending** — a person who did not write the code must complete and document the walkthrough. |
+| T7 | [#221] fixed Edge tier handling during admission. **Pending** — local trials do not establish a 72-hour run across four machines and two networks. |
+| T8 | [#100] covered slow peers. [#148] covered sync under load and [#220] covered reads during vote processing. Verify real slow links across public networks in T7. |
+| T9 | Data directory locking [#111], partial log recovery [#118] and graceful shutdown [#119] were accepted. [#200] added Wire v11 process tests. Verify actual systemd, launchd and Docker stops in T7. |
 
-## 4. T1 的参数要求
+[#197] added HTTP admission limits and recent receipt indexing. Check for remaining
+HTTP issues before opening. No merge alone satisfies §5.
 
-现有 `noegesis-testnet-1` 不能直接用：它使用 Desktop 档的过渡策略，而 Desktop 档在 Phase C 完成前不得对外开放；纪元只有 10 块，阶段最短时长合计 9 秒，不适合跨地区运行。
+## 4. Technical network parameters
 
-- 档位：仅 Edge 档。
-- 纪元：建议 360 块（144 / 72 / 72 / 72），目标出块间隔 10 秒，约 1 小时一个纪元。这样两天内就能走完引导委员会退出流程。
-- 阶段最短时长、解绑期、签名窗口、引导委员会退出参数：在规范 PR 中逐项给出数值和理由，并满足现有全部界限。
-- 考卷大小：一个纪元内，最低配置的验证者必须能完成全量复算，规范 PR 附实测数据。
+The existing `noegesis-testnet-1` uses an interim Desktop policy. Desktop must
+remain closed to external users until Phase C is complete. Its 10-block epochs
+and combined phase minimum of 9 seconds are unsuitable for operation across regions.
 
-以上数值以合并后的规范为准。
+T1 requires an Edge-only profile. The specification PR must justify the phase
+minimums, unbonding period, signing window and bootstrap expiry parameters within
+all existing bounds. Include measurements showing that a minimum-spec validator
+can re-verify the full exam within one epoch. The merged specifications govern.
 
-**T1 已定（2026-12-18）**：`network_id = noegesis-techtest-1`，创世 `network = "testnet"`（零预挖），只在 Wire v11 下存在。策略为 `TechTestnetEdgePolicy()`：Edge 档，纪元 144 / 72 / 72 / 72 块，阶段最短时长 720 / 360 / 360 / 360 秒；考卷 1,536 B（显著性 64 B × 16），因为 Phase A2 把考卷放在区块里，上限 256 KiB，装不下主网 Edge 档的 128 KiB 考卷。引导委员会退出参数 K_sunset = 24、S_handover = 1,000 NOE、N_min = 4、D = 12、W = 180、50%，最早约 35 小时完成。解绑期和证据有效期都是一个纪元。PolicyHash v3 = `662359961253eea2…`。复算实测（M5 Max，机器高负载，单线程）：Edge 档最坏的大脑跑完 1,536 B 考卷最多 878 毫秒，192 B canary 最多 162 毫秒；按最低配置（2 vCPU、4 GiB）慢 10 倍估算，每个纪元约能复算 340 个候选。10 倍是假设，T7 必须在真实最低配置上实测，并记录阶段边界区块的应用耗时；T2 设置 BFT 超时时要考虑这段复算。
+### T1 profile adopted on 2026-12-18
 
-## 5. 开放条件（全部满足）
+| Parameter | Value |
+| --- | --- |
+| Network | Wire v11 only, `network_id = noegesis-techtest-1`, genesis `network = "testnet"`, zero premine |
+| Policy | `TechTestnetEdgePolicy()`, Edge only |
+| Epoch | 360 blocks in four phases of 144 / 72 / 72 / 72 blocks. Minimum durations are 720 / 360 / 360 / 360 seconds. A 10-second target interval gives about one hour per epoch. |
+| Exam | 1,536 B full exam, 192 B canary, significance threshold of 64 B × 16 batches |
+| Bootstrap voting power | `K_sunset = 24`, `S_handover = 1,000 NOE`, `N_min = 4`, `D = 12`, `W = 180`, minimum signed share 50%. At the target interval, expiry can finish in about 35 hours, within two days. |
+| Unbonding period and maximum evidence age | One epoch each |
+| PolicyHash v3 | `662359961253eea214f30c53cacd078efaf96d186cbf81071a2998cd2d294e64` |
 
-1. Wire v11 第 01–22 项全部验收，没有未关闭的 P0。
-2. T1–T9 全部验收；节点 HTTP 加固的剩余项关闭。
-3. 至少 **4 个互相独立的运营者**，初始投票权相等。任何一方控制的投票权合计低于三分之一，同一运营者、同一云账号都算一方。
-4. 至少 2 个由不同运营者维护的种子节点，地址可解析、可连接。
-5. 按 [`PUBLIC-TESTNET.md`](PUBLIC-TESTNET.md) 的流程公布创世，提前至少 7 天公告。公告首段写明代币无价值、数据会清零。
-6. 发布文件有签名，运营者各自验证过二进制和创世文件。
-7. 项目负责人明确授权开网。
+Phase A2 stores the exam in a block as 32-bit tokens. The mainnet Edge exam
+(128 KiB plus its canary) exceeds the 256 KiB limit after encoding.
 
-## 6. 运行目标与停止条件
+**Measured on a developer machine.** On a heavily loaded M5 Max, the slowest
+Edge case tested on one thread took 878 ms for the full exam and 162 ms for the
+canary. Assuming a 2 vCPU, 4 GiB validator takes ten times as long gives an
+estimate of about 340 candidates per nominal epoch. The slowdown is an assumption.
+T2 must account for re-verification in BFT timeouts. T7 must measure the cost on
+actual minimum-spec hardware and record how long phase-boundary blocks take to apply.
 
-**目标**：连续运行至少 14 天，期间
+## 5. Opening requirements
 
-- 在共同高度上，全部诚实节点的区块哈希和状态根相同；
-- 至少一名新验证者加入、一名验证者退出，引导委员会按规则退出；
-- 每名验证者至少重启一次，至少一个新节点从头同步到最新高度；
-- 完成一次计划内升级；
-- 每次停链都有原因、日志和结论。
+All seven conditions must hold before the technical testnet opens.
 
-**立即停止并保留全部数据**：同一高度出现两个已提交区块；状态根不一致；铸造数量与规则不符；诚实验证者被误罚；所有仍有投票权的候选者都已被证实双签（此时含证据的区块按 SPEC-003 §3.8.2 第 4 条被拒，证据无法入块，已双签的旧委员会仍会继续出块）。查明根因并加回归测试后，用新的创世重开，不在原链上修补。
+1. All Wire v11 items 01–22 have passed acceptance and no P0 issue remains open.
+2. T1–T9 have all passed acceptance and all remaining node HTTP hardening issues are closed.
+3. At least **four independent operators** start with equal voting power. Each party controls
+   less than one third in total. Count all validators under the same operator or the same
+   cloud account as one party.
+4. Different operators maintain at least two seed nodes with resolvable, reachable addresses.
+5. Publish genesis following [the genesis procedure](PUBLIC-TESTNET.md) and announce the
+   network at least seven days in advance. State in the first paragraph that tokens have
+   no value and data will be reset.
+6. Release artifacts are signed. Each operator has independently verified the binaries and genesis file.
+7. The project owner has explicitly authorized opening the network.
 
-结束后写复盘，公开目标完成情况和全部已知问题。
+<a name="6-运行目标与停止条件"></a>
+
+## 6. Operating goals and stop conditions
+
+Run continuously for **at least 14 days**. During that period meet all five goals.
+
+- All honest nodes agree on block hashes and state roots at common heights.
+- At least one new validator joins and at least one validator leaves. Bootstrap voting power expires according to the rules.
+- Every validator restarts at least once. At least one new node syncs from genesis to the tip.
+- Operators complete a planned upgrade.
+- Every halt has a documented cause, logs and a conclusion.
+
+**Stop immediately and preserve all data** if any of the following occurs.
+
+- Two different blocks commit at the same height.
+- State roots disagree at the same height.
+- Issuance differs from the rules.
+- An honest validator is wrongly slashed.
+- Every candidate with remaining voting power has been proven to have double-signed.
+  In this case SPEC-003 §3.8.2 rule 4 rejects the block containing the evidence.
+  The evidence cannot be included and the old committee can continue producing blocks.
+
+Identify the root cause and add a regression test before restarting with fresh genesis.
+Do not patch the existing chain. Publish a postmortem covering each goal and all known issues.
+
+[#100]: https://github.com/noegesis/noegesis/pull/100
+[#102]: https://github.com/noegesis/noegesis/pull/102
+[#103]: https://github.com/noegesis/noegesis/pull/103
+[#105]: https://github.com/noegesis/noegesis/pull/105
+[#106]: https://github.com/noegesis/noegesis/pull/106
+[#107]: https://github.com/noegesis/noegesis/pull/107
+[#111]: https://github.com/noegesis/noegesis/pull/111
+[#118]: https://github.com/noegesis/noegesis/pull/118
+[#119]: https://github.com/noegesis/noegesis/pull/119
+[#137]: https://github.com/noegesis/noegesis/pull/137
+[#148]: https://github.com/noegesis/noegesis/pull/148
+[#163]: https://github.com/noegesis/noegesis/pull/163
+[#185]: https://github.com/noegesis/noegesis/pull/185
+[#195]: https://github.com/noegesis/noegesis/pull/195
+[#196]: https://github.com/noegesis/noegesis/pull/196
+[#197]: https://github.com/noegesis/noegesis/pull/197
+[#199]: https://github.com/noegesis/noegesis/pull/199
+[#200]: https://github.com/noegesis/noegesis/pull/200
+[#201]: https://github.com/noegesis/noegesis/pull/201
+[#220]: https://github.com/noegesis/noegesis/pull/220
+[#221]: https://github.com/noegesis/noegesis/pull/221
