@@ -27,6 +27,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 - **Edge weight storage (D3)**. Add a test-only disk cache for verified chunks with shared payloads, resumable reads and retention-aware cleanup. Wire v11 nodes do not open it.
 
+- **P2P (R17)**. Read up to eight queued frames within the shared sync budget while votes are being processed, preserving dispatch order, frame deadlines and disconnects on write errors.
+
 - **CI (R17)**. Isolate the Windows full-size TCP fixtures and check coverage on all platforms. Only tests install the internal frame error observer. Transport deadlines are unchanged.
 
 - **Operator rehearsal (T6)**. Clarify the techtest polling default in CLI help, local loopback setup, comparison endpoints and release network checks. Runtime defaults are unchanged.

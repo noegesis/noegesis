@@ -3269,6 +3269,9 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			default:
 			}
 			msgType, payload, err = f.typ, f.payload, f.err
+			if f.last {
+				page = nil
+			}
 			if f.size != 0 {
 				// The handoff is terminal. Let the first block start a new
 				// batch before verification, even under budget pressure.
@@ -3322,6 +3325,12 @@ func (p *PeerNode) readLoop(pc *peerConn) {
 			default:
 				continue
 			}
+		}
+		// Vote verification can wait for the consensus lock. Keep draining
+		// this connection while it waits, without dispatching a later frame
+		// ahead of the vote or competing with an active sync reader.
+		if page == nil && (msgType == MsgPrevote || msgType == MsgPrecommit) {
+			page = p.syncReads.readBatch(pc.conn, p.idleReadTimeout(), p.frameReadTimeout(), stopReads, pc.session, false)
 		}
 		switch msgType {
 		case MsgHello:
