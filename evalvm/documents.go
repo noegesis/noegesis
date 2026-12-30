@@ -283,6 +283,7 @@ func validateExamDocument(doc ExamDocument, vocabSize uint32) (steps uint64, tot
 
 func evaluateSingleDocument(
 	brain *Brain,
+	archHash, weightRoot ncrypto.Hash,
 	doc ExamDocument,
 	docIndex int,
 	gasPerToken uint64,
@@ -314,7 +315,8 @@ func evaluateSingleDocument(
 		batches[b].BatchIndex = b
 	}
 
-	prevH := initCheckpoint(brain, docHash)
+	// Same preimage as initCheckpoint. Only the model commitments are shared.
+	prevH := ncrypto.DomainHash(DomainInit, archHash[:], weightRoot[:], docHash[:])
 	var runningMicroNats int64
 	var scoredSteps uint64
 	var scoredBytes uint64
@@ -419,11 +421,15 @@ func EvaluateDocuments(brain *Brain, docs []ExamDocument, limits TierLimits) (*M
 		batchSizes[i] = bs
 	}
 
+	// The model is immutable for this call. Compute both commitments only
+	// after validating all inputs, never cache them across evaluations. Every
+	// document still starts with fresh registers and its own checkpoint.
+	archHash, weightRoot := brain.ArchHash(), brain.WeightRoot()
 	docResults := make([]DocEvalResult, len(docs))
 	docErrs := make([]error, len(docs))
 
 	for i := range docs {
-		docResults[i], docErrs[i] = evaluateSingleDocument(brain, docs[i], i, gasPerToken, rawTotals[i], batchSizes[i])
+		docResults[i], docErrs[i] = evaluateSingleDocument(brain, archHash, weightRoot, docs[i], i, gasPerToken, rawTotals[i], batchSizes[i])
 	}
 
 	// Deterministic reduction strictly in exam document order 0..len(docs)-1.

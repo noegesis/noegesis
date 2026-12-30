@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Offline evaluation**. Compute model commitments once per multi-document evaluation. Document state, scores, gas, traces and Wire v11 limits are unchanged.
+
 - **Wallet and transaction pool**. Preserve Edge tier 0 when signing model commitments and reveals. Reject missing, null or unsupported node tiers before signing. Reject wrong-tier submissions before they reserve a pending nonce.
 
 - **Evaluation (D2)**. Process four signed Q4 weights per integer multiplication on large projections with at most 12,160 bytes of activation scratch on 64-bit targets. The scalar fallback, per-block rounding, gas and wire format are unchanged.
