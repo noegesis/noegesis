@@ -20,6 +20,9 @@ type schedule struct {
 }
 
 type verificationRun struct {
+	Machine struct {
+		Role string `json:"role"`
+	} `json:"machine"`
 	Profile      string `json:"profile"`
 	Workers      int    `json:"workers"`
 	Exam         string `json:"exam"`
@@ -34,6 +37,8 @@ type verificationRun struct {
 	} `json:"model"`
 	Result struct {
 		schedule
+		Seconds        float64     `json:"wall_seconds"`
+		Realtime       *float64    `json:"realtime_seconds,omitempty"`
 		Steps          uint64      `json:"steps"`
 		Tokens         uint64      `json:"tokens"`
 		ExamBytes      uint64      `json:"exam_bytes"`
@@ -165,12 +170,17 @@ func checkLayouts(first map[string]verificationRun) error {
 }
 
 func verifyRuns(paths []string) (any, error) {
+	return verifyMeasurements(paths, false)
+}
+
+func verifyMeasurements(paths []string, requireRealtime bool) (any, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("verify requires raw run JSON paths")
 	}
 	first := make(map[string]verificationRun)
 	origins := make(map[string]string)
 	var profile string
+	var legacyExams int
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -186,14 +196,24 @@ func verifyRuns(paths []string) (any, error) {
 		if err := run.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		if run.Measurement == "m5" {
+			if err := run.checkTiming(requireRealtime); err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			if run.Result.Realtime == nil {
+				legacyExams++
+			}
+		}
 		if profile != "" && profile != run.Profile {
 			return nil, fmt.Errorf("%s: verify default and compact profiles separately", path)
 		}
 		profile = run.Profile
-		// The validated worker plan and solo timings vary by execution mode.
+		// The validated worker plan and durations can vary between trials.
 		run.Result.schedule = schedule{}
+		run.Result.Seconds, run.Result.Realtime = 0, nil
 		for index := range run.Result.Docs {
 			run.Result.Docs[index].SoloSeconds = nil
+			run.Result.Docs[index].SoloRealtime = nil
 		}
 		key := fmt.Sprintf("%s/%s/%d/%s", run.Measurement, run.Quantization, run.KV, run.Exam)
 		if previous, ok := first[key]; ok && (!reflect.DeepEqual(run.Result, previous.Result) || !reflect.DeepEqual(run.Model, previous.Model)) {
@@ -204,5 +224,5 @@ func verifyRuns(paths []string) (any, error) {
 	if err := checkLayouts(first); err != nil {
 		return nil, err
 	}
-	return map[string]int{"files_checked": len(paths), "groups_checked": len(first)}, nil
+	return map[string]int{"files_checked": len(paths), "groups_checked": len(first), "legacy_exams_without_realtime": legacyExams}, nil
 }
