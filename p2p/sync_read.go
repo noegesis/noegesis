@@ -26,6 +26,9 @@ func (b *syncReadBudget) reserve(n int64) bool {
 }
 
 type syncFrame struct {
+	// On the final buffered frame the producer has relinquished the socket.
+	// A vote at the batch boundary can therefore start the next read immediately.
+	last    bool
 	typ     byte
 	payload []byte
 	err     error
@@ -51,14 +54,29 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 	if len(sessions) > 0 {
 		session = sessions[0]
 	}
-	frames := make(chan syncFrame, MaxBlocksPerResponse)
+	return b.readBatch(conn, idle, body, stop, session, true)
+}
+
+// During vote processing a peer can send round updates, votes and a forwarded
+// proposal back-to-back. Bound speculative reads by both a small frame count
+// and the same node-wide byte budget as block sync. Only authenticated sync
+// pages may continue until MsgBlocksEnd without a fixed frame count.
+const voteReadWindow = 8
+
+func (b *syncReadBudget) readBatch(conn net.Conn, idle, body time.Duration, stop <-chan struct{}, session *peerSession, syncPage bool) <-chan syncFrame {
+	limit := voteReadWindow
+	if syncPage {
+		limit = MaxBlocksPerResponse
+	}
+	untilEnd := syncPage && session != nil
+	frames := make(chan syncFrame, limit)
 	var result <-chan syncFrame = frames
-	if session != nil {
+	if untilEnd {
 		result = queuePageFrames(frames)
 	}
 	go func() {
 		defer close(frames)
-		for i := 0; session != nil || i < cap(frames); i++ {
+		for i := 0; ; i++ {
 			select {
 			case <-stop:
 				return
@@ -102,8 +120,9 @@ func (b *syncReadBudget) readSyncBatch(conn net.Conn, idle, body time.Duration, 
 				f.overhead = max(0, 128-f.charge())
 			}
 			b.used.Add(f.charge() - reserve)
+			f.last = (!untilEnd && i+1 == cap(frames)) || (session != nil && typ == MsgBlocksEnd)
 			frames <- f
-			if err != nil || session != nil && typ == MsgBlocksEnd {
+			if err != nil || f.last {
 				return
 			}
 		}
