@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -111,18 +110,9 @@ func evaluate(brain *evalvm.Brain, tokenizer, rev, exam string, workers int, doc
 	if err != nil {
 		return nil, err
 	}
-	rawTokenizer, err := os.ReadFile(tokenizer)
+	tok, tokenizerMode, _, err := loadTokenizer(tokenizer)
 	if err != nil {
 		return nil, err
-	}
-	tok, err := evalvm.ParseHFTokenizerJSON(rawTokenizer)
-	tokenizerMode := "byte-level"
-	if err != nil {
-		tok, err = evalvm.ParseHFTokenizerJSONUTF8(rawTokenizer)
-		tokenizerMode = "utf8"
-		if err != nil {
-			return nil, err
-		}
 	}
 	corpus, err := sourceCorpus(rev)
 	if err != nil {

@@ -12,7 +12,7 @@ D2_PROFILE=compact D2_PART=quick scripts/d2/run.sh "$MODEL_DIR" "$OUT"
 D2_PROFILE=compact D2_PART=full544 D2_FULL544_QUANT=q8 D2_FULL544_KV=2048 \
   scripts/d2/run.sh "$MODEL_DIR" "$OUT"
 
-go run ./tools/d2bench verify -require-realtime -corpus-rev 1faec13d3f95dddf1dba62964034d9388e29d53e "$OUT"/compact/developer-*.json
+go run ./tools/d2bench verify -require-realtime -corpus-rev 1faec13d3f95dddf1dba62964034d9388e29d53e -tokenizer "$MODEL_DIR/tokenizer.json" "$OUT"/compact/developer-*.json
 ```
 
 紧凑布局的记录放在 `$OUT/compact/`，默认布局仍在 `$OUT/`。续跑时使用相同的 `$OUT`、配置、代码提交、模型和机器。不要将两种布局的记录放进同一次校验。旧记录缺少 `profile` 字段时按默认布局处理。单独运行快速检查和全卷不会产生完整矩阵。
@@ -30,3 +30,19 @@ M5 在同一对起止点记录 Go 单调时钟耗时（沿用 `wall_seconds`）�
 `run.sh` 对新记录和续跑记录都启用 `verify -require-realtime`。分组与逐篇分别检查。读数必须为正，两个时钟相差达到 1 秒时校验失败。分组耗时若分别位于[测量基准](../../docs/measurements/D2-EDGE-REFERENCE.md)的预算内和预算外，即使相差不到 1 秒也会失败（canary 为 675 秒，full-544 为 21,600 秒）。1 秒是工具识别计时异常的阈值，不给预算增加任何宽限。两个读数都超时但彼此一致时，记录仍有效，性能仍超限。校验无法识别两种时钟受到的相同影响。
 
 校验失败时原始记录保留，错误会指出文件及分组或篇号。查明睡眠、系统校时等原因后，将异常文件移入输出目录外的留档目录，按原命令补跑，勿手动改写读数。对旧开发机归档，可省略 `-require-realtime`，输出的 `legacy_exams_without_realtime` 标明缺少第二个时钟的 M5 记录数。参考机记录始终要求双时钟。严格模式下 full-544 还须有完整的逐篇计时。
+
+### 复核分词与逐篇汇总
+
+脚本对 M5 新测、恢复和最终检查都传入固定分词器。单独执行 `verify` 时，配合 `-corpus-rev` 和 `-tokenizer` 可核对分词器文件摘要、解析模式、逐篇 token 数和 BOS 计数，并用逐篇轨迹根和重建的字节宽度重新计算全卷轨迹根。省略分词器时跳过这组核对。所有模式均检查总损失是否落在逐篇整数舍入所允许的区间内。区间内的微小差异无法从舍入均值还原。以上均为记录一致性检查，不能证明模型实际执行或逐篇根真实。
+
+### Full-paper mode coverage
+
+For `full544` and `all`, the runner also calls `verify -require-full544` with
+the three full-paper records, the pinned corpus revision and tokenizer. This
+requires both clocks and one trial each for GOMAXPROCS/workers 1/1, 2/1 and
+2/2 from a single declared machine, commit and model configuration. The order
+of files does not matter. A repeated mode fails even under a different filename.
+Ordinary verification still supports partial runs and historical data.
+
+A complete set checks internal consistency only. It does not authenticate the
+machine, certify the timing budget or establish reference-host acceptance.
