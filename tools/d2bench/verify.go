@@ -22,17 +22,17 @@ type schedule struct {
 }
 
 type verificationRun struct {
-	Machine struct {
-		Role string `json:"role"`
-	} `json:"machine"`
-	Profile      string `json:"profile"`
-	Workers      int    `json:"workers"`
-	Exam         string `json:"exam"`
-	Measurement  string `json:"measurement"`
-	Quantization string `json:"quantization"`
-	KV           int    `json:"kv_cap"`
-	HeadBefore   string `json:"head_before"`
-	HeadAfter    string `json:"head_after"`
+	Machine      runMachine `json:"machine"`
+	Procs        int        `json:"gomaxprocs"`
+	Trial        int        `json:"trial"`
+	Profile      string     `json:"profile"`
+	Workers      int        `json:"workers"`
+	Exam         string     `json:"exam"`
+	Measurement  string     `json:"measurement"`
+	Quantization string     `json:"quantization"`
+	KV           int        `json:"kv_cap"`
+	HeadBefore   string     `json:"head_before"`
+	HeadAfter    string     `json:"head_after"`
 	Model        struct {
 		Revision string            `json:"revision"`
 		SHA256   map[string]string `json:"sha256"`
@@ -43,6 +43,8 @@ type verificationRun struct {
 		Realtime       *float64    `json:"realtime_seconds,omitempty"`
 		Steps          uint64      `json:"steps"`
 		Tokens         uint64      `json:"tokens"`
+		TokensWithBOS  uint64      `json:"tokens_with_bos"`
+		TokenizerMode  string      `json:"tokenizer_mode"`
 		ExamBytes      uint64      `json:"exam_bytes"`
 		TotalGas       uint64      `json:"total_gas"`
 		TotalLoss      int64       `json:"total_micro_nats"`
@@ -129,6 +131,9 @@ func (run *verificationRun) validateExam() error {
 		r.TotalGas%steps != 0 || r.TotalGas/steps != r.GasPerToken || r.TotalLoss < 0 || r.TotalLoss/int64(bytes) != r.LossInt64 {
 		return fmt.Errorf("inconsistent exam totals")
 	}
+	if err := checkLossBounds(r.Docs, r.TotalLoss); err != nil {
+		return err
+	}
 	if run.Workers < 1 || run.Workers > 2 || r.Active != min(run.Workers, len(r.Docs)) || r.Balance != (run.Profile == "compact" && r.Active == 2) {
 		return fmt.Errorf("worker settings do not match profile")
 	}
@@ -197,10 +202,22 @@ func (run *verificationRun) checkCorpus(rev string, corpus []byte) error {
 }
 
 func verifyRuns(paths []string) (any, error) {
-	return verifyMeasurements(paths, false, "")
+	return verifyWithTokenizer(paths, false, "", "", false)
 }
 
-func verifyMeasurements(paths []string, requireRealtime bool, rev string) (any, error) {
+func verifyWithTokenizer(paths []string, requireRealtime bool, rev, tokenizer string, full bool) (any, error) {
+	var set full544Set
+	if full {
+		if len(paths) != 3 || tokenizer == "" || rev == "" {
+			return nil, fmt.Errorf("-require-full544 needs exactly three records, -corpus-rev and -tokenizer")
+		}
+		requireRealtime = true
+	}
+	if tokenizer != "" && rev == "" {
+		return nil, fmt.Errorf("-tokenizer requires -corpus-rev for verification")
+	}
+	var tok *evalvm.ByteTokenizer
+	var mode, digest string
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("verify requires raw run JSON paths")
 	}
@@ -224,6 +241,11 @@ func verifyMeasurements(paths []string, requireRealtime bool, rev string) (any, 
 		if err := run.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		if full {
+			if err := set.add(&run); err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+		}
 		if run.Measurement == "m5" {
 			if rev != "" {
 				if corpus == nil {
@@ -233,6 +255,17 @@ func verifyMeasurements(paths []string, requireRealtime bool, rev string) (any, 
 					}
 				}
 				if err := run.checkCorpus(rev, corpus); err != nil {
+					return nil, fmt.Errorf("%s: %w", path, err)
+				}
+			}
+			if tokenizer != "" {
+				if tok == nil {
+					tok, mode, digest, err = loadTokenizer(tokenizer)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if err := run.checkTokens(corpus, tok, mode, digest); err != nil {
 					return nil, fmt.Errorf("%s: %w", path, err)
 				}
 			}
@@ -263,5 +296,9 @@ func verifyMeasurements(paths []string, requireRealtime bool, rev string) (any, 
 	if err := checkLayouts(first); err != nil {
 		return nil, err
 	}
-	return map[string]int{"files_checked": len(paths), "groups_checked": len(first), "legacy_exams_without_realtime": legacyExams}, nil
+	summary := map[string]int{"files_checked": len(paths), "groups_checked": len(first), "legacy_exams_without_realtime": legacyExams}
+	if full {
+		summary["full544_modes_checked"] = len(set.seen)
+	}
+	return summary, nil
 }

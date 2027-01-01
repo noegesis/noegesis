@@ -37,15 +37,16 @@ func run(args []string) (any, error) {
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	rev := fs.String("corpus-rev", "", "fixed Noegesis source commit")
+	tokenizer := fs.String("tokenizer", "", "pinned tokenizer.json")
 	if args[0] == "verify" {
+		full := fs.Bool("require-full544", false, "require one complete full-544 set (1/1, 2/1, 2/2) from the same build and machine")
 		requireRealtime := fs.Bool("require-realtime", false, "require paired clock readings for each exam timing")
 		if err := fs.Parse(args[1:]); err != nil {
 			return nil, err
 		}
-		return verifyMeasurements(fs.Args(), *requireRealtime, *rev)
+		return verifyWithTokenizer(fs.Args(), *requireRealtime, *rev, *tokenizer, *full)
 	}
 	brainFile := fs.String("brain", "", "compiled .noe")
-	tokenizer := fs.String("tokenizer", "", "pinned tokenizer.json")
 	exam := fs.String("exam", "canary", "canary, full-128, or full-544")
 	workers := fs.Int("workers", 1, "document workers (1 or 2)")
 	balance := fs.Bool("balance", false, "D2 offline experiment: assign whole documents by token count (requires eval -workers 2)")
