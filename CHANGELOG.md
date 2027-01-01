@@ -13,6 +13,8 @@ matching `## [vX.Y.Z]` section declaring the exact `protocol_version` from
 
 ## [Unreleased] (target `v0.9.1`, `protocol_version = 11`)
 
+- **Offline evaluation**. Omit only a final transient output projection on unscored document steps. Preserve full validation, gas charges, recurrent state and execution traces.
+
 - **Offline evaluation**. Compute model commitments once per multi-document evaluation. Document state, scores, gas, traces and Wire v11 limits are unchanged.
 
 - **Wallet and transaction pool**. Preserve Edge tier 0 when signing model commitments and reveals. Reject missing, null or unsupported node tiers before signing. Reject wrong-tier submissions before they reserve a pending nonce.
